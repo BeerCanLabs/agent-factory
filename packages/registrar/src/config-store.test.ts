@@ -115,6 +115,126 @@ describe('filesystem configuration store', () => {
   });
 });
 
+describe('S3 configuration store with an injected reader (GAP-288)', () => {
+  const rec = (agentId: string, version: number, over: Partial<ConfigContent> = {}): ConfigRecord => {
+    const c = content({ agentId, ...over });
+    return { ...c, version, updatedAt: `t${version}`, updatedBy: 'admin', reason: 'r', hash: configHash(c) };
+  };
+
+  it('lists the prefix and reads only the version files, in parallel, with no CLI process', async () => {
+    const files: Record<string, string> = {
+      'config/ada/1.json': JSON.stringify(rec('ada', 1)),
+      'config/ada/2.json': JSON.stringify(rec('ada', 2, { policy: { routes: ['x'] } })),
+      'config/ada/current.json': JSON.stringify({ agentId: 'ada', version: 2, hash: 'h' }),
+      'config/bob/1.json': JSON.stringify(rec('bob', 1)),
+      'config/not an agent/1.json': '{}',
+      'config/ada/nested/3.json': '{}',
+      'other/ada/9.json': '{}',
+    };
+    let inFlight = 0;
+    let peak = 0;
+    const read: string[] = [];
+    const backend = new S3ConfigBackend(
+      's3://factory-config/config',
+      async () => {
+        throw new Error('the CLI must not be used to load');
+      },
+      undefined,
+      {
+        listKeys: async (bucket, prefix) => {
+          assert.equal(bucket, 'factory-config');
+          assert.equal(prefix, 'config/');
+          return Object.keys(files);
+        },
+        getText: async (_bucket, key) => {
+          read.push(key);
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, 5));
+          inFlight--;
+          return files[key];
+        },
+      },
+    );
+    const store = await VersionedConfigStore.open(backend);
+    assert.deepEqual(store.agentIds(), ['ada', 'bob']);
+    assert.equal(store.current('ada')!.version, 2);
+    assert.deepEqual(read.sort(), ['config/ada/1.json', 'config/ada/2.json', 'config/bob/1.json']);
+    assert.ok(peak > 1, 'reads overlap');
+  });
+
+  it('refuses a record whose body names another agent or version, and retries a failed list', async () => {
+    let lists = 0;
+    const flaky = new S3ConfigBackend('s3://factory-config/config', undefined, { retryDelayMs: 0 }, {
+      listKeys: async () => {
+        if (++lists < 2) throw new Error('throttled');
+        return ['config/ada/1.json'];
+      },
+      getText: async () => JSON.stringify(rec('ada', 1)),
+    });
+    assert.equal((await flaky.loadAll()).length, 1);
+    assert.equal(lists, 2);
+    const wrong = new S3ConfigBackend('s3://factory-config/config', undefined, { maxAttempts: 1 }, {
+      listKeys: async () => ['config/ada/1.json'],
+      getText: async () => JSON.stringify(rec('bob', 1)),
+    });
+    await assert.rejects(wrong.loadAll(), /names bob version 1/);
+  });
+
+  it('a start reads from S3 only the versions whose ETag is new or changed, and keeps the cache in step with the listing', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'config-cache-'));
+    try {
+      const cacheFile = join(dir, 'config-cache.json');
+      let objects: Record<string, { etag: string; text: string }> = {
+        'config/ada/1.json': { etag: '"a1"', text: JSON.stringify(rec('ada', 1)) },
+        'config/ada/2.json': { etag: '"a2"', text: JSON.stringify(rec('ada', 2, { policy: { routes: ['x'] } })) },
+        'config/bob/1.json': { etag: '"b1"', text: JSON.stringify(rec('bob', 1)) },
+      };
+      let reads: string[] = [];
+      const reader = {
+        listKeys: async () => Object.keys(objects),
+        listObjects: async () => Object.entries(objects).map(([key, o]) => ({ key, etag: o.etag })),
+        getText: async (_b: string, key: string) => (reads.push(key), objects[key].text),
+      };
+      const open = () => new S3ConfigBackend('s3://factory-config/config', undefined, { cacheFile }, reader).loadAll();
+
+      assert.equal((await open()).length, 3);
+      assert.equal(reads.length, 3, 'a cold start reads everything');
+
+      reads = [];
+      assert.equal((await open()).length, 3);
+      assert.deepEqual(reads, [], 'a warm start with nothing new reads nothing');
+
+      // A new version arrives; bob is removed and later re-created from version 1 with different content.
+      objects['config/ada/3.json'] = { etag: '"a3"', text: JSON.stringify(rec('ada', 3, { policy: { routes: ['y'] } })) };
+      objects['config/bob/1.json'] = { etag: '"b1-again"', text: JSON.stringify(rec('bob', 1, { policy: { routes: ['z'] } })) };
+      reads = [];
+      const records = await open();
+      assert.deepEqual(reads.sort(), ['config/ada/3.json', 'config/bob/1.json'], 'only the new and the changed object are read');
+      assert.deepEqual(records.find((r) => r.agentId === 'bob')!.policy, { routes: ['z'] }, 'a changed ETag is never served from the cache');
+
+      // An object gone from the listing is gone from the result and from the cache.
+      delete objects['config/bob/1.json'];
+      reads = [];
+      assert.equal((await open()).some((r) => r.agentId === 'bob'), false);
+      assert.deepEqual(Object.keys(JSON.parse(readFileSync(cacheFile, 'utf8')).objects).sort(), ['config/ada/1.json', 'config/ada/2.json', 'config/ada/3.json']);
+
+      // A damaged cache is ignored, not trusted.
+      writeFileSync(cacheFile, '{not json');
+      reads = [];
+      assert.equal((await open()).length, 3);
+      assert.equal(reads.length, 3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('configBackendFromEnv passes the reader to an s3 uri', async () => {
+    const backend = configBackendFromEnv('s3://factory-config/config', '/unused', undefined, { listKeys: async () => [], getText: async () => '' });
+    assert.deepEqual(await backend.loadAll(), []);
+  });
+});
+
 describe('S3 configuration store (AWS CLI, no SDK)', () => {
   it('puts each version with a conditional write, then the current pointer', async () => {
     const calls: string[][] = [];
