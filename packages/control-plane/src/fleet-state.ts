@@ -12,6 +12,9 @@
  * between; a second control-plane writer would need a compare-and-set store.
  * Nothing here polls or schedules: a skill reads it when an event wakes it.
  *
+ * #487: when the run holding an open deploy ends without closing it, the lock is released to `rolled-back`
+ * (`releaseOpenDeploy`, from `onRunEnded` and once at start if the holder is already gone). No timer.
+ *
  * #493: events that reach a fleet agent while the fleet is paused are spent, so an admin write that moves `status` out
  * of paused, or from deploy-freeze to running, wakes each fleet agent once (trigger `fleet-resumed`), and it catches up
  * by reading GitHub. The admin write is the trigger (and start-up finishes a cut-short fan-out): no timer.
@@ -39,6 +42,12 @@ export type OpsState = (typeof OPS_STATES)[number];
  */
 export type OpsRecord = { state: OpsState; by: string | null; at: string | null; reason: string | null; runId?: string | null; deployId?: string | null };
 const NO_OPS: OpsRecord = { state: 'idle', by: null, at: null, reason: null, runId: null, deployId: null };
+/**
+ * #487: `by` after the holding run ends without closing the deploy. The agent and the open state stay in it so a
+ * #482 takeover of that same deploy still applies. An intentional `rolled-back` (by is the agent) does not match.
+ */
+const RELEASED_BY = /^system:run-ended:([A-Za-z0-9][A-Za-z0-9._-]{0,127}):(deploying|prod-testing)$/;
+const RELEASE_OUTCOME = /^(?:DONE|FAILED|TIMED_OUT|CANCELLED|PRE_FLIGHT_MISSING_SECRET|missing)$/;
 const DEPLOY_ID = /^[A-Za-z0-9._@#/-]{1,128}$/;
 export type EffectiveState = 'running' | 'paused' | 'deploy-freeze' | 'deploying' | 'prod-testing';
 export type FleetState = {
@@ -103,16 +112,28 @@ function checkedOps(fs: FleetState): string | undefined {
   return issue;
 }
 
+/** A stored `ops.at` is kept only when it parses as an ISO timestamp (#487). The file is not rewritten. */
+function timestampOrNull(v: unknown): string | null {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(v)) return null;
+  return Number.isFinite(Date.parse(v)) ? v : null;
+}
+
 /**
  * Text a run reads (the top-level reason, ops.reason and ops.by) goes through the one cleaner on load, in memory only:
- * the file is outside the API's checks. Not text, it reads as null.
+ * the file is outside the API's checks. Not text, it reads as null. `ops.at` is a timestamp or null.
  */
 function cleanText(fs: FleetState): void {
   const clean = (v: unknown): string | null => (typeof v === 'string' ? sanitizeReason(v) : null);
   fs.reason = clean(fs.reason);
   if (fs.ops && typeof fs.ops === 'object' && !Array.isArray(fs.ops)) {
     const d = fs.ops.deployId;
-    fs.ops = { ...fs.ops, reason: clean(fs.ops.reason), by: clean(fs.ops.by), deployId: typeof d === 'string' && DEPLOY_ID.test(d) ? d : null };
+    fs.ops = {
+      ...fs.ops,
+      reason: clean(fs.ops.reason),
+      by: clean(fs.ops.by),
+      at: timestampOrNull(fs.ops.at),
+      deployId: typeof d === 'string' && DEPLOY_ID.test(d) ? d : null,
+    };
   }
 }
 
@@ -420,17 +441,21 @@ export function opsStep(prior: FleetState, t: OpsState, runId: string, agentId: 
   const fail = (error: string): Step => ({ ok: false, error });
   if (w.takeover && !mine) {
     // #482: the same agent's later run, on the same deploy, once the holder has ended. Then the step runs as the holder.
-    if (o.state === 'rolled-back') return fail('rolled_back_requires_admin');
-    if (o.state !== 'deploying' && o.state !== 'prod-testing') return fail('invalid_transition');
-    if (o.by !== agentId) return fail('not_the_deploying_run');
-    if (!o.deployId || o.deployId !== w.deployId) return fail('deploy_id_mismatch');
+    // #487: an automatic release is already `rolled-back`, and that same deploy can still be taken over. An intentional
+    // rolled-back (the agent chose it) cannot.
+    const released = o.state === 'rolled-back' ? RELEASED_BY.exec(o.by ?? '') : null;
+    if (o.state === 'rolled-back' && !released) return fail('rolled_back_requires_admin');
+    const open = released ? { ...o, state: released[2] as OpsState, by: released[1] } : o;
+    if (open.state !== 'deploying' && open.state !== 'prod-testing') return fail('invalid_transition');
+    if (open.by !== agentId) return fail('not_the_deploying_run');
+    if (!open.deployId || open.deployId !== w.deployId) return fail('deploy_id_mismatch');
     if (w.holderLive) return fail('deploy_in_progress');
     // R6 (jury #484 B1): a paused or frozen fleet is not deployed further by a new run; it may only close or roll back.
     if (prior.status !== 'running' && t !== 'idle' && t !== 'rolled-back') return fail('fleet_not_running');
-    const step = opsStep({ ...prior, ops: { ...o, runId } }, t, runId, agentId, reason);
+    const step = opsStep({ ...prior, ops: { ...open, runId } }, t, runId, agentId, reason);
     if (!step.ok) return step;
     // Into the same state: the record is the new holder's (its reason, or none), not the ended run's.
-    return { ok: true, takenFrom: o.runId ?? '', ops: step.ops ?? { ...o, runId, by: agentId, reason: reason ?? null, at: now() } };
+    return { ok: true, takenFrom: open.runId ?? '', ops: step.ops ?? { ...open, runId, by: agentId, reason: reason ?? null, at: now() } };
   }
   // Jury #484 B2: the holder may name the deploy once while it has none; naming another one is refused, never dropped.
   if (mine && w.deployId !== undefined && o.deployId && o.deployId !== w.deployId) return fail('deploy_id_mismatch');
@@ -550,3 +575,66 @@ export function fleetStateOf(state: FactoryState, principal?: Principal) {
 
 /** Run MCP: whether this agent is a current ops agent (lists `set_fleet_ops_state`). */
 export const isOpsAgent = (state: FactoryState, agentId: string): boolean => (storeOf(state).get().opsAgents ?? []).includes(agentId) && opsAgentOk(state, agentId);
+
+/**
+ * #487: the run that holds `deploying` or `prod-testing` ended without closing it. The lock becomes `rolled-back`
+ * (effective deploy-freeze) and is ledgered. `deployId` stays, and `by` names the agent and the open state so a #482
+ * takeover of that same deploy still applies. A run that already closed the deploy (idle, or its own rolled-back) is left alone.
+ */
+export function releaseOpenDeploy(state: FactoryState, runId: string, outcome: string): boolean {
+  const prior = storeOf(state).get();
+  const ops = prior.ops ? { ...NO_OPS, ...prior.ops } : undefined;
+  if (!ops || (ops.state !== 'deploying' && ops.state !== 'prod-testing') || ops.runId !== runId) return false;
+  const agentId = ops.by && AGENT_ID.test(ops.by) ? ops.by : 'unknown';
+  const label = RELEASE_OUTCOME.test(outcome) ? outcome : 'ended';
+  const next: OpsRecord = {
+    state: 'rolled-back',
+    by: `system:run-ended:${agentId}:${ops.state}`,
+    at: now(),
+    reason: sanitizeReason(`The run holding the deploy ended (${label}) without closing it: treated as rolled-back.`),
+    runId,
+    deployId: ops.deployId ?? null,
+  };
+  storeOf(state).set({ ...prior, ops: next });
+  state.ledger.append({
+    timestamp: now(),
+    agentId: 'factory',
+    type: 'action',
+    action: 'FLEET_OPS_LOCK_RELEASED',
+    actor: 'system:run-ended',
+    runId,
+    mcpName: `fleet-ops-release:${ops.state}->rolled-back:${label}`,
+  });
+  console.warn(`[control-plane] fleet state: run ${runId} ended (${label}) while ${ops.state}; the deploy lock is released to rolled-back`);
+  return true;
+}
+
+/** #487: the holder is already missing or terminal (this process did not see it end). Once, at start. No timer. */
+export function releaseStaleDeployLock(state: FactoryState): boolean {
+  const ops = storeOf(state).get().ops;
+  if (!ops?.runId || (ops.state !== 'deploying' && ops.state !== 'prod-testing')) return false;
+  const holder = state.runs.get(ops.runId);
+  if (holder && !isTerminal(holder.state)) return false;
+  return releaseOpenDeploy(state, ops.runId, holder ? holder.state : 'missing');
+}
+
+/** Wires the release to the end of every run, and finishes a lock whose holder was already gone at start. */
+const deployLockWired = new WeakSet<FactoryState>();
+export function wireDeployLockRelease(state: FactoryState): void {
+  if (deployLockWired.has(state)) return;
+  deployLockWired.add(state);
+  const prior = state.onRunEnded;
+  state.onRunEnded = (run) => {
+    prior?.(run);
+    try {
+      releaseOpenDeploy(state, run.runId, run.state);
+    } catch (err) {
+      console.warn(`[control-plane] deploy-lock release for ${run.runId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  try {
+    releaseStaleDeployLock(state);
+  } catch (err) {
+    console.warn(`[control-plane] could not release a stale deploy lock: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}

@@ -352,6 +352,46 @@ describe('S3 object-lock sink', () => {
   });
 });
 
+describe('S3 object-lock sink with an injected reader (GAP-288)', () => {
+  it('lists anchors through the reader, without the CLI, and a Checkpointer starts from a listing it is given', async () => {
+    const hash = 'c'.repeat(64);
+    const asked: string[] = [];
+    const sink = new S3CheckpointSink(
+      's3://ledger-bucket/prod',
+      365,
+      async () => {
+        throw new Error('the CLI must not be used to list');
+      },
+      {
+        async listKeys(bucket, prefix) {
+          asked.push(`${bucket}/${prefix}`);
+          return [`prod/ckpt-000000000009-${hash}.jsonl`, 'prod/ckpt-oops', `prod/ckpt-000000000003-${'d'.repeat(64)}.jsonl`];
+        },
+        async getText() {
+          throw new Error('not used');
+        },
+      },
+    );
+    const anchors = await sink.list();
+    assert.deepEqual(asked, ['ledger-bucket/prod/ckpt-']);
+    assert.deepEqual(anchors.map((a) => a.toSeq), [3, 9], 'sorted by sequence; malformed keys ignored');
+    let listed = 0;
+    const counting = { write: async () => {}, list: async () => (listed++, anchors) };
+    const cp = new Checkpointer(new MemoryLedger() as never, counting);
+    await cp.init(anchors);
+    assert.equal(listed, 0, 'init with a listing does not list again');
+    await cp.init();
+    assert.equal(listed, 1, 'init without one lists');
+  });
+
+  it('checkpointSinkFromEnv hands the reader to an s3 sink', async () => {
+    let used = false;
+    const sink = checkpointSinkFromEnv({ FACTORY_LEDGER_WORM_URI: 's3://b/p' }, { listKeys: async () => ((used = true), []), getText: async () => '' });
+    assert.deepEqual(await sink!.list(), []);
+    assert.equal(used, true);
+  });
+});
+
 describe('GCS checkpoint sink', () => {
   it('writes to GCS and parses ckpt keys from listing', async () => {
     const calls: string[][] = [];

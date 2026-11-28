@@ -10,11 +10,12 @@ import { bearerAuth } from '@beercanlabs/factory-auth';
 import { bumpSecretGeneration, MemoryRunStore, secretGeneration } from '@beercanlabs/factory-property-manager';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { githubAppSecretNames } from './github-app-setup.js';
-import { invalidateSecret, isPublicSecretName, readSecretCached } from './app-setup-providers.js';
+import { invalidateSecret, isPublicSecretName, readSecretCached, SECRET_READ_RELEASE_MS } from './app-setup-providers.js';
+import { invalidateGithubApp, mintInstallationToken } from './github-app-install.js';
 
-// #501: a cold installation-key mint must fit inside the gatekeeper-egress's 10 s call. Secret reads (each an AWS
-// CLI spawn in prod) are cached and run together, concurrent mints are shared, installation ids are kept, the route
-// answers by its deadline while a slow mint finishes into the cache, and every mint logs one line. Fake GitHub.
+// #501, #506: a cold installation-key mint must fit inside the gatekeeper-egress's 10 s call. Secret reads are cached
+// and run together, installation ids are kept, and every mint logs one line. Each request mints its own token.
+// A slow mint answers 504 by the deadline and does not leave a token for the next request. Fake GitHub.
 const EGRESS = 'egress-token';
 const PEM = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' }).toString();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -89,37 +90,41 @@ describe('GitHub App token latency (#501)', { concurrency: false }, () => {
   };
   const readsOf = (agentId: string) => reads.filter((r) => r.name.startsWith(`GITHUB_APP_${agentId.toUpperCase()}_`));
 
-  it('concurrent requests share one mint; the two app secrets are read once, together', async () => {
+  it('#506: concurrent requests each mint; the two app secrets are read once, together', async () => {
     readDelayMs = 200;
     const out = await Promise.all([token('rev'), token('rev'), token('rev')]);
     assert.deepEqual(out.map((o) => o.status), [200, 200, 200]);
-    assert.equal(new Set(out.map((o) => o.body.accessToken)).size, 1);
-    assert.equal(calls.token, 1);
+    assert.equal(new Set(out.map((o) => o.body.accessToken)).size, 3);
+    assert.equal(calls.token, 3);
     const r = readsOf('rev');
     assert.equal(r.length, 2, 'ID and PRIVATE_KEY once each');
     assert.ok(Math.abs(r[0].at - r[1].at) < 100, 'read in parallel, not one after the other');
-    assert.ok(logs.some((l) => /^\[github-app\] token rev\/sandbox-org: minted in \d+ ms \(secrets \d+ ms, installation \d+ ms, token \d+ ms\)$/.test(l)), logs.join('\n'));
+    assert.equal(logs.filter((l) => /^\[github-app\] token rev\/sandbox-org: minted in \d+ ms \(secrets \d+ ms, installation( cached)? \d+ ms, token \d+ ms\)$/.test(l)).length, 3, logs.join('\n'));
     assert.ok(!logs.join('\n').includes('ghs_fake') && !logs.join('\n').includes('PRIVATE KEY'), 'no key in any log line');
   });
 
-  it('a re-mint reuses the cached app secrets and installation id: one GitHub call, no secret read', async () => {
+  it('a re-mint reuses the cached app secrets and installation id, and mints a new token', async () => {
+    const beforeTokens = calls.token;
+    const beforeInstalls = calls.installation;
     const r = await token('rev');
     assert.equal(r.status, 200);
-    assert.equal(calls.token, 2);
-    assert.equal(calls.installation, 1);
+    assert.equal(calls.token, beforeTokens + 1);
+    assert.equal(calls.installation, beforeInstalls, 'the installation id was remembered');
     assert.equal(readsOf('rev').length, 2);
     assert.ok(logs.some((l) => /token rev\/sandbox-org: minted in \d+ ms \(secrets \d+ ms, installation cached \d+ ms, token \d+ ms\)/.test(l)));
   });
 
   it('a refused key drops the cached installation id; the next mint looks it up again', async () => {
+    const before = calls.installation;
     refuseNextToken = true;
     assert.equal((await token('rev')).body.error, 'github_unavailable');
     assert.ok(logs.some((l) => l.startsWith('[github-app] token rev/sandbox-org: github_unavailable in ')));
+    assert.equal(calls.installation, before, 'the refused mint used the remembered installation id');
     assert.equal((await token('rev')).status, 200);
-    assert.equal(calls.installation, 2);
+    assert.equal(calls.installation, before + 1, 'the refusal dropped the installation id, so the next mint looked it up');
   });
 
-  it('a mint slower than the route deadline answers 504 in time, then finishes into the cache for the next request', async () => {
+  it('a mint slower than the route deadline answers 504 in time, and the next request mints again', async () => {
     state.githubAppTokenDeadlineMs = 100;
     readDelayMs = 400;
     const t0 = Date.now();
@@ -133,7 +138,7 @@ describe('GitHub App token latency (#501)', { concurrency: false }, () => {
     const second = await token('chuck');
     assert.equal(second.status, 200);
     assert.match(second.body.accessToken, /^ghs_fake_/);
-    assert.equal(calls.token, before, 'served from the cache the slow mint filled');
+    assert.equal(calls.token, before + 1, 'the next request mints again; the slow mint left no reusable token');
     delete state.githubAppTokenDeadlineMs;
     readDelayMs = 0;
   });
@@ -268,5 +273,113 @@ describe('GitHub App token latency (#501)', { concurrency: false }, () => {
     } finally {
       cleanupSecrets(Object.keys(values), Object.values(values));
     }
+  });
+
+  it('#505: the secret-read single-flight release bound exceeds the ~56 s worst legitimate mint', () => {
+    assert.ok(SECRET_READ_RELEASE_MS > 56_000, `SECRET_READ_RELEASE_MS (${SECRET_READ_RELEASE_MS}) must exceed 56 s`);
+  });
+
+  it('#505: readSecretCached releases a never-settling provider to undefined so the next read starts fresh', async () => {
+    const KEY = 'LATENCY_TEST_STUCK_READ';
+    let attempts = 0;
+    let resolveLate: ((v: string | undefined) => void) | undefined;
+    const savedProviders = state.providers;
+    state.singleFlightReleaseMs = 30;
+    state.providers = [
+      {
+        name: 'stuck-then-ok',
+        get() {
+          attempts++;
+          if (attempts === 1) {
+            return new Promise<string | undefined>((resolve) => {
+              resolveLate = resolve;
+            });
+          }
+          return Promise.resolve('recovered-secret');
+        },
+      },
+    ];
+    try {
+      // Two concurrent callers share the stuck read; both settle to undefined when the release timer fires.
+      const [first, sharer] = await Promise.all([readSecretCached(state, KEY), readSecretCached(state, KEY)]);
+      assert.equal(first, undefined);
+      assert.equal(sharer, undefined);
+      assert.equal(attempts, 1, 'concurrent callers shared the single-flight lookup');
+
+      // After release, the next read starts fresh and succeeds.
+      assert.equal(await readSecretCached(state, KEY), 'recovered-secret');
+      assert.equal(attempts, 2, 'post-release read started a fresh provider lookup');
+
+      // A late settlement from the released promise must not overwrite the cache.
+      resolveLate?.('stale-after-release');
+      await sleep(10);
+      assert.equal(state.secretCache?.get(KEY)?.value, 'recovered-secret');
+    } finally {
+      delete state.singleFlightReleaseMs;
+      state.providers = savedProviders;
+      cleanupSecrets([KEY], ['recovered-secret', 'stale-after-release']);
+    }
+  });
+
+  it('#506: a stuck secret read does not leave a shared mint that the next request must join', async () => {
+    const names = githubAppSecretNames('rev');
+    invalidateSecret(state, names.id);
+    invalidateSecret(state, names.privateKey);
+    invalidateGithubApp(state, 'rev');
+    let hang = true;
+    const savedProviders = state.providers;
+    state.singleFlightReleaseMs = 30;
+    state.providers = [
+      {
+        name: 'stuck-mint-provider',
+        get(n: string) {
+          if (hang) return new Promise<string | undefined>(() => {});
+          return Promise.resolve(stored.get(n));
+        },
+      },
+    ];
+    try {
+      const [first, second] = await Promise.all([
+        mintInstallationToken(state, 'rev', 'sandbox-org'),
+        mintInstallationToken(state, 'rev', 'sandbox-org'),
+      ]);
+      assert.equal(first.ok, false);
+      assert.equal(second.ok, false);
+
+      hang = false;
+      const recovered = await mintInstallationToken(state, 'rev', 'sandbox-org');
+      assert.equal(recovered.ok, true);
+    } finally {
+      delete state.singleFlightReleaseMs;
+      state.providers = savedProviders;
+    }
+  });
+
+  it('#506: a hung GitHub call does not block the next mint', async () => {
+    invalidateGithubApp(state, 'rev');
+    let hungHit!: () => void;
+    const hungSeen = new Promise<void>((r) => { hungHit = r; });
+    const hungGh = http.createServer((_req, _res) => {
+      hungHit();
+      // Intentionally never respond. The next mint must not wait for this call.
+    });
+    await new Promise<void>((r) => hungGh.listen(0, '127.0.0.1', r));
+    const savedApiBase = state.githubApiBase;
+    state.githubApiBase = `http://127.0.0.1:${(hungGh.address() as any).port}`;
+    const stuck = mintInstallationToken(state, 'rev', 'sandbox-org');
+    try {
+      await hungSeen;
+      state.githubApiBase = savedApiBase;
+      const t0 = Date.now();
+      const recovered = await mintInstallationToken(state, 'rev', 'sandbox-org');
+      assert.equal(recovered.ok, true);
+      assert.ok(Date.now() - t0 < 2_000, 'the next mint did not wait behind the hung call');
+    } finally {
+      state.githubApiBase = savedApiBase;
+      hungGh.closeAllConnections?.();
+      await new Promise<void>((r) => hungGh.close(() => r()));
+    }
+    const stuckResult = await stuck;
+    assert.equal(stuckResult.ok, false);
   });
 });

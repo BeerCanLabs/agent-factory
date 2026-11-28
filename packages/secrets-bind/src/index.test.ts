@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { awsSecretsManagerProvider, bindSecrets, envProvider, fileProvider, httpProvider, type SecretsManagerSend } from './index.js';
+import { awsSecretsManagerProvider, bindSecrets, envProvider, fileProvider, httpProvider, runBounded, type SecretsManagerSend } from './index.js';
 
 // K6: a stand-in for SecretsManagerClient that records each command's class name and input and answers from `answer`.
 type Recorded = { name: string; input: Record<string, any> };
@@ -278,5 +278,83 @@ describe('bindSecrets', () => {
     assert.equal(await secretPresent('A', [envProvider({}), envProvider({ A: 'example-value' })]), true);
     const throwing = { name: 'broken', async get(): Promise<string | undefined> { throw new Error('down'); } };
     assert.equal(await secretPresent('A', [throwing, envProvider({ A: 'example-value' })]), true);
+  });
+
+  it('#505: a hung httpProvider fetch returns undefined within the timeout and preserves bindSecrets missing semantics', async () => {
+    const { createServer } = await import('node:http');
+    const server = createServer((_req, _res) => {
+      // Intentionally never respond to simulate a stalled HTTP secrets backend.
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    try {
+      const provider = httpProvider(`http://127.0.0.1:${addr.port}`, undefined, { timeoutMs: 25 });
+      assert.equal(await provider.get('API_KEY'), undefined);
+      const bound = await bindSecrets(['API_KEY'], [provider]);
+      assert.deepEqual(bound, { ok: false, missing: ['API_KEY'] });
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it('#505: a hung GCP REST call returns within the bound: get is undefined, has is false, put/present reject, and the request is aborted', async () => {
+    const { gcpSecretManagerProvider } = await import('./index.js');
+    let signal: AbortSignal | undefined;
+    // Never settles and ignores its abort signal, simulating a stuck fetch.
+    const hungFetch: typeof fetch = (_input, init) => {
+      signal = init?.signal ?? undefined;
+      return new Promise(() => {});
+    };
+    const gcp = gcpSecretManagerProvider('proj-1', undefined, {
+      prefix: 'factory-prod-',
+      fetch: hungFetch,
+      getAccessToken: async () => 'tok-123',
+      timeoutMs: 25,
+    });
+    assert.equal(await gcp.get('X'), undefined);
+    assert.equal(signal?.aborted, true, 'the GCP request was aborted when the bound passed');
+    assert.equal(await gcp.has!('X'), false);
+    await assert.rejects(gcp.put!('X', 'v'), /timed out after 25 ms/);
+    await assert.rejects(gcp.present!(), /timed out after 25 ms/);
+  });
+
+  it('#506: a SIGKILL is reported as a kill, never as a timeout', async () => {
+    await assert.rejects(
+      runBounded(process.execPath, ['-e', 'process.kill(process.pid, "SIGKILL")'], 5_000),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /killed by SIGKILL/);
+        assert.doesNotMatch(err.message, /timed out/);
+        return true;
+      },
+    );
+  });
+
+  it('#506: only this call\'s own timer reports a timeout', async () => {
+    await assert.rejects(
+      runBounded(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], 50),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /timed out after 50 ms/);
+        assert.doesNotMatch(err.message, /killed by/);
+        return true;
+      },
+    );
+  });
+
+  it('#506: a child that ignores SIGTERM still ends, and that end is a timeout', async () => {
+    const t0 = Date.now();
+    await assert.rejects(
+      runBounded(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], 40),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /timed out after 40 ms/);
+        assert.doesNotMatch(err.message, /killed by/);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - t0 < 2_000, 'ignoring SIGTERM did not hang the bound');
   });
 });

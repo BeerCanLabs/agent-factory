@@ -211,6 +211,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/config/export', privilege: 'config.export', role: 'admin' },
   { method: 'GET', path: '/api/v1/identity-links', privilege: 'identity.links.read', role: 'admin' },
   { method: 'PUT', path: '/api/v1/identity-links/discord/1', privilege: 'identity.links.set', role: 'admin', body: { actor: 'token:x' } },
+  { method: 'PUT', path: '/api/v1/identity-links/slack/U1', privilege: 'identity.links.set', role: 'admin', body: { principalName: 'Dale' } },
   { method: 'DELETE', path: '/api/v1/identity-links/discord/1', privilege: 'identity.links.set', role: 'admin' },
   { method: 'GET', path: '/api/v1/config/export?agent=castle', privilege: 'config.export.agent', role: 'admin' },
   { method: 'PUT', path: '/api/v1/agents/nope/owners', privilege: 'agents.owners.set', role: 'admin', body: {} },
@@ -506,6 +507,23 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       assert.deepEqual(ok.body, { status: 'ok' });
       assert.equal((await call(p, 'GET', '/api/v1/agents', 'none')).status, 404);
       assert.equal((await call(p, 'POST', '/healthz', 'none')).status, 404);
+    } finally {
+      await new Promise<void>((r) => probe.close(() => r()));
+    }
+  });
+
+  it('GAP-288: the probe answers 503 "starting" until the factory is ready, then 200', async () => {
+    const { createProbeServer } = await import('./app.js');
+    let ready = false;
+    const probe = createProbeServer(() => ready);
+    const p = await listen(probe);
+    try {
+      const early = await call(p, 'GET', '/healthz', 'none');
+      assert.equal(early.status, 503);
+      assert.deepEqual(early.body, { status: 'starting' });
+      assert.equal((await call(p, 'GET', '/api/v1/agents', 'none')).status, 404, 'still nothing else while starting');
+      ready = true;
+      assert.equal((await call(p, 'GET', '/healthz', 'none')).status, 200);
     } finally {
       await new Promise<void>((r) => probe.close(() => r()));
     }

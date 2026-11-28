@@ -2,8 +2,8 @@ import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createGatekeeperIngress, type ApprovalAdapter, type ApprovalPrompt } from './index.js';
 import { createGatekeeperIngressHttp } from './http.js';
-import { createDiscordClient } from './discord.js';
-import { WakeRefusedError, UnauthorizedCallerError, wakeBody, wakeFailure } from './wake.js';
+import { createDiscordClient, discordRequester } from './discord.js';
+import { createWakePath } from './wake.js';
 import { initialPresence } from './presence.js';
 import { installGracefulShutdown } from '../shutdown.js';
 
@@ -53,43 +53,16 @@ const approvals: ApprovalAdapter = {
   },
 };
 
+/** One wake path for every head: a second head calls this same path with its own requester, never a second wake service. */
+const wakePath = createWakePath({ factoryUrl: FACTORY_URL, token: FACTORY_TOKEN });
+
 const door = createGatekeeperIngress({
   approvals,
   discordFactory: createDiscordClient,
   providers: providersFromEnv(),
-  wake: async (agentId, msg) => {
-    const res = await fetch(`${FACTORY_URL}/api/v1/agents/${encodeURIComponent(agentId)}/wake`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(FACTORY_TOKEN ? { Authorization: `Bearer ${FACTORY_TOKEN}` } : {}),
-      },
-      body: wakeBody(msg),
-    });
-    if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
-    const body = (await res.json().catch(() => ({}))) as { runId?: unknown };
-    return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
-  },
-  handoff: async (msg) => {
-    const res = await fetch(`${FACTORY_URL}/api/v1/agents/${encodeURIComponent(msg.agentId)}/conversation`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(FACTORY_TOKEN ? { Authorization: `Bearer ${FACTORY_TOKEN}` } : {}),
-      },
-      body: JSON.stringify({
-        input: msg,
-        ...(msg.authorId ? { requestedBy: { provider: 'discord', id: msg.authorId } } : {}),
-      }),
-    });
-    if (res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { runId?: unknown; woke?: unknown };
-      return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
-    }
-    const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
-    if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError) throw failure;
-    console.error(`[gatekeeper-ingress] handoff ${msg.agentId} ${res.status}`);
-  },
+  // Discord is the first adapter on the shared wake path: it only says who wrote.
+  wake: (agentId, msg) => wakePath.wake(agentId, msg, discordRequester(msg)),
+  handoff: (msg) => wakePath.handoff(msg.agentId, msg, discordRequester(msg)),
 });
 
 let isReconciling = false;

@@ -98,7 +98,7 @@ import { handleSubscriptionWindows } from './subscription-windows.js';
 import { getSubscriptionCaps } from './subscription-caps.js';
 import { handleCredentials } from './credentials.js';
 import { githubAppSecretNames, handleGitHubAppSetup } from './github-app-setup.js';
-import { ownerApps } from './github-app-owners.js';
+import { deliveryOwner, ownerApp, ownerApps } from './github-app-owners.js';
 import { handleGitHubAppInstall } from './github-app-install.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
@@ -157,7 +157,7 @@ import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { handleSpend, type Treasury } from './spend.js';
 import { sanitizeOutputWithProvenance } from './provenance.js';
 import { decisionDelivery, handleDecisionHolds, holdDecider, parseCapUsd } from './decision-holds.js';
-import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, type FleetStateStore } from './fleet-state.js';
+import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, wireDeployLockRelease, type FleetStateStore } from './fleet-state.js';
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
@@ -304,6 +304,8 @@ export type FactoryState = {
   githubWebBase?: string;
   /** #501: how long the gatekeeper-egress's GitHub App token route waits for a mint. Default 8 s; tests shorten it. */
   githubAppTokenDeadlineMs?: number;
+  /** #505, GAP-269: how long a single-flight secret read or GitHub App mint may hold its slot before release. Default 75 s (>56 s worst legitimate mint); tests shorten it. */
+  singleFlightReleaseMs?: number;
   /** Discord API origin for bot setup (E5.2). Defaults to discord.com; tests point it at a fake. */
   discordApiBase?: string;
   schedules?: ScheduleStore;
@@ -3502,6 +3504,8 @@ export function createFactoryServer(state: FactoryState): http.Server {
   wireSubscriptionRuntime(state);
   // #481: a helper's end wakes its parent agent (and the wakes a previous control plane owed are finished).
   wireHelperWakes(state);
+  // #487: a deploy whose holding run has ended releases its lock. Once here, and again only when a run ends. No timer.
+  wireDeployLockRelease(state);
   // #493: finish a fleet-resumed fan-out a previous control plane did not.
   void resumeFleetWakes(state).catch((err) => console.warn('[control-plane] could not resume fleet-resumed wakes:', err));
   // SK1: copy registered packages still only on the local volume into the configured store, then follow in-flight checks.
@@ -4145,6 +4149,17 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (viaApp && !delivery) {
       json(res, 400, { error: 'missing_delivery_id', message: 'a GitHub App delivery carries X-GitHub-Delivery' });
       return;
+    }
+    // #523 R2: after a migrate the original app can stay installed on the owner, so each event arrives through both
+    // apps. The owner's own app is the one that counts: a delivery verified by the original app for a repo whose owner
+    // has its own app starts nothing, and is ledgered as a duplicate (the original app is not that owner's app).
+    if (viaApp && viaOwner === undefined) {
+      const forOwner = deliveryOwner(input);
+      if (forOwner && ownerApp(state, agent.id, forOwner)) {
+        state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'WEBHOOK_DUPLICATE', actor: `webhook:${agent.id}`, ...(delivery ? { requestId: delivery } : {}) });
+        json(res, 200, { ok: true, ignored: true, duplicate: true, reason: `${forOwner} has its own GitHub App for this agent; the original app's delivery is a duplicate` });
+        return;
+      }
     }
     const adopted = (skill: string) => (agent.skillIds ?? []).includes(skill) || (state.configs?.current(agent.id)?.skills ?? []).some((sk) => sk.id === skill);
     const isConductor = adopted(CONDUCTOR_SKILL);
@@ -6947,12 +6962,12 @@ function healthBody(state: FactoryState, started: number) {
 /**
  * S16 (D22): the private probe listener for ALB/ECS health checks. It answers GET /healthz with `{status:'ok'}` only and
  * 404 for everything else, so it leaks nothing even when reachable. Bind it to a port the security group opens only to
- * the load balancer.
+ * the load balancer. `isReady` (default: always) keeps it answering 503 `{status:'starting'}` until the factory serves.
  */
-export function createProbeServer(): http.Server {
+export function createProbeServer(isReady: () => boolean = () => true): http.Server {
   return http.createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
-    if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
+    if (req.method === 'GET' && path === '/healthz') return isReady() ? json(res, 200, { status: 'ok' }) : json(res, 503, { status: 'starting' });
     return json(res, 404, { error: 'not_found' });
   });
 }

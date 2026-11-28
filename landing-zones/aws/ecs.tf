@@ -169,6 +169,10 @@ resource "aws_ecs_service" "control_plane" {
   # (6bf03d0 flipped this to 100/200 under the same comment; conformance now fails if it changes.)
   deployment_minimum_healthy_percent = 0
   deployment_maximum_percent         = 100
+  # The old task is stopped first (LG1), so the new one waits for the ledger lease, loads configuration and only then listens
+  # on the probe port (about 60 to 100 s before the fast start, GAP-288). Without a grace period the ALB's 3 failed probes (90 s) can stop it before it is up
+  # (28 Nov 2026: b94d9b8 rolled twice and failed ELB health checks; the same image served traffic in between).
+  health_check_grace_period_seconds = 600
   network_configuration {
     subnets          = aws_subnet.service[*].id
     security_groups  = [aws_security_group.control_plane.id]
