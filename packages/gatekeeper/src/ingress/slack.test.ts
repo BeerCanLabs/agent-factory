@@ -450,7 +450,7 @@ describe('Slack engagement head HTTP integration (signed webhook -> shared wake 
     ingressServer = createGatekeeperIngressHttp(
       door,
       bearerAuth([{ name: 'control-plane', token: 'presence-token', roles: ['operator'] }]),
-      slack,
+      { slack },
     );
     await new Promise<void>((r) => ingressServer.listen(0, '127.0.0.1', r));
     const iAddr = ingressServer.address();

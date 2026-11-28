@@ -990,8 +990,33 @@ export async function routeEvents(state: PropertyManagerState, event: { type: st
   }
 }
 
+const RECONCILE_STATUS_CONCURRENCY = 6;
+
 /** Poll runtimes whose tasks outlive this process; finish runs whose tasks stopped. */
 export async function reconcileRuns(state: PropertyManagerState): Promise<void> {
+  // Status calls are independent of one another (each is a describe on a different task), so ask for them together, a few
+  // at a time, rather than one after the other: on the AWS CLI each costs seconds, and start-up waits on the sum.
+  type TaskNow = Awaited<ReturnType<NonNullable<typeof state.runtime.status>>>;
+  type Polled = { s: TaskNow } | { err: unknown };
+  const polled = new Map<string, Promise<Polled>>();
+  let inFlight = 0;
+  const waiting: Array<() => void> = [];
+  const limited = async (call: () => Promise<TaskNow>): Promise<Polled> => {
+    while (inFlight >= RECONCILE_STATUS_CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve));
+    inFlight++;
+    try {
+      return { s: await call() };
+    } catch (err) {
+      return { err };
+    } finally {
+      inFlight--;
+      waiting.shift()?.();
+    }
+  };
+  for (const r of state.runs.list({ active: true })) {
+    if (r.state === 'QUEUED' || startsInFlight.has(r.runId) || !state.runtime.status || !r.taskHandle) continue;
+    polled.set(r.runId, limited(() => state.runtime.status!(r.taskHandle!)));
+  }
   for (const run of state.runs.list({ active: true })) {
     if (run.state === 'QUEUED' || startsInFlight.has(run.runId)) continue;
     if (!state.runtime.status || !run.taskHandle) {
@@ -1004,7 +1029,9 @@ export async function reconcileRuns(state: PropertyManagerState): Promise<void> 
     // pass. Only a describe that answers without the task counts toward "task lost".
     let s: Awaited<ReturnType<NonNullable<typeof state.runtime.status>>>;
     try {
-      s = await state.runtime.status(run.taskHandle);
+      const got = await (polled.get(run.runId) ?? limited(() => state.runtime.status!(run.taskHandle!)));
+      if ('err' in got) throw got.err;
+      s = got.s;
     } catch (err) {
       console.warn(`[reconciler] status for run ${run.runId} failed; retrying next pass:`, err instanceof Error ? err.message.slice(0, 200) : err);
       continue;

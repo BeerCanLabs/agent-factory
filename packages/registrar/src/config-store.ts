@@ -12,7 +12,7 @@
  * Backends are provider-neutral behind `ConfigBackend`:
  *   - a directory (local, Compose): `<dir>/<agentId>/<n>.json` plus `<dir>/<agentId>/current.json`
  *   - an S3 bucket with versioning (AWS): the same layout under `s3://bucket/prefix/`, through the AWS CLI (no SDK in
- *     the kernel, GAP-014); bucket versioning gives point-in-time restore (R1).
+ *     the kernel, GAP-014; the deployment may inject an SDK reader for the start-up read); bucket versioning gives point-in-time restore (R1).
  *
  * The Registrar holds the store, its backends and the content hash. The control plane's side (the agent's configuration
  * built from its state, the ledger rows, orphan pruning and the routes) is in `packages/control-plane/src/config-store.ts`.
@@ -21,8 +21,9 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import type { S3ObjectReader } from '@beercanlabs/factory-ledger';
 import type { AgentSettings } from './agent-settings.js';
 
 /** A filesystem-safe UTC timestamp for archive folders: `2026-10-01T12-00-00-000Z`. */
@@ -168,6 +169,19 @@ function pointer(record: ConfigRecord): string {
 }
 
 /** Every `<agentId>/<n>.json` under a directory. A record whose hash does not match its content is reported. */
+/** One version file's record, checked against the agent and version its name carries. */
+function parseRecord(agentId: string, name: string, text: string): ConfigRecord {
+  const m = name.match(VERSION_FILE);
+  const record = JSON.parse(text) as ConfigRecord;
+  if (!m || record.agentId !== agentId || record.version !== Number(m[1])) {
+    throw new Error(`configuration ${agentId}/${name} names ${record.agentId} version ${record.version}`);
+  }
+  if (configHash(record) !== record.hash) {
+    console.warn(`[control-plane] configuration ${agentId}/${name}: content does not match its hash ${record.hash}`);
+  }
+  return record;
+}
+
 function readTree(dir: string): ConfigRecord[] {
   if (!existsSync(dir)) return [];
   const out: ConfigRecord[] = [];
@@ -180,18 +194,24 @@ function readTree(dir: string): ConfigRecord[] {
       continue;
     }
     for (const name of names) {
-      const m = name.match(VERSION_FILE);
-      if (!m) continue;
-      const record = JSON.parse(readFileSync(join(dir, agentId, name), 'utf8')) as ConfigRecord;
-      if (record.agentId !== agentId || record.version !== Number(m[1])) {
-        throw new Error(`configuration ${agentId}/${name} names ${record.agentId} version ${record.version}`);
-      }
-      if (configHash(record) !== record.hash) {
-        console.warn(`[control-plane] configuration ${agentId}/${name}: content does not match its hash ${record.hash}`);
-      }
-      out.push(record);
+      if (!VERSION_FILE.test(name)) continue;
+      out.push(parseRecord(agentId, name, readFileSync(join(dir, agentId, name), 'utf8')));
     }
   }
+  return out;
+}
+
+/** Runs `fn` over `items` with at most `limit` in flight; results keep the order of `items`. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
   return out;
 }
 
@@ -247,8 +267,18 @@ export class S3ConfigBackend implements ConfigBackend {
   private readonly cli: AwsCli;
   private readonly maxAttempts: number;
   private readonly retryDelayMs: number;
+  private readonly reader?: S3ObjectReader;
+  private readonly cacheFile?: string;
 
-  constructor(uri: string, cli?: AwsCli, options?: { maxAttempts?: number; retryDelayMs?: number }) {
+  /**
+   * `reader`: an injected SDK reader. Loading then lists the prefix and reads the versions in parallel, with no CLI process.
+   * `options.cacheFile`: a local file (the persistent data volume) holding the version files already read, each with the
+   * ETag it had. A version is immutable, so a start reads from S3 only the objects whose ETag is new or changed; S3 stays
+   * the source of truth (the listing decides what exists) and the cache is rewritten when it differs.
+   */
+  constructor(uri: string, cli?: AwsCli, options?: { maxAttempts?: number; retryDelayMs?: number; cacheFile?: string }, reader?: S3ObjectReader) {
+    this.reader = reader;
+    this.cacheFile = options?.cacheFile;
     const m = uri.match(/^s3:\/\/([^/]+)\/?(.*)$/);
     if (!m) throw new Error(`not an s3:// uri: ${uri}`);
     this.bucket = m[1];
@@ -264,9 +294,77 @@ export class S3ConfigBackend implements ConfigBackend {
       });
   }
 
+  private readCache(): Map<string, { etag: string; text: string }> {
+    const out = new Map<string, { etag: string; text: string }>();
+    if (!this.cacheFile) return out;
+    try {
+      const raw = JSON.parse(readFileSync(this.cacheFile, 'utf8')) as { v?: number; bucket?: string; prefix?: string; objects?: Record<string, { etag?: string; text?: string }> };
+      if (raw.v !== 1 || raw.bucket !== this.bucket || raw.prefix !== this.prefix) return out;
+      for (const [key, o] of Object.entries(raw.objects ?? {})) if (typeof o?.etag === 'string' && typeof o.text === 'string') out.set(key, { etag: o.etag, text: o.text });
+    } catch {
+      // No cache, or one that cannot be read: everything is read from S3.
+    }
+    return out;
+  }
+
+  private writeCache(objects: Map<string, { etag: string; text: string }>): void {
+    if (!this.cacheFile) return;
+    try {
+      mkdirSync(dirname(this.cacheFile), { recursive: true });
+      const tmp = `${this.cacheFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ v: 1, bucket: this.bucket, prefix: this.prefix, objects: Object.fromEntries(objects) }));
+      renameSync(tmp, this.cacheFile);
+    } catch (err) {
+      console.warn(`[control-plane] configuration cache not written: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /** Version files only (`<agent>/<n>.json`); the current pointers are not needed to rebuild the store. */
+  private async loadAllWithReader(reader: S3ObjectReader): Promise<ConfigRecord[]> {
+    const listed = reader.listObjects
+      ? await reader.listObjects(this.bucket, this.prefix)
+      : (await reader.listKeys(this.bucket, this.prefix)).map((key) => ({ key, etag: undefined as string | undefined }));
+    const wanted = listed.flatMap((o) => {
+      if (!o.key.startsWith(this.prefix)) return [];
+      const parts = o.key.slice(this.prefix.length).split('/');
+      return parts.length === 2 && AGENT_ID.test(parts[0]) && VERSION_FILE.test(parts[1]) ? [{ ...o, agentId: parts[0], name: parts[1] }] : [];
+    });
+    const cached = this.cacheFile ? this.readCache() : new Map<string, { etag: string; text: string }>();
+    const fresh = new Map<string, { etag: string; text: string }>();
+    const records = await mapLimit(wanted, 32, async (o) => {
+      const hit = o.etag ? cached.get(o.key) : undefined;
+      if (hit && hit.etag === o.etag) {
+        try {
+          const record = parseRecord(o.agentId, o.name, hit.text);
+          fresh.set(o.key, hit);
+          return record;
+        } catch {
+          // A damaged cache entry is read again from S3.
+        }
+      }
+      const text = await reader.getText(this.bucket, o.key);
+      const record = parseRecord(o.agentId, o.name, text);
+      if (o.etag) fresh.set(o.key, { etag: o.etag, text });
+      return record;
+    });
+    if (this.cacheFile && (fresh.size !== cached.size || [...fresh].some(([k, v]) => cached.get(k)?.etag !== v.etag))) this.writeCache(fresh);
+    return records;
+  }
+
   async loadAll(): Promise<ConfigRecord[]> {
     let lastErr: unknown;
     for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+      if (this.reader) {
+        try {
+          return await this.loadAllWithReader(this.reader);
+        } catch (err) {
+          lastErr = err;
+          if (attempt < this.maxAttempts && this.retryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs * 2 ** (attempt - 1)));
+          }
+          continue;
+        }
+      }
       const dir = mkdtempSync(join(tmpdir(), 'config-store-'));
       try {
         await this.cli(['s3', 'sync', `s3://${this.bucket}/${this.prefix}`, dir, '--only-show-errors', '--no-progress']);
@@ -488,10 +586,10 @@ export class GcsConfigBackend implements ConfigBackend {
 }
 
 /** `FACTORY_CONFIG_STORE_URI`: `s3://bucket/prefix`, `gs://bucket/prefix`, `gcs://bucket/prefix`, `file:///path` or a plain path. Unset: `fallbackDir`. */
-export function configBackendFromEnv(uri: string | undefined, fallbackDir: string, cli?: AwsCli): ConfigBackend {
+export function configBackendFromEnv(uri: string | undefined, fallbackDir: string, cli?: AwsCli, s3Reader?: S3ObjectReader, cacheFile?: string): ConfigBackend {
   const u = uri?.trim();
   if (!u) return new FileConfigBackend(fallbackDir);
-  if (u.startsWith('s3://')) return new S3ConfigBackend(u, cli);
+  if (u.startsWith('s3://')) return new S3ConfigBackend(u, cli, cacheFile ? { cacheFile } : undefined, s3Reader);
   if (u.startsWith('gs://') || u.startsWith('gcs://')) return new GcsConfigBackend(u);
   if (u.startsWith('file://')) return new FileConfigBackend(u.slice('file://'.length));
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) throw new Error(`FACTORY_CONFIG_STORE_URI must be s3://, gs://, gcs://, file:// or a path, got ${u}`);

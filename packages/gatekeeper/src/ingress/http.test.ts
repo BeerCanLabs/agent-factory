@@ -158,4 +158,8 @@ describe('gatekeeper-ingress http', () => {
   it('returns 404 for Slack events when no Slack adapter is mounted', async () => {
     assert.equal(await call(port, '/api/v1/slack/events/echo-agent', 'POST', undefined, { type: 'url_verification', challenge: 'c' }), 404);
   });
+
+  it('returns 404 on GitHub Issues webhook path when no GitHub Issues adapter is configured', async () => {
+    assert.equal(await call(port, '/api/v1/github/issues/echo-agent', 'POST', undefined, {}), 404);
+  });
 });

@@ -9,11 +9,11 @@ import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { createFactoryServer, handleRunMcp, type FactoryState } from './app.js';
-import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
+import { MemoryRunStore, finishRun, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { FleetStateStore, FLEET_STATUSES, OPS_STATES, auditFleetStateLoad, effectiveOf, opsStep, resumeFleetWakes, sanitizeReason, setFleetOpsState } from './fleet-state.js';
+import { FleetStateStore, FLEET_STATUSES, OPS_STATES, auditFleetStateLoad, effectiveOf, opsStep, releaseStaleDeployLock, resumeFleetWakes, sanitizeReason, setFleetOpsState } from './fleet-state.js';
 import { handleMcp } from './mcp.js';
 
 const VIEWER = 'viewer-fleet-state-e2e';
@@ -299,7 +299,19 @@ describe('GAP-268 fleet ops state', { concurrency: false }, () => {
       assert.deepEqual([view.reason, view.ops.reason, view.ops.by], ['maintenance ok', 'deployed ok', 'ops-leader ok'], who);
     }
     assert.equal(state.fleetState.opsIssue, undefined, 'a valid record is not repaired or audited');
+    assert.equal((await read()).ops.at, null, 'ops.at that is not a timestamp reads as null');
     assert.equal(readFileSync(f, 'utf8'), stored, 'the file is not rewritten on load');
+    const iso = '2026-11-16T10:17:09.000Z';
+    const kept = JSON.stringify({ status: 'running', coder_app_ready: true, reason: null, ops: { state: 'idle', by: 'ops-leader', at: iso, reason: null, runId: null } });
+    writeFileSync(f, kept);
+    assert.equal(new FleetStateStore(f).get().ops?.at, iso, 'an ISO timestamp is kept');
+    assert.equal(readFileSync(f, 'utf8'), kept);
+    for (const bad of ['then', 'a\u202et', '2026-13-40T00:00:00Z', '2026-11-16']) {
+      writeFileSync(f, JSON.stringify({ status: 'running', coder_app_ready: true, reason: null, ops: { state: 'idle', by: 'x', at: bad, reason: null } }));
+      const raw = readFileSync(f, 'utf8');
+      assert.equal(new FleetStateStore(f).get().ops?.at, null, bad);
+      assert.equal(readFileSync(f, 'utf8'), raw, 'a bad ops.at does not rewrite the file');
+    }
     writeFileSync(f, JSON.stringify({ status: 'running', coder_app_ready: true, reason: 7, ops: { state: 'idle', by: { x: 1 }, at: null, reason: ['x'] } }));
     const odd = new FleetStateStore(f).get();
     assert.deepEqual([odd.reason, odd.ops?.reason, odd.ops?.by], [null, null, null], 'not text reads as null');
@@ -657,6 +669,94 @@ describe('GAP-268 fleet ops state', { concurrency: false }, () => {
       assert.ok(same.ok && same.ops?.runId === 'r2' && same.ops.deployId === 'p@abc' && same.ops.reason === null && same.takenFrom === 'r1');
       assert.deepEqual(opsStep(prior, 'prod-testing', 'r2', 'x', undefined, { deployId: 'p@abc' }), { ok: false, error: 'not_the_deploying_run' });
       assert.deepEqual(opsStep(prior, 'deploying', 'r2', 'x', undefined, { takeover: true, deployId: 'p@abc', holderLive: true }), { ok: false, error: 'deploy_in_progress' });
+    });
+  });
+
+  describe('#487: the holding run ending releases the deploy lock', () => {
+    const released = () => rows('FLEET_OPS_LOCK_RELEASED');
+
+    it('DONE, FAILED, and CANCELLED each release to rolled-back, are ledgered, and a new deploy is not deploy_in_progress', async () => {
+      for (const terminal of ['DONE', 'FAILED', 'CANCELLED'] as const) {
+        await admin({ status: 'running', ops: null, force: true });
+        const holder = await runOf('ops-leader');
+        assert.equal((await ops(holder.token, { state: 'deploying', reason: 'v1', deployId: 'p@abc' })).status, 200);
+        const before = released().length;
+        await finishRun(state, holder.run.runId, terminal, { actor: 'test' });
+        const view = await read();
+        assert.deepEqual(
+          { state: view.ops.state, runId: view.ops.runId, deployId: view.ops.deployId, by: view.ops.by, effective: view.effective, live: view.ops.runLive },
+          { state: 'rolled-back', runId: holder.run.runId, deployId: 'p@abc', by: 'system:run-ended:ops-leader:deploying', effective: 'deploy-freeze', live: false },
+          terminal,
+        );
+        assert.match(view.ops.reason, new RegExp(`ended \\(${terminal}\\)`));
+        const row = released().slice(before);
+        assert.deepEqual(row.map((e) => [e.actor, e.runId, e.mcpName]), [['system:run-ended', holder.run.runId, `fleet-ops-release:deploying->rolled-back:${terminal}`]], terminal);
+        const next = await runOf('ops-b');
+        const denied = await ops(next.token, { state: 'deploying' });
+        assert.deepEqual({ status: denied.status, error: denied.body.error }, { status: 409, error: 'rolled_back_requires_admin' }, terminal);
+        assert.notEqual(denied.body.error, 'deploy_in_progress');
+        assert.equal((await admin({ status: 'running', ops: null })).status, 200, 'the holder is not live, so no force');
+        assert.equal((await ops(next.token, { state: 'deploying' })).status, 200, terminal);
+        await ops(next.token, { state: 'idle' });
+      }
+    });
+
+    it('a holder that already closed the deploy, and a run that is not the holder, release nothing', async () => {
+      const holder = await runOf('ops-leader');
+      await ops(holder.token, { state: 'deploying' });
+      await ops(holder.token, { state: 'idle' });
+      const before = released().length;
+      await finishRun(state, holder.run.runId, 'DONE', { actor: 'test' });
+      assert.equal(released().length, before);
+      assert.equal((await read()).ops.state, 'idle');
+      const open = await runOf('ops-leader');
+      await ops(open.token, { state: 'deploying' });
+      const other = await runOf('coder');
+      await finishRun(state, other.run.runId, 'FAILED', { actor: 'test' });
+      assert.equal((await read()).ops.state, 'deploying');
+      assert.equal((await read()).ops.runId, open.run.runId);
+      assert.equal(released().length, before);
+    });
+
+    it('a missing holder and an already-ended holder are released at the start-up check, and a new deploy is not stuck', async () => {
+      const prior = state.fleetState!.get();
+      state.fleetState!.set({ ...prior, ops: { state: 'prod-testing', by: 'ops-leader', at: new Date().toISOString(), reason: 'smoke', runId: 'run-missing', deployId: 'p@abc' } });
+      const before = released().length;
+      assert.equal(releaseStaleDeployLock(state), true);
+      assert.equal(releaseStaleDeployLock(state), false, 'a second check does not ledger again');
+      const view = await read();
+      assert.deepEqual({ state: view.ops.state, by: view.ops.by, effective: view.effective }, { state: 'rolled-back', by: 'system:run-ended:ops-leader:prod-testing', effective: 'deploy-freeze' });
+      assert.match(view.ops.reason, /ended \(missing\)/);
+      assert.equal(released().at(-1)?.mcpName, 'fleet-ops-release:prod-testing->rolled-back:missing');
+      assert.equal(released().length, before + 1);
+      const next = await runOf('ops-b');
+      assert.equal((await ops(next.token, { state: 'deploying' })).body.error, 'rolled_back_requires_admin');
+      await admin({ status: 'running', ops: null });
+
+      const holder = await runOf('ops-leader');
+      await ops(holder.token, { state: 'deploying', deployId: 'p@abc' });
+      state.runs.update(holder.run.runId, { state: 'DONE' });
+      assert.equal((await read()).ops.state, 'deploying', 'marking the run ended without finishRun leaves the lock');
+      assert.equal(releaseStaleDeployLock(state), true);
+      assert.equal((await read()).ops.state, 'rolled-back');
+      assert.match(released().at(-1)?.mcpName ?? '', /->rolled-back:DONE$/);
+      assert.notEqual((await ops(next.token, { state: 'deploying' })).body.error, 'deploy_in_progress');
+    });
+
+    it('a #482 takeover still continues the same deploy after the release', async () => {
+      const r1 = await runOf('ops-leader');
+      await ops(r1.token, { state: 'deploying', deployId: 'p@abc', reason: 'v1' });
+      await ops(r1.token, { state: 'prod-testing' });
+      await finishRun(state, r1.run.runId, 'TIMED_OUT', { actor: 'test' });
+      assert.equal((await read()).ops.by, 'system:run-ended:ops-leader:prod-testing');
+      const r2 = await runOf('ops-leader');
+      const out = await ops(r2.token, { state: 'prod-testing', takeover: true, deployId: 'p@abc', reason: 'smoke' });
+      assert.deepEqual({ status: out.status, runId: out.body.ops.runId, state: out.body.ops.state, deployId: out.body.ops.deployId }, { status: 200, runId: r2.run.runId, state: 'prod-testing', deployId: 'p@abc' });
+      assert.match(rows('FLEET_OPS_LOCK_TAKEOVER').at(-1)?.mcpName ?? '', new RegExp(`${r1.run.runId}->${r2.run.runId}`));
+      const other = await runOf('ops-b');
+      await finishRun(state, r2.run.runId, 'DONE', { actor: 'test' });
+      await expect409(other.token, { state: 'idle', takeover: true, deployId: 'p@abc' }, 'not_the_deploying_run');
+      await ops((await runOf('ops-leader')).token, { state: 'idle', takeover: true, deployId: 'p@abc' });
     });
   });
 });
