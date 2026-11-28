@@ -13,10 +13,10 @@ export {
   toLedgerEvent,
 } from './sanitize.js';
 export { FileCheckpointSink, S3CheckpointSink, GcsCheckpointSink, checkpointSinkFromEnv, hydrateLedgerFromSink } from './checkpoints.js';
-export type { Checkpoint, CheckpointRef, CheckpointSink, GcsCheckpointOptions } from './checkpoints.js';
+export type { Checkpoint, CheckpointRef, CheckpointSink, GcsCheckpointOptions, S3ObjectReader } from './checkpoints.js';
 export { LedgerLease, LeaseHeldError, type LeaseRecord } from './lease.js';
 export { archiveAndStartSegment, readSegment, segmentGenesis, segmentWormUri, type SegmentRecord } from './segment.js';
-import type { CheckpointSink } from './checkpoints.js';
+import type { CheckpointRef, CheckpointSink } from './checkpoints.js';
 
 /** A stored row: the sanitized event plus its position and hash in the chain. */
 export type ChainedEvent = LedgerEvent & { seq: number; prevHash: string; hash: string };
@@ -303,8 +303,9 @@ export class Checkpointer {
     private readonly sink: CheckpointSink,
   ) {}
 
-  async init(): Promise<void> {
-    const refs = await this.sink.list();
+  /** `anchors`: the sink's listing, when the caller already has it (start-up lists the sink once, not twice). */
+  async init(anchors?: CheckpointRef[]): Promise<void> {
+    const refs = anchors ?? (await this.sink.list());
     this.lastSeq = refs.reduce((m, r) => Math.max(m, r.toSeq), 0);
   }
 
