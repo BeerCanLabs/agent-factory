@@ -17,6 +17,20 @@ export type Checkpoint = {
 
 export type CheckpointRef = { toSeq: number; hash: string };
 
+/**
+ * Read-side S3 access, injected by the deployment (the control plane passes one built on the AWS SDK). The kernel holds no
+ * cloud SDK (GAP-014); without a reader it falls back to the AWS CLI, which costs seconds of Python start-up per call on a
+ * small Fargate task.
+ */
+export type S3ObjectReader = {
+  /** Every key under `prefix`, across pages. */
+  listKeys(bucket: string, prefix: string): Promise<string[]>;
+  /** Every object under `prefix` with its ETag, across pages (an object's ETag changes when its content does). */
+  listObjects?(bucket: string, prefix: string): Promise<Array<{ key: string; etag?: string }>>;
+  /** The object's body as UTF-8 text. */
+  getText(bucket: string, key: string): Promise<string>;
+};
+
 export type CheckpointSink = {
   write(c: Checkpoint): Promise<void>;
   list(): Promise<CheckpointRef[]>;
@@ -106,7 +120,10 @@ export class S3CheckpointSink implements CheckpointSink {
   private readonly prefix: string;
   private readonly cli: AwsCli;
 
-  constructor(uri: string, private readonly retentionDays: number, cli?: AwsCli) {
+  private readonly reader?: S3ObjectReader;
+
+  constructor(uri: string, private readonly retentionDays: number, cli?: AwsCli, reader?: S3ObjectReader) {
+    this.reader = reader;
     const m = uri.match(/^s3:\/\/([^/]+)\/?(.*)$/);
     if (!m) throw new Error(`not an s3:// uri: ${uri}`);
     this.bucket = m[1];
@@ -148,6 +165,13 @@ export class S3CheckpointSink implements CheckpointSink {
 
   async list(): Promise<CheckpointRef[]> {
     const refs: CheckpointRef[] = [];
+    if (this.reader) {
+      for (const key of await this.reader.listKeys(this.bucket, `${this.prefix}ckpt-`)) {
+        const r = parseKey(key);
+        if (r) refs.push(r);
+      }
+      return refs.sort((a, b) => a.toSeq - b.toSeq);
+    }
     let token: string | undefined;
     do {
       const out = JSON.parse(
@@ -321,10 +345,10 @@ export class GcsCheckpointSink implements CheckpointSink {
   }
 }
 
-export function checkpointSinkFromEnv(env: NodeJS.ProcessEnv = process.env): CheckpointSink | undefined {
+export function checkpointSinkFromEnv(env: NodeJS.ProcessEnv = process.env, s3Reader?: S3ObjectReader): CheckpointSink | undefined {
   const uri = env.FACTORY_LEDGER_WORM_URI;
   if (!uri) return undefined;
-  if (uri.startsWith('s3://')) return new S3CheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'));
+  if (uri.startsWith('s3://')) return new S3CheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'), undefined, s3Reader);
   if (uri.startsWith('gcs://') || uri.startsWith('gs://')) return new GcsCheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'));
   if (uri.startsWith('file://')) return new FileCheckpointSink(uri.slice('file://'.length));
   throw new Error(`FACTORY_LEDGER_WORM_URI must be s3://, gcs://, gs:// or file://, got ${uri}`);

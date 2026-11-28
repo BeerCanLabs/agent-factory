@@ -1,6 +1,16 @@
 import { Client, GatewayIntentBits, Partials, Events, ActivityType } from 'discord.js';
 import type { DiscordClient, Conversation, Presence, AgentActivity } from './index.js';
-import { wakeRefusedText, unauthorizedCallerText } from './wake.js';
+import { wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
+
+/**
+ * The Discord adapter's part of the shared wake path (wake.ts): the provider it speaks for, and who wrote, as Discord
+ * verified it (the message author's id). Everything else a wake needs is the same for every head.
+ */
+export const DISCORD_PROVIDER = 'discord';
+
+export function discordRequester(msg: unknown): WakeRequester | undefined {
+  return wakeRequester(DISCORD_PROVIDER, (msg as { authorId?: unknown } | undefined)?.authorId);
+}
 
 interface StandbySession {
   messageId: string;
