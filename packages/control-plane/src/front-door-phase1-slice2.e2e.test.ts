@@ -190,7 +190,11 @@ describe('front-door Phase 1 Slice 2: JWT access tokens', { concurrency: false }
     assert.equal('d' in ((jwks.body.keys as object[])[0] as object), false);
 
     const parts = String(tokens.access_token).split('.');
-    const tampered = `${parts[0]}.${parts[1]}.${parts[2]!.slice(0, -2)}aa`;
+    // ES256 signatures are 64 bytes (86 base64url chars); the last char carries
+    // only 2 bits, so rewriting the suffix can decode to the same 64 bytes.
+    const raw = Buffer.from(parts[2]!, 'base64url');
+    raw[0] ^= 0xff;
+    const tampered = `${parts[0]}.${parts[1]}.${raw.toString('base64url')}`;
     const bad = await call('/api/v1/whoami', { authorization: `Bearer ${tampered}` });
     assert.equal(bad.status, 401);
     assert.equal(bad.body.error, 'invalid_token');
