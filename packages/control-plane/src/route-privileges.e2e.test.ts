@@ -512,6 +512,23 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('GAP-288: the probe answers 503 "starting" until the factory is ready, then 200', async () => {
+    const { createProbeServer } = await import('./app.js');
+    let ready = false;
+    const probe = createProbeServer(() => ready);
+    const p = await listen(probe);
+    try {
+      const early = await call(p, 'GET', '/healthz', 'none');
+      assert.equal(early.status, 503);
+      assert.deepEqual(early.body, { status: 'starting' });
+      assert.equal((await call(p, 'GET', '/api/v1/agents', 'none')).status, 404, 'still nothing else while starting');
+      ready = true;
+      assert.equal((await call(p, 'GET', '/healthz', 'none')).status, 200);
+    } finally {
+      await new Promise<void>((r) => probe.close(() => r()));
+    }
+  });
+
   it('public routes and the OAuth callback answer every credential alike, and whoami needs only a verified principal', async () => {
     for (const path of ['/ui', '/login', '/api/v1/auth/oidc/start', '/api/v1/auth/oidc/callback', '/api/v1/connections/p/callback', '/api/v1/keymaster/github-app/callback']) {
       for (const cred of CREDENTIALS) {

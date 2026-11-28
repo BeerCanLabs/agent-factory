@@ -2,7 +2,7 @@ import { isDeploying, recoverInterruptedDeploys } from './apply.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Checkpointer, FileLedger, LedgerLease, LeaseHeldError, archiveAndStartSegment, checkpointSinkFromEnv, hydrateLedgerFromSink, readSegment, secretValuesFromEnv, segmentWormUri } from '@beercanlabs/factory-ledger';
+import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, archiveAndStartSegment, checkpointSinkFromEnv, hydrateLedgerFromSink, readSegment, secretValuesFromEnv, segmentWormUri } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases } from '@beercanlabs/factory-auth';
 import {
@@ -16,6 +16,7 @@ import {
   VersionedConfigStore,
 } from '@beercanlabs/factory-registrar';
 import { createFactoryServer, createProbeServer, FactoryState, relinkVendorModels } from './app.js';
+import { sdkS3Reader } from './aws/s3-reader.js';
 import { DeliveryLog } from './github-webhooks.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { activeRun, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, RunTokens, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
@@ -73,6 +74,29 @@ const DATA_DIR = dirname(LEDGER_PATH);
 const RUNS_DIR = process.env.FACTORY_RUNS_DIR || join(DATA_DIR, 'runs');
 const REGISTRY_DIR = process.env.FACTORY_REGISTRY_DIR || join(DATA_DIR, 'registry');
 
+// GAP-288 (fast start): where start-up time goes is logged, and the slow reads are not left to the AWS CLI.
+const startupMarks: string[] = [];
+const startupMark = (phase: string) => startupMarks.push(`${phase} ${Math.round(process.uptime() * 1000)}ms`);
+startupMark('imports');
+// The probe port answers 503 "starting" from the first moment and 200 once the main port listens, so the load balancer
+// sees a refusal with a reason instead of a closed port, and never a healthy answer before the factory can serve.
+let factoryReady = false;
+const PROBE_PORT = parseInt(process.env.FACTORY_INTERNAL_HEALTH_PORT ?? '', 10);
+const probeEnabled = Number.isInteger(PROBE_PORT) && PROBE_PORT > 0 && PROBE_PORT !== PORT;
+if (probeEnabled) {
+  createProbeServer(() => factoryReady).listen(PROBE_PORT, '0.0.0.0', () => console.log(`[control-plane] health probe listener on :${PROBE_PORT} (503 until ready)`));
+}
+// S3 reads at start-up go over one SDK client (the kernel packages shell out to the AWS CLI otherwise: a Python start per call).
+const s3Reader = [process.env.FACTORY_CONFIG_STORE_URI, process.env.FACTORY_LEDGER_WORM_URI].some((u) => u?.startsWith('s3://')) ? sdkS3Reader() : undefined;
+// The configuration store is read-only to open and independent of the ledger: read it while the ledger is verified.
+const configOpening = (async () => {
+  try {
+    return { store: await VersionedConfigStore.open(configBackendFromEnv(process.env.FACTORY_CONFIG_STORE_URI, join(DATA_DIR, 'config'), undefined, s3Reader, join(DATA_DIR, 'config-cache.json'))) };
+  } catch (err) {
+    return { err };
+  }
+})();
+
 function defaultPolicy() {
   if (!process.env.FACTORY_DEFAULT_POLICY) return undefined;
   const checked = validatePolicy(JSON.parse(process.env.FACTORY_DEFAULT_POLICY));
@@ -110,6 +134,7 @@ ledgerLease.keepAlive();
 // Release on every exit (including refusals below) so the next start need not wait out the TTL. Only frees our own lease.
 process.on('exit', () => ledgerLease.release());
 console.log(`[control-plane] ledger lease held by ${ledgerLease.holder}`);
+startupMark('lease');
 
 const inspector = createInspector();
 // LG2: each segment has its own genesis and its own write-once checkpoint prefix.
@@ -117,7 +142,7 @@ const inspector = createInspector();
 // restore any missing rows from the write-once checkpoint sink before opening and verifying FileLedger.
 {
   const bootSegment = readSegment(LEDGER_PATH);
-  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, bootSegment) });
+  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, bootSegment) }, s3Reader);
   if (bootSink) {
     try {
       const hydrated = await hydrateLedgerFromSink(LEDGER_PATH, bootSink);
@@ -132,13 +157,16 @@ const inspector = createInspector();
 const openSegment = () => {
   const segment = readSegment(LEDGER_PATH);
   const store = new FileLedger(LEDGER_PATH, { secrets: () => secretValues, genesis: segment?.genesis });
-  const sink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, segment) });
+  const sink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, segment) }, s3Reader);
   return { segment, store, sink };
 };
 let opened = openSegment();
+let ledgerAnchors: CheckpointRef[] | undefined;
 {
   // Never append on top of a chain that no longer verifies: that would launder the tampering.
-  const check = opened.store.verify(opened.sink ? await opened.sink.list() : []);
+  // The anchors are listed once: the checkpointer starts from the same listing unless recovery opens a new segment.
+  ledgerAnchors = opened.sink ? await opened.sink.list() : [];
+  const check = opened.store.verify(ledgerAnchors);
   if (!check.ok) {
     const recoverSeq = process.env.FACTORY_LEDGER_RECOVER_SEQ;
     const reason = process.env.FACTORY_LEDGER_RECOVER_REASON ?? '';
@@ -150,12 +178,14 @@ let opened = openSegment();
     }
     const record = archiveAndStartSegment(LEDGER_PATH, { failedAtSeq: check.firstBadSeq, failure: check.reason, reason });
     opened = openSegment();
+    ledgerAnchors = undefined;
     opened.store.append({ agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', actor: 'system:ledger', payloadSha256: record.genesis });
     console.warn(`[control-plane] ledger segment ${record.previous.segment} archived unchanged as ${record.previous.archive} (sha256 ${record.previous.archiveSha256}); recording continues in segment ${record.segment}`);
   } else if (process.env.FACTORY_LEDGER_RECOVER_SEQ) {
     console.warn('[control-plane] FACTORY_LEDGER_RECOVER_SEQ is set but the ledger verifies; ignoring it (remove the setting)');
   }
 }
+startupMark('ledger-verified');
 const ledger = inspector.tapLedger(opened.store);
 const ledgerSink = opened.sink;
 
@@ -393,12 +423,10 @@ state.metrics = factoryMetrics(telemetry.meter, () => state.runs.list({ active: 
 // §6.14 SK3, §6.13 R1: the deployment configuration store is read once here and written only on change; API reads are
 // served from memory. If it cannot be read, the factory runs as before without it (the API reports it unavailable)
 // rather than starting empty and re-numbering versions that already exist.
-try {
-  const backend = configBackendFromEnv(process.env.FACTORY_CONFIG_STORE_URI, join(DATA_DIR, 'config'));
-  state.configs = await VersionedConfigStore.open(backend);
-} catch (err) {
-  console.error(`[control-plane] configuration store unavailable: ${err instanceof Error ? err.message : String(err)}`);
-}
+const configOpened = await configOpening;
+if ('store' in configOpened) state.configs = configOpened.store;
+else console.error(`[control-plane] configuration store unavailable: ${configOpened.err instanceof Error ? configOpened.err.message : String(configOpened.err)}`);
+startupMark('config-store');
 // GAP-060: archive policies and remove configuration records of ids that are not agents, before migration can copy
 // them. Refused (nothing touched) unless the registry was read in full and the known agents look complete.
 try {
@@ -432,12 +460,14 @@ try {
   if (relinked.length) console.log(`[control-plane] vendor models re-linked to their vendor: ${relinked.join(', ')}`);
   syncPlatformCredentials(state);
   console.log(`[control-plane] systems store: ${state.systems.list().length} systems available`);
+  startupMark('systems');
 } catch (err) {
   console.error(`[control-plane] systems store initialization failed: ${err instanceof Error ? err.message : String(err)}`);
 }
 
 recoverInterruptedDeploys(state);
 await reconcileRuns(state);
+startupMark('reconciled');
 // GAP-263: re-scope existing agent roles. In the background; it never throws. It retires nothing when the registry
 // may be incomplete (the same guard as pruneOrphans), and re-checks membership right before each retire, so an agent
 // registered, re-created or mid-deploy meanwhile keeps its role.
@@ -476,7 +506,7 @@ if (state.runtime.status) {
 
 if (ledgerSink) {
   const checkpointer = new Checkpointer(ledger, ledgerSink);
-  await checkpointer.init();
+  await checkpointer.init(ledgerAnchors);
   const every = parseInt(process.env.FACTORY_LEDGER_CHECKPOINT_SECONDS || '300', 10) * 1000;
   const ship = () =>
     checkpointer.flush().catch((err) => console.error(`[control-plane] ledger checkpoint failed: ${err instanceof Error ? err.message : String(err)}`));
@@ -536,12 +566,11 @@ attachEventStream(server, state, inspector);
 startQueuePollers(state.agents.values(), (id, o) => createRun(state, id, o));
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[control-plane] listening on :${PORT} with ${state.agents.size} cartridges`);
+  // S16 (D22): load balancers and container health checks probe the private port opened at the top; healthy from here on.
+  factoryReady = true;
+  startupMark('listening');
+  console.log(`[control-plane] startup (ms since process start): ${startupMarks.join(', ')}`);
 });
-// S16 (D22): load balancers and container health checks probe this private port; the main port's health needs a key.
-const PROBE_PORT = parseInt(process.env.FACTORY_INTERNAL_HEALTH_PORT ?? '', 10);
-if (Number.isInteger(PROBE_PORT) && PROBE_PORT > 0 && PROBE_PORT !== PORT) {
-  createProbeServer().listen(PROBE_PORT, '0.0.0.0', () => console.log(`[control-plane] health probe listener on :${PROBE_PORT}`));
-}
 
 if (process.env.FACTORY_CRON !== '0') {
   createTimekeeper({

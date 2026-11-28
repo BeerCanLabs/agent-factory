@@ -186,7 +186,7 @@ describe('GitHub Apps per owner', { concurrency: false }, () => {
     const r = await fetch(`http://127.0.0.1:${port}/hooks/flow`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-github-event': event, 'x-github-delivery': delivery, 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` }, body });
     return { status: r.status, body: (await r.json()) as Record<string, any> };
   };
-  const labeled = (sender: string, n: number) => ({ action: 'labeled', label: { name: 'sdlc:plan' }, sender: { login: sender }, repository: { full_name: 'getdraft/draftsman' }, issue: { number: n, labels: [] } });
+  const labeled = (sender: string, n: number, repo = 'getdraft/draftsman') => ({ action: 'labeled', label: { name: 'sdlc:plan' }, sender: { login: sender }, repository: { full_name: repo, owner: { login: repo.split('/')[0] } }, issue: { number: n, labels: [] } });
 
   it('a webhook from any of the agent\'s apps verifies, and the verifying app\'s slug is the agent\'s self', async () => {
     const ownSelf = await hook('issues', '55555555-aaaa-bbbb-cccc-000000000001', labeled('flow-getdraft[bot]', 1), OWNER_SECRET);
@@ -206,7 +206,8 @@ describe('GitHub Apps per owner', { concurrency: false }, () => {
     assert.equal(userViaOwner.body.ignored, true, 'so is the dsackr app\'s (case-insensitive)');
     const ownerViaLegacy = await hook('issues', '55555555-aaaa-bbbb-cccc-000000000013', labeled('flow-getdraft[bot]', 13), LEGACY_SECRET);
     assert.equal(ownerViaLegacy.body.ignored, true, 'and the getdraft app\'s label, delivered by the original app');
-    const stranger = await hook('issues', '55555555-aaaa-bbbb-cccc-000000000014', labeled('flow-other[bot]', 14), LEGACY_SECRET);
+    // The original app delivers for an owner with no app of its own (#523 R2 ignores it for an owner that has one).
+    const stranger = await hook('issues', '55555555-aaaa-bbbb-cccc-000000000014', labeled('flow-other[bot]', 14, 'unmigrated/repo'), LEGACY_SECRET);
     assert.equal(stranger.status, 202, 'another bot is not self');
   });
 
@@ -277,5 +278,127 @@ describe('GitHub Apps per owner', { concurrency: false }, () => {
     assert.equal(record().orgs.some((o: string) => o.toLowerCase() === 'beercanlabs'), false, 'moved off the original app');
     assert.equal(record().owners.beercanlabs.type, 'org');
     assert.equal((await token('BeerCanLabs')).body.accessToken, 'ghs_inst1_app7200', 'now minted from its own app');
+  });
+
+  const write = (rec: unknown) => writeFileSync(join(dir, 'github-apps', 'flow.json'), JSON.stringify(rec));
+  const noOrgToken = () => post('/api/v1/gatekeeper-egress/github-app/token', EGRESS, { runId, agentId: 'flow' });
+
+  it('#523 R1: migrating the last original-app org records it as the default, so a call with no org is not ambiguous', async () => {
+    const saved = record();
+    try {
+      // Two owner apps already, and the original app serves only BeerCanLabs: migrating it leaves no original-app org.
+      write({ orgs: ['BeerCanLabs'], owners: { getdraft: { type: 'org' }, dsackr: { type: 'user' } } });
+      nextApp = { id: 7300, slug: 'flow-bcl-own-2', webhook_secret: 'example-default-webhook-secret-00000', owner: { login: 'BeerCanLabs', type: 'Organization' } }; // secret-scan:allow
+      const s = await start({ owner: 'BeerCanLabs', ownerType: 'org', migrate: true, replace: true });
+      assert.equal(s.status, 200, JSON.stringify(s.body));
+      assert.equal((await cb(s.body.state, 'default-owner')).status, 200);
+      assert.deepEqual(record().orgs, []);
+      assert.equal(record().defaultOwner, 'beercanlabs', 'the migrated owner is recorded as the default');
+      const r = await noOrgToken();
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(r.body.org, 'beercanlabs');
+      assert.equal(r.body.accessToken, 'ghs_inst1_app7300', 'minted from the migrated owner\'s own app');
+      assert.equal((await token('getdraft')).status, 200, 'an explicit owner is unaffected');
+    } finally {
+      write(saved);
+    }
+  });
+
+  it('#523 R1: without a recorded default, three owner apps and no original-app org are still ambiguous; a default owner without an app is ignored', async () => {
+    const saved = record();
+    try {
+      const owners = { getdraft: { type: 'org' }, dsackr: { type: 'user' }, beercanlabs: { type: 'org' } };
+      write({ orgs: [], owners });
+      assert.equal((await noOrgToken()).body.error, 'org_ambiguous');
+      write({ orgs: [], owners, defaultOwner: 'gone-owner' });
+      assert.equal((await noOrgToken()).body.error, 'org_ambiguous', 'a default that has no app of its own is not used');
+      write({ orgs: [], owners, defaultOwner: 'GetDraft' });
+      assert.equal((await noOrgToken()).body.org, 'getdraft', 'a configured default owner is used (case-insensitive)');
+      // An original-app org still wins over the recorded default: the default only fills in when none is left.
+      write({ orgs: ['BeerCanLabs'], owners: { getdraft: { type: 'org' } }, defaultOwner: 'getdraft' });
+      assert.equal((await noOrgToken()).body.org, 'BeerCanLabs');
+    } finally {
+      write(saved);
+    }
+  });
+
+  it('#523 R1: a migrate that leaves another original-app org records no default', async () => {
+    const saved = record();
+    try {
+      write({ orgs: ['BeerCanLabs', 'other-org'], owners: { getdraft: { type: 'org' } } });
+      nextApp = { id: 7301, slug: 'flow-bcl-own-3', webhook_secret: 'example-nodefault-webhook-secret-0000', owner: { login: 'BeerCanLabs', type: 'Organization' } }; // secret-scan:allow
+      const s = await start({ owner: 'BeerCanLabs', ownerType: 'org', migrate: true, replace: true });
+      assert.equal((await cb(s.body.state, 'no-default')).status, 200);
+      assert.deepEqual(record().orgs, ['other-org']);
+      assert.equal(record().defaultOwner, undefined);
+    } finally {
+      write(saved);
+    }
+  });
+
+  it('#523 R2: one event arriving through both apps of a migrated owner starts exactly one run; the original app\'s delivery is ledgered as a duplicate', async () => {
+    const saved = record();
+    try {
+      write({ orgs: [], owners: { getdraft: { type: 'org' } } });
+      const ledgerBefore = (state.ledger as MemoryLedger).query().filter((e: any) => e.action === 'WEBHOOK_DUPLICATE').length;
+      const viaOwner = await hook('issues', '66666666-aaaa-bbbb-cccc-000000000001', labeled('dale', 21), OWNER_SECRET);
+      assert.equal(viaOwner.status, 202, JSON.stringify(viaOwner.body));
+      assert.ok(viaOwner.body.runId, 'the owner app\'s delivery starts the run');
+      const viaLegacy = await hook('issues', '66666666-aaaa-bbbb-cccc-000000000002', labeled('dale', 21), LEGACY_SECRET);
+      assert.equal(viaLegacy.status, 200);
+      assert.equal(viaLegacy.body.duplicate, true);
+      assert.equal(viaLegacy.body.ignored, true);
+      assert.equal(viaLegacy.body.runId, undefined, 'no second run');
+      const dups = (state.ledger as MemoryLedger).query().filter((e: any) => e.action === 'WEBHOOK_DUPLICATE');
+      assert.equal(dups.length, ledgerBefore + 1);
+      const last: any = dups[dups.length - 1];
+      assert.equal(last.requestId, '66666666-aaaa-bbbb-cccc-000000000002');
+      assert.equal(last.actor, 'webhook:flow');
+      // The same holds whichever order the two deliveries arrive in, and for any event the original app sends.
+      const first = await hook('issues', '66666666-aaaa-bbbb-cccc-000000000003', labeled('dale', 22), LEGACY_SECRET);
+      assert.equal(first.body.duplicate, true);
+      assert.equal((await hook('issues', '66666666-aaaa-bbbb-cccc-000000000004', labeled('dale', 22), OWNER_SECRET)).status, 202);
+    } finally {
+      write(saved);
+    }
+  });
+
+  it('#523 R2: the original app is still the one that counts for an owner with no app of its own, and when the payload names no repository', async () => {
+    const saved = record();
+    try {
+      write({ orgs: ['unmigrated'], owners: { getdraft: { type: 'org' } } });
+      const own = await hook('issues', '77777777-aaaa-bbbb-cccc-000000000001', labeled('dale', 31, 'unmigrated/repo'), LEGACY_SECRET);
+      assert.equal(own.status, 202, 'no owner app for unmigrated: the original app\'s delivery wakes the agent as before');
+      const noRepo = await hook('issues', '77777777-aaaa-bbbb-cccc-000000000002', { action: 'labeled', sender: { login: 'dale' } }, LEGACY_SECRET);
+      assert.equal(noRepo.body.duplicate, undefined, 'an event with no repository is not a superseded delivery');
+      assert.equal(noRepo.body.reason, 'no repository');
+    } finally {
+      write(saved);
+    }
+  });
+
+  it('#523: the overlap check runs again at the callback: an owner the original app serves is not stored without migrate', async () => {
+    const saved = record();
+    try {
+      // Start while the owner is free, then the admin chooses it for the original app before GitHub redirects back.
+      write({ orgs: [], owners: {} });
+      nextApp = { id: 7400, slug: 'flow-late', webhook_secret: 'example-late-webhook-secret-0000000', owner: { login: 'late-owner', type: 'Organization' } }; // secret-scan:allow
+      const s = await start({ owner: 'late-owner', ownerType: 'org' });
+      assert.equal(s.status, 200, JSON.stringify(s.body));
+      write({ orgs: ['late-owner'], owners: {} });
+      const before = new Map(stored);
+      const r = await cb(s.body.state, 'late');
+      assert.equal(r.status, 409);
+      assert.match(await r.text(), /Nothing was stored/);
+      assert.deepEqual(new Map(stored), before, 'no secret written');
+      assert.equal(record().owners['late-owner'], undefined, 'no owner recorded');
+      assert.ok((state.ledger as MemoryLedger).query().some((e: any) => e.action === 'GITHUB_APP_OVERLAP_REFUSED'), 'the refusal is ledgered');
+      // With migrate it is allowed, as at the start.
+      const m = await start({ owner: 'late-owner', ownerType: 'org', migrate: true });
+      assert.equal((await cb(m.body.state, 'late-migrate')).status, 200);
+      assert.equal(record().owners['late-owner'].type, 'org');
+    } finally {
+      write(saved);
+    }
   });
 });
