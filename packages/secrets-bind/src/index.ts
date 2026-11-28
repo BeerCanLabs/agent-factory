@@ -94,14 +94,17 @@ export function fileProvider(filePath: string): SecretProvider {
 
 /**
  * #501, #505, K6: a secret store call that has not settled by then fails, so a stuck call cannot hang its caller.
- * The same bound covers every call, including `put` during setup (#506). Only the timer below may call a call a
- * timeout. A process killed by a signal is reported by `runBounded` as a kill, never as a timeout.
+ * The same bound covers every call, including `put` during setup (#506). Only this call's own timer may call a call a
+ * timeout. A process killed by some other signal is reported by `runBounded` as a kill.
  */
 export const SECRET_CALL_TIMEOUT_MS = 10_000;
+/** After SIGTERM, how long `runBounded` waits before SIGKILL. A child that ignores SIGTERM cannot hang the caller. */
+const RUN_BOUNDED_KILL_GRACE_MS = 100;
 
 /**
- * #506: run a command. "Timed out" is said only when this call's own timer fired and the process then died from
- * that timer's signal. Any other signal, including SIGKILL from the OOM killer or an operator, is a kill.
+ * #506: run a command. "Timed out" is said only when this call's own timer fired. SIGTERM is sent first. If the
+ * child is still alive after a short grace, it is SIGKILL'd and that kill is still a timeout. A signal that arrives
+ * before the timer, including SIGKILL from the OOM killer or an operator, is a kill.
  */
 export function runBounded(file: string, args: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -109,25 +112,35 @@ export function runBounded(file: string, args: string[], timeoutMs: number): Pro
     let out = '';
     let err = '';
     let timedOut = false;
+    let escalated = false;
     let settled = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGTERM');
-    }, timeoutMs);
-    child.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
-    child.stderr?.on('data', (c: Buffer) => { err += c.toString(); });
+    let grace: ReturnType<typeof setTimeout> | undefined;
     const finish = (error?: Error, value?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       if (error) reject(error);
       else resolve(value ?? '');
     };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      grace = setTimeout(() => {
+        escalated = true;
+        child.kill('SIGKILL');
+        finish(new Error(`${file} timed out after ${timeoutMs} ms`));
+      }, RUN_BOUNDED_KILL_GRACE_MS);
+      grace.unref?.();
+      child.kill('SIGTERM');
+    }, timeoutMs);
+    child.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
+    child.stderr?.on('data', (c: Buffer) => { err += c.toString(); });
     child.on('error', (e) => finish(e));
     child.on('close', (code, signal) => {
       if (code === 0 && !signal) return finish(undefined, out);
-      // A signal that is not this call's own timeout is a kill, even if the timer has also fired.
-      if (signal && !(timedOut && signal === 'SIGTERM')) return finish(new Error(`${file} killed by ${signal}`));
+      // A SIGKILL this call sent after SIGTERM was ignored is still the timeout. Any other signal is a kill.
+      const ownTimeout = timedOut && (signal === 'SIGTERM' || (escalated && signal === 'SIGKILL'));
+      if (signal && !ownTimeout) return finish(new Error(`${file} killed by ${signal}`));
       if (timedOut) return finish(new Error(`${file} timed out after ${timeoutMs} ms`));
       const line = err.split('\n').find((l) => l.trim());
       finish(new Error(line || `${file} exit ${code}`));

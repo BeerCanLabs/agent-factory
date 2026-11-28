@@ -343,4 +343,18 @@ describe('bindSecrets', () => {
       },
     );
   });
+
+  it('#506: a child that ignores SIGTERM still ends, and that end is a timeout', async () => {
+    const t0 = Date.now();
+    await assert.rejects(
+      runBounded(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], 40),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /timed out after 40 ms/);
+        assert.doesNotMatch(err.message, /killed by/);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - t0 < 2_000, 'ignoring SIGTERM did not hang the bound');
+  });
 });
