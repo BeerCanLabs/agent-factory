@@ -283,8 +283,8 @@ describe('Slack identity mapping & adapter unit tests', () => {
       { agentId: 'donna', name: 'Donna', signingSecretRef: 'SLACK_TEST_SIGNING_KEY', botTokenRef: 'SLACK_TEST_BOT_AUTH' },
     ]);
 
-    const raw = slackMention({ user: 'U_STRANGER' });
-    const rUnauth = await slack.handleSignedRequest({ agentId: 'donna', rawBody: raw, headers: sign(raw) });
+    const rawUnauth = slackMention({ user: 'U_STRANGER', ts: '1730000000.000100' });
+    const rUnauth = await slack.handleSignedRequest({ agentId: 'donna', rawBody: rawUnauth, headers: sign(rawUnauth) });
     assert.equal(rUnauth.status, 200);
     assert.deepEqual(rUnauth.body, { ok: false, refused: 'unauthorized_caller' });
     assert.equal(slack.presence('donna'), 'offline');
@@ -292,12 +292,104 @@ describe('Slack identity mapping & adapter unit tests', () => {
     assert.match(replies[0].text, /not authorized/i);
 
     mode = 'budget';
-    const rBudget = await slack.handleSignedRequest({ agentId: 'donna', rawBody: raw, headers: sign(raw) });
+    const rawBudget = slackMention({ user: 'U_STRANGER', ts: '1730000000.000101' });
+    const rBudget = await slack.handleSignedRequest({ agentId: 'donna', rawBody: rawBudget, headers: sign(rawBudget) });
     assert.equal(rBudget.status, 200);
     assert.deepEqual(rBudget.body, { ok: false, refused: 'budget_exceeded', window: 'perDay' });
     assert.equal(slack.presence('donna'), 'offline');
     assert.equal(replies.length, 2);
     assert.match(replies[1].text, /daily budget/i);
+  });
+
+  it('deduplicates Slack retries (event_id) during an in-flight wake and dual app_mention + message.im deliveries', async () => {
+    let wakeCalls = 0;
+    let releaseWake!: () => void;
+    const wakeGate = new Promise<void>((r) => {
+      releaseWake = r;
+    });
+    const wakePath: WakePath = {
+      async wake() {
+        wakeCalls += 1;
+        await wakeGate;
+        return { runId: 'run-dedupe', woke: true };
+      },
+      async handoff() {
+        throw new Error('duplicate must not hand off');
+      },
+      deliver(agentId, msg, requester, state) {
+        return state.asleep ? this.wake(agentId, msg, requester) : this.handoff(agentId, msg, requester);
+      },
+    };
+    const slack = createSlackAdapter({
+      wakePath,
+      providers: [envProvider({ SLACK_TEST_SIGNING_KEY: TEST_SIGNING_KEY })],
+      nowSeconds: () => FIXED_NOW,
+    });
+    await slack.reconcile([{ agentId: 'donna', name: 'Donna', signingSecretRef: 'SLACK_TEST_SIGNING_KEY' }]);
+
+    // 1. In-flight Slack 3s retry with the same event_id
+    const firstRaw = JSON.stringify({
+      type: 'event_callback',
+      event_id: 'Ev_RETRY_1',
+      event: { type: 'app_mention', user: 'U_DALE_01', channel: 'D_DM_01', ts: '1730000005.000100', text: '<@U_BOT> hi' },
+    });
+    const p1 = slack.handleSignedRequest({ agentId: 'donna', rawBody: firstRaw, headers: sign(firstRaw) });
+    const rRetry = await slack.handleSignedRequest({ agentId: 'donna', rawBody: firstRaw, headers: sign(firstRaw) });
+    assert.equal(rRetry.status, 200);
+    assert.deepEqual(rRetry.body, { ok: true, duplicate: true });
+
+    // 2. Dual delivery: message.im with a different event_id but same channel + ts
+    const dualRaw = JSON.stringify({
+      type: 'event_callback',
+      event_id: 'Ev_DUAL_2',
+      event: { type: 'message', channel_type: 'im', user: 'U_DALE_01', channel: 'D_DM_01', ts: '1730000005.000100', text: '<@U_BOT> hi' },
+    });
+    const rDual = await slack.handleSignedRequest({ agentId: 'donna', rawBody: dualRaw, headers: sign(dualRaw) });
+    assert.equal(rDual.status, 200);
+    assert.deepEqual(rDual.body, { ok: true, duplicate: true });
+
+    releaseWake();
+    const rFirst = await p1;
+    assert.equal(rFirst.status, 200);
+    assert.deepEqual(rFirst.body, { ok: true, action: 'woke', runId: 'run-dedupe' });
+    assert.equal(wakeCalls, 1);
+  });
+
+  it('evicts dedupe keys on retryable 502 wake failure so Slack retry can succeed', async () => {
+    let attempt = 0;
+    const wakePath: WakePath = {
+      async wake() {
+        attempt += 1;
+        if (attempt === 1) throw new Error('transient network error');
+        return { runId: 'run-retry-ok', woke: true };
+      },
+      async handoff() {
+        return undefined;
+      },
+      deliver(agentId, msg, requester, state) {
+        return state.asleep ? this.wake(agentId, msg, requester) : this.handoff(agentId, msg, requester);
+      },
+    };
+    const slack = createSlackAdapter({
+      wakePath,
+      providers: [envProvider({ SLACK_TEST_SIGNING_KEY: TEST_SIGNING_KEY })],
+      nowSeconds: () => FIXED_NOW,
+    });
+    await slack.reconcile([{ agentId: 'donna', name: 'Donna', signingSecretRef: 'SLACK_TEST_SIGNING_KEY' }]);
+
+    const raw = JSON.stringify({
+      type: 'event_callback',
+      event_id: 'Ev_TRANSIENT_1',
+      event: { type: 'app_mention', user: 'U_DALE_01', channel: 'C_OPS_01', ts: '1730000006.000100', text: '<@U_BOT> ping' },
+    });
+    const r1 = await slack.handleSignedRequest({ agentId: 'donna', rawBody: raw, headers: sign(raw) });
+    assert.equal(r1.status, 502);
+    assert.equal(slack.presence('donna'), 'offline');
+
+    const r2 = await slack.handleSignedRequest({ agentId: 'donna', rawBody: raw, headers: sign(raw) });
+    assert.equal(r2.status, 200);
+    assert.deepEqual(r2.body, { ok: true, action: 'woke', runId: 'run-retry-ok' });
+    assert.equal(attempt, 2);
   });
 });
 
@@ -387,7 +479,7 @@ describe('Slack engagement head HTTP integration (signed webhook -> shared wake 
     assert.deepEqual(factoryHits[0].body.requestedBy, { provider: 'slack', id: 'U_UNMAPPED' });
 
     // 2. Authorized Slack user -> wakes asleep agent via /wake
-    const wakeRaw = slackMention({ user: 'U_DALE_01' });
+    const wakeRaw = slackMention({ user: 'U_DALE_01', ts: '1730000000.000101' });
     const wakeRes = await fetch(`http://127.0.0.1:${ingressPort}/api/v1/slack/events/donna`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...sign(wakeRaw) },
@@ -426,6 +518,16 @@ describe('Slack engagement head HTTP integration (signed webhook -> shared wake 
       body: dmRaw,
     });
     assert.equal(badRes.status, 401);
+    assert.equal(factoryHits.length, 3);
+
+    // 5. Oversized payload (>256 KB) -> HTTP 413 before touching control plane
+    const oversizedRaw = slackMention({ user: 'U_DALE_01', ts: '1730000009.000100', text: 'x'.repeat(270 * 1024) });
+    const bigRes = await fetch(`http://127.0.0.1:${ingressPort}/api/v1/slack/events/donna`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...sign(oversizedRaw) },
+      body: oversizedRaw,
+    });
+    assert.equal(bigRes.status, 413);
     assert.equal(factoryHits.length, 3);
   });
 });

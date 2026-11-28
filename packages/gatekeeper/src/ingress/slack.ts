@@ -12,6 +12,8 @@ import {
 export const SLACK_PROVIDER = 'slack';
 const MAX_REQUESTER_FIELD = 128;
 const DEFAULT_MAX_SKEW_SECONDS = 300;
+const MAX_DEDUPE_ENTRIES = 2000;
+const SLACK_POST_MESSAGE_TIMEOUT_MS = 5_000;
 const SLACK_POST_MESSAGE_URL = 'https://slack.com/api/chat.postMessage';
 
 /**
@@ -183,6 +185,7 @@ type SlackAgentState = {
 type SlackEventPayload = {
   type?: unknown;
   challenge?: unknown;
+  event_id?: unknown;
   event?: {
     type?: unknown;
     subtype?: unknown;
@@ -221,6 +224,7 @@ async function defaultPostReply(opts: {
       text: opts.text,
       ...(opts.threadTs ? { thread_ts: opts.threadTs } : {}),
     }),
+    signal: AbortSignal.timeout(SLACK_POST_MESSAGE_TIMEOUT_MS),
   });
   if (!res.ok) {
     console.error(`[gatekeeper-ingress:slack] chat.postMessage HTTP ${res.status}`);
@@ -241,6 +245,21 @@ export function createSlackAdapter(opts: {
 }): SlackAdapter {
   const agents = new Map<string, SlackAgentState>();
   const postReply = opts.postReply ?? defaultPostReply;
+  const dedupeTtlSeconds = Math.max(opts.maxSkewSeconds ?? DEFAULT_MAX_SKEW_SECONDS, DEFAULT_MAX_SKEW_SECONDS);
+  // Maps dedupe key (`ev:<agentId>:<event_id>` or `msg:<agentId>:<channel>:<ts>`) -> expiry epoch seconds.
+  const seenEvents = new Map<string, number>();
+
+  const pruneSeen = (nowSec: number) => {
+    for (const [key, expiresAt] of seenEvents) {
+      if (expiresAt <= nowSec) seenEvents.delete(key);
+      else break;
+    }
+    while (seenEvents.size > MAX_DEDUPE_ENTRIES) {
+      const oldest = seenEvents.keys().next().value;
+      if (oldest === undefined) break;
+      seenEvents.delete(oldest);
+    }
+  };
 
   return {
     async reconcile(surfaces) {
@@ -365,6 +384,19 @@ export function createSlackAdapter(opts: {
         direct: isDirectMessage,
       };
 
+      const nowSec = opts.nowSeconds?.() ?? Math.floor(Date.now() / 1000);
+      pruneSeen(nowSec);
+      const dedupeKeys: string[] = [`msg:${agentId}:${ev.channel}:${ev.ts}`];
+      if (typeof payload.event_id === 'string' && payload.event_id) {
+        dedupeKeys.push(`ev:${agentId}:${payload.event_id}`);
+      }
+      if (dedupeKeys.some((k) => (seenEvents.get(k) ?? 0) > nowSec)) {
+        return { status: 200, body: { ok: true, duplicate: true } };
+      }
+      const expiresAt = nowSec + dedupeTtlSeconds;
+      for (const k of dedupeKeys) seenEvents.set(k, expiresAt);
+      pruneSeen(nowSec);
+
       const asleep = state.presence === 'offline';
       if (asleep) state.presence = 'starting';
 
@@ -402,6 +434,8 @@ export function createSlackAdapter(opts: {
           }
           return { status: 200, body: { ok: false, refused: 'budget_exceeded', window: err.window } };
         }
+        // Retryable delivery failure: evict dedupe keys so Slack's retry can succeed.
+        for (const k of dedupeKeys) seenEvents.delete(k);
         console.error(`[gatekeeper-ingress:slack] deliver ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
         return { status: 502, body: { error: 'wake_failed' } };
       }
