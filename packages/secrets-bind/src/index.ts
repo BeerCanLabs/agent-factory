@@ -1,6 +1,5 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { promisify } from 'node:util';
 import {
   CreateSecretCommand,
   DescribeSecretCommand,
@@ -9,8 +8,6 @@ import {
   PutSecretValueCommand,
   SecretsManagerClient,
 } from '@aws-sdk/client-secrets-manager';
-
-const execFileAsync = promisify(execFile);
 
 export type SecretProvider = {
   name: string;
@@ -95,8 +92,48 @@ export function fileProvider(filePath: string): SecretProvider {
   };
 }
 
-/** #501, #505, K6: a secret store call that has not settled by then fails, so a stuck call cannot hang its caller. */
+/**
+ * #501, #505, K6: a secret store call that has not settled by then fails, so a stuck call cannot hang its caller.
+ * The same bound covers every call, including `put` during setup (#506). Only the timer below may call a call a
+ * timeout. A process killed by a signal is reported by `runBounded` as a kill, never as a timeout.
+ */
 export const SECRET_CALL_TIMEOUT_MS = 10_000;
+
+/**
+ * #506: run a command. "Timed out" is said only when this call's own timer fired and the process then died from
+ * that timer's signal. Any other signal, including SIGKILL from the OOM killer or an operator, is a kill.
+ */
+export function runBounded(file: string, args: string[], timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    let timedOut = false;
+    let settled = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, timeoutMs);
+    child.stdout?.on('data', (c: Buffer) => { out += c.toString(); });
+    child.stderr?.on('data', (c: Buffer) => { err += c.toString(); });
+    const finish = (error?: Error, value?: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve(value ?? '');
+    };
+    child.on('error', (e) => finish(e));
+    child.on('close', (code, signal) => {
+      if (code === 0 && !signal) return finish(undefined, out);
+      // A signal that is not this call's own timeout is a kill, even if the timer has also fired.
+      if (signal && !(timedOut && signal === 'SIGTERM')) return finish(new Error(`${file} killed by ${signal}`));
+      if (timedOut) return finish(new Error(`${file} timed out after ${timeoutMs} ms`));
+      const line = err.split('\n').find((l) => l.trim());
+      finish(new Error(line || `${file} exit ${code}`));
+    });
+  });
+}
 
 async function withTimeout<T>(
   timeoutMs: number,
@@ -188,8 +225,10 @@ export function awsSecretsManagerProvider(
   let ownClient: SecretsManagerSend | undefined;
   const sm = (): SecretsManagerSend => client ?? (ownClient ??= new SecretsManagerClient({}) as SecretsManagerSend);
 
-  // Each call is bounded by this provider's own timer. The abort signal cancels a request already on the wire, but
-  // the SDK honours it only in its network step, so the timer alone decides when the call fails.
+  // Each call is bounded by this provider's own timer, including `put` during setup (#506). The SDK starts no
+  // process (K6), so a kill is not relabeled as a timeout: only this timer says "timed out". The abort signal
+  // cancels a request already on the wire, but the SDK honours it only in its network step, so the timer alone
+  // decides when the call fails.
   const call = (command: unknown): Promise<unknown> =>
     withTimeout(timeoutMs, (signal) => sm().send(command, { abortSignal: signal }), 'Secrets Manager call');
 
@@ -289,10 +328,7 @@ export async function getGcpAccessToken(fetchFn: typeof fetch = fetch): Promise<
   } catch {
     // Fall back to gcloud CLI when outside GCE/Cloud Run metadata environment
   }
-  const { stdout } = await execFileAsync('gcloud', ['auth', 'print-access-token'], {
-    encoding: 'utf8',
-    timeout: SECRET_CALL_TIMEOUT_MS,
-  });
+  const stdout = await runBounded('gcloud', ['auth', 'print-access-token'], SECRET_CALL_TIMEOUT_MS);
   return stdout.trim();
 }
 
