@@ -348,4 +348,69 @@ describe('helper-run-ended wakes the parent agent (#481)', { concurrency: false 
     await finishRun(state, helper.runId, 'DONE', { actor: 'test' });
     await settled(() => rowFor(helper.runId).length > 0);
   });
+
+  it('#495: a parent wake whose task fails to start is ledgered failed_to_start, never woken, and is not retried', async () => {
+    reset('reviewer');
+    const parent = await runOf('reviewer');
+    const helper = await spawn(parent);
+    await finishRun(state, parent.runId, 'DONE', { actor: 'test' });
+    const runtime = state.runtime;
+    const start = runtime.start.bind(runtime);
+    runtime.start = async (agent, secrets, ctx) => {
+      if (agent.id === 'reviewer') throw new Error('RunTask failed');
+      return start(agent, secrets, ctx);
+    };
+    try {
+      const before = wakes().length;
+      await finishRun(state, helper.runId, 'DONE', { actor: 'test' });
+      await settled(() => rowFor(helper.runId).length > 0);
+      const row = rowFor(helper.runId).at(-1)!;
+      const failed = state.runs.get(row.runId!)!;
+      assert.equal(failed.state, 'FAILED');
+      assert.equal(failed.startedAt, undefined);
+      assert.equal(row.mcpName, `helper-run-ended:${helper.runId}:DONE:failed_to_start:${failed.runId}`);
+      assert.equal(row.mcpName!.includes('woken'), false);
+      assert.equal(state.helperWakes!.get(helper.runId)?.status, 'refused');
+      assert.equal(wakes().length, before + 1);
+      const n = rowFor(helper.runId).length;
+      await resumeHelperWakes(state);
+      assert.equal((await applyKillSwitch(state, 'reviewer', 'PAUSE', 'test')).status, 200);
+      assert.equal((await applyKillSwitch(state, 'reviewer', 'RESUME', 'test')).status, 200);
+      assert.equal((await call(port, '/api/v1/budget/agents/reviewer', 'PUT', ADMIN, { budgetUsd: { perDay: 1 } })).status, 200);
+      await settled();
+      assert.equal(rowFor(helper.runId).length, n, 'a failed start is final');
+      assert.equal(wakes().length, before + 1);
+      assert.equal(state.helperWakes!.get(helper.runId)?.status, 'refused');
+    } finally {
+      runtime.start = start;
+      reset('reviewer');
+    }
+  });
+
+  it('#495: a restart that finds a parent wake that never started does not call it woken', async () => {
+    reset('reviewer');
+    const parent = await runOf('reviewer');
+    const helper = await spawn(parent);
+    await finishRun(state, parent.runId, 'DONE', { actor: 'test' });
+    const hook = state.onRunEnded;
+    state.onRunEnded = undefined;
+    await finishRun(state, helper.runId, 'DONE', { actor: 'test' });
+    state.onRunEnded = hook;
+    const failed = state.runs.create({
+      agentId: 'reviewer',
+      state: 'FAILED',
+      actor: 'factory:helper-run-ended',
+      trigger: 'helper-run-ended',
+      input: { event: { type: 'helper-run-ended', parentRunId: parent.runId, helperRunId: helper.runId, subagent: 'juror', state: 'DONE' } },
+    } as never);
+    const before = wakes().length;
+    assert.equal(state.helperWakes!.get(helper.runId)?.status, 'pending');
+    await resumeHelperWakes(state);
+    assert.equal(wakes().length, before, 'no second wake');
+    assert.equal(state.helperWakes!.get(helper.runId)?.status, 'refused');
+    const row = rowFor(helper.runId).at(-1)!;
+    assert.equal(row.mcpName, `helper-run-ended:${helper.runId}:DONE:failed_to_start:${failed.runId}`);
+    assert.equal(row.mcpName!.includes('woken'), false);
+    assert.equal(row.runId, failed.runId);
+  });
 });
