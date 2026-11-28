@@ -2,7 +2,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { createGatekeeperIngress, fakeDiscordClient } from './index.js';
-import { WakeRefusedError, UnauthorizedCallerError } from './wake.js';
+import { WakeRefusedError, UnauthorizedCallerError, createWakePath } from './wake.js';
+import { discordRequester } from './discord.js';
 
 describe('gatekeeper-ingress', () => {
   it('stays idle when no Discord token is bound', async () => {
@@ -196,5 +197,66 @@ describe('gatekeeper-ingress', () => {
       { channelId: 'c1', runId: 'run-wake-1', woke: true },
       { channelId: 'c1', runId: 'run-handoff-2', woke: true },
     ]);
+  });
+
+  describe('Discord as the first adapter on the shared wake path', () => {
+    function viaWakePath(answers: Array<{ status: number; body: unknown }>) {
+      const calls: Array<{ url: string; body: any }> = [];
+      const fakeFetch = (async (url: string, init: { body?: string }) => {
+        calls.push({ url, body: init.body ? JSON.parse(init.body) : undefined });
+        const a = answers[Math.min(calls.length - 1, answers.length - 1)];
+        const text = JSON.stringify(a.body);
+        return { ok: a.status < 300, status: a.status, text: async () => text, json: async () => a.body };
+      }) as unknown as typeof fetch;
+      const path = createWakePath({ factoryUrl: 'http://factory', fetch: fakeFetch });
+      const gw = fakeDiscordClient();
+      const door = createGatekeeperIngress({
+        discord: gw,
+        providers: [envProvider({ DISCORD_BOT_TOKEN: 'bot-token' })],
+        wake: (agentId, m) => path.wake(agentId, m, discordRequester(m)),
+        handoff: (m) => path.handoff(m.agentId, m, discordRequester(m)),
+      });
+      return { gw, door, calls };
+    }
+
+    it('a Discord message to a sleeping agent wakes it as the Discord author', async () => {
+      const { gw, door, calls } = viaWakePath([{ status: 200, body: { runId: 'r1' } }]);
+      await door.reconcile([{ agentId: 'echo-agent', secretRef: 'DISCORD_BOT_TOKEN' }]);
+      await door.receive(msg('m1', 'hello'));
+      assert.equal(calls[0].url, 'http://factory/api/v1/agents/echo-agent/wake');
+      assert.deepEqual(calls[0].body.requestedBy, { provider: 'discord', id: 'u1' });
+      assert.equal(gw.presence, 'starting');
+      assert.deepEqual(gw.boundRuns, [{ channelId: 'c1', runId: 'r1', woke: true }]);
+    });
+
+    it('the same budget and authorization refusals reach the channel, and presence goes back to offline', async () => {
+      const over = viaWakePath([{ status: 402, body: { error: 'budget_exceeded', window: 'perDay' } }]);
+      await over.door.reconcile([{ agentId: 'echo-agent', secretRef: 'DISCORD_BOT_TOKEN' }]);
+      await over.door.receive(msg('m1', 'hello'));
+      assert.deepEqual(over.gw.refusals, [{ channelId: 'c1', window: 'perDay', kind: 'wake' }]);
+      assert.equal(over.gw.presence, 'offline');
+
+      const denied = viaWakePath([{ status: 403, body: { error: 'unauthorized_caller' } }]);
+      await denied.door.reconcile([{ agentId: 'echo-agent', secretRef: 'DISCORD_BOT_TOKEN' }]);
+      await denied.door.receive(msg('m1', 'hello'));
+      assert.equal(denied.gw.unauthorizedRefusals.length, 1);
+      assert.equal(denied.gw.presence, 'offline');
+    });
+
+    it('a Discord message to a running agent is handed off as the Discord author', async () => {
+      const { gw, door, calls } = viaWakePath([{ status: 200, body: { runId: 'r2', woke: false } }]);
+      await door.reconcile([{ agentId: 'echo-agent', secretRef: 'DISCORD_BOT_TOKEN' }]);
+      await door.onAgentStarting('echo-agent');
+      await door.receive(msg('m2', 'again'));
+      assert.equal(calls[0].url, 'http://factory/api/v1/agents/echo-agent/conversation');
+      assert.deepEqual(calls[0].body.requestedBy, { provider: 'discord', id: 'u1' });
+      assert.equal(gw.presence, 'starting');
+    });
+
+    it('a message with no Discord author wakes with no requester, as before', () => {
+      assert.equal(discordRequester({ content: 'hi' }), undefined);
+      assert.deepEqual(discordRequester({ authorId: '42' }), { provider: 'discord', id: '42' });
+      assert.equal(discordRequester(undefined), undefined);
+    });
   });
 });
