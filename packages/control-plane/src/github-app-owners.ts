@@ -4,6 +4,7 @@
  * the owners that have one are recorded (not secret) in the agent's `<registryDir>/github-apps/<agentId>.json`:
  *
  *   { "orgs": ["BeerCanLabs"],                                   owners the legacy app was chosen for
+ *     "defaultOwner": "beercanlabs",                            optional: the owner a call with no owner uses once no original-app org is left
  *     "owners": { "getdraft": { "type": "org" }, "dsackr": { "type": "user" } } }   owners with their own app
  *
  * Keys are minted, and webhooks verified, by the owner of the repo a call or delivery is for; an owner without its own
@@ -16,7 +17,7 @@ import type { FactoryState } from './app.js';
 /** A GitHub org or user login (GitHub logins never carry `_`, so `-` -> `_` in secret names cannot collide). */
 export const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 export type OwnerType = 'org' | 'user';
-export type AppRecord = { orgs: string[]; owners: Record<string, { type: OwnerType; at?: string; by?: string }>; [k: string]: unknown };
+export type AppRecord = { orgs: string[]; owners: Record<string, { type: OwnerType; at?: string; by?: string }>; defaultOwner?: string; [k: string]: unknown };
 
 // The record lives beside the registry, as the chosen-orgs file always has (not the Registrar's agent records).
 const appsDir = (s: FactoryState) => (s.registryDir ? join(s.registryDir, 'github-apps') : undefined);
@@ -82,4 +83,29 @@ export function legacyOrgs(state: FactoryState, agentId: string): string[] {
     out.push(o);
   }
   return out;
+}
+
+/**
+ * #523 R1: the owner a call with no owner defaults to when the original app serves no org (every one moved to its own
+ * app), so migrating the last original-app org does not make two or more owner apps ambiguous. It is recorded by the
+ * migrate that emptied the original app's list, or set in the record. Only an owner that still has its own app counts.
+ */
+export function defaultOwner(state: FactoryState, agentId: string): string | undefined {
+  const rec = readAppRecord(state, agentId);
+  const d = typeof rec.defaultOwner === 'string' ? rec.defaultOwner.toLowerCase() : undefined;
+  return d && rec.owners[d] ? d : undefined;
+}
+
+/**
+ * #523 R2: the login of the owner a delivery is for (its repository's owner), or undefined when the payload names no
+ * repository (an org or installation event).
+ */
+export function deliveryOwner(payload: unknown): string | undefined {
+  const repo = payload && typeof payload === 'object' ? (payload as { repository?: unknown }).repository : undefined;
+  if (!repo || typeof repo !== 'object') return undefined;
+  const r = repo as { full_name?: unknown; owner?: unknown };
+  const login = r.owner && typeof r.owner === 'object' ? (r.owner as { login?: unknown }).login : undefined;
+  const fromName = typeof r.full_name === 'string' ? r.full_name.split('/')[0] : undefined;
+  const owner = typeof login === 'string' && login ? login : fromName;
+  return owner && OWNER.test(owner) ? owner.toLowerCase() : undefined;
 }

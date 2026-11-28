@@ -30,9 +30,17 @@ resource "aws_lb_target_group" "control" {
   # by agents, and halted every live run for a lost heartbeat. Agents' long polls retry, so a short drain is enough.
   deregistration_delay = 15
   # S16 (D22): main-port health needs a key; the ALB probes the private listener only it can reach.
+  # GAP-288: healthy after 2 probes 10 s apart (20 s) once the control plane listens, not several probes 30 s apart (the
+  # ALB defaults, a minute or more); the unhealthy window stays 90 s (9 x 10 s), so a busy control plane is no likelier
+  # to be stopped than before.
   health_check {
-    path = "/healthz"
-    port = "8089"
+    path                = "/healthz"
+    port                = "8089"
+    matcher             = "200"
+    interval            = 10
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 9
   }
 }
 

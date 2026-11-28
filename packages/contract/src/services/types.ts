@@ -78,6 +78,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/github-app-setup.ts',
       'packages/control-plane/src/github-app-install.ts',
       'packages/control-plane/src/github-app-owners.ts',
+      'packages/control-plane/src/github-app-names.ts',
       'packages/control-plane/src/discord-app-setup.ts',
       'packages/control-plane/src/app-setup-providers.ts',
     ],
@@ -172,6 +173,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
     owns: [
       'packages/control-plane/src/app.ts',
       'packages/control-plane/src/aws/skill-checker.ts',
+      'packages/control-plane/src/aws/s3-reader.ts',
       'packages/control-plane/src/gcp/skill-checker.ts',
       'packages/control-plane/src/config-store.ts',
       'packages/control-plane/src/agent-settings.ts',
