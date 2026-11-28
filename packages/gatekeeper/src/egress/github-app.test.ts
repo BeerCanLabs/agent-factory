@@ -34,20 +34,27 @@ describe('github route uses the agent GitHub App key (#334)', { concurrency: fal
   let token = '';
   let seq = 0;
   let upStatus = 200;
+  let gate: Promise<void> | undefined;
+  const contexts = new Map<string, RunContext>();
   const control: ControlClient = {
-    async runContext(runId) { return runId === ctx.run.runId ? structuredClone(ctx) : null; },
+    async runContext(runId) {
+      const found = contexts.get(runId);
+      return found ? structuredClone(found) : null;
+    },
     async requestApproval() { return { approvalId: 'unused', state: 'pending' }; },
     async consumeApproval() { return false; },
     async ledger(e) { ledgered.push(String(e.action)); },
     async githubAppToken(req) {
       asked.push(req);
+      const n = asked.length;
+      if (gate) await gate;
       // #501: a slow control plane (cold mint), and one that times out.
-      if (req.agentId === 'slowpoke') { await new Promise((r) => setTimeout(r, 150)); return { ok: true, accessToken: `ghs_slow_${asked.length}`, expiresAt: new Date(Date.now() + 3600_000).toISOString() }; }
+      if (req.agentId === 'slowpoke') { await new Promise((r) => setTimeout(r, 150)); return { ok: true, accessToken: `ghs_slow_${n}`, expiresAt: new Date(Date.now() + 3600_000).toISOString() }; }
       if (req.agentId === 'stalled') throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
       if (req.agentId === 'refused') return { ok: false, status: 504, error: 'github_app_token_slow' };
-      if (req.agentId === 'archie' && req.org?.toLowerCase() === 'beercanlabs') return { ok: true, accessToken: `ghs_app_${asked.length}`, expiresAt: new Date(Date.now() + 3600_000).toISOString() };
+      if (req.agentId === 'archie' && req.org?.toLowerCase() === 'beercanlabs') return { ok: true, accessToken: `ghs_app_${n}`, expiresAt: new Date(Date.now() + 3600_000).toISOString() };
       // GAP-256: no org (a GraphQL call with no hint): the control plane answers with the app's only chosen org.
-      if (req.agentId === 'archie' && req.org === undefined) return { ok: true, accessToken: `ghs_sole_${asked.length}`, expiresAt: new Date(Date.now() + 3600_000).toISOString(), org: 'BeerCanLabs' };
+      if (req.agentId === 'archie' && req.org === undefined) return { ok: true, accessToken: `ghs_sole_${n}`, expiresAt: new Date(Date.now() + 3600_000).toISOString(), org: 'BeerCanLabs' };
       return { ok: false, status: 428, error: 'not_installed' };
     },
   };
@@ -83,6 +90,7 @@ describe('github route uses the agent GitHub App key (#334)', { concurrency: fal
   const as = async (agentId: string, helperOf?: string) => {
     const runId = `app-run-${++seq}`;
     ctx = { run: { runId, agentId, state: 'WORKING', live: true }, agentState: 'WORKING', policy: { routes: ['github', 'github-git'] }, spend: { run: 0, day: 0, month: 0 }, ...(helperOf ? { helperOf } : {}) };
+    contexts.set(runId, ctx);
     token = await tokens.mint({ runId, agentId });
   };
   beforeEach(() => { seen.length = 0; asked.length = 0; ledgered.length = 0; upStatus = 200; });
@@ -96,13 +104,15 @@ describe('github route uses the agent GitHub App key (#334)', { concurrency: fal
     assert.ok(ledgered.includes('GITHUB_APP_KEY_USED'));
   });
 
-  it('the key is cached: a second call does not ask again', async () => {
+  it('#506: each call asks for a fresh token', async () => {
     await as('archie');
     await send(port, 'GET', '/github/repos/BeerCanLabs/agentic-sdlc/pulls', token);
     await send(port, 'GET', '/github/orgs/BeerCanLabs/repos', token);
     assert.equal(seen.length, 2);
     assert.ok(seen.every((x) => /^token ghs_app_/.test(x.auth ?? '')));
-    assert.ok(asked.length <= 1);
+    assert.equal(asked.length, 2);
+    assert.notEqual(seen[0].auth, seen[1].auth);
+    assert.ok(asked.every((a) => a.runId === ctx.run.runId));
   });
 
   it('falls back to the route credential when there is no app, it is not installed, or no org is in the path', async () => {
@@ -140,7 +150,7 @@ describe('github route uses the agent GitHub App key (#334)', { concurrency: fal
     assert.equal(seen.length, 1, 'the write never reached GitHub');
   });
 
-  it('a 401 drops the cached app key so the next call asks again', async () => {
+  it('a 401 does not keep a token: the next call asks again', async () => {
     await as('archie');
     upStatus = 401;
     await send(port, 'GET', '/github/repos/BeerCanLabs/agentic-sdlc', token);
@@ -149,12 +159,37 @@ describe('github route uses the agent GitHub App key (#334)', { concurrency: fal
     await send(port, 'GET', '/github/repos/BeerCanLabs/agentic-sdlc', token);
     assert.equal(asked.length, before + 1);
   });
-  it('#501: concurrent calls of a run share one token request while the control plane mints', async () => {
+  it('#506: concurrent calls of a run each ask, and two runs do not share one request', async () => {
     await as('slowpoke');
     const rs = await Promise.all([1, 2, 3].map(() => send(port, 'GET', '/github/repos/BeerCanLabs/agentic-sdlc', token)));
     assert.deepEqual(rs.map((r) => r.status), [200, 200, 200]);
-    assert.equal(asked.filter((a) => a.agentId === 'slowpoke').length, 1);
-    assert.ok(seen.every((s) => s.auth === 'token ghs_slow_1'), 'every call used the one minted key');
+    assert.equal(asked.filter((a) => a.agentId === 'slowpoke').length, 3);
+    assert.equal(new Set(seen.map((s) => s.auth)).size, 3, 'each call used the key minted for that request');
+
+    await as('archie');
+    const first = { token, runId: ctx.run.runId };
+    await as('archie');
+    const second = { token, runId: ctx.run.runId };
+    let release!: () => void;
+    gate = new Promise<void>((r) => { release = r; });
+    try {
+      const pending = [
+        send(port, 'GET', '/github/repos/BeerCanLabs/agentic-sdlc', first.token),
+        send(port, 'GET', '/github/repos/BeerCanLabs/agentic-sdlc/pulls', second.token),
+      ];
+      const t0 = Date.now();
+      while (asked.filter((a) => a.runId === first.runId || a.runId === second.runId).length < 2) {
+        if (Date.now() - t0 > 2_000) throw new Error('the second run waited behind the first');
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const runs = asked.filter((a) => a.runId === first.runId || a.runId === second.runId).map((a) => a.runId);
+      assert.deepEqual([...runs].sort(), [first.runId, second.runId].sort());
+      release();
+      assert.deepEqual((await Promise.all(pending)).map((r) => r.status), [200, 200]);
+    } finally {
+      release();
+      gate = undefined;
+    }
   });
 
   it('#501: a timed-out or failed token request is logged with the agent, org and elapsed time', async () => {

@@ -157,7 +157,7 @@ import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { handleSpend, type Treasury } from './spend.js';
 import { sanitizeOutputWithProvenance } from './provenance.js';
 import { decisionDelivery, handleDecisionHolds, holdDecider, parseCapUsd } from './decision-holds.js';
-import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, type FleetStateStore } from './fleet-state.js';
+import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, wireDeployLockRelease, type FleetStateStore } from './fleet-state.js';
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
@@ -3504,6 +3504,8 @@ export function createFactoryServer(state: FactoryState): http.Server {
   wireSubscriptionRuntime(state);
   // #481: a helper's end wakes its parent agent (and the wakes a previous control plane owed are finished).
   wireHelperWakes(state);
+  // #487: a deploy whose holding run has ended releases its lock. Once here, and again only when a run ends. No timer.
+  wireDeployLockRelease(state);
   // #493: finish a fleet-resumed fan-out a previous control plane did not.
   void resumeFleetWakes(state).catch((err) => console.warn('[control-plane] could not resume fleet-resumed wakes:', err));
   // SK1: copy registered packages still only on the local volume into the configured store, then follow in-flight checks.
@@ -6960,12 +6962,12 @@ function healthBody(state: FactoryState, started: number) {
 /**
  * S16 (D22): the private probe listener for ALB/ECS health checks. It answers GET /healthz with `{status:'ok'}` only and
  * 404 for everything else, so it leaks nothing even when reachable. Bind it to a port the security group opens only to
- * the load balancer.
+ * the load balancer. `isReady` (default: always) keeps it answering 503 `{status:'starting'}` until the factory serves.
  */
-export function createProbeServer(): http.Server {
+export function createProbeServer(isReady: () => boolean = () => true): http.Server {
   return http.createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
-    if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
+    if (req.method === 'GET' && path === '/healthz') return isReady() ? json(res, 200, { status: 'ok' }) : json(res, 503, { status: 'starting' });
     return json(res, 404, { error: 'not_found' });
   });
 }

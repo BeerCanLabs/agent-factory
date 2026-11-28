@@ -1010,12 +1010,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   const githubAppHosts: Record<string, 'api' | 'git'> = opts.githubAppHosts ?? { 'api.github.com': 'api', 'github.com': 'git' };
-  const appCache = new Map<string, { token: string; expiresAtMs: number; org: string }>();
-  /** #501: one control-plane token request per agent and org at a time; concurrent calls of a run share it. */
-  const appPending = new Map<string, Promise<{ token: string; expiresAtMs: number; org: string } | undefined>>();
   /**
-   * #334: the agent's GitHub App key for this call, formatted like the route's credential, or undefined to fall back.
+   * #334, #506: the agent's GitHub App key for this call, formatted like the route's credential, or undefined to fall back.
    * A helper gets its parent's app key; read-only was already enforced before this, so it can still only read.
+   * Each call asks the control plane with this run's own runId. There is no shared request and no cached token.
    */
   async function githubAppCredential(route: Route, ctx: RunContext, rest: string, graphql?: { req: http.IncomingMessage; raw: Buffer }): Promise<{ header: string; org: string } | undefined> {
     if (!opts.control.githubAppToken) return undefined;
@@ -1023,35 +1021,22 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const org = githubOrgOf(route, rest, graphql);
     if (!org) return undefined;
     const agentId = ctx.helperOf ?? ctx.run.agentId;
-    const key = `${agentId}\u0000${org.toLowerCase()}`;
-    let hit = appCache.get(key);
-    if (!hit || hit.expiresAtMs - 60_000 <= Date.now()) {
-      let pending = appPending.get(key);
-      if (!pending) {
-        const t0 = Date.now();
-        // '*' (a GraphQL call with no org hint) asks without an org: the control plane uses the app's only chosen org.
-        pending = control.githubAppToken({ runId: ctx.run.runId, agentId, ...(org === '*' ? {} : { org }) })
-          .then((r) => {
-            if (!r.ok) {
-              // #501: a refusal used to be silent. 4xx refusals (no app, org not chosen) are routine; log the rest.
-              if (r.status >= 500) console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${r.status} ${r.error} after ${Date.now() - t0} ms; using the route credential`);
-              return undefined;
-            }
-            if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
-            const v = { token: r.accessToken, expiresAtMs: Date.parse(r.expiresAt) || Date.now() + 5 * 60_000, org: org === '*' ? r.org ?? org : org };
-            appCache.set(key, v);
-            return v;
-          })
-          .catch((err: unknown) => {
-            console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${err instanceof Error ? err.message : String(err)} after ${Date.now() - t0} ms; using the route credential`);
-            return undefined;
-          })
-          .finally(() => appPending.delete(key));
-        appPending.set(key, pending);
+    const t0 = Date.now();
+    let hit: { token: string; org: string };
+    try {
+      // '*' (a GraphQL call with no org hint) asks without an org: the control plane uses the app's only chosen org.
+      const r = await control.githubAppToken({ runId: ctx.run.runId, agentId, ...(org === '*' ? {} : { org }) });
+      if (!r.ok) {
+        // #501: a refusal used to be silent. 4xx refusals (no app, org not chosen) are routine; log the rest.
+        if (r.status >= 500) console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${r.status} ${r.error} after ${Date.now() - t0} ms; using the route credential`);
+        return undefined;
       }
-      hit = await pending;
+      if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
+      hit = { token: r.accessToken, org: org === '*' ? r.org ?? org : org };
+    } catch (err: unknown) {
+      console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${err instanceof Error ? err.message : String(err)} after ${Date.now() - t0} ms; using the route credential`);
+      return undefined;
     }
-    if (!hit) return undefined;
     const host = new URL(route.upstream!).hostname.toLowerCase();
     // git over HTTPS takes Basic x-access-token:<key>; the REST API takes `token <key>`.
     const header = githubAppHosts[host] === 'git' ? `Basic ${Buffer.from(`x-access-token:${hit.token}`).toString('base64')}` : `token ${hit.token}`;
@@ -2739,7 +2724,6 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (route.credential && !cred) return deny(res, ctx, route, 503, 'credential_unbound');
       const status = await forward(req, res, route, rest, raw, cred, undefined, undefined, appCred ? 'authorization' : undefined);
       if (app) ledger(ctx, route, { type: 'action', action: 'GITHUB_APP_KEY_USED', org: app.org });
-      if (status === 401 && appCred) for (const k of appCache.keys()) if (k.startsWith(`${ctx.helperOf ?? ctx.run.agentId}\u0000`)) appCache.delete(k);
       // AP3.2: a successful read consults the system; a write, or anything on the Discord route, does not.
       if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
       ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });

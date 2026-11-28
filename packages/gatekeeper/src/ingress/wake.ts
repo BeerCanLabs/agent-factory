@@ -1,12 +1,34 @@
 /**
- * The body of the wake call to the control plane: the message as the agent's input, and who asked. The author id is
- * what Discord verified; the control plane records it as `requestedBy` only for a caller allowed to say so, and never
- * reads `input.authorId` as an identity.
+ * Who asked, as a head (Discord, Slack, GitHub issues, web chat, iMessage) proved it: the provider names the head and
+ * the id is what that head verified (a Discord author id, a Slack user id, a GitHub login). The control plane records
+ * it as `requestedBy` only for a caller allowed to say so, and resolves it through the identity links; it never reads
+ * the message itself as an identity.
  */
-export function wakeBody(msg?: unknown): string | undefined {
+export type WakeRequester = { provider: string; id: string };
+
+/** The control plane rejects a longer `provider` or `id` with a 400, so a longer one is an adapter bug, not a wake. */
+const MAX_REQUESTER_FIELD = 128;
+
+/**
+ * The requester an adapter proved. No verified id (a message with no author) is no requester, as before. A provider
+ * that is empty or a field over the limit is a mistake in the adapter and throws instead of waking as someone else.
+ */
+export function wakeRequester(provider: string, id: unknown): WakeRequester | undefined {
+  if (typeof provider !== 'string' || !provider || provider.length > MAX_REQUESTER_FIELD) {
+    throw new TypeError(`wake requester provider must be a non-empty string of at most ${MAX_REQUESTER_FIELD} characters`);
+  }
+  if (typeof id !== 'string' || !id) return undefined;
+  if (id.length > MAX_REQUESTER_FIELD) throw new TypeError(`wake requester id must be at most ${MAX_REQUESTER_FIELD} characters`);
+  return { provider, id };
+}
+
+/**
+ * The body of a wake or hand-off call to the control plane: the message as the agent's input, and who asked. It is
+ * the same for every head; only the requester differs.
+ */
+export function wakeBody(msg?: unknown, requester?: WakeRequester): string | undefined {
   if (!msg) return undefined;
-  const authorId = (msg as { authorId?: unknown }).authorId;
-  return JSON.stringify({ input: msg, ...(typeof authorId === 'string' && authorId ? { requestedBy: { provider: 'discord', id: authorId } } : {}) });
+  return JSON.stringify({ input: msg, ...(requester ? { requestedBy: { provider: requester.provider, id: requester.id } } : {}) });
 }
 
 /**
@@ -61,4 +83,52 @@ export function wakeRefusedText(agentName: string, window: string, kind: Refused
 /** One sentence for the channel when the caller is unmapped or unauthorized. */
 export function unauthorizedCallerText(agentName: string): string {
   return `⛔ *You are not authorized to interact with ${agentName}. Please contact the factory administrator.*`;
+}
+
+/** What the control plane answered to a wake or a hand-off: the run the message went to, and whether it started one. */
+export type WakeOrHandoffResult = { runId?: string; woke?: boolean } | void;
+
+/**
+ * The one wake path to the factory, shared by every head. A head is a thin adapter: it proves who wrote, passes that as
+ * the requester, and turns a typed refusal ({@link WakeRefusedError}, {@link UnauthorizedCallerError}) into its own
+ * channel's words. Authorization and budget are decided by the control plane, so no head can weaken them.
+ */
+export type WakePath = {
+  /** Start a sleeping agent with the message. Rejects (typed on a budget or authorization refusal) if the factory did not accept it. */
+  wake(agentId: string, msg: unknown, requester?: WakeRequester): Promise<WakeOrHandoffResult>;
+  /** Give the message to the agent's live run. Typed refusals reject; any other failure is logged and answers nothing. */
+  handoff(agentId: string, msg: unknown, requester?: WakeRequester): Promise<WakeOrHandoffResult>;
+  /** Wake when the agent is asleep, hand off when it has a run: the whole contract for a head that tracks no presence. */
+  deliver(agentId: string, msg: unknown, requester: WakeRequester | undefined, state: { asleep: boolean }): Promise<WakeOrHandoffResult>;
+};
+
+export function createWakePath(opts: { factoryUrl: string; token?: string; fetch?: typeof fetch }): WakePath {
+  const base = opts.factoryUrl.replace(/\/$/, '');
+  const doFetch = opts.fetch ?? fetch;
+  const post = (agentId: string, route: 'wake' | 'conversation', body: string | undefined) =>
+    doFetch(`${base}/api/v1/agents/${encodeURIComponent(agentId)}/${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}) },
+      body,
+    });
+  const path: WakePath = {
+    async wake(agentId, msg, requester) {
+      const res = await post(agentId, 'wake', wakeBody(msg, requester));
+      if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
+      const body = (await res.json().catch(() => ({}))) as { runId?: unknown };
+      return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
+    },
+    async handoff(agentId, msg, requester) {
+      const res = await post(agentId, 'conversation', wakeBody(msg ?? {}, requester));
+      if (res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { runId?: unknown; woke?: unknown };
+        return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
+      }
+      const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
+      if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError) throw failure;
+      console.error(`[gatekeeper-ingress] handoff ${agentId} ${res.status}`);
+    },
+    deliver: (agentId, msg, requester, state) => (state.asleep ? path.wake(agentId, msg, requester) : path.handoff(agentId, msg, requester)),
+  };
+  return path;
 }

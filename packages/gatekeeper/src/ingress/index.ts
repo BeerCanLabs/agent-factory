@@ -1,5 +1,7 @@
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { WakeRefusedError, UnauthorizedCallerError } from './wake.js';
+import { WakeRefusedError, UnauthorizedCallerError, type WakeOrHandoffResult } from './wake.js';
+
+export type { WakeOrHandoffResult };
 
 /**
  * offline: asleep (Discord invisible). starting: a wake is in progress but the agent cannot take a turn yet
@@ -30,8 +32,6 @@ export type AgentActivity = {
   inputTokens?: number;
   outputTokens?: number;
 };
-
-export type WakeOrHandoffResult = { runId?: string; woke?: boolean } | void;
 
 export type DiscordClient = {
   connected: boolean;
