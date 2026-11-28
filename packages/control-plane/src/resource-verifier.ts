@@ -11,7 +11,7 @@ import {
   apiKeyFromAuthorization,
   type KeyScopes,
 } from '@beercanlabs/factory-auth';
-import { authorize, BREAK_GLASS_OWNER, PRIVILEGES, type EffectiveGrant, type Privilege } from '@beercanlabs/factory-bouncer';
+import { AGENT_SCOPED, authorize, BREAK_GLASS_OWNER, PRIVILEGES, SKILL_SCOPED, type EffectiveGrant, type Privilege } from '@beercanlabs/factory-bouncer';
 import type { Principal } from '@beercanlabs/factory-auth';
 import { allowedIssuerOrigins, ensureAsKeys } from './as-discovery.js';
 import {
@@ -22,7 +22,7 @@ import {
   requestKeyInfo,
 } from './auth-method.js';
 import { getOAuthIssuer, mapOAuthScopeToKeyScopes } from './mcp-oauth.js';
-import { effectiveGrantsForActor, json, requestApiKey, resolveVerifiedPrincipal, type FactoryState } from './app.js';
+import { agentKindOf, effectiveGrantsForActor, json, requestApiKey, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 
 const PRIVILEGE_NAMES = new Set<string>(PRIVILEGES);
 
@@ -35,25 +35,59 @@ export function resourceAudiences(issuers: readonly string[], kind: 'api' | 'mcp
   return out;
 }
 
+export type LiveGrantScopeOptions = {
+  /** Team vs personal, so a `member` grant is not judged as a personal agent-member. */
+  agentKind?: (agentId: string) => 'personal' | 'team' | undefined;
+};
+
+function scopeIds(grants: readonly EffectiveGrant[] | undefined, kind: 'agent' | 'skill'): string[] {
+  const out: string[] = [];
+  for (const eg of grants ?? []) {
+    if (eg.grant.scope.kind !== kind) continue;
+    const id = eg.grant.scope.id;
+    if (!out.some((have) => have.toLowerCase() === id.toLowerCase())) out.push(id);
+  }
+  return out;
+}
+
 /**
  * D-5: a token scope list only narrows. A privilege the caller no longer holds is dropped, so a
  * revocation applies on this request. An `admin` scope (no privilege list) does not narrow; the
  * Bouncer still reads live grants and will deny a role that was revoked.
+ *
+ * Agent-scoped and skill-scoped privileges cannot be judged without the resource id. Each distinct
+ * agent or skill in the live grants is checked, and the privilege stays when any of them allows it.
+ * The Bouncer still checks the specific resource on the request.
  */
 export function intersectTokenScopesWithLiveGrants(
   principal: Principal,
   tokenScopes: KeyScopes | undefined,
   liveGrants: readonly EffectiveGrant[] | undefined,
+  options?: LiveGrantScopeOptions,
 ): KeyScopes | undefined {
   if (!tokenScopes?.privileges) return tokenScopes;
   const bare: Principal = { actor: principal.actor, roles: [...principal.roles] };
+  const grants = liveGrants ? { grants: liveGrants } : {};
   const privileges = tokenScopes.privileges.filter((name) => {
     if (!PRIVILEGE_NAMES.has(name)) return false;
-    return authorize({
-      principal: bare,
-      privilege: name as Privilege,
-      resource: liveGrants ? { grants: liveGrants } : {},
-    }).allowed;
+    const privilege = name as Privilege;
+    if (authorize({ principal: bare, privilege, resource: grants }).allowed) return true;
+    if (AGENT_SCOPED.has(privilege)) {
+      return scopeIds(liveGrants, 'agent').some((agentId) => {
+        const agentKind = options?.agentKind?.(agentId);
+        return authorize({
+          principal: bare,
+          privilege,
+          resource: { ...grants, agentId, ...(agentKind ? { agentKind } : {}) },
+        }).allowed;
+      });
+    }
+    if (SKILL_SCOPED.has(privilege)) {
+      return scopeIds(liveGrants, 'skill').some((skillId) =>
+        authorize({ principal: bare, privilege, resource: { ...grants, skillId } }).allowed,
+      );
+    }
+    return false;
   });
   return { ...tokenScopes, privileges };
 }
@@ -220,7 +254,9 @@ async function acceptFactoryAccessJwt(
     return false;
   }
   const tokenScopes = mapOAuthScopeToKeyScopes(token.scope);
-  const scopes = intersectTokenScopesWithLiveGrants(owner, tokenScopes, grantRes.grants);
+  const scopes = intersectTokenScopesWithLiveGrants(owner, tokenScopes, grantRes.grants, {
+    agentKind: (agentId) => agentKindOf(state, agentId),
+  });
   const grantsVersion = token.hints.grantsVersion;
   if (grantsVersion !== undefined && state.grants && state.grants.version > grantsVersion) {
     res.setHeader('X-Factory-Grants-Stale', '1');

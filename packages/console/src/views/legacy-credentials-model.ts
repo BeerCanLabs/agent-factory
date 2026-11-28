@@ -60,3 +60,8 @@ export function legacyCredentialRows(kinds: readonly LegacyCredentialKind[] | un
 export function legacyKindsInUse(rows: readonly LegacyCredentialRow[]): LegacyKindId[] {
   return rows.filter((row) => row.count > 0).map((row) => row.id);
 }
+
+/** A successful refresh replaces the rows and clears any earlier error banner. */
+export function legacyCredentialSuccess(kinds: readonly LegacyCredentialKind[] | undefined): { rows: LegacyCredentialRow[]; error: '' } {
+  return { rows: legacyCredentialRows(kinds), error: '' };
+}

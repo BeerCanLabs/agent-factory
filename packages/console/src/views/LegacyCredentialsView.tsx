@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { factoryApi } from '../api/client.js';
-import { legacyCredentialRows, type LegacyCredentialRow } from './legacy-credentials-model.js';
+import { legacyCredentialRows, legacyCredentialSuccess, type LegacyCredentialRow } from './legacy-credentials-model.js';
 
 /** Slice 5 (#566): operators see remaining old-credential use before Phase 3 removes those paths. */
 export const LegacyCredentialsView: React.FC = () => {
@@ -12,7 +12,11 @@ export const LegacyCredentialsView: React.FC = () => {
     const load = () => {
       factoryApi.legacyCredentialUse()
         .then((report) => {
-          if (!cancelled) setRows(legacyCredentialRows(report.kinds));
+          if (!cancelled) {
+            const next = legacyCredentialSuccess(report.kinds);
+            setRows(next.rows);
+            setError(next.error);
+          }
         })
         .catch((err: unknown) => {
           if (!cancelled) setError(err instanceof Error ? err.message : String(err));

@@ -148,12 +148,12 @@ describe('front-door Phase 1 Slice 5: unified resource verifier', { concurrency:
     return body;
   }
 
-  function mcp(token: string, name: string) {
+  function mcp(token: string, name: string, args: Record<string, unknown> = {}) {
     return call('/mcp', { authorization: `Bearer ${token}` }, 'POST', {
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
-      params: { name, arguments: {} },
+      params: { name, arguments: args },
     });
   }
 
@@ -300,5 +300,117 @@ describe('front-door Phase 1 Slice 5: unified resource verifier', { concurrency:
     assert.equal(read.status, 200, JSON.stringify(read.body));
     const idp = await call('/api/v1/setup/idp', { authorization: `Bearer ${tokens.access_token}` });
     assert.equal(idp.status, 403, JSON.stringify(idp.body));
+  });
+
+  it('a content-owner and a team member with no fleet role keep converse, and revocation is 403 on the next call', async () => {
+    await state.principals!.create({ id: 'user:ada', displayName: 'Ada', emails: ['ada@example.com'], by: 'user:stephanie' });
+    await state.principals!.create({ id: 'user:sam', displayName: 'Sam', emails: ['sam@example.com'], by: 'user:stephanie' });
+    state.agents.set('ada-agent', { id: 'ada-agent', kind: 'personal', name: 'Ada', role: 'assistant', state: 'SLEEPING' } as never);
+    state.agents.set('crew', { id: 'crew', kind: 'team', name: 'Crew', role: 'team', state: 'SLEEPING' } as never);
+    const adaGrant = await state.grants!.grant({
+      subject: 'user:ada',
+      scope: { kind: 'agent', id: 'ada-agent' },
+      role: 'content-owner',
+      by: 'user:stephanie',
+      granterIsAdmin: true,
+    });
+    const samGrant = await state.grants!.grant({
+      subject: 'user:sam',
+      scope: { kind: 'agent', id: 'crew' },
+      role: 'member',
+      by: 'user:stephanie',
+      granterIsAdmin: true,
+    });
+
+    const ada = await issue('user:ada', 'agents:converse', `${API} ${MCP}`);
+    const adaRest = await call('/api/v1/agents/ada-agent/replies', { authorization: `Bearer ${ada.access_token}` });
+    assert.equal(adaRest.status, 200, JSON.stringify(adaRest.body));
+    const adaOutside = await call('/api/v1/setup/idp', { authorization: `Bearer ${ada.access_token}` });
+    assert.equal(adaOutside.status, 403, JSON.stringify(adaOutside.body));
+    const adaMcp = await mcp(ada.access_token, 'poll_conversation_replies', { id: 'ada-agent' });
+    assert.notEqual(adaMcp.body.result?.isError, true, JSON.stringify(adaMcp.body));
+
+    const sam = await issue('user:sam', 'mcp', `${API} ${MCP}`);
+    const samRest = await call('/api/v1/agents/crew/replies', { authorization: `Bearer ${sam.access_token}` });
+    assert.equal(samRest.status, 200, JSON.stringify(samRest.body));
+    const samMcp = await mcp(sam.access_token, 'poll_conversation_replies', { id: 'crew' });
+    assert.notEqual(samMcp.body.result?.isError, true, JSON.stringify(samMcp.body));
+
+    await state.grants!.revoke(adaGrant.id, { by: 'user:stephanie' });
+    await state.grants!.revoke(samGrant.id, { by: 'user:stephanie' });
+
+    const adaAfter = await call('/api/v1/agents/ada-agent/replies', { authorization: `Bearer ${ada.access_token}` });
+    assert.equal(adaAfter.status, 403, JSON.stringify(adaAfter.body));
+    assert.equal(adaAfter.body.error, 'forbidden');
+    const adaMcpAfter = await mcp(ada.access_token, 'poll_conversation_replies', { id: 'ada-agent' });
+    const adaMcpDenied = adaMcpAfter.status === 403 || adaMcpAfter.body.result?.structuredContent?.error === 'forbidden';
+    assert.equal(adaMcpDenied, true, JSON.stringify(adaMcpAfter.body));
+    const samAfter = await call('/api/v1/agents/crew/replies', { authorization: `Bearer ${sam.access_token}` });
+    assert.equal(samAfter.status, 403, JSON.stringify(samAfter.body));
+    const samMcpAfter = await mcp(sam.access_token, 'poll_conversation_replies', { id: 'crew' });
+    const samMcpDenied = samMcpAfter.status === 403 || samMcpAfter.body.result?.structuredContent?.error === 'forbidden';
+    assert.equal(samMcpDenied, true, JSON.stringify(samMcpAfter.body));
+    const still = decodeJwt(ada.access_token);
+    assert.ok((still.exp ?? 0) * 1000 > Date.now(), 'the token itself has not expired');
+  });
+});
+
+describe('legacy credential tally with the request log off', { concurrency: false }, () => {
+  let server: http.Server;
+  let port = 0;
+  let state: FactoryState;
+
+  before(async () => {
+    const principals = await PrincipalStore.open();
+    const grants = await GrantStore.open(undefined, { principals });
+    await principals.create({ id: 'user:stephanie', displayName: 'Stephanie', emails: ['stephanie@example.com'], by: 'user:admin' });
+    await grants.grant({ subject: 'user:stephanie', scope: { kind: 'fleet' }, role: 'admin', by: 'user:admin', granterIsAdmin: true });
+    state = {
+      agents: new Map(),
+      ledger: new MemoryLedger(),
+      auth: { name: 'log-off', verify: async () => ({ ok: false, reason: 'no bearer' }) },
+      principals,
+      grants,
+      version: 'test',
+      providers: [envProvider({})],
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens('slice5-log-off-run-token-secret-0123456789'), // secret-scan:allow (test fixture)
+      approvals: new ApprovalStore(),
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      secretValues: new Set(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      keys: await ApiKeyStore.open(),
+      legacyCredentialUse: new LegacyCredentialUse(),
+    } as unknown as FactoryState;
+    server = createFactoryServer(state);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    port = addr.port;
+  });
+
+  after(() => server.close());
+
+  it('still counts fk_ use and writes AUTH_LEGACY_CREDENTIAL when FACTORY_AUTH_REQUEST_LOG is off', async () => {
+    const legacyKey = await state.keys!.create({
+      owner: 'user:stephanie',
+      deviceFamily: 'cli',
+      by: 'user:stephanie',
+      expiresAt: null,
+    });
+    const who = await fetch(`http://127.0.0.1:${port}/api/v1/whoami`, { headers: { authorization: `Bearer ${legacyKey.plaintext}` } });
+    assert.equal(who.status, 200);
+    const viewRes = await fetch(`http://127.0.0.1:${port}/api/v1/auth/legacy-credentials`, { headers: { authorization: `Bearer ${legacyKey.plaintext}` } });
+    const view = (await viewRes.json()) as { kinds: { id: string; count: number }[] };
+    assert.equal(viewRes.status, 200, JSON.stringify(view));
+    const count = view.kinds.find((kind) => kind.id === 'fk_')?.count ?? 0;
+    assert.ok(count >= 1, JSON.stringify(view.kinds));
+    assert.equal(
+      state.ledger.query().some((row) => row.action === 'AUTH_LEGACY_CREDENTIAL' && row.subject === 'credential:fk_'),
+      true,
+    );
   });
 });

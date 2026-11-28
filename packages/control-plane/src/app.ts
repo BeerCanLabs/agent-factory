@@ -308,6 +308,8 @@ export type FactoryState = {
   githubWebBase?: string;
   /** #501: how long the gatekeeper-egress's GitHub App token route waits for a mint. Default 8 s; tests shorten it. */
   githubAppTokenDeadlineMs?: number;
+  /** #505, GAP-269: how long a single-flight secret read or GitHub App mint may hold its slot before release. Default 75 s (>56 s worst legitimate mint); tests shorten it. */
+  singleFlightReleaseMs?: number;
   /** Discord API origin for bot setup (E5.2). Defaults to discord.com; tests point it at a fake. */
   discordApiBase?: string;
   schedules?: ScheduleStore;
@@ -3517,7 +3519,7 @@ export function createFactoryServer(state: FactoryState): http.Server {
       ? startSubscriptionDiscoveryTimer(state, state.subscriptionDiscoveryIntervalMs)
       : undefined;
   const server = http.createServer(async (req, res) => {
-    if (state.authRequestLog) attachAuthRequestLog(state, req, res, state.authRequestLog);
+    if (state.authRequestLog || state.legacyCredentialUse) attachAuthRequestLog(state, req, res, state.authRequestLog);
     await dispatchControlPlaneHttp(state, req, res);
   });
   if (discoveryTimer) {
@@ -3536,7 +3538,7 @@ export function attachAuthRequestLog(
   state: FactoryState,
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  sink: (entry: AuthRequestLogEntry) => void,
+  sink?: (entry: AuthRequestLogEntry) => void,
 ): void {
   const startedAt = Date.now();
   res.once('finish', () => {
@@ -3546,7 +3548,7 @@ export function attachAuthRequestLog(
         requestBasePrincipal.get(req)?.actor ?? requestApiKey.get(req)?.owner ?? requestAccessJwt.get(req)?.sub ?? requestLogActor.get(req) ?? (run ? `agent:${run.agentId}` : undefined);
       const entry = buildAuthRequestLogEntry(req, res.statusCode, startedAt, actor);
       state.legacyCredentialUse?.note(entry, state.ledger);
-      sink(entry);
+      sink?.(entry);
     } catch {
       // Logging never breaks a request.
     }

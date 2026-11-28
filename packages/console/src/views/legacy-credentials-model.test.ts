@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { legacyCredentialRows, legacyKindsInUse } from './legacy-credentials-model.js';
+import { legacyCredentialRows, legacyCredentialSuccess, legacyKindsInUse } from './legacy-credentials-model.js';
 
 describe('who still uses old credentials', () => {
   it('shows fk_, factory-token, oidc-bearer, and cloudflare-access even when the count is zero', () => {
@@ -27,5 +27,12 @@ describe('who still uses old credentials', () => {
     assert.equal(withLedger[0]?.ledgerSamples, 3);
     assert.deepEqual(withLedger[0]?.recent.map((sample) => sample.actor), ['service:probe', 'user:stephanie']);
     assert.deepEqual(legacyKindsInUse(rows), ['fk_']);
+  });
+
+  it('a successful refresh clears a previous error banner', () => {
+    const next = legacyCredentialSuccess([{ id: 'fk_', count: 4 }]);
+    assert.equal(next.error, '');
+    assert.equal(next.rows.find((row) => row.id === 'fk_')?.count, 4);
+    assert.equal(next.rows.find((row) => row.id === 'fk_at_')?.count, 0);
   });
 });
