@@ -6947,12 +6947,12 @@ function healthBody(state: FactoryState, started: number) {
 /**
  * S16 (D22): the private probe listener for ALB/ECS health checks. It answers GET /healthz with `{status:'ok'}` only and
  * 404 for everything else, so it leaks nothing even when reachable. Bind it to a port the security group opens only to
- * the load balancer.
+ * the load balancer. `isReady` (default: always) keeps it answering 503 `{status:'starting'}` until the factory serves.
  */
-export function createProbeServer(): http.Server {
+export function createProbeServer(isReady: () => boolean = () => true): http.Server {
   return http.createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
-    if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
+    if (req.method === 'GET' && path === '/healthz') return isReady() ? json(res, 200, { status: 'ok' }) : json(res, 503, { status: 'starting' });
     return json(res, 404, { error: 'not_found' });
   });
 }
