@@ -107,7 +107,7 @@ describe('RFC 9068 access tokens (front-door Phase 1 Slice 2)', () => {
     const keys = await keySet();
     const issued = await signAccessToken(keys, base);
     const [h, p, s] = issued.token.split('.');
-    const tampered = `${h}.${p}.${s!.endsWith('aa') ? `${s!.slice(0, -2)}bb` : `${s!.slice(0, -2)}aa`}`;
+    const tampered = `${h}.${p}.${s!.slice(0, -2)}aa`;
     assert.deepEqual(await verifyAccessToken(tampered, { keys, issuers: [ISSUER], audience: MCP }), { ok: false, reason: 'invalid' });
 
     const other = await keySet();

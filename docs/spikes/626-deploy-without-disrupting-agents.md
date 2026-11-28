@@ -163,7 +163,7 @@ Each approach is judged against LG1, the run store and the pollers. Costs are AW
 
 - **LG1 wording** in §6.10 ("every landing zone deploys the control plane stop-then-start, never side by side") would change under B to "at most one writer at any moment". This is Dale's decision. The spike does not change LG1.
 - **A build would add** a gap row for the unaudited-egress-call question (item 9), a row for the missing graceful shutdown, a row for the ephemeral sign-in key, and rows for each layer. Ids should be reserved on #583 when the stories are groomed, not now.
-- **The disruptive-deploy rule** (Dale, 27 Nov) stays as is. The classifier in story S7 would encode it, not change it.
+- **The disruptive-deploy rule** (Dale, 27 Nov) stays as is. The classifier in story 5 would encode it, not change it.
 
 ## 8. Proposed follow-up stories (draft text, not filed)
 
