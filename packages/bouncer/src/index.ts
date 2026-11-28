@@ -17,6 +17,8 @@ export type {
   IdentityProvider,
   IngressAuthorizeRequest,
   IngressAuthorizeResult,
+  PrincipalNameMatch,
+  PrincipalNameResolution,
 } from './identity.js';
 export {
   IdentityLinkStore,
@@ -28,6 +30,7 @@ export {
   directCaller,
   explicitOwnerMatches,
   isProvider,
+  matchPrincipalsByDisplayName,
   normalizeActorToPrincipal,
   normalizeGroupMembersToPrincipals,
   normalizeIdentityLink,
