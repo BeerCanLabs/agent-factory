@@ -98,7 +98,7 @@ import { handleSubscriptionWindows } from './subscription-windows.js';
 import { getSubscriptionCaps } from './subscription-caps.js';
 import { handleCredentials } from './credentials.js';
 import { githubAppSecretNames, handleGitHubAppSetup } from './github-app-setup.js';
-import { ownerApps } from './github-app-owners.js';
+import { deliveryOwner, ownerApp, ownerApps } from './github-app-owners.js';
 import { handleGitHubAppInstall } from './github-app-install.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
@@ -4147,6 +4147,17 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (viaApp && !delivery) {
       json(res, 400, { error: 'missing_delivery_id', message: 'a GitHub App delivery carries X-GitHub-Delivery' });
       return;
+    }
+    // #523 R2: after a migrate the original app can stay installed on the owner, so each event arrives through both
+    // apps. The owner's own app is the one that counts: a delivery verified by the original app for a repo whose owner
+    // has its own app starts nothing, and is ledgered as a duplicate (the original app is not that owner's app).
+    if (viaApp && viaOwner === undefined) {
+      const forOwner = deliveryOwner(input);
+      if (forOwner && ownerApp(state, agent.id, forOwner)) {
+        state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'WEBHOOK_DUPLICATE', actor: `webhook:${agent.id}`, ...(delivery ? { requestId: delivery } : {}) });
+        json(res, 200, { ok: true, ignored: true, duplicate: true, reason: `${forOwner} has its own GitHub App for this agent; the original app's delivery is a duplicate` });
+        return;
+      }
     }
     const adopted = (skill: string) => (agent.skillIds ?? []).includes(skill) || (state.configs?.current(agent.id)?.skills ?? []).some((sk) => sk.id === skill);
     const isConductor = adopted(CONDUCTOR_SKILL);
