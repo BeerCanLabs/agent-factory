@@ -96,7 +96,7 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
     assert.equal(r.body.orgs[0].installUrl, 'https://github.example/apps/archie-app/installations/new');
   });
 
-  it('mints a short-lived key for a chosen org, signed with the stored app key, and caches it', async () => {
+  it('mints a fresh short-lived key for each request, signed with the stored app key', async () => {
     const a = await token({ runId, agentId: 'archie', org: 'sandbox-org' });
     assert.equal(a.status, 200);
     assert.equal(a.body.accessToken, 'ghs_fake_1');
@@ -105,8 +105,10 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
     const [h, p, s] = jwts[0].split('.');
     assert.ok(createVerify('RSA-SHA256').update(`${h}.${p}`).verify(publicKey, Buffer.from(s, 'base64url')));
     const b = await token({ runId, agentId: 'archie', org: 'Sandbox-Org' });
-    assert.equal(b.body.accessToken, 'ghs_fake_1');
-    assert.equal(minted, 1);
+    assert.equal(b.body.accessToken, 'ghs_fake_2');
+    assert.notEqual(b.body.accessToken, a.body.accessToken);
+    assert.equal(minted, 2);
+    assert.ok(state.secretValues.has('ghs_fake_2'));
     assert.ok(!JSON.stringify((state.ledger as any).events).includes('ghs_fake'));
   });
 
@@ -269,30 +271,32 @@ describe('replacing a GitHub App drops minted installation keys (GAP-269, #504)'
     }
   };
 
-  it('a replaced app is not served from the settled cache, and another agent keeps its key', async () => {
+  it('a replaced app is not served again, and another agent keeps its own app', async () => {
     await createApp('nina', 'nina-old');
     await createApp('cleo', 'cleo');
     const first = await mint('nina');
     assert.equal(first.status, 200);
     assert.match(first.body.accessToken, /^ghs_1111_/);
-    assert.equal((await mint('nina')).body.accessToken, first.body.accessToken);
-    assert.equal(tokenIss.filter((iss) => iss === '1111').length, 1);
+    const again = await mint('nina');
+    assert.match(again.body.accessToken, /^ghs_1111_/);
+    assert.notEqual(again.body.accessToken, first.body.accessToken);
+    assert.equal(tokenIss.filter((iss) => iss === '1111').length, 2);
     const cleo = await mint('cleo');
     assert.match(cleo.body.accessToken, /^ghs_3333_/);
-    const cleoMints = tokenIss.filter((iss) => iss === '3333').length;
 
     await createApp('nina', 'nina-new', true);
     const minted = await mint('nina');
     assert.equal(minted.status, 200);
     assert.match(minted.body.accessToken, /^ghs_2222_/);
     assert.notEqual(minted.body.accessToken, first.body.accessToken);
-    assert.equal((await mint('nina')).body.accessToken, minted.body.accessToken);
-    assert.equal(tokenIss.filter((iss) => iss === '2222').length, 1, 'the new key is cached; the old key is not written back');
-    assert.equal((await mint('cleo')).body.accessToken, cleo.body.accessToken);
-    assert.equal(tokenIss.filter((iss) => iss === '3333').length, cleoMints, 'replacing nina does not drop cleo');
+    const mintedAgain = await mint('nina');
+    assert.match(mintedAgain.body.accessToken, /^ghs_2222_/);
+    assert.notEqual(mintedAgain.body.accessToken, minted.body.accessToken);
+    assert.equal(tokenIss.filter((iss) => iss === '2222').length, 2, 'each request mints; the old app key is not written back');
+    assert.match((await mint('cleo')).body.accessToken, /^ghs_3333_/, 'replacing nina does not switch cleo off her app');
   });
 
-  it('a mint in flight at the replacement returns its key to its caller and does not cache it', async () => {
+  it('a mint in flight at the replacement returns its key to its caller and is not served again', async () => {
     await createApp('otto', 'otto-old');
     hold = 1;
     const firstP = mint('otto');
@@ -303,30 +307,36 @@ describe('replacing a GitHub App drops minted installation keys (GAP-269, #504)'
     const secondP = mint('otto');
     await untilWaiting(2);
     assert.equal(waiting[1].iss, '5555');
-    const posts = tokenIss.length;
     waiting[0].release();
     const first = await firstP;
     assert.match(first.body.accessToken, /^ghs_4444_/);
+    hold = 1;
     const thirdP = mint('otto');
+    await untilWaiting(3);
+    assert.equal(waiting[2].iss, '5555', 'the next request minted on its own');
     waiting[1].release();
+    waiting[2].release();
     const second = await secondP;
     const third = await thirdP;
     assert.match(second.body.accessToken, /^ghs_5555_/);
-    assert.equal(third.body.accessToken, second.body.accessToken, 'the request after the replacement shares the new mint');
+    assert.match(third.body.accessToken, /^ghs_5555_/);
     assert.notEqual(third.body.accessToken, first.body.accessToken, 'the old app key is not served again');
-    assert.equal(tokenIss.filter((iss) => iss === '5555').length, 1, 'the old mint did not cache, and did not start another GitHub call');
-    assert.equal(tokenIss.length, posts, 'releasing the old mint wrote nothing that needed a new call');
+    assert.equal(tokenIss.filter((iss) => iss === '5555').length, 2, 'the next request minted on its own; the in-flight key was not reused');
   });
 
-  it('writing the app id or private key drops the cached key; the slug and webhook secret do not', async () => {
+  it('writing the app id or private key drops the installation id; the slug and webhook secret do not', async () => {
     const names = githubAppSecretNames('nina');
     const cached = await mint('nina');
     assert.match(cached.body.accessToken, /^ghs_2222_/);
     const write = (name: string, value: string) => post(`/api/v1/keymaster/agents/nina/credentials/${name}`, ADMIN, { value });
+    const installsBefore = installationIss.filter((iss) => iss === '2222').length;
     assert.equal((await write(names.slug, 'nina-slug-rotated')).status, 200);
-    assert.equal((await mint('nina')).body.accessToken, cached.body.accessToken);
+    const afterSlug = await mint('nina');
+    assert.match(afterSlug.body.accessToken, /^ghs_2222_/);
+    assert.notEqual(afterSlug.body.accessToken, cached.body.accessToken, 'the token is fresh even when the installation id is kept');
     assert.equal((await write(names.webhookSecret, 'whsec-rotated-value')).status, 200);
-    assert.equal((await mint('nina')).body.accessToken, cached.body.accessToken, 'the slug and webhook secret are not the mint source');
+    assert.match((await mint('nina')).body.accessToken, /^ghs_2222_/);
+    assert.equal(installationIss.filter((iss) => iss === '2222').length, installsBefore, 'the slug and webhook secret are not the mint source');
 
     const posts = tokenIss.length;
     const installs = installationIss.filter((iss) => iss === '2222').length;
@@ -336,7 +346,6 @@ describe('replacing a GitHub App drops minted installation keys (GAP-269, #504)'
     assert.notEqual(rotated.body.accessToken, cached.body.accessToken);
     assert.equal(tokenIss.length, posts + 1, 'the key minted with the old private key was not reused');
     assert.ok(installationIss.filter((iss) => iss === '2222').length > installs, 'the installation id from the old key was not reused');
-    assert.equal((await mint('nina')).body.accessToken, rotated.body.accessToken);
 
     const beforeId = tokenIss.length;
     assert.equal((await write(names.id, '66666666')).status, 200);
@@ -344,6 +353,8 @@ describe('replacing a GitHub App drops minted installation keys (GAP-269, #504)'
     assert.match(afterId.body.accessToken, /^ghs_66666666_/);
     assert.notEqual(afterId.body.accessToken, rotated.body.accessToken);
     assert.equal(tokenIss.length, beforeId + 1);
-    assert.equal((await mint('nina')).body.accessToken, afterId.body.accessToken);
+    const afterIdAgain = await mint('nina');
+    assert.match(afterIdAgain.body.accessToken, /^ghs_66666666_/);
+    assert.notEqual(afterIdAgain.body.accessToken, afterId.body.accessToken);
   });
 });
