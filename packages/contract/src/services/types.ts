@@ -55,6 +55,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/gatekeeper/src/egress/read-only.ts',
       'packages/gatekeeper/src/egress/main.ts',
       'packages/gatekeeper/src/ingress/discord.ts',
+      'packages/gatekeeper/src/ingress/github-issues.ts',
       'packages/gatekeeper/src/ingress/http.ts',
       'packages/gatekeeper/src/ingress/index.ts',
       'packages/gatekeeper/src/ingress/presence.ts',

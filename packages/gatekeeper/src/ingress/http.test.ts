@@ -154,4 +154,8 @@ describe('gatekeeper-ingress http', () => {
       await new Promise<void>((r) => s.close(() => r()));
     }
   });
+
+  it('returns 404 on GitHub Issues webhook path when no GitHub Issues adapter is configured', async () => {
+    assert.equal(await call(port, '/api/v1/github/issues/echo-agent', 'POST', undefined, {}), 404);
+  });
 });
