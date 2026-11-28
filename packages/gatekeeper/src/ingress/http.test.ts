@@ -154,4 +154,8 @@ describe('gatekeeper-ingress http', () => {
       await new Promise<void>((r) => s.close(() => r()));
     }
   });
+
+  it('returns 404 for Slack events when no Slack adapter is mounted', async () => {
+    assert.equal(await call(port, '/api/v1/slack/events/echo-agent', 'POST', undefined, { type: 'url_verification', challenge: 'c' }), 404);
+  });
 });
