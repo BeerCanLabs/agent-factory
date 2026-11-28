@@ -162,6 +162,11 @@ export const ROUTE_EXCEPTIONS = {
     protection: 'identity-probe',
     rationale: 'Identity probe returning authenticated actor and roles for any verified principal without requiring specific Bouncer privilege (D6, D18)',
   },
+  'topology-read': {
+    id: 'topology-read',
+    protection: 'identity-probe',
+    rationale: 'Overworld topology (buildings, state rules, stations) for any verified principal without a specific Bouncer privilege; read-only, names no secrets, 401 otherwise (#638, GAP-296)',
+  },
   'webhook-github': {
     id: 'webhook-github',
     protection: 'webhook-hmac',
@@ -1907,6 +1912,17 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "whoami",
     inCoreToolset: true,
     exception: "identity-whoami",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_topology",
+    method: "GET",
+    pattern: "/api/v1/topology",
+    summary: "Overworld topology",
+    description: "Buildings, state rules and stations that place every agent (#638, GAP-296)",
+    staff: "bouncer",
+    mcpExposure: "console-or-cli-only",
+    exception: "topology-read",
     responseSchema: SuccessResponseSchema,
   },
   {

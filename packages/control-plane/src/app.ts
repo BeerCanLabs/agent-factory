@@ -157,6 +157,7 @@ import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { handleSpend, type Treasury } from './spend.js';
 import { sanitizeOutputWithProvenance } from './provenance.js';
 import { decisionDelivery, handleDecisionHolds, holdDecider, parseCapUsd } from './decision-holds.js';
+import { placementOfAgent, topologyOf } from './topology.js';
 import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, wireDeployLockRelease, type FleetStateStore } from './fleet-state.js';
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
@@ -2080,6 +2081,8 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     mindPrefix: a.memoryPrefix ? `s3://beercanlabs-minds/${a.memoryPrefix}/` : `s3://beercanlabs-minds/${a.id}/`,
     sqliteSizeKb: (a as any).sqliteSizeKb ?? 0,
     model: pol?.currentModel !== undefined ? pol.currentModel : ((a as any).model ?? null),
+    /** #638: where this agent is in the Overworld, computed once here so heads render it and keep no rule table of their own. */
+    placement: placementOfAgent(a.id, a.state, activeR?.state),
   };
 }
 
@@ -4526,6 +4529,17 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     });
     await settleRun(state, done);
     json(res, 200, done);
+    return;
+  }
+
+  // #638: the Overworld topology (buildings, state rules, stations) for any signed-in session; read-only, names no secrets.
+  if (path === '/api/v1/topology' && req.method === 'GET') {
+    const who = await identify(req, state);
+    if (!who.ok) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    json(res, 200, topologyOf());
     return;
   }
 
