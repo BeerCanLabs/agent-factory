@@ -22,8 +22,9 @@ type Entry = {
   parentAgentId: string;
   parentRunId: string;
   subagent: string;
-  status: 'pending' | 'waking' | 'woken' | 'owed' | 'refused';
+  status: 'pending' | 'waking' | 'woken' | 'owed' | 'refused' | 'failed';
   wokenRunId?: string;
+  failedRunId?: string;
   refused?: string;
   at: number;
 };
@@ -70,20 +71,28 @@ export class HelperWakeLog {
     return true;
   }
 
-  settle(helperRunId: string, outcome: { wokenRunId: string } | { refused: string }): void {
+  settle(helperRunId: string, outcome: { wokenRunId: string } | { failedRunId: string } | { refused: string }): void {
     const cur = this.entries.get(helperRunId);
     if (!cur) return;
-    const status = 'wokenRunId' in outcome ? 'woken' : OWED.has(outcome.refused) ? 'owed' : 'refused';
+    const status =
+      'wokenRunId' in outcome
+        ? 'woken'
+        : 'failedRunId' in outcome
+          ? 'failed'
+          : OWED.has(outcome.refused)
+            ? 'owed'
+            : 'refused';
     this.entries.set(helperRunId, { ...cur, ...outcome, status, at: Date.now() });
     this.save();
   }
 
   private save(): void {
     const cutoff = Date.now() - KEEP_MS;
-    for (const [k, v] of this.entries) if ((v.status === 'woken' || v.status === 'refused') && v.at < cutoff) this.entries.delete(k);
+    const isFinal = (s: Entry['status']) => s === 'woken' || s === 'refused' || s === 'failed';
+    for (const [k, v] of this.entries) if (isFinal(v.status) && v.at < cutoff) this.entries.delete(k);
     for (const [k, v] of this.entries) {
       if (this.entries.size <= KEEP_MAX) break;
-      if (v.status === 'woken' || v.status === 'refused') this.entries.delete(k);
+      if (isFinal(v.status)) this.entries.delete(k);
     }
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
@@ -115,6 +124,9 @@ export function noteHelperRun(state: FactoryState, helper: Run): void {
 const woken = (state: FactoryState, parentAgentId: string, helperRunId: string): Run | undefined =>
   state.runs.list({ agentId: parentAgentId }).find((r) => r.trigger === HELPER_RUN_ENDED && (r.input as { event?: { helperRunId?: unknown } } | undefined)?.event?.helperRunId === helperRunId);
 
+/** #495: `createRun` returns 2xx even when `runtime.start` throws and finishes the run as `FAILED` (or `CANCELLED`). */
+const failedToStart = (run: Run): boolean => isTerminal(run.state) && run.state !== 'DONE';
+
 /** Wakes the parent of a helper run that has ended, at most once per helper. */
 export async function wakeParentOfHelper(state: FactoryState, helper: Run, recovering = false): Promise<void> {
   const { parentAgentId, parentRunId } = helper;
@@ -137,13 +149,18 @@ export async function wakeParentOfHelper(state: FactoryState, helper: Run, recov
   // A restart between the claim and the run: the run may already exist (its row may not).
   const prior = recovering ? woken(state, parentAgentId, helper.runId) : undefined;
   if (prior) {
-    log.settle(helper.runId, { wokenRunId: prior.runId });
-    audit('recovered', prior.runId);
+    if (!prior.startedAt && failedToStart(prior)) {
+      log.settle(helper.runId, { failedRunId: prior.runId });
+      audit(`failed_to_start:${prior.runId}`, prior.runId);
+    } else {
+      log.settle(helper.runId, { wokenRunId: prior.runId });
+      audit('recovered', prior.runId);
+    }
     return;
   }
   const parent = state.agents.get(parentAgentId);
   let refused: string | undefined;
-  let runId: string | undefined;
+  let startedRun: Run | undefined;
   if (!parent) refused = 'parent_agent_not_found';
   else if (parent.ephemeral) refused = 'helpers_start_no_helpers';
   else {
@@ -153,15 +170,21 @@ export async function wakeParentOfHelper(state: FactoryState, helper: Run, recov
         trigger: HELPER_RUN_ENDED,
         input: { event: { type: HELPER_RUN_ENDED, parentRunId, helperRunId: helper.runId, subagent, state: helper.state } },
       });
-      if (out.status < 300) runId = (out.body as Run).runId;
+      if (out.status < 300) startedRun = out.body as Run;
       else refused = String((out.body as { error?: unknown } | undefined)?.error ?? `status_${out.status}`);
     } catch (err) {
       refused = err instanceof Error ? err.name || 'error' : 'error';
     }
   }
-  if (runId) {
-    log.settle(helper.runId, { wokenRunId: runId });
-    audit('woken', runId);
+  if (startedRun) {
+    if (failedToStart(startedRun)) {
+      // #495: a run that failed at start is never ledgered as woken; final (no timer, no retry loop).
+      log.settle(helper.runId, { failedRunId: startedRun.runId });
+      audit(`failed_to_start:${startedRun.runId}`, startedRun.runId);
+    } else {
+      log.settle(helper.runId, { wokenRunId: startedRun.runId });
+      audit('woken', startedRun.runId);
+    }
   } else {
     // Never on a loop: an owed wake waits for the agent's RESUME or the next start; any other refusal is final.
     const why = refused ?? 'refused';

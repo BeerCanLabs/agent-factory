@@ -871,4 +871,67 @@ describe('#493: setting the fleet back to running wakes each fleet agent once (f
     assert.equal(rows('FLEET_RESUMED_WAKE').slice(n).length, FLEET.length);
     state.agents.get('reviewer')!.state = 'SLEEPING';
   });
+
+  it('#495: when runtime.start throws for one fleet agent, its row is failed_to_start:<runId> (never woken) and other agents still wake', async () => {
+    finishAll();
+    assert.equal(await put({ status: 'paused' }), 200);
+    await settled();
+    const before = counts(FLEET);
+    const n = rows('FLEET_RESUMED_WAKE').length;
+    const origRuntime = state.runtime;
+    state.runtime = {
+      ...origRuntime,
+      async start(agent, env, opts) {
+        if (agent.id === 'conductor') throw new Error('ECS RunTask failure');
+        return origRuntime.start(agent, env, opts);
+      },
+    };
+    try {
+      assert.equal(await put({ status: 'running' }), 200);
+      await settled();
+    } finally {
+      state.runtime = origRuntime;
+    }
+    const head = rows('FLEET_RESUMED').at(-1)!;
+    const prefix = head.mcpName!.split(':').slice(0, 2).join(':');
+    const mine = rows('FLEET_RESUMED_WAKE').slice(n);
+    assert.deepEqual(mine.map((e) => e.agentId).sort(), [...FLEET].sort(), 'one wake row per fleet agent');
+
+    const condRow = mine.find((e) => e.agentId === 'conductor')!;
+    const condRun = wakes('conductor').at(-1)!;
+    assert.equal(condRun.state, 'FAILED', 'conductor run failed to start');
+    assert.equal(condRow.runId, condRun.runId);
+    assert.equal(condRow.mcpName, `${prefix}:failed_to_start:${condRun.runId}`);
+    assert.ok(!condRow.mcpName!.endsWith(':woken'), 'failed start is never ledgered as woken');
+
+    for (const id of FLEET.filter((a) => a !== 'conductor')) {
+      const row = mine.find((e) => e.agentId === id)!;
+      const run = wakes(id).at(-1)!;
+      assert.equal(run.state, 'WORKING', `${id} still started in the same fan-out`);
+      assert.equal(row.runId, run.runId);
+      assert.equal(row.mcpName, `${prefix}:woken`);
+    }
+    assert.deepEqual(counts(FLEET), before.map((c) => c + 1));
+
+    // Final: a restart does not retry the failed start.
+    const afterRows = rows('FLEET_RESUMED_WAKE').length;
+    await resumeFleetWakes({ ...state } as FactoryState);
+    assert.equal(rows('FLEET_RESUMED_WAKE').length, afterRows, 'failed start is final and not retried on restart');
+    assert.deepEqual(counts(FLEET), before.map((c) => c + 1));
+  });
+
+  it('#495: resumeFleetWakes records failed_to_start:<runId> when a prior un-rowed run failed before starting', async () => {
+    finishAll();
+    const t = '00000000-0000-4000-8000-000000000004';
+    state.fleetState!.set({ ...state.fleetState!.get(), status: 'running' });
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'factory', type: 'action', action: 'FLEET_RESUMED', actor: 'test', mcpName: `fleet-resumed:${t}:paused:conductor` });
+    const failedRun = state.runs.create({ agentId: 'conductor', state: 'FAILED', actor: 'factory:fleet-resumed', trigger: 'fleet-resumed', input: { event: { type: 'fleet-resumed', transition: t, from: 'paused' } } } as never);
+    const n = rows('FLEET_RESUMED_WAKE').length;
+    await resumeFleetWakes({ ...state } as FactoryState);
+    const mine = rows('FLEET_RESUMED_WAKE').slice(n);
+    assert.equal(mine.length, 1);
+    assert.equal(mine[0].agentId, 'conductor');
+    assert.equal(mine[0].runId, failedRun.runId);
+    assert.equal(mine[0].mcpName, `fleet-resumed:${t}:failed_to_start:${failedRun.runId}`);
+  });
 });

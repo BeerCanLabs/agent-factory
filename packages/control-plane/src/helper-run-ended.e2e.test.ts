@@ -348,4 +348,51 @@ describe('helper-run-ended wakes the parent agent (#481)', { concurrency: false 
     await finishRun(state, helper.runId, 'DONE', { actor: 'test' });
     await settled(() => rowFor(helper.runId).length > 0);
   });
+
+  it('#495: when runtime.start throws for the parent wake, it is ledgered as failed_to_start:<runId> (never woken) and is final', async () => {
+    reset('reviewer');
+    const parent = await runOf('reviewer');
+    const helper = await spawn(parent);
+    await finishRun(state, parent.runId, 'DONE', { actor: 'test' });
+
+    const origRuntime = state.runtime;
+    state.runtime = {
+      ...origRuntime,
+      async start(agent, env, opts) {
+        if (agent.id === 'reviewer') throw new Error('ECS RunTask failure');
+        return origRuntime.start(agent, env, opts);
+      },
+    };
+    try {
+      await finishRun(state, helper.runId, 'DONE', { actor: 'test' });
+      await settled(() => rowFor(helper.runId).length > 0);
+    } finally {
+      state.runtime = origRuntime;
+    }
+
+    const failedRun = wakes().at(-1)!;
+    assert.equal(failedRun.state, 'FAILED');
+    const wakeRows = rowFor(helper.runId);
+    assert.equal(wakeRows.length, 1);
+    assert.equal(wakeRows[0].runId, failedRun.runId);
+    assert.equal(wakeRows[0].mcpName, `helper-run-ended:${helper.runId}:DONE:failed_to_start:${failedRun.runId}`);
+    assert.ok(!wakeRows[0].mcpName!.endsWith(':woken'), 'failed start is never ledgered as woken');
+    assert.equal(state.helperWakes!.get(helper.runId)?.status, 'failed');
+    assert.equal(state.helperWakes!.get(helper.runId)?.failedRunId, failedRun.runId);
+
+    // Final: neither restart nor budget/RESUME retries it.
+    await resumeHelperWakes(state);
+    await call(port, '/api/v1/budget/agents/reviewer', 'PUT', ADMIN, { budgetUsd: { perDay: 2 } });
+    await settled();
+    assert.equal(rowFor(helper.runId).length, 1, 'failed start is final and not retried');
+
+    // Subsequent helper wakes still succeed normally once runtime.start recovers.
+    const parent2 = await runOf('reviewer');
+    const helper2 = await spawn(parent2);
+    await finishRun(state, parent2.runId, 'DONE', { actor: 'test' });
+    await finishRun(state, helper2.runId, 'DONE', { actor: 'test' });
+    await settled(() => rowFor(helper2.runId).length > 0);
+    assert.equal(rowFor(helper2.runId).at(-1)!.mcpName, `helper-run-ended:${helper2.runId}:DONE:woken`);
+    assert.equal(state.helperWakes!.get(helper2.runId)?.status, 'woken');
+  });
 });

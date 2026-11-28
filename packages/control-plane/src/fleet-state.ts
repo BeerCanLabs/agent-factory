@@ -281,22 +281,32 @@ export function fleetAgentIds(state: FactoryState, opsAgents: string[] | undefin
   return [...out].sort();
 }
 
+/** #495: `createRun` returns 2xx even when `runtime.start` throws and finishes the run as `FAILED` (or `CANCELLED`). */
+const failedToStart = (run: Run): boolean => isTerminal(run.state) && run.state !== 'DONE';
+
 /** One wake through `createRun` (kill switch, budget and policy apply) and one ledger row; never retried. */
 async function wakeOne(state: FactoryState, agentId: string, transition: string, from: string, woke: 'woken' | 'recovered'): Promise<void> {
   let runId: string | undefined;
-  let refused: string | undefined;
+  let outcome: string;
   try {
     const out = await createRun(state, agentId, {
       actor: 'factory:fleet-resumed',
       trigger: FLEET_RESUMED,
       input: { event: { type: FLEET_RESUMED, transition, from } },
     });
-    if (out.status < 300) runId = (out.body as Run).runId;
-    else refused = String((out.body as { error?: unknown } | undefined)?.error ?? `status_${out.status}`);
+    if (out.status < 300) {
+      const run = out.body as Run;
+      runId = run.runId;
+      outcome = failedToStart(run) ? `failed_to_start:${run.runId}` : woke;
+    } else {
+      const refused = String((out.body as { error?: unknown } | undefined)?.error ?? `status_${out.status}`);
+      outcome = `refused:${refused}`;
+    }
   } catch (err) {
-    refused = err instanceof Error ? err.name || 'error' : 'error';
+    const refused = err instanceof Error ? err.name || 'error' : 'error';
+    outcome = `refused:${refused}`;
   }
-  wakeRow(state, agentId, transition, runId ? woke : `refused:${refused}`, runId);
+  wakeRow(state, agentId, transition, outcome, runId);
 }
 
 const wakeRow = (state: FactoryState, agentId: string, transition: string, outcome: string, runId?: string) =>
@@ -318,7 +328,8 @@ async function wakeFleet(state: FactoryState, ids: string[], transition: string,
  * #493 (jury B2): at start, finish a fan-out a previous control plane did not (it awaits one task start per agent). Only
  * the latest `FLEET_RESUMED` transition counts, and nothing when the fleet now reads paused. A listed agent with neither a
  * `FLEET_RESUMED_WAKE` row for it nor a run of it is woken (`recovered`); one with a run but no row (a crash between the
- * two) gets its row (`recorded`) and no second run. One row per agent, never retried, no timer.
+ * two) gets its row (`recorded`, or `failed_to_start:<runId>` if it failed before starting) and no second run. One row per
+ * agent, never retried, no timer.
  */
 const recovering = new WeakSet<FactoryState>();
 export async function resumeFleetWakes(state: FactoryState): Promise<void> {
@@ -337,7 +348,7 @@ export async function resumeFleetWakes(state: FactoryState): Promise<void> {
     const run = state.runs
       .list({ agentId })
       .find((r) => r.trigger === FLEET_RESUMED && (r.input as { event?: { transition?: unknown } } | undefined)?.event?.transition === transition);
-    if (run) wakeRow(state, agentId, transition, 'recorded', run.runId);
+    if (run) wakeRow(state, agentId, transition, !run.startedAt && failedToStart(run) ? `failed_to_start:${run.runId}` : 'recorded', run.runId);
     else await wakeOne(state, agentId, transition, from, 'recovered');
   }
 }
