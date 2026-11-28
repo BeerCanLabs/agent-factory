@@ -8,8 +8,9 @@
  *                                                                        owners with their own app never count, #522 B1)
  *
  * The chosen orgs are recorded (not secret) beside the registry. A key is minted only for a chosen org and a live run
- * of that agent, from the app key the manifest flow stored (E5.1a); it is returned to the gatekeeper-egress only,
- * redacted everywhere, and cached until five minutes before GitHub expires it.
+ * of that agent, from the app key the manifest flow stored (E5.1a); it is returned to the gatekeeper-egress only
+ * and redacted everywhere. Each request mints a new key (#506, GAP-292). The key is not reused. An installation id
+ * may be remembered until the app is replaced or GitHub refuses it.
  */
 import http from 'node:http';
 import { createSign } from 'node:crypto';
@@ -21,7 +22,6 @@ import { legacyOrgs, ownerApp, ownerApps, readAppRecord, writeAppRecord } from '
 
 const ORG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const MAX_ORGS = 50;
-const EARLY_MS = 5 * 60_000;
 
 const apiBase = (s: FactoryState) => (s.githubApiBase ?? 'https://api.github.com').replace(/\/$/, '');
 const webBase = (s: FactoryState) => (s.githubWebBase ?? 'https://github.com').replace(/\/$/, '');
@@ -44,44 +44,36 @@ export function appJwt(appId: string, pem: string, now = Date.now()): string {
   return `${body}.${createSign('RSA-SHA256').update(body).sign(pem).toString('base64url')}`;
 }
 
-type Minted = { token: string; expiresAt: string };
-type MintResult = ({ ok: true } & Minted) | { ok: false; status: number; error: string };
-const cache = new WeakMap<FactoryState, Map<string, Minted>>();
-/** #501: one mint per agent and org at a time; later callers share it. */
-const minting = new WeakMap<FactoryState, Map<string, Promise<MintResult>>>();
+type MintResult = { ok: true; token: string; expiresAt: string } | { ok: false; status: number; error: string };
 /** #501: installation ids per agent, org and app id. Stable while the app stays installed; dropped on any refusal. */
 const installations = new WeakMap<FactoryState, Map<string, number>>();
 /**
- * K3, GAP-269 (#504): one generation per agent for the minted-key cache above. Same rule as the property manager's
- * secret generation (#503): a mint writes its key back only when this is still the generation it started with.
- * It lives with that cache. It is not a second secret-cache counter and not another cache.
+ * K3, GAP-269 (#504): one generation per agent. An in-flight mint writes its installation id only when this is still
+ * the generation it started with. There is no minted-token cache (#506). This is not a second secret-cache counter.
  */
 const mintGenerations = new WeakMap<FactoryState, Map<string, number>>();
 /** #501: each GitHub call gets its own limit, so a stalled call ends instead of hanging the mint. */
 export const GITHUB_CALL_TIMEOUT_MS = 8_000;
 /** #501: how long the token route waits for a mint; under the gatekeeper-egress's 10 s call limit. */
 export const TOKEN_ROUTE_DEADLINE_MS = 8_000;
-/** #505, GAP-269: how long a single-flight mint may hold its slot before release (>56 s worst legitimate mint). */
-export const MINT_RELEASE_MS = 75_000;
 
 function mintGeneration(state: FactoryState, agentId: string): number {
   return mintGenerations.get(state)?.get(agentId) ?? 0;
 }
 
 /**
- * K3, GAP-269 (#504): drop this agent's minted installation keys, installation ids and pending mints.
- * A mint already in flight still returns its key to its own caller, and does not write that key (or its
- * installation id) back. The next request mints from the app that is stored now.
+ * K3, GAP-269 (#504), GAP-292 (#506): drop this agent's remembered installation ids and bump the mint generation.
+ * There is no shared mint and no stored installation token. A mint already in flight still returns its key to its
+ * own caller, and does not write its installation id back. The next request mints from the app that is stored now.
  */
 export function invalidateGithubApp(state: FactoryState, agentId: string): void {
   const gens = mintGenerations.get(state) ?? new Map<string, number>();
   mintGenerations.set(state, gens);
   gens.set(agentId, (gens.get(agentId) ?? 0) + 1);
   const prefix = `${agentId}/`;
-  for (const m of [cache.get(state), installations.get(state), minting.get(state)]) {
-    if (!m) continue;
-    for (const k of [...m.keys()]) if (k.startsWith(prefix)) m.delete(k);
-  }
+  const ids = installations.get(state);
+  if (!ids) return;
+  for (const k of [...ids.keys()]) if (k.startsWith(prefix)) ids.delete(k);
 }
 
 const mapOf = <V>(m: WeakMap<FactoryState, Map<string, V>>, s: FactoryState): Map<string, V> => {
@@ -90,53 +82,20 @@ const mapOf = <V>(m: WeakMap<FactoryState, Map<string, V>>, s: FactoryState): Ma
   return v;
 };
 
-/** Mint (or reuse) an installation key for a chosen org. Errors carry codes only, never key material. */
+/** Mint an installation key for one request. Nothing is shared and nothing is reused. Errors carry codes only, never key material. */
 export async function mintInstallationToken(state: FactoryState, agentId: string, org: string): Promise<MintResult> {
   const lower = org.toLowerCase();
   if (!chosenOrgs(state, agentId).some((o) => o.toLowerCase() === lower)) return { ok: false, status: 403, error: 'org_not_chosen' };
-  // The key names which app serves this owner, so a key minted from the original app is not reused once the owner
-  // gets its own app.
+  // The key names which app serves this owner, so a lookup for the original app is not reused once the owner
+  // gets its own app. The installation token itself is never stored.
   const key = `${agentId}/${lower}/${ownerApp(state, agentId, org) ? 'owner' : 'legacy'}`;
-  const hit = mapOf(cache, state).get(key);
-  if (hit && Date.parse(hit.expiresAt) - EARLY_MS > Date.now()) return { ok: true, ...hit };
-  const inFlight = mapOf(minting, state);
-  const pending = inFlight.get(key);
-  if (pending) return pending;
-  const releaseMs = state.singleFlightReleaseMs ?? MINT_RELEASE_MS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let released = false;
-  let p!: Promise<MintResult>;
-  const attempt = mint(state, agentId, org, key, () => !released).catch(
-    (): MintResult => ({ ok: false, status: 502, error: 'github_unavailable' }),
-  );
-  const release = new Promise<MintResult>((resolve) => {
-    timer = setTimeout(() => {
-      released = true;
-      if (inFlight.get(key) === p) inFlight.delete(key);
-      console.error(`[github-app] token ${agentId}/${org}: single-flight mint released after ${releaseMs} ms`);
-      resolve({ ok: false, status: 504, error: 'github_timeout' });
-    }, releaseMs);
-    timer.unref?.();
-  });
-  p = Promise.race([attempt, release]).finally(() => {
-    clearTimeout(timer);
-    // A replacement or release drops this entry and a newer mint may have taken it. Remove only this mint's own.
-    if (inFlight.get(key) === p) inFlight.delete(key);
-  });
-  inFlight.set(key, p);
-  return p;
+  return mint(state, agentId, org, key).catch((): MintResult => ({ ok: false, status: 502, error: 'github_unavailable' }));
 }
 
-async function mint(
-  state: FactoryState,
-  agentId: string,
-  org: string,
-  key: string,
-  isActive: () => boolean = () => true,
-): Promise<MintResult> {
-  // Captured before any await. A replacement or release during this mint skips the cache writes below.
+async function mint(state: FactoryState, agentId: string, org: string, key: string): Promise<MintResult> {
+  // Captured before any await. A replacement during this mint skips the installation-id write below.
   const gen = mintGeneration(state, agentId);
-  const stillCurrent = () => isActive() && mintGeneration(state, agentId) === gen;
+  const stillCurrent = () => mintGeneration(state, agentId) === gen;
   const t0 = Date.now();
   const phases: string[] = [];
   const lap = (name: string, since: number) => (phases.push(`${name} ${Date.now() - since} ms`), Date.now());
@@ -187,12 +146,9 @@ async function mint(
     const { token, expires_at } = (await tok.json()) as { token?: unknown; expires_at?: unknown };
     if (typeof token !== 'string' || typeof expires_at !== 'string') return done({ ok: false, status: 502, error: 'github_unavailable' });
     state.secretValues.add(token);
-    const minted = { token, expiresAt: expires_at };
-    if (stillCurrent()) {
-      known.set(instKey, id);
-      mapOf(cache, state).set(key, minted);
-    }
-    return done({ ok: true, ...minted });
+    // #506: the token is returned to this caller only. It is not stored for a later request.
+    if (stillCurrent()) known.set(instKey, id);
+    return done({ ok: true, token, expiresAt: expires_at });
   } catch (err) {
     const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
     return done({ ok: false, status: timedOut ? 504 : 502, error: timedOut ? 'github_timeout' : 'github_unavailable' });
@@ -200,15 +156,15 @@ async function mint(
 }
 
 /**
- * #501: a mint bounded by the route deadline. A mint that outlasts it keeps running and caches its key, so the
- * caller's next request is served from the cache; this request gets a 504 the gatekeeper-egress logs.
- * A replacement while it runs (#504) still lets this caller finish, and that key is not cached.
+ * #501, #506: a mint bounded by the route deadline. This request gets a 504 when the mint outlasts it.
+ * The mint is not cancelled, and its key is not stored for a later request. The next request mints again.
+ * A replacement while it runs (#504) still lets this caller finish, and that installation id is not stored.
  */
 async function mintWithin(state: FactoryState, agentId: string, org: string, ms: number): Promise<MintResult> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<MintResult>((resolve) => {
     timer = setTimeout(() => {
-      console.error(`[github-app] token ${agentId}/${org}: not ready after ${ms} ms; the mint continues and caches its key`);
+      console.error(`[github-app] token ${agentId}/${org}: not ready after ${ms} ms; this request stops waiting and the key is not reused`);
       resolve({ ok: false, status: 504, error: 'github_app_token_slow' });
     }, ms);
     timer.unref?.();
