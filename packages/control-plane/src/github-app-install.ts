@@ -16,9 +16,9 @@ import http from 'node:http';
 import { createSign } from 'node:crypto';
 import { isTerminal } from '@beercanlabs/factory-property-manager';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
-import { githubAppSecretNames } from './github-app-setup.js';
+import { githubAppSecretNames } from './github-app-names.js';
 import { agentPath, readSecret, readSecretCached, registerAppSetupProvider } from './app-setup-providers.js';
-import { legacyOrgs, ownerApp, ownerApps, readAppRecord, writeAppRecord } from './github-app-owners.js';
+import { defaultOwner, legacyOrgs, ownerApp, ownerApps, readAppRecord, writeAppRecord } from './github-app-owners.js';
 
 const ORG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const MAX_ORGS = 50;
@@ -217,7 +217,10 @@ export async function handleGitHubAppInstall(state: FactoryState, req: http.Inco
     // own app never count here (even when also in the chosen list), so adding them keeps the original default.
     // An agent with no original-app org and exactly one owner app still defaults to that one owner (no ambiguity).
     const legacy = typeof agentId === 'string' ? legacyOrgs(state, agentId) : [];
-    const fallback = legacy.length || typeof agentId !== 'string' ? legacy : chosenOrgs(state, agentId);
+    // #523 R1: once every original-app org has moved to its own app, the owner recorded as the default (the last one
+    // migrated) is the default, so two or more owner apps no longer make a no-org call ambiguous.
+    const recordedDefault = typeof agentId === 'string' && !legacy.length ? defaultOwner(state, agentId) : undefined;
+    const fallback = legacy.length || typeof agentId !== 'string' ? legacy : recordedDefault ? [recordedDefault] : chosenOrgs(state, agentId);
     const org = b.org === undefined ? (fallback.length === 1 ? fallback[0] : undefined) : typeof b.org === 'string' && ORG.test(b.org) ? b.org : undefined;
     if (!runId || !agentId) return json(res, 400, { error: 'runId, agentId, org required' }), true;
     if (!org) return json(res, b.org === undefined ? 409 : 400, { error: b.org === undefined ? 'org_ambiguous' : 'runId, agentId, org required' }), true;
