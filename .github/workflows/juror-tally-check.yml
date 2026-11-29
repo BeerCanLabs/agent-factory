@@ -1,0 +1,63 @@
+name: juror-tally-check
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  workflow_run:
+    workflows: ["juror-tally-fork-review"]
+    types: [completed]
+
+concurrency:
+  group: juror-tally-${{ github.event.pull_request.number || github.event.workflow_run.id }}-${{ github.event.pull_request.head.sha || 'fork-review' }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+  actions: read
+
+jobs:
+  verify-juror-tally:
+    if: github.event_name == 'pull_request_target' || (github.event_name == 'pull_request_review' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out trusted default branch only
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Download fork PR number artifact
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          name: fork-pr-number
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: /tmp/fork-pr-number
+
+      - name: Load PR number from fork-review artifact
+        if: github.event_name == 'workflow_run'
+        run: |
+          PR_NUM=$(tr -d '[:space:]' < /tmp/fork-pr-number/pr-number.txt)
+          if [[ ! "$PR_NUM" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Invalid fork PR number artifact: $PR_NUM" >&2
+            exit 1
+          fi
+          echo "PR_NUMBER=$PR_NUM" >> "$GITHUB_ENV"
+
+      - name: Evaluate 3-juror tally and report commit status on PR head
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ env.PR_NUMBER || github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          UPDATE_COMMIT_STATUS: "1"
+        run: node scripts/check-juror-tally.mjs
