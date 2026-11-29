@@ -200,4 +200,27 @@ describe('system definition store', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('TSK-388 proposes, approves, and serves kind: buzz systems in activeRoutes()', async () => {
+    const dir = tmp();
+    try {
+      const store = await SystemsStore.open(dir, ledgerSink());
+      const buzzProposal = validateSystemProposal({
+        id: 'buzz',
+        name: 'Buzz Relay',
+        kind: 'buzz',
+        upstream: 'https://buzz.example.com',
+      });
+      assert.equal(buzzProposal.ok, true);
+      await store.propose((buzzProposal as { proposal: SystemProposal }).proposal, 'admin');
+      await store.approve('buzz', undefined, 'admin');
+      assert.equal(store.list()[0].kind, 'buzz');
+      const routes = store.activeRoutes();
+      assert.equal(routes.length, 1);
+      assert.deepEqual(routes[0].kind, 'buzz');
+      assert.equal(routes[0].upstream, 'https://buzz.example.com');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

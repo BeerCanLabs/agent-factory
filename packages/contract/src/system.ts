@@ -281,7 +281,7 @@ const sameList = (a: readonly string[] | undefined, b: readonly string[]) =>
 
 type SystemShape = {
   id: string;
-  kind: 'http' | 'mcp' | 'ai-provider';
+  kind: 'http' | 'mcp' | 'ai-provider' | 'buzz';
   upstream: string;
   aiProvider?: { adapter?: string; discoveryPath?: string; credentialMode?: string; templateId?: string; defaultHeaders?: Record<string, string> };
   credential?: unknown;
@@ -366,7 +366,7 @@ export const systemProposalSchema = z
     id: z.string().max(64).regex(SYSTEM_ID, 'system id must be kebab-case (e.g. github, discord, closing-climb)'),
     name: z.string().min(1),
     description: z.string().optional(),
-    kind: z.enum(['http', 'mcp', 'ai-provider']).default('http'),
+    kind: z.enum(['http', 'mcp', 'ai-provider', 'buzz']).default('http'),
     upstream: systemUpstream,
     aiProvider: aiProviderConfigSchema.optional(),
     credential: systemCredentialSchema.optional(),
@@ -412,7 +412,7 @@ export const systemDefinitionSchema = z
     id: z.string().max(64).regex(SYSTEM_ID, 'system id must be kebab-case (e.g. github, discord, closing-climb)'),
     name: z.string().min(1),
     description: z.string().optional(),
-    kind: z.enum(['http', 'mcp', 'ai-provider']).default('http'),
+    kind: z.enum(['http', 'mcp', 'ai-provider', 'buzz']).default('http'),
     upstream: systemUpstream,
     aiProvider: aiProviderConfigSchema.optional(),
     credential: systemCredentialSchema.optional(),

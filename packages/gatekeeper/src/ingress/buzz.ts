@@ -23,6 +23,18 @@ import type { Presence } from './index.js';
 import type { WakePath } from './wake.js';
 import { UnauthorizedCallerError, WakeRefusedError, wakeRequester } from './wake.js';
 import type { BuzzExchange, NostrEvent } from '../buzz-exchange.js';
+import {
+  A2A_TAG,
+  A2A_VERSION,
+  DEFAULT_MAX_A2A_HOPS,
+  extractHandleMentions,
+  extractThreadRoot,
+  parseA2ATag,
+  type A2ASenderKind,
+} from '@beercanlabs/factory-contract';
+import { createBuzzArbitrator, type BuzzArbitrationDecision } from './arbitration.js';
+
+export type { BuzzArbitrationDecision };
 
 export const BUZZ_PROVIDER = 'buzz';
 export const BUZZ_GROUP_MESSAGE_KIND = 9;
@@ -39,9 +51,9 @@ const PUBKEY_RECHECK_MS = 5 * 60 * 1000;
 const PING_MS = 30_000;
 const PRESENCE_REFRESH_MS = 60_000;
 
-export type BuzzConfig = { relayUrl?: string; groups: string[] };
+export type BuzzConfig = { relayUrl?: string; groups: string[]; inviteCode?: string; maxA2aHops?: number };
 
-/** `BUZZ_RELAY_URL` (ws/wss) and `BUZZ_GROUPS` (comma-separated NIP-29 group ids). Anything invalid leaves the head sleeping. */
+/** `BUZZ_RELAY_URL` (ws/wss), `BUZZ_GROUPS` (comma-separated NIP-29 group ids), optional `BUZZ_INVITE_CODE` and `MAX_A2A_HOPS`. Anything invalid leaves the head sleeping. */
 export function buzzConfigFromEnv(env: Record<string, string | undefined> = process.env): BuzzConfig {
   const groups = [...new Set((env.BUZZ_GROUPS ?? '').split(',').map((g) => g.trim()).filter(Boolean))];
   const bad = groups.filter((g) => !GROUP_ID.test(g));
@@ -57,7 +69,19 @@ export function buzzConfigFromEnv(env: Record<string, string | undefined> = proc
       console.error('[gatekeeper-ingress:buzz] BUZZ_RELAY_URL is not a URL; head stays sleeping');
     }
   }
-  return { relayUrl, groups: groups.filter((g) => GROUP_ID.test(g)) };
+  const inviteCode = env.BUZZ_INVITE_CODE?.trim() || undefined;
+  const rawMaxHops = env.MAX_A2A_HOPS?.trim();
+  let maxA2aHops: number | undefined;
+  if (rawMaxHops) {
+    if (/^\d+$/.test(rawMaxHops)) maxA2aHops = Number(rawMaxHops);
+    else console.error('[gatekeeper-ingress:buzz] MAX_A2A_HOPS must be a non-negative integer; using default');
+  }
+  return {
+    relayUrl,
+    groups: groups.filter((g) => GROUP_ID.test(g)),
+    ...(inviteCode ? { inviteCode } : {}),
+    ...(maxA2aHops !== undefined ? { maxA2aHops } : {}),
+  };
 }
 
 /** NIP-01: the event id is the sha256 of the canonical serialization. */
@@ -93,7 +117,7 @@ export function verifyNostrEvent(e: NostrEvent): boolean {
 /** The group a NIP-29 event belongs to (its first `h` tag). */
 export const groupOf = (e: NostrEvent): string | undefined => e.tags.find((t) => t[0] === 'h' && typeof t[1] === 'string')?.[1];
 
-/** A verified, linked, group-allowlisted event addressed (p-tag) to one hosted agent. */
+/** A verified, linked, group-allowlisted event addressed (p-tag or @handle) to one hosted agent. */
 export type BuzzAddressed = {
   agentId: string;
   agentPubkey: string;
@@ -102,8 +126,10 @@ export type BuzzAddressed = {
   senderActor?: string;
   groupId: string;
   event: NostrEvent;
+  threadId?: string;
+  senderKind?: A2ASenderKind;
+  verifiedHop?: number;
 };
-export type BuzzArbitrationDecision = { allow: true } | { allow: false; reason: string };
 /**
  * THE one hook for #709 (mention scoping, hop caps, cooldowns, `!stop`). It runs after verification, the closed link
  * policy and addressing, and before the wake; a `{ allow: false }` drops the event (reason logged, no content).
@@ -140,6 +166,8 @@ export type BuzzHeadOptions = BuzzConfig & {
   presenceRefreshMs?: number;
   now?: () => number;
   log?: (line: string) => void;
+  /** Tests: inject fetch for NIP-98 invite claiming (`POST /api/invites/claim`). */
+  fetch?: typeof fetch;
 };
 
 type AgentState = { pubkey?: string; checkedAt: number; presence: Presence };
@@ -147,7 +175,10 @@ type AgentState = { pubkey?: string; checkedAt: number; presence: Presence };
 export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const log = opts.log ?? ((l: string) => console.log(`[gatekeeper-ingress:buzz] ${l}`));
   const now = opts.now ?? (() => Date.now());
-  const arbitrate = opts.arbitrate ?? defaultBuzzArbitration;
+  const maxHops = opts.maxA2aHops ?? DEFAULT_MAX_A2A_HOPS;
+  const arbitrator = createBuzzArbitrator({ maxHops, now });
+  const arbitrate = opts.arbitrate ?? arbitrator.arbitrate;
+  const doFetch = opts.fetch ?? fetch;
   const initialMs = opts.backoff?.initialMs ?? 1000;
   const maxMs = opts.backoff?.maxMs ?? 60_000;
   const enabled = !!opts.relayUrl && opts.groups.length > 0;
@@ -165,6 +196,9 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const lastPresence = new Map<string, BuzzPresenceStatus>();
   const presenceQueue = new Map<string, Promise<void>>();
   const pendingAuth = new Map<string, string>(); // event id -> agentId
+  const inviteClaimed = new Set<string>();
+  const inviteInflight = new Map<string, Promise<void>>();
+  const joinedGroups = new Set<string>();
   let attempts = 0;
   let timer: NodeJS.Timeout | undefined;
   let pinger: NodeJS.Timeout | undefined;
@@ -173,6 +207,101 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
 
   const hosted = () => [...agents].filter(([, a]) => a.pubkey).map(([agentId, a]) => ({ agentId, pubkey: a.pubkey as string }));
   const short = (s: string) => s.slice(0, 8);
+
+  function httpOriginFromRelay(relayUrl: string): string | undefined {
+    try {
+      const u = new URL(relayUrl);
+      if (u.protocol !== 'ws:' && u.protocol !== 'wss:') return undefined;
+      return `${u.protocol === 'wss:' ? 'https:' : 'http:'}//${u.host}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function claimInvite(agentId: string): Promise<void> {
+    if (!opts.inviteCode || !opts.relayUrl || inviteClaimed.has(agentId)) return;
+    const inflight = inviteInflight.get(agentId);
+    if (inflight) return inflight;
+    const run = (async () => {
+      const origin = httpOriginFromRelay(opts.relayUrl!);
+      if (!origin) return;
+      const claimUrl = `${origin}/api/invites/claim`;
+      const body = JSON.stringify({ code: opts.inviteCode });
+      const payloadSha = bytesToHex(sha256(new TextEncoder().encode(body)));
+      try {
+        const authEv = await opts.exchange.sign(agentId, {
+          kind: 27235,
+          created_at: Math.floor(now() / 1000),
+          tags: [
+            ['u', claimUrl],
+            ['method', 'POST'],
+            ['payload', payloadSha],
+          ],
+          content: '',
+        });
+        const authHeader = `Nostr ${Buffer.from(JSON.stringify(authEv), 'utf8').toString('base64')}`;
+        const res = await doFetch(claimUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: authHeader },
+          body,
+        });
+        if (res.ok || res.status < 500) {
+          inviteClaimed.add(agentId);
+        } else {
+          log(`invite claim for ${agentId} returned ${res.status}`);
+        }
+      } catch (err) {
+        log(`invite claim for ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    })().finally(() => {
+      inviteInflight.delete(agentId);
+    });
+    inviteInflight.set(agentId, run);
+    return run;
+  }
+
+  async function joinGroups(agentId: string): Promise<void> {
+    if (!opts.inviteCode || joinedGroups.has(agentId)) return;
+    await claimInvite(agentId);
+    const sock = ws;
+    if (!sock || !open || stopped || !authOk.has(agentId) || joinedGroups.has(agentId)) return;
+    joinedGroups.add(agentId);
+    for (const g of groups) {
+      try {
+        const ev = await opts.exchange.sign(agentId, {
+          kind: 9021,
+          created_at: Math.floor(now() / 1000),
+          tags: [['h', g]],
+          content: '',
+        });
+        if (ws !== sock || !open || stopped) return;
+        sock.send(JSON.stringify(['EVENT', ev]));
+      } catch (err) {
+        log(`group join for ${agentId} (${g}) failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  async function publishStopNotice(agentId: string, groupId: string, threadId: string): Promise<void> {
+    const sock = ws;
+    if (!sock || !open || stopped) return;
+    try {
+      const notice = await opts.exchange.sign(agentId, {
+        kind: BUZZ_GROUP_MESSAGE_KIND,
+        created_at: Math.floor(now() / 1000),
+        tags: [
+          ['h', groupId],
+          ['e', threadId, '', 'reply'],
+          [A2A_TAG, A2A_VERSION, 'system-notice', 'cap'],
+        ],
+        content: `[Factory A2A loop cap (${maxHops} hops) reached. A human message in this thread resets the chain.]`,
+      });
+      if (ws !== sock || !open || stopped) return;
+      sock.send(JSON.stringify(['EVENT', notice]));
+    } catch (err) {
+      log(`stop notice for ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   async function answerChallenge(agentId: string) {
     const sock = ws;
@@ -245,11 +374,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     if (!groupId || !groups.has(groupId)) return void log(`dropped event ${short(ev.id)}: group_not_allowed`);
     if (seen.has(ev.id)) return;
 
-    const mentioned = new Set(ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string').map((t) => t[1].toLowerCase()));
-    const targets = hosted().filter((h) => mentioned.has(h.pubkey));
-    if (targets.length === 0) {
+    const a2a = parseA2ATag(ev.tags);
+    if (a2a?.senderKind === 'system-notice') {
       markSeen(ev);
-      return; // not addressed to a hosted agent: not ours to act on
+      return;
     }
 
     let senderActor: string | undefined;
@@ -263,8 +391,49 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       return void log(`dropped event ${short(ev.id)}: link lookup failed (${err instanceof Error ? err.message : String(err)})`);
     }
 
+    const senderKind: 'human' | 'agent' =
+      senderActor?.startsWith('agent:') ||
+      senderActor?.startsWith('service:') ||
+      senderActor?.startsWith('cloudflare-service:') ||
+      senderActor?.startsWith('token:') ||
+      a2a?.senderKind === 'agent'
+        ? 'agent'
+        : 'human';
+
+    const threadId = extractThreadRoot(ev);
+    const observed = arbitrator.observe({
+      groupId,
+      threadId,
+      event: ev,
+      senderPubkey: ev.pubkey,
+      senderActor,
+      senderKind,
+      declaredHop: a2a?.hop,
+    });
+    if (observed.stopped) {
+      log(`human stop command in ${groupId} (thread ${short(threadId)}) by ${short(ev.pubkey)}`);
+      return;
+    }
+
+    const mentionedPubkeys = new Set(ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string').map((t) => t[1].toLowerCase()));
+    const mentionedHandles = new Set(extractHandleMentions(ev.content));
+    const targets = hosted().filter(
+      (h) => mentionedPubkeys.has(h.pubkey.toLowerCase()) || mentionedHandles.has(h.agentId.toLowerCase()),
+    );
+    if (targets.length === 0) return;
+
     for (const t of targets) {
-      const ctx: BuzzAddressed = { agentId: t.agentId, agentPubkey: t.pubkey, senderPubkey: ev.pubkey, senderActor, groupId, event: ev };
+      const ctx: BuzzAddressed = {
+        agentId: t.agentId,
+        agentPubkey: t.pubkey,
+        senderPubkey: ev.pubkey,
+        senderActor,
+        groupId,
+        event: ev,
+        threadId,
+        senderKind,
+        verifiedHop: observed.verifiedHop,
+      };
       let decision: BuzzArbitrationDecision;
       try {
         decision = await arbitrate(ctx);
@@ -273,6 +442,9 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       }
       if (!decision.allow) {
         log(`ignored event ${short(ev.id)} for ${t.agentId}: ${decision.reason}`);
+        if (decision.postStopNotice) {
+          await publishStopNotice(t.agentId, groupId, threadId);
+        }
         continue;
       }
       await deliver(ctx);
@@ -282,7 +454,21 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   async function deliver(ctx: BuzzAddressed) {
     const state = agents.get(ctx.agentId);
     const asleep = (state?.presence ?? 'offline') === 'offline';
-    const msg = { provider: BUZZ_PROVIDER, agentId: ctx.agentId, channelId: ctx.groupId, messageId: ctx.event.id, content: ctx.event.content, authorId: ctx.senderPubkey, direct: false };
+    const senderKind = ctx.senderKind ?? 'human';
+    const msg = {
+      provider: BUZZ_PROVIDER,
+      agentId: ctx.agentId,
+      channelId: ctx.groupId,
+      messageId: ctx.event.id,
+      content: ctx.event.content,
+      authorId: ctx.senderPubkey,
+      direct: false,
+      threadId: ctx.threadId ?? extractThreadRoot(ctx.event),
+      replyTo: ctx.event.id,
+      hop: senderKind === 'human' ? 0 : (ctx.verifiedHop ?? 0),
+      senderKind,
+      ...(ctx.senderActor !== undefined ? { senderActor: ctx.senderActor } : {}),
+    };
     if (asleep && state) {
       state.presence = 'starting';
       void syncPresence(ctx.agentId);
@@ -326,6 +512,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
           if (first) subscribe();
           log(`authenticated ${agentId}`);
           await syncPresence(agentId, true); // republish from the agent list on (re)connect
+          if (opts.inviteCode) void joinGroups(agentId);
         } else {
           authedAgents.delete(agentId);
           authOk.delete(agentId);
@@ -360,6 +547,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     authedAgents.clear();
     authOk.clear();
     lastPresence.clear();
+    joinedGroups.clear();
     clearInterval(refresher);
     pendingAuth.clear();
     ws = undefined;
@@ -432,6 +620,9 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
           }
         }),
       );
+      if (opts.inviteCode) {
+        await Promise.all(hosted().map((h) => claimInvite(h.agentId)));
+      }
       if (!ws) {
         if (!timer) connect();
       } else if (challenge) {
