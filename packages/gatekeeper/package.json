@@ -29,6 +29,7 @@
     "@beercanlabs/factory-auth": "0.1.0",
     "@beercanlabs/factory-bouncer": "0.1.0",
     "@beercanlabs/factory-budget": "0.1.0",
+    "@beercanlabs/factory-contract": "0.1.0",
     "@beercanlabs/factory-executive": "0.1.0",
     "@beercanlabs/factory-inspector": "0.1.0",
     "@beercanlabs/factory-keymaster": "0.1.0",
