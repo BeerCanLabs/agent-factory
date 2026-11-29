@@ -2,12 +2,14 @@
  * Overworld head (#620, #621). Mounts the compound on a canvas, optionally polls `GET /api/v1/topology` and
  * `GET /api/v1/agents` through an injected `OverworldClient`, and holds no factory credentials or placement rules.
  */
-import { loadOverworldSnapshot, type OverworldClient, type OverworldSnapshot } from './client.js';
+import { isAuthFailure, loadOverworldSnapshot, type OverworldClient, type OverworldSnapshot } from './client.js';
+import { closeDialog, findClickTarget, handleDialogKey, hitTestDialog, interactAtDale, openAgentDialog, openBunksDialog, openHoldDialog, type DialogAction } from './dialog.js';
 import { SCREEN } from './layout.js';
 import { applySnapshot, createWorld, step, tick, walkTo, type World } from './movement.js';
 import { renderFrame } from './render.js';
 
 export * from './client.js';
+export * from './dialog.js';
 export * from './layout.js';
 export * from './movement.js';
 export * from './render.js';
@@ -40,7 +42,9 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
 
   let destroyed = false;
   let refreshSeq = 0;
+  let actionSeq = 0;
   let activeAbort: AbortController | undefined;
+  let actionAbort: AbortController | undefined;
   const refresh = async (): Promise<void> => {
     if (!options.client || destroyed) return;
     activeAbort?.abort();
@@ -48,8 +52,15 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
     activeAbort = controller;
     const seq = ++refreshSeq;
     try {
-      const snapshot = await loadOverworldSnapshot(options.client, controller.signal);
-      if (!destroyed && !controller.signal.aborted && seq === refreshSeq) applySnapshot(world, snapshot);
+      const appP = options.client.fetchApprovals?.(controller.signal).then((approvals) => ({ approvals }), (err: unknown) => ({ err }));
+      const [snapshot, app] = await Promise.all([loadOverworldSnapshot(options.client, controller.signal), appP]);
+      if (!destroyed && !controller.signal.aborted && seq === refreshSeq) {
+        applySnapshot(world, { ...snapshot, ...(app && 'approvals' in app ? { approvals: app.approvals } : {}) });
+        if (app && 'err' in app) {
+          if (isAuthFailure(app.err)) { world.approvals = []; world.approvalsAuthError = true; }
+          else options.onError?.(app.err);
+        }
+      }
     } catch (error) {
       if (!destroyed && !controller.signal.aborted && seq === refreshSeq) options.onError?.(error);
     } finally {
@@ -57,22 +68,65 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
     }
   };
 
+  const runAction = async (action: DialogAction): Promise<void> => {
+    if (destroyed || action.kind === 'none') return;
+    if (action.kind === 'close') return void closeDialog(world);
+    const dlg = world.dialog;
+    if (!dlg || (dlg.kind !== 'bunks' && dlg.kind !== 'hold')) return;
+    const call =
+      action.kind === 'wake'
+        ? options.client?.wakeAgent ? (s: AbortSignal) => options.client!.wakeAgent!(action.agentId, {}, s) : 'Wake unavailable'
+        : !action.approvalId
+          ? world.approvalsAuthError ? 'Not authorized to decide' : 'No pending hold'
+          : options.client?.decideHold ? (s: AbortSignal) => options.client!.decideHold!(action.approvalId!, action.decision, undefined, undefined, s) : 'Hold unavailable';
+    if (typeof call === 'string') return void (dlg.error = call);
+    dlg.busy = true; dlg.error = undefined;
+    actionAbort?.abort();
+    const actCtrl = new AbortController();
+    actionAbort = actCtrl;
+    const seq = ++actionSeq;
+    try {
+      await call(actCtrl.signal);
+      if (destroyed || actCtrl.signal.aborted || seq !== actionSeq) return;
+      if (action.kind === 'decide') world.approvals = world.approvals.filter((a) => a.approvalId !== action.approvalId);
+      await refresh();
+      if (!destroyed && !actCtrl.signal.aborted && seq === actionSeq && world.dialog === dlg) closeDialog(world);
+    } catch (err) {
+      if (destroyed || actCtrl.signal.aborted || seq !== actionSeq || world.dialog !== dlg) return;
+      dlg.busy = false;
+      dlg.error = isAuthFailure(err) ? 'Not authorized' : err instanceof Error ? err.message : String(err);
+    } finally {
+      if (actionAbort === actCtrl) actionAbort = undefined;
+    }
+  };
+
   const held = new Set<string>();
   const keyOf = (e: KeyboardEvent) => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
   const onDown = (e: KeyboardEvent) => {
-    if (KEYS[keyOf(e)]) {
-      held.add(keyOf(e));
-      world.path = [];
-      e.preventDefault();
+    const k = keyOf(e);
+    if (world.dialog) {
+      held.clear();
+      if (k === 'Escape' || k === 'Enter' || k === ' ' || k === 'Tab' || k.startsWith('Arrow') || KEYS[k] || k === 'e') e.preventDefault?.();
+      return void runAction(handleDialogKey(world, k));
     }
+    if (k === 'z' || k === 'b' || ((k === ' ' || k === 'e') && interactAtDale(world))) {
+      held.clear();
+      if (k === 'z') openBunksDialog(world); else if (k === 'b') openHoldDialog(world);
+      return void e.preventDefault?.();
+    }
+    if (KEYS[k]) { held.add(k); world.path = []; e.preventDefault(); }
   };
   const onUp = (e: KeyboardEvent) => held.delete(keyOf(e));
   const onBlur = () => held.clear();
   const onClick = (e: PointerEvent) => {
     const box = canvas.getBoundingClientRect();
     if (!(box.width > 0 && box.height > 0)) return;
-    walkTo(world, ((e.clientX - box.left) / box.width) * SCREEN.width, ((e.clientY - box.top) / box.height) * SCREEN.height);
+    const [px, py] = [((e.clientX - box.left) / box.width) * SCREEN.width, ((e.clientY - box.top) / box.height) * SCREEN.height];
     canvas.focus();
+    if (world.dialog) { held.clear(); return void runAction(hitTestDialog(world, px, py)); }
+    const target = findClickTarget(world, px, py);
+    if (target) { held.clear(); return void (target.kind === 'agent' ? openAgentDialog(world, target.agent) : openBunksDialog(world)); }
+    walkTo(world, px, py);
   };
   const win =
     typeof window !== 'undefined' && typeof window.addEventListener === 'function' && typeof window.removeEventListener === 'function'
@@ -112,6 +166,9 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
     refresh,
     destroy: () => {
       destroyed = true;
+      actionSeq += 1;
+      actionAbort?.abort();
+      actionAbort = undefined;
       activeAbort?.abort();
       activeAbort = undefined;
       cancelAnimationFrame(raf);
