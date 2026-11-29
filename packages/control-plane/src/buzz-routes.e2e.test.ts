@@ -68,11 +68,18 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
     assert.match(r.body.pubkey, /^[0-9a-f]{64}$/);
     assert.equal(r.body.created, true);
     assert.equal(state.identityLinks!.resolve('buzz', r.body.pubkey), 'agent:echo-1');
+    assert.deepEqual(state.identityLinks!.resolveLink('buzz', r.body.pubkey)?.roles, ['operator']);
     const nsec = secrets.get('BUZZ_NSEC_ECHO_1')!;
     assert.match(nsec, /^nsec1/);
     assert.ok(!JSON.stringify([r.body, ledger.events]).includes(nsec));
     const again = await call('/api/v1/agents/echo-1/buzz/provision', 'POST', T.admin, {});
     assert.deepEqual([again.body.created, again.body.pubkey], [false, r.body.pubkey]);
+    // Custom roles on an existing link are preserved on idempotent re-provision
+    state.identityLinks!.link('buzz', r.body.pubkey, 'agent:echo-1', 'admin', { name: 'echo-1', roles: ['viewer', 'operator'] });
+    const third = await call('/api/v1/agents/echo-1/buzz/provision', 'POST', T.admin, {});
+    assert.equal(third.status, 200);
+    assert.deepEqual(state.identityLinks!.resolveLink('buzz', r.body.pubkey)?.roles, ['viewer', 'operator']);
+    state.identityLinks!.link('buzz', r.body.pubkey, 'agent:echo-1', 'admin', { name: 'echo-1', roles: ['operator'] });
   });
 
   it('provisioning is admin only (operator, ingress, egress, run token: 403); unknown agent 404', async () => {

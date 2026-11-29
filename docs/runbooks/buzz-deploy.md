@@ -103,7 +103,7 @@ curl -fsS -X PUT "$FACTORY_URL/api/v1/identity-links/buzz/<HUMAN_NPUB>" \
 curl -fsS -X PUT "$FACTORY_URL/api/v1/identity-links/buzz/<EXTERNAL_AGENT_NPUB>" \
   -H "Authorization: Bearer $FACTORY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{ "actor": "agent:<EXTERNAL_AGENT_ID>", "name": "<External Agent Name>" }'
+  -d '{ "actor": "agent:<EXTERNAL_AGENT_ID>", "name": "<External Agent Name>", "roles": ["operator"] }'
 ```
 
 Never submit a private key (`nsec`); the control plane rejects private keys with `400 invalid_buzz_pubkey`.

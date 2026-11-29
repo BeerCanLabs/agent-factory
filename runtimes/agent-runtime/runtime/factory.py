@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,11 +34,12 @@ class Factory:
         self.token = env.get("FACTORY_RUN_TOKEN") or ""
         self.model_base = (env.get("FACTORY_MODEL_BASE_URL") or "").rstrip("/")
         self.discord_base = (env.get("DISCORD_BASE_URL") or "").rstrip("/")
+        self.buzz_base = (env.get("BUZZ_BASE_URL") or "").rstrip("/")
         self.model = env.get("FACTORY_MODEL") or ""
 
     def _origins(self) -> set[str]:
         out = set()
-        for base in (self.url, self.model_base, self.discord_base):
+        for base in (self.url, self.model_base, self.discord_base, self.buzz_base):
             if base:
                 parts = urllib.parse.urlsplit(base)
                 out.add(f"{parts.scheme}://{parts.netloc}")
@@ -101,6 +103,30 @@ class Factory:
         if not channel_id.isdigit() or len(channel_id) > 32:
             raise FactoryError(0, "channel id is not a Discord id")
         self._call("POST", f"{self.discord_base}/channels/{channel_id}/messages", {"content": content[:1900]}, timeout=30)
+
+    def reply_buzz(
+        self,
+        group_id: str,
+        content: str,
+        *,
+        thread_id: str | None = None,
+        reply_to: str | None = None,
+        hop: int = 1,
+        mentions: list[str] | None = None,
+    ) -> None:
+        # Only through the gatekeeper-egress's Buzz route (BUZZ_BASE_URL), never straight to the relay.
+        if not self.buzz_base:
+            raise FactoryError(0, "BUZZ_BASE_URL is not set: no Buzz reply")
+        if not isinstance(group_id, str) or not re.fullmatch(r"[\w.'-]{1,128}", group_id):
+            raise FactoryError(0, "channel id is not a Buzz group id")
+        body: dict[str, Any] = {"groupId": group_id, "content": content[:16000], "hop": hop}
+        if thread_id:
+            body["threadId"] = thread_id
+        if reply_to:
+            body["replyTo"] = reply_to
+        if mentions:
+            body["mentions"] = mentions[:32]
+        self._call("POST", f"{self.buzz_base}/publish", body, timeout=30)
 
     def next_message(self, wait_ms: int) -> dict | None:
         got = self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15)

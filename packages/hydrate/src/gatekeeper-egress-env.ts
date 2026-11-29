@@ -23,6 +23,7 @@ export function gatekeeperEgressEnv(env: NodeJS.ProcessEnv): Record<string, stri
     OPENAI_API_KEY: token,
     DISCORD_BASE_URL: `${gw}/discord`,
     DISCORD_API_BASE: `${gw}/discord`,
+    BUZZ_BASE_URL: `${gw}/buzz`,
     GOOGLE_CALENDAR_BASE_URL: `${gw}/google-calendar`,
     GOOGLE_OAUTH_BASE_URL: `${gw}/google-oauth`,
     GMAIL_BASE_URL: `${gw}/google-gmail`,
