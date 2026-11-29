@@ -42,7 +42,9 @@ Host requirements: Linux, Docker Engine with **Compose >= 2.24.4** (the TLS over
 1. Create the host and open 80/443 (and 22 from your CIDR).
 2. Create the **DNS-only** (not proxied) `A` records for `BUZZ_DOMAIN` (and `BUZZ_ADMIN_HOST` if used). A proxy in
    front of Caddy breaks its HTTP-01 certificate issuance. If you do proxy, you must supply your own TLS plan.
-3. Fetch the upstream bundle at the pinned ref and copy `.env.example` to `.env`.
+3. Fetch the upstream bundle files at the pinned ref (`compose.yml`, `compose.caddy.yml`, `Caddyfile`, `.env.example`,
+   `run.sh` from `https://raw.githubusercontent.com/block/buzz/<ref>/deploy/compose/`; a shallow `git fetch` of the whole
+   repository was reset mid-transfer on a small host) and copy `.env.example` to `.env`.
 4. Generate the secrets **on the host** (never in git, tickets or chat) and set them in `.env`:
 
    ```bash
@@ -84,6 +86,8 @@ Facts to know (they differ from a naive reading of NIP-42/NIP-OA):
   `auth-required:` OK/CLOSED or a `restricted:` rejection.
 * **NIP-OA is an attestation, not an invite.** It lets a member's agent key act without being a member itself
   (`["auth", <owner hex>, <conditions>, <sig>]`). It does not create rooms or issue invitations.
+* The admin host's `/` answers 404 unless the request sends `Accept: text/html` (a browser does); `/api/admin/v1/*`
+  answers 401 `a valid admin credential is required` without a NIP-98 credential.
 * The bundled `web/` (invite landing at `/invite/<code>`, repository viewer) is served on the **main host**. It is not
   a chat client; chat is the Buzz desktop or mobile app. `admin-web/` is served **only** on `BUZZ_ADMIN_HOST`, never
   on the main host. Without `BUZZ_ADMIN_HOST`, admin-web is not reachable at all.
@@ -132,16 +136,31 @@ buzzctl exec relay /usr/local/bin/buzz-admin list-members     # confirm
 
 ## 6. Verification
 
+Run these against your relay from a network that can reach it. (If your workstation's security agent or your CI cannot
+reach the host, a temporary function inside the same cloud works; the reference probe is a dependency-free Node script,
+`scripts/buzz-probe.mjs` in the operations repository, that exercises everything below.)
+
 ```bash
-curl -sS -H 'Accept: application/nostr+json' https://$BUZZ_DOMAIN | jq '{name, supported_nips}'   # 200, includes 29, 42 (and 43 when closed)
+curl -sS -H 'Accept: application/nostr+json' https://$BUZZ_DOMAIN | jq '{name, supported_nips, limitation}'   # 200; 29, 42 and 43
 # WebSocket: the first frame must be ["AUTH","<challenge>"]
-# An unauthenticated ["EVENT", ...] must be answered with auth-required / restricted (never accepted)
-curl -sSI https://$BUZZ_DOMAIN/invite/probe | head -1                                             # bundled web
-curl -sS -H "Host: $BUZZ_ADMIN_HOST" ... # admin-web only via its own host; /api/admin/v1 without NIP-98 must be 401
+# An unauthenticated ["EVENT", ...] must get ["OK", id, false, "auth-required: not authenticated"]
+# An unauthenticated ["REQ", ...] must get ["CLOSED", sub, "auth-required: not authenticated"]
+curl -sSI https://$BUZZ_DOMAIN/invite/probe | head -1                                    # 200, bundled web
+curl -sS -H 'Accept: text/html' https://$BUZZ_ADMIN_HOST/ -o /dev/null -w '%{http_code}\n'   # 200 admin-web
+curl -sS https://$BUZZ_ADMIN_HOST/api/admin/v1/communities                               # 401 without NIP-98
 ```
 
-Restart persistence: note a room (or the member list), run `docker compose ... restart` (or `./run.sh restart`),
-wait for the relay to be healthy, and confirm the room, metadata and members are unchanged.
+Observed on the reference deployment (Lightsail, relay 0.3.0, 2026-11-29): TLS from Let's Encrypt for both names;
+NIP-11 `supported_nips` `[1,2,10,11,16,17,23,25,29,33,38,42,50,56,43]`, `limitation.auth_required` and
+`restricted_writes` true; first WebSocket frame is `AUTH`; an unauthenticated EVENT gets `auth-required: not
+authenticated`; the admin API refuses unauthenticated and forged NIP-98 requests (401) and is not served on the main
+host. NIP-11 `pubkey` is `null` (the relay does not advertise its signing key there).
+
+Restart persistence: record the NIP-11 document and the TLS certificate serial, restart the host (or
+`docker compose restart`), wait for health, and compare. On the reference deployment a host reboot left the NIP-11
+document and the certificate serial identical, so the Caddy volume and the stack came back on their own. Surviving
+**room and member data** can only be shown with an authenticated owner session (create a room, restart, list it): do that
+once after bring-up.
 
 ## 7. Backups
 
