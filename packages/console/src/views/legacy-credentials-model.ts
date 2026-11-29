@@ -65,3 +65,11 @@ export function legacyKindsInUse(rows: readonly LegacyCredentialRow[]): LegacyKi
 export function legacyCredentialSuccess(kinds: readonly LegacyCredentialKind[] | undefined): { rows: LegacyCredentialRow[]; error: '' } {
   return { rows: legacyCredentialRows(kinds), error: '' };
 }
+
+/** Deterministic UTC timestamp label for `lastSeenAt` and recent sample timestamps. */
+export function formatLegacyTimestamp(ts: string | undefined): string {
+  if (!ts) return '—';
+  const parsed = Date.parse(ts);
+  if (!Number.isFinite(parsed)) return ts;
+  return `${new Date(parsed).toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+}

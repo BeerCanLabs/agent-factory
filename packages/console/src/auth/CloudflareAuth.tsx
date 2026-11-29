@@ -33,9 +33,90 @@ const AuthContext = createContext<AuthContextType>({
   setActAs: () => {},
 });
 
+export type ConsoleRole = 'viewer' | 'operator' | 'approver' | 'admin';
+
+export function resolveActiveRole(
+  roles: readonly string[],
+  prev: ConsoleRole,
+  preserveExisting: boolean,
+): ConsoleRole {
+  const first = roles[0];
+  const fallback: ConsoleRole = roles.includes('admin')
+    ? 'admin'
+    : first === 'operator' || first === 'approver' || first === 'admin'
+      ? first
+      : 'viewer';
+  if (!preserveExisting) return fallback;
+  if (roles.includes('admin')) return prev;
+  if (roles.includes(prev) || (prev === 'viewer' && roles.length > 0)) return prev;
+  return fallback;
+}
+
+export interface IdentityApplyTarget {
+  onIdentity: (user: AuthUser, whoami: Whoami, roles: string[]) => void;
+  onCleared: () => void;
+  onSettled: () => void;
+  onError?: (err: unknown) => void;
+}
+
+/** Monotonic, abortable loader for `/api/auth/me`: clears state on 401/403/404, keeps prior state on 5xx/network blips. */
+export function createIdentityLoader(
+  fetchImpl: typeof fetch,
+  getActAs: () => string | null,
+  target: IdentityApplyTarget,
+) {
+  let disposed = false;
+  let seq = 0;
+  let activeAbort: AbortController | null = null;
+
+  async function load(): Promise<void> {
+    if (disposed) return;
+    const mySeq = ++seq;
+    activeAbort?.abort();
+    const controller = new AbortController();
+    activeAbort = controller;
+    try {
+      const asWho = getActAs();
+      const res = await fetchImpl('/api/auth/me', {
+        ...(asWho ? { headers: { 'x-factory-act-as': asWho } } : {}),
+        signal: controller.signal,
+      });
+      if (disposed || mySeq !== seq) return;
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        target.onCleared();
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      if (disposed || mySeq !== seq || !data || !data.user) return;
+      const nextWho: Whoami = data.whoami ?? { actor: data.user.actor, roles: data.user.roles };
+      const roles: string[] = Array.isArray(nextWho.roles) ? nextWho.roles : data.user.roles ?? [];
+      target.onIdentity({ ...data.user, roles }, nextWho, roles);
+    } catch (err) {
+      if (disposed || mySeq !== seq) return;
+      if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') return;
+      target.onError?.(err);
+    } finally {
+      if (!disposed && mySeq === seq) {
+        activeAbort = null;
+        target.onSettled();
+      }
+    }
+  }
+
+  function dispose(): void {
+    disposed = true;
+    seq += 1;
+    activeAbort?.abort();
+    activeAbort = null;
+  }
+
+  return { load, dispose };
+}
+
 export const CloudflareAuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser>(ANONYMOUS);
-  const [activeRole, setActiveRole] = useState<'viewer' | 'operator' | 'approver' | 'admin'>('viewer');
+  const [activeRole, setActiveRole] = useState<ConsoleRole>('viewer');
   const [isLoading, setIsLoading] = useState(true);
   const [whoami, setWhoami] = useState<Whoami | undefined>(undefined);
   const [actAs, setActAsState] = useState<string | null>(() => (typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(ACT_AS_KEY) : null));
@@ -47,38 +128,39 @@ export const CloudflareAuthProvider: React.FC<{ children: React.ReactNode }> = (
   };
 
   useEffect(() => {
-    let cancelled = false;
-    async function loadIdentity() {
-      try {
-        const asWho = sessionStorage.getItem(ACT_AS_KEY);
-        const res = await fetch('/api/auth/me', asWho ? { headers: { 'x-factory-act-as': asWho } } : undefined);
-        if (!res.ok || cancelled) return;
-        const data = await res.json();
-        if (cancelled || !data || !data.user) return;
-        const nextWho = data.whoami ?? { actor: data.user.actor, roles: data.user.roles };
-        setUser({ ...data.user, roles: Array.isArray(nextWho.roles) ? nextWho.roles : data.user.roles });
-        setWhoami(nextWho);
-        const roles: string[] = Array.isArray(nextWho.roles) ? nextWho.roles : data.user.roles ?? [];
-        const nextRole = roles.includes('admin') ? 'admin' : roles[0] || 'viewer';
-        setActiveRole(nextRole === 'operator' || nextRole === 'approver' || nextRole === 'admin' ? nextRole : 'viewer');
-      } catch (err) {
-        console.warn('Could not fetch /api/auth/me; showing nothing until the factory answers:', err);
-      } finally {
-        if (!cancelled) setIsLoading(false);
-      }
-    }
-    loadIdentity();
+    let hasLoaded = false;
+    const loader = createIdentityLoader(
+      fetch,
+      () => sessionStorage.getItem(ACT_AS_KEY),
+      {
+        onIdentity: (nextUser, nextWho, roles) => {
+          setUser(nextUser);
+          setWhoami(nextWho);
+          setActiveRole((prev) => resolveActiveRole(roles, prev, hasLoaded));
+          hasLoaded = true;
+        },
+        onCleared: () => {
+          hasLoaded = false;
+          setUser(ANONYMOUS);
+          setWhoami(undefined);
+          setActiveRole('viewer');
+        },
+        onSettled: () => setIsLoading(false),
+        onError: (err) => console.warn('Could not fetch /api/auth/me; showing nothing until the factory answers:', err),
+      },
+    );
+    void loader.load();
     const onStale = () => {
-      void loadIdentity();
+      void loader.load();
     };
     const onVisible = () => {
-      if (document.visibilityState === 'visible') void loadIdentity();
+      if (document.visibilityState === 'visible') void loader.load();
     };
     window.addEventListener('factory-grants-stale', onStale);
     document.addEventListener('visibilitychange', onVisible);
     const interval = window.setInterval(onVisible, 60_000);
     return () => {
-      cancelled = true;
+      loader.dispose();
       window.removeEventListener('factory-grants-stale', onStale);
       document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(interval);

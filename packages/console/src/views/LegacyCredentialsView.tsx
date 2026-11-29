@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
 import { factoryApi } from '../api/client.js';
-import { legacyCredentialRows, legacyCredentialSuccess, type LegacyCredentialRow } from './legacy-credentials-model.js';
+import { formatLegacyTimestamp, legacyCredentialRows, legacyCredentialSuccess, type LegacyCredentialRow } from './legacy-credentials-model.js';
 
 /** Slice 5 (#566): operators see remaining old-credential use before Phase 3 removes those paths. */
 export const LegacyCredentialsView: React.FC = () => {
@@ -10,17 +10,27 @@ export const LegacyCredentialsView: React.FC = () => {
 
   useEffect(() => {
     let cancelled = false;
+    let seq = 0;
+    let activeAbort: AbortController | null = null;
     const load = () => {
-      factoryApi.legacyCredentialUse()
+      const mySeq = ++seq;
+      activeAbort?.abort();
+      const controller = new AbortController();
+      activeAbort = controller;
+      factoryApi.legacyCredentialUse({ signal: controller.signal })
         .then((report) => {
-          if (!cancelled) {
-            const next = legacyCredentialSuccess(report.kinds);
-            setRows(next.rows);
-            setError(next.error);
-          }
+          if (cancelled || mySeq !== seq) return;
+          const next = legacyCredentialSuccess(report.kinds);
+          setRows(next.rows);
+          setError(next.error);
         })
         .catch((err: unknown) => {
-          if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+          if (cancelled || mySeq !== seq) return;
+          if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') return;
+          setError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!cancelled && mySeq === seq) activeAbort = null;
         });
     };
     const refresh = () => {
@@ -33,6 +43,9 @@ export const LegacyCredentialsView: React.FC = () => {
     refresh();
     return () => {
       cancelled = true;
+      seq += 1;
+      activeAbort?.abort();
+      activeAbort = null;
       document.removeEventListener('visibilitychange', refresh);
       window.clearInterval(interval);
     };
@@ -54,6 +67,7 @@ export const LegacyCredentialsView: React.FC = () => {
               <th scope="col" className="px-3 py-2 font-semibold">Credential</th>
               <th scope="col" className="px-3 py-2 font-semibold">Since start</th>
               <th scope="col" className="px-3 py-2 font-semibold">Ledger samples</th>
+              <th scope="col" className="px-3 py-2 font-semibold">Last seen</th>
               <th scope="col" className="px-3 py-2 font-semibold">Who</th>
             </tr>
           </thead>
@@ -66,6 +80,9 @@ export const LegacyCredentialsView: React.FC = () => {
                 </th>
                 <td className="px-3 py-2 font-mono tabular-nums">{row.count}</td>
                 <td className="px-3 py-2 font-mono tabular-nums">{row.ledgerSamples}</td>
+                <td className="px-3 py-2 font-mono tabular-nums text-slate-500 whitespace-nowrap" title={row.lastSeenAt}>
+                  {formatLegacyTimestamp(row.lastSeenAt)}
+                </td>
                 <td className="px-3 py-2 text-slate-500">
                   {row.recent.length === 0
                     ? '—'
@@ -73,6 +90,9 @@ export const LegacyCredentialsView: React.FC = () => {
                         <div key={`${sample.ts}-${sample.actor ?? ''}-${sample.path}-${i}`}>
                           {sample.actor ?? 'unknown'} · {sample.path}
                           {sample.keyId ? ` · ${sample.keyId}` : ''}
+                          {sample.ts ? (
+                            <span className="text-slate-400" title={sample.ts}> · {formatLegacyTimestamp(sample.ts)}</span>
+                          ) : null}
                         </div>
                       ))}
                 </td>

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { legacyCredentialRows, legacyCredentialSuccess, legacyKindsInUse } from './legacy-credentials-model.js';
+import { formatLegacyTimestamp, legacyCredentialRows, legacyCredentialSuccess, legacyKindsInUse } from './legacy-credentials-model.js';
 
 describe('who still uses old credentials', () => {
   it('shows fk_, factory-token, oidc-bearer, and cloudflare-access even when the count is zero', () => {
@@ -34,5 +34,11 @@ describe('who still uses old credentials', () => {
     assert.equal(next.error, '');
     assert.equal(next.rows.find((row) => row.id === 'fk_')?.count, 4);
     assert.equal(next.rows.find((row) => row.id === 'fk_at_')?.count, 0);
+  });
+
+  it('formats lastSeenAt and sample timestamps cleanly', () => {
+    assert.equal(formatLegacyTimestamp(undefined), '—');
+    assert.equal(formatLegacyTimestamp('2026-11-28T01:02:03.456Z'), '2026-11-28 01:02:03 UTC');
+    assert.equal(formatLegacyTimestamp('unparseable'), 'unparseable');
   });
 });
