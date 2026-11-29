@@ -149,7 +149,9 @@ export { handleMcp, handleAgentMcp, redactMcpResponse, SUPPORTED_MCP_PROTOCOL_VE
 import { handleChannelApprovals } from './channel-approvals.js';
 import { handleMcpOAuthRoutes, McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
 import { handleAsDiscoveryRoutes } from './as-discovery.js';
+import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
 import { verifyResourceRequest } from './resource-verifier.js';
+import type { LegacyCredentialUse } from './legacy-credential-use.js';
 export { McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
 import { CONDUCTOR_SKILL, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, conductorEventFor, conductorInput, opsEventFor } from './github-webhooks.js';
 import { handleSystems, type SystemsStore } from './systems.js';
@@ -219,6 +221,8 @@ export type FactoryState = {
   revocations?: RevocationSet;
   /** Front-door Phase 0: one structured line per external request naming its verified sign-in method (no secrets). */
   authRequestLog?: (entry: AuthRequestLogEntry) => void;
+  /** Slice 5: counts of fk_, factory-token, oidc-bearer, and cloudflare-access use, fed by those log lines. */
+  legacyCredentialUse?: LegacyCredentialUse;
   /** S12: test seam for the IdP's token/userinfo/discovery calls; defaults to global fetch. */
   oauthFetch?: typeof fetch;
   /**
@@ -3520,7 +3524,7 @@ export function createFactoryServer(state: FactoryState): http.Server {
       ? startSubscriptionDiscoveryTimer(state, state.subscriptionDiscoveryIntervalMs)
       : undefined;
   const server = http.createServer(async (req, res) => {
-    if (state.authRequestLog) attachAuthRequestLog(state, req, res, state.authRequestLog);
+    if (state.authRequestLog || state.legacyCredentialUse) attachAuthRequestLog(state, req, res, state.authRequestLog);
     await dispatchControlPlaneHttp(state, req, res);
   });
   if (discoveryTimer) {
@@ -3539,7 +3543,7 @@ export function attachAuthRequestLog(
   state: FactoryState,
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  sink: (entry: AuthRequestLogEntry) => void,
+  sink?: (entry: AuthRequestLogEntry) => void,
 ): void {
   const startedAt = Date.now();
   res.once('finish', () => {
@@ -3547,7 +3551,9 @@ export function attachAuthRequestLog(
       const run = requestRun.get(req);
       const actor =
         requestBasePrincipal.get(req)?.actor ?? requestApiKey.get(req)?.owner ?? requestAccessJwt.get(req)?.sub ?? requestLogActor.get(req) ?? (run ? `agent:${run.agentId}` : undefined);
-      sink(buildAuthRequestLogEntry(req, res.statusCode, startedAt, actor));
+      const entry = buildAuthRequestLogEntry(req, res.statusCode, startedAt, actor);
+      state.legacyCredentialUse?.note(entry, state.ledger);
+      sink?.(entry);
     } catch {
       // Logging never breaks a request.
     }
@@ -3601,6 +3607,30 @@ async function route(state: FactoryState, req: http.IncomingMessage, res: http.S
 export const requestApiKey = new WeakMap<http.IncomingMessage, ApiKeyRecord>();
 
 /**
+ * Attribute an MCP request to its authenticated OAuth client id (verified JWT first, then verified API key),
+ * falling back to the unverified header or `'direct'` only when no verified client id is present.
+ */
+export function extractMcpClientId(r: http.IncomingMessage): string {
+  const jwtClientId = requestAccessJwt.get(r)?.clientId;
+  if (jwtClientId) {
+    return jwtClientId;
+  }
+  const apiKey = requestApiKey.get(r);
+  if (apiKey?.oauthClientId) {
+    return apiKey.oauthClientId;
+  }
+  if (apiKey?.deviceFamily?.startsWith('mcp:')) {
+    const fromFamily = apiKey.deviceFamily.slice(4).trim();
+    if (/^[a-zA-Z0-9._-]{1,64}$/.test(fromFamily)) return fromFamily;
+  }
+  const fromHeader = r.headers['x-mcp-client-id'];
+  if (typeof fromHeader === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(fromHeader.trim())) {
+    return fromHeader.trim();
+  }
+  return 'direct';
+}
+
+/**
  * S5 / D-5: one resource-server verifier for `/api/v1/*` and `/mcp` (Slice 5, #566).
  * Legacy `fk_` / `fk_at_` keys and factory access JWTs are checked here; the Bouncer decides the call.
  */
@@ -3613,6 +3643,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   const started = Number(process.env.FACTORY_STARTED_AT ?? Date.now());
 
   if (await handleAsDiscoveryRoutes(state, req, res, path)) return;
+  if (await handleLegacyCredentialRoutes(state, req, res, path)) return;
   if (await handleMcpOAuthRoutes(state, req, res, path)) return;
   if (await handleAccountSessionRoutes(state, req, res, path)) return;
 
@@ -5875,22 +5906,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const out = await decideApproval(state, decideMatch[1], b.decision, who.principal, b.notes, undefined, b.capUsd);
     json(res, out.status, out.body);
     return;
-  }
-
-  function extractMcpClientId(r: http.IncomingMessage): string {
-    const apiKey = requestApiKey.get(r);
-    if (apiKey?.oauthClientId) {
-      return apiKey.oauthClientId;
-    }
-    if (apiKey?.deviceFamily?.startsWith('mcp:')) {
-      const fromFamily = apiKey.deviceFamily.slice(4).trim();
-      if (/^[a-zA-Z0-9._-]{1,64}$/.test(fromFamily)) return fromFamily;
-    }
-    const fromHeader = r.headers['x-mcp-client-id'];
-    if (typeof fromHeader === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(fromHeader.trim())) {
-      return fromHeader.trim();
-    }
-    return 'direct';
   }
 
   async function readMcpJsonRpcPayload(r: http.IncomingMessage, s: http.ServerResponse): Promise<Record<string, unknown> | null> {

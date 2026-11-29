@@ -52,6 +52,20 @@ describe('oauth scope normalization (front-door Phase 1 Slice 4)', () => {
     assert.ok(read?.privileges?.includes('agents.read'));
     assert.equal(read?.privileges?.includes('agents.create'), false);
     assert.equal(mapOAuthScopeToKeyScopes('admin mcp'), undefined);
+
+    const broadPlusNarrow = mapOAuthScopeToKeyScopes('mcp agents:manage');
+    assert.ok(broadPlusNarrow?.privileges?.includes('ledger.read'), 'keeps BELOW_ADMIN when mcp is present');
+    assert.ok(broadPlusNarrow?.privileges?.includes('agents.settings.set'), 'unions NARROW[agents:manage]');
+    assert.equal(broadPlusNarrow?.privileges?.includes('grants.manage'), false);
+
+    const apiPlusRead = mapOAuthScopeToKeyScopes('api agents:read');
+    assert.ok(apiPlusRead?.privileges?.includes('ledger.read'), 'keeps BELOW_ADMIN when api is present');
+    assert.ok(apiPlusRead?.privileges?.includes('agents.read'));
+
+    assert.deepEqual(mapOAuthScopeToKeyScopes('openid profile email'), { privileges: [] });
+    assert.deepEqual(mapOAuthScopeToKeyScopes('openid offline_access'), { privileges: [] });
+    assert.ok(mapOAuthScopeToKeyScopes(undefined)?.privileges?.includes('agents.read'));
+    assert.ok(mapOAuthScopeToKeyScopes('')?.privileges?.includes('agents.read'));
   });
 });
 
