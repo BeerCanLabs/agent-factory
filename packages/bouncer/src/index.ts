@@ -24,6 +24,7 @@ export {
   IdentityLinkStore,
   PRINCIPAL_ACTOR,
   PROVIDERS,
+  canonicalExternalId,
   authorizeIngress,
   directCaller,
   isProvider,
@@ -141,3 +142,4 @@ export {
   verifySpeakAs,
   verifySpeakAsRequest,
 } from './speak-as.js';
+export { buzzNpub, looksLikeNsec, normalizeBuzzPubkey } from './buzz-id.js';

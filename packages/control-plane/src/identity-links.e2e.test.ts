@@ -567,4 +567,40 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       state.principals = saved;
     }
   });
+
+  // GAP-304 / TSK-386: `buzz` names a Nostr participant by pubkey; npub and hex are one canonical link.
+  const BUZZ_HEX = '7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e';
+  const BUZZ_NPUB = 'npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg';
+
+  it('links a buzz pubkey by npub or hex, canonicalizes it, and prevents duplicates and conflicts', async () => {
+    const put = await call(`/api/v1/identity-links/buzz/${BUZZ_NPUB}`, 'PUT', ADMIN, { actor: 'token:agy' });
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+    assert.equal(put.body.id, BUZZ_HEX);
+    assert.equal(state.identityLinks!.resolve('buzz', BUZZ_NPUB), 'token:agy');
+    // The same key in its other form is the same link, not a second one.
+    const again = await call(`/api/v1/identity-links/buzz/${BUZZ_HEX.toUpperCase()}`, 'PUT', ADMIN, { actor: 'token:agy' });
+    assert.equal(again.status, 200);
+    assert.equal((await call('/api/v1/identity-links', 'GET', ADMIN)).body.links.filter((l: { provider: string }) => l.provider === 'buzz').length, 1);
+    // Another principal cannot take the key over; it must be unlinked first.
+    const clash = await call(`/api/v1/identity-links/buzz/${BUZZ_HEX}`, 'PUT', ADMIN, { actor: 'token:grok' });
+    assert.equal(clash.status, 409);
+    assert.equal(clash.body.error, 'buzz_identity_conflict');
+    assert.equal((await call(`/api/v1/identity-links/buzz/${BUZZ_NPUB}`, 'DELETE', ADMIN)).status, 200);
+    assert.equal(state.identityLinks!.resolve('buzz', BUZZ_HEX), undefined);
+  });
+
+  it('refuses a malformed buzz pubkey and any nsec, without echoing a secret', async () => {
+    for (const bad of [BUZZ_NPUB.slice(0, -1) + 'q', BUZZ_HEX.slice(2), 'nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5']) {
+      const r = await call(`/api/v1/identity-links/buzz/${bad}`, 'PUT', ADMIN, { actor: 'token:agy' });
+      assert.equal(r.status, 400);
+      assert.equal(r.body.error, 'invalid_buzz_pubkey');
+      assert.ok(!JSON.stringify(r.body).includes('nsec1vl'));
+    }
+  });
+
+  it('keeps discord, slack and OIDC links working beside buzz', async () => {
+    assert.equal((await call('/api/v1/identity-links/slack/U0123456789', 'PUT', ADMIN, { actor: 'oidc:bob' })).status, 200);
+    assert.equal(state.identityLinks!.resolve('slack', 'U0123456789'), 'oidc:bob');
+    await call('/api/v1/identity-links/slack/U0123456789', 'DELETE', ADMIN);
+  });
 });

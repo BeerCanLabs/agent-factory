@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import type { Principal, Role } from '@beercanlabs/factory-auth';
 import { authorize } from './authorize.js';
+import { normalizeBuzzPubkey } from './buzz-id.js';
 import type { EffectiveGrant } from './grants.js';
 import {
   EMAIL_BODY,
@@ -146,7 +147,8 @@ export function normalizeIdentityLink(link: IdentityLink, store?: PrincipalStore
 
 // GAP-259: `github` names a person by their GitHub login (who decided a hold, for a fleet that checks GitHub approvers). No
 // surface signs anyone in as a GitHub identity: the link only answers "which login is this person".
-export const PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli', 'github'] as const;
+// GAP-304: `buzz` names a Nostr participant by pubkey (canonical 64-hex, see buzz-id.ts); hosted or self-held, same shape.
+export const PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli', 'github', 'buzz'] as const;
 export type IdentityProvider = (typeof PROVIDERS)[number];
 
 export function isProvider(p: string): p is IdentityProvider {
@@ -164,8 +166,11 @@ export type IdentityLink = {
   linkedAt: string;
 };
 
-const key = (provider: string, id: string) => `${provider}:${id}`;
-const file = (l: Pick<IdentityLink, 'provider' | 'id'>) => `${l.provider}__${l.id}`;
+/** The id as stored: a Buzz pubkey is canonical hex whatever form it arrived in; every other provider's id is as given. */
+export const canonicalExternalId = (provider: string, id: string): string =>
+  provider === 'buzz' ? (normalizeBuzzPubkey(id) ?? id) : id;
+const key = (provider: string, id: string) => `${provider}:${canonicalExternalId(provider, id)}`;
+const file = (l: Pick<IdentityLink, 'provider' | 'id'>) => `${l.provider}__${canonicalExternalId(l.provider, l.id)}`;
 
 export function sameAgentRoles(
   a: Record<string, string[]> | undefined,
@@ -291,7 +296,7 @@ export class IdentityLinkStore {
 
     const link: IdentityLink = {
       provider,
-      id,
+      id: canonicalExternalId(provider, id),
       actor,
       ...(extra?.name ? { name: extra.name } : {}),
       ...(extra?.roles ? { roles: [...extra.roles] } : {}),
