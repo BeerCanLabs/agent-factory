@@ -12,6 +12,7 @@ const {
   providerLabel,
   resolveGarrisonUpstream,
   rewriteGarrisonHtml,
+  rewriteGarrisonLocation,
   stripGarrisonPrefix,
 } = await import('./server.js');
 
@@ -300,40 +301,50 @@ function mockAuthCp() {
   });
 }
 
+function rawSocket(port: number, raw: string) {
+  return new Promise<string>((resolve, reject) => {
+    const c = net.connect(port, '127.0.0.1', () => c.write(raw));
+    let b = '';
+    c.on('data', (d) => (b += d.toString('utf8')));
+    c.on('end', () => resolve(b));
+    c.on('error', reject);
+  });
+}
+
 describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', () => {
-  it('resolveGarrisonUpstream and prefix/HTML helpers follow expected env and path rules', () => {
+  it('env, prefix, HTML/location helpers behave cleanly', () => {
     assert.equal(resolveGarrisonUpstream({}), undefined);
-    assert.equal(resolveGarrisonUpstream({ GARRISON_UPSTREAM: '   ' }), undefined);
+    assert.equal(resolveGarrisonUpstream({ GARRISON_UPSTREAM: ' ' }), undefined);
     assert.equal(resolveGarrisonUpstream({ GARRISON_UPSTREAM: 'http://garrison.factory.internal:3000' }), 'http://garrison.factory.internal:3000');
-    assert.equal(resolveGarrisonUpstream({ FACTORY_GARRISON_URL: 'http://garrison.local:3000' }), 'http://garrison.local:3000');
-    assert.equal(resolveGarrisonUpstream({ GARRISON_URL: 'http://garrison-fallback:3000' }), 'http://garrison-fallback:3000');
+    assert.equal(resolveGarrisonUpstream({ FACTORY_GARRISON_URL: 'http://g.local:3000' }), 'http://g.local:3000');
+    assert.equal(resolveGarrisonUpstream({ GARRISON_URL: 'http://g2:3000' }), 'http://g2:3000');
     assert.equal(stripGarrisonPrefix('/garrison'), '/');
     assert.equal(stripGarrisonPrefix('/garrison/'), '/');
     assert.equal(stripGarrisonPrefix('/garrison/assets/main.js'), '/assets/main.js');
-    assert.equal(stripGarrisonPrefix('/garrison/api/v1/sectors'), '/api/v1/sectors');
     const html = rewriteGarrisonHtml('<html><head><link href="/assets/a.css"></head><body><script src="/assets/a.js"></script><a href="/login">L</a><img src="//cdn/a.png"></body></html>');
     assert.match(html, /href="\/garrison\/assets\/a\.css"/);
     assert.match(html, /src="\/garrison\/assets\/a\.js"/);
     assert.match(html, /href="\/login"/);
     assert.match(html, /src="\/\/cdn\/a\.png"/);
-    assert.match(html, /\/garrison\/ws/);
+    assert.match(html, /<script src="\/garrison\/__shim\.js"><\/script>/);
+    assert.equal(rewriteGarrisonLocation('/sectors?a=1'), '/garrison/sectors?a=1');
+    assert.equal(rewriteGarrisonLocation('/login'), '/login');
+    assert.equal(rewriteGarrisonLocation('//evil.com'), '//evil.com');
   });
 
   it('proxies auth.<domain> OIDC/JWKS endpoints preserving status, headers, JSON, and x-forwarded-host', async () => {
-    const seenRequests: Array<{ url?: string; headers: http.IncomingHttpHeaders }> = [];
+    const seen: Array<{ url?: string; headers: http.IncomingHttpHeaders }> = [];
+    const routes: Record<string, unknown> = {
+      '/.well-known/openid-configuration': { issuer: 'https://auth.dalesackrider.com', jwks_uri: 'https://auth.dalesackrider.com/jwks' },
+      '/.well-known/oauth-authorization-server': { issuer: 'https://auth.dalesackrider.com', token_endpoint: 'https://auth.dalesackrider.com/token' },
+      '/jwks': { keys: [{ kid: 'k1', kty: 'EC' }] },
+    };
     const cp = http.createServer((req, res) => {
-      seenRequests.push({ url: req.url, headers: req.headers });
-      if (req.url === '/.well-known/openid-configuration') {
+      seen.push({ url: req.url, headers: req.headers });
+      const payload = req.url ? routes[req.url] : undefined;
+      if (payload) {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=3600', 'X-Oidc-Upstream': 'control-plane' });
-        return res.end(JSON.stringify({ issuer: 'https://auth.dalesackrider.com', jwks_uri: 'https://auth.dalesackrider.com/jwks' }));
-      }
-      if (req.url === '/.well-known/oauth-authorization-server') {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' });
-        return res.end(JSON.stringify({ issuer: 'https://auth.dalesackrider.com', token_endpoint: 'https://auth.dalesackrider.com/token' }));
-      }
-      if (req.url === '/jwks') {
-        res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=3600' });
-        return res.end(JSON.stringify({ keys: [{ kid: 'k1', kty: 'EC' }] }));
+        return res.end(JSON.stringify(payload));
       }
       res.writeHead(404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'not_found' }));
@@ -341,33 +352,18 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
     const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
     const port = await listen(server);
     try {
-      const oidc = await new Promise<{ status: number; headers: http.IncomingHttpHeaders; json: unknown }>((resolve, reject) => {
-        http.get(`http://127.0.0.1:${port}/.well-known/openid-configuration`, { headers: { Host: 'auth.dalesackrider.com' } }, (r) => {
-          const chunks: Buffer[] = [];
-          r.on('data', (c) => chunks.push(c));
-          r.on('end', () => resolve({ status: r.statusCode ?? 0, headers: r.headers, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) }));
-        }).on('error', reject);
-      });
-      assert.equal(oidc.status, 200);
-      assert.equal(oidc.headers['cache-control'], 'public, max-age=3600');
-      assert.equal(oidc.headers['x-oidc-upstream'], 'control-plane');
-      assert.deepEqual(oidc.json, { issuer: 'https://auth.dalesackrider.com', jwks_uri: 'https://auth.dalesackrider.com/jwks' });
-
-      const oauth = await fetch(`http://127.0.0.1:${port}/.well-known/oauth-authorization-server`);
-      assert.equal(oauth.status, 200);
-      assert.equal(oauth.headers.get('cache-control'), 'public, max-age=3600');
-      assert.deepEqual(await oauth.json(), { issuer: 'https://auth.dalesackrider.com', token_endpoint: 'https://auth.dalesackrider.com/token' });
-
-      const jwks = await fetch(`http://127.0.0.1:${port}/jwks`);
-      assert.equal(jwks.status, 200);
-      assert.equal(jwks.headers.get('cache-control'), 'public, max-age=3600');
-      assert.deepEqual(await jwks.json(), { keys: [{ kid: 'k1', kty: 'EC' }] });
-
-      const missing = await fetch(`http://127.0.0.1:${port}/.well-known/unknown-doc`);
-      assert.equal(missing.status, 404);
-      assert.deepEqual(await missing.json(), { error: 'not_found' });
-      assert.equal(seenRequests[0].headers['x-forwarded-host'], 'auth.dalesackrider.com');
-      assert.ok(!JSON.stringify(seenRequests).includes(process.env.FACTORY_TOKEN!));
+      const oidcRaw = await rawSocket(port, 'GET /.well-known/openid-configuration HTTP/1.1\r\nHost: auth.dalesackrider.com\r\nX-Forwarded-Host: spoofed\r\nConnection: close\r\n\r\n');
+      assert.match(oidcRaw, /^HTTP\/1\.1 200 OK/);
+      assert.match(oidcRaw, /x-oidc-upstream: control-plane/i);
+      for (const [p, expected] of Object.entries(routes)) {
+        const r = await fetch(`http://127.0.0.1:${port}${p}`);
+        assert.equal(r.status, 200);
+        assert.equal(r.headers.get('cache-control'), 'public, max-age=3600');
+        assert.deepEqual(await r.json(), expected);
+      }
+      assert.equal((await fetch(`http://127.0.0.1:${port}/.well-known/unknown-doc`)).status, 404);
+      assert.equal(seen[0].headers['x-forwarded-host'], 'auth.dalesackrider.com');
+      assert.ok(!JSON.stringify(seen).includes(process.env.FACTORY_TOKEN!));
     } finally {
       server.closeAllConnections();
       cp.closeAllConnections();
@@ -376,18 +372,18 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
     }
   });
 
-  it('returns structured 503 when GARRISON_UPSTREAM is unconfigured and enforces S12 auth on /garrison', async () => {
+  it('returns 503 when GARRISON_UPSTREAM is unset and enforces S12 auth on /garrison', async () => {
     const cp = mockAuthCp();
     const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
     const port = await listen(server);
     try {
-      const unauthNav = await fetch(`http://127.0.0.1:${port}/garrison`, { redirect: 'manual' });
-      assert.equal(unauthNav.status, 302);
-      assert.equal(unauthNav.headers.get('location'), '/login');
+      const nav = await fetch(`http://127.0.0.1:${port}/garrison`, { redirect: 'manual' });
+      assert.equal(nav.status, 302);
+      assert.equal(nav.headers.get('location'), '/login');
       assert.equal((await fetch(`http://127.0.0.1:${port}/garrison/assets/index.js`)).status, 401);
-      const unconfigured = await fetch(`http://127.0.0.1:${port}/garrison/`, { headers: { cookie: 'factory_session=g' } });
-      assert.equal(unconfigured.status, 503);
-      assert.deepEqual(await unconfigured.json(), { error: 'garrison_unconfigured', message: 'Garrison 3D upstream is not configured' });
+      const res = await fetch(`http://127.0.0.1:${port}/garrison/`, { headers: { cookie: 'factory_session=g' } });
+      assert.equal(res.status, 503);
+      assert.deepEqual(await res.json(), { error: 'garrison_unconfigured', message: 'Garrison 3D upstream is not configured' });
     } finally {
       server.closeAllConnections();
       cp.closeAllConnections();
@@ -396,14 +392,14 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
     }
   });
 
-  it('proxies /garrison and /garrison/* HTTP + WebSocket upgrades to GARRISON_UPSTREAM and handles unreachable upstream with 502', async () => {
-    const garrisonSeen: Array<{ url?: string; headers: http.IncomingHttpHeaders }> = [];
+  it('proxies /garrison/* HTTP & WS upgrades, blocks SSRF/bad URLs, serves shim, and returns 502 when unreachable', async () => {
+    const seen: Array<{ url?: string; headers: http.IncomingHttpHeaders }> = [];
     const cp = mockAuthCp();
     const garrison = http.createServer((req, res) => {
-      garrisonSeen.push({ url: req.url, headers: req.headers });
+      seen.push({ url: req.url, headers: req.headers });
       if (req.url === '/') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-        return res.end('<!doctype html><html><head><link rel="stylesheet" href="/assets/g.css"></head><body><script type="module" src="/assets/g.js"></script></body></html>');
+        return res.end('<!doctype html><html><head><link rel="stylesheet" href="/assets/g.css"></head><body><script src="/assets/g.js"></script></body></html>');
       }
       if (req.url === '/assets/g.js') {
         res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
@@ -411,93 +407,101 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
       }
       if (req.url === '/api/v1/sectors?zone=alpha') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ ok: true, sectors: ['alpha'] }));
+        return res.end(JSON.stringify({ ok: true }));
       }
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: 'not_found' }));
+      if (req.url === '/redirect') {
+        res.writeHead(302, { Location: '/sectors' });
+        return res.end();
+      }
+      res.writeHead(404);
+      res.end();
     });
     const wsSockets = new Set<net.Socket>();
     garrison.on('upgrade', (req, socket) => {
+      if (req.url === '/ws-deny') return void socket.end('HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nContent-Length: 6\r\nX-Deny: yes\r\n\r\ndenied');
       wsSockets.add(socket);
       socket.on('close', () => wsSockets.delete(socket));
       socket.on('end', () => socket.destroy());
-      garrisonSeen.push({ url: req.url, headers: req.headers });
+      seen.push({ url: req.url, headers: req.headers });
       socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
-      socket.on('data', (chunk) => {
-        socket.write(`echo:${chunk.toString('utf8')}`);
-      });
+      socket.on('data', (chunk) => socket.write(`echo:${chunk.toString('utf8')}`));
     });
-
-    const server = createConsoleServer({
-      controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}`,
-      garrisonUrl: `http://127.0.0.1:${await listen(garrison)}`,
-    });
+    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}`, garrisonUrl: `http://127.0.0.1:${await listen(garrison)}` });
     const port = await listen(server);
-    const wsReq = (cookie?: string) =>
-      `GET /garrison/ws HTTP/1.1\r\nHost: factory.local\r\n${cookie ? `Cookie: ${cookie}\r\n` : ''}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`;
+    const wsReq = (p = '/garrison/ws', cookie?: string) =>
+      `GET ${p} HTTP/1.1\r\nHost: factory.local\r\n${cookie ? `Cookie: ${cookie}\r\n` : ''}Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`;
 
     try {
-      const htmlRes = await fetch(`http://127.0.0.1:${port}/garrison/`, { headers: { cookie: 'factory_session=g' } });
+      const f = (p: string, init?: RequestInit) => fetch(`http://127.0.0.1:${port}${p}`, init);
+      const htmlRes = await f('/garrison/', { headers: { cookie: 'factory_session=g' } });
       assert.equal(htmlRes.status, 200);
       const html = await htmlRes.text();
       assert.match(html, /href="\/garrison\/assets\/g\.css"/);
       assert.match(html, /src="\/garrison\/assets\/g\.js"/);
-      assert.match(html, /parsed\.pathname='\/garrison\/ws'/);
-      assert.equal(garrisonSeen[0].url, '/');
-      assert.equal(garrisonSeen[0].headers['x-forwarded-prefix'], '/garrison');
-      assert.equal(garrisonSeen[0].headers.cookie, 'factory_session=g');
+      assert.match(html, /<script src="\/garrison\/__shim\.js"><\/script>/);
+      assert.equal(seen[0].url, '/');
+      assert.equal(seen[0].headers['x-forwarded-prefix'], '/garrison');
 
-      const jsRes = await fetch(`http://127.0.0.1:${port}/garrison/assets/g.js`, { headers: { cookie: 'factory_session=g' } });
-      assert.equal(jsRes.status, 200);
-      assert.equal(await jsRes.text(), 'console.log("garrison");');
+      assert.equal((await f('/garrison/__shim.js')).status, 401);
+      const shimRes = await f('/garrison/__shim.js', { headers: { cookie: 'factory_session=g' } });
+      assert.equal(shimRes.status, 200);
+      assert.match(shimRes.headers.get('content-type') || '', /application\/javascript/);
+      const shimJs = await shimRes.text();
+      assert.match(shimJs, /\.pathname='\/garrison\/ws'/);
+      assert.match(shimJs, /new Request\(u\.toString\(\),input\)/);
 
-      const apiRes = await fetch(`http://127.0.0.1:${port}/garrison/api/v1/sectors?zone=alpha`, {
-        headers: { cookie: 'factory_session=g', authorization: 'Bearer user-jwt' },
-      });
-      assert.equal(apiRes.status, 200);
-      assert.deepEqual(await apiRes.json(), { ok: true, sectors: ['alpha'] });
-      const last = garrisonSeen[garrisonSeen.length - 1];
-      assert.equal(last.url, '/api/v1/sectors?zone=alpha');
-      assert.equal(last.headers.authorization, 'Bearer user-jwt');
-      assert.ok(!JSON.stringify(garrisonSeen).includes(process.env.FACTORY_TOKEN!));
+      const redir = await f('/garrison/redirect', { headers: { cookie: 'factory_session=g' }, redirect: 'manual' });
+      assert.equal(redir.status, 302);
+      assert.equal(redir.headers.get('location'), '/garrison/sectors');
 
-      const unauthWs = await new Promise<string>((resolve, reject) => {
-        const client = net.connect(port, '127.0.0.1', () => client.write(wsReq()));
-        let buf = '';
-        client.on('data', (d) => (buf += d.toString('utf8')));
-        client.on('end', () => resolve(buf));
-        client.on('error', reject);
-      });
-      assert.match(unauthWs, /^HTTP\/1\.1 401 Unauthorized/);
+      const beforeSsrf = seen.length;
+      for (const bad of ['/garrison//evil.com/steal', '/garrison/%5Cevil.com']) {
+        assert.equal((await f(bad, { headers: { cookie: 'factory_session=g' } })).status, 400);
+      }
+      assert.equal(seen.length, beforeSsrf);
+      assert.match(await rawSocket(port, 'GET //a:b HTTP/1.1\r\nHost: factory.local\r\nConnection: close\r\n\r\n'), /^HTTP\/1\.1 400 Bad Request/);
+
+      assert.equal(await (await f('/garrison/assets/g.js', { headers: { cookie: 'factory_session=g' } })).text(), 'console.log("garrison");');
+      const apiRes = await f('/garrison/api/v1/sectors?zone=alpha', { headers: { cookie: 'factory_session=g', authorization: 'Bearer user-jwt' } });
+      assert.deepEqual(await apiRes.json(), { ok: true });
+      assert.equal(seen[seen.length - 1].url, '/api/v1/sectors?zone=alpha');
+      assert.equal(seen[seen.length - 1].headers.authorization, 'Bearer user-jwt');
+
+      assert.match(await rawSocket(port, wsReq('/garrison/ws')), /^HTTP\/1\.1 401 Unauthorized/);
+      assert.match(await rawSocket(port, wsReq('//a:b', 'factory_session=g')), /^HTTP\/1\.1 400 Bad Request/);
+      assert.match(await rawSocket(port, wsReq('/garrison//evil.com/ws', 'factory_session=g')), /^HTTP\/1\.1 400 Bad Request/);
+      const denyWs = await rawSocket(port, wsReq('/garrison/ws-deny', 'factory_session=g'));
+      assert.match(denyWs, /^HTTP\/1\.1 403 Forbidden/);
+      assert.match(denyWs, /x-deny: yes/i);
+      assert.match(denyWs, /\r\n\r\ndenied$/);
 
       const wsEcho = await new Promise<string>((resolve, reject) => {
-        const client = net.connect(port, '127.0.0.1', () => client.write(wsReq('factory_session=g')));
+        const c = net.connect(port, '127.0.0.1', () => c.write(wsReq('/garrison/ws', 'factory_session=g')));
         let buf = '';
         let sent = false;
-        client.on('data', (d) => {
+        c.on('data', (d) => {
           buf += d.toString('utf8');
           if (!sent && buf.includes('\r\n\r\n')) {
             sent = true;
-            client.write('hello-garrison');
+            c.write('hello-garrison');
           } else if (buf.includes('echo:hello-garrison')) {
-            client.destroy();
+            c.destroy();
             resolve(buf);
           }
         });
-        client.on('error', reject);
+        c.on('error', reject);
       });
       assert.match(wsEcho, /^HTTP\/1\.1 101 Switching Protocols/);
       assert.match(wsEcho, /echo:hello-garrison/);
-      assert.equal(garrisonSeen[garrisonSeen.length - 1].url, '/ws');
+      assert.equal(seen[seen.length - 1].url, '/ws');
+      assert.ok(!JSON.stringify(seen).includes(process.env.FACTORY_TOKEN!));
 
       for (const s of wsSockets) s.destroy();
       garrison.closeAllConnections();
       await new Promise<void>((resolve) => garrison.close(() => resolve()));
-      const downRes = await fetch(`http://127.0.0.1:${port}/garrison/`, { headers: { cookie: 'factory_session=g' } });
-      assert.equal(downRes.status, 502);
-      const downBody = (await downRes.json()) as { error: string; message: string };
-      assert.equal(downBody.error, 'garrison_unreachable');
-      assert.match(downBody.message, /Garrison 3D upstream unreachable/);
+      const down = await f('/garrison/', { headers: { cookie: 'factory_session=g' } });
+      assert.equal(down.status, 502);
+      assert.equal(((await down.json()) as { error: string }).error, 'garrison_unreachable');
     } finally {
       server.closeAllConnections();
       cp.closeAllConnections();

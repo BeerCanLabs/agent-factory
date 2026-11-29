@@ -77,49 +77,47 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 px-6 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors">
-      <div className="flex flex-wrap items-center gap-4">
-        {/* Brand & Environment */}
-        <div className="flex items-center space-x-3">
-          <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 font-bold text-lg shadow-sm" aria-hidden="true">
-            ⚡
-          </div>
-          <div>
-            <div className="flex items-center space-x-2">
-              <h1 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">Agent Factory</h1>
-              <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/60">
-                AWS PROD
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
-          </div>
+      {/* Brand & Environment */}
+      <div className="flex items-center space-x-3">
+        <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 font-bold text-lg shadow-sm" aria-hidden="true">
+          ⚡
         </div>
-
-        {/* First-party factory head switcher */}
-        <nav aria-label="Factory heads">
-          <ul className="flex items-center gap-1 list-none m-0 p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-            {heads.map((head) => {
-              const isActive = currentHead === head.id;
-              return (
-                <li key={head.id}>
-                  <a
-                    href={head.href}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 ${
-                      isActive
-                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-sm border border-slate-300 dark:border-slate-600'
-                        : 'text-slate-600 dark:text-slate-300 font-medium hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60 border border-transparent'
-                    }`}
-                  >
-                    {headIcon(head.id)}
-                    <span>{head.label}</span>
-                    {isActive && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
-                  </a>
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
+        <div>
+          <div className="flex items-center space-x-2">
+            <h1 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">Agent Factory</h1>
+            <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/60">
+              AWS PROD
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
+        </div>
       </div>
+
+      {/* First-party factory head switcher */}
+      <nav aria-label="Factory heads">
+        <ul className="flex flex-wrap items-center gap-1 list-none m-0 p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+          {heads.map((head) => {
+            const isActive = currentHead === head.id;
+            return (
+              <li key={head.id}>
+                <a
+                  href={head.href}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 ${
+                    isActive
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-sm border border-slate-300 dark:border-slate-600'
+                      : 'text-slate-600 dark:text-slate-300 font-medium hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60 border border-transparent'
+                  }`}
+                >
+                  {headIcon(head.id)}
+                  <span>{head.label}</span>
+                  {isActive && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+                </a>
+              </li>
+            );
+          })}
+        </ul>
+      </nav>
 
       {/* Global Status Telemetry */}
       <div className="hidden md:flex items-center space-x-6 text-xs">

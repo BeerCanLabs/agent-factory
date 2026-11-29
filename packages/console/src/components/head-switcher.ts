@@ -4,7 +4,7 @@ export interface FactoryHeadItem {
   id: FactoryHeadId;
   label: string;
   href: string;
-  description: string;
+  description?: string;
 }
 
 /**
@@ -26,11 +26,12 @@ export const FACTORY_HEADS: readonly FactoryHeadItem[] = [
   },
 ];
 
-/** Determines the active first-party head from a URL pathname. */
+/** Determines the active first-party head from a URL pathname (ignoring query/hash). */
 export function resolveActiveHead(pathname = '/'): FactoryHeadId {
-  if (pathname === '/garrison' || pathname.startsWith('/garrison/')) return 'garrison';
-  if (pathname === '/overworld' || pathname.startsWith('/overworld/')) return 'overworld';
-  if (pathname === '/chat' || pathname.startsWith('/chat/')) return 'chat';
-  if (pathname === '/connect' || pathname.startsWith('/connect/')) return 'connect';
+  const clean = pathname.split(/[?#]/, 1)[0] || '/';
+  if (clean === '/garrison' || clean.startsWith('/garrison/')) return 'garrison';
+  if (clean === '/overworld' || clean.startsWith('/overworld/')) return 'overworld';
+  if (clean === '/chat' || clean.startsWith('/chat/')) return 'chat';
+  if (clean === '/connect' || clean.startsWith('/connect/')) return 'connect';
   return 'console';
 }

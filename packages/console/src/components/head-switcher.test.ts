@@ -17,6 +17,8 @@ describe('head-switcher registry', () => {
     assert.equal(resolveActiveHead('/'), 'console');
     assert.equal(resolveActiveHead('/?view=keys'), 'console');
     assert.equal(resolveActiveHead('/garrison'), 'garrison');
+    assert.equal(resolveActiveHead('/garrison?foo=1'), 'garrison');
+    assert.equal(resolveActiveHead('/garrison#top'), 'garrison');
     assert.equal(resolveActiveHead('/garrison/'), 'garrison');
     assert.equal(resolveActiveHead('/garrison/sectors'), 'garrison');
     assert.equal(resolveActiveHead('/overworld/'), 'overworld');
