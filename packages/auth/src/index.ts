@@ -23,6 +23,7 @@ export {
   generateEphemeralAsKey,
   loadAsKeySet,
   loadAsKeySetFromEnv,
+  missingDurableAsKeyError,
   parseIssuerAliases,
   publicJwksOf,
   stripTrailingSlash,
