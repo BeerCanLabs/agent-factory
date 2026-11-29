@@ -117,10 +117,36 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
   });
 
   it('refuses to sign kinds outside the allowlist, a self-held agent (404) and malformed bodies', async () => {
-    assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: { ...tpl, kind: 0 } })).status, 400);
+    assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: { ...tpl, kind: 1 } })).status, 400);
     assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'self-held', event: tpl })).status, 404);
     assert.equal((await call('/api/v1/gatekeeper/buzz/pubkey/self-held', 'GET', T.ingress)).status, 404);
     assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { event: tpl })).status, 400);
+  });
+
+  it('TSK-393 signs NIP-01 kind 0 profile metadata strictly for name/display_name/about with empty tags', async () => {
+    const okProfile = await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, {
+      agentId: 'echo-1',
+      event: {
+        kind: 0,
+        created_at: 1700000003,
+        tags: [],
+        content: JSON.stringify({ name: 'echo-1', display_name: 'Echo Agent', about: 'Diagnostic Echo' }),
+      },
+    });
+    assert.equal(okProfile.status, 200, JSON.stringify(okProfile.body));
+    assert.equal(okProfile.body.kind, 0);
+    assert.ok(schnorr.verify(Buffer.from(okProfile.body.sig, 'hex'), Buffer.from(okProfile.body.id, 'hex'), Buffer.from(okProfile.body.pubkey, 'hex')));
+
+    const badProfiles = [
+      { kind: 0, created_at: 1700000003, tags: [['p', 'a'.repeat(64)]], content: JSON.stringify({ name: 'echo-1' }) },
+      { kind: 0, created_at: 1700000003, tags: [], content: 'not json' },
+      { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ display_name: 'Echo Agent' }) },
+      { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ name: 'echo-1', website: 'https://evil.example' }) },
+      { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ name: 'x'.repeat(257) }) },
+    ];
+    for (const bad of badProfiles) {
+      assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: bad })).status, 400);
+    }
   });
 
   it('resolves a sender link: linked (with actor), unlinked, and an invalid key', async () => {

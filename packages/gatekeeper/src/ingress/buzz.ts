@@ -37,6 +37,7 @@ import { createBuzzArbitrator, type BuzzArbitrationDecision } from './arbitratio
 export type { BuzzArbitrationDecision };
 
 export const BUZZ_PROVIDER = 'buzz';
+export const BUZZ_PROFILE_KIND = 0;
 export const BUZZ_GROUP_MESSAGE_KIND = 9;
 const AUTH_KIND = 22242;
 export const BUZZ_PRESENCE_KIND = 20001;
@@ -45,6 +46,7 @@ export type BuzzPresenceStatus = 'online' | 'away' | 'offline';
 export const buzzPresenceOf = (p: Presence): BuzzPresenceStatus => (p === 'available' ? 'online' : p === 'starting' ? 'away' : 'offline');
 const SUB_ID = 'buzz-head';
 const GROUP_ID = /^[\w.'-]{1,128}$/;
+const HOSTED_AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const MAX_PAYLOAD_BYTES = 256 * 1024;
 const MAX_SEEN = 5000;
 const PUBKEY_RECHECK_MS = 5 * 60 * 1000;
@@ -151,7 +153,7 @@ export type BuzzHttpAdapter = {
 
 export type BuzzHead = BuzzHttpAdapter & {
   /** The hosted agents the factory knows (call on every factory poll). Connects once at least one has a pubkey. */
-  reconcile(agents: Array<{ agentId: string; presence?: Presence }>): Promise<void>;
+  reconcile(agents: Array<{ agentId: string; presence?: Presence; name?: string; about?: string }>): Promise<void>;
   /** Ends the connection and stops reconnecting. */
   stop(): Promise<void>;
 };
@@ -170,7 +172,23 @@ export type BuzzHeadOptions = BuzzConfig & {
   fetch?: typeof fetch;
 };
 
-type AgentState = { pubkey?: string; checkedAt: number; presence: Presence };
+type AgentState = { pubkey?: string; checkedAt: number; presence: Presence; name?: string; about?: string };
+type AgentConn = {
+  agentId: string;
+  ws?: WebSocket;
+  open: boolean;
+  authOk: boolean;
+  eose: boolean;
+  subscribed: boolean;
+  challenge?: string;
+  authedInflight: boolean;
+  pendingAuthId?: string;
+  joinedGroups: boolean;
+  attempts: number;
+  timer?: NodeJS.Timeout;
+  pinger?: NodeJS.Timeout;
+  refresher?: NodeJS.Timeout;
+};
 
 export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const log = opts.log ?? ((l: string) => console.log(`[gatekeeper-ingress:buzz] ${l}`));
@@ -184,25 +202,17 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const enabled = !!opts.relayUrl && opts.groups.length > 0;
   const groups = new Set(opts.groups);
   const agents = new Map<string, AgentState>();
+  const conns = new Map<string, AgentConn>();
   const seen = new Set<string>();
+  const inflightEvents = new Set<string>();
   let cursor = Math.floor(now() / 1000);
-  let ws: WebSocket | undefined;
-  let open = false;
-  let authed = false;
-  let eose = false;
-  let challenge: string | undefined;
-  const authedAgents = new Set<string>();
-  const authOk = new Set<string>(); // agents the relay accepted AUTH for on this connection
+  let subscriberAgentId: string | undefined;
   const lastPresence = new Map<string, BuzzPresenceStatus>();
   const presenceQueue = new Map<string, Promise<void>>();
-  const pendingAuth = new Map<string, string>(); // event id -> agentId
+  const lastProfile = new Map<string, string>();
+  const profileQueue = new Map<string, Promise<void>>();
   const inviteClaimed = new Set<string>();
   const inviteInflight = new Map<string, Promise<boolean>>();
-  const joinedGroups = new Set<string>();
-  let attempts = 0;
-  let timer: NodeJS.Timeout | undefined;
-  let pinger: NodeJS.Timeout | undefined;
-  let refresher: NodeJS.Timeout | undefined;
   let stopped = false;
 
   const hosted = () => [...agents].filter(([, a]) => a.pubkey).map(([agentId, a]) => ({ agentId, pubkey: a.pubkey as string }));
@@ -249,6 +259,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
           signal: AbortSignal.timeout(10_000),
         });
         if (res.ok || res.status < 500) {
+          if (!res.ok) log(`invite claim for ${agentId} returned ${res.status}`);
           inviteClaimed.add(agentId);
           return true;
         }
@@ -266,12 +277,13 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   }
 
   async function joinGroups(agentId: string): Promise<void> {
-    if (!opts.inviteCode || joinedGroups.has(agentId)) return;
+    const conn = conns.get(agentId);
+    if (!opts.inviteCode || !conn || conn.joinedGroups) return;
     const claimed = await claimInvite(agentId);
     if (!claimed) return;
-    const sock = ws;
-    if (!sock || !open || stopped || !authOk.has(agentId) || joinedGroups.has(agentId)) return;
-    joinedGroups.add(agentId);
+    const sock = conn.ws;
+    if (!sock || !conn.open || stopped || !conn.authOk || conn.joinedGroups) return;
+    conn.joinedGroups = true;
     for (const g of groups) {
       try {
         const ev = await opts.exchange.sign(agentId, {
@@ -280,7 +292,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
           tags: [['h', g]],
           content: '',
         });
-        if (ws !== sock || !open || stopped) return;
+        if (conn.ws !== sock || !conn.open || stopped) return;
         sock.send(JSON.stringify(['EVENT', ev]));
       } catch (err) {
         log(`group join for ${agentId} (${g}) failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -289,10 +301,15 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   }
 
   async function publishStopNotice(agentId: string, groupId: string, threadId: string): Promise<void> {
-    const sock = ws;
-    if (!sock || !open || stopped) return;
+    const preferred = conns.get(agentId);
+    const conn =
+      preferred?.open && preferred.authOk
+        ? preferred
+        : [...conns.values()].find((c) => c.open && c.authOk);
+    const sock = conn?.ws;
+    if (!conn || !sock || !conn.open || stopped) return;
     try {
-      const notice = await opts.exchange.sign(agentId, {
+      const notice = await opts.exchange.sign(conn.agentId, {
         kind: BUZZ_GROUP_MESSAGE_KIND,
         created_at: Math.floor(now() / 1000),
         tags: [
@@ -302,35 +319,50 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         ],
         content: `[Factory A2A loop cap (${maxHops} hops) reached. A human message in this thread resets the chain.]`,
       });
-      if (ws !== sock || !open || stopped) return;
+      if (conn.ws !== sock || !conn.open || stopped) return;
       sock.send(JSON.stringify(['EVENT', notice]));
     } catch (err) {
-      log(`stop notice for ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      log(`stop notice for ${conn.agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  async function answerChallenge(agentId: string) {
-    const sock = ws;
-    if (!sock || !challenge || authedAgents.has(agentId)) return;
-    authedAgents.add(agentId);
+  async function answerChallenge(conn: AgentConn) {
+    const sock = conn.ws;
+    if (!sock || !conn.challenge || conn.authedInflight || conn.authOk) return;
+    conn.authedInflight = true;
     try {
-      const ev = await opts.exchange.sign(agentId, {
+      const ev = await opts.exchange.sign(conn.agentId, {
         kind: AUTH_KIND,
         created_at: Math.floor(now() / 1000),
-        tags: [['relay', opts.relayUrl as string], ['challenge', challenge]],
+        tags: [['relay', opts.relayUrl as string], ['challenge', conn.challenge]],
         content: '',
       });
-      if (ws !== sock) return;
-      pendingAuth.set(ev.id, agentId);
+      if (conn.ws !== sock) return;
+      conn.pendingAuthId = ev.id;
       sock.send(JSON.stringify(['AUTH', ev]));
     } catch (err) {
-      authedAgents.delete(agentId);
-      log(`auth signing for ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      conn.authedInflight = false;
+      log(`auth signing for ${conn.agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
-  function subscribe() {
-    ws?.send(JSON.stringify(['REQ', SUB_ID, { kinds: [BUZZ_GROUP_MESSAGE_KIND], '#h': [...groups], since: cursor }]));
+  function sendSub(conn: AgentConn) {
+    if (!conn.ws || !conn.open || conn.subscribed) return;
+    conn.subscribed = true;
+    conn.ws.send(JSON.stringify(['REQ', SUB_ID, { kinds: [BUZZ_GROUP_MESSAGE_KIND], '#h': [...groups], since: cursor }]));
+  }
+
+  function ensureSubscriber() {
+    if (stopped || !enabled) return;
+    const current = subscriberAgentId ? conns.get(subscriberAgentId) : undefined;
+    if (current && current.open && (current.authOk || current.eose)) {
+      if (!current.subscribed) sendSub(current);
+      return;
+    }
+    const candidate = [...conns.values()].find((c) => c.open && (c.authOk || c.eose));
+    if (!candidate) return;
+    subscriberAgentId = candidate.agentId;
+    sendSub(candidate);
   }
 
   /** Publishes the agent's presence (kind 20001, content = status only) sequentially per agent when connected. */
@@ -340,9 +372,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       .catch(() => {})
       .then(async () => {
         if (stopped && status !== 'offline') return;
-        const sock = ws;
+        const conn = conns.get(agentId);
+        const sock = conn?.ws;
         const a = agents.get(agentId);
-        if (!sock || !open || !a?.pubkey || !authOk.has(agentId)) return;
+        if (!conn || !sock || !conn.open || !a?.pubkey || !conn.authOk) return;
         const next = status ?? buzzPresenceOf(a.presence);
         if (!force && lastPresence.get(agentId) === next) return;
         try {
@@ -352,7 +385,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
             tags: [],
             content: next,
           });
-          if (ws !== sock || !open || (stopped && status !== 'offline')) return;
+          if (conn.ws !== sock || !conn.open || (stopped && status !== 'offline')) return;
           // Skip stale intermediate presence if state changed while signing (the queued update publishes the newer state).
           if (!status && buzzPresenceOf(a.presence) !== next) return;
           await new Promise<void>((resolve) => sock.send(JSON.stringify(['EVENT', ev]), () => resolve()));
@@ -363,6 +396,43 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         }
       });
     presenceQueue.set(agentId, run);
+    return run;
+  }
+
+  /** Publishes NIP-01 kind 0 friendly profile metadata (name, display_name, optional about) when connected and changed. */
+  function syncProfile(agentId: string): Promise<void> {
+    const prev = profileQueue.get(agentId) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (stopped) return;
+        const conn = conns.get(agentId);
+        const sock = conn?.ws;
+        const a = agents.get(agentId);
+        if (!conn || !sock || !conn.open || !a?.pubkey || !conn.authOk) return;
+        const displayName = (a.name?.trim() || agentId).slice(0, 128);
+        const about = a.about?.trim().slice(0, 200);
+        const content = JSON.stringify({
+          name: agentId,
+          display_name: displayName,
+          ...(about ? { about } : {}),
+        });
+        if (lastProfile.get(agentId) === content) return;
+        try {
+          const ev = await opts.exchange.sign(agentId, {
+            kind: BUZZ_PROFILE_KIND,
+            created_at: Math.floor(now() / 1000),
+            tags: [],
+            content,
+          });
+          if (stopped || conn.ws !== sock || !conn.open) return;
+          await new Promise<void>((resolve) => sock.send(JSON.stringify(['EVENT', ev]), () => resolve()));
+          lastProfile.set(agentId, content);
+        } catch (err) {
+          log(`profile for ${agentId} not published: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+    profileQueue.set(agentId, run);
     return run;
   }
 
@@ -378,7 +448,9 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     if (ev.kind !== BUZZ_GROUP_MESSAGE_KIND) return;
     const groupId = groupOf(ev);
     if (!groupId || !groups.has(groupId)) return void log(`dropped event ${short(ev.id)}: group_not_allowed`);
-    if (seen.has(ev.id)) return;
+    if (seen.has(ev.id) || inflightEvents.has(ev.id)) return;
+    inflightEvents.add(ev.id);
+    try {
 
     const a2a = parseA2ATag(ev.tags);
     if (a2a?.senderKind === 'system-notice') {
@@ -451,6 +523,9 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       }
       await deliver(ctx);
     }
+    } finally {
+      inflightEvents.delete(ev.id);
+    }
   }
 
   async function deliver(ctx: BuzzAddressed) {
@@ -487,7 +562,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     }
   }
 
-  async function onMessage(data: string) {
+  async function onMessage(conn: AgentConn, data: string) {
     let frame: unknown;
     try {
       frame = JSON.parse(data);
@@ -498,120 +573,173 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     switch (frame[0]) {
       case 'AUTH':
         if (typeof frame[1] !== 'string') return;
-        challenge = frame[1];
-        authedAgents.clear();
-        await Promise.all(hosted().map((h) => answerChallenge(h.agentId)));
+        conn.challenge = frame[1];
+        conn.authedInflight = false;
+        conn.authOk = false;
+        await answerChallenge(conn);
         return;
       case 'OK': {
-        const agentId = pendingAuth.get(frame[1]);
-        if (!agentId) return;
-        pendingAuth.delete(frame[1]);
+        if (frame[1] !== conn.pendingAuthId) return;
+        conn.pendingAuthId = undefined;
+        conn.authedInflight = false;
         if (frame[2] === true) {
-          const first = !authed;
-          authed = true;
-          attempts = 0;
-          authOk.add(agentId);
-          if (first) subscribe();
-          log(`authenticated ${agentId}`);
-          await syncPresence(agentId, true); // republish from the agent list on (re)connect
-          if (opts.inviteCode) void joinGroups(agentId);
+          conn.authOk = true;
+          conn.attempts = 0;
+          ensureSubscriber();
+          log(`authenticated ${conn.agentId}`);
+          await syncPresence(conn.agentId, true); // republish from the agent list on (re)connect
+          void syncProfile(conn.agentId);
+          if (opts.inviteCode) void joinGroups(conn.agentId);
         } else {
-          authedAgents.delete(agentId);
-          authOk.delete(agentId);
-          log(`auth for ${agentId} rejected by relay`);
+          conn.authOk = false;
+          const reason = typeof frame[3] === 'string' && frame[3] ? `: ${frame[3].slice(0, 80)}` : '';
+          log(`auth for ${conn.agentId} rejected by relay${reason}`);
         }
         return;
       }
       case 'EOSE':
         if (frame[1] === SUB_ID) {
-          eose = true;
-          attempts = 0;
+          conn.eose = true;
+          conn.attempts = 0;
         }
         return;
       case 'CLOSED':
         if (frame[1] === SUB_ID) {
-          eose = false;
-          authed = false;
+          conn.eose = false;
+          conn.subscribed = false;
+          if (subscriberAgentId === conn.agentId) subscriberAgentId = undefined;
           log(`subscription closed by relay: ${String(frame[2] ?? '').slice(0, 80)}`);
+          ensureSubscriber();
         }
         return;
       case 'EVENT':
-        if (frame[1] === SUB_ID) await onEvent(frame[2]);
+        if (frame[1] === SUB_ID && subscriberAgentId === conn.agentId) await onEvent(frame[2]);
         return;
       default:
     }
   }
 
-  function teardown() {
-    clearInterval(pinger);
-    open = authed = eose = false;
-    challenge = undefined;
-    authedAgents.clear();
-    authOk.clear();
-    lastPresence.clear();
-    joinedGroups.clear();
-    clearInterval(refresher);
-    pendingAuth.clear();
-    ws = undefined;
+  function teardownConn(conn: AgentConn) {
+    clearInterval(conn.pinger);
+    clearInterval(conn.refresher);
+    conn.pinger = undefined;
+    conn.refresher = undefined;
+    conn.open = conn.authOk = conn.eose = conn.subscribed = conn.authedInflight = conn.joinedGroups = false;
+    conn.challenge = undefined;
+    conn.pendingAuthId = undefined;
+    lastPresence.delete(conn.agentId);
+    lastProfile.delete(conn.agentId);
+    conn.ws = undefined;
+    if (subscriberAgentId === conn.agentId) subscriberAgentId = undefined;
   }
 
-  function scheduleReconnect() {
-    if (stopped || timer || !enabled) return;
-    const base = Math.min(maxMs, initialMs * 2 ** attempts);
-    attempts += 1;
+  function closeAgentConn(agentId: string) {
+    const conn = conns.get(agentId);
+    if (!conn) return;
+    conns.delete(agentId);
+    clearTimeout(conn.timer);
+    conn.timer = undefined;
+    const sock = conn.ws;
+    const wasSub = subscriberAgentId === agentId;
+    teardownConn(conn);
+    try {
+      sock?.terminate();
+    } catch {
+      // socket already torn down
+    }
+    if (wasSub) ensureSubscriber();
+  }
+
+  function scheduleReconnect(conn: AgentConn) {
+    if (stopped || conn.timer || !enabled || !agents.get(conn.agentId)?.pubkey) return;
+    const base = Math.min(maxMs, initialMs * 2 ** conn.attempts);
+    conn.attempts += 1;
     const delay = Math.round(base * (0.8 + Math.random() * 0.4));
-    timer = setTimeout(() => {
-      timer = undefined;
-      connect();
+    conn.timer = setTimeout(() => {
+      conn.timer = undefined;
+      connectAgent(conn.agentId);
     }, delay);
-    timer.unref?.();
+    conn.timer.unref?.();
   }
 
-  function connect() {
-    if (stopped || !enabled || ws || hosted().length === 0) return;
+  function connectAgent(agentId: string) {
+    const state = agents.get(agentId);
+    if (stopped || !enabled || !state?.pubkey) return;
+    let conn = conns.get(agentId);
+    if (conn?.ws) return;
+    if (!conn) {
+      conn = {
+        agentId,
+        open: false,
+        authOk: false,
+        eose: false,
+        subscribed: false,
+        authedInflight: false,
+        joinedGroups: false,
+        attempts: 0,
+      };
+      conns.set(agentId, conn);
+    }
+    clearTimeout(conn.timer);
+    conn.timer = undefined;
     const sock = new WebSocket(opts.relayUrl as string, { maxPayload: MAX_PAYLOAD_BYTES, handshakeTimeout: 10_000 });
-    ws = sock;
+    conn.ws = sock;
     let alive = true;
     sock.on('open', () => {
-      if (ws !== sock) return;
-      open = true;
+      if (conn!.ws !== sock) return;
+      conn!.open = true;
       sock.on('pong', () => (alive = true));
-      pinger = setInterval(() => {
+      conn!.pinger = setInterval(() => {
         if (!alive) return void sock.terminate();
         alive = false;
         sock.ping();
       }, PING_MS);
-      pinger.unref?.();
-      refresher = setInterval(() => {
-        for (const [id, a] of agents) if (a.pubkey && a.presence !== 'offline') void syncPresence(id, true);
+      conn!.pinger.unref?.();
+      conn!.refresher = setInterval(() => {
+        const cur = agents.get(agentId);
+        if (cur?.pubkey && cur.presence !== 'offline') void syncPresence(agentId, true);
       }, opts.presenceRefreshMs ?? PRESENCE_REFRESH_MS);
-      refresher.unref?.();
-      subscribe(); // an open relay answers at once; an auth-required one closes it and we subscribe again after AUTH
-      log('connected');
+      conn!.refresher.unref?.();
+      if (!subscriberAgentId) {
+        subscriberAgentId = agentId;
+        sendSub(conn!); // an open relay answers at once; an auth-required one closes it and we subscribe again after AUTH
+      }
+      log(`connected (${agentId})`);
     });
     sock.on('message', (d) => {
-      void onMessage(d.toString()).catch((err) => log(`message handling failed: ${err instanceof Error ? err.message : String(err)}`));
+      void onMessage(conn!, d.toString()).catch((err) => log(`message handling failed: ${err instanceof Error ? err.message : String(err)}`));
     });
     sock.on('error', () => {}); // 'close' follows; nothing here is secret-bearing
     sock.on('close', () => {
-      if (ws !== sock) return;
-      teardown();
-      log('disconnected');
-      scheduleReconnect();
+      if (conn!.ws !== sock) return;
+      const wasSub = subscriberAgentId === agentId;
+      teardownConn(conn!);
+      if (wasSub) ensureSubscriber();
+      log(`disconnected (${agentId})`);
+      scheduleReconnect(conn!);
     });
   }
 
   return {
-    status: () => ({ buzz: enabled && open && (authed || eose) ? 'awake' : 'sleeping' }),
+    status: () => ({
+      buzz: enabled && [...conns.values()].some((c) => c.open && (c.authOk || c.eose)) ? 'awake' : 'sleeping',
+    }),
     async reconcile(list) {
       if (!enabled || stopped) return;
       const wanted = new Set(list.map((a) => a.agentId));
-      for (const id of [...agents.keys()]) if (!wanted.has(id)) agents.delete(id);
+      for (const id of [...agents.keys()]) {
+        if (!wanted.has(id)) {
+          agents.delete(id);
+          closeAgentConn(id);
+        }
+      }
       await Promise.all(
-        list.map(async ({ agentId, presence }) => {
+        list.map(async ({ agentId, presence, name, about }) => {
           const cur = agents.get(agentId) ?? { checkedAt: 0, presence: presence ?? 'offline' };
+          cur.name = name;
+          cur.about = about;
           if (!agents.has(agentId)) agents.set(agentId, cur);
-          if (!cur.pubkey && now() - cur.checkedAt >= PUBKEY_RECHECK_MS) {
+          if (HOSTED_AGENT_ID.test(agentId) && !cur.pubkey && now() - cur.checkedAt >= PUBKEY_RECHECK_MS) {
             cur.checkedAt = now();
             try {
               cur.pubkey = await opts.exchange.pubkey(agentId);
@@ -620,21 +748,22 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
               log(`pubkey lookup for ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
             }
           }
+          if (!cur.pubkey) closeAgentConn(agentId);
         }),
       );
       if (opts.inviteCode) {
         await Promise.all(hosted().map((h) => claimInvite(h.agentId)));
       }
-      if (!ws) {
-        if (!timer) connect();
-      } else {
-        if (challenge) await Promise.all(hosted().map((h) => answerChallenge(h.agentId)));
-        if (opts.inviteCode && open) {
-          await Promise.all(
-            hosted()
-              .filter((h) => authOk.has(h.agentId) && !joinedGroups.has(h.agentId))
-              .map((h) => joinGroups(h.agentId)),
-          );
+      for (const { agentId } of hosted()) {
+        const conn = conns.get(agentId);
+        if (!conn?.ws) {
+          if (!conn?.timer) connectAgent(agentId);
+        } else {
+          if (conn.challenge && !conn.authOk) await answerChallenge(conn);
+          if (conn.open && conn.authOk) {
+            void syncProfile(agentId);
+            if (opts.inviteCode && !conn.joinedGroups) void joinGroups(agentId);
+          }
         }
       }
     },
@@ -658,15 +787,25 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     },
     async stop() {
       stopped = true;
-      clearTimeout(timer);
-      timer = undefined;
-      clearInterval(refresher);
-      clearInterval(pinger);
-      const sock = ws;
+      const active = [...conns.values()];
+      for (const conn of active) {
+        clearTimeout(conn.timer);
+        conn.timer = undefined;
+        clearInterval(conn.pinger);
+        clearInterval(conn.refresher);
+      }
       // Leave no agent shown online after the head is gone: `offline`, best effort, before the socket closes.
-      await Promise.allSettled([...authOk].map((id) => syncPresence(id, true, 'offline')));
-      teardown();
-      sock?.terminate();
+      await Promise.allSettled(active.filter((c) => c.open && c.authOk).map((c) => syncPresence(c.agentId, true, 'offline')));
+      for (const conn of active) {
+        const sock = conn.ws;
+        teardownConn(conn);
+        conns.delete(conn.agentId);
+        try {
+          sock?.terminate();
+        } catch {
+          // ignore
+        }
+      }
     },
   };
 }

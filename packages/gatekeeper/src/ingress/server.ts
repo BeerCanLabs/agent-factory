@@ -92,6 +92,7 @@ async function reconcileFromFactory() {
     const agents = (await res.json()) as Array<{
       id: string;
       name?: string;
+      role?: string;
       state?: string;
       liveRun?: boolean;
       triggers?: Array<{ type: string; secretRef?: string }>;
@@ -107,7 +108,7 @@ async function reconcileFromFactory() {
         })),
     );
     await door.reconcile(surfaces);
-    await buzz.reconcile(agents.map((a) => ({ agentId: a.id, presence: initialPresence(a) })));
+    await buzz.reconcile(agents.map((a) => ({ agentId: a.id, name: a.name, about: a.role, presence: initialPresence(a) })));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[gatekeeper-ingress] reconcile: ${message}`);
