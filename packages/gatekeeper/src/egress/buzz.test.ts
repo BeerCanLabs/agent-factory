@@ -298,4 +298,19 @@ describe('gatekeeper-egress kind: buzz route (TSK-388)', { concurrency: false },
     assert.equal(res.status, 400);
     assert.equal(res.json().error, 'invalid_upstream');
   });
+
+  it('preserves threadId as NIP-10 root tag alongside replyTo across multi-hop replies', async () => {
+    const rig = await setup({ policyRoutes: ['buzz'] });
+    const rootId = '11'.repeat(32);
+    const parentId = '22'.repeat(32);
+    const res = await call(rig.port, '/buzz/publish', {
+      token: rig.token,
+      body: { groupId: 'room-ops', content: 'hop 2', threadId: rootId, replyTo: parentId, hop: 2 },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(rig.relay.published.length, 1);
+    const ev = rig.relay.published[0];
+    assert.ok(ev.tags.some((t) => t[0] === 'e' && t[1] === rootId && t[3] === 'root'));
+    assert.ok(ev.tags.some((t) => t[0] === 'e' && t[1] === parentId && t[3] === 'reply'));
+  });
 });

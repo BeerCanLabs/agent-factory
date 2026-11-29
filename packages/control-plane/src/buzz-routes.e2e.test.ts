@@ -171,6 +171,10 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
         ],
         content: '',
       },
+      // prefix path / query / non-empty content
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/prefix/api/invites/claim'], ['method', 'POST']], content: '' },
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/api/invites/claim?x=1'], ['method', 'POST']], content: '' },
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/api/invites/claim'], ['method', 'POST']], content: 'non-empty' },
     ];
     for (const bad of badTemplates) {
       assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: bad })).status, 400);

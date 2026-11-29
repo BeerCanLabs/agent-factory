@@ -197,7 +197,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const presenceQueue = new Map<string, Promise<void>>();
   const pendingAuth = new Map<string, string>(); // event id -> agentId
   const inviteClaimed = new Set<string>();
-  const inviteInflight = new Map<string, Promise<void>>();
+  const inviteInflight = new Map<string, Promise<boolean>>();
   const joinedGroups = new Set<string>();
   let attempts = 0;
   let timer: NodeJS.Timeout | undefined;
@@ -218,13 +218,15 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     }
   }
 
-  async function claimInvite(agentId: string): Promise<void> {
-    if (!opts.inviteCode || !opts.relayUrl || inviteClaimed.has(agentId)) return;
+  async function claimInvite(agentId: string): Promise<boolean> {
+    if (!opts.inviteCode) return true;
+    if (!opts.relayUrl) return false;
+    if (inviteClaimed.has(agentId)) return true;
     const inflight = inviteInflight.get(agentId);
     if (inflight) return inflight;
-    const run = (async () => {
+    const run = (async (): Promise<boolean> => {
       const origin = httpOriginFromRelay(opts.relayUrl!);
-      if (!origin) return;
+      if (!origin) return false;
       const claimUrl = `${origin}/api/invites/claim`;
       const body = JSON.stringify({ code: opts.inviteCode });
       const payloadSha = bytesToHex(sha256(new TextEncoder().encode(body)));
@@ -244,14 +246,17 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: authHeader },
           body,
+          signal: AbortSignal.timeout(10_000),
         });
         if (res.ok || res.status < 500) {
           inviteClaimed.add(agentId);
-        } else {
-          log(`invite claim for ${agentId} returned ${res.status}`);
+          return true;
         }
+        log(`invite claim for ${agentId} returned ${res.status}`);
+        return false;
       } catch (err) {
         log(`invite claim for ${agentId} failed: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
       }
     })().finally(() => {
       inviteInflight.delete(agentId);
@@ -262,7 +267,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
 
   async function joinGroups(agentId: string): Promise<void> {
     if (!opts.inviteCode || joinedGroups.has(agentId)) return;
-    await claimInvite(agentId);
+    const claimed = await claimInvite(agentId);
+    if (!claimed) return;
     const sock = ws;
     if (!sock || !open || stopped || !authOk.has(agentId) || joinedGroups.has(agentId)) return;
     joinedGroups.add(agentId);
@@ -391,14 +397,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       return void log(`dropped event ${short(ev.id)}: link lookup failed (${err instanceof Error ? err.message : String(err)})`);
     }
 
-    const senderKind: 'human' | 'agent' =
-      senderActor?.startsWith('agent:') ||
-      senderActor?.startsWith('service:') ||
-      senderActor?.startsWith('cloudflare-service:') ||
-      senderActor?.startsWith('token:') ||
-      a2a?.senderKind === 'agent'
-        ? 'agent'
-        : 'human';
+    const isHumanActor =
+      typeof senderActor === 'string' &&
+      (senderActor.startsWith('user:') || senderActor.startsWith('oidc:') || senderActor.startsWith('cloudflare:'));
+    const senderKind: 'human' | 'agent' = isHumanActor && a2a?.senderKind !== 'agent' ? 'human' : 'agent';
 
     const threadId = extractThreadRoot(ev);
     const observed = arbitrator.observe({
@@ -625,8 +627,15 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       }
       if (!ws) {
         if (!timer) connect();
-      } else if (challenge) {
-        await Promise.all(hosted().map((h) => answerChallenge(h.agentId)));
+      } else {
+        if (challenge) await Promise.all(hosted().map((h) => answerChallenge(h.agentId)));
+        if (opts.inviteCode && open) {
+          await Promise.all(
+            hosted()
+              .filter((h) => authOk.has(h.agentId) && !joinedGroups.has(h.agentId))
+              .map((h) => joinGroups(h.agentId)),
+          );
+        }
       }
     },
     async onAgentIdle(agentId) {

@@ -68,6 +68,7 @@ async function publishToRelay(
     const sock = new WebSocket(wsUrl, { handshakeTimeout: RELAY_TIMEOUT_MS });
     let settled = false;
     let authSeen = false;
+    let authInFlight = false;
     let pendingAuthId: string | undefined;
     let eventSent = false;
     let authGrace: NodeJS.Timeout | undefined;
@@ -125,6 +126,7 @@ async function publishToRelay(
           authGrace = undefined;
         }
         const challenge = frame[1];
+        authInFlight = true;
         void exchange
           .sign(agentId, {
             kind: 22242,
@@ -136,11 +138,13 @@ async function publishToRelay(
             content: '',
           })
           .then((authEv) => {
+            authInFlight = false;
             if (settled || sock.readyState !== WebSocket.OPEN) return;
             pendingAuthId = authEv.id;
             sock.send(JSON.stringify(['AUTH', authEv]));
           })
           .catch((err) => {
+            authInFlight = false;
             finish({
               ok: false,
               error: 'relay_rejected',
@@ -166,7 +170,7 @@ async function publishToRelay(
         if (id === signed.id) {
           if (accepted) {
             finish({ ok: true });
-          } else if (msg.startsWith('auth-required') && pendingAuthId) {
+          } else if (msg.startsWith('auth-required') && (pendingAuthId || authInFlight)) {
             // AUTH is still in flight; allow sendEvent() on AUTH OK to re-send.
             eventSent = false;
           } else {
@@ -263,6 +267,14 @@ export async function handleBuzzRoute(deps: BuzzRouteDeps): Promise<void> {
     return deny(res, ctx, route, 429, 'a2a_hop_cap_exceeded', { maxHops: hopLimit });
   }
 
+  let threadId: string | undefined;
+  if (body.threadId !== undefined) {
+    if (typeof body.threadId !== 'string' || body.threadId.trim().length === 0 || body.threadId.length > 256) {
+      return deny(res, ctx, route, 400, 'invalid_thread_id');
+    }
+    threadId = body.threadId.trim();
+  }
+
   let replyTo: string | undefined;
   if (body.replyTo !== undefined) {
     if (typeof body.replyTo !== 'string' || body.replyTo.trim().length === 0 || body.replyTo.length > 256) {
@@ -297,9 +309,13 @@ export async function handleBuzzRoute(deps: BuzzRouteDeps): Promise<void> {
     }
   }
 
+  const replyTags: string[][] = [];
+  if (threadId) replyTags.push(['e', threadId, '', 'root']);
+  if (replyTo && replyTo !== threadId) replyTags.push(['e', replyTo, '', 'reply']);
+
   const tags: string[][] = [
     ['h', groupId],
-    ...(replyTo ? [['e', replyTo, '', 'reply']] : []),
+    ...replyTags,
     ...mentionHexes.map((p) => ['p', p]),
     buildA2ATag({ version: 'v1', senderKind: 'agent', hop, ...(taskRef ? { taskRef } : {}) }),
   ];

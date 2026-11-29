@@ -676,5 +676,34 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
         [[['h', GROUP]], [['h', 'room-two']]],
       );
     });
+
+    it('retries BUZZ_INVITE_CODE claim and kind 9021 join on subsequent reconcile after a 503 failure', async () => {
+      const relay = await mockRelay();
+      cleanups.push(() => relay.close());
+      const echo = newKey();
+      let attempts = 0;
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        inviteCode: 'retry-invite',
+        exchange: fakeExchange({ 'echo-1': echo }, new Set([echo.pk])),
+        wake: fakeWake(),
+        log: () => {},
+        fetch: (async () => {
+          attempts += 1;
+          return attempts <= 2
+            ? new Response('unavailable', { status: 503 })
+            : new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }) as typeof fetch,
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'echo-1', presence: 'offline' }]);
+      await until(() => head.status().buzz === 'awake', 'awake');
+      await sleep(40);
+      assert.equal(relay.published.filter((e) => e.kind === 9021).length, 0);
+
+      await head.reconcile([{ agentId: 'echo-1', presence: 'offline' }]);
+      await until(() => relay.published.filter((e) => e.kind === 9021).length === 1, 'joined on retry');
+    });
   });
 });

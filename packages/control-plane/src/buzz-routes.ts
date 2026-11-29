@@ -63,6 +63,7 @@ const validTemplate = (e: unknown): e is { kind: number; created_at: number; tag
     return false;
   }
   if (t.kind === 27235) {
+    if (t.content !== '') return false;
     const tags = t.tags as string[][];
     const methodTags = tags.filter((tag) => tag[0] === 'method');
     const urlTags = tags.filter((tag) => tag[0] === 'u');
@@ -71,7 +72,7 @@ const validTemplate = (e: unknown): e is { kind: number; created_at: number; tag
     try {
       const parsed = new URL(urlTags[0][1]);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-      if (!parsed.pathname.endsWith('/api/invites/claim')) return false;
+      if (parsed.pathname !== '/api/invites/claim' || parsed.search !== '' || parsed.hash !== '') return false;
     } catch {
       return false;
     }
