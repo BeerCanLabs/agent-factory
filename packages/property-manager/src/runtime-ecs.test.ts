@@ -227,13 +227,20 @@ describe('ecsOverrides (#678: the 8192-byte RunTask limit)', () => {
 
   it('a landing-zone mapped task (no factory shim) keeps every variable, so over the limit is an error', () => {
     const env = { ...base, SDLC_FLEET_CONFIG: JSON.stringify({ repos: 'x'.repeat(3600) }) };
-    assert.throws(() => ecsOverrides('worker', env, { shim: false }), /over ECS's 8192-byte limit/);
+    assert.throws(() => ecsOverrides('worker', env, { shim: false }), /8192-byte limit/);
+  });
+
+  it('keeps headroom: overrides near 8 KB (refused by ECS in prod) are trimmed', () => {
+    const env = { ...base, SDLC_FLEET_CONFIG: 'c'.repeat(7600 - JSON.stringify(base).length) };
+    const out = ecsOverrides('agent-container', env);
+    assert.ok(!names(out).includes('HTTP_PROXY'));
+    assert.ok(out.length <= ECS_OVERRIDES_MAX);
   });
 
   it('still over the limit is a clear error naming the largest variables, never their values', () => {
     const secretish = 'v'.repeat(9000);
     assert.throws(() => ecsOverrides('agent-container', { ...base, BIG: secretish }), (err: Error) => {
-      assert.match(err.message, /over ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
+      assert.match(err.message, /over the 7168-byte budget for ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
       assert.ok(!err.message.includes(secretish));
       return true;
     });
