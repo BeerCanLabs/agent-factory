@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IDENTITY_PROVIDERS, type IdentityLink, type IdentityProvider } from '../api/types.js';
-import { IdentitiesErrorBoundary, IdentitiesView, providerInfo } from './IdentitiesView.js';
+import { IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
 
 function link(over: Omit<Partial<IdentityLink>, 'provider'> & { provider: IdentityProvider | string; id: string }): IdentityLink {
   const { provider, ...rest } = over;
@@ -65,4 +65,22 @@ it('the error boundary renders its children, and a message once a child has thro
   const html = renderToStaticMarkup(boundary.render() as ReactElement);
   assert.match(html, /could not render/);
   assert.match(html, /bad row/);
+});
+
+// GAP-304 / TSK-386: Buzz identities are Nostr pubkeys, hosted or self-held.
+const BUZZ_HEX = '7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e';
+const BUZZ_NPUB = 'npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg';
+
+it('buzz is a provider and npub/hex input validates to one canonical hex', () => {
+  assert.ok((IDENTITY_PROVIDERS as readonly string[]).includes('buzz'));
+  assert.equal(providerInfo('buzz').label, 'Buzz (Nostr)');
+  for (const good of [BUZZ_NPUB, ` ${BUZZ_HEX.toUpperCase()} `, BUZZ_HEX]) {
+    const r = parseBuzzPubkey(good);
+    assert.ok(r.ok && r.hex === BUZZ_HEX && r.npub === BUZZ_NPUB);
+  }
+  for (const bad of [BUZZ_NPUB.slice(0, -1) + 'q', BUZZ_HEX.slice(1), 'npub1', '', 'nsec1vl029mgpspedva04g90vltkh6fvh240zqtv9k0t9af8935ke9laqsnlfe5']) {
+    assert.equal(parseBuzzPubkey(bad).ok, false, bad);
+  }
+  const nsec = parseBuzzPubkey('nsec1abc');
+  assert.ok(!nsec.ok && /never enter/i.test(nsec.error));
 });

@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   AlertCircle,
 } from 'lucide-react';
+import { bech32 } from '@scure/base';
 import { factoryApi } from '../api/client.js';
 import type { FactoryRole, IdentityLink, IdentityProvider } from '../api/types.js';
 import { IDENTITY_PROVIDERS } from '../api/types.js';
@@ -32,6 +33,35 @@ const ALL_ROLES: Array<{ role: FactoryRole; label: string; desc: string }> = [
 const ADMIN_PRESET: FactoryRole[] = ALL_ROLES.map((r) => r.role);
 const OPERATOR_PRESET: FactoryRole[] = ['operator', 'approver', 'viewer'];
 const VIEWER_PRESET: FactoryRole[] = ['viewer'];
+
+/**
+ * GAP-304: a Buzz participant is a Nostr pubkey, hosted or self-held alike. Accepts an `npub1...` (NIP-19, checksummed) or
+ * 64-hex pubkey and returns the canonical lowercase hex the factory stores; an `nsec` is refused (S1: register the public key only).
+ */
+export function parseBuzzPubkey(input: string): { ok: true; hex: string; npub: string } | { ok: false; error: string } {
+  const s = input.trim();
+  if (/^nsec1/i.test(s)) return { ok: false, error: 'That is a private key (nsec). Never enter it: register the public npub only.' };
+  let bytes: Uint8Array | undefined;
+  if (/^[0-9a-f]{64}$/i.test(s)) bytes = Uint8Array.from(s.toLowerCase().match(/../g)!.map((h) => parseInt(h, 16)));
+  else if (/^npub1/i.test(s) && (s === s.toLowerCase() || s === s.toUpperCase())) {
+    try {
+      const d = bech32.decode(s.toLowerCase() as `npub1${string}`, 1000);
+      if (d.prefix === 'npub') bytes = Uint8Array.from(bech32.fromWords(d.words));
+    } catch {
+      bytes = undefined;
+    }
+  }
+  if (!bytes || bytes.length !== 32) return { ok: false, error: 'Enter a valid npub1... (NIP-19) or a 64-character hex Nostr public key.' };
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return { ok: true, hex, npub: bech32.encode('npub', bech32.toWords(bytes), 1000) };
+}
+
+/** A Buzz link is shown as its npub (the stored id is canonical hex); every other provider shows its id as stored. */
+const displayId = (link: IdentityLink): string => {
+  if (link.provider !== 'buzz') return link.id;
+  const p = parseBuzzPubkey(link.id);
+  return p.ok ? p.npub : link.id;
+};
 
 const PROVIDER_INFO: Record<IdentityProvider, { label: string; badgeClass: string; placeholder: string; helper: string }> = {
   discord: {
@@ -69,6 +99,12 @@ const PROVIDER_INFO: Record<IdentityProvider, { label: string; badgeClass: strin
     badgeClass: 'bg-zinc-500/10 text-zinc-300 border-zinc-500/30',
     placeholder: 'e.g. octocat',
     helper: 'GitHub username (login) of the account.',
+  },
+  buzz: {
+    label: 'Buzz (Nostr)',
+    badgeClass: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30',
+    placeholder: 'npub1... or 64-hex public key',
+    helper: 'Nostr public key of any Buzz participant (a Factory agent or an external agent such as AGY, Grok or Claude). Public key only, never an nsec.',
   },
 };
 
@@ -211,7 +247,15 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
       setModalError('External ID is required.');
       return;
     }
-    if (!EXTERNAL_ID_REGEX.test(trimmedId)) {
+    let linkId = trimmedId;
+    if (modalProvider === 'buzz') {
+      const parsed = parseBuzzPubkey(trimmedId);
+      if (!parsed.ok) {
+        setModalError(parsed.error);
+        return;
+      }
+      linkId = parsed.hex;
+    } else if (!EXTERNAL_ID_REGEX.test(trimmedId)) {
       setModalError('External ID must only contain letters, digits, dot, dash, or underscore (1-128 chars).');
       return;
     }
@@ -228,7 +272,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
 
     try {
       setModalSubmitting(true);
-      await factoryApi.setIdentityLink(modalProvider, trimmedId, {
+      await factoryApi.setIdentityLink(modalProvider, linkId, {
         actor: trimmedActor,
         ...(trimmedName ? { name: trimmedName } : {}),
         roles: canonicalRoles,
@@ -504,7 +548,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
                       {/* External ID with copy button */}
                       <td className="py-3 px-4">
                         <div className="flex items-center space-x-1.5 font-mono text-[11px] text-slate-800 dark:text-slate-200">
-                          <span>{link.id}</span>
+                          <span title={link.provider === 'buzz' ? link.id : undefined}>{displayId(link)}</span>
                           <button
                             onClick={() => void copyToClipboard(link.id, copyKey)}
                             className="p-1 text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800 transition"
