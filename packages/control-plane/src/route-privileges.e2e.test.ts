@@ -483,6 +483,15 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('#638 GAP-296: the Overworld topology needs only a verified principal, like whoami', async () => {
+    assert.equal((await call(port, 'GET', '/api/v1/topology', 'none')).status, 401, '/api/v1/topology without a credential');
+    for (const cred of CREDENTIALS.filter((c) => c !== 'none')) {
+      const r = await call(port, 'GET', '/api/v1/topology', cred);
+      assert.equal(r.status, 200, `/api/v1/topology as ${cred}`);
+      assert.equal((r.body as { version?: number })?.version, 1);
+    }
+  });
+
   it('S12: logout needs no credential and only clears the cookie', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/logout', cred)).status, 200, `logout as ${cred}`);
   });
