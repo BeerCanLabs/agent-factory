@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { ECS_OVERRIDES_MAX, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
-import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
+import { SHIM_REBUILT_ROUTE_BASE_URL_KEYS, evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
+import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
 const echo: AgentRecord = {
@@ -240,9 +241,79 @@ describe('ecsOverrides (#678: the 8192-byte RunTask limit)', () => {
   it('still over the limit is a clear error naming the largest variables, never their values', () => {
     const secretish = 'v'.repeat(9000);
     assert.throws(() => ecsOverrides('agent-container', { ...base, BIG: secretish }), (err: Error) => {
-      assert.match(err.message, /over the 7168-byte budget for ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
+      assert.match(err.message, /^RunTask overrides are \d+ bytes, over the 7168-byte budget for ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
       assert.ok(!err.message.includes(secretish));
       return true;
     });
+  });
+
+  it('keeps SHIM_REBUILT_ROUTE_BASE_URL_KEYS aligned with gatekeeperEgressEnv', () => {
+    const actual = Object.keys(gatekeeperEgressEnv({ FACTORY_GATEKEEPER_EGRESS_URL: gw, FACTORY_RUN_TOKEN: 'x' }))
+      .filter((k) => k.endsWith('_BASE_URL'))
+      .sort();
+    assert.deepEqual([...SHIM_REBUILT_ROUTE_BASE_URL_KEYS].sort(), actual);
+  });
+
+  it('measures UTF-8 byte length rather than UTF-16 code units in overrides', () => {
+    const euroValue = '\u20ac'.repeat(2500); // 2500 JS chars, 7500 UTF-8 bytes
+    assert.throws(() => ecsOverrides('agent-container', { ...base, SDLC_EURO: euroValue }), (err: Error) => {
+      assert.match(err.message, /^RunTask overrides are \d+ bytes, over the 7168-byte budget for ECS's 8192-byte limit; largest: SDLC_EURO \(7500 bytes\)/);
+      assert.ok(!err.message.includes(euroValue));
+      assert.ok(!err.message.includes(token));
+      return true;
+    });
+  });
+
+  it('GAP-300: policy env within validateEnv budget fits inside ECS_OVERRIDES_MAX on realistic and helper/juror runs', async () => {
+    const routes = ['models', 'github', 'github-git'];
+    const { maxEnvSerializedBytes } = evaluatePolicyEnvBudget([], { routes });
+    const fleetJson = JSON.stringify({ repos: Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`org/repo-${i}`, { branch: 'main' }])) });
+    const check = evaluatePolicyEnvBudget([['SDLC_FLEET_CONFIG', fleetJson], ['SDLC_APPROVALS_FALLBACK', 'github']], { routes });
+    assert.equal(check.overBudget, false);
+    assert.ok(check.serializedEntriesBytes <= maxEnvSerializedBytes);
+
+    const helperToken = 'h.' + 'p'.repeat(300) + '.s';
+    const helperRunEnv: Record<string, string> = {
+      SDLC_FLEET_CONFIG: fleetJson,
+      SDLC_APPROVALS_FALLBACK: 'github',
+      FACTORY_RUN_ID: '01234567-89ab-cdef-0123-456789abcdef',
+      FACTORY_RUN_TOKEN: helperToken,
+      FACTORY_URL: 'https://factory.internal.example.com:8088',
+      FACTORY_MODEL: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+      FACTORY_MEMORY_ARCHETYPE: 'personal-assistant',
+      FACTORY_MEMORY: 'false',
+      ...notebookEnv(),
+      FACTORY_GATEKEEPER_EGRESS_URL: gw,
+      ...gatekeeperEgressEnv({
+        FACTORY_GATEKEEPER_EGRESS_URL: gw,
+        FACTORY_RUN_TOKEN: helperToken,
+        FACTORY_EGRESS_ROUTES: routes.join(','),
+      }),
+    };
+    const out = ecsOverrides('agent-container', helperRunEnv);
+    assert.ok(Buffer.byteLength(out, 'utf8') <= ECS_OVERRIDES_MAX);
+    const kept = names(out);
+    assert.ok(kept.includes('FACTORY_MEMORY'));
+    assert.ok(kept.includes('MODELS_BASE_URL'));
+    assert.ok(kept.includes('GITHUB_GIT_BASE_URL'));
+    assert.ok(kept.includes('SDLC_FLEET_CONFIG'));
+
+    // Also verify end-to-end through ecsRuntime.start() for a helper/juror compute record.
+    const sent: string[][] = [];
+    const rt = ecsRuntime({
+      cluster: 'agent-factory-prod',
+      taskMap: {},
+      subnets: ['subnet-1'],
+      securityGroups: ['sg-1'],
+      cli: async (args) => {
+        sent.push(args);
+        return JSON.stringify({ tasks: [{ taskArn: 'arn:task/juror-1' }] });
+      },
+    });
+    const helper = { ...echo, id: 'juror.helper.0123456789ab', provider: 'cloud', computeId: '__helper_juror' } as AgentRecord;
+    const { handle } = await rt.start(helper, {}, { runId: 'run-juror-1', runEnv: helperRunEnv });
+    assert.equal(handle, 'arn:task/juror-1');
+    const overridesArg = sent[0][sent[0].indexOf('--overrides') + 1];
+    assert.ok(Buffer.byteLength(overridesArg, 'utf8') <= ECS_OVERRIDES_MAX);
   });
 });
