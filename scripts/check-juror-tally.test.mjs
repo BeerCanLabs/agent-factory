@@ -10,6 +10,13 @@ const AGY_TALLY = `### AGY-Rev Review
 - **Juror 2 (Core logic & bounds):** **APPROVE**
 - **Juror 3 (Tests & DA scope):** **APPROVE**`;
 
+const INLINE_TALLY = "**Juror 1 (Auth):** **APPROVE** | **Juror 2 (Core):** **APPROVE** | **Juror 3 (Tests):** **APPROVE**";
+
+const BLOCKING_TALLY = `### Mixed Tally
+- **Juror 1:** **REJECT**
+- **Juror 2:** **REJECT**
+- **Juror 3:** **APPROVE**`;
+
 const SDLC_TABLE_TALLY = `## Review round 1 — PR #10
 
 **Reviewed head:** \`${HEAD_B}\`
@@ -38,6 +45,19 @@ test("AC3: passes when APPROVED review on current head includes 3-juror tally", 
   assert.equal(res.ok, true);
   assert.equal(res.reason, "valid_tally_on_head");
   assert.deepEqual(res.jurors, { 1: "APPROVE", 2: "APPROVE", 3: "APPROVE" });
+});
+
+test("AC3: passes with pipe-delimited bold inline tally and bolded sdlc-reviewer verdict cells", () => {
+  const inline = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [{ id: 1, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: INLINE_TALLY }],
+  });
+  assert.equal(inline.ok, true);
+
+  const boldTable = parseJurorTally(
+    `**Jurors:** juror-1 (a), juror-2 (b), juror-3 (c)\njuror-1 (a): **drop**<br>juror-2 (b): **drop**<br>juror-3 (c): **abstain**`,
+  );
+  assert.equal(boldTable.valid, true);
 });
 
 test("AC3: passes with sdlc-reviewer verdict table and clean 'No findings.' tallies", () => {
@@ -69,6 +89,18 @@ test("AC1/AC4: fails when APPROVED review on current head has no 3-juror tally",
   });
   assert.equal(res.ok, false);
   assert.equal(res.reason, "missing_tally_on_approval");
+});
+
+test("passes when a maintainer co-approval without tally follows APPROVED + 3-juror tally on same head", () => {
+  const res = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [
+      { id: 10, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+      { id: 11, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "LGTM" },
+    ],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.reviewId, 10);
 });
 
 test("AC1: passes when a later review on the SAME head provides the 3-juror tally", () => {
@@ -107,16 +139,60 @@ test("AC2: fails when only 3-juror tally is on an earlier commit SHA", () => {
   assert.equal(res.reason, "missing_tally_on_approval");
 });
 
-test("fails when a CHANGES_REQUESTED review follows APPROVED on the same head", () => {
-  const res = evaluateJurorTally({
+test("fails when a CHANGES_REQUESTED review follows APPROVED on the same head, and ignores DISMISSED", () => {
+  const blocked = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
       { id: 40, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
       { id: 41, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "Wait." },
     ],
   });
-  assert.equal(res.ok, false);
-  assert.equal(res.reason, "changes_requested_after_approval");
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, "changes_requested_after_approval");
+
+  const dismissedCr = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [
+      { id: 42, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+      { id: 43, state: "DISMISSED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "Old hold" },
+    ],
+  });
+  assert.equal(dismissedCr.ok, true);
+
+  const dismissedApproved = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [{ id: 44, state: "DISMISSED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY }],
+  });
+  assert.equal(dismissedApproved.ok, false);
+  assert.equal(dismissedApproved.reason, "no_approval_on_head");
+});
+
+test("rejects missing headSha, empty/unsorted reviews tie-breaking, prose mentions, and blocking tallies", () => {
+  assert.equal(evaluateJurorTally({ headSha: "", reviews: [] }).reason, "missing_head_sha");
+  assert.equal(evaluateJurorTally({ headSha: HEAD_A, reviews: [] }).reason, "no_approval_on_head");
+
+  // Unsorted input with equal timestamp: higher id wins so later CHANGES_REQUESTED blocks earlier APPROVED
+  const tie = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [
+      { id: 52, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "No" },
+      { id: 51, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+    ],
+  });
+  assert.equal(tie.ok, false);
+  assert.equal(tie.reason, "changes_requested_after_approval");
+
+  const prose = parseJurorTally(
+    "Juror 1 checked the code block\nJuror 2 didn't pass earlier\nJuror 3 suggested we drop this",
+  );
+  assert.equal(prose.valid, false);
+
+  const blocking = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [{ id: 60, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: BLOCKING_TALLY }],
+  });
+  assert.equal(blocking.ok, false);
+  assert.equal(blocking.reason, "missing_tally_on_approval");
 });
 
 test("rejects partial 2-juror tally or duplicate juror labels", () => {

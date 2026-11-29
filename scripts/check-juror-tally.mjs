@@ -6,25 +6,29 @@
 
 import { pathToFileURL } from "node:url";
 
-const VERDICT_WORDS =
-  "(?:APPROVE|APPROVED|PASS|PASSED|KEEP|DROP|CHANGES_REQUESTED|REJECT|REJECTED|BLOCK|ABSTAIN|NO\\s+FINDINGS?)";
+const POSITIVE_VERDICTS = new Set(["APPROVE", "APPROVED", "PASS", "PASSED", "NO FINDINGS", "NO FINDING"]);
+const BLOCKING_VERDICTS = new Set(["CHANGES_REQUESTED", "REJECT", "REJECTED", "BLOCK"]);
+const ALL_VERDICTS = new Set([
+  ...POSITIVE_VERDICTS,
+  ...BLOCKING_VERDICTS,
+  "KEEP",
+  "DROP",
+  "ABSTAIN",
+]);
 
-const BULLET_JUROR_RE = new RegExp(
-  String.raw`(?:^|\n)\s*(?:[-*]|\d+\.)?\s*(?:\*\*|__)?\bJuror[\s_-]*([123])\b(?:\*\*|__)?\s*(?:\([^)\n]*\))?\s*[:\-–—]?\s*(?:\*\*|__)?\b(${VERDICT_WORDS})\b`,
-  "gi",
-);
+const VERDICT_ALT = Array.from(ALL_VERDICTS)
+  .sort((a, b) => b.length - a.length)
+  .map((v) => v.replace(/\s+/g, "\\s+"))
+  .join("|");
 
-const INLINE_JUROR_RE = new RegExp(
-  String.raw`\bJuror[\s_-]*([123])\b\s*(?:\([^)\n]*\))?\s*(?:[:=]|->|—|-)\s*(?:\*\*|__)?\b(${VERDICT_WORDS})\b`,
+// Linear-time anchored juror verdict line matcher (run on markdown bold/underline-stripped segments).
+const ANCHORED_JUROR_RE = new RegExp(
+  String.raw`\bJuror[\s_-]*([123])\b(?:[ \t]*\([^()\n]{1,120}\))?[ \t]*(?:[:=]|->|—|-)[ \t]*(${VERDICT_ALT})\b`,
   "gi",
 );
 
 const HEADER_JUROR_LIST_RE = /\*\*Jurors:\*\*\s*([^\n]+)/i;
-const FINDING_CELL_RE = /\bjuror[\s_-]*([123])\b\s*(?:\([^)\n]*\))?\s*:\s*(keep|drop|abstain)\b/gi;
-const VERDICT_LINE_WITH_PAREN_RE = new RegExp(
-  String.raw`(?:^|\n)[^\n]*\bJuror[\s_-]*([123])\b[^\n]*?\b(${VERDICT_WORDS})\b`,
-  "gi",
-);
+const FINDING_CELL_RE = /\bjuror[\s_-]*([123])\b(?:[ \t]*\([^()\n]{1,120}\))?[ \t]*:[ \t]*(keep|drop|abstain)\b/gi;
 
 function compareReviews(a, b) {
   const ta = Date.parse(a?.submitted_at || "") || 0;
@@ -33,28 +37,31 @@ function compareReviews(a, b) {
   return (Number(a?.id) || 0) - (Number(b?.id) || 0);
 }
 
+function normalizeVerdict(raw) {
+  return String(raw || "").trim().replace(/\s+/g, " ").toUpperCase();
+}
+
 /**
  * Parse juror verdicts (1, 2, 3) from a PR review markdown body.
- * Supports AGY-Rev/Grok-Rev 3-juror bulleted tallies, compact inline tallies,
+ * Supports AGY-Rev/Grok-Rev bulleted or `|`-delimited inline tallies
  * and `sdlc-reviewer` verdict tables / "No findings." reports.
  */
 export function parseJurorTally(body) {
   const text = typeof body === "string" ? body : "";
   if (!text.trim()) {
-    return { valid: false, jurors: {}, source: "empty" };
+    return { valid: false, reason: "empty", jurors: {}, source: "empty" };
   }
 
   // 1. Structured sdlc-reviewer verdict format (`**Jurors:** ...` + findings table or "No findings.")
   const headerMatch = text.match(HEADER_JUROR_LIST_RE);
   if (headerMatch) {
-    const line = headerMatch[1];
     const listed = new Set();
-    for (const m of line.matchAll(/\bjuror[\s_-]*([123])\b/gi)) {
+    for (const m of headerMatch[1].matchAll(/\bjuror[\s_-]*([123])\b/gi)) {
       listed.add(m[1]);
     }
     if (listed.size === 3) {
       const cells = {};
-      for (const m of text.matchAll(FINDING_CELL_RE)) {
+      for (const m of text.replace(/\*\*|__/g, "").matchAll(FINDING_CELL_RE)) {
         cells[m[1]] = m[2].toLowerCase();
       }
       if (Object.keys(cells).length === 3) {
@@ -67,25 +74,35 @@ export function parseJurorTally(body) {
           source: "sdlc-reviewer-clean",
         };
       }
+      return { valid: false, reason: "incomplete_sdlc_table", jurors: cells, source: "sdlc-reviewer-incomplete" };
     }
   }
 
-  // 2. Explicit Juror 1/2/3 verdicts in bullets, key=value lines, or full verdict lines
+  // 2. Explicit anchored Juror 1/2/3 verdicts across lines/segments
   const jurors = {};
-  for (const rx of [BULLET_JUROR_RE, INLINE_JUROR_RE, VERDICT_LINE_WITH_PAREN_RE]) {
-    for (const m of text.matchAll(rx)) {
+  for (const rawSegment of text.split(/\n|\|/)) {
+    const segment = rawSegment.replace(/\*\*|__/g, "");
+    for (const m of segment.matchAll(ANCHORED_JUROR_RE)) {
       const idx = m[1];
-      const verdict = m[2].toUpperCase();
+      const verdict = normalizeVerdict(m[2]);
       if (!jurors[idx]) {
         jurors[idx] = verdict;
       }
     }
-    if (Object.keys(jurors).length === 3) {
-      return { valid: true, jurors, source: "juror-verdicts" };
-    }
   }
 
-  return { valid: false, jurors, source: "incomplete" };
+  if (Object.keys(jurors).length !== 3) {
+    return { valid: false, reason: "incomplete_juror_count", jurors, source: "incomplete" };
+  }
+
+  // Reject all-blocking / majority-blocking tallies disguised under APPROVED
+  const values = Object.values(jurors);
+  const blockingCount = values.filter((v) => BLOCKING_VERDICTS.has(v)).length;
+  if (blockingCount >= 2) {
+    return { valid: false, reason: "blocking_tally", jurors, source: "juror-verdicts-blocking" };
+  }
+
+  return { valid: true, jurors, source: "juror-verdicts" };
 }
 
 /**
@@ -100,35 +117,37 @@ export function evaluateJurorTally({ headSha, reviews }) {
     (r) => r && r.commit_id === headSha && String(r.state || "").toUpperCase() !== "DISMISSED",
   );
 
-  let latestApprovedIdx = -1;
+  // Locate the latest CHANGES_REQUESTED on this head so co-approvals after an approval don't invalidate its tally,
+  // while any CHANGES_REQUESTED invalidates earlier approvals/tallies.
+  let latestChangesIdx = -1;
   for (let i = onHead.length - 1; i >= 0; i -= 1) {
-    if (String(onHead[i].state || "").toUpperCase() === "APPROVED") {
-      latestApprovedIdx = i;
+    if (String(onHead[i].state || "").toUpperCase() === "CHANGES_REQUESTED") {
+      latestChangesIdx = i;
       break;
     }
   }
 
-  if (latestApprovedIdx === -1) {
-    return {
-      ok: false,
-      reason: "no_approval_on_head",
-      summary: `No APPROVED review found for current head ${headSha.slice(0, 7)}.`,
-    };
-  }
-
-  // Ensure a subsequent CHANGES_REQUESTED on the same head invalidates the earlier approval.
-  for (let i = latestApprovedIdx + 1; i < onHead.length; i += 1) {
-    if (String(onHead[i].state || "").toUpperCase() === "CHANGES_REQUESTED") {
-      return {
-        ok: false,
-        reason: "changes_requested_after_approval",
-        summary: `A CHANGES_REQUESTED review superseded the approval on head ${headSha.slice(0, 7)}.`,
-      };
+  let firstApprovedAfterChangesIdx = -1;
+  for (let i = latestChangesIdx + 1; i < onHead.length; i += 1) {
+    if (String(onHead[i].state || "").toUpperCase() === "APPROVED") {
+      firstApprovedAfterChangesIdx = i;
+      break;
     }
   }
 
-  // Must find the 3-juror tally on the approving review itself or a later review on the SAME head.
-  for (let i = latestApprovedIdx; i < onHead.length; i += 1) {
+  if (firstApprovedAfterChangesIdx === -1) {
+    return {
+      ok: false,
+      reason: latestChangesIdx !== -1 ? "changes_requested_after_approval" : "no_approval_on_head",
+      summary:
+        latestChangesIdx !== -1
+          ? `Latest CHANGES_REQUESTED on head ${headSha.slice(0, 7)} has not been followed by an APPROVED review.`
+          : `No APPROVED review found for current head ${headSha.slice(0, 7)}.`,
+    };
+  }
+
+  // Must find a valid non-blocking 3-juror tally on an active APPROVED review (or a later review on the SAME head after it).
+  for (let i = firstApprovedAfterChangesIdx; i < onHead.length; i += 1) {
     const rev = onHead[i];
     const parsed = parseJurorTally(rev.body);
     if (parsed.valid) {
@@ -146,7 +165,7 @@ export function evaluateJurorTally({ headSha, reviews }) {
   return {
     ok: false,
     reason: "missing_tally_on_approval",
-    summary: `Latest APPROVED review (and any subsequent review) on head ${headSha.slice(0, 7)} lacks a 3-juror tally with three verdicts.`,
+    summary: `APPROVED review(s) on head ${headSha.slice(0, 7)} lack a valid 3-juror tally with three verdicts.`,
   };
 }
 
@@ -178,7 +197,10 @@ async function fetchAllReviews({ apiBase, repo, prNumber, token }) {
     );
     if (!Array.isArray(batch) || batch.length === 0) break;
     reviews.push(...batch);
-    if (batch.length < 100) break;
+    if (batch.length < 100) return reviews;
+  }
+  if (reviews.length === 2000) {
+    throw new Error("PR review pagination limit (2000) exceeded; cannot verify all reviews safely");
   }
   return reviews;
 }
