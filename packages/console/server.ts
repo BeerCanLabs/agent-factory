@@ -1,6 +1,8 @@
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
+import type net from 'node:net';
 import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,6 +22,8 @@ const MIME_TYPES: Record<string, string> = {
 
 export type ConsoleOptions = {
   controlPlaneUrl: string;
+  /** Optional upstream URL for Garrison 3D (`GARRISON_UPSTREAM`), proxied under `/garrison` and `/garrison/*`. */
+  garrisonUrl?: string;
   clientDir?: string;
   /**
    * Front-door Phase 0 (R17): whether an anonymous GET /healthz or /api/v1/health still gets the minimal liveness
@@ -32,6 +36,75 @@ export type ConsoleOptions = {
 
 /** Minimal liveness: names no service, version, dependency or timing. */
 const LIVENESS_BODY = JSON.stringify({ status: 'ok' });
+
+/** Resolves the configured Garrison 3D upstream URL from environment variables, if any. */
+export function resolveGarrisonUpstream(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = (env.GARRISON_UPSTREAM || env.FACTORY_GARRISON_URL || env.GARRISON_URL || '').trim();
+  return raw || undefined;
+}
+
+function parseUpstreamUrl(raw?: string): URL | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function requestTransport(target: URL): typeof http | typeof https {
+  return target.protocol === 'https:' ? https : http;
+}
+
+function buildForwardHeaders(
+  req: http.IncomingMessage,
+  target: URL,
+  extra: Record<string, string> = {},
+): http.OutgoingHttpHeaders {
+  const headers: http.OutgoingHttpHeaders = { ...req.headers, host: target.host, ...extra };
+  if (req.headers.host && !headers['x-forwarded-host']) {
+    headers['x-forwarded-host'] = req.headers.host;
+  }
+  return headers;
+}
+
+export function stripGarrisonPrefix(pathname: string): string {
+  if (pathname === '/garrison' || pathname === '/garrison/') return '/';
+  if (pathname.startsWith('/garrison/')) return pathname.slice('/garrison'.length) || '/';
+  return pathname;
+}
+
+const GARRISON_BASE_SHIM = `<script>(function(){if(!location.pathname.startsWith('/garrison'))return;var origFetch=window.fetch.bind(window);window.fetch=function(input,init){try{var url=typeof input==='string'?input:input instanceof Request?input.url:'';if(url.startsWith('/api/')||url==='/api'||url.startsWith('/assets/')||url.startsWith('/models/')){var next='/garrison'+url;input=typeof input==='string'?next:new Request(next,input);}}catch(_){}return origFetch(input,init);};var OrigWS=window.WebSocket;if(OrigWS){window.WebSocket=function(url,protocols){try{var parsed=new URL(String(url),location.href);if(parsed.origin===location.origin&&parsed.pathname==='/ws'){parsed.pathname='/garrison/ws';url=parsed.toString();}}catch(_){}return protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);};window.WebSocket.prototype=OrigWS.prototype;window.WebSocket.CONNECTING=OrigWS.CONNECTING;window.WebSocket.OPEN=OrigWS.OPEN;window.WebSocket.CLOSING=OrigWS.CLOSING;window.WebSocket.CLOSED=OrigWS.CLOSED;}})();</script>`;
+
+/** Rewrites root-relative asset/nav attributes and injects the `/garrison` fetch/WS shim into Garrison HTML. */
+export function rewriteGarrisonHtml(html: string): string {
+  const rewritten = html.replace(
+    /\b(src|href|action)=(["'])\/(?!\/|garrison(?:\/|$)|login(?:[/?#"']|$)|logout(?:[/?#"']|$)|authorize(?:[/?#"']|$))/gi,
+    '$1=$2/garrison/',
+  );
+  if (/<head(\s[^>]*)?>/i.test(rewritten)) {
+    return rewritten.replace(/<head(\s[^>]*)?>/i, (m) => `${m}${GARRISON_BASE_SHIM}`);
+  }
+  return `${GARRISON_BASE_SHIM}${rewritten}`;
+}
+
+function rewriteGarrisonLocation(location: string | undefined): string | undefined {
+  if (typeof location !== 'string') return location;
+  if (
+    location.startsWith('/') &&
+    !location.startsWith('//') &&
+    !location.startsWith('/garrison') &&
+    location !== '/login' &&
+    !location.startsWith('/login?') &&
+    !location.startsWith('/authorize') &&
+    !location.startsWith('/logout')
+  ) {
+    return `/garrison${location}`;
+  }
+  return location;
+}
 
 /** A request presenting any credential the control plane could verify (bearer, factory session, Access assertion). */
 export function presentsCredential(req: http.IncomingMessage): boolean {
@@ -86,11 +159,12 @@ export function providerLabel(signedInWith: unknown, access = false): string {
 export function createConsoleServer(opts: ConsoleOptions): http.Server {
   const clientDir = opts.clientDir ?? path.join(__dirname, 'dist', 'client');
   const cp = opts.controlPlaneUrl;
+  const garrisonUpstream = parseUpstreamUrl(opts.garrisonUrl);
   const anonymousLiveness = opts.anonymousLiveness !== false;
 
   function proxy(req: http.IncomingMessage, res: http.ServerResponse, target: URL) {
-    const headers = { ...req.headers, host: target.host };
-    const proxyReq = http.request(target, { method: req.method, headers }, (proxyRes) => {
+    const headers = buildForwardHeaders(req, target);
+    const proxyReq = requestTransport(target).request(target, { method: req.method, headers }, (proxyRes) => {
       res.writeHead(proxyRes.statusCode || 500, proxyRes.headers);
       proxyRes.pipe(res);
     });
@@ -99,10 +173,67 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: `Control Plane unreachable: ${err.message}` }));
     });
+    req.on('aborted', () => proxyReq.destroy());
     req.pipe(proxyReq);
   }
 
-  return http.createServer((req, res) => {
+  function proxyGarrisonHttp(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL) {
+    if (!garrisonUpstream) {
+      res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ error: 'garrison_unconfigured', message: 'Garrison 3D upstream is not configured' }));
+    }
+    const strippedPath = stripGarrisonPrefix(parsedUrl.pathname);
+    const target = new URL(strippedPath + parsedUrl.search, garrisonUpstream);
+    const mayBeHtml = !/\.(js|mjs|css|map|png|jpg|jpeg|svg|ico|webp|woff2?|glb|gltf|bin|wasm|json)$/i.test(strippedPath);
+    const extra: Record<string, string> = { 'x-forwarded-prefix': '/garrison' };
+    if (mayBeHtml) extra['accept-encoding'] = 'identity';
+
+    const headers = buildForwardHeaders(req, target, extra);
+    const proxyReq = requestTransport(target).request(target, { method: req.method, headers }, (proxyRes) => {
+      const status = proxyRes.statusCode || 500;
+      const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+      if (proxyRes.headers.location) {
+        outHeaders.location = rewriteGarrisonLocation(proxyRes.headers.location);
+      }
+      const contentType = String(proxyRes.headers['content-type'] ?? '').toLowerCase();
+      if (!contentType.includes('text/html') || req.method === 'HEAD') {
+        res.writeHead(status, outHeaders);
+        proxyRes.pipe(res);
+        return;
+      }
+
+      const chunks: Buffer[] = [];
+      proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk));
+      proxyRes.on('end', () => {
+        const body = rewriteGarrisonHtml(Buffer.concat(chunks).toString('utf8'));
+        delete outHeaders['content-length'];
+        delete outHeaders['content-encoding'];
+        delete outHeaders['transfer-encoding'];
+        outHeaders['content-length'] = String(Buffer.byteLength(body, 'utf8'));
+        res.writeHead(status, outHeaders);
+        res.end(body);
+      });
+    });
+    proxyReq.on('error', (err) => {
+      if (res.headersSent) return res.destroy();
+      res.writeHead(502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'garrison_unreachable', message: `Garrison 3D upstream unreachable: ${err.message}` }));
+    });
+    req.on('aborted', () => proxyReq.destroy());
+    req.pipe(proxyReq);
+  }
+
+  function respondUnauthorized(req: http.IncomingMessage, res: http.ServerResponse, pathname: string) {
+    const page = (req.method === 'GET' || req.method === 'HEAD') && !/\.[A-Za-z0-9]+$/.test(pathname);
+    const html = page || String(req.headers.accept ?? '').includes('text/html');
+    res.writeHead(
+      html ? 302 : 401,
+      html ? { Location: '/login', 'Cache-Control': 'no-store' } : { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    );
+    res.end(html ? '' : JSON.stringify({ error: 'unauthorized' }));
+  }
+
+  const server = http.createServer((req, res) => {
     const parsedUrl = new URL(req.url || '/', 'http://console.local');
     const pathname = parsedUrl.pathname;
 
@@ -128,9 +259,9 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     // 2. Who the control plane says the caller is (verified there, never decoded here).
     if (pathname === '/api/auth/me') {
       const target = new URL('/api/v1/whoami', cp);
-      const headers = { ...req.headers, host: target.host };
+      const headers = buildForwardHeaders(req, target);
       delete headers['content-length'];
-      const r = http.request(target, { method: 'GET', headers }, (cpRes) => {
+      const r = requestTransport(target).request(target, { method: 'GET', headers }, (cpRes) => {
         const chunks: Buffer[] = [];
         cpRes.on('data', (c) => chunks.push(c));
         cpRes.on('end', () => {
@@ -160,14 +291,11 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     }
 
     // 3. Transparent proxy to control plane:
-    // API calls, login page (S12), OAuth 2.1 AS endpoints & discovery (TSK-339/TSK-340), and MCP surfaces.
+    // API calls, login page (S12), OAuth 2.1 AS endpoints & OIDC/JWKS discovery (TSK-339/TSK-340/TSK-384), and MCP surfaces.
     const isControlPlaneRoute =
       pathname.startsWith('/api/v1/') ||
       pathname === '/login' ||
-      pathname.startsWith('/.well-known/oauth-protected-resource') ||
-      pathname === '/.well-known/oauth-authorization-server' ||
-      pathname === '/.well-known/openid-configuration' ||
-      pathname === '/.well-known/jwks.json' ||
+      pathname.startsWith('/.well-known/') ||
       pathname === '/jwks' ||
       pathname === '/authorize' ||
       pathname === '/token' ||
@@ -180,23 +308,103 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       return proxy(req, res, new URL(pathname + parsedUrl.search, cp));
     }
 
+    // 4. Garrison (3D) head proxy under /garrison and /garrison/* (verified caller per S12, zero added credentials per §6.12 A2).
+    if (pathname === '/garrison' || pathname.startsWith('/garrison/')) {
+      return verifyCaller(req, (ok) => {
+        if (!ok) return respondUnauthorized(req, res, pathname);
+        return proxyGarrisonHttp(req, res, parsedUrl);
+      });
+    }
+
     // 5. SPA assets only for a caller the control plane verifies (S12, D22): HTML navigations go to /login, the rest 401.
     return verifyCaller(req, (ok) => {
       if (ok) return serveStatic(pathname, res);
-      // A page navigation (GET/HEAD of a path with no file extension, or one asking for HTML) goes to /login; asset
-      // and API-style requests get 401.
-      const page = (req.method === 'GET' || req.method === 'HEAD') && !/\.[A-Za-z0-9]+$/.test(pathname);
-      const html = page || String(req.headers.accept ?? '').includes('text/html');
-      res.writeHead(html ? 302 : 401, html ? { Location: '/login', 'Cache-Control': 'no-store' } : { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      res.end(html ? '' : JSON.stringify({ error: 'unauthorized' }));
+      return respondUnauthorized(req, res, pathname);
     });
   });
 
+  server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
+    const parsedUrl = new URL(req.url || '/', 'http://console.local');
+    const pathname = parsedUrl.pathname;
+    const isGarrisonWs = pathname === '/garrison' || pathname.startsWith('/garrison/') || pathname === '/ws';
+    if (!isGarrisonWs) {
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    verifyCaller(req, (ok) => {
+      if (!ok) {
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        return;
+      }
+      if (!garrisonUpstream) {
+        const body = JSON.stringify({ error: 'garrison_unconfigured', message: 'Garrison 3D upstream is not configured' });
+        socket.end(`HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+        return;
+      }
+
+      const upstreamPath = (pathname.startsWith('/garrison') ? stripGarrisonPrefix(pathname) : pathname) + parsedUrl.search;
+      const target = new URL(upstreamPath, garrisonUpstream);
+      const headers = buildForwardHeaders(req, target, { 'x-forwarded-prefix': '/garrison' });
+      const upstreamReq = requestTransport(target).request(target, { method: req.method || 'GET', headers });
+
+      upstreamReq.on('upgrade', (upstreamRes, upstreamSocket, upstreamHead) => {
+        const statusLine = `HTTP/${upstreamRes.httpVersion || '1.1'} ${upstreamRes.statusCode || 101} ${upstreamRes.statusMessage || 'Switching Protocols'}\r\n`;
+        let rawHeaderLines = '';
+        for (let i = 0; i < upstreamRes.rawHeaders.length; i += 2) {
+          rawHeaderLines += `${upstreamRes.rawHeaders[i]}: ${upstreamRes.rawHeaders[i + 1]}\r\n`;
+        }
+        socket.write(`${statusLine}${rawHeaderLines}\r\n`);
+        if (upstreamHead.length > 0) socket.write(upstreamHead);
+        if (head.length > 0) upstreamSocket.write(head);
+
+        upstreamSocket.pipe(socket);
+        socket.pipe(upstreamSocket);
+
+        const cleanup = () => {
+          if (!socket.destroyed) socket.destroy();
+          if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+        };
+        socket.on('error', cleanup);
+        upstreamSocket.on('error', cleanup);
+        socket.on('end', cleanup);
+        upstreamSocket.on('end', cleanup);
+        socket.on('close', cleanup);
+        upstreamSocket.on('close', cleanup);
+      });
+
+      upstreamReq.on('response', (upstreamRes) => {
+        const status = upstreamRes.statusCode || 502;
+        const msg = upstreamRes.statusMessage || 'Bad Gateway';
+        socket.write(`HTTP/1.1 ${status} ${msg}\r\nConnection: close\r\n\r\n`);
+        upstreamRes.pipe(socket);
+      });
+
+      upstreamReq.on('error', (err) => {
+        if (!socket.destroyed) {
+          const body = JSON.stringify({ error: 'garrison_unreachable', message: `Garrison 3D upstream unreachable: ${err.message}` });
+          socket.end(`HTTP/1.1 502 Bad Gateway\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+        }
+      });
+
+      upstreamReq.end();
+    });
+  });
+
+  return server;
+
   function verifyCaller(req: http.IncomingMessage, done: (ok: boolean) => void) {
     const target = new URL('/api/v1/whoami', cp);
-    const headers = { ...req.headers, host: target.host };
+    const headers = buildForwardHeaders(req, target);
     delete headers['content-length'];
-    const r = http.request(target, { method: 'GET', headers }, (cpRes) => {
+    delete headers['upgrade'];
+    delete headers['connection'];
+    delete headers['sec-websocket-key'];
+    delete headers['sec-websocket-version'];
+    delete headers['sec-websocket-extensions'];
+    delete headers['sec-websocket-protocol'];
+    const r = requestTransport(target).request(target, { method: 'GET', headers }, (cpRes) => {
       cpRes.resume();
       cpRes.on('end', () => done(cpRes.statusCode === 200));
     });
@@ -231,10 +439,12 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const PORT = Number(process.env.PORT || 3000);
   const CP_URL = process.env.FACTORY_CONTROL_PLANE_URL || 'http://127.0.0.1:8088';
+  const GARRISON_UPSTREAM = resolveGarrisonUpstream();
   const anonymousLiveness = (process.env.FACTORY_CONSOLE_ANON_LIVENESS ?? '').toLowerCase() !== 'off';
-  createConsoleServer({ controlPlaneUrl: CP_URL, anonymousLiveness }).listen(PORT, '0.0.0.0', () => {
+  createConsoleServer({ controlPlaneUrl: CP_URL, garrisonUrl: GARRISON_UPSTREAM, anonymousLiveness }).listen(PORT, '0.0.0.0', () => {
     console.log(`[factory-console] Listening on http://0.0.0.0:${PORT}`);
     console.log(`[factory-console] Control Plane target: ${CP_URL}`);
+    console.log(`[factory-console] Garrison 3D target: ${GARRISON_UPSTREAM ?? '(unconfigured)'}`);
   });
   const PROBE_PORT = parseInt(process.env.FACTORY_CONSOLE_INTERNAL_HEALTH_PORT ?? '', 10);
   if (Number.isInteger(PROBE_PORT) && PROBE_PORT > 0 && PROBE_PORT !== PORT) {

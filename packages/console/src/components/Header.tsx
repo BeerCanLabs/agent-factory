@@ -1,21 +1,63 @@
 import React, { useState } from 'react';
-import { ShieldCheck, UserCheck, RefreshCw, AlertTriangle, CheckCircle, Database, Sun, Moon, Bell, LogOut } from 'lucide-react';
+import {
+  ShieldCheck,
+  UserCheck,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle,
+  Database,
+  Sun,
+  Moon,
+  Bell,
+  LogOut,
+  LayoutDashboard,
+  Box,
+  Gamepad2,
+  MessageSquare,
+  Plug,
+} from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
+import { FACTORY_HEADS, resolveActiveHead, type FactoryHeadId, type FactoryHeadItem } from './head-switcher.js';
 
 interface HeaderProps {
   onRefresh: () => void;
   isRefreshing: boolean;
   updateCount?: number;
   onOpenUpdates?: () => void;
+  activeHead?: FactoryHeadId;
+  heads?: readonly FactoryHeadItem[];
 }
 
-export const Header: React.FC<HeaderProps> = ({ onRefresh, isRefreshing, updateCount, onOpenUpdates }) => {
+function headIcon(id: FactoryHeadId): React.ReactNode {
+  switch (id) {
+    case 'garrison':
+      return <Box className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+    case 'overworld':
+      return <Gamepad2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+    case 'chat':
+      return <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+    case 'connect':
+      return <Plug className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+    default:
+      return <LayoutDashboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />;
+  }
+}
+
+export const Header: React.FC<HeaderProps> = ({
+  onRefresh,
+  isRefreshing,
+  updateCount,
+  onOpenUpdates,
+  activeHead,
+  heads = FACTORY_HEADS,
+}) => {
   const { user, activeRole, setActiveRole } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
   const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>('verified');
+  const currentHead = activeHead ?? resolveActiveHead(typeof window !== 'undefined' ? window.location.pathname : '/');
 
   const handleVerifyWorm = async () => {
     setVerifyingWorm(true);
@@ -34,21 +76,49 @@ export const Header: React.FC<HeaderProps> = ({ onRefresh, isRefreshing, updateC
   };
 
   return (
-    <header className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 px-6 py-3 flex items-center justify-between transition-colors">
-      {/* Brand & Environment */}
-      <div className="flex items-center space-x-3">
-        <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 font-bold text-lg shadow-sm">
-          ⚡
-        </div>
-        <div>
-          <div className="flex items-center space-x-2">
-            <h1 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">Agent Factory</h1>
-            <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/60">
-              AWS PROD
-            </span>
+    <header className="bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 sticky top-0 z-30 px-6 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors">
+      <div className="flex flex-wrap items-center gap-4">
+        {/* Brand & Environment */}
+        <div className="flex items-center space-x-3">
+          <div className="w-8 h-8 rounded-lg bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-600 dark:text-emerald-400 font-bold text-lg shadow-sm" aria-hidden="true">
+            ⚡
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
+          <div>
+            <div className="flex items-center space-x-2">
+              <h1 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">Agent Factory</h1>
+              <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/60">
+                AWS PROD
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
+          </div>
         </div>
+
+        {/* First-party factory head switcher */}
+        <nav aria-label="Factory heads">
+          <ul className="flex items-center gap-1 list-none m-0 p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            {heads.map((head) => {
+              const isActive = currentHead === head.id;
+              return (
+                <li key={head.id}>
+                  <a
+                    href={head.href}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`inline-flex items-center gap-1.5 min-h-[28px] px-2.5 py-1 rounded-md text-xs whitespace-nowrap transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-500 ${
+                      isActive
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-semibold shadow-sm border border-slate-300 dark:border-slate-600'
+                        : 'text-slate-600 dark:text-slate-300 font-medium hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800/60 border border-transparent'
+                    }`}
+                  >
+                    {headIcon(head.id)}
+                    <span>{head.label}</span>
+                    {isActive && <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500" />}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </nav>
       </div>
 
       {/* Global Status Telemetry */}
