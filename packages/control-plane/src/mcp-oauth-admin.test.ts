@@ -31,6 +31,10 @@ describe('admin OAuth client partial update keeps redirect URIs (#653)', () => {
     }
   });
 
+  it.todo('#653 REST: GET /api/v1/oauth/clients returns admin-only client list (AC1, not implemented yet)');
+  it.todo('#653 REST: PUT/PATCH /api/v1/oauth/clients/:id applies partial updates (AC2, not implemented yet)');
+  it.todo('#653 REST: API-key and non-admin callers are refused on admin client routes (AC3/AC4, not implemented yet)');
+
   it('an unknown client with no name or redirect URIs is refused', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'tsk-653-admin-client-'));
     try {
