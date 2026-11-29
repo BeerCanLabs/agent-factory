@@ -447,3 +447,9 @@ variable "factory_login_base_url" {
   type        = string
   default     = ""
 }
+
+variable "factory_login_allowed_origins" {
+  description = "Extra origins a sign-in may start and finish on, e.g. [\"https://factory.example.com\", \"https://auth.example.com\"]. A sign-in started on one of these (or on factory_login_base_url) sends the IdP back to the same host, so the host-only OAuth state cookie, the callback and the session share it. Register <origin>/api/v1/auth/<idp>/callback at every IdP. Empty: only factory_login_base_url."
+  type        = list(string)
+  default     = []
+}
