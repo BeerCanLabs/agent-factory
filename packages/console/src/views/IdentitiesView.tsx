@@ -103,12 +103,16 @@ function validateActor(actor: string): string | null {
   return null;
 }
 
-const IdentitiesViewBody: React.FC = () => {
+export interface IdentitiesViewProps {
+  initialLinks?: IdentityLink[];
+}
+
+export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks }) => {
   const { user } = useAuth();
   const { canManageIdentities } = usePermissions();
 
-  const [links, setLinks] = useState<IdentityLink[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [links, setLinks] = useState<IdentityLink[]>(initialLinks ?? []);
+  const [loading, setLoading] = useState(initialLinks === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -360,7 +364,9 @@ const IdentitiesViewBody: React.FC = () => {
         <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Active Surfaces</div>
           <div className="text-2xl font-bold text-emerald-500 mt-1">{activeProvidersCount} / {IDENTITY_PROVIDERS.length}</div>
-          <div className="text-[11px] text-slate-400 mt-1">Discord, Slack, Teams, Web, CLI</div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {IDENTITY_PROVIDERS.map((p) => providerInfo(p).label).join(', ')}
+          </div>
         </div>
         <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Perimeter Policy</div>
@@ -894,8 +900,8 @@ export class IdentitiesErrorBoundary extends React.Component<{ children: React.R
   }
 }
 
-export const IdentitiesView: React.FC = () => (
+export const IdentitiesView: React.FC<IdentitiesViewProps> = ({ initialLinks }) => (
   <IdentitiesErrorBoundary>
-    <IdentitiesViewBody />
+    <IdentitiesViewBody initialLinks={initialLinks} />
   </IdentitiesErrorBoundary>
 );
