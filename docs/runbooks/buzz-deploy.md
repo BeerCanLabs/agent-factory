@@ -145,7 +145,7 @@ bcl-aws terraform -chdir=<PATH_TO_OPS_TF> plan
 bcl-aws terraform -chdir=<PATH_TO_OPS_TF> apply
 ```
 
-This updates `gatekeeper_ingress` (`BUZZ_RELAY_URL`, `BUZZ_GROUPS`, `MAX_A2A_HOPS`, and optional `BUZZ_INVITE_CODE` container secret) and `gatekeeper_egress` (`MAX_A2A_HOPS`) without altering `iam.tf` or `gatekeeper_egress_routes`.
+This updates `gatekeeper_ingress` (`BUZZ_RELAY_URL`, `BUZZ_GROUPS`, `MAX_A2A_HOPS`, and optional `BUZZ_INVITE_CODE` container secret), `gatekeeper_egress` (`MAX_A2A_HOPS`), and `execution_secrets` (when `buzz_invite_code_secret_arn` is set) without altering `gatekeeper_egress_routes`.
 
 ### Post-deploy verification
 
@@ -159,7 +159,7 @@ This updates `gatekeeper_ingress` (`BUZZ_RELAY_URL`, `BUZZ_GROUPS`, `MAX_A2A_HOP
    - `POST $FACTORY_URL/mcp` with `{"jsonrpc":"2.0","id":1,"method":"tools/list"}` (authenticated) returns `200`.
 3. **Echo / participating agent wake & ledger audit**:
    - From a linked human identity in the configured Buzz room, mention a participating hosted agent (`@<AGENT_ID>` or NIP-27 `p`-tag).
-   - Confirm the agent wakes from zero, writes a `RESUME` row in the ledger, publishes its reply via `gatekeeper-egress` (`POST /buzz/publish`), and returns to sleep with its mind prefix synced to object storage.
+   - Confirm the agent wakes from zero, records `RUN_STARTED`, `RUN_READY`, `EGRESS_BUZZ_PUBLISH`, and `RUN_DONE` rows in the ledger, publishes its reply via `gatekeeper-egress` (`POST /buzz/publish`), and returns to sleep with its mind prefix synced to object storage.
    - Inspect the ledger (`GET $FACTORY_URL/api/v1/ledger` or WORM checkpoint) and confirm **no secrets and no prompt/message bodies** are recorded (metadata and SHA-256 hashes only).
 
 ## 7. Rollback
