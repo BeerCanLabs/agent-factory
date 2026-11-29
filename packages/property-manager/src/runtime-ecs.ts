@@ -202,8 +202,15 @@ export function ecsRuntime(opts: {
       const unique = [...new Set(handles)];
       for (let i = 0; i < unique.length; i += DESCRIBE_TASKS_MAX) {
         const chunk = unique.slice(i, i + DESCRIBE_TASKS_MAX);
-        const out = await cli(['ecs', 'describe-tasks', '--cluster', opts.cluster, '--tasks', ...chunk]);
-        const parsed = JSON.parse(out || '{}') as { tasks?: DescribedTask[]; failures?: Array<{ arn?: string; reason?: string }> };
+        let parsed: { tasks?: DescribedTask[]; failures?: Array<{ arn?: string; reason?: string }> };
+        try {
+          parsed = JSON.parse((await cli(['ecs', 'describe-tasks', '--cluster', opts.cluster, '--tasks', ...chunk])) || '{}');
+        } catch (err) {
+          // A chunk that fails (timeout, throttling) leaves only its own handles unanswered; the rest keep their answers.
+          // Every chunk failing is a failed batch.
+          if (i + DESCRIBE_TASKS_MAX >= unique.length && result.size === 0) throw err;
+          continue;
+        }
         const matches = (h: string, arn?: string) => !!arn && (arn === h || arn.endsWith(`/${h}`));
         for (const h of chunk) {
           const task = parsed.tasks?.find((t) => matches(h, t.taskArn));
