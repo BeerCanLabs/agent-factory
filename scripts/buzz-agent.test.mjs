@@ -19,6 +19,7 @@ import {
   listenGroup,
   normalizePubkey,
   publishGroupMessage,
+  publishProfile,
   signEvent,
   verifyNostrEvent,
 } from './buzz-agent.mjs';
@@ -396,5 +397,60 @@ describe('buzz-agent CLI & helpers (#710)', { concurrency: false }, () => {
     }
     relay.forceCloseSubscribers();
     await assert.rejects(listenPromise, /relay closed connection before delivering events/);
+  });
+
+  it('publishProfile and CLI set-profile publish verified kind:0 profile metadata and validate inputs', async () => {
+    const relay = await startMockNip42Relay();
+    cleanups.push(() => relay.close());
+    const id = generateIdentity();
+
+    await assert.rejects(
+      publishProfile({ relayWsUrl: relay.wsUrl, name: '   ', secretKey: id.nsec }),
+      /profile name is required/,
+    );
+
+    const direct = await publishProfile({
+      relayWsUrl: relay.wsUrl,
+      name: 'agy-peer',
+      displayName: '   ',
+      secretKey: id.nsec,
+    });
+    assert.equal(direct.ok, true);
+    assert.equal(direct.display_name, 'agy-peer');
+
+    const cliRes = await execFileAsync(
+      process.execPath,
+      [
+        CLI_PATH,
+        'set-profile',
+        relay.wsUrl,
+        'agy-peer',
+        '--display-name',
+        'AGY Peer',
+        '--about',
+        'Factory external peer agent',
+      ],
+      { env: { ...process.env, BUZZ_AGENT_NSEC: id.nsec } },
+    );
+    const parsedOut = JSON.parse(cliRes.stdout);
+    assert.equal(parsedOut.ok, true);
+    assert.equal(parsedOut.display_name, 'AGY Peer');
+
+    const profileEvents = relay.received.filter((e) => e.kind === 0);
+    assert.equal(profileEvents.length, 2);
+    assert.equal(verifyNostrEvent(profileEvents[1]), true);
+    assert.deepEqual(profileEvents[1].tags, []);
+    assert.deepEqual(JSON.parse(profileEvents[1].content), {
+      name: 'agy-peer',
+      display_name: 'AGY Peer',
+      about: 'Factory external peer agent',
+    });
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [CLI_PATH, 'set-profile', relay.wsUrl, 'agy-peer', '--display-name', ''], {
+        env: { ...process.env, BUZZ_AGENT_NSEC: id.nsec },
+      }),
+      (err) => err.code === 1 && /missing value for --display-name/.test(err.stderr),
+    );
   });
 });

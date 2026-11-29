@@ -21,10 +21,12 @@ import { payloadHash } from '@beercanlabs/factory-ledger';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 
 /**
- * The event kinds the exchange will sign: NIP-42 AUTH (22242), NIP-29 chat message (9), Buzz presence (20001),
- * NIP-29 join request (9021), and NIP-98 HTTP auth (27235, strictly scoped to POST /api/invites/claim). Never an arbitrary kind.
+ * The event kinds the exchange will sign: NIP-01 profile metadata (0, strictly name/display_name/about),
+ * NIP-42 AUTH (22242), NIP-29 chat message (9), Buzz presence (20001), NIP-29 join request (9021),
+ * and NIP-98 HTTP auth (27235, strictly scoped to POST /api/invites/claim). Never an arbitrary kind.
  */
-export const BUZZ_SIGNABLE_KINDS: readonly number[] = [22242, 9, 20001, 9021, 27235];
+export const BUZZ_SIGNABLE_KINDS: readonly number[] = [0, 22242, 9, 20001, 9021, 27235];
+const ALLOWED_PROFILE_KEYS = new Set(['name', 'display_name', 'about']);
 const MAX_TAGS = 64;
 const MAX_CONTENT = 64 * 1024;
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -61,6 +63,26 @@ const validTemplate = (e: unknown): e is { kind: number; created_at: number; tag
     !t.tags.every((tag) => Array.isArray(tag) && tag.length <= 8 && tag.every((v) => typeof v === 'string' && v.length <= 1024))
   ) {
     return false;
+  }
+  if (t.kind === 0) {
+    if ((t.tags as string[][]).length !== 0) return false;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(t.content as string);
+    } catch {
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    const keys = Object.keys(obj);
+    if (
+      keys.length === 0 ||
+      keys.length > 3 ||
+      !keys.every((k) => ALLOWED_PROFILE_KEYS.has(k) && typeof obj[k] === 'string' && (obj[k] as string).length <= 256)
+    ) {
+      return false;
+    }
+    if (typeof obj.name !== 'string' || obj.name.trim().length === 0) return false;
   }
   if (t.kind === 27235) {
     if (t.content !== '') return false;

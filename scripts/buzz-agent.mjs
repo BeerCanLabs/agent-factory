@@ -354,6 +354,32 @@ async function publishWithNip42({ relayWsUrl, eventTemplate, secretKey, timeoutM
   });
 }
 
+/** Publishes a NIP-01 `kind: 0` friendly profile (`name`, `display_name`, optional `about`) after NIP-42 AUTH. */
+export async function publishProfile({ relayWsUrl, name, displayName, about, secretKey, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new Error('profile name is required');
+  }
+  const cleanName = name.trim().slice(0, 128);
+  const cleanDisplay = typeof displayName === 'string' && displayName.trim() ? displayName.trim().slice(0, 128) : cleanName;
+  const cleanAbout = typeof about === 'string' && about.trim() ? about.trim().slice(0, 200) : undefined;
+  const res = await publishWithNip42({
+    relayWsUrl,
+    secretKey,
+    timeoutMs,
+    eventTemplate: {
+      kind: 0,
+      created_at: Math.floor(Date.now() / 1000),
+      tags: [],
+      content: JSON.stringify({
+        name: cleanName,
+        display_name: cleanDisplay,
+        ...(cleanAbout ? { about: cleanAbout } : {}),
+      }),
+    },
+  });
+  return { ok: true, id: res.id, pubkey: res.pubkey, name: cleanName, display_name: cleanDisplay };
+}
+
 /** Sends a NIP-29 `kind: 9021` join request for `groupId` after NIP-42 AUTH. */
 export async function joinGroup({ relayWsUrl, groupId, secretKey, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   assertGroupId(groupId);
@@ -615,6 +641,8 @@ function parseFlags(args) {
     else if (a === '--hop') flags.hop = nextVal();
     else if (a === '--task') flags.task = nextVal();
     else if (a === '--since') flags.since = nextVal();
+    else if (a === '--display-name') flags.displayName = nextVal();
+    else if (a === '--about') flags.about = nextVal();
     else if (a === '--mention') {
       const val = nextVal();
       flags.mentions.push(...val.split(',').map((s) => s.trim()).filter(Boolean));
@@ -636,12 +664,13 @@ function usage() {
     'Commands:',
     '  keygen [--show-nsec] [--env] [--out <file>]',
     '  claim-invite <relay-http-url> <code>',
+    '  set-profile <relay-ws-url> <name> [--display-name <text>] [--about <text>]',
     '  join <relay-ws-url> <group-id>',
     '  say <relay-ws-url> <group-id> <text> [--reply <id>] [--thread <rootId>] [--mention <npubOrHex>] [--hop <n>] [--task <ref>]',
     '  listen <relay-ws-url> <group-id> [--once] [--since <unixSec>]',
     '',
     'Environment:',
-    '  BUZZ_AGENT_NSEC   Required for claim-invite, join, say, and listen (nsec1... or 64-hex).',
+    '  BUZZ_AGENT_NSEC   Required for claim-invite, set-profile, join, say, and listen (nsec1... or 64-hex).',
   ].join('\n');
 }
 
@@ -685,6 +714,20 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     const [relayHttpUrl, code] = positionals;
     if (!relayHttpUrl || !code) throw new Error('usage: claim-invite <relay-http-url> <code>');
     const out = await claimInvite({ relayHttpUrl, code, secretKey: nsec });
+    console.log(JSON.stringify(out));
+    return;
+  }
+
+  if (cmd === 'set-profile') {
+    const [relayWsUrl, name] = positionals;
+    if (!relayWsUrl || !name) throw new Error('usage: set-profile <relay-ws-url> <name> [--display-name <text>] [--about <text>]');
+    const out = await publishProfile({
+      relayWsUrl,
+      name,
+      displayName: flags.displayName,
+      about: flags.about,
+      secretKey: nsec,
+    });
     console.log(JSON.stringify(out));
     return;
   }

@@ -456,7 +456,7 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       await ready(r, 'available');
       r.relay.push(chat(r.user, [r.echo], 'PROMPT-BODY-123'));
       await until(() => r.wake.calls.length === 1 && status(r).length >= 2, 'traffic');
-      for (const e of r.relay.published) {
+      for (const e of r.relay.published.filter((ev) => ev.kind === BUZZ_PRESENCE_KIND)) {
         assert.deepEqual(e.tags, []);
         assert.ok(['online', 'away', 'offline'].includes(e.content));
       }
@@ -469,8 +469,229 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       await ready(r, 'available');
       await until(() => status(r).length === 1, 'hosted only');
       await sleep(40);
-      assert.equal(r.relay.published.length, 1);
-      assert.equal(r.relay.published[0].pubkey, r.echo.pk);
+      assert.equal(status(r).length, 1);
+      assert.ok(r.relay.published.every((e) => e.pubkey === r.echo.pk));
+    });
+
+    it('publishes NIP-01 kind 0 friendly profile metadata on connect and when name/about changes', async () => {
+      const relay = await mockRelay();
+      cleanups.push(() => relay.close());
+      const echo = newKey();
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange: fakeExchange({ donna: echo }, new Set([echo.pk])),
+        wake: fakeWake(),
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', about: 'Chief of Staff', presence: 'offline' }]);
+      await until(() => relay.published.some((e) => e.kind === 0), 'initial kind 0 profile');
+      const p1 = relay.published.filter((e) => e.kind === 0);
+      assert.equal(p1.length, 1);
+      assert.deepEqual(JSON.parse(p1[0].content), { name: 'donna', display_name: 'Donna', about: 'Chief of Staff' });
+
+      // Same profile does not republish on next reconcile
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', about: 'Chief of Staff', presence: 'offline' }]);
+      await sleep(30);
+      assert.equal(relay.published.filter((e) => e.kind === 0).length, 1);
+
+      // Updated name republishes cleanly
+      await head.reconcile([{ agentId: 'donna', name: 'Donna Paulsen', about: 'Executive Assistant', presence: 'offline' }]);
+      await until(() => relay.published.filter((e) => e.kind === 0).length === 2, 'updated kind 0 profile');
+      assert.deepEqual(JSON.parse(relay.published.filter((e) => e.kind === 0)[1].content), {
+        name: 'donna',
+        display_name: 'Donna Paulsen',
+        about: 'Executive Assistant',
+      });
+    });
+
+    it('opens one NIP-42 WebSocket per hosted agent, skips .helper. pubkey lookups, avoids duplicate wakes, and fails over subscriptions', async () => {
+      const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+      await new Promise<void>((r) => wss.on('listening', r));
+      const port = (wss.address() as { port: number }).port;
+      const url = `ws://127.0.0.1:${port}/`;
+      const pubBySock = new Map<WS, string>();
+      const published: NostrEvent[] = [];
+      const subs = new Map<WS, string>();
+      let rejectedAuth = 0;
+
+      wss.on('connection', (s) => {
+        s.on('close', () => {
+          pubBySock.delete(s);
+          subs.delete(s);
+        });
+        const chal = `chal-${Math.random().toString(36).slice(2, 8)}`;
+        s.send(JSON.stringify(['AUTH', chal]));
+        s.on('message', (d) => {
+          const f = JSON.parse(d.toString()) as unknown[];
+          if (f[0] === 'AUTH') {
+            const ev = f[1] as NostrEvent;
+            const existing = pubBySock.get(s);
+            const ok =
+              (!existing || existing === ev.pubkey) &&
+              ev.kind === 22242 &&
+              verifyNostrEvent(ev) &&
+              ev.tags.some((t) => t[0] === 'challenge' && t[1] === chal) &&
+              ev.tags.some((t) => t[0] === 'relay' && t[1] === url);
+            if (ok) pubBySock.set(s, ev.pubkey);
+            else rejectedAuth += 1;
+            s.send(JSON.stringify(['OK', ev.id, ok, ok ? '' : 'one-pubkey-per-socket']));
+          } else if (f[0] === 'REQ') {
+            if (!pubBySock.has(s)) return void s.send(JSON.stringify(['CLOSED', f[1], 'auth-required: authenticate first']));
+            subs.set(s, String(f[1]));
+            s.send(JSON.stringify(['EOSE', f[1]]));
+          } else if (f[0] === 'EVENT') {
+            const ev = f[1] as NostrEvent;
+            const ok = pubBySock.get(s) === ev.pubkey && verifyNostrEvent(ev);
+            if (ok) published.push(ev);
+            s.send(JSON.stringify(['OK', ev.id, ok, ok ? '' : 'wrong-socket-pubkey']));
+          }
+        });
+      });
+      cleanups.push(() => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }));
+
+      const donna = newKey();
+      const skippy = newKey();
+      const user = newKey();
+      const lookupIds: string[] = [];
+      const baseEx = fakeExchange({ donna, skippy }, new Set([donna.pk, skippy.pk, user.pk]));
+      const exchange: BuzzExchange = {
+        async pubkey(agentId) {
+          lookupIds.push(agentId);
+          return baseEx.pubkey(agentId);
+        },
+        sign: baseEx.sign,
+        link: baseEx.link,
+      };
+      const wake = fakeWake();
+      const head = createBuzzHead({
+        relayUrl: url,
+        groups: [GROUP],
+        exchange,
+        wake,
+        backoff: { initialMs: 200, maxMs: 500 },
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+
+      await head.reconcile([
+        { agentId: 'donna', name: 'Donna', presence: 'offline' },
+        { agentId: 'skippy', name: 'Skippy the Magnificent', presence: 'offline' },
+        { agentId: 'beercanlabs-juror.helper.abc123', presence: 'offline' },
+      ]);
+
+      await until(
+        () =>
+          published.filter((e) => e.kind === 0).length === 2 &&
+          published.filter((e) => e.kind === BUZZ_PRESENCE_KIND && e.content === 'offline').length === 2,
+        'both agents publish kind:0 and initial offline presence',
+      );
+      assert.equal(rejectedAuth, 0);
+      assert.deepEqual(lookupIds.sort(), ['donna', 'skippy']);
+      assert.equal(subs.size, 1, 'only one connection holds the active REQ subscription');
+
+      // Transition both agents -> starting (away) and working (online)
+      await Promise.all([head.onAgentStarting('donna'), head.onAgentStarting('skippy')]);
+      await until(() => published.filter((e) => e.kind === BUZZ_PRESENCE_KIND && e.content === 'away').length === 2, 'both away');
+      await Promise.all([head.onAgentWorking('donna'), head.onAgentWorking('skippy')]);
+      await until(() => published.filter((e) => e.kind === BUZZ_PRESENCE_KIND && e.content === 'online').length === 2, 'both online');
+
+      // Push inbound message to subscriber -> wakes Donna once
+      const broadcast = (ev: NostrEvent) => {
+        for (const [sock, subId] of subs) sock.send(JSON.stringify(['EVENT', subId, ev]));
+      };
+      broadcast(chat(user, [donna], 'hello donna'));
+      await until(() => wake.calls.length === 1, 'donna wake');
+      await sleep(30);
+      assert.equal(wake.calls.length, 1);
+
+      // Drop the active subscriber socket -> fails over subscription to the surviving agent socket immediately
+      const subSock = [...subs.keys()][0]!;
+      const survivingSock = [...pubBySock.keys()].find((s) => s !== subSock)!;
+      subSock.terminate();
+      await until(() => subs.has(survivingSock), 'subscription failed over to surviving agent socket');
+      broadcast(chat(user, [skippy], 'hello skippy'));
+      await until(() => wake.calls.length === 2, 'skippy wake after failover');
+      assert.equal(wake.calls[1].agentId, 'skippy');
+    });
+
+    it('handles CLOSED after AUTH without a REQ spin loop and supports uppercase hosted agentIds', async () => {
+      const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+      await new Promise<void>((r) => wss.on('listening', r));
+      const port = (wss.address() as { port: number }).port;
+      const url = `ws://127.0.0.1:${port}/`;
+      const pubBySock = new Map<WS, string>();
+      const reqCounts = new Map<string, number>();
+      const subs = new Map<WS, string>();
+
+      const alpha = newKey();
+      const beta = newKey();
+      const user = newKey();
+
+      wss.on('connection', (s) => {
+        s.on('close', () => {
+          pubBySock.delete(s);
+          subs.delete(s);
+        });
+        const chal = `chal-${Math.random().toString(36).slice(2, 8)}`;
+        s.send(JSON.stringify(['AUTH', chal]));
+        s.on('message', (d) => {
+          const f = JSON.parse(d.toString()) as unknown[];
+          if (f[0] === 'AUTH') {
+            const ev = f[1] as NostrEvent;
+            const ok =
+              !pubBySock.has(s) &&
+              ev.kind === 22242 &&
+              verifyNostrEvent(ev) &&
+              ev.tags.some((t) => t[0] === 'challenge' && t[1] === chal) &&
+              ev.tags.some((t) => t[0] === 'relay' && t[1] === url);
+            if (ok) pubBySock.set(s, ev.pubkey);
+            s.send(JSON.stringify(['OK', ev.id, ok, ok ? '' : 'one-pubkey-per-socket']));
+          } else if (f[0] === 'REQ') {
+            const pk = pubBySock.get(s);
+            if (!pk) return void s.send(JSON.stringify(['CLOSED', f[1], 'auth-required: authenticate first']));
+            reqCounts.set(pk, (reqCounts.get(pk) ?? 0) + 1);
+            if (pk === alpha.pk) {
+              // First authenticated socket has group subscription rejected -> must fail over to beta without spinning.
+              return void s.send(JSON.stringify(['CLOSED', f[1], 'restricted: not in group']));
+            }
+            subs.set(s, String(f[1]));
+            s.send(JSON.stringify(['EOSE', f[1]]));
+          } else if (f[0] === 'EVENT') {
+            const ev = f[1] as NostrEvent;
+            const ok = pubBySock.get(s) === ev.pubkey && verifyNostrEvent(ev);
+            s.send(JSON.stringify(['OK', ev.id, ok, '']));
+          }
+        });
+      });
+      cleanups.push(() => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }));
+
+      const wake = fakeWake();
+      const head = createBuzzHead({
+        relayUrl: url,
+        groups: [GROUP],
+        exchange: fakeExchange({ 'Agent-Alpha': alpha, 'Agent-Beta': beta }, new Set([alpha.pk, beta.pk, user.pk])),
+        wake,
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+
+      await head.reconcile([
+        { agentId: 'Agent-Alpha', name: 'Agent Alpha', presence: 'offline' },
+        { agentId: 'Agent-Beta', name: 'Agent Beta', presence: 'offline' },
+      ]);
+
+      await until(() => subs.size === 1, 'subscription failed over from rejected Agent-Alpha to Agent-Beta');
+      await sleep(50);
+      assert.ok((reqCounts.get(alpha.pk) ?? 0) <= 2, 'Agent-Alpha REQ did not spin after CLOSED');
+      assert.equal(reqCounts.get(beta.pk), 1);
+
+      const betaSock = [...subs.keys()][0]!;
+      assert.equal(pubBySock.get(betaSock), beta.pk);
+      betaSock.send(JSON.stringify(['EVENT', subs.get(betaSock), chat(user, [alpha], 'ping uppercase agent')]));
+      await until(() => wake.calls.length === 1, 'uppercase Agent-Alpha woken via Beta subscription');
+      assert.equal(wake.calls[0].agentId, 'Agent-Alpha');
     });
 
     it('serializes rapid starting -> working transitions so stale away never overwrites online', async () => {
