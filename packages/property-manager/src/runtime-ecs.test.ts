@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ECS_OVERRIDES_MAX, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+import { DESCRIBE_TASKS_MAX, ECS_OVERRIDES_MAX, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
 import { SHIM_REBUILT_ROUTE_BASE_URL_KEYS, evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
@@ -315,5 +315,55 @@ describe('ecsOverrides (#678: the 8192-byte RunTask limit)', () => {
     assert.equal(handle, 'arn:task/juror-1');
     const overridesArg = sent[0][sent[0].indexOf('--overrides') + 1];
     assert.ok(Buffer.byteLength(overridesArg, 'utf8') <= ECS_OVERRIDES_MAX);
+  });
+});
+
+describe('ecsRuntime.statuses batches DescribeTasks (control-plane CPU, Nov 29)', () => {
+  function batchFake(failures: Array<{ arn: string; reason: string }> = []) {
+    const calls: string[][] = [];
+    const rt = ecsRuntime({
+      cluster: 'c',
+      taskMap: {},
+      subnets: [],
+      securityGroups: [],
+      cli: async (args) => {
+        calls.push(args);
+        const asked = args.slice(args.indexOf('--tasks') + 1);
+        const failed = new Set(failures.map((f) => f.arn));
+        return JSON.stringify({
+          tasks: asked
+            .filter((h) => !failed.has(h))
+            .map((h) =>
+              h.endsWith('-stopped')
+                ? { taskArn: h, lastStatus: 'STOPPED', stoppedReason: 'Essential container exited', containers: [{ name: 'agent-container', exitCode: 2 }] }
+                : { taskArn: h, lastStatus: 'RUNNING' },
+            ),
+          failures: failures.filter((f) => asked.includes(f.arn)),
+        });
+      },
+    });
+    return { rt, calls };
+  }
+
+  it('asks for up to 100 tasks per AWS CLI call', async () => {
+    const { rt, calls } = batchFake();
+    const handles = Array.from({ length: 150 }, (_, i) => `arn:aws:ecs:us-east-1:1:task/c/t${i}`);
+    const got = await rt.statuses!(handles);
+    assert.equal(calls.length, 2, 'two describe-tasks calls for 150 tasks');
+    assert.equal(calls[0].slice(calls[0].indexOf('--tasks') + 1).length, DESCRIBE_TASKS_MAX);
+    assert.equal(got.size, 150);
+    assert.deepEqual(got.get(handles[149]), { state: 'running' });
+  });
+
+  it('reports stopped tasks with their exit code, MISSING as unknown, and leaves other failures unanswered', async () => {
+    const { rt } = batchFake([
+      { arn: 'arn:task/gone', reason: 'MISSING' },
+      { arn: 'arn:task/throttled', reason: 'Rate exceeded' },
+    ]);
+    const got = await rt.statuses!(['arn:task/a-stopped', 'arn:task/b', 'arn:task/gone', 'arn:task/throttled']);
+    assert.deepEqual(got.get('arn:task/a-stopped'), { state: 'stopped', exitCode: 2, reason: 'Essential container exited' });
+    assert.deepEqual(got.get('arn:task/b'), { state: 'running' });
+    assert.deepEqual(got.get('arn:task/gone'), { state: 'unknown' });
+    assert.equal(got.has('arn:task/throttled'), false, 'a non-MISSING failure says nothing about the task');
   });
 });

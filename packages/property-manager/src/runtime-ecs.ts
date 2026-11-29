@@ -67,6 +67,9 @@ export function ecsOverrides(workerName: string, runEnv: Record<string, string>,
   throw new Error(`RunTask overrides are ${out.bytes} bytes, over the ${ECS_OVERRIDES_MAX}-byte budget for ECS's ${ECS_OVERRIDES_LIMIT}-byte limit; largest: ${largest}`);
 }
 
+/** DescribeTasks accepts at most 100 task ARNs per call. */
+export const DESCRIBE_TASKS_MAX = 100;
+
 export const ASSUME_ROLE_RETRY_WINDOW_MS = 90_000;
 export const ASSUME_ROLE_RETRY_DELAY_MS = 5_000;
 
@@ -98,6 +101,14 @@ export function ecsRuntime(opts: {
   const now = opts.now ?? Date.now;
   const running = new Map<string, string>();
 
+  type DescribedTask = { taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
+  const statusOf = (task: DescribedTask | undefined, handle: string): TaskStatus => {
+    if (!task) return { state: 'unknown' };
+    if (task.lastStatus !== 'STOPPED') return { state: 'running' };
+    for (const [id, arn] of running) if (arn === handle) running.delete(id);
+    const worker = task.containers?.find((c) => c.name === container || c.name === 'agent-container');
+    return { state: 'stopped', exitCode: worker?.exitCode ?? null, reason: task.stoppedReason };
+  };
   return {
     running: (id) => running.has(id),
     async start(agent, _secrets, ctx) {
@@ -180,15 +191,32 @@ export function ecsRuntime(opts: {
     },
     async status(handle): Promise<TaskStatus> {
       const out = await cli(['ecs', 'describe-tasks', '--cluster', opts.cluster, '--tasks', handle]);
-      const parsed = JSON.parse(out || '{}') as {
-        tasks?: Array<{ lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> }>;
-      };
-      const task = parsed.tasks?.[0];
-      if (!task) return { state: 'unknown' };
-      if (task.lastStatus !== 'STOPPED') return { state: 'running' };
-      for (const [id, arn] of running) if (arn === handle) running.delete(id);
-      const worker = task.containers?.find((c) => c.name === container || c.name === 'agent-container');
-      return { state: 'stopped', exitCode: worker?.exitCode ?? null, reason: task.stoppedReason };
+      const parsed = JSON.parse(out || '{}') as { tasks?: DescribedTask[] };
+      return statusOf(parsed.tasks?.[0], handle);
+    },
+    async statuses(handles): Promise<Map<string, TaskStatus>> {
+      // agent-factory: one AWS CLI process costs the 0.5 vCPU control plane a large slice of a second, and the
+      // reconciler polls every active run every 15 s. One describe per run pegged the CPU at ~30 concurrent agent
+      // tasks (Nov 29); DescribeTasks takes up to 100 tasks, so ask for them together.
+      const result = new Map<string, TaskStatus>();
+      const unique = [...new Set(handles)];
+      for (let i = 0; i < unique.length; i += DESCRIBE_TASKS_MAX) {
+        const chunk = unique.slice(i, i + DESCRIBE_TASKS_MAX);
+        const out = await cli(['ecs', 'describe-tasks', '--cluster', opts.cluster, '--tasks', ...chunk]);
+        const parsed = JSON.parse(out || '{}') as { tasks?: DescribedTask[]; failures?: Array<{ arn?: string; reason?: string }> };
+        const matches = (h: string, arn?: string) => !!arn && (arn === h || arn.endsWith(`/${h}`));
+        for (const h of chunk) {
+          const task = parsed.tasks?.find((t) => matches(h, t.taskArn));
+          if (task) {
+            result.set(h, statusOf(task, h));
+            continue;
+          }
+          const failure = parsed.failures?.find((f) => matches(h, f.arn));
+          // MISSING is ECS saying the task is gone; any other failure says nothing, so the handle is left unanswered.
+          if (failure?.reason === 'MISSING' || (!failure && !parsed.failures?.length)) result.set(h, { state: 'unknown' });
+        }
+      }
+      return result;
     },
     async deliver() {
       /* conversation handoff is HTTP to a running task; mailbox is control plane */
