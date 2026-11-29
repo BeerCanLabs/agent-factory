@@ -44,6 +44,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/mcp-oauth.ts',
       'packages/control-plane/src/oauth-scopes.ts',
       'packages/control-plane/src/as-discovery.ts',
+      'packages/control-plane/src/resource-verifier.ts',
       'packages/control-plane/src/provenance.ts',
       'packages/control-plane/src/github-webhooks.ts',
       'packages/gatekeeper/src/policy/index.ts',
