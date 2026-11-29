@@ -27,6 +27,10 @@ export type Runtime = {
   deliver(agent: AgentRecord, payload: unknown): Promise<void>;
   /** Present when tasks outlive the control plane, so runs can be reconciled after a restart. */
   status?(handle: string): Promise<TaskStatus>;
+  /** Optional batch form of `status`: one lookup for many handles. A handle missing from the result had no answer (try
+   * again next pass); it is not "task lost". The ECS runtime asks DescribeTasks for up to 100 tasks per call, so the
+   * reconciler spawns one AWS CLI process per pass instead of one per active run. */
+  statuses?(handles: string[]): Promise<Map<string, TaskStatus>>;
 };
 
 export function memoryRuntime(opts: {
