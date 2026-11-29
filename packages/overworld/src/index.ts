@@ -36,14 +36,21 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: { scale?: num
     }
   };
   const onUp = (e: KeyboardEvent) => held.delete(keyOf(e));
+  const onBlur = () => held.clear();
   const onClick = (e: PointerEvent) => {
     const box = canvas.getBoundingClientRect();
     walkTo(world, ((e.clientX - box.left) / box.width) * SCREEN.width, ((e.clientY - box.top) / box.height) * SCREEN.height);
     canvas.focus();
   };
+  const win =
+    typeof window !== 'undefined' && typeof window.addEventListener === 'function' && typeof window.removeEventListener === 'function'
+      ? window
+      : undefined;
   canvas.addEventListener('keydown', onDown);
   canvas.addEventListener('keyup', onUp);
+  canvas.addEventListener('blur', onBlur);
   canvas.addEventListener('pointerdown', onClick);
+  win?.addEventListener('blur', onBlur);
   let raf = 0;
   const frame = () => {
     for (const k of held) step(world, ...KEYS[k]!);
@@ -56,9 +63,12 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: { scale?: num
     world,
     destroy: () => {
       cancelAnimationFrame(raf);
+      held.clear();
       canvas.removeEventListener('keydown', onDown);
       canvas.removeEventListener('keyup', onUp);
+      canvas.removeEventListener('blur', onBlur);
       canvas.removeEventListener('pointerdown', onClick);
+      win?.removeEventListener('blur', onBlur);
     },
   };
 }
