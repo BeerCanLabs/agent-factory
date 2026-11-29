@@ -371,20 +371,25 @@ export class McpOAuthStore {
    */
   async upsertAdminClient(input: {
     clientId: string;
-    clientName: string;
-    redirectUris: string[];
+    /** Omitted keeps the stored name. */
+    clientName?: string;
+    /** Omitted keeps the stored redirect URIs. */
+    redirectUris?: string[];
     /** Omitted keeps the stored flag. */
     firstParty?: boolean;
     blocked?: boolean;
   }): Promise<{ record: McpOAuthClientRecord; families: FamilyRevocation[] }> {
     return this.change('admin', () => {
       const existing = this.clientsById.get(input.clientId);
+      if (!existing && (!input.clientName || !input.redirectUris)) throw new Error('client_not_found');
+      const clientName = input.clientName ?? existing?.clientName ?? '';
+      const redirectUris = input.redirectUris ?? existing?.redirectUris ?? [];
       const firstParty = input.firstParty ?? existing?.firstParty === true;
       const blocked = input.blocked ?? existing?.blocked === true;
       const record: McpOAuthClientRecord = {
         clientId: input.clientId,
-        clientName: input.clientName,
-        redirectUris: input.redirectUris,
+        clientName,
+        redirectUris,
         grantTypes: existing?.grantTypes ?? ['authorization_code', 'refresh_token'],
         responseTypes: existing?.responseTypes ?? ['code'],
         tokenEndpointAuthMethod: 'none',
