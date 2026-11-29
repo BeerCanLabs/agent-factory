@@ -355,6 +355,30 @@ describe('ecsRuntime.statuses batches DescribeTasks (control-plane CPU, Nov 29)'
     assert.deepEqual(got.get(handles[149]), { state: 'running' });
   });
 
+  it('a failed chunk leaves only its own handles unanswered', async () => {
+    let n = 0;
+    const rt = ecsRuntime({
+      cluster: 'c',
+      taskMap: {},
+      subnets: [],
+      securityGroups: [],
+      cli: async (args) => {
+        if (n++ === 1) throw new Error('Command failed: aws ecs describe-tasks: timeout');
+        const asked = args.slice(args.indexOf('--tasks') + 1);
+        return JSON.stringify({ tasks: asked.map((h) => ({ taskArn: h, lastStatus: 'RUNNING' })) });
+      },
+    });
+    const handles = Array.from({ length: 150 }, (_, i) => `arn:task/t${i}`);
+    const got = await rt.statuses!(handles);
+    assert.equal(got.size, DESCRIBE_TASKS_MAX, 'the first chunk keeps its answers');
+    assert.equal(got.has('arn:task/t120'), false);
+  });
+
+  it('every chunk failing rejects the batch', async () => {
+    const rt = ecsRuntime({ cluster: 'c', taskMap: {}, subnets: [], securityGroups: [], cli: async () => { throw new Error('Rate exceeded'); } });
+    await assert.rejects(rt.statuses!(['arn:task/a', 'arn:task/b']), /Rate exceeded/);
+  });
+
   it('reports stopped tasks with their exit code, MISSING as unknown, and leaves other failures unanswered', async () => {
     const { rt } = batchFake([
       { arn: 'arn:task/gone', reason: 'MISSING' },
