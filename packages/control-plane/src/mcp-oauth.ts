@@ -21,8 +21,9 @@ import {
 import { consentCovers, mapOAuthScopeToKeyScopes, normalizeRequestedScopes, scopeViews } from './oauth-scopes.js';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { actorIsAdmin, effectiveGrantsForActor, identify, json, readBody, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
+import { principalAuthMethod, requestAuthMethod, type AuthMethod } from './auth-method.js';
 import { allowedIssuerOrigins, ensureAsKeys, resolveAsIssuer } from './as-discovery.js';
-import { SESSION_COOKIE, cookieValue, sessionEmail, sessionIdp } from './login.js';
+import { SESSION_COOKIE, cookieValue, sameOrigin, sessionEmail, sessionIdp } from './login.js';
 import { isSnapshotConflict } from './revocation-set.js';
 
 export type McpOAuthClientRecord = {
@@ -338,6 +339,13 @@ export class McpOAuthStore {
     return c ? structuredClone(c) : undefined;
   }
 
+  /** Every registered OAuth client, sorted by `clientId`. */
+  listClients(): McpOAuthClientRecord[] {
+    return [...this.clientsById.values()]
+      .sort((a, b) => a.clientId.localeCompare(b.clientId))
+      .map((c) => structuredClone(c));
+  }
+
   async registerClient(client: McpOAuthClientRecord, by = 'dcr'): Promise<McpOAuthClientRecord> {
     return this.change(by, () => {
       // Bound total unconsented clients to 1000
@@ -366,25 +374,31 @@ export class McpOAuthStore {
   }
 
   /**
-   * Admin registration. `firstParty` and `blocked` are taken from the caller. Turning `blocked` on
-   * revokes every refresh family for the client in the same write, so a lost race retries both.
+   * Admin registration or partial update. `firstParty` and `blocked` are taken from the caller.
+   * When `clientName` or `redirectUris` is omitted on an existing client, the stored values are kept.
+   * Turning `blocked` on revokes every refresh family for the client in the same write, so a lost race retries both.
    */
   async upsertAdminClient(input: {
     clientId: string;
-    clientName: string;
-    redirectUris: string[];
+    clientName?: string;
+    redirectUris?: string[];
     /** Omitted keeps the stored flag. */
     firstParty?: boolean;
     blocked?: boolean;
   }): Promise<{ record: McpOAuthClientRecord; families: FamilyRevocation[] }> {
     return this.change('admin', () => {
       const existing = this.clientsById.get(input.clientId);
+      if (!existing && (!input.redirectUris || input.redirectUris.length === 0)) {
+        throw new Error('redirect_uris_required');
+      }
+      const clientName = input.clientName ?? existing?.clientName ?? input.clientId;
+      const redirectUris = input.redirectUris ?? existing!.redirectUris;
       const firstParty = input.firstParty ?? existing?.firstParty === true;
       const blocked = input.blocked ?? existing?.blocked === true;
       const record: McpOAuthClientRecord = {
         clientId: input.clientId,
-        clientName: input.clientName,
-        redirectUris: input.redirectUris,
+        clientName,
+        redirectUris,
         grantTypes: existing?.grantTypes ?? ['authorization_code', 'refresh_token'],
         responseTypes: existing?.responseTypes ?? ['code'],
         tokenEndpointAuthMethod: 'none',
@@ -788,24 +802,6 @@ export function getOAuthIssuer(state: FactoryState, req?: http.IncomingMessage):
   return resolveAsIssuer(state, req);
 }
 
-function sameOrigin(state: FactoryState, req: http.IncomingMessage): boolean {
-  const origin = req.headers.origin ?? (req.headers.referer ? safeOrigin(String(req.headers.referer)) : undefined);
-  if (!origin) return false;
-  const allowed = new Set<string>();
-  if (state.publicBaseUrl) allowed.add(safeOrigin(state.publicBaseUrl) ?? '');
-  if (state.loginBaseUrl) allowed.add(safeOrigin(state.loginBaseUrl) ?? '');
-  if (req.headers.host) for (const p of ['https', 'http']) allowed.add(`${p}://${req.headers.host}`);
-  return allowed.has(String(origin));
-}
-
-function safeOrigin(u: string): string | undefined {
-  try {
-    return new URL(u).origin;
-  } catch {
-    return undefined;
-  }
-}
-
 export async function handleMcpOAuthRoutes(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -899,8 +895,11 @@ export async function handleMcpOAuthRoutes(
     return handleConsentDelete(state, req, res, decodeURIComponent(consentMatch[1]));
   }
 
-  if (path === '/api/v1/oauth/clients' && req.method === 'PUT') {
-    return handleClientAdminPut(state, req, res);
+  if (path === '/api/v1/oauth/clients' && req.method === 'GET') {
+    return handleClientAdminList(state, req, res);
+  }
+  if (path === '/api/v1/oauth/clients' && (req.method === 'PUT' || req.method === 'PATCH')) {
+    return handleClientAdminPut(state, req, res, req.method === 'PATCH');
   }
 
   return false;
@@ -1886,35 +1885,122 @@ async function handleConsentsList(
   }), true;
 }
 
-async function handleClientAdminPut(
+const BLOCKED_OAUTH_CLIENT_ADMIN_METHODS: ReadonlySet<AuthMethod> = new Set([
+  'api-key',
+  'oauth',
+  'access-jwt',
+  'static-token',
+  'oidc-bearer',
+  'run-token',
+  'insecure-no-auth',
+  'none',
+]);
+
+async function requireOAuthClientAdmin(
+  state: FactoryState,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<{ actor: string } | undefined> {
+  const who = await identify(req, state);
+  if (!who.ok) return void json(res, 401, { error: 'unauthorized' });
+  const method = principalAuthMethod.get(who.principal) ?? requestAuthMethod.get(req) ?? 'none';
+  if (who.principal.keyId || BLOCKED_OAUTH_CLIENT_ADMIN_METHODS.has(method)) {
+    return void json(res, 403, { error: 'forbidden', message: 'API keys cannot manage OAuth clients; sign in' });
+  }
+  if (req.method !== 'GET' && !sameOrigin(state, req)) {
+    return void json(res, 403, { error: 'cross_origin' });
+  }
+  if (!actorIsAdmin(state, who.principal.actor, who.principal.roles)) {
+    return void json(res, 403, { error: 'forbidden', message: 'Only an admin can manage OAuth clients' });
+  }
+  return { actor: who.principal.actor };
+}
+
+function oauthClientAdminView(record: McpOAuthClientRecord) {
+  return {
+    clientId: record.clientId,
+    clientName: record.clientName,
+    redirectUris: record.redirectUris,
+    firstParty: record.firstParty === true,
+    blocked: record.blocked === true,
+    createdAt: record.createdAt,
+  };
+}
+
+async function handleClientAdminList(
   state: FactoryState,
   req: http.IncomingMessage,
   res: http.ServerResponse,
 ): Promise<boolean> {
-  const who = await identify(req, state);
-  if (!who.ok) return json(res, 401, { error: 'unauthorized' }), true;
-  if (who.principal.keyId) {
-    return json(res, 403, { error: 'forbidden', message: 'API keys cannot manage OAuth clients; sign in' }), true;
+  const admin = await requireOAuthClientAdmin(state, req, res);
+  if (!admin) return true;
+  const store = state.mcpOAuthStore!;
+  try {
+    await store.reload();
+  } catch {
+    return json(res, 503, { error: 'auth_store_unavailable', message: 'OAuth store could not be read' }), true;
   }
-  if (!actorIsAdmin(state, who.principal.actor, who.principal.roles)) {
-    return json(res, 403, { error: 'forbidden', message: 'Only an admin can register or block a client' }), true;
-  }
+  const clients = store.listClients().map(oauthClientAdminView);
+  return json(res, 200, { clients }), true;
+}
+
+async function handleClientAdminPut(
+  state: FactoryState,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  isPatch = false,
+): Promise<boolean> {
+  const admin = await requireOAuthClientAdmin(state, req, res);
+  if (!admin) return true;
   const body = (await readJson(req).catch(() => ({}))) as Record<string, unknown>;
   const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
-  const clientName = typeof body.clientName === 'string' && body.clientName.trim() ? body.clientName.trim().slice(0, 120) : clientId;
-  const uris = body.redirectUris;
   if (!clientId || clientId.length > 300) {
     return json(res, 400, { error: 'invalid_client', message: 'clientId is required' }), true;
   }
-  if (!Array.isArray(uris) || uris.length === 0 || uris.some((u) => typeof u !== 'string' || !isValidRedirectUri(u))) {
+  if (body.firstParty !== undefined && typeof body.firstParty !== 'boolean') {
+    return json(res, 400, { error: 'invalid_request', message: 'firstParty must be a boolean' }), true;
+  }
+  if (body.blocked !== undefined && typeof body.blocked !== 'boolean') {
+    return json(res, 400, { error: 'invalid_request', message: 'blocked must be a boolean' }), true;
+  }
+
+  let clientName: string | undefined;
+  if (body.clientName !== undefined) {
+    if (typeof body.clientName !== 'string' || !body.clientName.trim()) {
+      return json(res, 400, { error: 'invalid_client_name', message: 'clientName must be a non-empty string' }), true;
+    }
+    clientName = body.clientName.trim().slice(0, 120);
+  }
+
+  let redirectUris: string[] | undefined;
+  if (body.redirectUris !== undefined) {
+    const uris = body.redirectUris;
+    if (!Array.isArray(uris) || uris.length === 0 || uris.some((u) => typeof u !== 'string' || !isValidRedirectUri(u))) {
+      return json(res, 400, { error: 'invalid_redirect_uri', message: 'redirectUris must be valid https, loopback http, or desktop URIs' }), true;
+    }
+    redirectUris = uris;
+  }
+
+  const store = state.mcpOAuthStore!;
+  try {
+    await store.reload();
+  } catch {
+    return json(res, 503, { error: 'auth_store_unavailable', message: 'OAuth store could not be read' }), true;
+  }
+  const existing = store.getClient(clientId);
+  if (isPatch && !existing) {
+    return json(res, 404, { error: 'not_found', message: 'OAuth client not found' }), true;
+  }
+  if (!isPatch && !existing && redirectUris === undefined) {
     return json(res, 400, { error: 'invalid_redirect_uri', message: 'redirectUris must be valid https, loopback http, or desktop URIs' }), true;
   }
+
   const firstParty = typeof body.firstParty === 'boolean' ? body.firstParty : undefined;
   const blocked = typeof body.blocked === 'boolean' ? body.blocked : undefined;
-  const { record, families } = await state.mcpOAuthStore!.upsertAdminClient({
+  const { record, families } = await store.upsertAdminClient({
     clientId,
-    clientName,
-    redirectUris: uris.filter((u): u is string => typeof u === 'string'),
+    ...(clientName !== undefined ? { clientName } : {}),
+    ...(redirectUris !== undefined ? { redirectUris } : {}),
     firstParty,
     blocked,
   });
@@ -1924,17 +2010,11 @@ async function handleClientAdminPut(
     agentId: 'control-plane',
     type: 'action',
     action: blocked ? `OAUTH_CLIENT_BLOCKED:${clientId}` : `OAUTH_CLIENT_UPDATED:${clientId}`,
-    actor: who.principal.actor,
+    actor: admin.actor,
     subject: clientId,
   });
   return json(res, 200, {
-    client: {
-      clientId: record.clientId,
-      clientName: record.clientName,
-      redirectUris: record.redirectUris,
-      firstParty: record.firstParty === true,
-      blocked: record.blocked === true,
-    },
+    client: oauthClientAdminView(record),
   }), true;
 }
 

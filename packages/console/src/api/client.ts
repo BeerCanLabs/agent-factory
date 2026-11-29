@@ -113,6 +113,14 @@ export interface HelperDefinition {
 export type PrincipalView = { id: string; displayName?: string; emails?: string[] };
 export type GrantView = { id: string; subject: string; role: string; scope: { kind: string; id?: string }; state?: string; expiresAt?: string | null };
 export type KeyView = { id: string; deviceFamily?: string; createdAt?: string; lastUsedAt?: string; revokedAt?: string | null };
+export interface OAuthClientAdminView {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  firstParty: boolean;
+  blocked: boolean;
+  createdAt?: string;
+}
 export interface OAuthConsentView {
   clientId: string;
   clientName: string;
@@ -170,6 +178,12 @@ export const factoryApi = {
   revokeKey: (id: string) => request<unknown>(`/keys/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   listOAuthConsents: () => request<{ consents: OAuthConsentView[] }>('/oauth/consents'),
   revokeOAuthConsent: (clientId: string) => request<{ ok: boolean; revoked: boolean }>(`/oauth/consents/${encodeURIComponent(clientId)}`, { method: 'DELETE' }),
+  listOAuthClients: () => request<{ clients: OAuthClientAdminView[] }>('/oauth/clients'),
+  updateOAuthClient: (clientId: string, patch: { firstParty?: boolean; blocked?: boolean }) =>
+    request<{ client: OAuthClientAdminView }>('/oauth/clients', {
+      method: 'PATCH',
+      body: JSON.stringify({ clientId, ...patch }),
+    }),
   listAccountSessions: (owner?: string) => request<{ lifetimes: AuthLifetimes; sessions: AccountSession[] }>(`/account/sessions${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`),
   revokeAccountSession: (sid: string, owner?: string) => request<{ ok: boolean; revoked: string }>(`/account/sessions/${encodeURIComponent(sid)}${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`, { method: 'DELETE' }),
   listRefreshFamilies: (owner?: string) => request<{ lifetimes: AuthLifetimes; refreshFamilies: RefreshFamily[] }>(`/account/refresh-families${owner ? `?owner=${encodeURIComponent(owner)}` : ''}`),

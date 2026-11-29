@@ -157,6 +157,52 @@ it('OAuth consents management: listOAuthConsents and revokeOAuthConsent', async 
   assert.equal(revoke.ok, true);
 });
 
+it('#653: listOAuthClients and updateOAuthClient use GET/PATCH /api/v1/oauth/clients without sending redirectUris or clientName', async () => {
+  const calls: { url: string; method?: string; body?: string }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), method: init?.method ?? 'GET', body: init?.body ? String(init.body) : undefined });
+    if (init?.method === 'PATCH') {
+      return new Response(
+        JSON.stringify({
+          client: {
+            clientId: 'mcpc_5244',
+            clientName: 'Cursor',
+            redirectUris: ['http://127.0.0.1:9999/callback'],
+            firstParty: true,
+            blocked: false,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        clients: [
+          {
+            clientId: 'mcpc_5244',
+            clientName: 'Cursor',
+            redirectUris: ['http://127.0.0.1:9999/callback'],
+            firstParty: false,
+            blocked: false,
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const list = await factoryApi.listOAuthClients();
+  assert.equal(calls[0].url, '/api/v1/oauth/clients');
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(list.clients[0].clientId, 'mcpc_5244');
+
+  const updated = await factoryApi.updateOAuthClient('mcpc_5244', { firstParty: true });
+  assert.equal(calls[1].url, '/api/v1/oauth/clients');
+  assert.equal(calls[1].method, 'PATCH');
+  assert.deepEqual(JSON.parse(calls[1].body!), { clientId: 'mcpc_5244', firstParty: true });
+  assert.equal(updated.client.firstParty, true);
+});
+
 it('#520: decideApproval sends capUsd when approving and leaves it off every other call', async () => {
   const calls: { url: string; body: string }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
