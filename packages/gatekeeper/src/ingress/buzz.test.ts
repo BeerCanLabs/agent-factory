@@ -181,7 +181,7 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
   }
   const ready = async (r: Awaited<ReturnType<typeof rig>>, presence: 'offline' | 'starting' | 'available' = 'offline') => {
     await r.head.reconcile(r.list(presence));
-    await until(() => r.head.status().buzz === 'awake', 'awake');
+    await until(() => r.head.status().buzz === 'awake' && r.relay.reqs.length >= 1, 'awake and subscribed');
   };
 
   it('is sleeping on /healthz when BUZZ_RELAY_URL is unset and never fails boot; with no adapter it also reads sleeping', async () => {
