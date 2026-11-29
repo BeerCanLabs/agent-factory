@@ -1060,6 +1060,21 @@ const ModelDefaultBodySchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'Alias for model identifier (accepted if model omitted)' }),
 });
 
+const ModelProbeBodySchema: JsonSchemaObject = jsonSchema.object({
+  model: jsonSchema.string({ description: 'Admitted catalog model name to probe' }),
+  kind: jsonSchema.string({ description: 'Probe kind: json (default) or long' }),
+  max_tokens: jsonSchema.number({ description: 'Optional output token cap for this probe' }),
+  prompt: jsonSchema.string({ description: 'Optional prompt override' }),
+}, { required: ['model'] });
+
+const ModelProbeResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ok: jsonSchema.boolean({ description: 'Whether the probe completed' }),
+  model: jsonSchema.string({ description: 'Probed model name' }),
+  kind: jsonSchema.string({ description: 'Probe kind that ran' }),
+  content: jsonSchema.string({ description: 'Visible model reply' }),
+  finishReason: jsonSchema.string({ description: 'Provider finish reason' }),
+});
+
 const RegistryAgentBodySchema: JsonSchemaObject = jsonSchema.object({
   repo: jsonSchema.string({ description: 'HTTPS Git repository URL' }),
   commit: jsonSchema.string({ description: 'Pinned 40-character git commit SHA' }),
@@ -3328,6 +3343,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "models.manage",
     requestBodySchema: ModelScanBodySchema,
     responseSchema: ModelScanResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "probe_model",
+    method: "POST",
+    pattern: "/api/v1/models/probe",
+    summary: "Admin-only probe of an admitted chat model",
+    description: "Runs a short JSON or long-form completion through gatekeeper-egress complete() so operators can verify how the factory speaks to a catalog model. Spends tokens; image and video generators are rejected.",
+    staff: "executive",
+    mcpExposure: "tool-confirm",
+    toolset: "models",
+    mcpToolName: "probe_model",
+    privilege: "models.manage",
+    requestBodySchema: ModelProbeBodySchema,
+    responseSchema: ModelProbeResponseSchema,
     statusCodes: [200],
   },
   {

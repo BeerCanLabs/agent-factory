@@ -160,7 +160,7 @@ import { decisionDelivery, handleDecisionHolds, holdDecider, parseCapUsd } from 
 import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, wireDeployLockRelease, type FleetStateStore } from './fleet-state.js';
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
-import { formatModelDisplayLabel, isServiceTier, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
+import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
 import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
 /**
@@ -5230,6 +5230,69 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       templates: AI_PROVIDER_TEMPLATES,
     });
     return;
+  }
+
+  // Admin-only operator probe: talks to a catalog model through gatekeeper-egress complete() (no provider keys on the CP).
+  if (path === '/api/v1/models/probe' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'models.manage');
+    if (!principal) return;
+    const body = (await readJson(req)) as { model?: unknown; kind?: unknown; max_tokens?: unknown; prompt?: unknown };
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    if (!model) {
+      json(res, 400, { error: 'invalid_request', message: 'model is required' });
+      return;
+    }
+    const kind = body.kind === 'long' ? 'long' : 'json';
+    if (body.kind !== undefined && body.kind !== 'json' && body.kind !== 'long') {
+      json(res, 400, { error: 'invalid_request', message: 'kind must be json or long' });
+      return;
+    }
+    const caps = modelCapabilities(model);
+    if (caps.kind !== 'chat') {
+      json(res, 400, { error: 'not_a_chat_model', message: `${model} is a ${caps.kind} generator, not a chat model` });
+      return;
+    }
+    const catalog = state.modelStore ? state.modelStore.toEgressCatalog() : (state.modelCatalog ?? {});
+    if (!Object.hasOwn(catalog, model)) {
+      json(res, 404, { error: 'unknown_model', message: `no admitted model "${model}"` });
+      return;
+    }
+    const base = state.gatekeeperEgressUrl?.replace(/\/$/, '');
+    const token = state.gatekeeperEgressToken;
+    if (!base || !token) {
+      json(res, 503, { error: 'probe_unavailable', message: 'gatekeeper egress is not configured' });
+      return;
+    }
+    const maxTokens = typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens) ? Math.floor(body.max_tokens) : undefined;
+    const prompt = typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt : undefined;
+    try {
+      const upstream = await fetch(`${base}/internal/model-probe`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model, kind, ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}), ...(prompt ? { prompt } : {}) }),
+        signal: AbortSignal.timeout(180_000),
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      state.ledger.append({
+        timestamp: new Date().toISOString(),
+        type: 'action',
+        action: 'MODEL_PROBE',
+        actor: principal.actor,
+        model,
+        kind,
+        status: upstream.status,
+      });
+      if (!upstream.ok) {
+        const status = upstream.status === 401 ? 502 : upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
+        json(res, status, payload.error ? payload : { error: 'probe_failed' });
+        return;
+      }
+      json(res, 200, payload);
+      return;
+    } catch {
+      json(res, 502, { error: 'probe_failed', message: 'model probe did not complete' });
+      return;
+    }
   }
 
   // Internal catalog endpoint with ETag for gatekeeper-egress sync (§6.9 M3, GAP-162, GAP-163)

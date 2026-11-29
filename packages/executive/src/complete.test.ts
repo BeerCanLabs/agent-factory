@@ -108,3 +108,99 @@ describe('complete', () => {
     assert.equal(done2.error.message, 'not an error object');
   });
 });
+
+describe('complete request shaping and reply repair', () => {
+  it('fills a default maxTokens when the body omits one, above the old 4096 cap', async () => {
+    const { adapter, calls } = recording(async () => RESULT);
+    const done = await complete({
+      entry: ENTRY,
+      adapters: { fake: adapter },
+      body: { model: 'claude-sonnet-5-5', messages: [{ role: 'user', content: 'hello' }] },
+    });
+    assert.equal(done.ok, true);
+    if (!done.ok) return;
+    assert.equal(done.request.maxTokens, 16384);
+    assert.equal(calls[0].req.maxTokens, 16384);
+  });
+
+  it('continues once when the first reply is truncated, and concatenates the visible text', async () => {
+    const replies: ChatResult[] = [
+      { content: 'one ', finishReason: 'length', usage: { input: 5, output: 10 } },
+      { content: 'two', finishReason: 'stop', usage: { input: 8, output: 3 } },
+    ];
+    const { adapter, calls } = recording(async () => replies.shift()!);
+    const done = await complete({ entry: ENTRY, adapters: { fake: adapter }, body: BODY });
+    assert.equal(done.ok, true);
+    if (!done.ok) return;
+    assert.equal(done.result.content, 'one two');
+    assert.equal(done.result.finishReason, 'stop');
+    assert.deepEqual(done.result.usage, { input: 13, output: 13 });
+    assert.equal(calls.length, 2);
+  });
+
+  it('extracts JSON from a fenced reply, and retries once when the first reply is not JSON', async () => {
+    const { adapter, calls } = recording(async () => ({
+      content: 'Sure:\n```json\n{"ok":true,"model":"x"}\n```',
+      finishReason: 'stop',
+      usage: { input: 2, output: 8 },
+    }));
+    const done = await complete({
+      entry: ENTRY,
+      adapters: { fake: adapter },
+      body: { model: 'm', messages: [{ role: 'user', content: 'json please' }], response_format: { type: 'json_object' } },
+    });
+    assert.equal(done.ok, true);
+    if (!done.ok) return;
+    assert.equal(done.result.content, '{"ok":true,"model":"x"}');
+    assert.equal(calls.length, 1);
+
+    const replies: ChatResult[] = [
+      { content: 'I cannot.', finishReason: 'stop', usage: { input: 2, output: 3 } },
+      { content: '{"ok":true}', finishReason: 'stop', usage: { input: 5, output: 4 } },
+    ];
+    const retry = recording(async () => replies.shift()!);
+    const done2 = await complete({
+      entry: ENTRY,
+      adapters: { fake: retry.adapter },
+      body: { model: 'm', messages: [{ role: 'user', content: 'json please' }], response_format: { type: 'json_object' } },
+    });
+    assert.equal(done2.ok, true);
+    if (!done2.ok) return;
+    assert.equal(done2.result.content, '{"ok":true}');
+    assert.equal(retry.calls.length, 2);
+  });
+
+  it('never returns an empty reply when the model only emitted reasoning: retries, then fills from reasoning', async () => {
+    const replies: ChatResult[] = [
+      { content: '', reasoning: 'the answer is 42', finishReason: 'stop', usage: { input: 2, output: 6 } },
+      { content: '42', finishReason: 'stop', usage: { input: 4, output: 1 } },
+    ];
+    const first = recording(async () => replies.shift()!);
+    const done = await complete({
+      entry: ENTRY,
+      adapters: { fake: first.adapter },
+      body: { model: 'deepseek-v3.2', messages: [{ role: 'user', content: 'what?' }] },
+    });
+    assert.equal(done.ok, true);
+    if (!done.ok) return;
+    assert.equal(done.result.content, '42');
+    assert.equal(first.calls.length, 2);
+
+    const only = recording(async () => ({
+      content: '',
+      reasoning: 'the answer is 7',
+      finishReason: 'stop',
+      usage: { input: 1, output: 2 },
+    }));
+    const done2 = await complete({
+      entry: ENTRY,
+      adapters: { fake: only.adapter },
+      body: { model: 'deepseek-v3.2', messages: [{ role: 'user', content: 'what?' }] },
+    });
+    assert.equal(done2.ok, true);
+    if (!done2.ok) return;
+    assert.equal(done2.result.content, 'the answer is 7');
+    // first call + one visible-answer retry that still came back empty, then fill
+    assert.equal(only.calls.length, 2);
+  });
+});
