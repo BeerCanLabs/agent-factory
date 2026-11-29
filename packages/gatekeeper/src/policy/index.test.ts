@@ -7,9 +7,11 @@ import {
   applyModelsRemoval,
   effectiveAgentModels,
   PolicyStore,
+  validateEnv,
   validatePolicy,
   type AgentPolicy,
 } from './index.js';
+import { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX, evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
 
 describe('validatePolicy: model fields', () => {
   it('permits valid currentModel, primaryModel, and secondaryModel', () => {
@@ -404,9 +406,53 @@ describe('GAP-255 policy env', () => {
     const many = Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`SDLC_V${i}`, 'x']));
     assert.equal(ok(many), false);
   });
-  it('counts the size in UTF-8 bytes, not characters', () => {
-    assert.ok(ok({ SDLC_X: 'y'.repeat(5990) }));
-    assert.equal(ok({ SDLC_X: '\u20ac'.repeat(2000) }), false); // 2,000 characters, 6,000 bytes
-    assert.ok(ok({ SDLC_X: '\u20ac'.repeat(1990) }));
+  it('counts the size in serialized UTF-8 bytes against the ECS RunTask budget, not characters', () => {
+    const { maxEnvSerializedBytes } = evaluatePolicyEnvBudget([], { routes: [] });
+    const entryFraming = Buffer.byteLength(JSON.stringify({ name: 'SDLC_X', value: '' }), 'utf8');
+    const maxAscii = maxEnvSerializedBytes - entryFraming;
+    assert.ok(ok({ SDLC_X: 'y'.repeat(maxAscii) }));
+    assert.equal(ok({ SDLC_X: 'y'.repeat(maxAscii + 1) }), false);
+    const maxEuros = Math.floor(maxAscii / 3);
+    assert.ok(ok({ SDLC_X: '\u20ac'.repeat(maxEuros) }));
+    assert.equal(ok({ SDLC_X: '\u20ac'.repeat(maxEuros + 1) }), false);
+  });
+
+  it('GAP-300: rejects JSON-escaped SDLC_* values and many-var framing overhead that would break ECS RunTask 8 KiB overrides', () => {
+    // Escaped quotes inside a JSON string add 1 byte per `"` even when raw UTF-8 bytes are under 6,000.
+    const quotedJson = JSON.stringify(Object.fromEntries(Array.from({ length: 340 }, (_, i) => [`r${i}`, 'main'])));
+    assert.ok(Buffer.byteLength(quotedJson, 'utf8') < 6000, 'raw payload is below old 6,000-byte cap');
+    const quotedRes = validatePolicy({ routes: [], env: { SDLC_FLEET_CONFIG: quotedJson, SDLC_NOTE: 'secret-sentinel-should-never-appear' } });
+    assert.equal(quotedRes.ok, false);
+    if (!quotedRes.ok) {
+      assert.match(quotedRes.error, new RegExp(`${ECS_OVERRIDES_MAX}-byte ECS RunTask budget \\(${ECS_OVERRIDES_LIMIT}-byte limit\\)`));
+      assert.match(quotedRes.error, /largest: SDLC_FLEET_CONFIG/);
+      assert.equal(quotedRes.error.includes('secret-sentinel-should-never-appear'), false);
+    }
+
+    // 32 small variables under 6,000 raw bytes exceed the ECS budget once per-entry JSON framing is counted.
+    const many = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`SDLC_V${String(i).padStart(2, '0')}`, 'x'.repeat(160)]));
+    const rawTotal = Object.entries(many).reduce((sum, [k, v]) => sum + k.length + v.length, 0);
+    assert.ok(rawTotal < 6000);
+    const manyRes = validatePolicy({ routes: [], env: many });
+    assert.equal(manyRes.ok, false);
+    if (!manyRes.ok) {
+      assert.match(manyRes.error, /largest: SDLC_V00/);
+    }
+  });
+
+  it('GAP-300: reserves non-rebuilt <ROUTE>_BASE_URL and standalone validateEnv headroom', () => {
+    const nearLimit = 'a'.repeat(5300);
+    assert.equal(validatePolicy({ routes: [], env: { SDLC_X: nearLimit } }).ok, true);
+    const withManyRoutes = validatePolicy({
+      routes: ['models', 'github-git', 'factory-spend', 'jira', 'linear', 'slack'],
+      env: { SDLC_X: nearLimit },
+    });
+    assert.equal(withManyRoutes.ok, false);
+    if (!withManyRoutes.ok) {
+      assert.match(withManyRoutes.error, /SDLC_X/);
+    }
+    const standaloneErr = validateEnv({ SDLC_X: nearLimit });
+    assert.ok(standaloneErr);
+    assert.match(standaloneErr, /SDLC_X/);
   });
 });

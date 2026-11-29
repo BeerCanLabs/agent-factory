@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
+import { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX, ecsEnvEntryBytes, serializeEcsOverrides } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
 import type { Runtime, TaskStatus } from './runtime.js';
 
@@ -29,14 +30,8 @@ export function isRoleNotYetAssumable(err: unknown): boolean {
   return /ECS was unable to assume the role/i.test(msg);
 }
 
-/** ECS RunTask refuses `overrides` longer than this (InvalidParameterException "Container Overrides length must be at most 8192"). */
-export const ECS_OVERRIDES_LIMIT = 8192;
-/**
- * The budget this runtime holds overrides to. ECS measures the request the AWS CLI re-serializes, not our compact
- * JSON: Flow's 5952-byte (redacted) overrides, about 8050 with the real token, were still refused (#678, 10:33 PM MST
- * Nov 28), so 1 KB of headroom is kept.
- */
-export const ECS_OVERRIDES_MAX = ECS_OVERRIDES_LIMIT - 1024;
+/** ECS RunTask refuses `overrides` longer than this (`InvalidParameterException`: 8192 bytes) and this runtime holds to `ECS_OVERRIDES_MAX` (7168). */
+export { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX };
 
 /**
  * The fixed egress aliases the agent's shim (`packages/hydrate/src/shim.ts`) rebuilds in the container from
@@ -47,9 +42,6 @@ const SHIM_EGRESS_KEYS: ReadonlySet<string> = new Set(
   Object.keys(gatekeeperEgressEnv({ FACTORY_GATEKEEPER_EGRESS_URL: 'http://egress.invalid', FACTORY_RUN_TOKEN: 'x' })),
 );
 
-const overridesFor = (workerName: string, env: Record<string, string>) =>
-  JSON.stringify({ containerOverrides: [{ name: workerName, environment: Object.entries(env).map(([name, value]) => ({ name, value })) }] });
-
 /**
  * agent-factory #678: the run environment as RunTask overrides, within ECS's limit. Seven copies of the run token (the
  * proxy URLs and SDK keys) plus a large policy env (Flow's SDLC_FLEET_CONFIG once agent-factory joined the fleet) went
@@ -58,20 +50,21 @@ const overridesFor = (workerName: string, env: Record<string, string>) =>
  * that names the largest variables, never their values.
  */
 export function ecsOverrides(workerName: string, runEnv: Record<string, string>, opts: { shim?: boolean } = { shim: true }): string {
-  const full = overridesFor(workerName, runEnv);
-  if (full.length <= ECS_OVERRIDES_MAX) return full;
+  const full = serializeEcsOverrides(workerName, runEnv);
+  if (full.bytes <= ECS_OVERRIDES_MAX) return full.json;
   // Only a task definition the factory registered runs a factory runtime image (runtimes/*: the shim is its entrypoint);
   // a landing-zone mapped task may not, so it keeps every variable.
   const rebuildable = opts.shim !== false && Boolean(runEnv.FACTORY_GATEKEEPER_EGRESS_URL && runEnv.FACTORY_RUN_TOKEN);
   const trimmed = rebuildable ? Object.fromEntries(Object.entries(runEnv).filter(([k]) => !SHIM_EGRESS_KEYS.has(k))) : runEnv;
-  const out = overridesFor(workerName, trimmed);
-  if (out.length <= ECS_OVERRIDES_MAX) return out;
+  const out = serializeEcsOverrides(workerName, trimmed);
+  if (out.bytes <= ECS_OVERRIDES_MAX) return out.json;
   const largest = Object.entries(trimmed)
-    .sort((a, b) => b[1].length - a[1].length)
+    .map(([k, v]) => ({ k, rawBytes: Buffer.byteLength(v, 'utf8'), entryBytes: ecsEnvEntryBytes(k, v) }))
+    .sort((a, b) => b.entryBytes - a.entryBytes || b.rawBytes - a.rawBytes || a.k.localeCompare(b.k))
     .slice(0, 3)
-    .map(([k, v]) => `${k} (${v.length} bytes)`)
+    .map(({ k, rawBytes }) => `${k} (${rawBytes} bytes)`)
     .join(', ');
-  throw new Error(`RunTask overrides are ${out.length} bytes, over the ${ECS_OVERRIDES_MAX}-byte budget for ECS's ${ECS_OVERRIDES_LIMIT}-byte limit; largest: ${largest}`);
+  throw new Error(`RunTask overrides are ${out.bytes} bytes, over the ${ECS_OVERRIDES_MAX}-byte budget for ECS's ${ECS_OVERRIDES_LIMIT}-byte limit; largest: ${largest}`);
 }
 
 export const ASSUME_ROLE_RETRY_WINDOW_MS = 90_000;

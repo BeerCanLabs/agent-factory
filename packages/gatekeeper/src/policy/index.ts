@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
 import { validateBudgetLimits } from '@beercanlabs/factory-budget';
 import { archiveStamp } from '@beercanlabs/factory-registrar';
 export type ToolRule = { allow: string[] | '*'; requireApproval?: string[] };
@@ -47,15 +48,12 @@ const CREDENTIAL_URL = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{0,30}:\/\/[^/\s@:]{1,25
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const MAX_ENV_VARS = 32;
-// A run's environment travels in the task's start request (ECS allows 8 KiB of overrides in all, in bytes), and the
-// factory adds its own FACTORY_* and egress variables to the same request, so the admin's part stays under 6,000 bytes.
-const MAX_ENV_BYTES = 6000;
 
-export function validateEnv(v: unknown): string | undefined {
+export function validateEnv(v: unknown, opts?: { routes?: readonly string[] }): string | undefined {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return 'env must be an object of names to text values';
   const entries = Object.entries(v as Record<string, unknown>);
   if (entries.length > MAX_ENV_VARS) return `env holds at most ${MAX_ENV_VARS} variables`;
-  let total = 0;
+  const validEntries: Array<[string, string]> = [];
   for (const [name, value] of entries) {
     if (!POLICY_ENV_NAME.test(name)) return `env name ${JSON.stringify(name.slice(0, 64))} must be UPPER_SNAKE_CASE`;
     if (!POLICY_ENV_PREFIXES.some((p) => name.startsWith(p) && name.length > p.length)) {
@@ -65,9 +63,17 @@ export function validateEnv(v: unknown): string | undefined {
     if (typeof value !== 'string') return `env.${name} must be text`;
     if (CONTROL.test(value)) return `env.${name} must not hold control characters (newlines, NUL)`;
     if (CREDENTIAL_TOKEN.test(value) || CREDENTIAL_URL.test(value)) return `env.${name} looks like a credential: set it as the agent's secret`;
-    total += Buffer.byteLength(name, 'utf8') + Buffer.byteLength(value, 'utf8');
+    validEntries.push([name, value]);
   }
-  if (total > MAX_ENV_BYTES) return `env is at most ${MAX_ENV_BYTES} bytes (UTF-8) in all`;
+  // A run's environment travels in ECS RunTask's 8 KiB containerOverrides (`ECS_OVERRIDES_MAX = 7168`) alongside
+  // factory runtime/run-token/helper/non-rebuilt `<ROUTE>_BASE_URL` entries, so validate against serialized JSON bytes.
+  const budget = evaluatePolicyEnvBudget(validEntries, opts);
+  if (budget.overBudget) {
+    const largest = budget.largest
+      .map((e) => `${e.name} (${e.serializedBytes} serialized / ${e.rawBytes} raw bytes)`)
+      .join(', ');
+    return `env uses ${budget.serializedEntriesBytes} serialized bytes (plus ${budget.headroomBytes} bytes reserved for factory runtime overrides = ${budget.projectedOverridesBytes} bytes), over the ${budget.budgetBytes}-byte ECS RunTask budget (${budget.limitBytes}-byte limit); max ${budget.maxEnvSerializedBytes} serialized bytes; largest: ${largest}`;
+  }
   return undefined;
 }
 
@@ -111,7 +117,7 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
   if (r.subagents !== undefined && !isStringArray(r.subagents)) return { ok: false, error: 'subagents must be an array of helper ids' };
   if (r.wakeAgents !== undefined && !isStringArray(r.wakeAgents)) return { ok: false, error: 'wakeAgents must be an array of agent ids' };
   if (r.env !== undefined) {
-    const bad = validateEnv(r.env);
+    const bad = validateEnv(r.env, { routes: (r.routes as string[] | undefined) ?? [] });
     if (bad) return { ok: false, error: bad };
   }
   if (r.tokensPerMinute !== undefined && !positive(r.tokensPerMinute)) return { ok: false, error: 'tokensPerMinute must be >= 0' };
