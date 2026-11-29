@@ -30,7 +30,13 @@ export function isRoleNotYetAssumable(err: unknown): boolean {
 }
 
 /** ECS RunTask refuses `overrides` longer than this (InvalidParameterException "Container Overrides length must be at most 8192"). */
-export const ECS_OVERRIDES_MAX = 8192;
+export const ECS_OVERRIDES_LIMIT = 8192;
+/**
+ * The budget this runtime holds overrides to. ECS measures the request the AWS CLI re-serializes, not our compact
+ * JSON: Flow's 5952-byte (redacted) overrides, about 8050 with the real token, were still refused (#678, 10:33 PM MST
+ * Nov 28), so 1 KB of headroom is kept.
+ */
+export const ECS_OVERRIDES_MAX = ECS_OVERRIDES_LIMIT - 1024;
 
 /**
  * The fixed egress aliases the agent's shim (`packages/hydrate/src/shim.ts`) rebuilds in the container from
@@ -65,7 +71,7 @@ export function ecsOverrides(workerName: string, runEnv: Record<string, string>,
     .slice(0, 3)
     .map(([k, v]) => `${k} (${v.length} bytes)`)
     .join(', ');
-  throw new Error(`RunTask overrides are ${out.length} bytes, over ECS's ${ECS_OVERRIDES_MAX}-byte limit; largest: ${largest}`);
+  throw new Error(`RunTask overrides are ${out.length} bytes, over the ${ECS_OVERRIDES_MAX}-byte budget for ECS's ${ECS_OVERRIDES_LIMIT}-byte limit; largest: ${largest}`);
 }
 
 export const ASSUME_ROLE_RETRY_WINDOW_MS = 90_000;
