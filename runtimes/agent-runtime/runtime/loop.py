@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -57,6 +58,7 @@ CALLER_GUIDANCE = (
 
 _RELATIONSHIPS = frozenset({"owner", "family", "child"})
 _ROLE_NAME = frozenset({"Owner", "Family"})
+_NPUB_RE = re.compile(r"\bnpub1[02-9ac-hj-np-z]{58}\b")
 
 
 def _plain_token(value: object, max_len: int) -> str | None:
@@ -285,6 +287,21 @@ def deliver(factory: Factory, payload: dict, reply: str) -> bool:
         return True
     elif to.get("channel") == "discord" and to.get("channelId"):
         factory.reply_discord(str(to["channelId"]), reply)
+        return True
+    elif to.get("channel") == "buzz" and to.get("channelId"):
+        in_hop = to.get("hop")
+        next_hop = (in_hop + 1) if isinstance(in_hop, int) and not isinstance(in_hop, bool) and in_hop >= 0 else 1
+        thread_id = to.get("threadId") if isinstance(to.get("threadId"), str) else None
+        msg_id = to.get("messageId") if isinstance(to.get("messageId"), str) else None
+        npubs = list(dict.fromkeys(_NPUB_RE.findall(reply.lower())))
+        factory.reply_buzz(
+            str(to["channelId"]),
+            reply,
+            thread_id=thread_id or msg_id,
+            reply_to=msg_id,
+            hop=next_hop,
+            mentions=npubs or None,
+        )
         return True
     return False
 

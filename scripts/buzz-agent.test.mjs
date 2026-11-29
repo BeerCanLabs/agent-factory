@@ -2,6 +2,9 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -93,9 +96,15 @@ async function startMockNip42Relay() {
     wsUrl,
     received,
     authed,
+    subscribers,
     pushToSubscribers(subName, ev) {
       for (const [s, peerSubId] of subscribers) {
         if (s.readyState === 1) s.send(JSON.stringify(['EVENT', subName ?? peerSubId, ev]));
+      }
+    },
+    forceCloseSubscribers() {
+      for (const s of [...subscribers.keys()]) {
+        s.close();
       }
     },
     close: () =>
@@ -247,10 +256,9 @@ describe('buzz-agent CLI & helpers (#710)', { concurrency: false }, () => {
     });
 
     // Wait until peer has authed and subscribed, then publish a message
-    while (!relay.authed.has(peer.pubkey)) {
+    while (!relay.authed.has(peer.pubkey) || relay.subscribers.size < 1) {
       await new Promise((r) => setTimeout(r, 10));
     }
-    await new Promise((r) => setTimeout(r, 25));
 
     // Tampered event should be ignored by listenGroup; valid event resolves --once
     const bad = signEvent({ kind: 9, tags: [['h', 'room-ops']], content: 'bad' }, agent.nsec);
@@ -294,10 +302,9 @@ describe('buzz-agent CLI & helpers (#710)', { concurrency: false }, () => {
       { env: { ...process.env, BUZZ_AGENT_NSEC: peer.nsec } },
     );
 
-    while (!relay.authed.has(peer.pubkey)) {
+    while (!relay.authed.has(peer.pubkey) || relay.subscribers.size < 1) {
       await new Promise((r) => setTimeout(r, 10));
     }
-    await new Promise((r) => setTimeout(r, 25));
 
     const sayRes = await execFileAsync(
       process.execPath,
@@ -310,5 +317,84 @@ describe('buzz-agent CLI & helpers (#710)', { concurrency: false }, () => {
     const ev = JSON.parse(listened.stdout.trim());
     assert.equal(ev.content, 'hello from cli');
     assert.equal(ev.pubkey, pubJson.pubkey);
+  });
+
+  it('CLI supports claim-invite, keygen --out (0600, no stderr leak), and flag validation', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'buzz-cli-test-'));
+    cleanups.push(() => rm(dir, { recursive: true, force: true }));
+    const outFile = join(dir, 'agent.env');
+
+    const keygenOut = await execFileAsync(process.execPath, [CLI_PATH, 'keygen', '--out', outFile]);
+    const pub = JSON.parse(keygenOut.stdout.trim());
+    assert.match(pub.pubkey, /^[0-9a-f]{64}$/);
+    assert.equal(keygenOut.stderr.trim(), '', 'keygen --out must not print nsec to stderr');
+    const st = await stat(outFile);
+    assert.equal(st.mode & 0o777, 0o600, 'keygen --out file must have 0600 permissions');
+    const envContent = await readFile(outFile, 'utf8');
+    const nsecMatch = envContent.match(/^BUZZ_AGENT_NSEC=(nsec1[02-9ac-hj-np-z]+)\n$/);
+    assert.ok(nsecMatch);
+    const nsec = nsecMatch[1];
+
+    const requests = [];
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        requests.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise((resolve) => server.close(() => resolve())));
+    const { port } = server.address();
+
+    const claimRes = await execFileAsync(
+      process.execPath,
+      [CLI_PATH, 'claim-invite', `http://127.0.0.1:${port}`, 'INV-CLI-1'],
+      { env: { ...process.env, BUZZ_AGENT_NSEC: nsec } },
+    );
+    assert.equal(JSON.parse(claimRes.stdout).ok, true);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, '/api/invites/claim');
+    assert.deepEqual(JSON.parse(requests[0].body), { code: 'INV-CLI-1' });
+
+    await assert.rejects(
+      execFileAsync(process.execPath, [CLI_PATH, 'keygen', '--out']),
+      (err) => err.code === 1 && !/nsec1/i.test(`${err.stdout}${err.stderr}`),
+    );
+    await assert.rejects(
+      execFileAsync(process.execPath, [CLI_PATH, 'listen', 'ws://127.0.0.1:1', 'room-cli', '--since', 'abc'], {
+        env: { ...process.env, BUZZ_AGENT_NSEC: nsec },
+      }),
+      (err) => err.code === 1 && /since must be a non-negative integer/.test(err.stderr),
+    );
+  });
+
+  it('listenGroup handles pre-aborted AbortSignal and rejects on premature relay close with --once', async () => {
+    const id = generateIdentity();
+    const ac = new AbortController();
+    ac.abort();
+    const aborted = await listenGroup({
+      relayWsUrl: 'ws://127.0.0.1:1',
+      groupId: 'room-abort',
+      secretKey: id.nsec,
+      signal: ac.signal,
+    });
+    assert.deepEqual(aborted, []);
+
+    const relay = await startMockNip42Relay();
+    cleanups.push(() => relay.close());
+    const listenPromise = listenGroup({
+      relayWsUrl: relay.wsUrl,
+      groupId: 'room-close',
+      secretKey: id.nsec,
+      once: true,
+    });
+    while (!relay.authed.has(id.pubkey) || relay.subscribers.size < 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    relay.forceCloseSubscribers();
+    await assert.rejects(listenPromise, /relay closed connection before delivering events/);
   });
 });

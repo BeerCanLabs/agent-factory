@@ -94,7 +94,7 @@ Any tool-capable assistant can onboard itself in four commands using [`scripts/b
    curl -fsS -X PUT "https://factory.example.com/api/v1/identity-links/buzz/<EXTERNAL_AGENT_NPUB>" \
      -H "Authorization: Bearer <ADMIN_TOKEN>" \
      -H "Content-Type: application/json" \
-     -d '{ "actor": "agent:<EXTERNAL_AGENT_ID>", "name": "<Display Name>" }'
+     -d '{ "actor": "agent:<EXTERNAL_AGENT_ID>", "name": "<Display Name>", "roles": ["operator"] }'
    ```
 
    > [!IMPORTANT]
@@ -190,4 +190,4 @@ Once your Buzz relay and Factory landing zone are deployed, run this end-to-end 
 - [ ] **Loop cap & `!stop`:**
   - Confirm `!stop` halts agent wakes in the thread and a normal human message resumes them.
 - [ ] **Ledger & secret audit (S1 / E3):**
-  - Inspect `GET https://factory.example.com/api/v1/ledger` (or WORM checkpoint): confirm `BUZZ_KEY_PROVISIONED`, `IDENTITY_LINKED`, `BUZZ_EVENT_SIGNED`, `RUN_STARTED`, `RESUME`, `RUN_READY`, and `EGRESS_BUZZ_PUBLISH` rows exist with **zero** `nsec` values, **zero** bearer/run tokens, and **zero** raw prompt or message bodies.
+  - Inspect `GET https://factory.example.com/api/v1/ledger` (or WORM checkpoint): confirm `BUZZ_KEY_PROVISIONED`, `IDENTITY_LINKED`, `BUZZ_EVENT_SIGNED`, `RUN_QUEUED`, `RUN_STARTED`, `RUN_READY`, `EGRESS_BUZZ_PUBLISH`, and `RUN_DONE` rows exist with **zero** `nsec` values, **zero** bearer/run tokens, and **zero** raw prompt or message bodies.

@@ -234,6 +234,7 @@ async function startClosedMockRelay() {
     wsUrl,
     members,
     roomMembers,
+    subscribers,
     chatEvents,
     presenceEvents,
     joinEvents,
@@ -395,8 +396,8 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
           timestamp: new Date().toISOString(),
           agentId,
           runId,
-          type: 'lifecycle',
-          action: mode === 'wake' ? 'RESUME' : 'CONVERSATION_HANDOFF',
+          type: 'action',
+          action: mode === 'wake' ? 'RUN_QUEUED' : 'CONVERSATION_HANDOFF',
           actor: resolvedActor ?? principal.actor,
           payloadSha256: payloadHash({ mode, requestedBy }),
         });
@@ -405,7 +406,7 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
             timestamp: new Date().toISOString(),
             agentId,
             runId,
-            type: 'lifecycle',
+            type: 'action',
             action: 'RUN_STARTED',
             actor: resolvedActor ?? principal.actor,
             payloadSha256: payloadHash({ runId, agentId }),
@@ -416,7 +417,7 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
             timestamp: new Date().toISOString(),
             agentId,
             runId,
-            type: 'lifecycle',
+            type: 'action',
             action: 'RUN_READY',
             actor: 'service:control-plane',
             payloadSha256: payloadHash({ runId, agentId }),
@@ -602,7 +603,7 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       secretKey: extPeer.nsec,
       once: true,
     });
-    await sleep(30);
+    await waitFor(() => relay.subscribers.size >= 2, 'ext-peer REQ subscribed');
 
     // agent-b replies via gatekeeper-egress (hop=2) mentioning ext-peer
     const egress2 = await callEgressBuzz(wake2.runToken, {
@@ -664,6 +665,7 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
     assert.equal(egressOverCap.body.error, 'a2a_hop_cap_exceeded');
 
     // External bot attempts another hop in the same thread addressing @agent-b
+    const capLogBase1 = headLogs.length;
     await buzzCli.publishGroupMessage({
       relayWsUrl: relay.wsUrl,
       groupId: GROUP_ID,
@@ -678,13 +680,14 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
 
     await waitFor(
       () =>
-        relay.chatEvents.some((ev) => parseA2ATag(ev.tags)?.senderKind === 'system-notice'),
-      'single system-notice loop-cap message posted to room',
+        relay.chatEvents.some((ev) => parseA2ATag(ev.tags)?.senderKind === 'system-notice') &&
+        headLogs.slice(capLogBase1).some((l) => l.includes('a2a_hop_cap_reached')),
+      'single system-notice loop-cap message posted and logged',
     );
-    await sleep(60);
     assert.equal(wakes.length, 3, 'hop 4 and system-notice must not wake any agent');
 
     // Another bot message in the same capped thread must not emit a second system-notice or wake
+    const capLogBase2 = headLogs.length;
     await buzzCli.publishGroupMessage({
       relayWsUrl: relay.wsUrl,
       groupId: GROUP_ID,
@@ -696,7 +699,10 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       hop: 5,
       senderKind: 'agent',
     });
-    await sleep(60);
+    await waitFor(
+      () => headLogs.slice(capLogBase2).some((l) => l.includes('a2a_hop_cap_reached')),
+      'second over-cap message evaluated and ignored',
+    );
     const notices = relay.chatEvents.filter((ev) => parseA2ATag(ev.tags)?.senderKind === 'system-notice');
     assert.equal(notices.length, 1, 'only ONE system-notice cap message per capped thread');
     assert.equal(wakes.length, 3);
@@ -724,6 +730,7 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
     // Unlinked relay member cannot wake any Factory agent (closed identity-link allowlist)
     const unlinkedPeer = buzzCli.generateIdentity();
     relay.admitToRoom(unlinkedPeer.pubkey, GROUP_ID);
+    const unlinkedLogBase = headLogs.length;
     await buzzCli.publishGroupMessage({
       relayWsUrl: relay.wsUrl,
       groupId: GROUP_ID,
@@ -734,10 +741,14 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       hop: 0,
       senderKind: 'agent',
     });
-    await sleep(60);
+    await waitFor(
+      () => headLogs.slice(unlinkedLogBase).some((l) => l.includes('unlinked_sender')),
+      'unlinked sender dropped by head',
+    );
     assert.equal(wakes.length, 4, 'unlinked sender must not wake any agent');
 
     // Human !stop pauses the thread so subsequent agent messages are ignored until a human resumes
+    const stopLogBase = headLogs.length;
     await buzzCli.publishGroupMessage({
       relayWsUrl: relay.wsUrl,
       groupId: GROUP_ID,
@@ -748,7 +759,11 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       hop: 0,
       senderKind: 'human',
     });
-    await sleep(40);
+    await waitFor(
+      () => headLogs.slice(stopLogBase).some((l) => l.includes('human stop command')),
+      'head observed !stop command',
+    );
+    const pausedLogBase = headLogs.length;
     await buzzCli.publishGroupMessage({
       relayWsUrl: relay.wsUrl,
       groupId: GROUP_ID,
@@ -759,7 +774,10 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       hop: 1,
       senderKind: 'agent',
     });
-    await sleep(60);
+    await waitFor(
+      () => headLogs.slice(pausedLogBase).some((l) => l.includes('human_stopped')),
+      'post-!stop message ignored due to human_stopped',
+    );
     assert.equal(wakes.length, 4, 'thread remains paused after !stop');
 
     // 8. Flow 4: Full ledger & log security audit (S1 + E3)
@@ -770,7 +788,7 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       'IDENTITY_LINKED',
       'BUZZ_EVENT_SIGNED',
       'RUN_STARTED',
-      'RESUME',
+      'RUN_QUEUED',
       'RUN_READY',
       'EGRESS_BUZZ_PUBLISH',
     ]) {

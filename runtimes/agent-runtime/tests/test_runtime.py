@@ -69,6 +69,8 @@ class FakeFactory:
                     return self._send(200, {"id": f"10{recipient[-16:]}" if str(recipient).isdigit() else "101"})
                 if path.startswith("/discord/channels/") and path.endswith("/messages"):
                     return self._send(200, {"id": "m1"})
+                if path == "/buzz/publish":
+                    return self._send(200, {"ok": True, "id": "b1", "groupId": (body or {}).get("groupId"), "hop": (body or {}).get("hop", 1)})
                 if path == f"/api/v1/runs/{RUN}/mailbox":
                     if outer.mailbox:
                         item = outer.mailbox.pop(0)
@@ -91,7 +93,14 @@ class FakeFactory:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def env(self):
-        return {"FACTORY_URL": self.url, "FACTORY_RUN_ID": RUN, "FACTORY_RUN_TOKEN": TOKEN, "FACTORY_MODEL_BASE_URL": f"{self.url}/models/v1", "DISCORD_BASE_URL": f"{self.url}/discord"}
+        return {
+            "FACTORY_URL": self.url,
+            "FACTORY_RUN_ID": RUN,
+            "FACTORY_RUN_TOKEN": TOKEN,
+            "FACTORY_MODEL_BASE_URL": f"{self.url}/models/v1",
+            "DISCORD_BASE_URL": f"{self.url}/discord",
+            "BUZZ_BASE_URL": f"{self.url}/buzz",
+        }
 
     def stop(self):
         self.server.shutdown()
@@ -242,6 +251,28 @@ class TestLoop(Base):
         posts = [r for r in fake.requests if r[1] == "/discord/channels/123/messages"]
         self.assertEqual(posts[0][2], {"content": "ok"})
         self.assertFalse([r for r in fake.requests if r[1].endswith("/reply")])
+
+    def test_buzz_replies_route_through_egress_with_thread_hop_and_mentions(self):
+        peer_npub = "npub1" + ("q" * 58)
+        msg_id = "d" * 64
+        root_id = "e" * 64
+        _, fake, _ = self.wake(
+            PA,
+            [turn("hi buzz", reply={"channel": "buzz", "channelId": "room-ops", "threadId": root_id, "messageId": msg_id, "hop": 0})],
+            lambda m, t: {"role": "assistant", "content": f"hello {peer_npub}"},
+        )
+        posts = [r for r in fake.requests if r[1] == "/buzz/publish"]
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(
+            posts[0][2],
+            {"groupId": "room-ops", "content": f"hello {peer_npub}", "hop": 1, "threadId": root_id, "replyTo": msg_id, "mentions": [peer_npub]},
+        )
+        self.assertFalse([r for r in fake.requests if r[1].endswith("/reply")])
+        f_no_buzz = Factory({**fake.env(), "BUZZ_BASE_URL": ""})
+        with self.assertRaises(FactoryError):
+            f_no_buzz.reply_buzz("room-ops", "hi")
+        with self.assertRaises(FactoryError):
+            Factory(fake.env()).reply_buzz("bad/room!", "hi")
 
     def test_a_model_failure_is_a_failed_run_not_a_silent_success(self):
         fake = FakeFactory(PA, [turn("hi")])

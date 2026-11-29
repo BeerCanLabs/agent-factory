@@ -2264,12 +2264,25 @@ function rememberConsoleTurn(state: FactoryState, turnId: string, agentId: strin
 }
 
 /**
- * AM2: where a turn's reply goes. A Discord message is answered in its channel; a person conversing directly is answered
+ * AM2: where a turn's reply goes. A Discord or Buzz message is answered in its channel; a person conversing directly is answered
  * in the console. Anything else (another ingress) names no address yet.
  */
-function replyAddress(isIngress: boolean, caller: AuthenticatedCaller | undefined, input: Record<string, unknown>): { channel: string; channelId?: string } | undefined {
+function replyAddress(
+  isIngress: boolean,
+  caller: AuthenticatedCaller | undefined,
+  input: Record<string, unknown>,
+): { channel: string; channelId?: string; threadId?: string; messageId?: string; hop?: number } | undefined {
   if (!isIngress) return { channel: 'console' };
   if (caller?.provider === 'discord' && typeof input.channelId === 'string' && /^\d{1,32}$/.test(input.channelId)) return { channel: 'discord', channelId: input.channelId };
+  if (caller?.provider === 'buzz' && typeof input.channelId === 'string' && /^[\w.'-]{1,128}$/.test(input.channelId)) {
+    return {
+      channel: 'buzz',
+      channelId: input.channelId,
+      ...(typeof input.threadId === 'string' && /^[0-9a-f]{64}$/i.test(input.threadId) ? { threadId: input.threadId.toLowerCase() } : {}),
+      ...(typeof input.messageId === 'string' && /^[0-9a-f]{64}$/i.test(input.messageId) ? { messageId: input.messageId.toLowerCase() } : {}),
+      ...(typeof input.hop === 'number' && Number.isInteger(input.hop) && input.hop >= 0 ? { hop: input.hop } : {}),
+    };
+  }
   return undefined;
 }
 

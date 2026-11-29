@@ -106,9 +106,10 @@ export async function handleBuzz(state: FactoryState, req: http.IncomingMessage,
     const actor = parseActor(`agent:${agentId}`);
     if (!actor) return json(res, 400, { error: 'invalid_agent_id' }), true;
     const key = await getBuzzSigner(state).provisionHosted({ actor: admin.actor, roles: [BUZZ_SIGNER_ROLES[0]] }, agentId);
-    const held = store.resolve('buzz', key.pubkey);
-    if (held && held !== actor) return json(res, 409, { error: 'buzz_identity_conflict', message: 'this pubkey is already linked to another principal' }), true;
-    const { changed } = store.link('buzz', key.pubkey, actor, admin.actor, { name: agentId });
+    const existingLink = store.resolveLink('buzz', key.pubkey);
+    if (existingLink && existingLink.actor !== actor) return json(res, 409, { error: 'buzz_identity_conflict', message: 'this pubkey is already linked to another principal' }), true;
+    const roles = existingLink ? existingLink.roles : (['operator'] as const);
+    const { changed } = store.link('buzz', key.pubkey, actor, admin.actor, { name: agentId, ...(roles ? { roles: [...roles] } : {}) });
     if (changed) {
       await state.ledger.append({
         timestamp: new Date().toISOString(),

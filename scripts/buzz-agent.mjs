@@ -15,11 +15,13 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { bech32 } from '@scure/base';
 import { WebSocket } from 'ws';
 
-const HEX64 = /^[0-9a-f]{64}$/i;
-const HEX128 = /^[0-9a-f]{128}$/i;
+const HEX64 = /^[0-9a-f]{64}$/;
+const HEX64_ANYCASE = /^[0-9a-f]{64}$/i;
+const HEX128 = /^[0-9a-f]{128}$/;
 const GROUP_ID = /^[\w.'-]{1,128}$/;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const AUTH_GRACE_MS = 150;
+const MAX_SEEN = 5000;
 
 /** Computes the canonical NIP-01 event id (sha256 of serialized `[0, pubkey, created_at, kind, tags, content]`). */
 export function nostrEventId(event) {
@@ -53,7 +55,7 @@ export function decodeKey(input) {
   }
   const s = input.trim();
   let secretKey;
-  if (HEX64.test(s)) {
+  if (HEX64_ANYCASE.test(s)) {
     secretKey = hexToBytes(s.toLowerCase());
   } else if (/^nsec1/i.test(s)) {
     if (s !== s.toLowerCase() && s !== s.toUpperCase()) {
@@ -83,7 +85,7 @@ export function decodeKey(input) {
 export function normalizePubkey(input) {
   if (typeof input !== 'string') throw new Error('pubkey must be a string');
   const s = input.trim();
-  if (HEX64.test(s)) return s.toLowerCase();
+  if (HEX64_ANYCASE.test(s)) return s.toLowerCase();
   if (/^npub1/i.test(s)) {
     if (s !== s.toLowerCase() && s !== s.toUpperCase()) {
       throw new Error('mixed-case bech32 npub is invalid');
@@ -234,6 +236,7 @@ async function publishWithNip42({ relayWsUrl, eventTemplate, secretKey, timeoutM
     const sock = new WebSocket(wsUrl, { handshakeTimeout: timeoutMs });
     let settled = false;
     let authSeen = false;
+    let authCompleted = false;
     let pendingAuthId;
     let eventSent = false;
     let authGrace;
@@ -242,8 +245,10 @@ async function publishWithNip42({ relayWsUrl, eventTemplate, secretKey, timeoutM
       clearTimeout(timer);
       if (authGrace) clearTimeout(authGrace);
       try {
-        if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
+        if (sock.readyState === WebSocket.OPEN) {
           sock.close();
+        } else if (sock.readyState === WebSocket.CONNECTING) {
+          sock.terminate();
         }
       } catch {
         sock.terminate();
@@ -326,13 +331,14 @@ async function publishWithNip42({ relayWsUrl, eventTemplate, secretKey, timeoutM
             fail(new Error(`NIP-42 AUTH rejected: ${message || 'unauthorized'}`));
             return;
           }
+          authCompleted = true;
           sendEvent();
           return;
         }
         if (id === event.id) {
           if (ok) {
             succeed({ ok: true, id: event.id, pubkey: event.pubkey, event, message });
-          } else if (message.startsWith('auth-required') && pendingAuthId) {
+          } else if (message.startsWith('auth-required') && !authCompleted) {
             eventSent = false;
           } else {
             fail(new Error(`relay rejected event: ${message || 'rejected'}`));
@@ -438,8 +444,12 @@ export async function listenGroup({
   timeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
   assertGroupId(groupId);
+  if (since !== undefined && (!Number.isInteger(since) || since < 0)) {
+    throw new Error(`since must be a non-negative integer (got ${String(since)})`);
+  }
   const wsUrl = normalizeWsUrl(relayWsUrl);
   const { secretKey: sk } = secretKey instanceof Uint8Array ? { secretKey } : decodeKey(secretKey);
+  if (signal?.aborted) return [];
   const subId = `buzz-agent-${Math.random().toString(36).slice(2, 10)}`;
   const effectiveSince = since ?? Math.floor(Date.now() / 1000) - 60;
 
@@ -449,6 +459,7 @@ export async function listenGroup({
     const seen = new Set();
     let settled = false;
     let authSeen = false;
+    let authCompleted = false;
     let pendingAuthId;
     let subscribed = false;
     let authGrace;
@@ -463,7 +474,7 @@ export async function listenGroup({
           sock.send(JSON.stringify(['CLOSE', subId]));
           sock.close();
         } else if (sock.readyState === WebSocket.CONNECTING) {
-          sock.close();
+          sock.terminate();
         }
       } catch {
         sock.terminate();
@@ -479,10 +490,7 @@ export async function listenGroup({
     };
 
     const onAbort = () => finish();
-    if (signal) {
-      if (signal.aborted) return void finish();
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     const sendReq = () => {
       if (settled || subscribed || sock.readyState !== WebSocket.OPEN) return;
@@ -544,13 +552,14 @@ export async function listenGroup({
           finish(new Error(`NIP-42 AUTH rejected: ${typeof frame[3] === 'string' ? frame[3] : 'unauthorized'}`));
           return;
         }
+        authCompleted = true;
         sendReq();
         return;
       }
 
       if (frame[0] === 'CLOSED' && frame[1] === subId) {
         const msg = typeof frame[2] === 'string' ? frame[2] : 'subscription closed';
-        if (msg.startsWith('auth-required') && pendingAuthId) {
+        if (msg.startsWith('auth-required') && !authCompleted) {
           subscribed = false;
           return;
         }
@@ -566,7 +575,8 @@ export async function listenGroup({
         if (h !== groupId) return;
         if (seen.has(ev.id)) return;
         seen.add(ev.id);
-        received.push(ev);
+        if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value);
+        if (once || !onEvent) received.push(ev);
         onEvent?.(ev);
         if (once) finish();
       }
@@ -574,7 +584,12 @@ export async function listenGroup({
 
     sock.on('error', (err) => finish(err));
     sock.on('close', () => {
-      if (!settled) finish();
+      if (settled) return;
+      if (signal?.aborted || (subscribed && !once)) {
+        finish();
+      } else {
+        finish(new Error('relay closed connection before delivering events'));
+      }
     });
   });
 }
@@ -584,18 +599,25 @@ function parseFlags(args) {
   const flags = { mentions: [] };
   for (let i = 0; i < args.length; i += 1) {
     const a = args[i];
+    const nextVal = () => {
+      if (i + 1 >= args.length || args[i + 1].startsWith('--') || args[i + 1] === '') {
+        throw new Error(`missing value for ${a}`);
+      }
+      i += 1;
+      return args[i];
+    };
     if (a === '--once') flags.once = true;
     else if (a === '--show-nsec') flags.showNsec = true;
     else if (a === '--env') flags.env = true;
-    else if (a === '--out') flags.out = args[++i];
-    else if (a === '--reply') flags.reply = args[++i];
-    else if (a === '--thread') flags.thread = args[++i];
-    else if (a === '--hop') flags.hop = args[++i];
-    else if (a === '--task') flags.task = args[++i];
-    else if (a === '--since') flags.since = args[++i];
+    else if (a === '--out') flags.out = nextVal();
+    else if (a === '--reply') flags.reply = nextVal();
+    else if (a === '--thread') flags.thread = nextVal();
+    else if (a === '--hop') flags.hop = nextVal();
+    else if (a === '--task') flags.task = nextVal();
+    else if (a === '--since') flags.since = nextVal();
     else if (a === '--mention') {
-      const val = args[++i];
-      if (val) flags.mentions.push(...val.split(',').map((s) => s.trim()).filter(Boolean));
+      const val = nextVal();
+      flags.mentions.push(...val.split(',').map((s) => s.trim()).filter(Boolean));
     } else if (a === '--help' || a === '-h') {
       flags.help = true;
     } else if (a.startsWith('--')) {
@@ -681,6 +703,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     if (!relayWsUrl || !groupId || !text) {
       throw new Error('usage: say <relay-ws-url> <group-id> <text> [--reply <id>] [--thread <rootId>] [--mention <npubOrHex>] [--hop <n>]');
     }
+    if (flags.hop !== undefined && !/^\d+$/.test(flags.hop)) {
+      throw new Error(`hop must be a non-negative integer (got ${flags.hop})`);
+    }
     const hop = flags.hop !== undefined ? Number(flags.hop) : 0;
     const out = await publishGroupMessage({
       relayWsUrl,
@@ -700,6 +725,9 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (cmd === 'listen') {
     const [relayWsUrl, groupId] = positionals;
     if (!relayWsUrl || !groupId) throw new Error('usage: listen <relay-ws-url> <group-id> [--once]');
+    if (flags.since !== undefined && !/^\d+$/.test(flags.since)) {
+      throw new Error(`since must be a non-negative integer (got ${flags.since})`);
+    }
     const since = flags.since !== undefined ? Number(flags.since) : undefined;
     const ac = new AbortController();
     const onSigint = () => ac.abort();
