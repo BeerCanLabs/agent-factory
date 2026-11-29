@@ -4,11 +4,29 @@ import {
   FACTORY_SCOPES,
   JWKS_CACHE_CONTROL,
   generateEphemeralAsKey,
+  missingDurableAsKeyError,
   publicJwksOf,
   stripTrailingSlash,
   type AsKeySet,
 } from '@beercanlabs/factory-auth';
 import { json, type FactoryState } from './app.js';
+
+export const EPHEMERAL_AS_KEY_WARNING =
+  'FACTORY_AS_SIGNING_KEY is unset; using an ephemeral ES256 key. /jwks will change on every process start. Set FACTORY_AS_SIGNING_KEY or FACTORY_AS_SIGNING_KEY_SECRET for a durable issuer key.';
+
+/** Log either the prod missing-durable-key error or the non-prod ephemeral warning, never both. */
+export function logAsKeyStartupNotice(
+  env: NodeJS.ProcessEnv,
+  asKeys: AsKeySet,
+  logger: Pick<Console, 'warn' | 'error'> = console,
+): void {
+  const missingDurableKey = missingDurableAsKeyError(env, asKeys);
+  if (missingDurableKey) {
+    logger.error(`[control-plane] ${missingDurableKey}`);
+  } else if (asKeys.ephemeral) {
+    logger.warn(EPHEMERAL_AS_KEY_WARNING);
+  }
+}
 
 
 function originOf(req?: http.IncomingMessage): string | undefined {

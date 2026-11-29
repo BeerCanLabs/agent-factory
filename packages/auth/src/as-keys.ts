@@ -194,7 +194,7 @@ const PROD_SECRETS_PREFIX = /^factory\/prod\//;
 export function missingDurableAsKeyError(env: NodeJS.ProcessEnv, asKeys: AsKeySet): string | undefined {
   if (!asKeys.ephemeral) return undefined;
   if (!PROD_SECRETS_PREFIX.test(env.FACTORY_SECRETS_AWS_PREFIX ?? '')) return undefined;
-  return 'FACTORY_AS_SIGNING_KEY is unset in prod: using an ephemeral ES256 key, /jwks rotates on every restart and connectors must reconnect. Set FACTORY_AS_SIGNING_KEY_SECRET to factory/prod/FACTORY_AS_SIGNING_KEY.';
+  return 'FACTORY_AS_SIGNING_KEY is unset in prod: using an ephemeral ES256 key, /jwks rotates on every restart and connectors must reconnect. Set FACTORY_AS_SIGNING_KEY_SECRET to FACTORY_AS_SIGNING_KEY.';
 }
 
 export function parseIssuerAliases(value: string | undefined): string[] {

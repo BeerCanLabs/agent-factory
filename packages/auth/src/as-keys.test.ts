@@ -186,10 +186,10 @@ describe('AS signing keys (front-door Phase 1 Slice 1)', () => {
     assert.equal(missingDurableAsKeyError({ FACTORY_SECRETS_AWS_PREFIX: 'factory/prod/' }, before), undefined);
 
     const ephemeral = await loadAsKeySet({ allowEphemeral: true });
-    assert.match(
-      missingDurableAsKeyError({ FACTORY_SECRETS_AWS_PREFIX: 'factory/prod/' }, ephemeral) ?? '',
-      /FACTORY_AS_SIGNING_KEY is unset in prod/,
-    );
+    const prodError = missingDurableAsKeyError({ FACTORY_SECRETS_AWS_PREFIX: 'factory/prod/' }, ephemeral) ?? '';
+    assert.match(prodError, /FACTORY_AS_SIGNING_KEY is unset in prod/);
+    assert.match(prodError, /Set FACTORY_AS_SIGNING_KEY_SECRET to FACTORY_AS_SIGNING_KEY\./);
+    assert.equal(prodError.includes('factory/prod/FACTORY_AS_SIGNING_KEY'), false);
     assert.equal(missingDurableAsKeyError({ FACTORY_SECRETS_AWS_PREFIX: 'factory/dev/' }, ephemeral), undefined);
   });
 });
