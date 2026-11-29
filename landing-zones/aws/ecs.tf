@@ -45,8 +45,8 @@ resource "aws_ecs_task_definition" "control_plane" {
   family                   = "${local.name}-control-plane"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "512"
-  memory                   = "1024"
+  cpu                      = tostring(var.control_plane_cpu)
+  memory                   = tostring(var.control_plane_memory)
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.control_plane.arn
 
