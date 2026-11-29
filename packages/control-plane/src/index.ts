@@ -27,7 +27,7 @@ import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercan
 import { isServiceTier } from '@beercanlabs/factory-executive';
 import { IdpConfigStore, type IdpConfigDoc } from './idp-config.js';
 import { McpOAuthStore, type McpOAuthDoc } from './mcp-oauth.js';
-import { SessionStore, type SessionsDoc } from './login.js';
+import { SessionStore, parseLoginAllowedOrigins, type SessionsDoc } from './login.js';
 import { RevocationSet, type RevocationDoc } from './revocation-set.js';
 import { LegacyCredentialUse } from './legacy-credential-use.js';
 import { bootstrapAdmin, drainRecoveryOutbox, type RecoveryOutboxDoc } from './recover.js';
@@ -343,6 +343,7 @@ const state: FactoryState = {
   callbacks: callbackPolicyFromEnv(),
   publicBaseUrl: process.env.FACTORY_PUBLIC_BASE_URL || undefined,
   loginBaseUrl: process.env.FACTORY_LOGIN_BASE_URL || undefined,
+  loginAllowedOrigins: parseLoginAllowedOrigins(process.env.FACTORY_LOGIN_ALLOWED_ORIGINS),
   asIssuer: process.env.FACTORY_AS_ISSUER || undefined,
   asIssuerAliases: parseIssuerAliases(process.env.FACTORY_AS_ISSUER_ALIASES),
   asKeys,

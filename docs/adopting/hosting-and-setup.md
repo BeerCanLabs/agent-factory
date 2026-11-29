@@ -126,6 +126,8 @@ The factory public URL (`factory_public_base_url` / the ALB certificate’s name
 
 **Status: needs the factory team** plus the person who can change the org’s DNS.
 
+**Sign-in hosts.** A sign-in finishes on the host it started on, so the OAuth state cookie, the IdP callback and the session share one host. List every host people sign in on (for example `https://factory.example.com` and `https://auth.example.com`) in `factory_login_allowed_origins` (`FACTORY_LOGIN_ALLOWED_ORIGINS`), and register `<host>/api/v1/auth/<idp>/callback` as a redirect URI at each identity provider (Google OAuth client; the Cloudflare Access SaaS OIDC app). A host that is not listed falls back to `factory_login_base_url`.
+
 ### 5.2 Cloudflare Access (the usual front door)
 
 `landing-zones/aws/cloudflare.tf` implements the Design Authority front door when `cloudflare_zone_id` is set:

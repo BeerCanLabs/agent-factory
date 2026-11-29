@@ -296,6 +296,8 @@ export type FactoryState = {
   publicBaseUrl?: string;
   /** S12: origin for sign-in callbacks when people browse a different host than publicBaseUrl (the console). */
   loginBaseUrl?: string;
+  /** Extra origins a sign-in may start and finish on (`https://factory.<domain>`, `https://auth.<domain>`), so the OAuth state cookie, the IdP callback and the session share the host people browse. Each must be registered at the IdP. */
+  loginAllowedOrigins?: string[];
   /** Front-door Phase 1: primary AS issuer (`https://auth.<domain>`). */
   asIssuer?: string;
   /** Front-door Phase 1: alias issuers (e.g. `https://factory-dashboard.<domain>`) until Phase 3. */
