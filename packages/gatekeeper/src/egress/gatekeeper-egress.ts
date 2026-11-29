@@ -9,7 +9,7 @@ import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, offeredModels, resolveProviderSecret, usageFromJson, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
@@ -2477,6 +2477,79 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           console.error(`[gatekeeper-egress] subscription discovery: ${err instanceof Error ? redactSecrets(err.message, secretValues) : 'failed'}`);
           return send(res, 502, { error: 'discovery_failed' });
         }
+      }
+
+      if (url.split('?')[0] === '/internal/model-probe' && req.method === 'POST') {
+        if (!opts.serviceToken) return send(res, 404, { error: 'not_found' });
+        const presented = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+        const a = Buffer.from(presented);
+        const b = Buffer.from(opts.serviceToken);
+        if (a.length !== b.length || !timingSafeEqual(a, b)) return send(res, 401, { error: 'unauthorized' });
+        const raw = await new Promise<Buffer>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          let n = 0;
+          req.on('data', (c: Buffer) => {
+            n += c.length;
+            if (n > 16 * 1024) reject(new Error('too_large'));
+            else chunks.push(c);
+          });
+          req.on('end', () => resolve(Buffer.concat(chunks)));
+          req.on('error', reject);
+        }).catch(() => undefined);
+        if (!raw) return send(res, 413, { error: 'body_too_large' });
+        const body = tryJson(raw) as { model?: unknown; kind?: unknown; max_tokens?: unknown; prompt?: unknown } | undefined;
+        const model = typeof body?.model === 'string' ? body.model.trim() : '';
+        if (!model) return send(res, 400, { error: 'invalid_request', message: 'model is required' });
+        if (body?.kind !== undefined && body.kind !== 'json' && body.kind !== 'long') {
+          return send(res, 400, { error: 'invalid_request', message: 'kind must be json or long' });
+        }
+        const kind = body?.kind === 'long' ? 'long' : 'json';
+        const caps = modelCapabilities(model);
+        if (caps.kind !== 'chat') return send(res, 400, { error: 'not_a_chat_model', message: `${model} is a ${caps.kind} generator, not a chat model` });
+        await ensureCatalog();
+        const entry = findModel(activeCatalog, model);
+        if (!entry) return send(res, 404, { error: 'unknown_model', message: `no admitted model "${model}"` });
+        const prompt =
+          typeof body?.prompt === 'string' && body.prompt.trim()
+            ? body.prompt
+            : kind === 'long'
+              ? LONG_PROBE_PROMPT
+              : JSON_PROBE_PROMPT;
+        const maxTokens = typeof body?.max_tokens === 'number' && Number.isFinite(body.max_tokens) ? Math.floor(body.max_tokens) : undefined;
+        const started = Date.now();
+        const done = await complete({
+          entry,
+          adapters: adaptersFor(entry),
+          body: {
+            model,
+            messages: [{ role: 'user', content: prompt }],
+            ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+            ...(kind === 'json' ? { response_format: { type: 'json_object' } } : {}),
+          },
+        });
+        if (!done.ok) {
+          if (done.kind === 'refused') return send(res, done.status, { error: done.code, detail: done.detail });
+          return send(res, done.error.status, { error: done.error.code, message: done.error.message });
+        }
+        return send(res, 200, {
+          ok: true,
+          model,
+          kind,
+          content: done.result.content,
+          ...(done.result.reasoning ? { reasoning: done.result.reasoning } : {}),
+          finishReason: done.result.finishReason,
+          usage: done.result.usage,
+          maxTokens: done.request.maxTokens,
+          capabilities: {
+            kind: caps.kind,
+            maxOutputTokens: caps.maxOutputTokens,
+            maxOutputTokensCap: caps.maxOutputTokensCap,
+            jsonMode: caps.jsonMode,
+            vision: caps.vision,
+            reasoning: caps.reasoning,
+          },
+          elapsedMs: Date.now() - started,
+        });
       }
 
       if (url === '/healthz') {

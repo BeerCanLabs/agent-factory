@@ -890,7 +890,10 @@ describe('model capability profile (GAP-175, M1, M3)', () => {
       ['meta.llama3-70b-instruct-v1:0', true, true],
     ];
     for (const [id, sampling, forcedToolChoice] of table) {
-      assert.deepEqual(modelCapabilities(id), { sampling, forcedToolChoice }, id);
+      const caps = modelCapabilities(id);
+      assert.equal(caps.sampling, sampling, id);
+      assert.equal(caps.forcedToolChoice, forcedToolChoice, id);
+
     }
   });
 

@@ -1,5 +1,6 @@
 import type { Price } from '@beercanlabs/factory-budget';
 import { awsCredentialsFromEnv, signV4, type AwsCredentials } from './sigv4.js';
+import { applyMaxTokens, modelCapabilities, type ModelCapabilities } from './capabilities.js';
 
 /**
  * Factory model API (DESIGN_AUTHORITY §6.9 M1–M3): agents send OpenAI Chat Completions requests
@@ -129,9 +130,13 @@ function geminiThoughtSignature(calls: ToolCall[], i: number, hasPriorCall = fal
  * One message of the factory model API (OpenAI Chat Completions, §6.9 M1). An assistant turn may carry the tool calls
  * the model made; a `tool` message returns one call's result (GAP-173).
  */
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+export type MessageContent = string | ContentPart[];
 export type ChatMessage =
-  | { role: 'system' | 'user'; content: string }
-  | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
+  | { role: 'system' | 'user'; content: MessageContent }
+  | { role: 'assistant'; content: MessageContent; toolCalls?: ToolCall[] }
   | { role: 'tool'; content: string; toolCallId: string };
 export type ChatRequest = {
   messages: ChatMessage[];
@@ -141,14 +146,69 @@ export type ChatRequest = {
   stop?: string[];
   tools?: unknown[];
   tool_choice?: unknown;
+  /** Ask the model for a JSON object (native mode when the model has one, otherwise prompt + extract). */
+  responseFormat?: 'json' | 'text';
 };
 export type ChatResult = {
   content: string;
+  /** Provider reasoning / thinking, isolated from `content` so a reasoning-only reply is never silently empty. */
+  reasoning?: string;
   /** OpenAI finish_reason: stop | length | content_filter | tool_calls */
   finishReason: string;
   usage: { input: number; output: number } | null;
   toolCalls?: ToolCall[];
 };
+
+/** Visible text of a message, ignoring image parts. */
+export function asText(content: MessageContent | null | undefined): string {
+  if (content == null) return '';
+  if (typeof content === 'string') return content;
+  return content.filter((p): p is { type: 'text'; text: string } => p.type === 'text').map((p) => p.text).join('');
+}
+
+function parseUserContent(content: unknown): MessageContent | undefined {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return undefined;
+  const parts: ContentPart[] = [];
+  for (const raw of content) {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const p = raw as Record<string, unknown>;
+    if (p.type === 'text' && typeof p.text === 'string') parts.push({ type: 'text', text: p.text });
+    else if (p.type === 'image_url') {
+      const src = p.image_url;
+      const url = typeof src === 'string' ? src : src && typeof src === 'object' && typeof (src as { url?: unknown }).url === 'string' ? (src as { url: string }).url : undefined;
+      if (!url) return undefined;
+      parts.push({ type: 'image_url', image_url: { url } });
+    } else return undefined;
+  }
+  if (parts.length === 0) return '';
+  if (parts.every((p) => p.type === 'text')) return parts.map((p) => (p.type === 'text' ? p.text : '')).join('');
+  return parts;
+}
+
+function dataUrlParts(url: string): { mime: string; data: string; format: 'png' | 'jpeg' | 'gif' | 'webp' } | undefined {
+  const m = /^data:(image\/(png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/i.exec(url);
+  if (!m) return undefined;
+  const mime = m[1].toLowerCase().replace('image/jpg', 'image/jpeg');
+  const format = (mime === 'image/jpeg' ? 'jpeg' : mime.slice('image/'.length)) as 'png' | 'jpeg' | 'gif' | 'webp';
+  return { mime, data: m[3], format };
+}
+
+/** OpenAI-format content for a turn: image parts only when the model accepts vision, otherwise a short text note. */
+export function toProviderContent(content: MessageContent, vision: boolean): string | ContentPart[] {
+  if (typeof content === 'string') return content;
+  if (vision) return content;
+  const bits: string[] = [];
+  let noted = false;
+  for (const p of content) {
+    if (p.type === 'text' && p.text) bits.push(p.text);
+    else if (p.type === 'image_url' && !noted) {
+      bits.push('[image attached]');
+      noted = true;
+    }
+  }
+  return bits.join('\n') || '[image attached]';
+}
 
 /** Upstream failure with the status the agent should see. `message` must not carry credentials. */
 export class ModelUpstreamError extends Error {
@@ -241,8 +301,12 @@ export function parseChatRequest(body: Record<string, unknown>): { ok: true; req
       const content = m.content == null && toolCalls?.length ? '' : textContent(m.content);
       if (content === undefined) return { ok: false, error: 'unsupported_content' };
       messages.push({ role: 'assistant', content, ...(toolCalls?.length ? { toolCalls } : {}) });
-    } else if (role === 'system' || role === 'user') {
+    } else if (role === 'system') {
       const content = textContent(m.content);
+      if (content === undefined) return { ok: false, error: 'unsupported_content' };
+      messages.push({ role, content });
+    } else if (role === 'user') {
+      const content = parseUserContent(m.content);
       if (content === undefined) return { ok: false, error: 'unsupported_content' };
       messages.push({ role, content });
     } else return { ok: false, error: 'unsupported_role' };
@@ -256,11 +320,19 @@ export function parseChatRequest(body: Record<string, unknown>): { ok: true; req
     tools = body.tools;
   }
   const toolChoice = body.tool_choice;
+  let responseFormat: 'json' | 'text' | undefined;
+  const rf = body.response_format;
+  if (rf === 'json' || (rf && typeof rf === 'object' && !Array.isArray(rf) && ((rf as { type?: unknown }).type === 'json_object' || (rf as { type?: unknown }).type === 'json_schema'))) {
+    responseFormat = 'json';
+  } else if (rf === 'text' || (rf && typeof rf === 'object' && !Array.isArray(rf) && (rf as { type?: unknown }).type === 'text')) {
+    responseFormat = 'text';
+  }
   return {
     ok: true,
     req: {
       messages,
       ...(maxTokens !== undefined ? { maxTokens: Math.floor(maxTokens) } : {}),
+      ...(responseFormat ? { responseFormat } : {}),
       ...(num(body.temperature) !== undefined ? { temperature: num(body.temperature) } : {}),
       ...(num(body.top_p) !== undefined ? { topP: num(body.top_p) } : {}),
       ...(stop?.length ? { stop } : {}),
@@ -313,8 +385,9 @@ function toolArgs(tc: ToolCall): Record<string, unknown> {
  */
 export function toOpenAiMessages(
   messages: ChatMessage[],
-  opts: { googleThoughtSignatures?: boolean } = {},
+  opts: { googleThoughtSignatures?: boolean; vision?: boolean } = {},
 ): Array<Record<string, unknown>> {
+  const vision = opts.vision === true;
   return messages.map((m) => {
     if (m.role === 'tool') return { role: 'tool', tool_call_id: m.toolCallId, content: m.content };
     if (m.role === 'assistant' && m.toolCalls?.length) {
@@ -325,9 +398,9 @@ export function toOpenAiMessages(
         function: { name: tc.function.name, arguments: tc.function.arguments },
         ...(opts.googleThoughtSignatures ? withThoughtSignature(geminiThoughtSignature(calls, i)) : {}),
       }));
-      return { role: 'assistant', content: m.content || null, tool_calls };
+      return { role: 'assistant', content: asText(m.content) || null, tool_calls };
     }
-    return { role: m.role, content: m.content };
+    return { role: m.role, content: toProviderContent(m.content, vision && m.role === 'user') };
   });
 }
 
@@ -336,9 +409,24 @@ export function toOpenAiMessages(
 
 type ConverseBlock = {
   text?: string;
+  image?: { format: 'png' | 'jpeg' | 'gif' | 'webp'; source: { bytes: string } };
   toolUse?: { toolUseId: string; name: string; input: Record<string, unknown> };
   toolResult?: { toolUseId: string; content: Array<{ text: string }> };
 };
+
+function converseContentBlocks(content: MessageContent, vision: boolean): ConverseBlock[] {
+  if (typeof content === 'string') return content ? [{ text: content }] : [];
+  const blocks: ConverseBlock[] = [];
+  for (const part of content) {
+    if (part.type === 'text' && part.text) blocks.push({ text: part.text });
+    else if (part.type === 'image_url') {
+      const data = vision ? dataUrlParts(part.image_url.url) : undefined;
+      if (data) blocks.push({ image: { format: data.format, source: { bytes: data.data } } });
+      else blocks.push({ text: '[image attached]' });
+    }
+  }
+  return blocks;
+}
 type ConverseBody = {
   messages: Array<{ role: 'user' | 'assistant'; content: ConverseBlock[] }>;
   system?: Array<{ text: string }>;
@@ -358,53 +446,17 @@ type ConverseBody = {
   serviceTier?: { type: ServiceTier };
 };
 
-/** What a model accepts from the factory model API (GAP-171, GAP-175). */
-export type ModelCapabilities = {
-  /** `temperature` / `top_p`. */
-  sampling: boolean;
-  /** Forced tool choice: OpenAI `required` or a named function (Anthropic `any` / `tool`). */
-  forcedToolChoice: boolean;
-};
-
-/**
- * The capability profile for a model id (GAP-175). Non-Claude ids accept both. For Claude, on direct (`claude-haiku-5-5`),
- * Vertex (`claude-opus-4-5@20251101`) and Bedrock (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`) ids:
- * - sampling: Claude 4.6 and earlier; rejected (400) from Opus 4.7 on, including Haiku 5.5 and Fable / Mythos.
- * - forced tool choice: rejected (400) by Opus 5.5, Sonnet 5.5, Fable 5.1 and Mythos 5.1; earlier models accept it.
- * Any later or unrecognised Claude id is treated as accepting neither.
- */
-export function modelCapabilities(modelId: string): ModelCapabilities {
-  if (!/claude/.test(modelId)) return { sampling: true, forcedToolChoice: true };
-  const version = (major: string, minor?: string) => Number(major) * 100 + (minor === undefined ? 0 : Number(minor));
-  const current = /claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
-  if (current) {
-    const v = version(current[2], current[3]);
-    return {
-      sampling: v <= 406,
-      // Haiku 5.5 still accepts forced tool choice; Opus and Sonnet stop at 5.5.
-      forcedToolChoice: current[1] === 'haiku' ? v <= 505 : v < 505,
-    };
-  }
-  const frontier = /claude-(?:fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
-  if (frontier) return { sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
-  // Pre-4 naming: claude-3-5-sonnet, claude-2.1, claude-instant-1.2.
-  if (/claude-(?:instant|\d)/.test(modelId)) return { sampling: true, forcedToolChoice: true };
-  return { sampling: false, forcedToolChoice: false };
-}
-
-/** Whether a Claude model accepts `temperature`/`top_p` (GAP-171). Kept for callers; see `modelCapabilities`. */
-export function claudeAcceptsSampling(modelId: string): boolean {
-  return /claude/.test(modelId) && modelCapabilities(modelId).sampling;
-}
+export { claudeAcceptsSampling, modelCapabilities } from './capabilities.js';
+export type { ModelCapabilities } from './capabilities.js';
 
 /**
  * OpenAI messages → Bedrock Converse request. Consecutive same-role turns merge (Converse requires alternation).
  * `serviceTier` (#557) comes from the catalog entry, never from the agent's request.
  */
 export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: ServiceTier): ConverseBody {
-  const caps: ModelCapabilities = modelId ? modelCapabilities(modelId) : { sampling: true, forcedToolChoice: true };
+  const caps: ModelCapabilities = modelCapabilities(modelId ?? '');
   const sampling = caps.sampling;
-  const system = req.messages.filter((m) => m.role === 'system').map((m) => ({ text: m.content }));
+  const system = req.messages.filter((m) => m.role === 'system').map((m) => ({ text: asText(m.content) }));
   const messages: ConverseBody['messages'] = [];
   for (const m of req.messages) {
     if (m.role === 'system') continue;
@@ -413,10 +465,11 @@ export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: Ser
     if (m.role === 'tool') {
       blocks.push({ toolResult: { toolUseId: m.toolCallId, content: [{ text: m.content }] } });
     } else if (m.role === 'assistant' && m.toolCalls?.length) {
-      if (m.content) blocks.push({ text: m.content });
+      const text = asText(m.content);
+      if (text) blocks.push({ text });
       for (const tc of m.toolCalls) blocks.push({ toolUse: { toolUseId: tc.id, name: tc.function.name, input: toolArgs(tc) } });
     } else {
-      blocks.push({ text: m.content });
+      blocks.push(...converseContentBlocks(m.content, caps.vision && m.role === 'user'));
     }
     const last = messages.at(-1);
     if (last && last.role === role) last.content.push(...blocks);
@@ -510,6 +563,7 @@ export function fromConverse(body: unknown): ChatResult {
       message?: {
         content?: Array<{
           text?: unknown;
+          reasoningContent?: { reasoningText?: { text?: unknown } } | { text?: unknown };
           toolUse?: {
             toolUseId?: string;
             name?: string;
@@ -521,11 +575,16 @@ export function fromConverse(body: unknown): ChatResult {
     stopReason?: string;
     usage?: { inputTokens?: unknown; outputTokens?: unknown };
   };
-  const content = (b.output?.message?.content ?? [])
-    .map((c) => (typeof c.text === 'string' ? c.text : ''))
-    .join('');
+  const textParts: string[] = [];
+  const reasoningParts: string[] = [];
   const toolCalls: ToolCall[] = [];
   for (const c of b.output?.message?.content ?? []) {
+    if (typeof c.text === 'string' && c.text) textParts.push(c.text);
+    const reasoning = c.reasoningContent;
+    if (reasoning && typeof reasoning === 'object') {
+      const inner = 'reasoningText' in reasoning && reasoning.reasoningText && typeof reasoning.reasoningText === 'object' ? reasoning.reasoningText.text : (reasoning as { text?: unknown }).text;
+      if (typeof inner === 'string' && inner) reasoningParts.push(inner);
+    }
     if (c.toolUse && typeof c.toolUse === 'object') {
       const tu = c.toolUse;
       toolCalls.push({
@@ -540,9 +599,12 @@ export function fromConverse(body: unknown): ChatResult {
   }
   const u = b.usage;
   const usage = u && typeof u.inputTokens === 'number' && typeof u.outputTokens === 'number' ? { input: u.inputTokens, output: u.outputTokens } : null;
+  const content = textParts.join('');
+  const reasoning = reasoningParts.join('\n') || undefined;
   const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stopReason ?? ''] ?? 'stop');
   return {
     content,
+    ...(reasoning ? { reasoning } : {}),
     finishReason,
     usage,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -697,9 +759,12 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
         throw new ModelUpstreamError(503, 'provider_credentials_unavailable', 'gatekeeper-egress has no cloud credentials');
       }
 
-      const systemParts = req.messages.filter((m) => m.role === 'system').map((m) => ({ text: m.content }));
+      const systemParts = req.messages.filter((m) => m.role === 'system').map((m) => ({ text: asText(m.content) }));
+      const caps = modelCapabilities(entry.id);
       type GeminiPart = {
         text?: string;
+        inlineData?: { mimeType: string; data: string };
+        fileData?: { fileUri: string; mimeType: string };
         functionCall?: { name: string; args: Record<string, unknown> };
         thoughtSignature?: string;
         functionResponse?: { name: string; response: { content: string } };
@@ -716,7 +781,8 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
           parts.push({ functionResponse: { name: callNames.get(m.toolCallId) ?? m.toolCallId, response: { content: m.content } } });
         } else if (m.role === 'assistant' && m.toolCalls?.length) {
           const hasPriorCall = last?.role === 'model' && last.parts.some((p) => p.functionCall !== undefined);
-          if (m.content) parts.push({ text: m.content });
+          const text = asText(m.content);
+          if (text) parts.push({ text });
           m.toolCalls.forEach((tc, i, calls) => {
             callNames.set(tc.id, tc.function.name);
             const thoughtSignature = geminiThoughtSignature(calls, i, hasPriorCall);
@@ -726,7 +792,19 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
             });
           });
         } else {
-          parts.push({ text: m.content });
+          const materialized = toProviderContent(m.content, caps.vision && m.role === 'user');
+          if (typeof materialized === 'string') {
+            if (materialized) parts.push({ text: materialized });
+          } else {
+            for (const part of materialized) {
+              if (part.type === 'text' && part.text) parts.push({ text: part.text });
+              else if (part.type === 'image_url') {
+                const data = dataUrlParts(part.image_url.url);
+                if (data) parts.push({ inlineData: { mimeType: data.mime, data: data.data } });
+                else parts.push({ fileData: { fileUri: part.image_url.url, mimeType: 'image/jpeg' } });
+              }
+            }
+          }
         }
         if (last && last.role === role) last.parts.push(...parts);
         else contents.push({ role, parts });
@@ -737,6 +815,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.topP !== undefined ? { topP: req.topP } : {}),
         ...(req.stop ? { stopSequences: req.stop } : {}),
+        ...(req.responseFormat === 'json' && caps.jsonMode === 'mime_type' ? { responseMimeType: 'application/json' } : {}),
       };
 
       const functionDeclarations: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }> = [];
@@ -820,6 +899,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
           content?: {
             parts?: Array<{
               text?: unknown;
+              thought?: unknown;
               thoughtSignature?: unknown;
               functionCall?: { name?: string; args?: unknown };
             }>;
@@ -830,9 +910,13 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       };
       const first = b.candidates?.[0];
       const textParts: string[] = [];
+      const reasoningParts: string[] = [];
       const toolCalls: ToolCall[] = [];
       for (const p of first?.content?.parts ?? []) {
-        if (typeof p.text === 'string') textParts.push(p.text);
+        if (typeof p.text === 'string' && p.text) {
+          if (p.thought === true) reasoningParts.push(p.text);
+          else textParts.push(p.text);
+        }
         if (p.functionCall && typeof p.functionCall === 'object' && typeof p.functionCall.name === 'string') {
           const sig = typeof p.thoughtSignature === 'string' && p.thoughtSignature.length > 0 ? p.thoughtSignature : undefined;
           toolCalls.push({
@@ -853,8 +937,10 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
         u && typeof u.promptTokenCount === 'number' && typeof u.candidatesTokenCount === 'number'
           ? { input: u.promptTokenCount, output: u.candidatesTokenCount }
           : null;
+      const reasoning = reasoningParts.join('\n') || undefined;
       return {
         content,
+        ...(reasoning ? { reasoning } : {}),
         finishReason,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -871,11 +957,12 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
  * through unchanged.
  */
 export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
-  const caps: ModelCapabilities = modelId === undefined ? { sampling: true, forcedToolChoice: true } : modelCapabilities(modelId);
+  const caps: ModelCapabilities = modelCapabilities(modelId ?? '');
   const sampling = caps.sampling;
-  const system = req.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+  const system = req.messages.filter((m) => m.role === 'system').map((m) => asText(m.content)).join('\n\n');
   type Block =
     | { type: 'text'; text: string }
+    | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } | { type: 'url'; url: string } }
     | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
     | { type: 'tool_result'; tool_use_id: string; content: string };
   const turns: Array<{ role: 'user' | 'assistant'; blocks: Block[] }> = [];
@@ -886,10 +973,23 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
     if (m.role === 'tool') {
       blocks.push({ type: 'tool_result', tool_use_id: m.toolCallId, content: m.content });
     } else if (m.role === 'assistant' && m.toolCalls?.length) {
-      if (m.content) blocks.push({ type: 'text', text: m.content });
+      const text = asText(m.content);
+      if (text) blocks.push({ type: 'text', text });
       for (const tc of m.toolCalls) blocks.push({ type: 'tool_use', id: tc.id, name: tc.function.name, input: toolArgs(tc) });
     } else {
-      blocks.push({ type: 'text', text: m.content });
+      const materialized = toProviderContent(m.content, caps.vision && m.role === 'user');
+      if (typeof materialized === 'string') {
+        if (materialized) blocks.push({ type: 'text', text: materialized });
+      } else {
+        for (const part of materialized) {
+          if (part.type === 'text' && part.text) blocks.push({ type: 'text', text: part.text });
+          else if (part.type === 'image_url') {
+            const data = dataUrlParts(part.image_url.url);
+            if (data) blocks.push({ type: 'image', source: { type: 'base64', media_type: data.mime, data: data.data } });
+            else blocks.push({ type: 'image', source: { type: 'url', url: part.image_url.url } });
+          }
+        }
+      }
     }
     // Consecutive same-role turns merge (the Messages API requires alternation); a run of tool results becomes one user turn.
     const last = turns.at(-1);
@@ -946,7 +1046,7 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
   }
 
   return {
-    max_tokens: req.maxTokens ?? 4096,
+    max_tokens: req.maxTokens ?? applyMaxTokens(modelId ?? ''),
     messages,
     ...(system ? { system } : {}),
     ...(sampling && req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -957,17 +1057,20 @@ export function toAnthropicMessages(req: ChatRequest, modelId?: string) {
   };
 }
 
-function fromAnthropicMessages(body: unknown): ChatResult {
+export function fromAnthropicMessages(body: unknown): ChatResult {
   const b = (body ?? {}) as {
-    content?: Array<{ type?: string; text?: unknown; id?: string; name?: string; input?: unknown }>;
+    content?: Array<{ type?: string; text?: unknown; thinking?: unknown; id?: string; name?: string; input?: unknown }>;
     stop_reason?: string;
     usage?: Record<string, unknown>;
   };
   const textParts: string[] = [];
+  const reasoningParts: string[] = [];
   const toolCalls: ToolCall[] = [];
   for (const c of b.content ?? []) {
     if (c.type === 'text' && typeof c.text === 'string') {
       textParts.push(c.text);
+    } else if ((c.type === 'thinking' || c.type === 'redacted_thinking') && typeof c.thinking === 'string' && c.thinking) {
+      reasoningParts.push(c.thinking);
     } else if (c.type === 'tool_use' && typeof c.name === 'string') {
       toolCalls.push({
         id: typeof c.id === 'string' ? c.id : `call_${Math.random().toString(36).slice(2, 10)}`,
@@ -985,8 +1088,10 @@ function fromAnthropicMessages(body: unknown): ChatResult {
   const outTok = u && typeof u['output_tokens'] === 'number' ? (u['output_tokens'] as number) : undefined;
   const usage = inTok !== undefined && outTok !== undefined ? { input: inTok, output: outTok } : null;
   const finishReason = toolCalls.length > 0 ? 'tool_calls' : (FINISH[b.stop_reason ?? ''] ?? 'stop');
+  const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
+    ...(reasoning ? { reasoning } : {}),
     finishReason,
     usage,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
@@ -1127,6 +1232,35 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
   };
 }
 
+/** Visible text and isolated reasoning from an OpenAI-style chat completion message. */
+export function openAiMessageContent(message: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown } | undefined): { content: string; reasoning?: string } {
+  const textParts: string[] = [];
+  const reasoningParts: string[] = [];
+  const pushReason = (v: unknown) => {
+    if (typeof v === 'string' && v) reasoningParts.push(v);
+  };
+  pushReason(message?.reasoning_content);
+  pushReason(message?.reasoning);
+  const content = message?.content;
+  if (typeof content === 'string') textParts.push(content);
+  else if (Array.isArray(content)) {
+    for (const raw of content) {
+      if (typeof raw === 'string') {
+        textParts.push(raw);
+        continue;
+      }
+      if (!raw || typeof raw !== 'object') continue;
+      const p = raw as Record<string, unknown>;
+      const text = typeof p.text === 'string' ? p.text : typeof p.thinking === 'string' ? p.thinking : '';
+      const isReason = p.type === 'reasoning' || p.type === 'thinking' || p.thought === true;
+      if (isReason && text) reasoningParts.push(text);
+      else if (typeof p.text === 'string') textParts.push(p.text);
+    }
+  }
+  const reasoning = reasoningParts.join('\n') || undefined;
+  return { content: textParts.join(''), ...(reasoning ? { reasoning } : {}) };
+}
+
 export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter {
   const doFetch = opts.fetch ?? fetch;
   const defaultBase = (opts.endpoint ?? 'https://api.openai.com').replace(/\/$/, '');
@@ -1137,15 +1271,17 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
       const base = (entry.endpoint ?? defaultBase).replace(/\/$/, '');
       const chatUrl = `${base}${chatPath.startsWith('/') ? chatPath : `/${chatPath}`}`;
       const key = await resolveApiKey(opts, entry, 'OPENAI_API_KEY', doFetch, chatUrl);
+      const caps = modelCapabilities(entry.id);
       const payload: Record<string, unknown> = {
         model: entry.id,
-        messages: toOpenAiMessages(req.messages, { googleThoughtSignatures: opts.googleThoughtSignatures }),
+        messages: toOpenAiMessages(req.messages, { googleThoughtSignatures: opts.googleThoughtSignatures, vision: caps.vision }),
         ...(req.maxTokens !== undefined ? { max_tokens: req.maxTokens } : {}),
         ...(req.temperature !== undefined ? { temperature: req.temperature } : {}),
         ...(req.topP !== undefined ? { top_p: req.topP } : {}),
         ...(req.stop ? { stop: req.stop } : {}),
         ...(req.tools !== undefined ? { tools: req.tools } : {}),
         ...(req.tool_choice !== undefined ? { tool_choice: req.tool_choice } : {}),
+        ...(req.responseFormat === 'json' && caps.jsonMode === 'response_format' ? { response_format: { type: 'json_object' } } : {}),
       };
       let res: Response;
       try {
@@ -1178,6 +1314,8 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
         choices?: Array<{
           message?: {
             content?: unknown;
+            reasoning_content?: unknown;
+            reasoning?: unknown;
             tool_calls?: Array<{
               id?: unknown;
               type?: unknown;
@@ -1190,7 +1328,8 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
         usage?: Record<string, unknown>;
       };
       const first = b.choices?.[0];
-      const content = typeof first?.message?.content === 'string' ? first.message.content : '';
+      const parsed = openAiMessageContent(first?.message);
+      const content = parsed.content;
       const toolCalls: ToolCall[] = [];
       if (Array.isArray(first?.message?.tool_calls)) {
         for (const tc of first.message.tool_calls) {
@@ -1215,6 +1354,7 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
       const usage = inTok !== undefined && outTok !== undefined ? { input: inTok, output: outTok } : null;
       return {
         content,
+        ...(parsed.reasoning ? { reasoning: parsed.reasoning } : {}),
         finishReason,
         usage,
         ...(toolCalls.length > 0 ? { toolCalls } : {}),
