@@ -489,3 +489,21 @@ variable "buzz_invite_code_secret_arn" {
     error_message = "buzz_invite_code_secret_arn must be empty or an AWS Secrets Manager ARN."
   }
 }
+
+# #723: 0.5 vCPU saturated under normal fleet load (the control plane does its AWS I/O through AWS CLI subprocesses).
+# Fargate pairs 1 vCPU with 2-8 GB.
+variable "control_plane_cpu" {
+  type        = number
+  default     = 1024
+  description = "Fargate CPU units for the control-plane task (1024 = 1 vCPU)."
+  validation {
+    condition     = contains([256, 512, 1024, 2048, 4096, 8192, 16384], var.control_plane_cpu)
+    error_message = "control_plane_cpu must be a Fargate CPU value: 256, 512, 1024, 2048, 4096, 8192 or 16384."
+  }
+}
+
+variable "control_plane_memory" {
+  type        = number
+  default     = 2048
+  description = "Memory (MiB) for the control-plane task; must be valid for control_plane_cpu on Fargate."
+}
