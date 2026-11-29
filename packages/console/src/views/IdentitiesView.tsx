@@ -64,7 +64,20 @@ const PROVIDER_INFO: Record<IdentityProvider, { label: string; badgeClass: strin
     placeholder: 'e.g. dev-macbook-user',
     helper: 'External workstation or CLI client identifier.',
   },
+  github: {
+    label: 'GitHub',
+    badgeClass: 'bg-zinc-500/10 text-zinc-300 border-zinc-500/30',
+    placeholder: 'e.g. octocat',
+    helper: 'GitHub username (login) of the account.',
+  },
 };
+
+/** A provider the console has no entry for is shown by its own name with a neutral badge. It never throws. */
+export function providerInfo(provider: string): (typeof PROVIDER_INFO)[IdentityProvider] {
+  return Object.prototype.hasOwnProperty.call(PROVIDER_INFO, provider)
+    ? PROVIDER_INFO[provider as IdentityProvider]
+    : { label: provider, badgeClass: 'bg-slate-800 text-slate-300 border-slate-700', placeholder: '', helper: 'Identifier from a provider this console does not label.' };
+}
 
 const ROLE_BADGE: Record<FactoryRole, string> = {
   admin: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
@@ -90,12 +103,16 @@ function validateActor(actor: string): string | null {
   return null;
 }
 
-export const IdentitiesView: React.FC = () => {
+export interface IdentitiesViewProps {
+  initialLinks?: IdentityLink[];
+}
+
+export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks }) => {
   const { user } = useAuth();
   const { canManageIdentities } = usePermissions();
 
-  const [links, setLinks] = useState<IdentityLink[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [links, setLinks] = useState<IdentityLink[]>(initialLinks ?? []);
+  const [loading, setLoading] = useState(initialLinks === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -346,8 +363,10 @@ export const IdentitiesView: React.FC = () => {
         </div>
         <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Active Surfaces</div>
-          <div className="text-2xl font-bold text-emerald-500 mt-1">{activeProvidersCount} / 5</div>
-          <div className="text-[11px] text-slate-400 mt-1">Discord, Slack, Teams, Web, CLI</div>
+          <div className="text-2xl font-bold text-emerald-500 mt-1">{activeProvidersCount} / {IDENTITY_PROVIDERS.length}</div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {IDENTITY_PROVIDERS.map((p) => providerInfo(p).label).join(', ')}
+          </div>
         </div>
         <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Perimeter Policy</div>
@@ -383,7 +402,7 @@ export const IdentitiesView: React.FC = () => {
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
               }`}
             >
-              <span>{PROVIDER_INFO[p].label}</span>
+              <span>{providerInfo(p).label}</span>
               <span className="text-[10px] opacity-75 font-mono">({providerCounts[p]})</span>
             </button>
           ))}
@@ -464,7 +483,7 @@ export const IdentitiesView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {filteredLinks.map((link) => {
-                  const pInfo = PROVIDER_INFO[link.provider];
+                  const pInfo = providerInfo(link.provider);
                   const copyKey = `${link.provider}:${link.id}`;
                   const isCopied = copiedKey === copyKey;
 
@@ -651,7 +670,7 @@ export const IdentitiesView: React.FC = () => {
               >
                 {IDENTITY_PROVIDERS.map((p) => (
                   <option key={p} value={p}>
-                    {PROVIDER_INFO[p].label}
+                    {providerInfo(p).label}
                   </option>
                 ))}
               </select>
@@ -664,13 +683,13 @@ export const IdentitiesView: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={PROVIDER_INFO[modalProvider].placeholder}
+                placeholder={providerInfo(modalProvider).placeholder}
                 value={modalId}
                 onChange={(e) => setModalId(e.target.value)}
                 disabled={isEditing || modalSubmitting}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
-              <p className="text-[11px] text-slate-500 mt-1">{PROVIDER_INFO[modalProvider].helper}</p>
+              <p className="text-[11px] text-slate-500 mt-1">{providerInfo(modalProvider).helper}</p>
             </div>
 
             {/* Principal Actor */}
@@ -848,3 +867,41 @@ export const IdentitiesView: React.FC = () => {
     </div>
   );
 };
+/** One bad row (or any render error) shows a message in place of the page, never a blank screen. */
+export class IdentitiesErrorBoundary extends React.Component<{ children: React.ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('Identities & Access failed to render:', error);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="p-12 text-center text-xs text-rose-400 space-y-3">
+          <AlertCircle className="w-8 h-8 mx-auto text-rose-500" />
+          <p className="font-semibold text-rose-300">Identities & Access could not render</p>
+          <p className="text-slate-400 text-[11px] font-mono">{this.state.error.message}</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs transition"
+          >
+            <span>Try again</span>
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export const IdentitiesView: React.FC<IdentitiesViewProps> = ({ initialLinks }) => (
+  <IdentitiesErrorBoundary>
+    <IdentitiesViewBody initialLinks={initialLinks} />
+  </IdentitiesErrorBoundary>
+);

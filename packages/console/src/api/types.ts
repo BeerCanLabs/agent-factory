@@ -469,7 +469,7 @@ export interface SystemSummary {
   versions: SystemDefinition[];
 }
 
-export const IDENTITY_PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli'] as const;
+export const IDENTITY_PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli', 'github'] as const;
 export type IdentityProvider = (typeof IDENTITY_PROVIDERS)[number];
 
 export type FactoryRole = 'admin' | 'operator' | 'approver' | 'viewer' | 'ingest';
