@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
+import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
 import type { Runtime, TaskStatus } from './runtime.js';
 
 const execFileAsync = promisify(execFile);
@@ -26,6 +27,45 @@ export function defaultEcsCli(region?: string): EcsCli {
 export function isRoleNotYetAssumable(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /ECS was unable to assume the role/i.test(msg);
+}
+
+/** ECS RunTask refuses `overrides` longer than this (InvalidParameterException "Container Overrides length must be at most 8192"). */
+export const ECS_OVERRIDES_MAX = 8192;
+
+/**
+ * The fixed egress aliases the agent's shim (`packages/hydrate/src/shim.ts`) rebuilds in the container from
+ * FACTORY_GATEKEEPER_EGRESS_URL and FACTORY_RUN_TOKEN alone: the proxy URLs, SDK keys and base-URL aliases. The
+ * route-derived `<ROUTE>_BASE_URL` names (E10) are not in this set; only the control plane knows the agent's routes.
+ */
+const SHIM_EGRESS_KEYS: ReadonlySet<string> = new Set(
+  Object.keys(gatekeeperEgressEnv({ FACTORY_GATEKEEPER_EGRESS_URL: 'http://egress.invalid', FACTORY_RUN_TOKEN: 'x' })),
+);
+
+const overridesFor = (workerName: string, env: Record<string, string>) =>
+  JSON.stringify({ containerOverrides: [{ name: workerName, environment: Object.entries(env).map(([name, value]) => ({ name, value })) }] });
+
+/**
+ * agent-factory #678: the run environment as RunTask overrides, within ECS's limit. Seven copies of the run token (the
+ * proxy URLs and SDK keys) plus a large policy env (Flow's SDLC_FLEET_CONFIG once agent-factory joined the fleet) went
+ * over 8192 bytes, so every start failed and the factory crash-loop paused the agent. When over the limit, the aliases
+ * the shim rebuilds in the container are left out (same values, so nothing changes inside); still over is a clear error
+ * that names the largest variables, never their values.
+ */
+export function ecsOverrides(workerName: string, runEnv: Record<string, string>, opts: { shim?: boolean } = { shim: true }): string {
+  const full = overridesFor(workerName, runEnv);
+  if (full.length <= ECS_OVERRIDES_MAX) return full;
+  // Only a task definition the factory registered runs a factory runtime image (runtimes/*: the shim is its entrypoint);
+  // a landing-zone mapped task may not, so it keeps every variable.
+  const rebuildable = opts.shim !== false && Boolean(runEnv.FACTORY_GATEKEEPER_EGRESS_URL && runEnv.FACTORY_RUN_TOKEN);
+  const trimmed = rebuildable ? Object.fromEntries(Object.entries(runEnv).filter(([k]) => !SHIM_EGRESS_KEYS.has(k))) : runEnv;
+  const out = overridesFor(workerName, trimmed);
+  if (out.length <= ECS_OVERRIDES_MAX) return out;
+  const largest = Object.entries(trimmed)
+    .sort((a, b) => b[1].length - a[1].length)
+    .slice(0, 3)
+    .map(([k, v]) => `${k} (${v.length} bytes)`)
+    .join(', ');
+  throw new Error(`RunTask overrides are ${out.length} bytes, over ECS's ${ECS_OVERRIDES_MAX}-byte limit; largest: ${largest}`);
 }
 
 export const ASSUME_ROLE_RETRY_WINDOW_MS = 90_000;
@@ -78,11 +118,7 @@ export function ecsRuntime(opts: {
           assignPublicIp: opts.assignPublicIp === false ? 'DISABLED' : 'ENABLED',
         },
       });
-      const overrides = JSON.stringify({
-        containerOverrides: [
-          { name: workerName, environment: Object.entries(ctx.runEnv).map(([name, value]) => ({ name, value })) },
-        ],
-      });
+      const overrides = ecsOverrides(workerName, ctx.runEnv, { shim: !mapped });
       const runTaskArgs = [
         'ecs',
         'run-task',

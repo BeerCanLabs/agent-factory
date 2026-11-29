@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+import { ECS_OVERRIDES_MAX, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
 const echo: AgentRecord = {
@@ -189,6 +190,52 @@ describe('ecsRuntime', () => {
         /could not assume the task role after 13 attempts over 60s.*unable to assume the role/s,
       );
       assert.equal(h.calls(), 13);
+    });
+  });
+});
+
+describe('ecsOverrides (#678: the 8192-byte RunTask limit)', () => {
+  const token = 'h.' + 'p'.repeat(280) + '.s';
+  const gw = 'http://gatekeeper-egress.factory.internal:8081';
+  const base = {
+    FACTORY_RUN_ID: 'run-1',
+    FACTORY_RUN_TOKEN: token,
+    FACTORY_GATEKEEPER_EGRESS_URL: gw,
+    ...gatekeeperEgressEnv({ FACTORY_GATEKEEPER_EGRESS_URL: gw, FACTORY_RUN_TOKEN: token, FACTORY_EGRESS_ROUTES: 'github,models,github-git' }),
+  };
+  const names = (o: string) => (JSON.parse(o).containerOverrides[0].environment as Array<{ name: string }>).map((e) => e.name);
+
+  it('passes a small environment through unchanged', () => {
+    const out = ecsOverrides('agent-container', base);
+    assert.deepEqual(names(out), Object.keys(base));
+  });
+
+  it('over the limit, leaves out only the aliases the shim rebuilds, and keeps the rest', () => {
+    const env = { ...base, SDLC_FLEET_CONFIG: JSON.stringify({ repos: 'x'.repeat(3600) }) };
+    assert.ok(JSON.stringify({ containerOverrides: [{ name: 'agent-container', environment: Object.entries(env).map(([name, value]) => ({ name, value })) }] }).length > ECS_OVERRIDES_MAX);
+    const out = ecsOverrides('agent-container', env);
+    assert.ok(out.length <= ECS_OVERRIDES_MAX);
+    const kept = names(out);
+    for (const k of ['FACTORY_RUN_ID', 'FACTORY_RUN_TOKEN', 'FACTORY_GATEKEEPER_EGRESS_URL', 'SDLC_FLEET_CONFIG', 'GITHUB_GIT_BASE_URL', 'MODELS_BASE_URL']) {
+      assert.ok(kept.includes(k), `${k} kept`);
+    }
+    for (const k of ['HTTP_PROXY', 'https_proxy', 'ANTHROPIC_API_KEY', 'DISCORD_BASE_URL']) assert.ok(!kept.includes(k), `${k} left to the shim`);
+    // The shim rebuilds exactly what was left out, from the two variables that stayed.
+    const rebuilt = gatekeeperEgressEnv(Object.fromEntries(kept.map((k) => [k, (env as Record<string, string>)[k]])));
+    for (const k of Object.keys(env)) if (!kept.includes(k)) assert.equal(rebuilt[k], (env as Record<string, string>)[k], k);
+  });
+
+  it('a landing-zone mapped task (no factory shim) keeps every variable, so over the limit is an error', () => {
+    const env = { ...base, SDLC_FLEET_CONFIG: JSON.stringify({ repos: 'x'.repeat(3600) }) };
+    assert.throws(() => ecsOverrides('worker', env, { shim: false }), /over ECS's 8192-byte limit/);
+  });
+
+  it('still over the limit is a clear error naming the largest variables, never their values', () => {
+    const secretish = 'v'.repeat(9000);
+    assert.throws(() => ecsOverrides('agent-container', { ...base, BIG: secretish }), (err: Error) => {
+      assert.match(err.message, /over ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
+      assert.ok(!err.message.includes(secretish));
+      return true;
     });
   });
 });
