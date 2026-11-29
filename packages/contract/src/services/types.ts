@@ -57,6 +57,8 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/gatekeeper/src/egress/grounding.ts',
       'packages/gatekeeper/src/egress/read-only.ts',
       'packages/gatekeeper/src/egress/main.ts',
+      'packages/gatekeeper/src/buzz-exchange.ts',
+      'packages/gatekeeper/src/ingress/buzz.ts',
       'packages/gatekeeper/src/ingress/discord.ts',
       'packages/gatekeeper/src/ingress/github-issues.ts',
       'packages/gatekeeper/src/ingress/http.ts',
@@ -74,6 +76,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
     role: 'Credential facilitation, OAuth connection lifecycle, and vault mapping (K1–K5)',
     hostedIn: ['packages/keymaster', 'packages/secrets-bind', 'packages/control-plane'],
     owns: [
+      'packages/control-plane/src/buzz-routes.ts',
       'packages/control-plane/src/app.ts',
       'packages/control-plane/src/connections.ts',
       'packages/control-plane/src/subscriptions.ts',

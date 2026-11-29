@@ -3,6 +3,7 @@ import type { AuthProvider } from '@beercanlabs/factory-auth';
 import type { GatekeeperIngress } from './index.js';
 import type { SlackHttpAdapter } from './slack.js';
 import type { GithubIssuesHttpAdapter } from './github-issues.js';
+import type { BuzzHttpAdapter } from './buzz.js';
 
 /** Health is public; presence changes come only from the control plane (GATEKEEPER_INGRESS_TOKEN). */
 type ActivityEvent = { agentId?: string; runId?: string; trigger?: string; route?: string; model?: string; kind?: string };
@@ -11,6 +12,8 @@ type ActivityEvent = { agentId?: string; runId?: string; trigger?: string; route
 export type IngressHttpAdapters = {
   slack?: SlackHttpAdapter;
   githubIssues?: GithubIssuesHttpAdapter;
+  /** TSK-387: the Buzz head. Absent or unconfigured it reports `sleeping`; it never affects boot. */
+  buzz?: BuzzHttpAdapter;
 };
 
 /** `POST /api/v1/activity` bounds: progress batches are small metadata (the control plane sends at most 500 events). */
@@ -40,11 +43,12 @@ export function createGatekeeperIngressHttp(
 ): http.Server {
   const slack = adapters?.slack;
   const githubIssues = adapters?.githubIssues;
+  const buzz = adapters?.buzz;
   return http.createServer(async (req, res) => {
     const path = (req.url ?? '/').split('?')[0];
     if (path === '/healthz' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', ...door.status() }));
+      res.end(JSON.stringify({ status: 'ok', ...door.status(), buzz: buzz?.status().buzz ?? 'sleeping' }));
       return;
     }
     if (path === '/api/v1/presence' && req.method === 'POST') {
@@ -67,16 +71,19 @@ export function createGatekeeperIngressHttp(
         await door.onAgentIdle(payload.agentId);
         await slack?.onAgentIdle(payload.agentId);
         await githubIssues?.onAgentIdle(payload.agentId);
+        await buzz?.onAgentIdle(payload.agentId);
       }
       if (payload.agentId && payload.presence === 'starting') {
         await door.onAgentStarting(payload.agentId);
         await slack?.onAgentStarting(payload.agentId);
         await githubIssues?.onAgentStarting(payload.agentId);
+        await buzz?.onAgentStarting(payload.agentId);
       }
       if (payload.agentId && payload.presence === 'available') {
         await door.onAgentWorking(payload.agentId);
         await slack?.onAgentWorking(payload.agentId);
         await githubIssues?.onAgentWorking(payload.agentId);
+        await buzz?.onAgentWorking(payload.agentId);
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(door.status()));

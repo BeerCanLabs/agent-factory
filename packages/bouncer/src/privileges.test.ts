@@ -36,6 +36,9 @@ const CENSUS: Record<string, Role> = {
   'schedules.write': 'operator',
   'runs.attest-requester': 'gatekeeper-ingress',
   'approvals.channel': 'gatekeeper-ingress',
+  // TSK-387: `required` is the first service role in ROLE_ORDER; the ingress holds it too (see below).
+  'buzz.sign': 'gatekeeper-egress',
+  'buzz.provision': 'admin',
   // S4, D27, D29: run-time hold clearance left the approver role; it is admin (and content-side derived roles) only.
   'approvals.decide': 'admin',
   'ledger.ingest': 'ingest',
@@ -127,6 +130,7 @@ const EXCLUSIVE: Record<string, Role> = {
   'egress.subscription-windows.write': 'gatekeeper-egress',
   'runs.attest-requester': 'gatekeeper-ingress',
   'approvals.channel': 'gatekeeper-ingress',
+  'buzz.sign': 'gatekeeper-egress',
 };
 
 // The old rule (`hasRole` in auth), copied.
@@ -139,6 +143,8 @@ function oldHasRole(roles: Role[], role: Role): boolean {
 
 // The old call site: the role a route names, plus the inline test for the two exclusive privileges.
 function oldAllowed(roles: Role[], privilege: string): boolean {
+  // TSK-387: held by both gatekeeper service roles, and by no one else.
+  if (privilege === 'buzz.sign') return roles.includes('gatekeeper-ingress') || roles.includes('gatekeeper-egress');
   if (EXCLUSIVE[privilege]) return roles.includes(EXCLUSIVE[privilege]);
   return oldHasRole(roles, CENSUS[privilege]);
 }
@@ -150,7 +156,7 @@ const principal = (roles: Role[]): Principal => ({ actor: 'test:a', roles });
 
 describe('authorize', () => {
   it('the census has exactly the PRIVILEGES names', () => {
-    assert.equal(PRIVILEGES.length, 108);
+    assert.equal(PRIVILEGES.length, 110);
     assert.deepEqual([...PRIVILEGES].sort(), Object.keys(CENSUS).sort());
   });
 
@@ -188,6 +194,20 @@ describe('authorize', () => {
     const everyoneButIngress = ROLES.filter((r) => r !== 'gatekeeper-ingress');
     assert.deepEqual(authorize({ principal: principal([...everyoneButIngress]), privilege: 'approvals.channel' }), { allowed: false, required: 'gatekeeper-ingress' });
     assert.ok(authorize({ principal: principal(['gatekeeper-ingress']), privilege: 'approvals.channel' }).allowed);
+  });
+
+  it('only the gatekeeper roles may sign or look up Buzz keys; admin, operator and every other role may not (TSK-387, S1)', () => {
+    const others = ROLES.filter((r) => r !== 'gatekeeper-ingress' && r !== 'gatekeeper-egress');
+    assert.equal(authorize({ principal: principal([...others]), privilege: 'buzz.sign' }).allowed, false);
+    assert.ok(authorize({ principal: principal(['gatekeeper-ingress']), privilege: 'buzz.sign' }).allowed);
+    assert.ok(authorize({ principal: principal(['gatekeeper-egress']), privilege: 'buzz.sign' }).allowed);
+  });
+
+  it('provisioning a hosted Buzz key is admin only; no service role holds it (TSK-387)', () => {
+    assert.ok(authorize({ principal: principal(['admin']), privilege: 'buzz.provision' }).allowed);
+    for (const r of ROLES.filter((x) => x !== 'admin')) {
+      assert.equal(authorize({ principal: principal([r]), privilege: 'buzz.provision' }).allowed, false, r);
+    }
   });
 
   it('keeps the five hasRole assertions from auth, for equivalent privileges', () => {
