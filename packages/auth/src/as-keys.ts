@@ -184,6 +184,19 @@ export async function loadAsKeySetFromEnv(
   });
 }
 
+/** Secrets Manager name prefix of a production deployment (landing-zones/aws/ecs.tf: factory/<environment>/). */
+const PROD_SECRETS_PREFIX = /^factory\/prod\//;
+
+/**
+ * The error to log when a production deployment starts without a durable AS signing key: its /jwks would rotate on every
+ * restart and connectors would have to reconnect. Undefined when the key is configured or this is not prod.
+ */
+export function missingDurableAsKeyError(env: NodeJS.ProcessEnv, asKeys: AsKeySet): string | undefined {
+  if (!asKeys.ephemeral) return undefined;
+  if (!PROD_SECRETS_PREFIX.test(env.FACTORY_SECRETS_AWS_PREFIX ?? '')) return undefined;
+  return 'FACTORY_AS_SIGNING_KEY is unset in prod: using an ephemeral ES256 key, /jwks rotates on every restart and connectors must reconnect. Set FACTORY_AS_SIGNING_KEY_SECRET to factory/prod/FACTORY_AS_SIGNING_KEY.';
+}
+
 export function parseIssuerAliases(value: string | undefined): string[] {
   if (!value) return [];
   return value

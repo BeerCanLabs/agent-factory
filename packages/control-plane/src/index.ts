@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, archiveAndStartSegment, checkpointSinkFromEnv, hydrateLedgerFromSink, readSegment, secretValuesFromEnv, segmentWormUri } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
-import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases } from '@beercanlabs/factory-auth';
+import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, missingDurableAsKeyError, parseIssuerAliases } from '@beercanlabs/factory-auth';
 import {
   BUILTIN_SYSTEM_AGENTS,
   configBackendFromEnv,
@@ -281,6 +281,8 @@ const asKeys = await loadAsKeySetFromEnv(process.env, providers);
 if (asKeys.ephemeral) {
   console.warn('FACTORY_AS_SIGNING_KEY is unset; using an ephemeral ES256 key. /jwks will change on every process start. Set FACTORY_AS_SIGNING_KEY or FACTORY_AS_SIGNING_KEY_SECRET for a durable issuer key.');
 }
+const missingDurableKey = missingDurableAsKeyError(process.env, asKeys);
+if (missingDurableKey) console.error(`[control-plane] ${missingDurableKey}`);
 
 const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'));
 
