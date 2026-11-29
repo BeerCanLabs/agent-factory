@@ -115,9 +115,9 @@ buzz channels list
 
 ```bash
 # 1. Relay membership, run on the relay host (works for any pubkey; role member|admin):
-buzzctl exec relay /usr/local/bin/buzz-admin add-member --pubkey <npub-or-hex> --role member
+docker compose exec relay /usr/local/bin/buzz-admin add-member --pubkey <npub-or-hex> --role member
 #    equivalent upstream form: ./run.sh add-member <npub-or-hex>
-buzzctl exec relay /usr/local/bin/buzz-admin list-members     # confirm
+docker compose exec relay /usr/local/bin/buzz-admin list-members     # confirm
 # 2. Room membership, as the owner/admin identity (or the participant joins an open room itself):
 #    app: Room > Members > Add; the participant's own client then sees the room.
 #    a private room needs an owner/admin add (NIP-29 kind:9000); an open room accepts kind:9021 join requests.
@@ -134,8 +134,7 @@ buzzctl exec relay /usr/local/bin/buzz-admin list-members     # confirm
 ## 6. Verification
 
 Run these against your relay from a network that can reach it. (If your workstation's security agent or your CI cannot
-reach the host, a temporary function inside the same cloud works; the reference probe is a dependency-free Node script,
-`scripts/buzz-probe.mjs` in the operations repository, that exercises everything below.)
+reach the host, a temporary function inside the same cloud works; a dependency-free Node probe script can exercise everything below.)
 
 ```bash
 curl -sS -H 'Accept: application/nostr+json' https://$BUZZ_DOMAIN | jq '{name, supported_nips, limitation}'   # 200; 29, 42 and 43
@@ -185,10 +184,14 @@ done
 docker compose up -d --wait relay
 ```
 
-**Restore** (new host or after loss): bring up the stack **without** the relay (`docker compose up -d postgres redis minio`),
-`pg_restore --clean --if-exists -U buzz -d buzz < postgres.dump`, untar each volume archive into its (empty) volume,
-restore the same `.env`, then `up -d --wait`. Rehearse on a scratch host before relying on it. Keep backups encrypted
-and off the host; this repository stores none of them.
+**Restore** (new host or after loss):
+1. Restore `.env` first (`chmod 600 .env`) and create labeled empty Compose volumes without starting services (`docker compose create`).
+2. Untar `buzz-redis-data.tgz`, `buzz-minio-data.tgz`, `buzz-git-data.tgz`, and `buzz-caddy-data.tgz` into their stopped volumes (`docker run --rm -v "buzz-prod_$v":/v -v "$D":/in:ro postgres:17-alpine tar xzf "/in/$v.tgz" -C /v`).
+3. Start Postgres alone (`docker compose up -d --wait postgres`) and restore the logical dump inside the Compose network:
+   ```bash
+   docker compose exec -T postgres sh -c 'pg_restore --clean --if-exists -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$D/postgres.dump"
+   ```
+4. Bring up the full stack (`docker compose up -d --wait`). Rehearse on a scratch host before relying on it. Keep backups encrypted and off the host; this repository stores none of them.
 
 ## 8. Upgrades
 
