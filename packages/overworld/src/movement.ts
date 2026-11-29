@@ -4,7 +4,8 @@
  * overlapping each other, stationary desk agents, solid scenery, or Dale.
  */
 import type { Placement, Topology, TopologyBuildingId } from '@beercanlabs/factory-contract';
-import type { OverworldSnapshot } from './client.js';
+import type { OverworldApprovalRecord, OverworldSnapshot } from './client.js';
+import type { OverworldDialog } from './dialog.js';
 import {
   BUILDINGS,
   SCREEN,
@@ -26,19 +27,24 @@ const ROWS = SCREEN.height / CELL;
 const SPEED = 1; // pixels per tick
 
 export type WorldAgent = {
-  id: string; name?: string; placement: Placement;
+  id: string; name?: string; role?: string; state?: string; error?: string;
+  currentSpendUsd?: number; spendLimitUsd?: number | null; placement: Placement;
   x: number; y: number; targetX: number; targetY: number;
   pauseTicks: number; stuckTicks: number; moveCooldown: number;
 };
 
-export type World = { x: number; y: number; path: { x: number; y: number }[]; agents: WorldAgent[]; topology?: Topology; ticks: number };
+export type World = {
+  x: number; y: number; path: { x: number; y: number }[]; agents: WorldAgent[];
+  approvals: OverworldApprovalRecord[]; approvalsAuthError?: boolean; dialog: OverworldDialog | null;
+  topology?: Topology; ticks: number;
+};
 
 export const daleRect = (x: number, y: number): Rect => ({ x, y, w: DALE_SIZE.w, h: DALE_SIZE.h });
 export const agentRect = (x: number, y: number): Rect => ({ x, y, w: AGENT_SIZE.w, h: AGENT_SIZE.h });
 
 /** Dale starts in the plaza with an empty compound until a snapshot arrives. */
 export function createWorld(): World {
-  return { x: 77, y: 69, path: [], agents: [], ticks: 0 };
+  return { x: 77, y: 69, path: [], agents: [], approvals: [], dialog: null, ticks: 0 };
 }
 
 const VALID_BUILDINGS = new Set<string>(BUILDINGS.map((b) => b.id));
@@ -99,6 +105,7 @@ const makeAgent = (id: string, name: string | undefined, placement: Placement, p
 /** Synchronize world agents from a control-plane snapshot (#621), trusting `placement` with zero duplicated rules. */
 export function applySnapshot(world: World, snapshot: OverworldSnapshot): void {
   world.topology = snapshot.topology;
+  if (snapshot.approvals) { world.approvals = snapshot.approvals.filter((a) => a.state === 'pending'); world.approvalsAuthError = false; }
   const validRecords = snapshot.agents.filter((rec) => VALID_BUILDINGS.has(rec.placement.building));
   const prevById = new Map(world.agents.map((a) => [a.id, a]));
   const placed = new Map<string, WorldAgent>();
@@ -159,11 +166,19 @@ export function applySnapshot(world: World, snapshot: OverworldSnapshot): void {
     placed.set(rec.id, makeAgent(rec.id, rec.name, rec.placement, pos));
   }
 
-  world.agents = validRecords.map((rec) => placed.get(rec.id)!);
+  world.agents = validRecords.map((rec) => ({
+    ...placed.get(rec.id)!,
+    ...(rec.role !== undefined ? { role: rec.role } : {}),
+    ...(rec.state !== undefined ? { state: rec.state } : {}),
+    ...(rec.error !== undefined ? { error: rec.error } : {}),
+    ...(rec.currentSpendUsd !== undefined ? { currentSpendUsd: rec.currentSpendUsd } : {}),
+    ...(rec.spendLimitUsd !== undefined ? { spendLimitUsd: rec.spendLimitUsd } : {}),
+  }));
 }
 
 /** Move Dale by (dx, dy), one axis at a time so he slides along a wall or awake agent. Returns whether he moved. */
 export function step(world: World, dx: number, dy: number): boolean {
+  if (world.dialog) return false;
   let moved = false;
   if (dx !== 0 && !blockedForDale(world, daleRect(world.x + dx, world.y))) {
     world.x += dx;
@@ -181,6 +196,7 @@ const free = (world: World, cx: number, cy: number) =>
 
 /** Click-to-walk: breadth-first search over a 2 px grid; a click on scenery walks to the nearest reachable spot. */
 export function walkTo(world: World, px: number, py: number): void {
+  if (world.dialog) return;
   const start = { cx: Math.round(world.x / CELL), cy: Math.round(world.y / CELL) };
   const goal = { cx: Math.max(0, Math.min(COLS - 1, Math.round((px - DALE_SIZE.w / 2) / CELL))), cy: Math.max(0, Math.min(ROWS - 1, Math.round((py - DALE_SIZE.h / 2) / CELL))) };
   const key = (cx: number, cy: number) => cy * COLS + cx;
@@ -243,6 +259,7 @@ function stepRoamingAgent(world: World, agent: WorldAgent): void {
 
 /** Advance one tick: move Dale along his click path and gently roam awake roaming agents inside their buildings. */
 export function tick(world: World): void {
+  if (world.dialog) return;
   world.ticks += 1;
   const next = world.path[0];
   if (next) {

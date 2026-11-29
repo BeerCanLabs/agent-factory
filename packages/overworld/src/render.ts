@@ -1,4 +1,5 @@
 /** Game Boy Color style painter for the compound (#620) and live topology-placed agents (#621, GAP-301 / TSK-382). */
+import { DIALOG_FRAME, DIALOG_ROW_RECTS, buildDialogView } from './dialog.js';
 import { BUILDINGS, PLAZA, SCREEN, SOLIDS, type Rect } from './layout.js';
 import { AGENT_SIZE, DALE_SIZE, type World, type WorldAgent } from './movement.js';
 
@@ -47,6 +48,42 @@ function drawAgent(p: Painter, agent: WorldAgent, blinkOn: boolean): void {
   }
 }
 
+function renderDialog(p: Painter, world: World): void {
+  const view = buildDialogView(world);
+  if (!view) return;
+  const f = DIALOG_FRAME;
+  rect(p, PALETTE.ink, f);
+  rect(p, PALETTE.floor, { x: f.x + 2, y: f.y + 2, w: f.w - 4, h: f.h - 4 });
+  rect(p, PALETTE.wall, { x: f.x + 3, y: f.y + 3, w: f.w - 6, h: f.h - 6 });
+  rect(p, PALETTE.floor, { x: f.x + 4, y: f.y + 4, w: f.w - 8, h: f.h - 8 });
+  rect(p, PALETTE.wall, { x: f.x + 4, y: f.y + 4, w: f.w - 8, h: 10 });
+  p.font = '6px monospace';
+  p.textAlign = 'left';
+  p.fillStyle = PALETTE.floor;
+  p.fillText(view.title, f.x + 7, f.y + 11);
+  if (view.rows) {
+    view.rows.forEach((row, i) => {
+      const r = DIALOG_ROW_RECTS[i]!;
+      if (row.selected) rect(p, PALETTE.ink, r);
+      p.fillStyle = row.selected ? PALETTE.floor : PALETTE.ink;
+      p.fillText(`${row.selected ? '>' : ' '}${row.label}`, r.x + 2, r.y + 7);
+    });
+    if (view.scrollUp) { p.fillStyle = PALETTE.ink; p.fillText('^', f.x + f.w - 11, DIALOG_ROW_RECTS[0]!.y + 7); }
+    if (view.scrollDown) { p.fillStyle = PALETTE.ink; p.fillText('v', f.x + f.w - 11, DIALOG_ROW_RECTS[DIALOG_ROW_RECTS.length - 1]!.y + 7); }
+  } else if (view.lines) {
+    p.fillStyle = PALETTE.ink;
+    view.lines.forEach((line, i) => p.fillText(line, f.x + 7, f.y + 23 + i * 10));
+  }
+  if (view.error) { p.fillStyle = AGENT_PALETTE.errorAlert; p.fillText(view.error, f.x + 7, f.y + 65); }
+  for (const btn of view.buttons) {
+    rect(p, PALETTE.ink, btn.rect);
+    if (!btn.selected) rect(p, PALETTE.path, { x: btn.rect.x + 1, y: btn.rect.y + 1, w: btn.rect.w - 2, h: btn.rect.h - 2 });
+    p.fillStyle = btn.selected ? PALETTE.floor : PALETTE.ink;
+    p.textAlign = 'center';
+    p.fillText(btn.selected ? `>${btn.label}` : btn.label, btn.rect.x + Math.floor(btn.rect.w / 2), btn.rect.y + 8);
+  }
+}
+
 export function renderFrame(p: Painter, world: World): void {
   rect(p, PALETTE.grass, { x: 0, y: 0, w: SCREEN.width, h: SCREEN.height });
   // Plaza and the two corridors that join it to the building doors.
@@ -73,4 +110,5 @@ export function renderFrame(p: Painter, world: World): void {
   // Dale is drawn last so he stays on top.
   rect(p, PALETTE.dale, { x: Math.round(world.x), y: Math.round(world.y), w: DALE_SIZE.w, h: DALE_SIZE.h });
   rect(p, PALETTE.daleHair, { x: Math.round(world.x), y: Math.round(world.y), w: DALE_SIZE.w, h: 2 });
+  renderDialog(p, world);
 }
