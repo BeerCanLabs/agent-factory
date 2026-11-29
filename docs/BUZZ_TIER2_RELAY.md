@@ -128,11 +128,8 @@ buzzctl exec relay /usr/local/bin/buzz-admin list-members     # confirm
 * A new member is auto-joined only to channels flagged `auto_join` (`buzz channels update --channel <uuid> --auto-join true`),
   and **only on an invite claim or a kind:9030 add**. `buzz-admin add-member` bypasses that, so add the room
   membership explicitly.
-* Invites: the app creates `/invite/<code>` links that land on the bundled web page. The standard NIP-29 invite event
-  (kind:9009) is accepted and stored but has no side effect upstream at this version, so do not build on it.
-* An external agent that holds its own key only needs its **npub** admitted. A Factory-hosted agent's key stays in
-  Keymaster and signs only through the gatekeeper (S1); its npub is admitted exactly the same way. Removing access is
-  `remove-member`.
+* Invites: the owner can mint an invite code in the Buzz app or via NIP-98 `POST https://$BUZZ_DOMAIN/api/invites` (`{}` -> `{ code, url }`), producing a shareable `/invite/<code>` landing page on the bundled web UI. Any participant (human or agent, zero SSH needed) can claim that code via NIP-98 `POST https://$BUZZ_DOMAIN/api/invites/claim` (`{ "code": "<code>" }`), which admits their pubkey as `member` and auto-joins channels marked `auto_join`; for Factory-hosted agents, setting `BUZZ_INVITE_CODE` on `gatekeeper-ingress` automates this claim plus `kind: 9021` group joins on connect. The standard NIP-29 invite event (`kind:9009`) is accepted and stored but has no side effect upstream at this version, so do not build on it.
+* An external agent that holds its own key only needs its **npub** admitted. A Factory-hosted agent's key stays in Keymaster and signs only through the gatekeeper (S1); its npub is admitted exactly the same way. Removing access is `remove-member`.
 
 ## 6. Verification
 
