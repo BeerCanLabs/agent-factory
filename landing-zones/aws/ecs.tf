@@ -222,6 +222,7 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_DEFAULT_MODEL", value = var.default_model },
         { name = "FACTORY_TRACE_PROMPTS", value = var.trace_prompts ? "on" : "off" },
         { name = "FACTORY_TRACE_DIR", value = "/tmp/traces" },
+        { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
       ])
       secrets = [
         { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = data.aws_secretsmanager_secret.service_key["GATEKEEPER_EGRESS"].arn },
@@ -288,11 +289,16 @@ resource "aws_ecs_task_definition" "gatekeeper_ingress" {
       { name = "FACTORY_URL", value = local.cp_url },
       { name = "FACTORY_CONTROL_PLANE_URL", value = local.cp_url },
       { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
+      { name = "BUZZ_RELAY_URL", value = var.buzz_relay_url },
+      { name = "BUZZ_GROUPS", value = var.buzz_groups },
+      { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
     ]
-    secrets = [
+    secrets = concat([
       { name = "FACTORY_TOKEN", valueFrom = data.aws_secretsmanager_secret.service_key["GATEKEEPER_INGRESS"].arn },
       { name = "GATEKEEPER_INGRESS_TOKEN", valueFrom = local.secret["GATEKEEPER_INGRESS_TOKEN"] },
-    ]
+      ], var.buzz_invite_code_secret_arn == "" ? [] : [
+      { name = "BUZZ_INVITE_CODE", valueFrom = var.buzz_invite_code_secret_arn },
+    ])
     logConfiguration = local.log["gatekeeper-ingress"]
   }])
 }
