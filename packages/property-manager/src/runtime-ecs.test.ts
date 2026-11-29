@@ -241,7 +241,7 @@ describe('ecsOverrides (#678: the 8192-byte RunTask limit)', () => {
   it('still over the limit is a clear error naming the largest variables, never their values', () => {
     const secretish = 'v'.repeat(9000);
     assert.throws(() => ecsOverrides('agent-container', { ...base, BIG: secretish }), (err: Error) => {
-      assert.match(err.message, /over the 7168-byte budget for ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
+      assert.match(err.message, /^RunTask overrides are \d+ bytes, over the 7168-byte budget for ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
       assert.ok(!err.message.includes(secretish));
       return true;
     });
@@ -257,7 +257,7 @@ describe('ecsOverrides (#678: the 8192-byte RunTask limit)', () => {
   it('measures UTF-8 byte length rather than UTF-16 code units in overrides', () => {
     const euroValue = '\u20ac'.repeat(2500); // 2500 JS chars, 7500 UTF-8 bytes
     assert.throws(() => ecsOverrides('agent-container', { ...base, SDLC_EURO: euroValue }), (err: Error) => {
-      assert.match(err.message, /over the 7168-byte budget for ECS's 8192-byte limit; largest: SDLC_EURO \(7500 bytes\)/);
+      assert.match(err.message, /^RunTask overrides are \d+ bytes, over the 7168-byte budget for ECS's 8192-byte limit; largest: SDLC_EURO \(7500 bytes\)/);
       assert.ok(!err.message.includes(euroValue));
       assert.ok(!err.message.includes(token));
       return true;

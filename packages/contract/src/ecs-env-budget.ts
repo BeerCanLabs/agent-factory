@@ -45,8 +45,8 @@ export const SHIM_REBUILT_ROUTE_BASE_URL_KEYS: ReadonlySet<string> = new Set([
 
 /**
  * Worst-case UTF-8 byte budget reserved for the `containerOverrides` JSON envelope and all
- * factory-injected runtime variables that remain after `ecsOverrides()` trims `SHIM_REBUILT_EGRESS_KEYS`:
- * - JSON wrapper (`{"containerOverrides":[{"name":"<up to 32 chars>","environment":[]}]}`): 84 bytes
+ * factory-injected runtime variables that remain after `ecsOverrides()` trims shim-rebuilt egress keys:
+ * - JSON wrapper (`{"containerOverrides":[{"name":"<up to 32 chars>","environment":[]}]}`): 85 bytes
  * - `FACTORY_RUN_ID` (UUID + comma): 73 bytes
  * - `FACTORY_RUN_TOKEN` (HS256 JWT with long agent/helper id + comma): 440 bytes
  * - `FACTORY_URL` (~100-char URL + comma): 135 bytes
@@ -55,9 +55,9 @@ export const SHIM_REBUILT_ROUTE_BASE_URL_KEYS: ReadonlySet<string> = new Set([
  * - `FACTORY_MEMORY_ARCHETYPE` (~32-char archetype + comma): 79 bytes
  * - `FACTORY_MEMORY` (`"false"` on helper/ephemeral runs + comma): 42 bytes
  * - `notebookEnv()` (`FACTORY_NOTEBOOK_MAX_BYTES`, `FACTORY_NOTEBOOK_MAX_DAYS`,
- *   `FACTORY_NOTEBOOK_VOLUMES_DIR`, `FACTORY_VOLUME_REQUESTS_DIR` + commas): 237 bytes
+ *   `FACTORY_NOTEBOOK_VOLUMES_DIR`, `FACTORY_VOLUME_REQUESTS_DIR` + commas): 231 bytes
  */
-export const FACTORY_FIXED_ENV_HEADROOM_BYTES = 84 + 73 + 440 + 135 + 145 + 120 + 79 + 42 + 237;
+export const FACTORY_FIXED_ENV_HEADROOM_BYTES = 85 + 73 + 440 + 135 + 145 + 120 + 79 + 42 + 231;
 
 /** Minimum headroom reserved for non-rebuilt `<ROUTE>_BASE_URL` entries when `routes` are known (e.g., `models`). */
 export const MIN_KNOWN_ROUTES_HEADROOM_BYTES = 260;
