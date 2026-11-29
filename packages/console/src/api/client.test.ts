@@ -226,3 +226,42 @@ it('#520: decideApproval sends capUsd when approving and leaves it off every oth
   await factoryApi.decideApproval('id 1', 'approve');
   assert.deepEqual(JSON.parse(calls[3].body), { decision: 'approve' });
 });
+
+it('S9: a stale grants header asks the console to reload whoami', async () => {
+  const events: string[] = [];
+  const urls: string[] = [];
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+  const previousWindow = (globalThis as { window?: { dispatchEvent: (event: Event) => void } }).window;
+  const previousFetch = globalThis.fetch;
+  (globalThis as { window?: { dispatchEvent: (event: Event) => void } }).window = {
+    dispatchEvent: (event: Event) => events.push(event.type),
+  };
+  try {
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ kinds: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'x-factory-grants-stale': '1' },
+      });
+    }) as typeof fetch;
+    await factoryApi.legacyCredentialUse();
+    assert.deepEqual(urls, ['/api/v1/auth/legacy-credentials']);
+    assert.deepEqual(events, ['factory-grants-stale']);
+
+    events.length = 0;
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ error: 'forbidden' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    await factoryApi.legacyCredentialUse().catch(() => undefined);
+    assert.deepEqual(urls, ['/api/v1/auth/legacy-credentials', '/api/v1/auth/legacy-credentials']);
+    assert.deepEqual(events, ['factory-grants-stale']);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (hadWindow) (globalThis as { window?: typeof previousWindow }).window = previousWindow;
+    else delete (globalThis as { window?: unknown }).window;
+  }
+});
