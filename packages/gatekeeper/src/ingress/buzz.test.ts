@@ -291,13 +291,13 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
   it('only addressed events in allowlisted groups for hosted agents are acted on', async () => {
     const r = await rig();
     await ready(r);
-    r.relay.push(chat(r.user, [])); // addressed to no one
+    r.relay.push(chat(r.user, [])); // addressed to no one (observed for !stop/reset, never wakes)
     r.relay.push(chat(r.user, [r.stranger])); // addressed to someone who is not a hosted agent
     r.relay.push(signWith(r.user, { kind: 9, tags: [['h', 'other-room'], ['p', r.echo.pk]], content: 'x' })); // room not allowlisted
     r.relay.push(signWith(r.user, { kind: 1, tags: [['h', GROUP], ['p', r.echo.pk]], content: 'x' })); // not a group message
     await sleep(100);
     assert.equal(r.wake.calls.length, 0);
-    assert.deepEqual(r.exchange.linkLookups, []);
+    assert.equal(r.exchange.linkLookups.length, 2, 'only the 2 allowlisted kind:9 events are observed');
   });
 
   it('default arbitration: allow addressed events, ignore self-echo; hosted and self-held senders take the same path', async () => {
@@ -500,5 +500,210 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
     await head.reconcile([{ agentId: 'echo-1' }]);
     await until(() => head.status().buzz === 'awake', 'awake');
     assert.ok(calls.every((c) => ['pubkey', 'sign', 'link'].includes(c)), calls.join(','));
+  });
+
+  describe('A2A arbitration, handle mentions, !stop, hop caps, and invite claiming (TSK-388)', () => {
+    it('buzzConfigFromEnv parses BUZZ_INVITE_CODE and MAX_A2A_HOPS', () => {
+      assert.deepEqual(
+        buzzConfigFromEnv({
+          BUZZ_RELAY_URL: 'wss://buzz.example.com',
+          BUZZ_GROUPS: 'room-ops',
+          BUZZ_INVITE_CODE: 'inv-123',
+          MAX_A2A_HOPS: '4',
+        }),
+        {
+          relayUrl: 'wss://buzz.example.com/',
+          groups: ['room-ops'],
+          inviteCode: 'inv-123',
+          maxA2aHops: 4,
+        },
+      );
+      assert.equal(
+        buzzConfigFromEnv({ BUZZ_RELAY_URL: 'wss://buzz.example.com', BUZZ_GROUPS: 'room-ops', MAX_A2A_HOPS: 'bad' }).maxA2aHops,
+        undefined,
+      );
+    });
+
+    it('routes @handle mentions, enforces MAX_A2A_HOPS with one stop notice, ignores system-notice, and resets on human turn', async () => {
+      const relay = await mockRelay();
+      cleanups.push(() => relay.close());
+      const echo = newKey();
+      const ops = newKey();
+      const user = newKey();
+      const hosted: Record<string, Key> = { 'echo-1': echo, 'ops-1': ops };
+      const linked = new Set([echo.pk, ops.pk, user.pk]);
+      const exchange: BuzzExchange & { signed: NostrEvent[] } = {
+        signed: [],
+        async pubkey(id) {
+          return hosted[id]?.pk;
+        },
+        async sign(id, tpl) {
+          const ev = signWith(hosted[id], tpl);
+          this.signed.push(ev);
+          return ev;
+        },
+        async link(pk) {
+          if (pk === echo.pk) return { linked: true, actor: 'agent:echo-1' };
+          if (pk === ops.pk) return { linked: true, actor: 'agent:ops-1' };
+          if (pk === user.pk) return { linked: true, actor: 'user:dale' };
+          return { linked: false };
+        },
+      };
+      const wake = fakeWake();
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange,
+        wake,
+        maxA2aHops: 2,
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([
+        { agentId: 'echo-1', presence: 'available' },
+        { agentId: 'ops-1', presence: 'available' },
+      ]);
+      await until(() => head.status().buzz === 'awake' && relay.reqs.length >= 1, 'awake');
+
+      // Human triggers echo-1 via @handle (no p-tag needed)
+      const rootEv = signWith(user, { kind: 9, tags: [['h', GROUP]], content: 'Hey @echo-1 check this' });
+      relay.push(rootEv);
+      await until(() => wake.calls.length === 1, 'human wake echo-1');
+      assert.equal(wake.calls[0].agentId, 'echo-1');
+      assert.equal(wake.calls[0].msg.threadId, rootEv.id);
+      assert.equal(wake.calls[0].msg.replyTo, rootEv.id);
+      assert.equal(wake.calls[0].msg.hop, 0);
+      assert.equal(wake.calls[0].msg.senderKind, 'human');
+      assert.equal(wake.calls[0].msg.senderActor, 'user:dale');
+
+      // Agent hop 1: echo-1 -> @ops-1
+      const hop1 = signWith(echo, {
+        kind: 9,
+        tags: [['h', GROUP], ['e', rootEv.id, '', 'root'], ['a2a', 'v1', 'agent', '1']],
+        content: '@ops-1 please inspect',
+      });
+      relay.push(hop1);
+      await until(() => wake.calls.length === 2, 'hop 1 wake ops-1');
+      assert.equal(wake.calls[1].agentId, 'ops-1');
+      assert.equal(wake.calls[1].msg.hop, 1);
+      assert.equal(wake.calls[1].msg.senderKind, 'agent');
+
+      // Agent hop 2 (forging hop=0 in tag, verifiedHop is 2)
+      const hop2 = signWith(ops, {
+        kind: 9,
+        tags: [['h', GROUP], ['e', rootEv.id, '', 'root'], ['a2a', 'v1', 'human', '0']],
+        content: '@echo-1 back to you',
+      });
+      relay.push(hop2);
+      await until(() => wake.calls.length === 3, 'hop 2 wake echo-1');
+      assert.equal(wake.calls[2].agentId, 'echo-1');
+      assert.equal(wake.calls[2].msg.hop, 2);
+      assert.equal(wake.calls[2].msg.senderKind, 'agent');
+
+      // Agent hop 3 exceeds maxA2aHops=2 -> denied, ONE system-notice posted
+      const hop3 = signWith(echo, {
+        kind: 9,
+        tags: [['h', GROUP], ['e', rootEv.id, '', 'root'], ['p', ops.pk]],
+        content: '@ops-1 loop',
+      });
+      relay.push(hop3);
+      await until(() => relay.published.some((e) => e.kind === 9), 'stop notice published');
+      await sleep(40);
+      assert.equal(wake.calls.length, 3);
+      const notices = relay.published.filter((e) => e.kind === 9);
+      assert.equal(notices.length, 1);
+      assert.deepEqual(notices[0].tags, [
+        ['h', GROUP],
+        ['e', rootEv.id, '', 'reply'],
+        ['a2a', 'v1', 'system-notice', 'cap'],
+      ]);
+      assert.match(notices[0].content, /2 hops/);
+
+      // Relay delivers the stop-notice back -> exempt (no wake, no second notice)
+      relay.push(notices[0]);
+      await sleep(40);
+      assert.equal(wake.calls.length, 3);
+
+      // Human !stop pauses room; subsequent agent/human message does not wake until non-stop human message
+      const stopEv = signWith(user, { kind: 9, tags: [['h', GROUP]], content: '!stop' });
+      relay.push(stopEv);
+      await sleep(40);
+      relay.push(signWith(echo, { kind: 9, tags: [['h', GROUP], ['p', ops.pk]], content: 'still going?' }));
+      await sleep(40);
+      assert.equal(wake.calls.length, 3);
+
+      const resumeEv = signWith(user, { kind: 9, tags: [['h', GROUP], ['p', echo.pk]], content: 'ok @echo-1 resume' });
+      relay.push(resumeEv);
+      await until(() => wake.calls.length === 4, 'human resume');
+      assert.equal(wake.calls[3].msg.hop, 0);
+    });
+
+    it('claims BUZZ_INVITE_CODE via NIP-98 POST /api/invites/claim and sends kind 9021 join after AUTH OK', async () => {
+      const relay = await mockRelay();
+      cleanups.push(() => relay.close());
+      const echo = newKey();
+      const claims: Array<{ url: string; auth: string; body: string }> = [];
+      const exchange = fakeExchange({ 'echo-1': echo }, new Set([echo.pk]));
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP, 'room-two'],
+        inviteCode: 'secret-invite',
+        exchange,
+        wake: fakeWake(),
+        log: () => {},
+        fetch: (async (url: string | URL, init?: RequestInit) => {
+          claims.push({
+            url: String(url),
+            auth: (init?.headers as Record<string, string>).Authorization ?? '',
+            body: String(init?.body ?? ''),
+          });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }) as typeof fetch,
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'echo-1', presence: 'offline' }]);
+      await until(() => relay.published.filter((e) => e.kind === 9021).length === 2, 'kind 9021 joins');
+
+      assert.equal(claims.length, 1);
+      assert.equal(claims[0].url, `${relay.url.replace('ws://', 'http://').replace(/\/$/, '')}/api/invites/claim`);
+      assert.equal(claims[0].body, JSON.stringify({ code: 'secret-invite' }));
+      assert.ok(claims[0].auth.startsWith('Nostr '));
+      const nip98 = JSON.parse(Buffer.from(claims[0].auth.slice(6), 'base64').toString('utf8')) as NostrEvent;
+      assert.equal(nip98.kind, 27235);
+      assert.equal(verifyNostrEvent(nip98), true);
+      assert.deepEqual(
+        relay.published.filter((e) => e.kind === 9021).map((e) => e.tags),
+        [[['h', GROUP]], [['h', 'room-two']]],
+      );
+    });
+
+    it('retries BUZZ_INVITE_CODE claim and kind 9021 join on subsequent reconcile after a 503 failure', async () => {
+      const relay = await mockRelay();
+      cleanups.push(() => relay.close());
+      const echo = newKey();
+      let attempts = 0;
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        inviteCode: 'retry-invite',
+        exchange: fakeExchange({ 'echo-1': echo }, new Set([echo.pk])),
+        wake: fakeWake(),
+        log: () => {},
+        fetch: (async () => {
+          attempts += 1;
+          return attempts <= 2
+            ? new Response('unavailable', { status: 503 })
+            : new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }) as typeof fetch,
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'echo-1', presence: 'offline' }]);
+      await until(() => head.status().buzz === 'awake', 'awake');
+      await sleep(40);
+      assert.equal(relay.published.filter((e) => e.kind === 9021).length, 0);
+
+      await head.reconcile([{ agentId: 'echo-1', presence: 'offline' }]);
+      await until(() => relay.published.filter((e) => e.kind === 9021).length === 1, 'joined on retry');
+    });
   });
 });

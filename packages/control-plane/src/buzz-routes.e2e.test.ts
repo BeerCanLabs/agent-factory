@@ -125,4 +125,59 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
     assert.equal((await call('/api/v1/gatekeeper/buzz/links/%ZZ', 'GET', T.ingress)).status, 400);
     assert.equal((await call('/api/v1/gatekeeper/buzz/pubkey/%ZZ', 'GET', T.ingress)).status, 400);
   });
+
+  it('TSK-388 signs kind 9021 join requests and NIP-98 kind 27235 strictly for POST /api/invites/claim', async () => {
+    const join = await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, {
+      agentId: 'echo-1',
+      event: { kind: 9021, created_at: 1700000001, tags: [['h', 'room-ops']], content: '' },
+    });
+    assert.equal(join.status, 200, JSON.stringify(join.body));
+    assert.equal(join.body.kind, 9021);
+
+    const claim = await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, {
+      agentId: 'echo-1',
+      event: {
+        kind: 27235,
+        created_at: 1700000002,
+        tags: [
+          ['u', 'https://buzz.example.com/api/invites/claim'],
+          ['method', 'POST'],
+          ['payload', 'a'.repeat(64)],
+        ],
+        content: '',
+      },
+    });
+    assert.equal(claim.status, 200, JSON.stringify(claim.body));
+    assert.equal(claim.body.kind, 27235);
+    assert.ok(schnorr.verify(Buffer.from(claim.body.sig, 'hex'), Buffer.from(claim.body.id, 'hex'), Buffer.from(claim.body.pubkey, 'hex')));
+
+    const badTemplates = [
+      // wrong path
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/api/other'], ['method', 'POST']], content: '' },
+      // wrong method
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/api/invites/claim'], ['method', 'GET']], content: '' },
+      // missing method
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/api/invites/claim']], content: '' },
+      // non-http(s) url
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'wss://buzz.example.com/api/invites/claim'], ['method', 'POST']], content: '' },
+      // duplicate u tags
+      {
+        kind: 27235,
+        created_at: 1700000002,
+        tags: [
+          ['u', 'https://buzz.example.com/api/invites/claim'],
+          ['u', 'https://evil.example.com/steal'],
+          ['method', 'POST'],
+        ],
+        content: '',
+      },
+      // prefix path / query / non-empty content
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/prefix/api/invites/claim'], ['method', 'POST']], content: '' },
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/api/invites/claim?x=1'], ['method', 'POST']], content: '' },
+      { kind: 27235, created_at: 1700000002, tags: [['u', 'https://buzz.example.com/api/invites/claim'], ['method', 'POST']], content: 'non-empty' },
+    ];
+    for (const bad of badTemplates) {
+      assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: bad })).status, 400);
+    }
+  });
 });

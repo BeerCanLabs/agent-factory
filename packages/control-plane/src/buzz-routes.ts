@@ -20,8 +20,11 @@ import { BUZZ_SIGNER_ROLES, BuzzSigner, BuzzSignerDenied } from '@beercanlabs/fa
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 
-/** The event kinds the exchange will sign: NIP-42 AUTH (22242), a NIP-29 chat message (9) and Buzz presence (20001). Never an arbitrary kind. */
-export const BUZZ_SIGNABLE_KINDS: readonly number[] = [22242, 9, 20001];
+/**
+ * The event kinds the exchange will sign: NIP-42 AUTH (22242), NIP-29 chat message (9), Buzz presence (20001),
+ * NIP-29 join request (9021), and NIP-98 HTTP auth (27235, strictly scoped to POST /api/invites/claim). Never an arbitrary kind.
+ */
+export const BUZZ_SIGNABLE_KINDS: readonly number[] = [22242, 9, 20001, 9021, 27235];
 const MAX_TAGS = 64;
 const MAX_CONTENT = 64 * 1024;
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -47,16 +50,34 @@ const HOST: Principal = { actor: 'service:control-plane', roles: [BUZZ_SIGNER_RO
 const validTemplate = (e: unknown): e is { kind: number; created_at: number; tags: string[][]; content: string } => {
   if (!e || typeof e !== 'object') return false;
   const t = e as Record<string, unknown>;
-  return (
-    Number.isInteger(t.kind) &&
-    BUZZ_SIGNABLE_KINDS.includes(t.kind as number) &&
-    Number.isInteger(t.created_at) &&
-    typeof t.content === 'string' &&
-    t.content.length <= MAX_CONTENT &&
-    Array.isArray(t.tags) &&
-    t.tags.length <= MAX_TAGS &&
-    t.tags.every((tag) => Array.isArray(tag) && tag.length <= 8 && tag.every((v) => typeof v === 'string' && v.length <= 1024))
-  );
+  if (
+    !Number.isInteger(t.kind) ||
+    !BUZZ_SIGNABLE_KINDS.includes(t.kind as number) ||
+    !Number.isInteger(t.created_at) ||
+    typeof t.content !== 'string' ||
+    t.content.length > MAX_CONTENT ||
+    !Array.isArray(t.tags) ||
+    t.tags.length > MAX_TAGS ||
+    !t.tags.every((tag) => Array.isArray(tag) && tag.length <= 8 && tag.every((v) => typeof v === 'string' && v.length <= 1024))
+  ) {
+    return false;
+  }
+  if (t.kind === 27235) {
+    if (t.content !== '') return false;
+    const tags = t.tags as string[][];
+    const methodTags = tags.filter((tag) => tag[0] === 'method');
+    const urlTags = tags.filter((tag) => tag[0] === 'u');
+    if (methodTags.length !== 1 || methodTags[0][1] !== 'POST') return false;
+    if (urlTags.length !== 1) return false;
+    try {
+      const parsed = new URL(urlTags[0][1]);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+      if (parsed.pathname !== '/api/invites/claim' || parsed.search !== '' || parsed.hash !== '') return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 };
 
 function safeDecodeParam(raw: string): string | undefined {

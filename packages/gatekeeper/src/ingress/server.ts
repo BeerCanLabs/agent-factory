@@ -59,9 +59,10 @@ const approvals: ApprovalAdapter = {
 const wakePath = createWakePath({ factoryUrl: FACTORY_URL, token: FACTORY_TOKEN });
 
 /**
- * TSK-387: the Buzz head (NIP-29 group chat). `BUZZ_RELAY_URL` (ws/wss) and `BUZZ_GROUPS` (comma-separated group ids) turn it
- * on; unset, it is `sleeping` on /healthz and boot is unaffected. NIP-42 signing and sender links go through the control
- * plane's exchange, so no nsec is ever in this process (S1); FACTORY_TOKEN must hold `gatekeeper-ingress`.
+ * TSK-387 / TSK-388: the Buzz head (NIP-29 group chat). `BUZZ_RELAY_URL` (ws/wss), `BUZZ_GROUPS` (comma-separated group ids),
+ * optional `BUZZ_INVITE_CODE` and `MAX_A2A_HOPS` configure it; unset, it is `sleeping` on /healthz and boot is unaffected.
+ * NIP-42 signing and sender links go through the control plane's exchange, so no nsec is ever in this process (S1);
+ * FACTORY_TOKEN must hold `gatekeeper-ingress`.
  */
 const buzz = createBuzzHead({
   ...buzzConfigFromEnv(),

@@ -7,6 +7,7 @@ import { parseModelCatalog, type ModelCatalog } from '@beercanlabs/factory-execu
 import { traceConfigFromEnv } from '@beercanlabs/factory-inspector';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { installGracefulShutdown } from '../shutdown.js';
+import { createBuzzExchangeClient } from '../buzz-exchange.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -205,6 +206,9 @@ const control: ControlClient = {
   },
 };
 
+const maxA2aHopsRaw = process.env.MAX_A2A_HOPS?.trim();
+const maxA2aHops = maxA2aHopsRaw && /^\d+$/.test(maxA2aHopsRaw) ? Number(maxA2aHopsRaw) : undefined;
+
 const server = createGatekeeperEgress({
   factoryPublicUrl: process.env.FACTORY_PUBLIC_BASE_URL || undefined,
   routes: config.routes ?? [],
@@ -220,6 +224,8 @@ const server = createGatekeeperEgress({
   version: process.env.FACTORY_VERSION || '0.1.0',
   // GAP-182: hosts the operator trusts with model provider keys beyond each key's own vendor (comma-separated host[:port]).
   trustedModelHosts: (process.env.FACTORY_MODEL_TRUSTED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
+  buzzExchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: TOKEN }),
+  ...(maxA2aHops !== undefined ? { maxA2aHops } : {}),
 });
 
 const port = parseInt(process.env.PORT || '8081', 10);

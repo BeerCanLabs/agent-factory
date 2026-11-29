@@ -18,11 +18,13 @@ import { readOnlyVerdict } from './read-only.js';
 import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, parseBillingSecret, signBillingRequest } from './aws-billing.js';
 import { gcpBillingActionOf, gcpTokenCache, isGcpSaJwt, mintGcpAccessToken, parseServiceAccount } from './gcp-billing.js';
 import { ProgressCall, ProgressEmitter, type ProgressEvent, type ProgressOptions } from '@beercanlabs/factory-inspector';
+import { handleBuzzRoute } from './buzz.js';
+import type { BuzzExchange } from '../buzz-exchange.js';
 
 export type Route = {
   id: string;
   /** `models` is the factory model API (§6.9): no fixed upstream; the model catalog routes each call. */
-  kind: 'llm' | 'mcp' | 'http' | 'models';
+  kind: 'llm' | 'mcp' | 'http' | 'models' | 'buzz';
   provider?: Provider;
   upstream?: string;
   /**
@@ -272,6 +274,10 @@ export type GatekeeperEgressOptions = {
    * the Compose proof's mock). GAP-182: otherwise a key goes only to its built-in vendor host or its system's upstream.
    */
   trustedModelHosts?: readonly string[];
+  /** Buzz gatekeeper-side signing exchange (S1): required to serve `kind: 'buzz'` routes. */
+  buzzExchange?: BuzzExchange;
+  /** Maximum autonomous bot-to-bot A2A hop count accepted on `kind: 'buzz'` /publish (default DEFAULT_MAX_A2A_HOPS = 6). */
+  maxA2aHops?: number;
 };
 
 
@@ -357,7 +363,8 @@ function isHostAllowed(policy: Policy, routes: Map<string, Route>, destHost: str
     const r = routes.get(rId);
     // Connection routes are reachable only through the gatekeeper-egress's token injection, never as a raw tunnel host.
     // E3.1: neither are read-only routes; a raw tunnel would skip the read-only check.
-    if (r?.upstream && !r.connection && !r.readOnly) {
+    // E1/S1: neither are buzz routes; agents publish only via signed /publish and never get raw relay access.
+    if (r?.upstream && r.kind !== 'buzz' && !r.connection && !r.readOnly) {
       try {
         allowed.add(new URL(r.upstream).hostname);
       } catch {}
@@ -431,7 +438,7 @@ export function routeProblem(r: Route, system = false, allowHttp = false): strin
   if (r.maxContentChars !== undefined && !(Number.isInteger(r.maxContentChars) && r.maxContentChars > 0)) return 'maxContentChars must be a positive integer';
   if (r.readOnly !== undefined && typeof r.readOnly !== 'boolean') return 'readOnly must be a boolean';
   if (!system) return undefined;
-  if (r.kind !== 'http' && r.kind !== 'mcp') return `kind ${String(r.kind)} is not a system kind (model routes belong to the landing zone, E5)`;
+  if (r.kind !== 'http' && r.kind !== 'mcp' && r.kind !== 'buzz') return `kind ${String(r.kind)} is not a system kind (model routes belong to the landing zone, E5)`;
   if (typeof r.upstream !== 'string' || !(allowHttp ? /^https?:\/\/[^/]/ : /^https:\/\/[^/]/).test(r.upstream)) return 'upstream must be an https URL';
   if (MODEL_PROVIDER_HOST.test(new URL(r.upstream).hostname)) return 'upstream is a model provider (E5: model calls use provider routes)';
   return undefined;
@@ -2723,6 +2730,23 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         }).held &&
         (await holdOrRelease(req, res, ctx, route, rest, raw))
       ) return;
+      // Agent-authored Buzz room posts act as `agent:<id>` under its own `npub`, not impersonating a human under E9.
+      if (route.kind === 'buzz') {
+        return await handleBuzzRoute({
+          req,
+          res,
+          ctx,
+          route,
+          rest,
+          raw,
+          buzzExchange: opts.buzzExchange,
+          maxA2aHops: opts.maxA2aHops,
+          allowHttpSystems: opts.allowHttpSystems === true,
+          deny,
+          ledger,
+          send,
+        });
+      }
       if (route.connection) return await handleConnection(req, res, ctx, route, rest, raw);
       // #334: the agent's own GitHub App key when it has one installed on the target org; else the route's credential.
       // GAP-256: a GraphQL call names its org in X-GitHub-Org (or its variables); a hint that is not an org name is refused.
