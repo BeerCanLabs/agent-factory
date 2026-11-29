@@ -203,4 +203,18 @@ describe('complete request shaping and reply repair', () => {
     // first call + one visible-answer retry that still came back empty, then fill
     assert.equal(only.calls.length, 2);
   });
+
+  it('treats a null content tool-call reply as empty text, not a crash', async () => {
+    const { adapter } = recording(async () => ({
+      content: null as unknown as string,
+      finishReason: 'tool_calls',
+      usage: null,
+      toolCalls: [{ id: 'c1', type: 'function', function: { name: 'factory_get_models', arguments: '{}' } }],
+    }));
+    const done = await complete({ entry: ENTRY, adapters: { fake: adapter }, body: BODY });
+    assert.equal(done.ok, true);
+    if (!done.ok) return;
+    assert.equal(done.result.content, '');
+    assert.equal(done.result.toolCalls?.[0].function.name, 'factory_get_models');
+  });
 });

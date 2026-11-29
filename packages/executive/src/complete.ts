@@ -38,9 +38,13 @@ export async function complete(args: {
   const modelId = typeof args.body.model === 'string' && args.body.model ? args.body.model : args.entry.id;
   const req: ChatRequest = { ...parsed.req, maxTokens: applyMaxTokens(modelId, parsed.req.maxTokens) };
 
+  const asResult = (result: ChatResult): ChatResult => ({
+    ...result,
+    content: typeof result.content === 'string' ? result.content : '',
+  });
   const call = async (r: ChatRequest): Promise<Completion> => {
     try {
-      const result = await adapter.complete(args.entry, r);
+      const result = asResult(await adapter.complete(args.entry, r));
       return { ok: true, request: r, result };
     } catch (err) {
       if (err instanceof ModelUpstreamError) return { ok: false, kind: 'upstream', error: err };
