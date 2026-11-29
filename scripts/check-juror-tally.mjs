@@ -50,7 +50,6 @@ function isAuthorizedReviewer(review, prAuthor) {
   if (author && login && login === author) return false;
   const assoc = String(review?.author_association || "").toUpperCase();
   const isBot = String(review?.user?.type || "").toLowerCase() === "bot";
-  if (!assoc && !review?.user) return true; // test fixture omitting user metadata
   return TRUSTED_ASSOC.has(assoc) || isBot;
 }
 
@@ -223,14 +222,24 @@ async function fetchAllReviews({ apiBase, repo, prNumber, token }) {
 async function main() {
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
-  const prNumber = process.env.PR_NUMBER;
-  const headSha = process.env.HEAD_SHA;
-  const prAuthor = process.env.PR_AUTHOR || "";
+  const prNumber = String(process.env.PR_NUMBER || "").trim();
+  let headSha = String(process.env.HEAD_SHA || "").trim();
+  let prAuthor = String(process.env.PR_AUTHOR || "").trim();
   const apiBase = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
   const updateCommitStatus = process.env.UPDATE_COMMIT_STATUS === "1";
 
-  if (!token || !repo || !prNumber || !headSha) {
-    console.error("Missing required env: GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA");
+  if (!token || !repo || !/^[1-9][0-9]*$/.test(prNumber)) {
+    console.error("Missing or invalid required env: GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER");
+    process.exit(1);
+  }
+
+  if (!headSha) {
+    const pr = await githubRequest(`${apiBase}/repos/${repo}/pulls/${prNumber}`, token);
+    headSha = String(pr?.head?.sha || "").trim();
+    prAuthor = prAuthor || String(pr?.user?.login || "").trim();
+  }
+  if (!headSha) {
+    console.error(`Unable to resolve HEAD_SHA for PR #${prNumber}`);
     process.exit(1);
   }
 
@@ -239,10 +248,14 @@ async function main() {
   console.log(JSON.stringify(result, null, 2));
 
   if (updateCommitStatus) {
+    const serverUrl = (process.env.GITHUB_SERVER_URL || "").replace(/\/+$/, "");
+    const runId = (process.env.GITHUB_RUN_ID || "").trim();
+    const targetUrl = serverUrl && runId ? `${serverUrl}/${repo}/actions/runs/${runId}` : undefined;
     await githubRequest(`${apiBase}/repos/${repo}/statuses/${headSha}`, token, "POST", {
       context: "juror-tally",
       state: result.ok ? "success" : "failure",
       description: String(result.summary || "").slice(0, 140),
+      ...(targetUrl ? { target_url: targetUrl } : {}),
     });
     return;
   }

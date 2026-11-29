@@ -4,6 +4,7 @@ import { evaluateJurorTally, parseJurorTally } from "./check-juror-tally.mjs";
 
 const HEAD_A = "aaaa1111bbbb2222cccc3333dddd4444eeee5555";
 const HEAD_B = "99991111bbbb2222cccc3333dddd4444eeee0000";
+const REVIEWER = { author_association: "MEMBER", user: { login: "reviewer", type: "User" } };
 
 const AGY_TALLY = `### AGY-Rev Review
 - **Juror 1 (Auth & security):** **APPROVE**
@@ -39,7 +40,7 @@ test("AC3: passes when APPROVED review on current head includes 3-juror tally", 
   const res = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 1, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+      { id: 1, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
     ],
   });
   assert.equal(res.ok, true);
@@ -50,7 +51,7 @@ test("AC3: passes when APPROVED review on current head includes 3-juror tally", 
 test("AC3: passes with pipe-delimited bold inline tally and bolded sdlc-reviewer verdict cells", () => {
   const inline = evaluateJurorTally({
     headSha: HEAD_A,
-    reviews: [{ id: 1, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: INLINE_TALLY }],
+    reviews: [{ id: 1, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: INLINE_TALLY }],
   });
   assert.equal(inline.ok, true);
 
@@ -64,7 +65,7 @@ test("AC3: passes with sdlc-reviewer verdict table and clean 'No findings.' tall
   const resTable = evaluateJurorTally({
     headSha: HEAD_B,
     reviews: [
-      { id: 2, state: "APPROVED", commit_id: HEAD_B, submitted_at: "2026-11-29T10:05:00Z", body: SDLC_TABLE_TALLY },
+      { id: 2, ...REVIEWER, state: "APPROVED", commit_id: HEAD_B, submitted_at: "2026-11-29T10:05:00Z", body: SDLC_TABLE_TALLY },
     ],
   });
   assert.equal(resTable.ok, true);
@@ -73,7 +74,7 @@ test("AC3: passes with sdlc-reviewer verdict table and clean 'No findings.' tall
   const resClean = evaluateJurorTally({
     headSha: HEAD_B,
     reviews: [
-      { id: 3, state: "APPROVED", commit_id: HEAD_B, submitted_at: "2026-11-29T10:06:00Z", body: SDLC_CLEAN_TALLY },
+      { id: 3, ...REVIEWER, state: "APPROVED", commit_id: HEAD_B, submitted_at: "2026-11-29T10:06:00Z", body: SDLC_CLEAN_TALLY },
     ],
   });
   assert.equal(resClean.ok, true);
@@ -84,7 +85,7 @@ test("AC1/AC4: fails when APPROVED review on current head has no 3-juror tally",
   const res = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 10, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM!" },
+      { id: 10, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM!" },
     ],
   });
   assert.equal(res.ok, false);
@@ -95,8 +96,8 @@ test("passes when a maintainer co-approval without tally follows APPROVED + 3-ju
   const res = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 10, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
-      { id: 11, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "LGTM" },
+      { id: 10, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+      { id: 11, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "LGTM" },
     ],
   });
   assert.equal(res.ok, true);
@@ -107,8 +108,8 @@ test("AC1: passes when a later review on the SAME head provides the 3-juror tall
   const res = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 10, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM!" },
-      { id: 11, state: "COMMENTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:02:00Z", body: AGY_TALLY },
+      { id: 10, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM!" },
+      { id: 11, ...REVIEWER, state: "COMMENTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:02:00Z", body: AGY_TALLY },
     ],
   });
   assert.equal(res.ok, true);
@@ -119,8 +120,8 @@ test("AC2: fails when only 3-juror tally is on an earlier CHANGES_REQUESTED revi
   const res = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 20, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T09:50:00Z", body: AGY_TALLY },
-      { id: 21, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "Looks good now." },
+      { id: 20, ...REVIEWER, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T09:50:00Z", body: AGY_TALLY },
+      { id: 21, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "Looks good now." },
     ],
   });
   assert.equal(res.ok, false);
@@ -131,8 +132,8 @@ test("AC2: fails when only 3-juror tally is on an earlier commit SHA", () => {
   const res = evaluateJurorTally({
     headSha: HEAD_B,
     reviews: [
-      { id: 30, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T09:40:00Z", body: AGY_TALLY },
-      { id: 31, state: "APPROVED", commit_id: HEAD_B, submitted_at: "2026-11-29T10:00:00Z", body: "Re-approved." },
+      { id: 30, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T09:40:00Z", body: AGY_TALLY },
+      { id: 31, ...REVIEWER, state: "APPROVED", commit_id: HEAD_B, submitted_at: "2026-11-29T10:00:00Z", body: "Re-approved." },
     ],
   });
   assert.equal(res.ok, false);
@@ -143,8 +144,8 @@ test("fails when a CHANGES_REQUESTED review follows APPROVED on the same head, a
   const blocked = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 40, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
-      { id: 41, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "Wait." },
+      { id: 40, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+      { id: 41, ...REVIEWER, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "Wait." },
     ],
   });
   assert.equal(blocked.ok, false);
@@ -153,15 +154,15 @@ test("fails when a CHANGES_REQUESTED review follows APPROVED on the same head, a
   const dismissedCr = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 42, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
-      { id: 43, state: "DISMISSED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "Old hold" },
+      { id: 42, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+      { id: 43, ...REVIEWER, state: "DISMISSED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:05:00Z", body: "Old hold" },
     ],
   });
   assert.equal(dismissedCr.ok, true);
 
   const dismissedApproved = evaluateJurorTally({
     headSha: HEAD_A,
-    reviews: [{ id: 44, state: "DISMISSED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY }],
+    reviews: [{ id: 44, ...REVIEWER, state: "DISMISSED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY }],
   });
   assert.equal(dismissedApproved.ok, false);
   assert.equal(dismissedApproved.reason, "no_approval_on_head");
@@ -175,8 +176,8 @@ test("rejects missing headSha, empty/unsorted reviews tie-breaking, prose mentio
   const tie = evaluateJurorTally({
     headSha: HEAD_A,
     reviews: [
-      { id: 52, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "No" },
-      { id: 51, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
+      { id: 52, ...REVIEWER, state: "CHANGES_REQUESTED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "No" },
+      { id: 51, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY },
     ],
   });
   assert.equal(tie.ok, false);
@@ -189,7 +190,7 @@ test("rejects missing headSha, empty/unsorted reviews tie-breaking, prose mentio
 
   const blocking = evaluateJurorTally({
     headSha: HEAD_A,
-    reviews: [{ id: 60, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: BLOCKING_TALLY }],
+    reviews: [{ id: 60, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: BLOCKING_TALLY }],
   });
   assert.equal(blocking.ok, false);
   assert.equal(blocking.reason, "missing_tally_on_approval");
@@ -206,16 +207,23 @@ test("rejects partial 2-juror tally or duplicate juror labels", () => {
 test("ignores PENDING reviews and restricts follow-up COMMENTED tallies to trusted non-authors", () => {
   const pendingApproval = evaluateJurorTally({
     headSha: HEAD_A,
-    reviews: [{ id: 70, state: "PENDING", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY }],
+    reviews: [{ id: 70, ...REVIEWER, state: "PENDING", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY }],
   });
   assert.equal(pendingApproval.ok, false);
   assert.equal(pendingApproval.reason, "no_approval_on_head");
+
+  const missingMetadata = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [{ id: 69, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY }],
+  });
+  assert.equal(missingMetadata.ok, false);
+  assert.equal(missingMetadata.reason, "no_approval_on_head");
 
   const prAuthorFollowup = evaluateJurorTally({
     headSha: HEAD_A,
     prAuthor: "alice",
     reviews: [
-      { id: 71, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      { id: 71, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
       {
         id: 72,
         state: "COMMENTED",
@@ -234,7 +242,7 @@ test("ignores PENDING reviews and restricts follow-up COMMENTED tallies to trust
     headSha: HEAD_A,
     prAuthor: "alice",
     reviews: [
-      { id: 73, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      { id: 73, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
       {
         id: 74,
         state: "COMMENTED",
@@ -253,7 +261,7 @@ test("ignores PENDING reviews and restricts follow-up COMMENTED tallies to trust
     headSha: HEAD_A,
     prAuthor: "alice",
     reviews: [
-      { id: 75, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      { id: 75, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
       {
         id: 76,
         state: "COMMENTED",
@@ -316,7 +324,7 @@ test("ignores PENDING reviews and restricts follow-up COMMENTED tallies to trust
     headSha: HEAD_A,
     prAuthor: "alice",
     reviews: [
-      { id: 77, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      { id: 77, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
       {
         id: 78,
         state: "COMMENTED",
