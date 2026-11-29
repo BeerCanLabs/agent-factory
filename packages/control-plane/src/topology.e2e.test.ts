@@ -10,7 +10,7 @@ import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { topologyStateOf } from './topology.js';
+import { topologyOf, topologyStateOf } from './topology.js';
 
 const VIEWER = 'topology-viewer-token';
 
@@ -114,5 +114,16 @@ describe('topology and placement (#638)', { concurrency: false }, () => {
     assert.equal(topologyStateOf('RUNNING', 'BLOCKED_UNHEALTHY'), 'unhealthy');
     assert.equal(topologyStateOf('RUNNING', 'BLOCKED_FOR_HUMAN'), 'hold');
     assert.equal(topologyStateOf('ISOLATED'), 'unhealthy');
+  });
+
+  it('topologyOf() returns a fresh validated copy so caller mutations do not leak', () => {
+    const first = topologyOf();
+    assert.deepEqual(first, DEFAULT_TOPOLOGY);
+    first.buildings.push({ id: 'factory', label: 'Tampered' });
+    first.stations[0].role = 'Tampered Role';
+    first.stateRules.sleeping.building = 'infirmary';
+
+    const second = topologyOf();
+    assert.deepEqual(second, DEFAULT_TOPOLOGY);
   });
 });

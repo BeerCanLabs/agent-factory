@@ -3,11 +3,20 @@
  * (`@beercanlabs/factory-contract`); this file only maps an agent's registry state to a topology state, so every head
  * reads one `placement` instead of keeping its own table.
  */
-import { DEFAULT_TOPOLOGY, placementFor, type Placement, type Topology, type TopologyState } from '@beercanlabs/factory-contract';
+import {
+  DEFAULT_TOPOLOGY,
+  placementFor,
+  validateTopology,
+  type Placement,
+  type Topology,
+  type TopologyState,
+} from '@beercanlabs/factory-contract';
+
+const TOPOLOGY = validateTopology(DEFAULT_TOPOLOGY);
 
 /** The topology the factory serves. Stations are seeded in the contract; a Console editor is out of scope for #638. */
 export function topologyOf(): Topology {
-  return DEFAULT_TOPOLOGY;
+  return structuredClone(TOPOLOGY);
 }
 
 /**
@@ -40,5 +49,5 @@ export function topologyStateOf(agentState: string | undefined, runState?: strin
 
 /** The placement of one agent. */
 export function placementOfAgent(agentId: string, agentState: string | undefined, runState?: string): Placement {
-  return placementFor(topologyOf(), agentId, topologyStateOf(agentState, runState));
+  return placementFor(TOPOLOGY, agentId, topologyStateOf(agentState, runState));
 }
