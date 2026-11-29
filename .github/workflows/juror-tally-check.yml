@@ -1,38 +1,39 @@
 name: juror-tally-check
 
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, synchronize, reopened]
   pull_request_review:
     types: [submitted, edited, dismissed]
 
 concurrency:
-  group: juror-tally-${{ github.event.pull_request.number }}
+  group: juror-tally-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
   cancel-in-progress: true
 
 permissions:
   contents: read
   pull-requests: read
-  checks: write
+  statuses: write
 
 jobs:
-  juror-tally:
+  verify-juror-tally:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out script (PR head on pull_request; default branch on pull_request_review)
+      - name: Check out trusted default branch only
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request_review' && github.event.repository.default_branch || github.sha }}
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Verify 3-juror tally on approving review for current head
+      - name: Evaluate 3-juror tally and report commit status on PR head
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          UPDATE_CHECK_RUN: ${{ github.event_name == 'pull_request_review' && '1' || '0' }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          UPDATE_COMMIT_STATUS: "1"
         run: node scripts/check-juror-tally.mjs

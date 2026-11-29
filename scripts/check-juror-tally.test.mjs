@@ -202,3 +202,131 @@ test("rejects partial 2-juror tally or duplicate juror labels", () => {
   const dupes = parseJurorTally("- **Juror 1:** **APPROVE**\n- **Juror 1:** **APPROVE**\n- **Juror 1:** **APPROVE**");
   assert.equal(dupes.valid, false);
 });
+
+test("ignores PENDING reviews and restricts follow-up COMMENTED tallies to trusted non-authors", () => {
+  const pendingApproval = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [{ id: 70, state: "PENDING", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: AGY_TALLY }],
+  });
+  assert.equal(pendingApproval.ok, false);
+  assert.equal(pendingApproval.reason, "no_approval_on_head");
+
+  const prAuthorFollowup = evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "alice",
+    reviews: [
+      { id: 71, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      {
+        id: 72,
+        state: "COMMENTED",
+        commit_id: HEAD_A,
+        submitted_at: "2026-11-29T10:01:00Z",
+        author_association: "MEMBER",
+        user: { login: "alice", type: "User" },
+        body: AGY_TALLY,
+      },
+    ],
+  });
+  assert.equal(prAuthorFollowup.ok, false);
+  assert.equal(prAuthorFollowup.reason, "missing_tally_on_approval");
+
+  const untrustedFollowup = evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "alice",
+    reviews: [
+      { id: 73, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      {
+        id: 74,
+        state: "COMMENTED",
+        commit_id: HEAD_A,
+        submitted_at: "2026-11-29T10:01:00Z",
+        author_association: "NONE",
+        user: { login: "stranger", type: "User" },
+        body: AGY_TALLY,
+      },
+    ],
+  });
+  assert.equal(untrustedFollowup.ok, false);
+  assert.equal(untrustedFollowup.reason, "missing_tally_on_approval");
+
+  const botFollowup = evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "alice",
+    reviews: [
+      { id: 75, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      {
+        id: 76,
+        state: "COMMENTED",
+        commit_id: HEAD_A,
+        submitted_at: "2026-11-29T10:01:00Z",
+        author_association: "NONE",
+        user: { login: "agy-rev[bot]", type: "Bot" },
+        body: AGY_TALLY,
+      },
+    ],
+  });
+  assert.equal(botFollowup.ok, true);
+
+  const untrustedApproval = evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "alice",
+    reviews: [
+      {
+        id: 79,
+        state: "APPROVED",
+        commit_id: HEAD_A,
+        submitted_at: "2026-11-29T10:00:00Z",
+        author_association: "NONE",
+        user: { login: "stranger", type: "User" },
+        body: AGY_TALLY,
+      },
+    ],
+  });
+  assert.equal(untrustedApproval.ok, false);
+  assert.equal(untrustedApproval.reason, "no_approval_on_head");
+
+  const botPrAuthorFollowup = evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "agy-cody[bot]",
+    reviews: [
+      {
+        id: 80,
+        state: "APPROVED",
+        commit_id: HEAD_A,
+        submitted_at: "2026-11-29T10:00:00Z",
+        author_association: "MEMBER",
+        user: { login: "reviewer", type: "User" },
+        body: "LGTM",
+      },
+      {
+        id: 81,
+        state: "COMMENTED",
+        commit_id: HEAD_A,
+        submitted_at: "2026-11-29T10:01:00Z",
+        author_association: "NONE",
+        user: { login: "agy-cody[bot]", type: "Bot" },
+        body: AGY_TALLY,
+      },
+    ],
+  });
+  assert.equal(botPrAuthorFollowup.ok, false);
+  assert.equal(botPrAuthorFollowup.reason, "missing_tally_on_approval");
+
+  const memberFollowup = evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "alice",
+    reviews: [
+      { id: 77, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-29T10:00:00Z", body: "LGTM" },
+      {
+        id: 78,
+        state: "COMMENTED",
+        commit_id: HEAD_A,
+        submitted_at: "2026-11-29T10:01:00Z",
+        author_association: "MEMBER",
+        user: { login: "reviewer", type: "User" },
+        body: AGY_TALLY,
+      },
+    ],
+  });
+  assert.equal(memberFollowup.ok, true);
+});

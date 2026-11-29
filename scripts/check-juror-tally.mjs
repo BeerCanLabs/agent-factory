@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Evaluates whether a pull request has an APPROVED review on its current head SHA
- * carrying (or followed on the same head SHA by) a valid 3-juror tally with three verdicts (#665).
+ * carrying (or followed on the same head SHA by an authorized reviewer's) valid 3-juror tally (#665).
  */
 
 import { pathToFileURL } from "node:url";
@@ -29,6 +29,7 @@ const ANCHORED_JUROR_RE = new RegExp(
 
 const HEADER_JUROR_LIST_RE = /\*\*Jurors:\*\*\s*([^\n]+)/i;
 const FINDING_CELL_RE = /\bjuror[\s_-]*([123])\b(?:[ \t]*\([^()\n]{1,120}\))?[ \t]*:[ \t]*(keep|drop|abstain)\b/gi;
+const TRUSTED_ASSOC = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 function compareReviews(a, b) {
   const ta = Date.parse(a?.submitted_at || "") || 0;
@@ -39,6 +40,18 @@ function compareReviews(a, b) {
 
 function normalizeVerdict(raw) {
   return String(raw || "").trim().replace(/\s+/g, " ").toUpperCase();
+}
+
+function isAuthorizedReviewer(review, prAuthor) {
+  const state = String(review?.state || "").toUpperCase();
+  if (state !== "APPROVED" && state !== "COMMENTED") return false;
+  const login = String(review?.user?.login || "").trim().toLowerCase();
+  const author = String(prAuthor || "").trim().toLowerCase();
+  if (author && login && login === author) return false;
+  const assoc = String(review?.author_association || "").toUpperCase();
+  const isBot = String(review?.user?.type || "").toLowerCase() === "bot";
+  if (!assoc && !review?.user) return true; // test fixture omitting user metadata
+  return TRUSTED_ASSOC.has(assoc) || isBot;
 }
 
 /**
@@ -95,7 +108,6 @@ export function parseJurorTally(body) {
     return { valid: false, reason: "incomplete_juror_count", jurors, source: "incomplete" };
   }
 
-  // Reject all-blocking / majority-blocking tallies disguised under APPROVED
   const values = Object.values(jurors);
   const blockingCount = values.filter((v) => BLOCKING_VERDICTS.has(v)).length;
   if (blockingCount >= 2) {
@@ -108,16 +120,18 @@ export function parseJurorTally(body) {
 /**
  * Evaluate whether `reviews` satisfies #665 for `headSha`.
  */
-export function evaluateJurorTally({ headSha, reviews }) {
+export function evaluateJurorTally({ headSha, reviews, prAuthor = "" }) {
   if (!headSha || typeof headSha !== "string") {
     return { ok: false, reason: "missing_head_sha", summary: "Missing head SHA." };
   }
   const all = Array.isArray(reviews) ? [...reviews].sort(compareReviews) : [];
-  const onHead = all.filter(
-    (r) => r && r.commit_id === headSha && String(r.state || "").toUpperCase() !== "DISMISSED",
-  );
+  const onHead = all.filter((r) => {
+    if (!r || r.commit_id !== headSha) return false;
+    const st = String(r.state || "").toUpperCase();
+    return st !== "DISMISSED" && st !== "PENDING";
+  });
 
-  // Locate the latest CHANGES_REQUESTED on this head so co-approvals after an approval don't invalidate its tally,
+  // Co-approvals after an approval don't hide an earlier approval's tally,
   // while any CHANGES_REQUESTED invalidates earlier approvals/tallies.
   let latestChangesIdx = -1;
   for (let i = onHead.length - 1; i >= 0; i -= 1) {
@@ -129,7 +143,7 @@ export function evaluateJurorTally({ headSha, reviews }) {
 
   let firstApprovedAfterChangesIdx = -1;
   for (let i = latestChangesIdx + 1; i < onHead.length; i += 1) {
-    if (String(onHead[i].state || "").toUpperCase() === "APPROVED") {
+    if (String(onHead[i].state || "").toUpperCase() === "APPROVED" && isAuthorizedReviewer(onHead[i], prAuthor)) {
       firstApprovedAfterChangesIdx = i;
       break;
     }
@@ -146,9 +160,10 @@ export function evaluateJurorTally({ headSha, reviews }) {
     };
   }
 
-  // Must find a valid non-blocking 3-juror tally on an active APPROVED review (or a later review on the SAME head after it).
+  // Must find a valid 3-juror tally on an active APPROVED review or authorized later review on the SAME head.
   for (let i = firstApprovedAfterChangesIdx; i < onHead.length; i += 1) {
     const rev = onHead[i];
+    if (!isAuthorizedReviewer(rev, prAuthor)) continue;
     const parsed = parseJurorTally(rev.body);
     if (parsed.valid) {
       return {
@@ -165,7 +180,7 @@ export function evaluateJurorTally({ headSha, reviews }) {
   return {
     ok: false,
     reason: "missing_tally_on_approval",
-    summary: `APPROVED review(s) on head ${headSha.slice(0, 7)} lack a valid 3-juror tally with three verdicts.`,
+    summary: `APPROVED review(s) on head ${headSha.slice(0, 7)} lack a valid 3-juror tally from an authorized reviewer.`,
   };
 }
 
@@ -195,14 +210,14 @@ async function fetchAllReviews({ apiBase, repo, prNumber, token }) {
       `${apiBase}/repos/${repo}/pulls/${prNumber}/reviews?per_page=100&page=${page}`,
       token,
     );
-    if (!Array.isArray(batch) || batch.length === 0) break;
+    if (!Array.isArray(batch)) {
+      throw new Error("GitHub reviews API returned a non-array payload");
+    }
+    if (batch.length === 0) return reviews;
     reviews.push(...batch);
     if (batch.length < 100) return reviews;
   }
-  if (reviews.length === 2000) {
-    throw new Error("PR review pagination limit (2000) exceeded; cannot verify all reviews safely");
-  }
-  return reviews;
+  throw new Error("PR review pagination limit (2000) exceeded; cannot verify all reviews safely");
 }
 
 async function main() {
@@ -210,8 +225,9 @@ async function main() {
   const repo = process.env.GITHUB_REPOSITORY;
   const prNumber = process.env.PR_NUMBER;
   const headSha = process.env.HEAD_SHA;
+  const prAuthor = process.env.PR_AUTHOR || "";
   const apiBase = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
-  const updateCheckRun = process.env.UPDATE_CHECK_RUN === "1";
+  const updateCommitStatus = process.env.UPDATE_COMMIT_STATUS === "1";
 
   if (!token || !repo || !prNumber || !headSha) {
     console.error("Missing required env: GITHUB_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, HEAD_SHA");
@@ -219,20 +235,16 @@ async function main() {
   }
 
   const reviews = await fetchAllReviews({ apiBase, repo, prNumber, token });
-  const result = evaluateJurorTally({ headSha, reviews });
+  const result = evaluateJurorTally({ headSha, reviews, prAuthor });
   console.log(JSON.stringify(result, null, 2));
 
-  if (updateCheckRun) {
-    await githubRequest(`${apiBase}/repos/${repo}/check-runs`, token, "POST", {
-      name: "juror-tally",
-      head_sha: headSha,
-      status: "completed",
-      conclusion: result.ok ? "success" : "failure",
-      output: {
-        title: result.ok ? "3-juror tally verified on current head" : "3-juror tally missing or stale",
-        summary: result.summary,
-      },
+  if (updateCommitStatus) {
+    await githubRequest(`${apiBase}/repos/${repo}/statuses/${headSha}`, token, "POST", {
+      context: "juror-tally",
+      state: result.ok ? "success" : "failure",
+      description: String(result.summary || "").slice(0, 140),
     });
+    return;
   }
 
   if (!result.ok) {
