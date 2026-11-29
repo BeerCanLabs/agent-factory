@@ -1,0 +1,24 @@
+{
+  "name": "@beercanlabs/factory-overworld",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Overworld: the first-party 2D head that paints the factory compound on one screen with a playable Dale (fixtures only; no service logic, persistence or credentials)",
+  "type": "module",
+  "main": "dist/index.js",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "tsx --test src/layout.test.ts src/movement.test.ts src/render.test.ts src/index.test.ts",
+    "dev": "npm run build && node demo/serve.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0"
+  }
+}

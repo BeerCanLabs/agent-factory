@@ -1,0 +1,168 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { mountOverworld } from './index.js';
+
+type Listener = (event: unknown) => void;
+
+function createEventTargetStub() {
+  const listeners = new Map<string, Set<Listener>>();
+  return {
+    listeners,
+    addEventListener(type: string, fn: Listener) {
+      let set = listeners.get(type);
+      if (!set) {
+        set = new Set();
+        listeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: Listener) {
+      listeners.get(type)?.delete(fn);
+    },
+    emit(type: string, event: unknown = {}) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn(event);
+    },
+    listenerCount(type: string) {
+      return listeners.get(type)?.size ?? 0;
+    },
+  };
+}
+
+function createMountHarness(withWindow = false) {
+  const canvasTarget = createEventTargetStub();
+  const windowTarget = withWindow ? createEventTargetStub() : undefined;
+  const ctx = {
+    fillStyle: '',
+    font: '',
+    textAlign: 'left' as CanvasTextAlign,
+    fillRect() {},
+    fillText() {},
+  };
+  const canvas = {
+    width: 0,
+    height: 0,
+    tabIndex: -1,
+    style: {} as Record<string, string>,
+    focus() {},
+    getContext: (kind: string) => (kind === '2d' ? ctx : null),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 576 }),
+    addEventListener: canvasTarget.addEventListener.bind(canvasTarget),
+    removeEventListener: canvasTarget.removeEventListener.bind(canvasTarget),
+  } as unknown as HTMLCanvasElement;
+
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevCancelRaf = globalThis.cancelAnimationFrame;
+  const hadWindow = 'window' in globalThis;
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+
+  let nextId = 1;
+  const scheduled = new Map<number, FrameRequestCallback>();
+  const cancelled: number[] = [];
+
+  globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+    const id = nextId++;
+    scheduled.set(id, cb);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id: number) => {
+    cancelled.push(id);
+    scheduled.delete(id);
+  };
+  if (windowTarget) {
+    (globalThis as Record<string, unknown>).window = windowTarget;
+  }
+
+  const flushFrame = () => {
+    const batch = [...scheduled.entries()];
+    scheduled.clear();
+    for (const [, cb] of batch) cb(0);
+  };
+
+  const cleanup = () => {
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.cancelAnimationFrame = prevCancelRaf;
+    if (windowTarget) {
+      if (hadWindow) (globalThis as Record<string, unknown>).window = prevWindow;
+      else delete (globalThis as Record<string, unknown>).window;
+    }
+  };
+
+  return { canvas, canvasTarget, windowTarget, scheduled, cancelled, flushFrame, cleanup };
+}
+
+describe('mountOverworld (#620)', () => {
+  it('canvas blur clears held keys so Dale stops walking without keyup', () => {
+    const h = createMountHarness();
+    try {
+      const ctrl = mountOverworld(h.canvas);
+      const startX = ctrl.world.x;
+
+      h.canvasTarget.emit('keydown', { key: 'd', preventDefault() {} });
+      h.flushFrame();
+      assert.ok(ctrl.world.x > startX, 'Dale should walk right while key is held');
+
+      h.canvasTarget.emit('blur');
+      const xAfterBlur = ctrl.world.x;
+      h.flushFrame();
+      assert.equal(ctrl.world.x, xAfterBlur, 'Dale must stop walking after canvas blur');
+
+      ctrl.destroy();
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('window blur clears held keys so Dale stops walking on tab switch', () => {
+    const h = createMountHarness(true);
+    try {
+      const ctrl = mountOverworld(h.canvas);
+      const startX = ctrl.world.x;
+
+      h.canvasTarget.emit('keydown', { key: 'ArrowRight', preventDefault() {} });
+      h.flushFrame();
+      assert.ok(ctrl.world.x > startX, 'Dale should walk right while ArrowRight is held');
+
+      h.windowTarget!.emit('blur');
+      const xAfterBlur = ctrl.world.x;
+      h.flushFrame();
+      assert.equal(ctrl.world.x, xAfterBlur, 'Dale must stop walking after window blur');
+
+      ctrl.destroy();
+      assert.equal(h.windowTarget!.listenerCount('blur'), 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('destroy() clears held keys, cancels animation frame, and removes all listeners', () => {
+    const h = createMountHarness(true);
+    try {
+      const ctrl = mountOverworld(h.canvas);
+      const startX = ctrl.world.x;
+
+      h.canvasTarget.emit('keydown', { key: 'd', preventDefault() {} });
+      h.flushFrame();
+      assert.ok(ctrl.world.x > startX, 'Dale should walk right before destroy');
+
+      const pendingFrames = [...h.scheduled.values()];
+      assert.equal(pendingFrames.length, 1);
+      const [pendingId] = [...h.scheduled.keys()];
+      const xAtDestroy = ctrl.world.x;
+
+      ctrl.destroy();
+
+      assert.ok(h.cancelled.includes(pendingId!), 'destroy() should cancel pending animation frame');
+      assert.equal(h.canvasTarget.listenerCount('keydown'), 0);
+      assert.equal(h.canvasTarget.listenerCount('keyup'), 0);
+      assert.equal(h.canvasTarget.listenerCount('blur'), 0);
+      assert.equal(h.canvasTarget.listenerCount('pointerdown'), 0);
+      assert.equal(h.windowTarget!.listenerCount('blur'), 0);
+
+      // Even if a previously queued frame callback fires, held was cleared on destroy().
+      pendingFrames[0]!(0);
+      assert.equal(ctrl.world.x, xAtDestroy, 'held keys must be cleared inside destroy()');
+    } finally {
+      h.cleanup();
+    }
+  });
+});
