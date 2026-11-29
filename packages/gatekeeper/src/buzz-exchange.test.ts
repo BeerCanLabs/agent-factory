@@ -12,7 +12,7 @@ describe('Buzz exchange client (TSK-387)', () => {
     const seen: Array<{ url: string; method?: string; auth?: string; body?: string }> = [];
     const c = client((async (url: string, init?: RequestInit) => {
       seen.push({ url, method: init?.method, auth: (init?.headers as Record<string, string>).Authorization, body: init?.body as string });
-      return new Response(JSON.stringify({ pubkey: PK, linked: true, actor: 'user:a', id: 'x' }), { status: 200 });
+      return new Response(JSON.stringify({ pubkey: PK, linked: true, actor: 'user:a', id: 'cd'.repeat(32), sig: 'ef'.repeat(64) }), { status: 200 });
     }) as typeof fetch);
     assert.equal(await c.pubkey('echo-1'), PK);
     assert.deepEqual(await c.link(PK), { linked: true, actor: 'user:a' });
@@ -32,5 +32,6 @@ describe('Buzz exchange client (TSK-387)', () => {
     await assert.rejects(client(reply(500) as never).link(PK), /500/);
     assert.deepEqual(await client(reply(200, { linked: 'yes' }) as never).link(PK), { linked: false });
     assert.equal(await client(reply(200, { pubkey: 'not-hex' }) as never).pubkey('echo-1'), undefined);
+    await assert.rejects(client(reply(200, { id: 'bad' }) as never).sign('echo-1', { kind: 9, created_at: 1, tags: [], content: '' }));
   });
 });

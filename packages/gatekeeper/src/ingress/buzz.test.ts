@@ -472,6 +472,23 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       assert.equal(r.relay.published.length, 1);
       assert.equal(r.relay.published[0].pubkey, r.echo.pk);
     });
+
+    it('serializes rapid starting -> working transitions so stale away never overwrites online', async () => {
+      const r = await rig();
+      await ready(r, 'offline');
+      await until(() => status(r).length === 1, 'initial offline');
+      const origSign = r.exchange.sign.bind(r.exchange);
+      r.exchange.sign = async (agentId, event) => {
+        if (event.kind === BUZZ_PRESENCE_KIND && event.content === 'away') await sleep(35);
+        return origSign(agentId, event);
+      };
+      const p1 = r.head.onAgentStarting('echo-1');
+      const p2 = r.head.onAgentWorking('echo-1');
+      await Promise.all([p1, p2]);
+      await until(() => status(r).at(-1) === 'online', 'online wins');
+      await sleep(30);
+      assert.deepEqual(status(r), ['offline', 'online']);
+    });
   });
 
   it('does not hold or ask for any nsec: the head only ever calls pubkey, sign and link on the exchange', async () => {

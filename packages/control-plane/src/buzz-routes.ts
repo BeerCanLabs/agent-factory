@@ -59,6 +59,14 @@ const validTemplate = (e: unknown): e is { kind: number; created_at: number; tag
   );
 };
 
+function safeDecodeParam(raw: string): string | undefined {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Handles the Buzz exchange and provisioning routes. Returns false for any other path or method. */
 export async function handleBuzz(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
   const pub = path.match(PUBKEY);
@@ -70,13 +78,13 @@ export async function handleBuzz(state: FactoryState, req: http.IncomingMessage,
   if (prov) {
     const admin = await requirePrivilege(req, res, state, 'buzz.provision');
     if (!admin) return true;
-    const agentId = decodeURIComponent(prov[1]);
-    if (!AGENT_ID.test(agentId) || !state.agents.get(agentId)) return json(res, 404, { error: 'unknown_agent' }), true;
+    const agentId = safeDecodeParam(prov[1]);
+    if (!agentId || !AGENT_ID.test(agentId) || !state.agents.get(agentId)) return json(res, 404, { error: 'unknown_agent' }), true;
     const store = state.identityLinks;
     if (!store) return json(res, 503, { error: 'identity_links_unavailable' }), true;
     const actor = parseActor(`agent:${agentId}`);
     if (!actor) return json(res, 400, { error: 'invalid_agent_id' }), true;
-    const key = await getBuzzSigner(state).provisionHosted(HOST, agentId);
+    const key = await getBuzzSigner(state).provisionHosted({ actor: admin.actor, roles: [BUZZ_SIGNER_ROLES[0]] }, agentId);
     const held = store.resolve('buzz', key.pubkey);
     if (held && held !== actor) return json(res, 409, { error: 'buzz_identity_conflict', message: 'this pubkey is already linked to another principal' }), true;
     const { changed } = store.link('buzz', key.pubkey, actor, admin.actor, { name: agentId });
@@ -98,14 +106,15 @@ export async function handleBuzz(state: FactoryState, req: http.IncomingMessage,
   const signer = getBuzzSigner(state);
   try {
     if (pub) {
-      const agentId = decodeURIComponent(pub[1]);
-      if (!AGENT_ID.test(agentId)) return json(res, 400, { error: 'invalid_agent_id' }), true;
+      const agentId = safeDecodeParam(pub[1]);
+      if (!agentId || !AGENT_ID.test(agentId)) return json(res, 400, { error: 'invalid_agent_id' }), true;
       const k = await signer.getBuzzPubkey(caller, agentId);
       if (!k) return json(res, 404, { error: 'no_hosted_key' }), true;
       return json(res, 200, { agentId, pubkey: k.pubkey, npub: k.npub }), true;
     }
     if (links) {
-      const hex = normalizeBuzzPubkey(decodeURIComponent(links[1]));
+      const rawPubkey = safeDecodeParam(links[1]);
+      const hex = rawPubkey ? normalizeBuzzPubkey(rawPubkey) : undefined;
       if (!hex) return json(res, 400, { error: 'invalid_buzz_pubkey' }), true;
       const link = state.identityLinks?.resolveLink('buzz', hex);
       return json(res, 200, link ? { linked: true, actor: link.actor } : { linked: false }), true;

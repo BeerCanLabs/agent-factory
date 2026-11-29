@@ -36,7 +36,18 @@ export function createBuzzExchangeClient(opts: { factoryUrl: string; token?: str
     async sign(agentId, event) {
       const res = await call('sign', { method: 'POST', body: { agentId, event } });
       if (!res.ok) throw new Error(`factory answered ${res.status}`);
-      return (await res.json()) as NostrEvent;
+      const signed = (await res.json()) as Partial<NostrEvent>;
+      if (
+        typeof signed.id !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(signed.id) ||
+        typeof signed.pubkey !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(signed.pubkey) ||
+        typeof signed.sig !== 'string' ||
+        !/^[0-9a-f]{128}$/.test(signed.sig)
+      ) {
+        throw new Error('factory returned malformed signed event');
+      }
+      return signed as NostrEvent;
     },
     async link(pubkey) {
       const res = await call(`links/${encodeURIComponent(pubkey)}`);

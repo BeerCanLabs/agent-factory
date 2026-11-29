@@ -120,9 +120,15 @@ const server = createGatekeeperIngressHttp(door, presenceAuth, { buzz });
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[gatekeeper-ingress] idle mailbox on :${PORT} (no Discord app required to deploy)`);
 });
-installGracefulShutdown(server, { name: 'gatekeeper-ingress' });
-// Publish `offline` for hosted agents before the process goes (best effort; the relay's presence TTL covers a crash).
-for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => void buzz.stop());
+installGracefulShutdown(server, {
+  name: 'gatekeeper-ingress',
+  // Publish `offline` for hosted agents before exiting (bounded so a dead control plane never stalls ECS stop).
+  exit: (code) => {
+    void Promise.race([buzz.stop().catch(() => {}), new Promise<void>((r) => setTimeout(r, 2000))]).finally(() =>
+      process.exit(code),
+    );
+  },
+});
 
 async function pollReconcile() {
   try {

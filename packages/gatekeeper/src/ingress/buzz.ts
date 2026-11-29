@@ -163,6 +163,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const authedAgents = new Set<string>();
   const authOk = new Set<string>(); // agents the relay accepted AUTH for on this connection
   const lastPresence = new Map<string, BuzzPresenceStatus>();
+  const presenceQueue = new Map<string, Promise<void>>();
   const pendingAuth = new Map<string, string>(); // event id -> agentId
   let attempts = 0;
   let timer: NodeJS.Timeout | undefined;
@@ -197,21 +198,43 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     ws?.send(JSON.stringify(['REQ', SUB_ID, { kinds: [BUZZ_GROUP_MESSAGE_KIND], '#h': [...groups], since: cursor }]));
   }
 
-  /** Publishes the agent's presence (kind 20001, content = status only) when connected as that agent and it changed or `force`. */
-  async function syncPresence(agentId: string, force = false, status?: BuzzPresenceStatus): Promise<void> {
-    const sock = ws;
-    const a = agents.get(agentId);
-    if (!sock || !open || !a?.pubkey || !authOk.has(agentId)) return;
-    const next = status ?? buzzPresenceOf(a.presence);
-    if (!force && lastPresence.get(agentId) === next) return;
-    lastPresence.set(agentId, next);
-    try {
-      const ev = await opts.exchange.sign(agentId, { kind: BUZZ_PRESENCE_KIND, created_at: Math.floor(now() / 1000), tags: [], content: next });
-      if (ws === sock) await new Promise<void>((resolve) => sock.send(JSON.stringify(['EVENT', ev]), () => resolve()));
-    } catch (err) {
-      lastPresence.delete(agentId);
-      log(`presence for ${agentId} not published: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  /** Publishes the agent's presence (kind 20001, content = status only) sequentially per agent when connected. */
+  function syncPresence(agentId: string, force = false, status?: BuzzPresenceStatus): Promise<void> {
+    const prev = presenceQueue.get(agentId) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async () => {
+        if (stopped && status !== 'offline') return;
+        const sock = ws;
+        const a = agents.get(agentId);
+        if (!sock || !open || !a?.pubkey || !authOk.has(agentId)) return;
+        const next = status ?? buzzPresenceOf(a.presence);
+        if (!force && lastPresence.get(agentId) === next) return;
+        try {
+          const ev = await opts.exchange.sign(agentId, {
+            kind: BUZZ_PRESENCE_KIND,
+            created_at: Math.floor(now() / 1000),
+            tags: [],
+            content: next,
+          });
+          if (ws !== sock || !open || (stopped && status !== 'offline')) return;
+          // Skip stale intermediate presence if state changed while signing (the queued update publishes the newer state).
+          if (!status && buzzPresenceOf(a.presence) !== next) return;
+          await new Promise<void>((resolve) => sock.send(JSON.stringify(['EVENT', ev]), () => resolve()));
+          lastPresence.set(agentId, next);
+        } catch (err) {
+          lastPresence.delete(agentId);
+          log(`presence for ${agentId} not published: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+    presenceQueue.set(agentId, run);
+    return run;
+  }
+
+  function markSeen(ev: NostrEvent) {
+    seen.add(ev.id);
+    if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value as string);
+    cursor = Math.max(cursor, Math.min(ev.created_at, Math.floor(now() / 1000)));
   }
 
   async function onEvent(raw: unknown) {
@@ -221,20 +244,22 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     const groupId = groupOf(ev);
     if (!groupId || !groups.has(groupId)) return void log(`dropped event ${short(ev.id)}: group_not_allowed`);
     if (seen.has(ev.id)) return;
-    seen.add(ev.id);
-    if (seen.size > MAX_SEEN) seen.delete(seen.values().next().value as string);
-    cursor = Math.max(cursor, Math.min(ev.created_at, Math.floor(now() / 1000)));
 
     const mentioned = new Set(ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string').map((t) => t[1].toLowerCase()));
     const targets = hosted().filter((h) => mentioned.has(h.pubkey));
-    if (targets.length === 0) return; // not addressed to a hosted agent: not ours to act on
+    if (targets.length === 0) {
+      markSeen(ev);
+      return; // not addressed to a hosted agent: not ours to act on
+    }
 
     let senderActor: string | undefined;
     try {
       const link = await opts.exchange.link(ev.pubkey);
+      markSeen(ev);
       if (!link.linked) return void log(`dropped event ${short(ev.id)} from ${short(ev.pubkey)}: unlinked_sender`);
       senderActor = link.actor;
     } catch (err) {
+      // Transient link lookup failure: do not record in `seen` or advance `cursor` so reconnect can retry.
       return void log(`dropped event ${short(ev.id)}: link lookup failed (${err instanceof Error ? err.message : String(err)})`);
     }
 
@@ -315,7 +340,11 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         }
         return;
       case 'CLOSED':
-        if (frame[1] === SUB_ID) log(`subscription closed by relay: ${String(frame[2] ?? '').slice(0, 80)}`);
+        if (frame[1] === SUB_ID) {
+          eose = false;
+          authed = false;
+          log(`subscription closed by relay: ${String(frame[2] ?? '').slice(0, 80)}`);
+        }
         return;
       case 'EVENT':
         if (frame[1] === SUB_ID) await onEvent(frame[2]);
@@ -431,6 +460,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       stopped = true;
       clearTimeout(timer);
       timer = undefined;
+      clearInterval(refresher);
+      clearInterval(pinger);
       const sock = ws;
       // Leave no agent shown online after the head is gone: `offline`, best effort, before the socket closes.
       await Promise.allSettled([...authOk].map((id) => syncPresence(id, true, 'offline')));

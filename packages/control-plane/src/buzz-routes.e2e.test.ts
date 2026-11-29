@@ -122,5 +122,7 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
     assert.deepEqual(hit.body, { linked: true, actor: 'agent:echo-1' });
     assert.deepEqual((await call(`/api/v1/gatekeeper/buzz/links/${'b'.repeat(64)}`, 'GET', T.ingress)).body, { linked: false });
     assert.equal((await call('/api/v1/gatekeeper/buzz/links/not-a-key', 'GET', T.ingress)).status, 400);
+    assert.equal((await call('/api/v1/gatekeeper/buzz/links/%ZZ', 'GET', T.ingress)).status, 400);
+    assert.equal((await call('/api/v1/gatekeeper/buzz/pubkey/%ZZ', 'GET', T.ingress)).status, 400);
   });
 });
