@@ -166,14 +166,13 @@ export function applySnapshot(world: World, snapshot: OverworldSnapshot): void {
     placed.set(rec.id, makeAgent(rec.id, rec.name, rec.placement, pos));
   }
 
-  world.agents = validRecords.map((rec) => ({
-    ...placed.get(rec.id)!,
-    ...(rec.role !== undefined ? { role: rec.role } : {}),
-    ...(rec.state !== undefined ? { state: rec.state } : {}),
-    ...(rec.error !== undefined ? { error: rec.error } : {}),
-    ...(rec.currentSpendUsd !== undefined ? { currentSpendUsd: rec.currentSpendUsd } : {}),
-    ...(rec.spendLimitUsd !== undefined ? { spendLimitUsd: rec.spendLimitUsd } : {}),
-  }));
+  world.agents = validRecords.map((rec) => {
+    const a = { ...placed.get(rec.id)! };
+    for (const k of ['role', 'state', 'error', 'currentSpendUsd', 'spendLimitUsd'] as const) {
+      if (rec[k] === undefined) delete a[k]; else (a as Record<string, unknown>)[k] = rec[k];
+    }
+    return a;
+  });
 }
 
 /** Move Dale by (dx, dy), one axis at a time so he slides along a wall or awake agent. Returns whether he moved. */

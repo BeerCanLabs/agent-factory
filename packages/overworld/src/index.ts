@@ -44,6 +44,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   let refreshSeq = 0;
   let actionSeq = 0;
   let activeAbort: AbortController | undefined;
+  let actionAbort: AbortController | undefined;
   const refresh = async (): Promise<void> => {
     if (!options.client || destroyed) return;
     activeAbort?.abort();
@@ -55,7 +56,10 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
       const [snapshot, app] = await Promise.all([loadOverworldSnapshot(options.client, controller.signal), appP]);
       if (!destroyed && !controller.signal.aborted && seq === refreshSeq) {
         applySnapshot(world, { ...snapshot, ...(app && 'approvals' in app ? { approvals: app.approvals } : {}) });
-        if (app && 'err' in app) { if (isAuthFailure(app.err)) world.approvalsAuthError = true; else options.onError?.(app.err); }
+        if (app && 'err' in app) {
+          if (isAuthFailure(app.err)) { world.approvals = []; world.approvalsAuthError = true; }
+          else options.onError?.(app.err);
+        }
       }
     } catch (error) {
       if (!destroyed && !controller.signal.aborted && seq === refreshSeq) options.onError?.(error);
@@ -71,25 +75,28 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
     if (!dlg || (dlg.kind !== 'bunks' && dlg.kind !== 'hold')) return;
     const call =
       action.kind === 'wake'
-        ? options.client?.wakeAgent ? () => options.client!.wakeAgent!(action.agentId, {}) : 'Wake client unavailable'
+        ? options.client?.wakeAgent ? (s: AbortSignal) => options.client!.wakeAgent!(action.agentId, {}, s) : 'Wake unavailable'
         : !action.approvalId
-          ? world.approvalsAuthError ? 'Not authorized to decide' : 'No pending hold record'
-          : options.client?.decideHold
-            ? () => options.client!.decideHold!(action.approvalId!, action.decision)
-            : 'Hold client unavailable';
+          ? world.approvalsAuthError ? 'Not authorized to decide' : 'No pending hold'
+          : options.client?.decideHold ? (s: AbortSignal) => options.client!.decideHold!(action.approvalId!, action.decision, undefined, undefined, s) : 'Hold unavailable';
     if (typeof call === 'string') return void (dlg.error = call);
     dlg.busy = true; dlg.error = undefined;
+    actionAbort?.abort();
+    const actCtrl = new AbortController();
+    actionAbort = actCtrl;
     const seq = ++actionSeq;
     try {
-      await call();
-      if (destroyed || seq !== actionSeq) return;
+      await call(actCtrl.signal);
+      if (destroyed || actCtrl.signal.aborted || seq !== actionSeq) return;
       if (action.kind === 'decide') world.approvals = world.approvals.filter((a) => a.approvalId !== action.approvalId);
       await refresh();
-      if (!destroyed && seq === actionSeq) closeDialog(world);
+      if (!destroyed && !actCtrl.signal.aborted && seq === actionSeq && world.dialog === dlg) closeDialog(world);
     } catch (err) {
-      if (destroyed || seq !== actionSeq || world.dialog !== dlg) return;
+      if (destroyed || actCtrl.signal.aborted || seq !== actionSeq || world.dialog !== dlg) return;
       dlg.busy = false;
       dlg.error = isAuthFailure(err) ? 'Not authorized' : err instanceof Error ? err.message : String(err);
+    } finally {
+      if (actionAbort === actCtrl) actionAbort = undefined;
     }
   };
 
@@ -148,10 +155,8 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   let raf = 0;
   const frame = () => {
     if (destroyed) return;
-    if (!world.dialog) {
-      for (const k of held) step(world, ...KEYS[k]!);
-      tick(world);
-    }
+    for (const k of held) step(world, ...KEYS[k]!);
+    tick(world);
     renderFrame(ctx, world);
     raf = requestAnimationFrame(frame);
   };
@@ -162,6 +167,8 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
     destroy: () => {
       destroyed = true;
       actionSeq += 1;
+      actionAbort?.abort();
+      actionAbort = undefined;
       activeAbort?.abort();
       activeAbort = undefined;
       cancelAnimationFrame(raf);

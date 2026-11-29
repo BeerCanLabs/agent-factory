@@ -68,8 +68,9 @@ function renderDialog(p: Painter, world: World): void {
       p.fillStyle = row.selected ? PALETTE.floor : PALETTE.ink;
       p.fillText(`${row.selected ? '>' : ' '}${row.label}`, r.x + 2, r.y + 7);
     });
-    if (view.scrollUp) { p.fillStyle = PALETTE.ink; p.fillText('^', f.x + f.w - 11, DIALOG_ROW_RECTS[0]!.y + 7); }
-    if (view.scrollDown) { p.fillStyle = PALETTE.ink; p.fillText('v', f.x + f.w - 11, DIALOG_ROW_RECTS[DIALOG_ROW_RECTS.length - 1]!.y + 7); }
+    const selIdx = view.rows.findIndex((r) => r.selected);
+    if (view.scrollUp) { p.fillStyle = selIdx === 0 ? PALETTE.floor : PALETTE.ink; p.fillText('^', f.x + f.w - 11, DIALOG_ROW_RECTS[0]!.y + 7); }
+    if (view.scrollDown) { p.fillStyle = selIdx === DIALOG_ROW_RECTS.length - 1 ? PALETTE.floor : PALETTE.ink; p.fillText('v', f.x + f.w - 11, DIALOG_ROW_RECTS[DIALOG_ROW_RECTS.length - 1]!.y + 7); }
   } else if (view.lines) {
     p.fillStyle = PALETTE.ink;
     view.lines.forEach((line, i) => p.fillText(line, f.x + 7, f.y + 23 + i * 10));
