@@ -194,6 +194,34 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     }
   });
 
+  it('29 Nov 2026: a full sign-in on factory. (start, IdP, callback) exchanges the code with the factory. redirect_uri and ends on that host with its session', async () => {
+    state.loginBaseUrl = 'https://factory-dashboard.example.test';
+    state.loginAllowedOrigins = ['https://factory.example.test'];
+    try {
+      nextUser = { email: 'stephanie@example.com', email_verified: true };
+      const fwd = { 'x-forwarded-host': 'factory.example.test' };
+      const start = await get('/api/v1/auth/oidc/start', fwd);
+      const auth = new URL(start.headers.get('location')!);
+      assert.equal(auth.searchParams.get('redirect_uri'), 'https://factory.example.test/api/v1/auth/oidc/callback');
+      const code = `code-${Math.random().toString(36).slice(2)}`;
+      challenges.set(code, auth.searchParams.get('code_challenge')!);
+      const cb = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(auth.searchParams.get('state')!)}`, { ...fwd, cookie: (start.headers.get('set-cookie') ?? '').split(';')[0] });
+      assert.equal(cb.status, 302);
+      assert.equal(lastTokenForm?.get('redirect_uri'), 'https://factory.example.test/api/v1/auth/oidc/callback', 'the token exchange repeats the redirect_uri the sign-in started with');
+      assert.equal(cb.headers.get('location'), '/ui', 'relative, so it stays on factory.');
+      assert.ok(!/Domain=/i.test(cb.headers.get('set-cookie') ?? ''), 'the session cookie is host-only on factory.');
+      assert.equal((await get('/api/v1/whoami', { ...fwd, cookie: sessionCookie(cb) })).status, 200);
+      // The same state finished on the login base (a different host) is refused: no cookie there.
+      const start2 = await get('/api/v1/auth/oidc/start', fwd);
+      const auth2 = new URL(start2.headers.get('location')!);
+      challenges.set('other-host', auth2.searchParams.get('code_challenge')!);
+      assert.equal((await get(`/api/v1/auth/oidc/callback?code=other-host&state=${encodeURIComponent(auth2.searchParams.get('state')!)}`, { 'x-forwarded-host': 'factory-dashboard.example.test' })).status, 400);
+    } finally {
+      state.loginBaseUrl = undefined;
+      state.loginAllowedOrigins = undefined;
+    }
+  });
+
   it('parseLoginAllowedOrigins keeps only https origins, once each', () => {
     assert.deepEqual(parseLoginAllowedOrigins(' https://factory.example.test/ ,http://insecure.test,https://factory.example.test,notaurl, https://auth.example.test '), ['https://factory.example.test', 'https://auth.example.test']);
     assert.deepEqual(parseLoginAllowedOrigins(undefined), []);
