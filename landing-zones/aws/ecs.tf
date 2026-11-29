@@ -115,7 +115,7 @@ resource "aws_ecs_task_definition" "control_plane" {
         # §6.11: where people's browsers reach the factory (OAuth consent callbacks and reconnect links).
         { name = "FACTORY_PUBLIC_BASE_URL", value = var.factory_public_base_url },
         { name = "FACTORY_LOGIN_BASE_URL", value = var.factory_login_base_url },
-        # GAP-305: hosts a sign-in may start and finish on (factory., auth.), so the callback follows the host people browse.
+        # GAP-306: hosts a sign-in may start and finish on (factory., auth.), so the callback follows the host people browse.
         { name = "FACTORY_LOGIN_ALLOWED_ORIGINS", value = join(",", var.factory_login_allowed_origins) },
         { name = "FACTORY_GATEKEEPER_EGRESS_URL", value = local.gatekeeper_egress_url },
         # Where factory-registered agents keep their minds and send logs (aws/ecs.ts registers their task definitions).
