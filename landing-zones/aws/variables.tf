@@ -453,3 +453,39 @@ variable "factory_login_allowed_origins" {
   type        = list(string)
   default     = []
 }
+
+variable "buzz_relay_url" {
+  description = "WebSocket URL (ws:// or wss://) of the Buzz NIP-29 relay (GAP-304). Empty leaves the gatekeeper-ingress Buzz head sleeping."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.buzz_relay_url == "" || can(regex("^wss?://", var.buzz_relay_url))
+    error_message = "buzz_relay_url must be empty or a ws:// or wss:// URL."
+  }
+}
+
+variable "buzz_groups" {
+  description = "Comma-separated NIP-29 group IDs the gatekeeper-ingress Buzz head listens on. Empty keeps the Buzz head sleeping."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_max_a2a_hops" {
+  description = "Maximum autonomous bot-to-bot A2A hop count enforced by gatekeeper-ingress arbitration and gatekeeper-egress Buzz publishing (non-negative integer)."
+  type        = number
+  default     = 6
+  validation {
+    condition     = var.buzz_max_a2a_hops >= 0 && floor(var.buzz_max_a2a_hops) == var.buzz_max_a2a_hops
+    error_message = "buzz_max_a2a_hops must be a non-negative integer."
+  }
+}
+
+variable "buzz_invite_code_secret_arn" {
+  description = "Optional AWS Secrets Manager ARN under factory/<env>/ for BUZZ_INVITE_CODE container secret injection on gatekeeper-ingress. Never store plaintext invite codes in git or Terraform state."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.buzz_invite_code_secret_arn == "" || can(regex("^arn:aws:secretsmanager:", var.buzz_invite_code_secret_arn))
+    error_message = "buzz_invite_code_secret_arn must be empty or an AWS Secrets Manager ARN."
+  }
+}
