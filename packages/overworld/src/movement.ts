@@ -6,6 +6,7 @@
 import type { Placement, Topology, TopologyBuildingId } from '@beercanlabs/factory-contract';
 import type { OverworldSnapshot } from './client.js';
 import {
+  BUILDINGS,
   SCREEN,
   blocked,
   buildingById,
@@ -25,26 +26,12 @@ const ROWS = SCREEN.height / CELL;
 const SPEED = 1; // pixels per tick
 
 export type WorldAgent = {
-  id: string;
-  name?: string;
-  placement: Placement;
-  x: number;
-  y: number;
-  targetX: number;
-  targetY: number;
-  pauseTicks: number;
-  stuckTicks: number;
-  moveCooldown: number;
+  id: string; name?: string; placement: Placement;
+  x: number; y: number; targetX: number; targetY: number;
+  pauseTicks: number; stuckTicks: number; moveCooldown: number;
 };
 
-export type World = {
-  x: number;
-  y: number;
-  path: { x: number; y: number }[];
-  agents: WorldAgent[];
-  topology?: Topology;
-  ticks: number;
-};
+export type World = { x: number; y: number; path: { x: number; y: number }[]; agents: WorldAgent[]; topology?: Topology; ticks: number };
 
 export const daleRect = (x: number, y: number): Rect => ({ x, y, w: DALE_SIZE.w, h: DALE_SIZE.h });
 export const agentRect = (x: number, y: number): Rect => ({ x, y, w: AGENT_SIZE.w, h: AGENT_SIZE.h });
@@ -54,80 +41,49 @@ export function createWorld(): World {
   return { x: 77, y: 69, path: [], agents: [], ticks: 0 };
 }
 
-const isAwake = (a: { placement: Placement }): boolean => a.placement.presence !== 'bunk';
+const VALID_BUILDINGS = new Set<string>(BUILDINGS.map((b) => b.id));
+const overlapsAny = (r: Rect, list: readonly Rect[]): boolean => list.some((other) => overlapsRect(r, other));
+const agentObstacles = (agents: readonly WorldAgent[], ignoreId?: string): Rect[] =>
+  agents.filter((a) => a.id !== ignoreId).map((a) => agentRect(a.x, a.y));
 
-function overlapsAny(r: Rect, list: readonly Rect[]): boolean {
-  return list.some((other) => overlapsRect(r, other));
-}
+/** Blocked for Dale: screen edge, scenery, or any agent (awake or overflow sleeper). */
+export const blockedForDale = (world: World, r: Rect): boolean => blocked(r) || overlapsAny(r, agentObstacles(world.agents));
 
-function awakeRects(agents: readonly WorldAgent[], ignoreId?: string): Rect[] {
-  const rects: Rect[] = [];
-  for (const a of agents) {
-    if (a.id !== ignoreId && isAwake(a)) rects.push(agentRect(a.x, a.y));
-  }
-  return rects;
-}
-
-/** Blocked for Dale: screen edge, scenery, or any awake agent. */
-export function blockedForDale(world: World, r: Rect): boolean {
-  return blocked(r) || overlapsAny(r, awakeRects(world.agents));
-}
-
-function blockedForAgent(world: World, agent: WorldAgent, r: Rect, extraOccupied: readonly Rect[] = []): boolean {
-  if (blocked(r)) return true;
-  const interior = buildingInterior(buildingById(agent.placement.building));
-  if (!insideRect(r, interior)) return true;
-  if (overlapsRect(r, daleRect(world.x, world.y))) return true;
-  if (overlapsAny(r, awakeRects(world.agents, agent.id))) return true;
-  return overlapsAny(r, extraOccupied);
+function blockedForAgent(world: World, agent: WorldAgent, r: Rect): boolean {
+  return (
+    blocked(r) ||
+    !insideRect(r, buildingInterior(buildingById(agent.placement.building))) ||
+    overlapsRect(r, daleRect(world.x, world.y)) ||
+    overlapsAny(r, agentObstacles(world.agents, agent.id))
+  );
 }
 
 function hashSeed(str: string): number {
   let h = 2166136261;
-  for (let i = 0; i < str.length; i += 1) {
-    h ^= str.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
+  for (let i = 0; i < str.length; i += 1) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
   return h >>> 0;
 }
 
-function openSpotsInBuilding(
-  world: World,
-  buildingId: TopologyBuildingId,
-  occupied: readonly Rect[],
-  stride: number,
-  ignoreId?: string,
-): { x: number; y: number }[] {
-  const b = buildingById(buildingId);
-  const interior = buildingInterior(b);
+function openSpotsInBuilding(world: World, buildingId: TopologyBuildingId, occupied: readonly Rect[], stride: number, ignoreId?: string) {
+  const interior = buildingInterior(buildingById(buildingId));
   const dale = daleRect(world.x, world.y);
-  const existing = awakeRects(world.agents, ignoreId);
+  const existing = agentObstacles(world.agents, ignoreId);
   const spots: { x: number; y: number }[] = [];
   for (let y = interior.y + 1; y + AGENT_SIZE.h <= interior.y + interior.h; y += stride) {
     for (let x = interior.x + 1; x + AGENT_SIZE.w <= interior.x + interior.w; x += stride) {
       const r = agentRect(x, y);
-      if (!blocked(r) && !overlapsRect(r, dale) && !overlapsAny(r, existing) && !overlapsAny(r, occupied)) {
-        spots.push({ x, y });
-      }
+      if (!blocked(r) && !overlapsRect(r, dale) && !overlapsAny(r, existing) && !overlapsAny(r, occupied)) spots.push({ x, y });
     }
   }
   return spots;
 }
 
-function findOpenSpot(
-  world: World,
-  buildingId: TopologyBuildingId,
-  occupied: readonly Rect[],
-  preferred?: { x: number; y: number },
-  seed = 0,
-): { x: number; y: number } {
+function findOpenSpot(world: World, buildingId: TopologyBuildingId, occupied: readonly Rect[], preferred?: { x: number; y: number }, seed = 0) {
   const interior = buildingInterior(buildingById(buildingId));
   const dale = daleRect(world.x, world.y);
   if (preferred) {
     const r = agentRect(preferred.x, preferred.y);
-    if (!blocked(r) && insideRect(r, interior) && !overlapsRect(r, dale) && !overlapsAny(r, occupied)) {
-      return preferred;
-    }
+    if (!blocked(r) && insideRect(r, interior) && !overlapsRect(r, dale) && !overlapsAny(r, occupied)) return preferred;
   }
   for (const stride of [7, 2, 1]) {
     const spots = openSpotsInBuilding(world, buildingId, occupied, stride);
@@ -136,69 +92,74 @@ function findOpenSpot(
   return preferred ?? { x: interior.x + 1, y: interior.y + 1 };
 }
 
-/**
- * Synchronize world agents with a control-plane topology + agent snapshot (#621).
- * Uses each agent record's `placement` directly and never re-derives building or presence from state.
- */
+const makeAgent = (id: string, name: string | undefined, placement: Placement, pos: { x: number; y: number }): WorldAgent => ({
+  id, name, placement, x: pos.x, y: pos.y, targetX: pos.x, targetY: pos.y, pauseTicks: 0, stuckTicks: 0, moveCooldown: 0,
+});
+
+/** Synchronize world agents from a control-plane snapshot (#621), trusting `placement` with zero duplicated rules. */
 export function applySnapshot(world: World, snapshot: OverworldSnapshot): void {
   world.topology = snapshot.topology;
+  const validRecords = snapshot.agents.filter((rec) => VALID_BUILDINGS.has(rec.placement.building));
   const prevById = new Map(world.agents.map((a) => [a.id, a]));
   const placed = new Map<string, WorldAgent>();
   const awakeOccupied: Rect[] = [];
+  const bunkOccupied: Rect[] = [];
   const dale = daleRect(world.x, world.y);
+  const sameSlot = (a: WorldAgent, b: Placement) =>
+    a.placement.building === b.building && a.placement.presence === b.presence && a.placement.station?.desk === b.station?.desk;
 
-  const samePlacementSlot = (prev: WorldAgent, next: Placement): boolean =>
-    prev.placement.building === next.building &&
-    prev.placement.presence === next.presence &&
-    prev.placement.station?.desk === next.station?.desk;
-
-  // Pass 1: preserve positions for agents staying in the same building/presence/desk without overlap.
-  for (const rec of snapshot.agents) {
+  // Pass 1: preserve agents staying in the same building/presence/desk, recording both awake and bunk rects.
+  for (const rec of validRecords) {
     const prev = prevById.get(rec.id);
-    if (!prev || !samePlacementSlot(prev, rec.placement)) continue;
+    if (!prev || !sameSlot(prev, rec.placement)) continue;
     const r = agentRect(prev.x, prev.y);
-    if (rec.placement.presence !== 'bunk') {
-      if (overlapsRect(r, dale) || overlapsAny(r, awakeOccupied)) continue;
+    if (rec.placement.presence === 'bunk') {
+      if (overlapsAny(r, bunkOccupied) || (!blocked(r) && (overlapsRect(r, dale) || overlapsAny(r, awakeOccupied)))) continue;
+      bunkOccupied.push(r);
+    } else {
+      if (overlapsRect(r, dale) || overlapsAny(r, awakeOccupied) || overlapsAny(r, bunkOccupied)) continue;
       awakeOccupied.push(r);
     }
     placed.set(rec.id, { ...prev, name: rec.name, placement: rec.placement });
   }
 
-  // Pass 2: place newly-bunked and newly-stationed agents.
-  let bunkIdx = 0;
-  const deskSlotByBuilding = new Map<TopologyBuildingId, number>();
-  for (const existing of placed.values()) {
-    if (existing.placement.presence === 'bunk') bunkIdx += 1;
-    else if (existing.placement.presence === 'stationary') {
-      deskSlotByBuilding.set(existing.placement.building, (deskSlotByBuilding.get(existing.placement.building) ?? 0) + 1);
+  // Pass 2: place newly-bunked and newly-stationed agents into the first unoccupied slot.
+  const placeSlot = (p: Placement, id: string, occupied: Rect[]): { x: number; y: number } => {
+    const b = buildingById(p.building);
+    if (p.presence === 'bunk') {
+      for (let i = 0; i < 48; i += 1) {
+        const c = bunkSlot(i, p.building, AGENT_SIZE.w, AGENT_SIZE.h);
+        const r = agentRect(c.x, c.y);
+        if (!overlapsAny(r, bunkOccupied) && (blocked(r) || (!overlapsRect(r, dale) && !overlapsAny(r, awakeOccupied)))) return c;
+      }
+      return findOpenSpot(world, p.building, occupied, undefined, hashSeed(id));
     }
-  }
-
-  for (const rec of snapshot.agents) {
+    for (let i = 0; i < 16; i += 1) {
+      const c = deskSeat(b, i, AGENT_SIZE.w, AGENT_SIZE.h);
+      const r = agentRect(c.x, c.y);
+      if (!blocked(r) && !overlapsRect(r, dale) && !overlapsAny(r, occupied)) return c;
+    }
+    return findOpenSpot(world, p.building, occupied, deskSeat(b, 0, AGENT_SIZE.w, AGENT_SIZE.h), hashSeed(id));
+  };
+  for (const rec of validRecords) {
     if (placed.has(rec.id)) continue;
     const p = rec.placement;
-    if (p.presence === 'bunk') {
-      const pos = bunkSlot(bunkIdx++, p.building, AGENT_SIZE.w, AGENT_SIZE.h);
-      placed.set(rec.id, { id: rec.id, name: rec.name, placement: p, ...pos, targetX: pos.x, targetY: pos.y, pauseTicks: 0, stuckTicks: 0, moveCooldown: 0 });
-    } else if (p.presence === 'stationary') {
-      const slot = deskSlotByBuilding.get(p.building) ?? 0;
-      deskSlotByBuilding.set(p.building, slot + 1);
-      const seat = deskSeat(buildingById(p.building), slot, AGENT_SIZE.w, AGENT_SIZE.h);
-      const pos = findOpenSpot(world, p.building, awakeOccupied, seat, hashSeed(rec.id));
-      awakeOccupied.push(agentRect(pos.x, pos.y));
-      placed.set(rec.id, { id: rec.id, name: rec.name, placement: p, ...pos, targetX: pos.x, targetY: pos.y, pauseTicks: 0, stuckTicks: 0, moveCooldown: 0 });
-    }
+    if (p.presence !== 'bunk' && p.presence !== 'stationary') continue;
+    const pos = placeSlot(p, rec.id, [...awakeOccupied, ...bunkOccupied]);
+    (p.presence === 'bunk' ? bunkOccupied : awakeOccupied).push(agentRect(pos.x, pos.y));
+    placed.set(rec.id, makeAgent(rec.id, rec.name, p, pos));
   }
 
-  // Pass 3: place newly-roaming agents without overlapping Dale, stationary, or each other.
-  for (const rec of snapshot.agents) {
+  // Pass 3: place newly-roaming agents without overlapping Dale, stationary, bunk cots, or each other.
+  const allOccupied = [...awakeOccupied, ...bunkOccupied];
+  for (const rec of validRecords) {
     if (placed.has(rec.id)) continue;
-    const pos = findOpenSpot(world, rec.placement.building, awakeOccupied, undefined, hashSeed(rec.id));
-    awakeOccupied.push(agentRect(pos.x, pos.y));
-    placed.set(rec.id, { id: rec.id, name: rec.name, placement: rec.placement, ...pos, targetX: pos.x, targetY: pos.y, pauseTicks: 0, stuckTicks: 0, moveCooldown: 0 });
+    const pos = findOpenSpot(world, rec.placement.building, allOccupied, undefined, hashSeed(rec.id));
+    allOccupied.push(agentRect(pos.x, pos.y));
+    placed.set(rec.id, makeAgent(rec.id, rec.name, rec.placement, pos));
   }
 
-  world.agents = snapshot.agents.map((rec) => placed.get(rec.id)!);
+  world.agents = validRecords.map((rec) => placed.get(rec.id)!);
 }
 
 /** Move Dale by (dx, dy), one axis at a time so he slides along a wall or awake agent. Returns whether he moved. */
@@ -251,8 +212,7 @@ export function walkTo(world: World, px: number, py: number): void {
 function pickRoamingTarget(world: World, agent: WorldAgent): void {
   const seed = (hashSeed(agent.id) + Math.imul(world.ticks + 1, 2654435761) + agent.stuckTicks * 97) >>> 0;
   for (const stride of [4, 2]) {
-    const spots = openSpotsInBuilding(world, agent.placement.building, [], stride, agent.id)
-      .filter((s) => s.x !== agent.x || s.y !== agent.y);
+    const spots = openSpotsInBuilding(world, agent.placement.building, [], stride, agent.id).filter((s) => s.x !== agent.x || s.y !== agent.y);
     if (spots.length > 0) {
       const chosen = spots[seed % spots.length]!;
       agent.targetX = chosen.x;
@@ -265,40 +225,20 @@ function pickRoamingTarget(world: World, agent: WorldAgent): void {
 }
 
 function stepRoamingAgent(world: World, agent: WorldAgent): void {
-  if (agent.moveCooldown > 0) {
-    agent.moveCooldown -= 1;
-    return;
-  }
-  if (agent.pauseTicks > 0) {
-    agent.pauseTicks -= 1;
-    return;
-  }
-  if ((agent.x === agent.targetX && agent.y === agent.targetY) || agent.stuckTicks >= 8) {
-    const arrived = agent.x === agent.targetX && agent.y === agent.targetY;
+  if (agent.moveCooldown > 0) return void (agent.moveCooldown -= 1);
+  if (agent.pauseTicks > 0) return void (agent.pauseTicks -= 1);
+  const arrived = agent.x === agent.targetX && agent.y === agent.targetY;
+  if (arrived || agent.stuckTicks >= 8) {
     pickRoamingTarget(world, agent);
     agent.stuckTicks = 0;
-    if (arrived && (agent.x !== agent.targetX || agent.y !== agent.targetY)) {
-      agent.pauseTicks = 8;
-      return;
-    }
+    if (arrived && (agent.x !== agent.targetX || agent.y !== agent.targetY)) return void (agent.pauseTicks = 8);
   }
   const dx = Math.sign(agent.targetX - agent.x);
   const dy = Math.sign(agent.targetY - agent.y);
   let moved = false;
-  if (dx !== 0 && !blockedForAgent(world, agent, agentRect(agent.x + dx, agent.y))) {
-    agent.x += dx;
-    moved = true;
-  }
-  if (dy !== 0 && !blockedForAgent(world, agent, agentRect(agent.x, agent.y + dy))) {
-    agent.y += dy;
-    moved = true;
-  }
-  if (moved) {
-    agent.moveCooldown = 1;
-    agent.stuckTicks = 0;
-  } else {
-    agent.stuckTicks += 1;
-  }
+  if (dx !== 0 && !blockedForAgent(world, agent, agentRect(agent.x + dx, agent.y))) { agent.x += dx; moved = true; }
+  if (dy !== 0 && !blockedForAgent(world, agent, agentRect(agent.x, agent.y + dy))) { agent.y += dy; moved = true; }
+  if (moved) { agent.moveCooldown = 1; agent.stuckTicks = 0; } else { agent.stuckTicks += 1; }
 }
 
 /** Advance one tick: move Dale along his click path and gently roam awake roaming agents inside their buildings. */
@@ -311,7 +251,5 @@ export function tick(world: World): void {
     if (dx === 0 && dy === 0) world.path.shift();
     else if (!step(world, dx, dy)) world.path = [];
   }
-  for (const agent of world.agents) {
-    if (agent.placement.presence === 'roaming') stepRoamingAgent(world, agent);
-  }
+  for (const agent of world.agents) if (agent.placement.presence === 'roaming') stepRoamingAgent(world, agent);
 }

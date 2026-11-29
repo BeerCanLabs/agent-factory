@@ -11,21 +11,11 @@ export type Painter = {
   fillText(text: string, x: number, y: number): void;
 };
 
-export const PALETTE = {
-  grass: '#8bac0f',
-  path: '#c4cfa1',
-  wall: '#306230',
-  floor: '#e0f8d0',
-  furniture: '#9b7653',
-  ink: '#0f380f',
-  dale: '#d4a017',
-  daleHair: '#5a3a1a',
-  agentSleeping: '#4a6b53',
-  agentSleepingCap: '#2d4a3e',
-  agentStationary: '#2e6f95',
-  agentStationaryHair: '#1d3557',
-  agentRoaming: '#3b82c4',
-  agentRoamingHair: '#1b3b5a',
+export const PALETTE = { grass: '#8bac0f', path: '#c4cfa1', wall: '#306230', floor: '#e0f8d0', furniture: '#9b7653', ink: '#0f380f', dale: '#d4a017', daleHair: '#5a3a1a' } as const;
+const AGENT_PALETTE = {
+  bunk: ['#4a6b53', '#2d4a3e'],
+  stationary: ['#2e6f95', '#1d3557'],
+  roaming: ['#3b82c4', '#1b3b5a'],
   budgetAlert: '#b45309',
   errorAlert: '#c0392b',
   holdAlert: '#8a5a00',
@@ -38,20 +28,10 @@ const rect = (p: Painter, color: string, r: Rect) => {
   p.fillRect(r.x, r.y, r.w, r.h);
 };
 
-function agentColors(agent: WorldAgent): { body: string; cap: string } {
-  if (agent.placement.presence === 'bunk') {
-    return { body: PALETTE.agentSleeping, cap: PALETTE.agentSleepingCap };
-  }
-  if (agent.placement.presence === 'stationary') {
-    return { body: PALETTE.agentStationary, cap: PALETTE.agentStationaryHair };
-  }
-  return { body: PALETTE.agentRoaming, cap: PALETTE.agentRoamingHair };
-}
-
 function drawAgent(p: Painter, agent: WorldAgent, blinkOn: boolean): void {
   const x = Math.round(agent.x);
   const y = Math.round(agent.y);
-  const { body, cap } = agentColors(agent);
+  const [body, cap] = AGENT_PALETTE[agent.placement.presence];
   rect(p, body, { x, y, w: AGENT_SIZE.w, h: AGENT_SIZE.h });
   rect(p, cap, { x, y, w: AGENT_SIZE.w, h: 2 });
 
@@ -59,10 +39,10 @@ function drawAgent(p: Painter, agent: WorldAgent, blinkOn: boolean): void {
   const my = Math.max(7, y - 2);
   if (agent.placement.indicator) {
     if (!blinkOn) return;
-    p.fillStyle = agent.placement.indicator === '$!' ? PALETTE.budgetAlert : PALETTE.errorAlert;
+    p.fillStyle = agent.placement.indicator === '$!' ? AGENT_PALETTE.budgetAlert : AGENT_PALETTE.errorAlert;
     p.fillText(agent.placement.indicator, cx, my);
   } else if (agent.placement.state === 'hold') {
-    p.fillStyle = PALETTE.holdAlert;
+    p.fillStyle = AGENT_PALETTE.holdAlert;
     p.fillText('HOLD', cx, my);
   }
 }
@@ -84,7 +64,8 @@ export function renderFrame(p: Painter, world: World): void {
   p.font = '6px monospace';
   p.textAlign = 'center';
   for (const b of BUILDINGS) {
-    const label = world.topology?.buildings.find((tb) => tb.id === b.id)?.label ?? b.name;
+    const raw = world.topology?.buildings?.find((tb) => tb?.id === b.id)?.label;
+    const label = typeof raw === 'string' && raw.length > 0 ? raw : b.name;
     p.fillText(label.toUpperCase(), b.bounds.x + b.bounds.w / 2, b.bounds.y + 10);
   }
   const blinkOn = Math.floor(world.ticks / BLINK_PERIOD_TICKS) % 2 === 0;

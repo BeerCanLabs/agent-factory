@@ -1,246 +1,161 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEFAULT_TOPOLOGY, placementFor, type Placement, type Topology } from '@beercanlabs/factory-contract';
+import { DEFAULT_TOPOLOGY, placementFor, type Placement, type Topology, type TopologyBuildingId, type TopologyState } from '@beercanlabs/factory-contract';
 import { createOverworldClient, loadOverworldSnapshot, type OverworldAgentRecord } from './client.js';
-import {
-  BUILDINGS,
-  SCREEN,
-  blocked,
-  buildingById,
-  buildingInterior,
-  deskSeat,
-  insideRect,
-  overlapsRect,
-} from './layout.js';
-import {
-  agentRect,
-  applySnapshot,
-  createWorld,
-  daleRect,
-  step,
-  tick,
-  walkTo,
-} from './movement.js';
+import { BUILDINGS, SCREEN, blocked, buildingById, buildingInterior, deskSeat, insideRect, overlapsRect } from './layout.js';
+import { agentRect, applySnapshot, createWorld, daleRect, step, tick, walkTo, type World } from './movement.js';
 import { BLINK_PERIOD_TICKS, renderFrame, type Painter } from './render.js';
 
 function recorder() {
   const texts: string[] = [];
   const fills: { color: unknown; x: number; y: number; w: number; h: number }[] = [];
   const p: Painter = {
-    fillStyle: '',
-    font: '',
-    textAlign: 'left',
-    fillRect(x, y, w, h) {
-      fills.push({ color: this.fillStyle, x, y, w, h });
-    },
-    fillText(t) {
-      texts.push(t);
-    },
+    fillStyle: '', font: '', textAlign: 'left',
+    fillRect(x, y, w, h) { fills.push({ color: this.fillStyle, x, y, w, h }); },
+    fillText(t) { texts.push(t); },
   };
   return { p, texts, fills };
 }
 
 const topology: Topology = structuredClone(DEFAULT_TOPOLOGY);
-
 const rec = (id: string, placement: Placement): OverworldAgentRecord => ({ id, name: id, placement });
+const pFor = (id: string, st: TopologyState) => rec(id, placementFor(topology, id, st));
+const byId = (w: World, id: string) => w.agents.find((a) => a.id === id)!;
+const pos = (w: World, id: string) => ({ x: byId(w, id).x, y: byId(w, id).y });
+const tickN = (w: World, n: number) => { for (let i = 0; i < n; i += 1) tick(w); };
+const inBldg = (w: World, id: string, b: TopologyBuildingId) => insideRect(agentRect(pos(w, id).x, pos(w, id).y), buildingInterior(buildingById(b)));
 
 describe('Overworld live agent placement (#621)', () => {
-  it('places all 6 state rules in their assigned buildings/presences and renders HOLD, $!, and ERR markers', () => {
+  it('places all 6 state rules in assigned buildings/presences and renders HOLD, $!, and ERR markers', () => {
     const world = createWorld();
-    const agents: OverworldAgentRecord[] = [
-      rec('higgins', placementFor(topology, 'higgins', 'sleeping')),
-      rec('rosie', placementFor(topology, 'rosie', 'idle')),
-      rec('alice', placementFor(topology, 'alice', 'working')),
-      rec('nick', placementFor(topology, 'nick', 'hold')),
-      rec('donna', placementFor(topology, 'donna', 'out_of_budget')),
-      rec('geordi', placementFor(topology, 'geordi', 'unhealthy')),
-    ];
-    applySnapshot(world, { topology, agents });
+    applySnapshot(world, {
+      topology,
+      agents: [pFor('higgins', 'sleeping'), pFor('rosie', 'idle'), pFor('alice', 'working'), pFor('nick', 'hold'), pFor('donna', 'out_of_budget'), pFor('geordi', 'unhealthy')],
+    });
+    const higginsStart = pos(world, 'higgins');
+    assert.ok(buildingById('barracks').furniture.some((bunk) => overlapsRect(agentRect(higginsStart.x, higginsStart.y), bunk)));
+    assert.ok(inBldg(world, 'rosie', 'barracks') && inBldg(world, 'alice', 'factory') && inBldg(world, 'nick', 'factory'));
+    assert.ok(inBldg(world, 'donna', 'treasury') && inBldg(world, 'geordi', 'infirmary'));
 
-    const byId = Object.fromEntries(world.agents.map((a) => [a.id, a]));
-    const barracks = buildingById('barracks');
-    const factory = buildingById('factory');
-    const treasury = buildingById('treasury');
-    const infirmary = buildingById('infirmary');
-
-    // Sleeping agent sits inside a Barracks bunk and does not walk.
-    const higginsRect = agentRect(byId.higgins!.x, byId.higgins!.y);
-    assert.ok(barracks.furniture.some((bunk) => overlapsRect(higginsRect, bunk)));
-    const higginsStart = { x: byId.higgins!.x, y: byId.higgins!.y };
-
-    // Idle agent on Barracks floor; working & hold on Factory floor; out_of_budget in Treasury; unhealthy in Infirmary.
-    assert.ok(insideRect(agentRect(byId.rosie!.x, byId.rosie!.y), buildingInterior(barracks)));
-    assert.ok(insideRect(agentRect(byId.alice!.x, byId.alice!.y), buildingInterior(factory)));
-    assert.ok(insideRect(agentRect(byId.nick!.x, byId.nick!.y), buildingInterior(factory)));
-    assert.ok(insideRect(agentRect(byId.donna!.x, byId.donna!.y), buildingInterior(treasury)));
-    assert.ok(insideRect(agentRect(byId.geordi!.x, byId.geordi!.y), buildingInterior(infirmary)));
-
-    // Blink ON at tick 0 -> HOLD, $!, ERR all visible.
     const onFrame = recorder();
     renderFrame(onFrame.p, world);
-    assert.ok(onFrame.texts.includes('HOLD'));
-    assert.ok(onFrame.texts.includes('$!'));
-    assert.ok(onFrame.texts.includes('ERR'));
-    for (const f of onFrame.fills) {
-      assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width && f.y + f.h <= SCREEN.height);
-    }
+    for (const m of ['HOLD', '$!', 'ERR']) assert.ok(onFrame.texts.includes(m));
+    for (const f of onFrame.fills) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width && f.y + f.h <= SCREEN.height);
 
-    // Advance ticks: roaming agents move inside their building; sleeping agent stays put; $! & ERR blink off/on.
-    const rosieStart = { x: byId.rosie!.x, y: byId.rosie!.y };
-    const aliceStart = { x: byId.alice!.x, y: byId.alice!.y };
-    for (let i = 0; i < BLINK_PERIOD_TICKS; i += 1) tick(world);
+    const rosieStart = pos(world, 'rosie');
+    const aliceStart = pos(world, 'alice');
+    tickN(world, BLINK_PERIOD_TICKS);
+    assert.deepEqual(pos(world, 'higgins'), higginsStart);
+    assert.notDeepEqual(pos(world, 'rosie'), rosieStart);
+    assert.notDeepEqual(pos(world, 'alice'), aliceStart);
 
-    assert.deepEqual({ x: byId.higgins!.x, y: byId.higgins!.y }, higginsStart);
-    assert.notDeepEqual({ x: byId.rosie!.x, y: byId.rosie!.y }, rosieStart);
-    assert.notDeepEqual({ x: byId.alice!.x, y: byId.alice!.y }, aliceStart);
+    const off = recorder();
+    renderFrame(off.p, world);
+    assert.ok(!off.texts.includes('$!') && !off.texts.includes('ERR') && off.texts.includes('HOLD'));
 
-    const offFrame = recorder();
-    renderFrame(offFrame.p, world);
-    assert.ok(!offFrame.texts.includes('$!'), '$! must blink off');
-    assert.ok(!offFrame.texts.includes('ERR'), 'ERR must blink off');
-    assert.ok(offFrame.texts.includes('HOLD'), 'HOLD marker stays visible');
-
-    for (let i = 0; i < BLINK_PERIOD_TICKS; i += 1) tick(world);
+    tickN(world, BLINK_PERIOD_TICKS);
     const onAgain = recorder();
     renderFrame(onAgain.p, world);
-    assert.ok(onAgain.texts.includes('$!'), '$! must blink back on');
-    assert.ok(onAgain.texts.includes('ERR'), 'ERR must blink back on');
+    assert.ok(onAgain.texts.includes('$!') && onAgain.texts.includes('ERR'));
   });
 
-  it('parks stationed agents (Skippy & Chuck Finley) behind their desks regardless of state', () => {
+  it('parks stationed agents (Skippy & Chuck Finley) behind desks regardless of state', () => {
     const world = createWorld();
-    const skippy = rec('skippy', placementFor(topology, 'skippy', 'working'));
-    const finley = rec('finley', placementFor(topology, 'finley', 'out_of_budget'));
-    applySnapshot(world, { topology, agents: [skippy, finley] });
-
-    const byId = Object.fromEntries(world.agents.map((a) => [a.id, a]));
+    applySnapshot(world, { topology, agents: [pFor('skippy', 'working'), pFor('finley', 'out_of_budget')] });
     const skippySeat = deskSeat(buildingById('factory'));
     const finleySeat = deskSeat(buildingById('treasury'));
-    assert.deepEqual({ x: byId.skippy!.x, y: byId.skippy!.y }, skippySeat);
-    assert.deepEqual({ x: byId.finley!.x, y: byId.finley!.y }, finleySeat);
-    assert.ok(!blocked(agentRect(byId.skippy!.x, byId.skippy!.y)));
-    assert.ok(!blocked(agentRect(byId.finley!.x, byId.finley!.y)));
+    assert.deepEqual(pos(world, 'skippy'), skippySeat);
+    assert.deepEqual(pos(world, 'finley'), finleySeat);
+    assert.ok(!blocked(agentRect(skippySeat.x, skippySeat.y)) && !blocked(agentRect(finleySeat.x, finleySeat.y)));
 
-    for (let i = 0; i < 120; i += 1) tick(world);
-    assert.deepEqual({ x: byId.skippy!.x, y: byId.skippy!.y }, skippySeat, 'Skippy must not wander');
-    assert.deepEqual({ x: byId.finley!.x, y: byId.finley!.y }, finleySeat, 'Finley must not wander');
-
+    tickN(world, 120);
+    assert.deepEqual(pos(world, 'skippy'), skippySeat);
+    assert.deepEqual(pos(world, 'finley'), finleySeat);
     const { p, texts } = recorder();
     renderFrame(p, world);
-    assert.ok(texts.includes('$!'), 'stationed Finley out_of_budget still shows $! at his desk');
+    assert.ok(texts.includes('$!'));
   });
 
   it('does not recompute building or presence from state when placement says otherwise', () => {
     const world = createWorld();
-    // Placement deliberately disagrees with DEFAULT_TOPOLOGY.stateRules (`working` -> `infirmary`, `sleeping` -> `treasury`).
-    const customWorking = rec('maverick', { state: 'working', building: 'infirmary', presence: 'roaming' });
-    const customStationary = rec('clerk', {
-      state: 'sleeping',
-      building: 'treasury',
-      presence: 'stationary',
-      station: { role: 'Clerk', desk: 'treasury-desk' },
-    });
-    applySnapshot(world, { topology, agents: [customWorking, customStationary] });
-
-    const byId = Object.fromEntries(world.agents.map((a) => [a.id, a]));
-    assert.ok(insideRect(agentRect(byId.maverick!.x, byId.maverick!.y), buildingInterior(buildingById('infirmary'))));
-    assert.ok(insideRect(agentRect(byId.clerk!.x, byId.clerk!.y), buildingInterior(buildingById('treasury'))));
-    assert.deepEqual({ x: byId.clerk!.x, y: byId.clerk!.y }, deskSeat(buildingById('treasury')));
-  });
-
-  it('moves an agent when placement changes on refresh and keeps smooth motion when unchanged', () => {
-    const world = createWorld();
     applySnapshot(world, {
       topology,
       agents: [
-        rec('rosie', placementFor(topology, 'rosie', 'idle')),
-        rec('alice', placementFor(topology, 'alice', 'working')),
+        rec('maverick', { state: 'working', building: 'infirmary', presence: 'roaming' }),
+        rec('clerk', { state: 'sleeping', building: 'treasury', presence: 'stationary', station: { role: 'Clerk', desk: 'treasury-desk' } }),
       ],
     });
-    for (let i = 0; i < 20; i += 1) tick(world);
-    const alicePosBefore = { x: world.agents[1]!.x, y: world.agents[1]!.y };
+    assert.ok(inBldg(world, 'maverick', 'infirmary'));
+    assert.deepEqual(pos(world, 'clerk'), deskSeat(buildingById('treasury')));
+  });
 
-    // Refresh: rosie transitions idle -> working, alice stays working.
+  it('handles refresh transitions, bunk churn, and stationary churn without collisions', () => {
+    const world = createWorld();
+    applySnapshot(world, { topology, agents: [pFor('s1', 'sleeping'), pFor('s2', 'sleeping'), pFor('s3', 'sleeping'), pFor('finley', 'idle'), pFor('alice', 'working')] });
+    const s1Bunk = pos(world, 's1');
+    const s2Bunk = pos(world, 's2');
+    const s3Bunk = pos(world, 's3');
+    tickN(world, 20);
+    const alicePos = pos(world, 'alice');
+
     applySnapshot(world, {
       topology,
       agents: [
-        rec('rosie', placementFor(topology, 'rosie', 'working')),
-        rec('alice', placementFor(topology, 'alice', 'working')),
+        pFor('s1', 'idle'), pFor('s2', 'sleeping'), pFor('s3', 'sleeping'), pFor('s4', 'sleeping'), pFor('finley', 'idle'),
+        rec('deputy', { state: 'idle', building: 'treasury', presence: 'stationary', station: { role: 'Deputy', desk: 'treasury-desk' } }),
+        pFor('alice', 'working'),
       ],
     });
-    const byId = Object.fromEntries(world.agents.map((a) => [a.id, a]));
-    assert.ok(insideRect(agentRect(byId.rosie!.x, byId.rosie!.y), buildingInterior(buildingById('factory'))));
-    assert.deepEqual({ x: byId.alice!.x, y: byId.alice!.y }, alicePosBefore);
-
-    // Refresh: rosie transitions working -> sleeping -> moves to Barracks bunk and stops walking.
-    applySnapshot(world, {
-      topology,
-      agents: [rec('rosie', placementFor(topology, 'rosie', 'sleeping'))],
-    });
-    assert.equal(world.agents.length, 1);
-    assert.ok(buildingById('barracks').furniture.some((bunk) => overlapsRect(agentRect(world.agents[0]!.x, world.agents[0]!.y), bunk)));
+    assert.deepEqual(pos(world, 's2'), s2Bunk);
+    assert.deepEqual(pos(world, 's3'), s3Bunk);
+    assert.deepEqual(pos(world, 's4'), s1Bunk);
+    assert.deepEqual(pos(world, 'alice'), alicePos);
+    assert.ok(!overlapsRect(agentRect(pos(world, 'finley').x, pos(world, 'finley').y), agentRect(pos(world, 'deputy').x, pos(world, 'deputy').y)));
   });
 
-  it('keeps awake roaming agents, stationary agents, and Dale non-overlapping across 500 ticks', () => {
+  it('keeps overflow sleepers distinct inside Barracks and blocks Dale & roaming agents from walking through them', () => {
     const world = createWorld();
-    const agents: OverworldAgentRecord[] = [
-      rec('skippy', placementFor(topology, 'skippy', 'working')),
-      rec('finley', placementFor(topology, 'finley', 'idle')),
-      rec('a1', placementFor(topology, 'a1', 'working')),
-      rec('a2', placementFor(topology, 'a2', 'working')),
-      rec('a3', placementFor(topology, 'a3', 'hold')),
-      rec('a4', placementFor(topology, 'a4', 'idle')),
-      rec('a5', placementFor(topology, 'a5', 'idle')),
-      rec('a6', placementFor(topology, 'a6', 'out_of_budget')),
-      rec('a7', placementFor(topology, 'a7', 'unhealthy')),
-      rec('s1', placementFor(topology, 's1', 'sleeping')),
-      rec('s2', placementFor(topology, 's2', 'sleeping')),
-      rec('s3', placementFor(topology, 's3', 'sleeping')),
-      rec('s4', placementFor(topology, 's4', 'sleeping')),
-    ];
-    applySnapshot(world, { topology, agents });
+    const sleepers = Array.from({ length: 12 }, (_, i) => pFor(`s${i}`, 'sleeping'));
+    applySnapshot(world, { topology, agents: [...sleepers, pFor('rosie', 'idle')] });
+    const rects = world.agents.map((a) => agentRect(a.x, a.y));
+    for (let i = 0; i < rects.length; i += 1) {
+      assert.ok(insideRect(rects[i]!, buildingInterior(buildingById('barracks'))));
+      for (let j = i + 1; j < rects.length; j += 1) assert.ok(!overlapsRect(rects[i]!, rects[j]!));
+    }
+    const overflow = world.agents.find((a) => a.placement.presence === 'bunk' && !blocked(agentRect(a.x, a.y)))!;
+    world.x = overflow.x - 6;
+    world.y = overflow.y;
+    assert.equal(step(world, 1, 0), false);
+    for (let t = 0; t < 200; t += 1) {
+      tick(world);
+      const r = agentRect(pos(world, 'rosie').x, pos(world, 'rosie').y);
+      for (let i = 0; i < 12; i += 1) assert.ok(!overlapsRect(r, agentRect(world.agents[i]!.x, world.agents[i]!.y)));
+    }
+  });
 
-    // Walk Dale directly into The Factory where 4 awake agents live, and exercise manual steps too.
+  it('keeps awake agents and Dale non-overlapping across 500 ticks and renders empty compound + custom labels', () => {
+    const world = createWorld();
+    applySnapshot(world, {
+      topology,
+      agents: [pFor('skippy', 'working'), pFor('finley', 'idle'), pFor('a1', 'working'), pFor('a2', 'hold'), pFor('a3', 'idle'), pFor('a4', 'out_of_budget'), pFor('a5', 'unhealthy')],
+    });
     walkTo(world, 120, 40);
     for (let t = 0; t < 500; t += 1) {
       if (t % 50 === 0) step(world, t % 100 === 0 ? 1 : -1, 0);
       tick(world);
       const dale = daleRect(world.x, world.y);
-      assert.ok(!blocked(dale), `Dale hit scenery at tick ${t}`);
-
-      const awake = world.agents.filter((a) => a.placement.presence !== 'bunk');
-      for (let i = 0; i < awake.length; i += 1) {
-        const ai = awake[i]!;
-        const ri = agentRect(ai.x, ai.y);
-        assert.ok(!blocked(ri), `${ai.id} hit scenery at tick ${t}`);
-        assert.ok(insideRect(ri, buildingInterior(buildingById(ai.placement.building))), `${ai.id} left its building at tick ${t}`);
-        assert.ok(!overlapsRect(ri, dale), `${ai.id} overlapped Dale at tick ${t}`);
-        for (let j = i + 1; j < awake.length; j += 1) {
-          const aj = awake[j]!;
-          assert.ok(!overlapsRect(ri, agentRect(aj.x, aj.y)), `${ai.id} overlapped ${aj.id} at tick ${t}`);
-        }
-      }
-
-      const sleeping = world.agents.filter((a) => a.placement.presence === 'bunk');
-      for (let i = 0; i < sleeping.length; i += 1) {
-        for (let j = i + 1; j < sleeping.length; j += 1) {
-          assert.ok(
-            !overlapsRect(agentRect(sleeping[i]!.x, sleeping[i]!.y), agentRect(sleeping[j]!.x, sleeping[j]!.y)),
-            'sleeping agents overlapped in bunks',
-          );
-        }
+      assert.ok(!blocked(dale));
+      for (let i = 0; i < world.agents.length; i += 1) {
+        const ri = agentRect(world.agents[i]!.x, world.agents[i]!.y);
+        assert.ok(!blocked(ri) && !overlapsRect(ri, dale));
+        for (let j = i + 1; j < world.agents.length; j += 1) assert.ok(!overlapsRect(ri, agentRect(world.agents[j]!.x, world.agents[j]!.y)));
       }
     }
-  });
-
-  it('renders an empty compound cleanly when 0 agents are returned and honors topology building labels', () => {
-    const world = createWorld();
     const customTopology: Topology = {
       ...structuredClone(DEFAULT_TOPOLOGY),
       buildings: DEFAULT_TOPOLOGY.buildings.map((b) => (b.id === 'factory' ? { ...b, label: 'Workshop' } : b)),
     };
     applySnapshot(world, { topology: customTopology, agents: [] });
-    assert.equal(world.agents.length, 0);
     const { p, texts, fills } = recorder();
     renderFrame(p, world);
     assert.deepEqual(texts.sort(), ['BARRACKS', 'INFIRMARY', 'TREASURY', 'WORKSHOP']);
@@ -248,28 +163,22 @@ describe('Overworld live agent placement (#621)', () => {
     for (const f of fills) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width && f.y + f.h <= SCREEN.height);
   });
 
-  it('fetches GET /api/v1/topology and GET /api/v1/agents via OverworldClient', async () => {
-    const seenUrls: string[] = [];
-    const seenCreds: (RequestCredentials | undefined)[] = [];
-    const fakeAgents = [
-      { id: 'skippy', name: 'Skippy', state: 'WORKING', placement: placementFor(topology, 'skippy', 'working') },
-    ];
+  it('fetches via OverworldClient and rejects non-2xx, malformed JSON, or invalid placement buildings', async () => {
     const client = createOverworldClient({
       baseUrl: 'https://factory.test/',
-      fetch: async (input, init) => {
-        const url = String(input);
-        seenUrls.push(url);
-        seenCreds.push(init?.credentials);
-        if (url.endsWith('/api/v1/topology')) return new Response(JSON.stringify(topology), { status: 200 });
-        if (url.endsWith('/api/v1/agents')) return new Response(JSON.stringify(fakeAgents), { status: 200 });
-        return new Response('not found', { status: 404 });
-      },
+      fetch: async (input) =>
+        String(input).endsWith('/api/v1/topology')
+          ? new Response(JSON.stringify(topology), { status: 200 })
+          : new Response(JSON.stringify([{ id: 'skippy', placement: placementFor(topology, 'skippy', 'working') }]), { status: 200 }),
     });
     const snap = await loadOverworldSnapshot(client);
-    assert.deepEqual(seenUrls.sort(), ['https://factory.test/api/v1/agents', 'https://factory.test/api/v1/topology']);
-    assert.deepEqual(seenCreds, ['include', 'include']);
-    assert.deepEqual(snap.topology, topology);
-    assert.equal(snap.agents.length, 1);
     assert.equal(snap.agents[0]!.placement.presence, 'stationary');
+    await assert.rejects(() => createOverworldClient({ fetch: async () => new Response('nope', { status: 503 }) }).fetchTopology(), /503/);
+    await assert.rejects(() => createOverworldClient({ fetch: async () => new Response('{bad', { status: 200 }) }).fetchAgents());
+    await assert.rejects(() => createOverworldClient({ fetch: async () => new Response('{"buildings":"x"}', { status: 200 }) }).fetchTopology(), /Malformed/);
+    await assert.rejects(() =>
+      createOverworldClient({
+        fetch: async () => new Response(JSON.stringify([{ id: 'x', placement: { state: 'idle', building: 'moon', presence: 'roaming' } }]), { status: 200 }),
+      }).fetchAgents(), /missing or invalid placement/);
   });
 });

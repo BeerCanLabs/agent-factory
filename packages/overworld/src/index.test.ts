@@ -193,4 +193,53 @@ describe('mountOverworld (#620)', () => {
       h.cleanup();
     }
   });
+
+  it('polls on pollMs, forwards refresh errors without wiping state, aborts on destroy, and ignores zero-box clicks', async () => {
+    const h = createMountHarness();
+    h.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
+    let calls = 0;
+    let shouldFail = false;
+    let aborted = false;
+    const errors: unknown[] = [];
+    const client: OverworldClient = {
+      async fetchTopology(signal) {
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+        });
+        if (shouldFail) throw new Error('network down');
+        return structuredClone(DEFAULT_TOPOLOGY);
+      },
+      async fetchAgents() {
+        calls += 1;
+        return [{ id: 'rosie', placement: placementFor(DEFAULT_TOPOLOGY, 'rosie', 'idle') }];
+      },
+    };
+    try {
+      const ctrl = mountOverworld(h.canvas, { client, pollMs: 20, onError: (e) => errors.push(e) });
+      await new Promise((r) => setTimeout(r, 70));
+      assert.ok(calls >= 2, `expected polling calls >= 2, got ${calls}`);
+      assert.equal(ctrl.world.agents.length, 1);
+
+      shouldFail = true;
+      await ctrl.refresh();
+      assert.equal(errors.length, 1);
+      assert.equal(ctrl.world.agents.length, 1, 'failed refresh preserves prior agents');
+
+      // Zero-sized click box must not corrupt Dale position or path.
+      h.canvasTarget.emit('pointerdown', { clientX: 10, clientY: 10 });
+      assert.equal(Number.isFinite(ctrl.world.x), true);
+      assert.equal(ctrl.world.path.length, 0);
+
+      const pending = [...h.scheduled.values()];
+      const ticksBefore = ctrl.world.ticks;
+      shouldFail = false;
+      void ctrl.refresh();
+      ctrl.destroy();
+      assert.equal(aborted, true, 'destroy() aborts in-flight refresh signal');
+      pending[0]?.(0);
+      assert.equal(ctrl.world.ticks, ticksBefore, 'frame() after destroy() is a no-op');
+    } finally {
+      h.cleanup();
+    }
+  });
 });

@@ -13,18 +13,9 @@ export * from './movement.js';
 export * from './render.js';
 
 export type MountOverworldOptions = {
-  scale?: number;
-  client?: OverworldClient;
-  pollMs?: number;
-  initialSnapshot?: OverworldSnapshot;
-  onError?: (error: unknown) => void;
+  scale?: number; client?: OverworldClient; pollMs?: number; initialSnapshot?: OverworldSnapshot; onError?: (error: unknown) => void;
 };
-
-export type OverworldController = {
-  world: World;
-  refresh: () => Promise<void>;
-  destroy: () => void;
-};
+export type OverworldController = { world: World; refresh: () => Promise<void>; destroy: () => void };
 
 const KEYS: Record<string, [number, number]> = {
   w: [0, -1], ArrowUp: [0, -1],
@@ -49,14 +40,20 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
 
   let destroyed = false;
   let refreshSeq = 0;
+  let activeAbort: AbortController | undefined;
   const refresh = async (): Promise<void> => {
     if (!options.client || destroyed) return;
+    activeAbort?.abort();
+    const controller = new AbortController();
+    activeAbort = controller;
     const seq = ++refreshSeq;
     try {
-      const snapshot = await loadOverworldSnapshot(options.client);
-      if (!destroyed && seq === refreshSeq) applySnapshot(world, snapshot);
+      const snapshot = await loadOverworldSnapshot(options.client, controller.signal);
+      if (!destroyed && !controller.signal.aborted && seq === refreshSeq) applySnapshot(world, snapshot);
     } catch (error) {
-      if (!destroyed) options.onError?.(error);
+      if (!destroyed && !controller.signal.aborted && seq === refreshSeq) options.onError?.(error);
+    } finally {
+      if (activeAbort === controller) activeAbort = undefined;
     }
   };
 
@@ -73,6 +70,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   const onBlur = () => held.clear();
   const onClick = (e: PointerEvent) => {
     const box = canvas.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0)) return;
     walkTo(world, ((e.clientX - box.left) / box.width) * SCREEN.width, ((e.clientY - box.top) / box.height) * SCREEN.height);
     canvas.focus();
   };
@@ -90,7 +88,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   if (options.client) {
     void refresh();
     const pollMs = options.pollMs ?? 5000;
-    if (pollMs > 0) {
+    if (Number.isFinite(pollMs) && pollMs > 0) {
       pollTimer = setInterval(() => {
         void refresh();
       }, pollMs);
@@ -102,6 +100,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
 
   let raf = 0;
   const frame = () => {
+    if (destroyed) return;
     for (const k of held) step(world, ...KEYS[k]!);
     tick(world);
     renderFrame(ctx, world);
@@ -113,6 +112,8 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
     refresh,
     destroy: () => {
       destroyed = true;
+      activeAbort?.abort();
+      activeAbort = undefined;
       cancelAnimationFrame(raf);
       if (pollTimer !== undefined) clearInterval(pollTimer);
       held.clear();

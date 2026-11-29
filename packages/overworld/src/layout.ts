@@ -16,22 +16,26 @@ const DOOR = 18;
 const B_W = 64;
 const B_H = 52;
 
-function building(id: TopologyBuildingId, name: BuildingName, x: number, y: number, doorAtBottom: boolean, doorOnRight: boolean, furniture: Rect[]): Building {
+const BUILDING_IDS: Record<BuildingName, TopologyBuildingId> = {
+  Barracks: 'barracks', 'The Factory': 'factory', Treasury: 'treasury', Infirmary: 'infirmary',
+};
+
+function building(name: BuildingName, x: number, y: number, doorAtBottom: boolean, doorOnRight: boolean, furniture: Rect[]): Building {
   const doorX = doorOnRight ? x + B_W - DOOR - 6 : x + 6;
   const doorY = doorAtBottom ? y + B_H - WALL : y;
-  return { id, name, bounds: { x, y, w: B_W, h: B_H }, furniture, door: { x: doorX, y: doorY, w: DOOR, h: WALL } };
+  return { id: BUILDING_IDS[name], name, bounds: { x, y, w: B_W, h: B_H }, furniture, door: { x: doorX, y: doorY, w: DOOR, h: WALL } };
 }
 
 /** Barracks top-left, The Factory top-right, Treasury bottom-left, Infirmary bottom-right; doors face the plaza. */
 export const BUILDINGS: readonly Building[] = [
-  building('barracks', 'Barracks', 8, 8, true, true, [
+  building('Barracks', 8, 8, true, true, [
     { x: 14, y: 22, w: 10, h: 18 },
     { x: 28, y: 22, w: 10, h: 18 },
     { x: 42, y: 22, w: 10, h: 18 },
   ]),
-  building('factory', 'The Factory', 88, 8, true, false, [{ x: 100, y: 22, w: 26, h: 9 }]),
-  building('treasury', 'Treasury', 8, 84, false, true, [{ x: 20, y: 110, w: 26, h: 9 }]),
-  building('infirmary', 'Infirmary', 88, 84, false, false, [
+  building('The Factory', 88, 8, true, false, [{ x: 100, y: 22, w: 26, h: 9 }]),
+  building('Treasury', 8, 84, false, true, [{ x: 20, y: 110, w: 26, h: 9 }]),
+  building('Infirmary', 88, 84, false, false, [
     { x: 98, y: 112, w: 14, h: 8 },
     { x: 118, y: 112, w: 14, h: 8 },
   ]),
@@ -87,7 +91,7 @@ export function buildingInterior(b: Building): Rect {
   return { x: b.bounds.x + WALL, y: b.bounds.y + WALL, w: b.bounds.w - WALL * 2, h: b.bounds.h - WALL * 2 };
 }
 
-/** Pixel position for a sleeping agent in a Barracks bunk (two tiers per bunk, overflow along the right cots). */
+/** Pixel position for a sleeping agent in a Barracks bunk (two tiers per bunk, then non-overlapping interior cots). */
 export function bunkSlot(index: number, buildingId: TopologyBuildingId = 'barracks', spriteW = 6, spriteH = 6): { x: number; y: number } {
   const b = buildingById(buildingId);
   const interior = buildingInterior(b);
@@ -96,21 +100,18 @@ export function bunkSlot(index: number, buildingId: TopologyBuildingId = 'barrac
     if (index < count * 2) {
       const bunk = b.furniture[index % count]!;
       const tier = Math.floor(index / count);
-      return {
-        x: bunk.x + Math.floor((bunk.w - spriteW) / 2),
-        y: tier === 0 ? bunk.y + 2 : bunk.y + bunk.h - spriteH - 2,
-      };
+      return { x: bunk.x + Math.floor((bunk.w - spriteW) / 2), y: tier === 0 ? bunk.y + 2 : bunk.y + bunk.h - spriteH - 2 };
     }
-    const extra = index - count * 2;
-    const cols = 2;
-    const col = extra % cols;
-    const row = Math.floor(extra / cols);
-    return {
-      x: Math.min(interior.x + interior.w - spriteW - 1, 54 + col * (spriteW + 1)),
-      y: Math.min(interior.y + interior.h - spriteH - 1, interior.y + 2 + row * (spriteH + 2)),
-    };
   }
-  return { x: interior.x + 2 + (index % 4) * (spriteW + 2), y: interior.y + 2 + Math.floor(index / 4) * (spriteH + 2) };
+  const overflowIdx = b.id === 'barracks' ? index - b.furniture.length * 2 : index;
+  const spots: { x: number; y: number }[] = [];
+  for (let y = interior.y + 1; y + spriteH <= interior.y + interior.h; y += spriteH + 1) {
+    for (let x = interior.x + 1; x + spriteW <= interior.x + interior.w; x += spriteW + 1) {
+      if (!blocked({ x, y, w: spriteW, h: spriteH })) spots.push({ x, y });
+    }
+  }
+  if (spots.length === 0) return { x: interior.x + 1, y: interior.y + 1 };
+  return spots[overflowIdx % spots.length]!;
 }
 
 /** Pixel position directly behind a building's desk (away from its door), or an interior perch if it has no desk. */
