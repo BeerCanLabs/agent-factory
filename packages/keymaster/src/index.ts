@@ -59,3 +59,4 @@ export type {
   StartSignInError,
   Profile,
 } from './subscriptions.js';
+export * from './buzz-signer.js';

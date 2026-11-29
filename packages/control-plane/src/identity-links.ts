@@ -18,8 +18,10 @@ import {
   PRINCIPAL_ACTOR,
   PROVIDERS,
   isProvider,
+  looksLikeNsec,
   matchPrincipalsByDisplayName,
   normalizeActorToPrincipal,
+  normalizeBuzzPubkey,
   parseActor,
   type IdentityLink,
   type IdentityProvider,
@@ -121,7 +123,15 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   if (!principal) return true;
   const store = state.identityLinks;
   if (!store) return json(res, 503, { error: 'identity_links_unavailable' }), true;
-  const [provider, id] = [decodeURIComponent(one[1]), decodeURIComponent(one[2])];
+  const [provider, rawId] = [decodeURIComponent(one[1]), decodeURIComponent(one[2])];
+  let id = rawId;
+  if (provider === 'buzz') {
+    // S1: a private key is never an identity id, and is never echoed back. An npub or hex pubkey is stored as canonical hex.
+    if (looksLikeNsec(rawId)) return json(res, 400, { error: 'invalid_buzz_pubkey', message: 'register the npub only; never send an nsec' }), true;
+    const hex = normalizeBuzzPubkey(rawId);
+    if (!hex) return json(res, 400, { error: 'invalid_buzz_pubkey', message: 'id must be an npub1... (NIP-19) or a 64-character hex pubkey' }), true;
+    id = hex;
+  }
   if (!isProvider(provider) || !EXTERNAL_ID.test(id)) {
     return json(res, 400, { error: 'unknown_identity', message: `provider must be one of ${PROVIDERS.join(', ')} and id letters, digits, dot, dash or underscore` }), true;
   }
@@ -248,6 +258,11 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
       }
     }
     agentRoles = map;
+  }
+  // One Buzz key, one principal: a key already linked to someone else is a conflict, not a silent re-point. Unlink first.
+  if (provider === 'buzz') {
+    const held = store.resolve(provider, id);
+    if (held && held !== actor) return json(res, 409, { error: 'buzz_identity_conflict', message: 'this pubkey is already linked to another principal; unlink it first' }), true;
   }
   const { link, changed } = store.link(provider, id, actor, principal.actor, { name, roles, agentRoles });
   if (changed) ledger('IDENTITY_LINKED', actor, { name: link.name, roles: link.roles, agentRoles: link.agentRoles });
