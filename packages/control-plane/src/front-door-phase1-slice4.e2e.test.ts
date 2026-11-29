@@ -54,12 +54,14 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
     clientId: string;
     redirect: string;
     scope?: string;
+    resource?: string;
   }): Promise<{ status: number; location: string; html: string }> {
     const verifier = `verifier_${randomBytes(16).toString('hex')}`;
     const challenge = createHash('sha256').update(verifier).digest('base64url');
     const scope = input.scope ? `&scope=${encodeURIComponent(input.scope)}` : '';
+    const resource = input.resource ? `&resource=${encodeURIComponent(input.resource)}` : '';
     const authRes = await get(
-      `/authorize?client_id=${encodeURIComponent(input.clientId)}&redirect_uri=${encodeURIComponent(input.redirect)}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256${scope}`,
+      `/authorize?client_id=${encodeURIComponent(input.clientId)}&redirect_uri=${encodeURIComponent(input.redirect)}&response_type=code&code_challenge=${challenge}&code_challenge_method=S256${scope}${resource}`,
       { cookie: input.cookie },
     );
     const html = await authRes.text();
@@ -70,7 +72,7 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
     return html.match(/<!--verifier:([^>]+)-->/)?.[1] ?? '';
   }
 
-  async function exchange(clientId: string, redirect: string, location: string, verifier: string) {
+  async function exchange(clientId: string, redirect: string, location: string, verifier: string, resource?: string) {
     const code = new URL(location).searchParams.get('code');
     assert.ok(code, 'authorization redirect carries a code');
     const tok = await postForm('/token', {
@@ -79,6 +81,7 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
       client_id: clientId,
       redirect_uri: redirect,
       code_verifier: verifier,
+      ...(resource ? { resource } : {}),
     });
     const body = (await tok.json()) as { access_token?: string; refresh_token?: string; scope?: string; error?: string };
     assert.equal(tok.status, 200, JSON.stringify(body));
@@ -282,5 +285,167 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
     assert.equal(mcp.status, 200, await mcp.clone().text());
     const families = (await (await get('/api/v1/account/refresh-families', { cookie: cookieFor('stephanie@example.com') })).json()) as { refreshFamilies: { holder: string }[] };
     assert.ok(families.refreshFamilies.every((row) => row.holder === 'person'));
+  });
+
+  it('#653: admin lists OAuth clients without refresh hashes and toggles firstParty/blocked without clobbering redirectUris', async () => {
+    const adminCookie = cookieFor('stephanie@example.com');
+    const viewerCookie = cookieFor('ada@example.com');
+    const redirect = 'http://127.0.0.1:9199/callback';
+    const clientId = await register('Cursor Connector', redirect);
+
+    // Issue a refresh token and api-scoped access token for this client so we can assert hashes never leak and access JWTs are refused 403.
+    const auth = await authorize({ cookie: adminCookie, clientId, redirect, scope: 'mcp api', resource: `${BASE}/api` });
+    const nonce = auth.html.match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1] ?? '';
+    const csrf = auth.html.match(/name="csrf_token"\s+value="([^"]+)"/)?.[1] ?? '';
+    const approve = await postForm('/authorize', { consent_nonce: nonce, decision: 'approve', csrf_token: csrf }, { cookie: adminCookie, origin: BASE });
+    assert.equal(approve.status, 302);
+    const tokens = await exchange(clientId, redirect, approve.headers.get('location') ?? '', verifierOf(auth.html), `${BASE}/api`);
+    assert.ok(tokens.refresh_token);
+
+    // 1. Unauthenticated refused 401 across GET, PUT, PATCH.
+    for (const method of ['GET', 'PUT', 'PATCH'] as const) {
+      const unauth = await request('/api/v1/oauth/clients', {
+        method,
+        headers: method === 'GET' ? {} : { 'content-type': 'application/json', origin: BASE },
+        ...(method === 'GET' ? {} : { body: JSON.stringify({ clientId, firstParty: true }) }),
+      });
+      assert.equal(unauth.status, 401, `${method} without credential`);
+    }
+
+    // 2. Non-admin refused 403 across GET, PUT, PATCH.
+    for (const method of ['GET', 'PUT', 'PATCH'] as const) {
+      const forbidden = await request('/api/v1/oauth/clients', {
+        method,
+        headers: {
+          cookie: viewerCookie,
+          ...(method === 'GET' ? {} : { 'content-type': 'application/json', origin: BASE }),
+        },
+        ...(method === 'GET' ? {} : { body: JSON.stringify({ clientId, firstParty: true }) }),
+      });
+      assert.equal(forbidden.status, 403, `${method} non-admin`);
+    }
+
+    // 3. Static API key and OAuth access JWT refused 403 across GET, PUT, PATCH.
+    const fk = await state.keys!.create({
+      owner: 'user:stephanie',
+      deviceFamily: 'admin-cli',
+      by: 'user:stephanie',
+      expiresAt: null,
+    });
+    for (const bearer of [fk.plaintext, tokens.access_token!]) {
+      for (const method of ['GET', 'PUT', 'PATCH'] as const) {
+        const res = await request('/api/v1/oauth/clients', {
+          method,
+          headers: {
+            authorization: `Bearer ${bearer}`,
+            ...(method === 'GET' ? {} : { 'content-type': 'application/json', origin: BASE }),
+          },
+          ...(method === 'GET' ? {} : { body: JSON.stringify({ clientId, firstParty: true }) }),
+        });
+        assert.equal(res.status, 403, `${method} bearer refused`);
+      }
+    }
+
+    // 4. CSRF Origin rule kept: missing or cross-origin Origin on PUT/PATCH is rejected and leaves client unchanged.
+    for (const method of ['PUT', 'PATCH'] as const) {
+      const missingOrigin = await request('/api/v1/oauth/clients', {
+        method,
+        headers: { 'content-type': 'application/json', cookie: adminCookie },
+        body: JSON.stringify({ clientId, firstParty: true }),
+      });
+      assert.ok(missingOrigin.status === 401 || missingOrigin.status === 403, `${method} missing origin`);
+
+      const crossOrigin = await request('/api/v1/oauth/clients', {
+        method,
+        headers: { 'content-type': 'application/json', cookie: adminCookie, origin: 'https://evil.example' },
+        body: JSON.stringify({ clientId, firstParty: true }),
+      });
+      assert.ok(crossOrigin.status === 401 || crossOrigin.status === 403, `${method} cross-origin`);
+    }
+
+    // 5. GET /api/v1/oauth/clients returns non-secret fields only (no tokenHash or refresh tokens).
+    const listedRes = await get('/api/v1/oauth/clients', { cookie: adminCookie });
+    assert.equal(listedRes.status, 200);
+    const listedRaw = await listedRes.text();
+    assert.doesNotMatch(listedRaw, /tokenHash/);
+    assert.doesNotMatch(listedRaw, /refreshTokens/);
+    const listed = JSON.parse(listedRaw) as {
+      clients: { clientId: string; clientName: string; redirectUris: string[]; firstParty: boolean; blocked: boolean }[];
+    };
+    const row = listed.clients.find((c) => c.clientId === clientId);
+    assert.deepEqual(
+      {
+        clientId: row?.clientId,
+        clientName: row?.clientName,
+        redirectUris: row?.redirectUris,
+        firstParty: row?.firstParty,
+        blocked: row?.blocked,
+      },
+      {
+        clientId,
+        clientName: 'Cursor Connector',
+        redirectUris: [redirect],
+        firstParty: false,
+        blocked: false,
+      },
+    );
+
+    // 6. Partial PATCH & PUT preserve redirectUris and clientName while toggling firstParty / blocked.
+    const patchFirstParty = await request('/api/v1/oauth/clients', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: BASE },
+      body: JSON.stringify({ clientId, firstParty: true }),
+    });
+    assert.equal(patchFirstParty.status, 200, await patchFirstParty.clone().text());
+    const afterPatch = (await patchFirstParty.json()) as {
+      client: { clientId: string; clientName: string; redirectUris: string[]; firstParty: boolean; blocked: boolean };
+    };
+    assert.equal(afterPatch.client.firstParty, true);
+    assert.equal(afterPatch.client.blocked, false);
+    assert.equal(afterPatch.client.clientName, 'Cursor Connector');
+    assert.deepEqual(afterPatch.client.redirectUris, [redirect]);
+
+    const putUnsetFirstParty = await request('/api/v1/oauth/clients', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: BASE },
+      body: JSON.stringify({ clientId, firstParty: false }),
+    });
+    assert.equal(putUnsetFirstParty.status, 200, await putUnsetFirstParty.clone().text());
+    const afterPut = (await putUnsetFirstParty.json()) as {
+      client: { clientName: string; redirectUris: string[]; firstParty: boolean; blocked: boolean };
+    };
+    assert.equal(afterPut.client.firstParty, false);
+    assert.equal(afterPut.client.clientName, 'Cursor Connector');
+    assert.deepEqual(afterPut.client.redirectUris, [redirect]);
+
+    // 7. PATCH blocking revokes active refresh tokens while keeping redirectUris; unknown PATCH -> 404; new PUT without URIs -> 400.
+    const patchBlock = await request('/api/v1/oauth/clients', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: BASE },
+      body: JSON.stringify({ clientId, blocked: true }),
+    });
+    assert.equal(patchBlock.status, 200);
+    const blockedBody = (await patchBlock.json()) as {
+      client: { clientName: string; redirectUris: string[]; blocked: boolean };
+    };
+    assert.equal(blockedBody.client.blocked, true);
+    assert.deepEqual(blockedBody.client.redirectUris, [redirect]);
+
+    const refresh = await postForm('/token', { grant_type: 'refresh_token', refresh_token: tokens.refresh_token! });
+    assert.equal(refresh.status, 400);
+
+    const unknownPatch = await request('/api/v1/oauth/clients', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: BASE },
+      body: JSON.stringify({ clientId: 'missing-client', firstParty: true }),
+    });
+    assert.equal(unknownPatch.status, 404);
+
+    const newPutNoUris = await request('/api/v1/oauth/clients', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', cookie: adminCookie, origin: BASE },
+      body: JSON.stringify({ clientId: 'brand-new-client', firstParty: true }),
+    });
+    assert.equal(newPutNoUris.status, 400);
   });
 });

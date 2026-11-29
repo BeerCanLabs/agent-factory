@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACCESS_TOKEN_LIFETIME_MINUTES, REFRESH_DEVICE_DAYS, REFRESH_PERSON_DAYS, SESSION_ABSOLUTE_DAYS, SESSION_IDLE_HOURS, connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, sessionLifetimeCopy } from './keys-model.js';
+import { ACCESS_TOKEN_LIFETIME_MINUTES, REFRESH_DEVICE_DAYS, REFRESH_PERSON_DAYS, SESSION_ABSOLUTE_DAYS, SESSION_IDLE_HOURS, connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, oauthClientToggleCopy, oauthClientsAdminIntro, sessionLifetimeCopy } from './keys-model.js';
 
 describe('keys access-token copy (front-door Phase 1 Slice 2)', () => {
   it('says new access tokens are 10-minute JWTs and that legacy keys still work', () => {
@@ -89,5 +89,38 @@ describe('factoryIssuerInfo (front-door Phase 1 Slice 1)', () => {
       jwksUri: 'https://factory.example.com/jwks',
       discoveryUrl: 'https://factory.example.com/.well-known/openid-configuration',
     });
+  });
+});
+
+describe('oauthClients admin toggles (#653)', () => {
+  it('formats first-party and block toggle actions without mutating redirect URIs', () => {
+    assert.match(oauthClientsAdminIntro(), /First-party/);
+    assert.match(oauthClientsAdminIntro(), /redirect URIs/i);
+    const thirdParty = oauthClientToggleCopy({
+      clientId: 'mcpc_5244',
+      clientName: 'Cursor',
+      redirectUris: ['http://127.0.0.1:9999/callback'],
+      firstParty: false,
+      blocked: false,
+    });
+    assert.equal(thirdParty.kindLabel, 'Third-party');
+    assert.equal(thirdParty.firstPartyButton, 'Make first-party');
+    assert.equal(thirdParty.nextFirstParty, true);
+    assert.equal(thirdParty.blockButton, 'Block');
+    assert.equal(thirdParty.nextBlocked, true);
+    assert.equal(thirdParty.redirectSummary, 'http://127.0.0.1:9999/callback');
+
+    const blockedFirstParty = oauthClientToggleCopy({
+      clientId: 'factory-console',
+      clientName: 'Factory Console',
+      redirectUris: ['https://factory.example/oauth/callback'],
+      firstParty: true,
+      blocked: true,
+    });
+    assert.equal(blockedFirstParty.kindLabel, 'First-party');
+    assert.equal(blockedFirstParty.firstPartyButton, 'Make third-party');
+    assert.equal(blockedFirstParty.nextFirstParty, false);
+    assert.equal(blockedFirstParty.blockButton, 'Unblock');
+    assert.equal(blockedFirstParty.nextBlocked, false);
   });
 });

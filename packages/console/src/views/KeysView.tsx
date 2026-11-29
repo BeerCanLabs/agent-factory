@@ -1,18 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { factoryApi, type AccountSession, type KeyView, type OAuthConsentView, type RefreshFamily } from '../api/client.js';
-import { connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, sessionLifetimeCopy, type FactoryIssuerInfo } from './keys-model.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
+import { factoryApi, type AccountSession, type KeyView, type OAuthClientAdminView, type OAuthConsentView, type RefreshFamily } from '../api/client.js';
+import { connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, oauthClientToggleCopy, oauthClientsAdminIntro, sessionLifetimeCopy, type FactoryIssuerInfo } from './keys-model.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
 
 /** S9 / TSK-340: your own API keys and connected MCP OAuth apps. */
 export const KeysView: React.FC = () => {
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole('admin');
   const [keys, setKeys] = useState<KeyView[]>([]);
   const [consents, setConsents] = useState<OAuthConsentView[]>([]);
+  const [oauthClients, setOauthClients] = useState<OAuthClientAdminView[]>([]);
   const [secret, setSecret] = useState('');
   const [family, setFamily] = useState('cli');
   const [error, setError] = useState('');
   const [revokingClientId, setRevokingClientId] = useState<string | null>(null);
+  const [updatingOAuthClientId, setUpdatingOAuthClientId] = useState<string | null>(null);
   const [issuer, setIssuer] = useState<FactoryIssuerInfo>(() =>
     factoryIssuerInfo(typeof window !== 'undefined' ? window.location.origin : ''),
   );
@@ -22,11 +27,14 @@ export const KeysView: React.FC = () => {
   const load = async () => {
     try {
       const origin = window.location.origin;
-      const [keysRes, consentsRes, sessionRes, familyRes, discovery] = await Promise.all([
+      const [keysRes, consentsRes, sessionRes, familyRes, clientsRes, discovery] = await Promise.all([
         factoryApi.listKeys(),
         factoryApi.listOAuthConsents().catch(() => ({ consents: [] })),
         factoryApi.listAccountSessions().catch(() => ({ sessions: [] as AccountSession[] })),
         factoryApi.listRefreshFamilies().catch(() => ({ refreshFamilies: [] as RefreshFamily[] })),
+        isAdmin
+          ? factoryApi.listOAuthClients().catch(() => ({ clients: [] as OAuthClientAdminView[] }))
+          : Promise.resolve({ clients: [] as OAuthClientAdminView[] }),
         fetch(`${origin}/.well-known/openid-configuration`)
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
@@ -35,13 +43,14 @@ export const KeysView: React.FC = () => {
       setConsents(consentsRes.consents || []);
       setSessions(sessionRes.sessions || []);
       setFamilies(familyRes.refreshFamilies || []);
+      setOauthClients(clientsRes.clients || []);
       setIssuer(factoryIssuerInfo(origin, discovery));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
-  useEffect(() => void load(), []);
+  useEffect(() => void load(), [isAdmin]);
 
   const run = async (f: () => Promise<{ secret?: string } | unknown>) => {
     setError('');
@@ -64,6 +73,19 @@ export const KeysView: React.FC = () => {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setRevokingClientId(null);
+    }
+  };
+
+  const handleToggleOAuthClient = async (clientId: string, patch: { firstParty?: boolean; blocked?: boolean }) => {
+    setError('');
+    setUpdatingOAuthClientId(clientId);
+    try {
+      await factoryApi.updateOAuthClient(clientId, patch);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setUpdatingOAuthClientId(null);
     }
   };
 
@@ -308,6 +330,78 @@ export const KeysView: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {isAdmin && (
+        <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">OAuth clients</h2>
+            <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">{oauthClientsAdminIntro()}</p>
+          </div>
+
+          <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden bg-white dark:bg-slate-900">
+            <table className="w-full text-left">
+              <thead className="bg-slate-50 dark:bg-slate-950/50 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Client Name</th>
+                  <th className="px-3 py-2">Client ID</th>
+                  <th className="px-3 py-2">Redirect URIs</th>
+                  <th className="px-3 py-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {oauthClients.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-6 text-center text-slate-500">
+                      No OAuth clients registered yet.
+                    </td>
+                  </tr>
+                ) : (
+                  oauthClients.map((client) => {
+                    const copy = oauthClientToggleCopy(client);
+                    const busy = updatingOAuthClientId === client.clientId;
+                    return (
+                      <tr key={client.clientId} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
+                        <td className="px-3 py-2 font-medium text-slate-900 dark:text-white">
+                          {client.clientName}
+                          {client.firstParty ? (
+                            <span className="ml-2 rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300">First-party</span>
+                          ) : null}
+                          {client.blocked ? (
+                            <span className="ml-2 rounded border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-800 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-300">Blocked</span>
+                          ) : null}
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                          {client.clientId}
+                          <div className="mt-0.5 font-sans text-slate-500">{copy.kindLabel}</div>
+                        </td>
+                        <td className="px-3 py-2 font-mono text-[11px] text-slate-600 dark:text-slate-400 break-all">
+                          {copy.redirectSummary || '—'}
+                        </td>
+                        <td className="px-3 py-2 text-right space-x-1 whitespace-nowrap">
+                          <button
+                            className={btn}
+                            disabled={busy}
+                            onClick={() => handleToggleOAuthClient(client.clientId, { firstParty: copy.nextFirstParty })}
+                          >
+                            {copy.firstPartyButton}
+                          </button>
+                          <button
+                            className={client.blocked ? btn : dangerBtn}
+                            disabled={busy}
+                            onClick={() => handleToggleOAuthClient(client.clientId, { blocked: copy.nextBlocked })}
+                          >
+                            {copy.blockButton}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
