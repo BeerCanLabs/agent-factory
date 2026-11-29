@@ -496,6 +496,10 @@ variable "control_plane_cpu" {
   type        = number
   default     = 1024
   description = "Fargate CPU units for the control-plane task (1024 = 1 vCPU)."
+  validation {
+    condition     = contains([256, 512, 1024, 2048, 4096, 8192, 16384], var.control_plane_cpu)
+    error_message = "control_plane_cpu must be a Fargate CPU value: 256, 512, 1024, 2048, 4096, 8192 or 16384."
+  }
 }
 
 variable "control_plane_memory" {

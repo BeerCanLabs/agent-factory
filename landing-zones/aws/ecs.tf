@@ -50,6 +50,22 @@ resource "aws_ecs_task_definition" "control_plane" {
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.control_plane.arn
 
+  lifecycle {
+    # Fargate CPU/memory pairs (MiB): an invalid pair fails at plan, not when ECS rejects the task definition.
+    precondition {
+      condition = (
+        var.control_plane_cpu == 256 ? contains([512, 1024, 2048], var.control_plane_memory) :
+        var.control_plane_cpu == 512 ? var.control_plane_memory >= 1024 && var.control_plane_memory <= 4096 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 1024 ? var.control_plane_memory >= 2048 && var.control_plane_memory <= 8192 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 2048 ? var.control_plane_memory >= 4096 && var.control_plane_memory <= 16384 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 4096 ? var.control_plane_memory >= 8192 && var.control_plane_memory <= 30720 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 8192 ? var.control_plane_memory >= 16384 && var.control_plane_memory <= 61440 && var.control_plane_memory % 4096 == 0 :
+        var.control_plane_memory >= 32768 && var.control_plane_memory <= 122880 && var.control_plane_memory % 8192 == 0
+      )
+      error_message = "control_plane_memory is not a valid Fargate memory size for control_plane_cpu."
+    }
+  }
+
   volume {
     name = "data"
     efs_volume_configuration {
