@@ -616,6 +616,84 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       assert.equal(wake.calls[1].agentId, 'skippy');
     });
 
+    it('handles CLOSED after AUTH without a REQ spin loop and supports uppercase hosted agentIds', async () => {
+      const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+      await new Promise<void>((r) => wss.on('listening', r));
+      const port = (wss.address() as { port: number }).port;
+      const url = `ws://127.0.0.1:${port}/`;
+      const pubBySock = new Map<WS, string>();
+      const reqCounts = new Map<string, number>();
+      const subs = new Map<WS, string>();
+
+      const alpha = newKey();
+      const beta = newKey();
+      const user = newKey();
+
+      wss.on('connection', (s) => {
+        s.on('close', () => {
+          pubBySock.delete(s);
+          subs.delete(s);
+        });
+        const chal = `chal-${Math.random().toString(36).slice(2, 8)}`;
+        s.send(JSON.stringify(['AUTH', chal]));
+        s.on('message', (d) => {
+          const f = JSON.parse(d.toString()) as unknown[];
+          if (f[0] === 'AUTH') {
+            const ev = f[1] as NostrEvent;
+            const ok =
+              !pubBySock.has(s) &&
+              ev.kind === 22242 &&
+              verifyNostrEvent(ev) &&
+              ev.tags.some((t) => t[0] === 'challenge' && t[1] === chal) &&
+              ev.tags.some((t) => t[0] === 'relay' && t[1] === url);
+            if (ok) pubBySock.set(s, ev.pubkey);
+            s.send(JSON.stringify(['OK', ev.id, ok, ok ? '' : 'one-pubkey-per-socket']));
+          } else if (f[0] === 'REQ') {
+            const pk = pubBySock.get(s);
+            if (!pk) return void s.send(JSON.stringify(['CLOSED', f[1], 'auth-required: authenticate first']));
+            reqCounts.set(pk, (reqCounts.get(pk) ?? 0) + 1);
+            if (pk === alpha.pk) {
+              // First authenticated socket has group subscription rejected -> must fail over to beta without spinning.
+              return void s.send(JSON.stringify(['CLOSED', f[1], 'restricted: not in group']));
+            }
+            subs.set(s, String(f[1]));
+            s.send(JSON.stringify(['EOSE', f[1]]));
+          } else if (f[0] === 'EVENT') {
+            const ev = f[1] as NostrEvent;
+            const ok = pubBySock.get(s) === ev.pubkey && verifyNostrEvent(ev);
+            s.send(JSON.stringify(['OK', ev.id, ok, '']));
+          }
+        });
+      });
+      cleanups.push(() => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }));
+
+      const wake = fakeWake();
+      const head = createBuzzHead({
+        relayUrl: url,
+        groups: [GROUP],
+        exchange: fakeExchange({ 'Agent-Alpha': alpha, 'Agent-Beta': beta }, new Set([alpha.pk, beta.pk, user.pk])),
+        wake,
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+
+      await head.reconcile([
+        { agentId: 'Agent-Alpha', name: 'Agent Alpha', presence: 'offline' },
+        { agentId: 'Agent-Beta', name: 'Agent Beta', presence: 'offline' },
+      ]);
+
+      await until(() => subs.size === 1, 'subscription failed over from rejected Agent-Alpha to Agent-Beta');
+      await sleep(50);
+      assert.ok((reqCounts.get(alpha.pk) ?? 0) <= 2, 'Agent-Alpha REQ did not spin after CLOSED');
+      assert.equal(reqCounts.get(beta.pk), 1);
+
+      const betaSock = [...subs.keys()][0]!;
+      assert.equal(pubBySock.get(betaSock), beta.pk);
+      betaSock.send(JSON.stringify(['EVENT', subs.get(betaSock), chat(user, [alpha], 'ping uppercase agent')]));
+      await until(() => wake.calls.length === 1, 'uppercase Agent-Alpha woken via Beta subscription');
+      assert.equal(wake.calls[0].agentId, 'Agent-Alpha');
+    });
+
     it('serializes rapid starting -> working transitions so stale away never overwrites online', async () => {
       const r = await rig();
       await ready(r, 'offline');

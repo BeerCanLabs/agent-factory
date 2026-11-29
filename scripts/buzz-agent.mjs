@@ -670,7 +670,7 @@ function usage() {
     '  listen <relay-ws-url> <group-id> [--once] [--since <unixSec>]',
     '',
     'Environment:',
-    '  BUZZ_AGENT_NSEC   Required for claim-invite, join, say, and listen (nsec1... or 64-hex).',
+    '  BUZZ_AGENT_NSEC   Required for claim-invite, set-profile, join, say, and listen (nsec1... or 64-hex).',
   ].join('\n');
 }
 

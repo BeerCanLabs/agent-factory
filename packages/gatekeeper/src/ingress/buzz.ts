@@ -46,7 +46,7 @@ export type BuzzPresenceStatus = 'online' | 'away' | 'offline';
 export const buzzPresenceOf = (p: Presence): BuzzPresenceStatus => (p === 'available' ? 'online' : p === 'starting' ? 'away' : 'offline');
 const SUB_ID = 'buzz-head';
 const GROUP_ID = /^[\w.'-]{1,128}$/;
-const HOSTED_AGENT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const HOSTED_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_PAYLOAD_BYTES = 256 * 1024;
 const MAX_SEEN = 5000;
 const PUBKEY_RECHECK_MS = 5 * 60 * 1000;
@@ -180,6 +180,7 @@ type AgentConn = {
   authOk: boolean;
   eose: boolean;
   subscribed: boolean;
+  subRejected: boolean;
   challenge?: string;
   authedInflight: boolean;
   pendingAuthId?: string;
@@ -298,6 +299,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         log(`group join for ${agentId} (${g}) failed: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    if (conn.subRejected && !subscriberAgentId) {
+      conn.subRejected = false;
+      ensureSubscriber();
+    }
   }
 
   async function publishStopNotice(agentId: string, groupId: string, threadId: string): Promise<void> {
@@ -354,13 +359,17 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
 
   function ensureSubscriber() {
     if (stopped || !enabled) return;
+    const eligible = (c: AgentConn) => c.open && (c.authOk || c.eose) && !c.subRejected;
     const current = subscriberAgentId ? conns.get(subscriberAgentId) : undefined;
-    if (current && current.open && (current.authOk || current.eose)) {
+    if (current && eligible(current)) {
       if (!current.subscribed) sendSub(current);
       return;
     }
-    const candidate = [...conns.values()].find((c) => c.open && (c.authOk || c.eose));
-    if (!candidate) return;
+    const candidate = [...conns.values()].find(eligible);
+    if (!candidate) {
+      subscriberAgentId = undefined;
+      return;
+    }
     subscriberAgentId = candidate.agentId;
     sendSub(candidate);
   }
@@ -584,6 +593,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         conn.authedInflight = false;
         if (frame[2] === true) {
           conn.authOk = true;
+          conn.subRejected = false;
           conn.attempts = 0;
           ensureSubscriber();
           log(`authenticated ${conn.agentId}`);
@@ -605,8 +615,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         return;
       case 'CLOSED':
         if (frame[1] === SUB_ID) {
+          const closedAfterAuth = conn.authOk || conn.eose;
           conn.eose = false;
           conn.subscribed = false;
+          if (closedAfterAuth) conn.subRejected = true;
           if (subscriberAgentId === conn.agentId) subscriberAgentId = undefined;
           log(`subscription closed by relay: ${String(frame[2] ?? '').slice(0, 80)}`);
           ensureSubscriber();
@@ -624,7 +636,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     clearInterval(conn.refresher);
     conn.pinger = undefined;
     conn.refresher = undefined;
-    conn.open = conn.authOk = conn.eose = conn.subscribed = conn.authedInflight = conn.joinedGroups = false;
+    conn.open = conn.authOk = conn.eose = conn.subscribed = conn.subRejected = conn.authedInflight = conn.joinedGroups = false;
     conn.challenge = undefined;
     conn.pendingAuthId = undefined;
     lastPresence.delete(conn.agentId);
@@ -674,6 +686,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         authOk: false,
         eose: false,
         subscribed: false,
+        subRejected: false,
         authedInflight: false,
         joinedGroups: false,
         attempts: 0,
@@ -765,6 +778,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
             if (opts.inviteCode && !conn.joinedGroups) void joinGroups(agentId);
           }
         }
+      }
+      if (!subscriberAgentId) {
+        for (const conn of conns.values()) conn.subRejected = false;
+        ensureSubscriber();
       }
     },
     async onAgentIdle(agentId) {

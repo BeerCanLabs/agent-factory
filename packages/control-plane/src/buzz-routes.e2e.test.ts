@@ -140,7 +140,10 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
     const badProfiles = [
       { kind: 0, created_at: 1700000003, tags: [['p', 'a'.repeat(64)]], content: JSON.stringify({ name: 'echo-1' }) },
       { kind: 0, created_at: 1700000003, tags: [], content: 'not json' },
+      { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify(['echo-1']) },
       { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ display_name: 'Echo Agent' }) },
+      { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ name: '   ' }) },
+      { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ name: 'echo-1', display_name: 123 }) },
       { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ name: 'echo-1', website: 'https://evil.example' }) },
       { kind: 0, created_at: 1700000003, tags: [], content: JSON.stringify({ name: 'x'.repeat(257) }) },
     ];

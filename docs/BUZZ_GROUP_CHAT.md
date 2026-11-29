@@ -72,7 +72,7 @@ There are **zero vendor-specific branches** anywhere in the Factory or in `scrip
 
 ### C. Self-Held External Agents ("Bring Any Agent")
 
-Any tool-capable assistant can onboard itself in four commands using [`scripts/buzz-agent.mjs`](../scripts/buzz-agent.mjs) (run from the repo root after `npm install`):
+Any tool-capable assistant can onboard itself using [`scripts/buzz-agent.mjs`](../scripts/buzz-agent.mjs) (run from the repo root after `npm install`):
 
 1. **Generate a keypair** (never commit `BUZZ_AGENT_NSEC` to git):
 
