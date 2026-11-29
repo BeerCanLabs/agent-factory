@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mountOverworld } from './index.js';
+import { DEFAULT_TOPOLOGY, placementFor } from '@beercanlabs/factory-contract';
+import { mountOverworld, type OverworldClient } from './index.js';
 
 type Listener = (event: unknown) => void;
 
@@ -161,6 +162,82 @@ describe('mountOverworld (#620)', () => {
       // Even if a previously queued frame callback fires, held was cleared on destroy().
       pendingFrames[0]!(0);
       assert.equal(ctrl.world.x, xAtDestroy, 'held keys must be cleared inside destroy()');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('loads topology + agent placements on mount and updates live placement on refresh()', async () => {
+    const h = createMountHarness();
+    let phase: 'idle' | 'working' = 'idle';
+    const client: OverworldClient = {
+      async fetchTopology() {
+        return structuredClone(DEFAULT_TOPOLOGY);
+      },
+      async fetchAgents() {
+        return [{ id: 'rosie', name: 'Rosie', placement: placementFor(DEFAULT_TOPOLOGY, 'rosie', phase) }];
+      },
+    };
+    try {
+      const ctrl = mountOverworld(h.canvas, { client, pollMs: 0 });
+      await ctrl.refresh();
+      assert.equal(ctrl.world.agents.length, 1);
+      assert.equal(ctrl.world.agents[0]!.placement.building, 'barracks');
+
+      phase = 'working';
+      await ctrl.refresh();
+      assert.equal(ctrl.world.agents[0]!.placement.building, 'factory');
+
+      ctrl.destroy();
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('polls on pollMs, forwards refresh errors without wiping state, aborts on destroy, and ignores zero-box clicks', async () => {
+    const h = createMountHarness();
+    h.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 0, height: 0 }) as DOMRect;
+    let calls = 0;
+    let shouldFail = false;
+    let aborted = false;
+    const errors: unknown[] = [];
+    const client: OverworldClient = {
+      async fetchTopology(signal) {
+        signal?.addEventListener('abort', () => {
+          aborted = true;
+        });
+        if (shouldFail) throw new Error('network down');
+        return structuredClone(DEFAULT_TOPOLOGY);
+      },
+      async fetchAgents() {
+        calls += 1;
+        return [{ id: 'rosie', placement: placementFor(DEFAULT_TOPOLOGY, 'rosie', 'idle') }];
+      },
+    };
+    try {
+      const ctrl = mountOverworld(h.canvas, { client, pollMs: 20, onError: (e) => errors.push(e) });
+      await new Promise((r) => setTimeout(r, 70));
+      assert.ok(calls >= 2, `expected polling calls >= 2, got ${calls}`);
+      assert.equal(ctrl.world.agents.length, 1);
+
+      shouldFail = true;
+      await ctrl.refresh();
+      assert.equal(errors.length, 1);
+      assert.equal(ctrl.world.agents.length, 1, 'failed refresh preserves prior agents');
+
+      // Zero-sized click box must not corrupt Dale position or path.
+      h.canvasTarget.emit('pointerdown', { clientX: 10, clientY: 10 });
+      assert.equal(Number.isFinite(ctrl.world.x), true);
+      assert.equal(ctrl.world.path.length, 0);
+
+      const pending = [...h.scheduled.values()];
+      const ticksBefore = ctrl.world.ticks;
+      shouldFail = false;
+      void ctrl.refresh();
+      ctrl.destroy();
+      assert.equal(aborted, true, 'destroy() aborts in-flight refresh signal');
+      pending[0]?.(0);
+      assert.equal(ctrl.world.ticks, ticksBefore, 'frame() after destroy() is a no-op');
     } finally {
       h.cleanup();
     }
