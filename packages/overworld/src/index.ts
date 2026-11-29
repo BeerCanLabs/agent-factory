@@ -1,11 +1,30 @@
-/** Overworld head (#620). Mounts the compound on a canvas; it holds no factory credentials and talks to no service. */
+/**
+ * Overworld head (#620, #621). Mounts the compound on a canvas, optionally polls `GET /api/v1/topology` and
+ * `GET /api/v1/agents` through an injected `OverworldClient`, and holds no factory credentials or placement rules.
+ */
+import { loadOverworldSnapshot, type OverworldClient, type OverworldSnapshot } from './client.js';
 import { SCREEN } from './layout.js';
-import { createWorld, step, tick, walkTo, type World } from './movement.js';
+import { applySnapshot, createWorld, step, tick, walkTo, type World } from './movement.js';
 import { renderFrame } from './render.js';
 
+export * from './client.js';
 export * from './layout.js';
 export * from './movement.js';
 export * from './render.js';
+
+export type MountOverworldOptions = {
+  scale?: number;
+  client?: OverworldClient;
+  pollMs?: number;
+  initialSnapshot?: OverworldSnapshot;
+  onError?: (error: unknown) => void;
+};
+
+export type OverworldController = {
+  world: World;
+  refresh: () => Promise<void>;
+  destroy: () => void;
+};
 
 const KEYS: Record<string, [number, number]> = {
   w: [0, -1], ArrowUp: [0, -1],
@@ -15,7 +34,7 @@ const KEYS: Record<string, [number, number]> = {
 };
 
 /** Paint the compound into `canvas` at an integer `scale`; W/A/S/D or arrows walk Dale, and a click walks him there. */
-export function mountOverworld(canvas: HTMLCanvasElement, options: { scale?: number } = {}): { world: World; destroy: () => void } {
+export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworldOptions = {}): OverworldController {
   const scale = Math.max(1, Math.floor(options.scale ?? 4));
   canvas.width = SCREEN.width;
   canvas.height = SCREEN.height;
@@ -26,6 +45,21 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: { scale?: num
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('2D canvas is not available');
   const world = createWorld();
+  if (options.initialSnapshot) applySnapshot(world, options.initialSnapshot);
+
+  let destroyed = false;
+  let refreshSeq = 0;
+  const refresh = async (): Promise<void> => {
+    if (!options.client || destroyed) return;
+    const seq = ++refreshSeq;
+    try {
+      const snapshot = await loadOverworldSnapshot(options.client);
+      if (!destroyed && seq === refreshSeq) applySnapshot(world, snapshot);
+    } catch (error) {
+      if (!destroyed) options.onError?.(error);
+    }
+  };
+
   const held = new Set<string>();
   const keyOf = (e: KeyboardEvent) => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
   const onDown = (e: KeyboardEvent) => {
@@ -51,6 +85,21 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: { scale?: num
   canvas.addEventListener('blur', onBlur);
   canvas.addEventListener('pointerdown', onClick);
   win?.addEventListener('blur', onBlur);
+
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  if (options.client) {
+    void refresh();
+    const pollMs = options.pollMs ?? 5000;
+    if (pollMs > 0) {
+      pollTimer = setInterval(() => {
+        void refresh();
+      }, pollMs);
+      if (typeof pollTimer === 'object' && 'unref' in pollTimer && typeof pollTimer.unref === 'function') {
+        pollTimer.unref();
+      }
+    }
+  }
+
   let raf = 0;
   const frame = () => {
     for (const k of held) step(world, ...KEYS[k]!);
@@ -61,8 +110,11 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: { scale?: num
   raf = requestAnimationFrame(frame);
   return {
     world,
+    refresh,
     destroy: () => {
+      destroyed = true;
       cancelAnimationFrame(raf);
+      if (pollTimer !== undefined) clearInterval(pollTimer);
       held.clear();
       canvas.removeEventListener('keydown', onDown);
       canvas.removeEventListener('keyup', onUp);

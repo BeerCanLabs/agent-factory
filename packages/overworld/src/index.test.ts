@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mountOverworld } from './index.js';
+import { DEFAULT_TOPOLOGY, placementFor } from '@beercanlabs/factory-contract';
+import { mountOverworld, type OverworldClient } from './index.js';
 
 type Listener = (event: unknown) => void;
 
@@ -161,6 +162,33 @@ describe('mountOverworld (#620)', () => {
       // Even if a previously queued frame callback fires, held was cleared on destroy().
       pendingFrames[0]!(0);
       assert.equal(ctrl.world.x, xAtDestroy, 'held keys must be cleared inside destroy()');
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('loads topology + agent placements on mount and updates live placement on refresh()', async () => {
+    const h = createMountHarness();
+    let phase: 'idle' | 'working' = 'idle';
+    const client: OverworldClient = {
+      async fetchTopology() {
+        return structuredClone(DEFAULT_TOPOLOGY);
+      },
+      async fetchAgents() {
+        return [{ id: 'rosie', name: 'Rosie', placement: placementFor(DEFAULT_TOPOLOGY, 'rosie', phase) }];
+      },
+    };
+    try {
+      const ctrl = mountOverworld(h.canvas, { client, pollMs: 0 });
+      await ctrl.refresh();
+      assert.equal(ctrl.world.agents.length, 1);
+      assert.equal(ctrl.world.agents[0]!.placement.building, 'barracks');
+
+      phase = 'working';
+      await ctrl.refresh();
+      assert.equal(ctrl.world.agents[0]!.placement.building, 'factory');
+
+      ctrl.destroy();
     } finally {
       h.cleanup();
     }
