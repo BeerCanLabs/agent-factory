@@ -34,6 +34,8 @@ export const PRIVILEGES = [
   'schedules.write',
   'runs.attest-requester',
   'approvals.channel',
+  // TSK-387 (GAP-304, S1): sign for / look up a hosted Buzz agent, and resolve a Buzz sender's link. Exclusive to the gatekeeper roles.
+  'buzz.sign',
   'approvals.decide',
   'ledger.ingest',
   'ledger.attest-run-actor',
@@ -63,6 +65,8 @@ export const PRIVILEGES = [
   'agents.owners.set',
   'identity.links.read',
   'identity.links.set',
+  // TSK-387: provision a hosted Buzz key for an agent and link its pubkey (admin only, never a service role).
+  'buzz.provision',
   'credentials.outstanding.read',
   'credentials.platform.read',
   'credentials.platform.set',
@@ -239,6 +243,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'egress.models.failover',
     'egress.subscription-windows.read',
     'egress.subscription-windows.write',
+    'buzz.sign',
   ],
   // The ingress is the one party that sees who sent a message, so it alone may say who asked (Dale, 2026-10-04: an
   // operator or admin must not be able to name the requester). Its token also carries `operator`, which it needs to
@@ -246,6 +251,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
   'gatekeeper-ingress': [
     'runs.attest-requester',
     'approvals.channel',
+    'buzz.sign',
   ],
   // Everything except the exclusive privileges.
   admin: [
@@ -303,6 +309,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'agents.owners.set',
     'identity.links.read',
     'identity.links.set',
+    'buzz.provision',
     'credentials.outstanding.read',
     'credentials.platform.read',
     'credentials.platform.set',

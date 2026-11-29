@@ -147,6 +147,7 @@ import {
 } from './mcp.js';
 export { handleMcp, handleAgentMcp, redactMcpResponse, SUPPORTED_MCP_PROTOCOL_VERSIONS } from './mcp.js';
 import { handleChannelApprovals } from './channel-approvals.js';
+import { handleBuzz } from './buzz-routes.js';
 import { handleMcpOAuthRoutes, McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
 import { handleAsDiscoveryRoutes } from './as-discovery.js';
 import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
@@ -3700,6 +3701,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleRuntimeRoutes(state, req, res, path)) return;
   if (await handleAgentBundle(state, req, res, path)) return;
   if (path.startsWith('/api/v1/ingress/') && (await handleChannelApprovals(state, req, res, path))) return;
+  if ((path.startsWith('/api/v1/gatekeeper/buzz/') || path.endsWith('/buzz/provision')) && (await handleBuzz(state, req, res, path))) return;
   // GAP-259: decision holds an agent publishes, and one approval read by id.
   if ((path.includes('/holds/') || path.startsWith('/api/v1/approvals/')) && (await handleDecisionHolds(state, req, res, path))) return;
   // GAP-260: the fleet's go/stop state.

@@ -4,6 +4,8 @@ import { createGatekeeperIngress, type ApprovalAdapter, type ApprovalPrompt } fr
 import { createGatekeeperIngressHttp } from './http.js';
 import { createDiscordClient, discordRequester } from './discord.js';
 import { createWakePath } from './wake.js';
+import { buzzConfigFromEnv, createBuzzHead } from './buzz.js';
+import { createBuzzExchangeClient } from '../buzz-exchange.js';
 import { initialPresence } from './presence.js';
 import { installGracefulShutdown } from '../shutdown.js';
 
@@ -56,6 +58,17 @@ const approvals: ApprovalAdapter = {
 /** One wake path for every head: a second head calls this same path with its own requester, never a second wake service. */
 const wakePath = createWakePath({ factoryUrl: FACTORY_URL, token: FACTORY_TOKEN });
 
+/**
+ * TSK-387: the Buzz head (NIP-29 group chat). `BUZZ_RELAY_URL` (ws/wss) and `BUZZ_GROUPS` (comma-separated group ids) turn it
+ * on; unset, it is `sleeping` on /healthz and boot is unaffected. NIP-42 signing and sender links go through the control
+ * plane's exchange, so no nsec is ever in this process (S1); FACTORY_TOKEN must hold `gatekeeper-ingress`.
+ */
+const buzz = createBuzzHead({
+  ...buzzConfigFromEnv(),
+  exchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: FACTORY_TOKEN }),
+  wake: wakePath,
+});
+
 const door = createGatekeeperIngress({
   approvals,
   discordFactory: createDiscordClient,
@@ -93,6 +106,7 @@ async function reconcileFromFactory() {
         })),
     );
     await door.reconcile(surfaces);
+    await buzz.reconcile(agents.map((a) => ({ agentId: a.id, presence: initialPresence(a) })));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[gatekeeper-ingress] reconcile: ${message}`);
@@ -101,12 +115,14 @@ async function reconcileFromFactory() {
   }
 }
 
-const server = createGatekeeperIngressHttp(door, presenceAuth);
+const server = createGatekeeperIngressHttp(door, presenceAuth, { buzz });
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[gatekeeper-ingress] idle mailbox on :${PORT} (no Discord app required to deploy)`);
 });
 installGracefulShutdown(server, { name: 'gatekeeper-ingress' });
+// Publish `offline` for hosted agents before the process goes (best effort; the relay's presence TTL covers a crash).
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => void buzz.stop());
 
 async function pollReconcile() {
   try {

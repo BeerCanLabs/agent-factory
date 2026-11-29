@@ -47,6 +47,8 @@ type RouteRow = {
   firstRole?: Role;
   /** Held by its role alone (the row's `role`, a service role): an admin gets a 403 after authentication. */
   exclusive?: boolean;
+  /** An exclusive privilege that a second service role also holds (TSK-387: `buzz.sign` is the ingress's and the egress's). */
+  alsoExclusive?: Role;
   /** Asked after `role`, and held by this service role alone: no single-role credential passes, so the credentials that pass `role` are named this role. The requester.e2e test covers the credential that passes both. */
   thenExclusive?: Role;
   body?: unknown;
@@ -128,6 +130,10 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/ingress/approval-prompts', privilege: 'approvals.channel', role: 'gatekeeper-ingress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/ingress/approvals/nope/asked', privilege: 'approvals.channel', role: 'gatekeeper-ingress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/ingress/approvals/decision', privilege: 'approvals.channel', role: 'gatekeeper-ingress', exclusive: true, body: {} },
+  { method: 'GET', path: '/api/v1/gatekeeper/buzz/pubkey/nope', privilege: 'buzz.sign', role: 'gatekeeper-egress', exclusive: true, alsoExclusive: 'gatekeeper-ingress' },
+  { method: 'POST', path: '/api/v1/gatekeeper/buzz/sign', privilege: 'buzz.sign', role: 'gatekeeper-egress', exclusive: true, alsoExclusive: 'gatekeeper-ingress', body: {} },
+  { method: 'GET', path: `/api/v1/gatekeeper/buzz/links/${'a'.repeat(64)}`, privilege: 'buzz.sign', role: 'gatekeeper-egress', exclusive: true, alsoExclusive: 'gatekeeper-ingress' },
+  { method: 'POST', path: '/api/v1/agents/nope/buzz/provision', privilege: 'buzz.provision', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/wake', privilege: 'agents.wake', role: 'operator', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/pause', privilege: 'agents.pause', role: 'operator', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/resume', privilege: 'agents.resume', role: 'operator', body: {} },
@@ -421,7 +427,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
           if (r.status !== 401) failures.push(`${label} (want 401)`);
           continue;
         }
-        const allowed = row.thenExclusive ? false : row.exclusive ? cred === row.role : oldHasRole(roles, row.role) || row.alsoRole === cred;
+        const allowed = row.thenExclusive ? false : row.exclusive ? cred === row.role || cred === row.alsoExclusive : oldHasRole(roles, row.role) || row.alsoRole === cred;
         const named = row.firstRole && !oldHasRole(roles, row.firstRole) ? row.firstRole : row.thenExclusive && oldHasRole(roles, row.role) ? row.thenExclusive : row.role;
         if (allowed) {
           if (r.status === 401 || r.status === 403) failures.push(`${label} (want it to pass)`);
