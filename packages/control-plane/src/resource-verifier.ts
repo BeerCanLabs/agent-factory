@@ -105,18 +105,32 @@ async function acceptFactoryAccessJwt(state: FactoryState, req: http.IncomingMes
       : bad();
   }
   const t = v.token;
-  try { await state.revocations?.reload(); await state.mcpOAuthStore?.reload(); await state.grants?.reload(); }
-  catch { json(res, 503, { error: 'auth_store_unavailable', message: 'Sign-in state could not be read' }); return false; }
+  const fail503 = () => {
+    json(res, 503, { error: 'auth_store_unavailable', message: 'Sign-in state could not be read' });
+    return false as const;
+  };
+  try {
+    await state.revocations?.reload();
+    await state.mcpOAuthStore?.reload();
+    await state.grants?.reload();
+    await state.keys?.reload();
+    await state.principals?.reload();
+  } catch {
+    return fail503();
+  }
   if (state.revocations?.has(t.jti) || state.revocations?.has(t.sid)) return bad();
   const fam = state.mcpOAuthStore?.liveFamily(t.sid), now = Date.now();
+  const needKey = !fam || Boolean(fam.keyId);
+  if (needKey && state.keys && !state.keys.healthy) return fail503();
+  if (t.sub.startsWith('user:') && state.principals && !state.principals.healthy) return fail503();
   if (fam) {
-    const a = fam.keyId && state.keys?.healthy ? state.keys.get(fam.keyId) : undefined;
+    const a = fam.keyId && state.keys ? state.keys.get(fam.keyId) : undefined;
     if (fam.revoked || fam.principalId !== t.sub || fam.clientId !== t.clientId || (a && anchorInvalid(a, t.sub, t.clientId, now, false))) return bad();
   } else {
-    const a = state.keys?.healthy ? state.keys.get(t.sid) : undefined;
+    const a = state.keys ? state.keys.get(t.sid) : undefined;
     if (!a || anchorInvalid(a, t.sub, t.clientId, now, true)) return bad();
   }
-  if (state.principals?.healthy && t.sub.startsWith('user:') && !state.principals.get(t.sub)) return bad();
+  if (state.principals && t.sub.startsWith('user:') && !state.principals.get(t.sub)) return bad();
   // D-5: hints are not copied; live grants are loaded here and re-checked by Bouncer on the handler.
   const owner = await resolveVerifiedPrincipal(state, { actor: t.sub, roles: [], emailVerified: true }, false);
   const gr = effectiveGrantsForActor(state, owner.actor);
