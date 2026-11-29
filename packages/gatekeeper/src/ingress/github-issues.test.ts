@@ -483,7 +483,7 @@ describe('GitHub Issues engagement head', () => {
         handoff: async () => {},
       });
       const auth = bearerAuth([{ name: 'control-plane', token: 'presence-token', roles: ['operator'] }]);
-      const server = createGatekeeperIngressHttp(door, auth, githubIssues);
+      const server = createGatekeeperIngressHttp(door, auth, { githubIssues });
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
       const addr = server.address();
       if (!addr || typeof addr === 'string') throw new Error('no port');
