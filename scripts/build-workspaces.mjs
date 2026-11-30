@@ -21,7 +21,6 @@ const ORDERED = [
   '@beercanlabs/factory-property-manager',
   '@beercanlabs/factory-gatekeeper',
   '@beercanlabs/factory-bench',
-  '@beercanlabs/factory-overworld',
 ];
 
 const root = join(import.meta.dirname, '..');

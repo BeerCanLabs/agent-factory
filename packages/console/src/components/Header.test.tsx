@@ -8,12 +8,11 @@ const render = (props?: { activeHead?: FactoryHeadItem['id']; heads?: readonly F
   renderToStaticMarkup(<Header onRefresh={() => {}} isRefreshing={false} {...props} />);
 
 describe('Header head switcher (#688)', () => {
-  it('renders accessible <nav aria-label="Factory heads"> switching Console, Garrison (3D), and Overworld', () => {
+  it('renders accessible <nav aria-label="Factory heads"> switching Console and Garrison (3D)', () => {
     const html = render();
     assert.match(html, /<nav aria-label="Factory heads">/);
     assert.match(html, /<a href="\/" aria-current="page"[^>]*>[\s\S]*Console[\s\S]*<\/a>/);
     assert.match(html, /<a href="\/garrison\/"[^>]*>[\s\S]*Garrison \(3D\)[\s\S]*<\/a>/);
-    assert.match(html, /<a href="\/lens\/overworld"[^>]*>[\s\S]*Overworld[\s\S]*<\/a>/);
     assert.doesNotMatch(html, /href="\/garrison\/"[^>]*aria-current="page"/);
     assert.doesNotMatch(html, /role="menubar"|role="menu"|role="menuitem"|aria-haspopup="menu"|tabindex=/);
   });
