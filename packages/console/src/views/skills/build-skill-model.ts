@@ -1,5 +1,5 @@
 /**
- * "Build a skill" on the Console Skills view (#705, GAP-326).
+ * "Build a skill" on the Console Skills view (#705, GAP-331).
  *
  * The console is a client (SK7, §6.5). It does not author a skill, score a trial, or hold a token.
  * `skill-builder` interviews and registers. `personal-trainer` reads `message` as `skill <id>`
