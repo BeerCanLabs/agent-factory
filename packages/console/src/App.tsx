@@ -25,6 +25,8 @@ import { UpdateDrawer } from './components/UpdateDrawer.js';
 import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
 import { factoryApi } from './api/client.js';
 import type { AgentRecord, ApprovalItem, OfferedModel } from './api/types.js';
+import { OverworldLens } from './lens/OverworldLens.js';
+import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
 
 /** Deep link, e.g. from the OAuth consent page: `/?view=credentials&agent=<id>`, or `/?view=identities`, `/?view=skills`, `/?view=systems`, `/?view=models`, `/?view=subscriptions`. */
 function initialLocation(): { screen: ScreenId; agentId?: string } {
@@ -323,11 +325,17 @@ function poll(load: () => void, ms: number): () => void {
   };
 }
 
+function isOverworldPath(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname;
+  return path === LENS_OVERWORLD_PATH || path.startsWith(`${LENS_OVERWORLD_PATH}/`);
+}
+
 export const App: React.FC = () => {
   return (
     <ThemeProvider>
       <CloudflareAuthProvider>
-        <Gate />
+        {isOverworldPath() ? <OverworldLens /> : <Gate />}
       </CloudflareAuthProvider>
     </ThemeProvider>
   );
