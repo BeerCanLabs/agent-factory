@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { identify, json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { latestLockoutRecoveredAt, recoveryRunbookRef, type BootstrapAdminResult } from './recover.js';
 
 /**
  * S6 (D16, R12): the identity providers this deployment trusts are a setup value, not code. Starter set: Google, Meta,
@@ -95,6 +96,28 @@ export class IdpConfigStore {
   }
 }
 
+/** Day-zero and recovery visibility for any verified principal (#605). Names no secret, account, or address. */
+export function setupStatusBody(state: FactoryState): {
+  setupComplete: boolean;
+  providers: string[];
+  breakGlassAlert: boolean;
+  bootstrapAdmin: BootstrapAdminResult;
+  recoveryRunbook: string;
+  lastLockoutRecoveredAt: string | null;
+} {
+  const recorded = state.bootstrapAdmin;
+  const bootstrapAdmin: BootstrapAdminResult =
+    recorded === 'bootstrapped' || recorded === 'ignored' || recorded === 'unset' ? recorded : 'unset';
+  return {
+    setupComplete: Boolean(state.idpConfig?.configured),
+    providers: state.idpConfig?.get().providers.map((p) => p.id) ?? [],
+    breakGlassAlert: Boolean(state.keys?.breakGlassAlert()),
+    bootstrapAdmin,
+    recoveryRunbook: recoveryRunbookRef(),
+    lastLockoutRecoveredAt: latestLockoutRecoveredAt(state.ledger.query()),
+  };
+}
+
 /** GET/PUT /api/v1/setup/idp (admin) and GET /api/v1/setup/status (any signed-in caller). */
 export async function handleSetupRoutes(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
   if (path === '/api/v1/setup/status' && req.method === 'GET') {
@@ -103,11 +126,7 @@ export async function handleSetupRoutes(state: FactoryState, req: http.IncomingM
       json(res, 401, { error: 'unauthorized' });
       return true;
     }
-    json(res, 200, {
-      setupComplete: Boolean(state.idpConfig?.configured),
-      providers: state.idpConfig?.get().providers.map((p) => p.id) ?? [],
-      breakGlassAlert: Boolean(state.keys?.breakGlassAlert()),
-    });
+    json(res, 200, setupStatusBody(state));
     return true;
   }
   if (path === '/api/v1/setup/idp' && req.method === 'GET') {
