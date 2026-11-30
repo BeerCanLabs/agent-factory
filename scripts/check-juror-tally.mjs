@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Evaluates whether a pull request has an APPROVED review on its current head SHA
- * carrying (or followed on the same head SHA by an authorized reviewer's) valid 3-juror tally (#665).
+ * carrying (or followed on the same head SHA by an authorized reviewer's) valid 3-juror tally (#665), or an sdlc-reviewer
+ * no-findings approval ("**Findings:** none, no jury required"): a jury only sits when there are findings to vote on.
  */
 
 import { pathToFileURL } from "node:url";
@@ -29,6 +30,10 @@ const ANCHORED_JUROR_RE = new RegExp(
 
 const HEADER_JUROR_LIST_RE = /\*\*Jurors:\*\*\s*([^\n]+)/i;
 const FINDING_CELL_RE = /\bjuror[\s_-]*([123])\b(?:[ \t]*\([^()\n]{1,120}\))?[ \t]*:[ \t]*(keep|drop|abstain)\b/gi;
+// sdlc-reviewer 1.8.0 (Dale, 2026-11-30): when the reviewer's own pass finds nothing, no jury sits and the approving
+// review says so in this exact line; a body with a findings table or a juror list is never a no-jury approval.
+const NO_JURY_RE = /^\*\*Findings:\*\*[ \t]*none, no jury required\b/im;
+const FINDINGS_TABLE_RE = /^\|\s*ID\s*\|\s*Severity\s*\|/im;
 const TRUSTED_ASSOC = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 function compareReviews(a, b) {
@@ -62,6 +67,11 @@ export function parseJurorTally(body) {
   const text = typeof body === "string" ? body : "";
   if (!text.trim()) {
     return { valid: false, reason: "empty", jurors: {}, source: "empty" };
+  }
+
+  // 0. sdlc-reviewer no-jury approval: the reviewer's pass found nothing, so there was nothing to vote on.
+  if (NO_JURY_RE.test(text) && !HEADER_JUROR_LIST_RE.test(text) && !FINDINGS_TABLE_RE.test(text)) {
+    return { valid: true, jurors: {}, source: "sdlc-reviewer-no-jury" };
   }
 
   // 1. Structured sdlc-reviewer verdict format (`**Jurors:** ...` + findings table or "No findings.")
@@ -171,7 +181,10 @@ export function evaluateJurorTally({ headSha, reviews, prAuthor = "" }) {
         reviewId: rev.id ?? null,
         jurors: parsed.jurors,
         source: parsed.source,
-        summary: `Verified 3-juror tally (${parsed.source}) on head ${headSha.slice(0, 7)}.`,
+        summary:
+          parsed.source === "sdlc-reviewer-no-jury"
+            ? `Verified no-findings approval (no jury required) on head ${headSha.slice(0, 7)}.`
+            : `Verified 3-juror tally (${parsed.source}) on head ${headSha.slice(0, 7)}.`,
       };
     }
   }
