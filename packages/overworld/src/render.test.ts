@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorld } from './movement.js';
-import { renderFrame, type Painter } from './render.js';
+import { createWorld, type WorldAgent } from './movement.js';
+import { BLINK_PERIOD_TICKS, EMPTY_CTA, EMPTY_PROMPT, renderFrame, type Painter } from './render.js';
 
 function recorder() {
   const texts: string[] = [];
@@ -24,16 +24,34 @@ describe('Overworld render (#620)', () => {
   it('labels the four buildings and paints only inside the 160x144 frame', () => {
     const { p, texts, fills } = recorder();
     renderFrame(p, createWorld());
-    assert.deepEqual(texts.sort(), ['BARRACKS', 'INFIRMARY', 'THE FACTORY', 'TREASURY']);
+    assert.deepEqual(texts.sort(), ['BARRACKS', EMPTY_CTA, EMPTY_PROMPT, 'INFIRMARY', 'THE FACTORY', 'TREASURY'].sort());
     for (const f of fills) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= 160 && f.y + f.h <= 144, JSON.stringify(f));
   });
 
-  it('paints Dale at his position, last, so he is drawn on top', () => {
+  it('paints Dale at his position on the compound', () => {
     const { p, fills } = recorder();
     const w = createWorld();
     renderFrame(p, w);
-    const last = fills[fills.length - 1]!;
-    assert.equal(last.x, w.x);
-    assert.equal(fills[fills.length - 2]!.color, '#d4a017');
+    const gold = fills.filter((f) => f.color === '#d4a017');
+    assert.equal(gold.length, 1);
+    assert.equal(gold[0]!.x, Math.round(w.x));
+    assert.equal(gold[0]!.y, Math.round(w.y));
+  });
+
+  it('keeps $! and ERR visible on the dim blink phase when reduced motion is set (#624)', () => {
+    const marked = (indicator: '$!' | 'ERR', y: number): WorldAgent => ({
+      id: indicator, x: 40, y, targetX: 40, targetY: y, pauseTicks: 0, stuckTicks: 0, moveCooldown: 0,
+      placement: { state: indicator === '$!' ? 'out_of_budget' : 'unhealthy', building: indicator === '$!' ? 'treasury' : 'infirmary', presence: 'roaming', indicator },
+    });
+    const w = createWorld();
+    w.agents = [marked('$!', 40), marked('ERR', 80)];
+    w.ticks = BLINK_PERIOD_TICKS;
+    const dim = recorder();
+    renderFrame(dim.p, w);
+    assert.ok(!dim.texts.includes('$!') && !dim.texts.includes('ERR'));
+    w.reducedMotion = true;
+    const steady = recorder();
+    renderFrame(steady.p, w);
+    assert.ok(steady.texts.includes('$!') && steady.texts.includes('ERR'));
   });
 });

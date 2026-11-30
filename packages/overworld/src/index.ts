@@ -16,6 +16,8 @@ export * from './render.js';
 
 export type MountOverworldOptions = {
   scale?: number; client?: OverworldClient; pollMs?: number; initialSnapshot?: OverworldSnapshot; onError?: (error: unknown) => void;
+  /** Overrides `prefers-reduced-motion`. */
+  reducedMotion?: boolean;
 };
 export type OverworldController = { world: World; refresh: () => Promise<void>; destroy: () => void };
 
@@ -26,7 +28,7 @@ const KEYS: Record<string, [number, number]> = {
   d: [1, 0], ArrowRight: [1, 0],
 };
 
-/** Paint the compound into `canvas` at an integer `scale`; W/A/S/D or arrows walk Dale, and a click walks him there. */
+/** Paint the compound into `canvas`. The frame is one requestAnimationFrame callback, so the shell stays interactive. */
 export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworldOptions = {}): OverworldController {
   const scale = Math.max(1, Math.floor(options.scale ?? 4));
   canvas.width = SCREEN.width;
@@ -39,6 +41,8 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   if (!ctx) throw new Error('2D canvas is not available');
   const world = createWorld();
   if (options.initialSnapshot) applySnapshot(world, options.initialSnapshot);
+  world.reducedMotion = options.reducedMotion === true;
+  world.settled = !options.client || Boolean(options.initialSnapshot);
 
   let destroyed = false;
   let refreshSeq = 0;
@@ -56,6 +60,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
       const [snapshot, app] = await Promise.all([loadOverworldSnapshot(options.client, controller.signal), appP]);
       if (!destroyed && !controller.signal.aborted && seq === refreshSeq) {
         applySnapshot(world, { ...snapshot, ...(app && 'approvals' in app ? { approvals: app.approvals } : {}) });
+        world.settled = true;
         if (app && 'err' in app) {
           if (isAuthFailure(app.err)) { world.approvals = []; world.approvalsAuthError = true; }
           else options.onError?.(app.err);
@@ -137,6 +142,14 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   canvas.addEventListener('blur', onBlur);
   canvas.addEventListener('pointerdown', onClick);
   win?.addEventListener('blur', onBlur);
+  let motionQuery: MediaQueryList | undefined;
+  let onMotion: (() => void) | undefined;
+  if (options.reducedMotion === undefined && typeof matchMedia === 'function') {
+    motionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+    world.reducedMotion = motionQuery.matches;
+    onMotion = () => { world.reducedMotion = motionQuery?.matches === true; };
+    motionQuery.addEventListener?.('change', onMotion);
+  }
 
   let pollTimer: ReturnType<typeof setInterval> | undefined;
   if (options.client) {
@@ -153,6 +166,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   }
 
   let raf = 0;
+  // One callback per frame, then control returns to the browser so a Lens tab or holds badge can run.
   const frame = () => {
     if (destroyed) return;
     for (const k of held) step(world, ...KEYS[k]!);
@@ -174,6 +188,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
       cancelAnimationFrame(raf);
       if (pollTimer !== undefined) clearInterval(pollTimer);
       held.clear();
+      if (onMotion) motionQuery?.removeEventListener?.('change', onMotion);
       canvas.removeEventListener('keydown', onDown);
       canvas.removeEventListener('keyup', onUp);
       canvas.removeEventListener('blur', onBlur);

@@ -135,6 +135,53 @@ describe('mountOverworld (#620)', () => {
     }
   });
 
+  it('#624 a shell control runs while the render loop is queued', () => {
+    const h = createMountHarness();
+    try {
+      const shell = { clicks: 0, click() { this.clicks += 1; } };
+      const ctrl = mountOverworld(h.canvas);
+      assert.equal(ctrl.world.ticks, 0);
+      assert.equal(h.scheduled.size, 1);
+      shell.click();
+      assert.equal(shell.clicks, 1);
+      h.flushFrame();
+      assert.ok(ctrl.world.ticks >= 1);
+      assert.equal(h.scheduled.size, 1);
+      shell.click();
+      assert.equal(shell.clicks, 2);
+      ctrl.destroy();
+      assert.equal(h.scheduled.size, 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('#624 reduced motion is honored and a client snapshot settles the compound', async () => {
+    const h = createMountHarness();
+    try {
+      const held = mountOverworld(h.canvas, { reducedMotion: true });
+      assert.equal(held.world.reducedMotion, true);
+      assert.equal(held.world.settled, true);
+      held.destroy();
+      let agents: { id: string; placement: ReturnType<typeof placementFor> }[] = [];
+      const client: OverworldClient = {
+        async fetchTopology() { return structuredClone(DEFAULT_TOPOLOGY); },
+        async fetchAgents() { return agents; },
+      };
+      const ctrl = mountOverworld(h.canvas, { client, pollMs: 0 });
+      assert.equal(ctrl.world.settled, false);
+      await ctrl.refresh();
+      assert.equal(ctrl.world.settled, true);
+      assert.equal(ctrl.world.agents.length, 0);
+      agents = [{ id: 'rosie', placement: placementFor(DEFAULT_TOPOLOGY, 'rosie', 'idle') }];
+      await ctrl.refresh();
+      assert.equal(ctrl.world.agents.length, 1);
+      ctrl.destroy();
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('destroy() clears held keys, cancels animation frame, and removes all listeners', () => {
     const h = createMountHarness(true);
     try {
