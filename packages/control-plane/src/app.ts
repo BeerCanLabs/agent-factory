@@ -78,7 +78,7 @@ import {
   type Privilege,
   type SpeakAsGrantStore,
 } from '@beercanlabs/factory-bouncer';
-import { validatePolicy, applyModelsRemoval, effectiveAgentModels, type AgentPolicy, type PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+import { validatePolicy, applyModelsRemoval, effectiveAgentModels, GLOBAL_POLICY_ID, type AgentPolicy, type PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
 /** E9: the largest held request body the control plane keeps (characters, base64 included). */
@@ -6872,6 +6872,16 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     json(res, 202, agent);
 
     void runDeploy(state, { agent, actor: principal.actor, source, skills: built.skills, previousState, isApply: false });
+    return;
+  }
+
+  if (path === '/api/v1/policies/budget' && req.method === 'GET') {
+    const principal = await requirePrivilege(req, res, state, 'policy.budget.read');
+    if (!principal) return;
+    // #589: a stored system policy is the object PUT persisted. When none was ever set, the
+    // effective default is the policy-store fallback, marked configured: false.
+    const policy = state.policies.get(GLOBAL_POLICY_ID);
+    json(res, 200, state.policies.has(GLOBAL_POLICY_ID) ? policy : { ...policy, configured: false });
     return;
   }
 

@@ -214,6 +214,7 @@ const ROUTES: RouteRow[] = [
   { method: 'PUT', path: '/api/v1/models/default', privilege: 'models.manage', role: 'admin', body: { model: 'm' } },
   { method: 'PUT', path: '/api/v1/agents/nope/policy', privilege: 'policy.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/agents/nope/models', privilege: 'agents.models.set', role: 'admin', body: {} },
+  { method: 'GET', path: '/api/v1/policies/budget', privilege: 'policy.budget.read', role: 'admin' },
   { method: 'PUT', path: '/api/v1/policies/budget', privilege: 'policy.budget.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/spend/budgets', privilege: 'spend.budget.set', role: 'admin', body: { totalMonthUsd: 300 } },
   { method: 'GET', path: '/api/v1/config/export', privilege: 'config.export', role: 'admin' },
