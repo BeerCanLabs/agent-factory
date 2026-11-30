@@ -341,6 +341,22 @@ class TeamAgentRoleGate(unittest.TestCase):
         self.assertEqual(called["n"], 1)
         self.assertIsNone(skill_action_refusal(personal, {"actor": "user:stephanie", "agentRoles": ["Family"]}, "home-assistant", "turn_on"))
 
+    def test_runtime_tools_are_not_skill_gated(self):
+        called = {"n": 0}
+
+        def handler(args, ctx):
+            called["n"] += 1
+            return "relayed"
+
+        roles = [{"name": "TeamMember", "skills": {"home-assistant": {"allow": ["*"], "deny": ["automations"]}}}]
+        out = run_tool(
+            Tool("runtime", "relay_message_to_owner", "", {}, handler),
+            "{}",
+            {"caller": {"actor": "user:sam", "isOwner": False, "agentRoles": ["TeamMember"]}, "roles": roles},
+        )
+        self.assertEqual(out, "relayed")
+        self.assertEqual(called["n"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

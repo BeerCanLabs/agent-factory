@@ -110,7 +110,7 @@ import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
 import { accessForRequester, accessForRun, hasDeniedRoute } from './access-enforcement.js';
-import { accountableLeadOf, changeReason, configOf, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
+import { accountableLeadOf, changeReason, configOf, explicitOwnerAuthField, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
 import { backfillMissingSkillPackages, effectiveAgentSkillActionHolds, handleSkills, resumeSkillChecks } from './skills.js';
 import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js';
 import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
@@ -415,7 +415,7 @@ export function leanDeliveredCaller(caller: AuthenticatedCaller | undefined): { 
   if (!caller?.verified || !caller.via || !caller.channel || !caller.assurance || (caller.mode !== 'call' && caller.mode !== 'errand')) return undefined;
   const name = typeof caller.name === 'string' ? caller.name.trim() : '';
   const relationship = caller.relationship === 'owner' || caller.relationship === 'family' || caller.relationship === 'child' ? caller.relationship : undefined;
-  const isOwner = caller.isOwner === true || relationship === 'owner';
+  const isOwner = caller.isOwner === true || (caller.isOwner === undefined && relationship === 'owner');
   const agentRoles = Array.isArray(caller.agentRoles)
     ? caller.agentRoles.filter((r): r is string => typeof r === 'string' && r.trim() !== '')
     : relationship === 'owner'
@@ -435,6 +435,81 @@ export function leanDeliveredCaller(caller: AuthenticatedCaller | undefined): { 
     ...(isOwner ? { isOwner: true } : {}),
     ...(agentRoles.length ? { agentRoles } : {}),
   };
+}
+
+/**
+ * The caller the shared runtime uses for a skill-role check. Taken from the authenticated run caller, never from
+ * a sender-supplied `input.caller`. Speak-as callers keep the lean shape and also carry factory roles. A console or
+ * API caller has no speak-as transport, but the runtime still needs `actor`, `isOwner`, `agentRoles`, and `roles`.
+ */
+export function runtimeCallerOf(caller: AuthenticatedCaller | undefined): Record<string, unknown> | undefined {
+  if (!caller?.actor || caller.actor === 'system') return undefined;
+  const roles = Array.isArray(caller.roles) ? caller.roles.filter((r) => typeof r === 'string' && r.trim() !== '') : [];
+  const lean = leanDeliveredCaller(caller);
+  if (lean) return { ...lean, ...(roles.length ? { roles } : {}) };
+  return {
+    actor: caller.actor,
+    ...(roles.length ? { roles } : {}),
+    ...(caller.isOwner === true ? { isOwner: true } : {}),
+    ...(caller.agentRoles?.length ? { agentRoles: [...caller.agentRoles] } : {}),
+  };
+}
+
+/** Speak-as relationship is not a team-agent role. The explicit owner is Owner; another member is TeamMember. */
+function overlayTeamSpeakAs<T extends { actor: string; isOwner?: boolean; agentRoles?: string[]; relationship?: 'owner' | 'family' | 'child' }>(
+  state: FactoryState,
+  agentId: string,
+  delivered: T,
+): T {
+  const agent = state.agents.get(agentId);
+  if (!agent || effectiveAgentKind(agent) !== 'team') return delivered;
+  if (delivered.relationship === 'child') {
+    const child = { ...delivered, isOwner: false };
+    delete child.agentRoles;
+    return child;
+  }
+  const owner = explicitOwnerOf(state, agentId);
+  let sameOwner = false;
+  try {
+    sameOwner = Boolean(owner && normalizeActorToPrincipal(delivered.actor, state.principals) === owner);
+  } catch {
+    sameOwner = Boolean(owner && delivered.actor.toLowerCase() === owner.toLowerCase());
+  }
+  if (sameOwner) return { ...delivered, isOwner: true, agentRoles: ['Owner'] };
+  const grantRes = effectiveGrantsForActor(state, delivered.actor);
+  const member = Boolean(
+    grantRes.ok &&
+      grantRes.grants?.some(
+        (eg) =>
+          !eg.readOnly &&
+          eg.grant.scope.kind === 'agent' &&
+          eg.grant.scope.id.toLowerCase() === agentId.toLowerCase() &&
+          (eg.grant.role === 'member' || eg.grant.role === 'accountable-lead'),
+      ),
+  );
+  if (member) return { ...delivered, isOwner: false, agentRoles: ['TeamMember'] };
+  // No explicit owner is configured, and this speaker is not a member. A speak-as owner enrollment still stands.
+  // Family does not: it is not a team-agent role.
+  if (delivered.relationship === 'owner' || delivered.isOwner === true) {
+    return { ...delivered, isOwner: true, agentRoles: ['Owner'] };
+  }
+  const roles = (delivered.agentRoles ?? []).filter((r) => r.toLowerCase() !== 'family' && r.toLowerCase() !== 'owner');
+  const outsider = { ...delivered, isOwner: false };
+  if (roles.length) outsider.agentRoles = roles;
+  else delete outsider.agentRoles;
+  return outsider;
+}
+
+function factoryRolesForSpeaker(state: FactoryState, actor: string): Role[] {
+  const grantRes = effectiveGrantsForActor(state, actor);
+  if (!grantRes.ok || !grantRes.grants) return [];
+  const roles: Role[] = [];
+  for (const eg of grantRes.grants) {
+    if (eg.readOnly || eg.grant.scope.kind !== 'fleet') continue;
+    const role = eg.grant.role;
+    if (role === 'admin' || role === 'operator' || role === 'viewer' || role === 'approver' || role === 'ingest') roles.push(role);
+  }
+  return roles;
 }
 
 function readBodyBytes(req: http.IncomingMessage, limit = MAX_BODY): Promise<Buffer> {
@@ -661,12 +736,13 @@ export function resolvePrincipalCaller(
       }
     : principal;
   const targetAgent = findAgentRecord(state, agentId);
-  const explicitOwner = explicitOwnerOf(state, agentId);
+  const ownerField = explicitOwnerAuthField(state, agentId, subjectActor);
   const caller = directCaller(targetPrincipal, ownersOf(state, agentId), privilege, {
     agentId,
     agentKind: targetAgent ? effectiveAgentKind(targetAgent) : agentKindOf(state, agentId),
     ...(callerGrantRes.grants !== undefined ? { grants: callerGrantRes.grants } : {}),
-    ...(explicitOwner ? { explicitOwner } : {}),
+    ...ownerField,
+    ...(state.principals ? { principals: state.principals } : {}),
   });
   return { ok: true, caller };
 }
@@ -1369,7 +1445,7 @@ export function isSenderManager(
             agentId,
             agentKind: agentKindOf(state, agentId),
             owners: ownersOf(state, agentId),
-            ...(explicitOwnerOf(state, agentId) ? { explicitOwner: explicitOwnerOf(state, agentId) } : {}),
+            ...explicitOwnerAuthField(state, agentId, link.actor),
             grants: grantRes.grants,
           },
         }).allowed
@@ -1400,7 +1476,7 @@ export function isSenderManager(
           agentId,
           agentKind: agentKindOf(state, agentId),
           owners: ownersOf(state, agentId),
-          ...(explicitOwnerOf(state, agentId) ? { explicitOwner: explicitOwnerOf(state, agentId) } : {}),
+          ...explicitOwnerAuthField(state, agentId, actor),
           grants: grantRes.grants,
         },
       }).allowed
@@ -1455,7 +1531,7 @@ export function canRunManageModels(
             agentId: run.agentId,
             agentKind: agentKindOf(state, run.agentId),
             owners: ownersOf(state, run.agentId),
-            ...(explicitOwnerOf(state, run.agentId) ? { explicitOwner: explicitOwnerOf(state, run.agentId) } : {}),
+            ...explicitOwnerAuthField(state, run.agentId, actor),
             grants: grantRes.grants,
           },
         }).allowed
@@ -1499,7 +1575,7 @@ export function canRunManageModels(
             agentId: run.agentId,
             agentKind: agentKindOf(state, run.agentId),
             owners: ownersOf(state, run.agentId),
-            ...(explicitOwnerOf(state, run.agentId) ? { explicitOwner: explicitOwnerOf(state, run.agentId) } : {}),
+            ...explicitOwnerAuthField(state, run.agentId, actor),
             grants: grantRes.grants,
           },
         }).allowed
@@ -1952,7 +2028,7 @@ export async function requirePrivilege(
           agentId: resource.agentId,
           agentKind: agentKindOf(state, resource.agentId),
           owners: normalizedOwners,
-          ...(explicitOwnerOf(state, resource.agentId) ? { explicitOwner: explicitOwnerOf(state, resource.agentId) } : {}),
+          ...explicitOwnerAuthField(state, resource.agentId, result.principal.onBehalfOf ?? result.principal.actor),
         }
       : {}),
     ...(resource?.skillId ? { skillId: resource.skillId } : {}),
@@ -3300,7 +3376,7 @@ export function mayDecide(state: FactoryState, principal: { actor: string; roles
       agentId: approval.agentId,
       agentKind: agentKindOf(state, approval.agentId),
       owners: ownersOf(state, approval.agentId),
-      ...(explicitOwnerOf(state, approval.agentId) ? { explicitOwner: explicitOwnerOf(state, approval.agentId) } : {}),
+      ...explicitOwnerAuthField(state, approval.agentId, principal.actor),
       ...(grantRes.grants !== undefined ? { grants: grantRes.grants } : {}),
     },
   });
@@ -4257,11 +4333,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       void markRunReady(state, run.runId);
       const now = new Date();
       let input: unknown = run.input ?? null;
-      const delivered = leanDeliveredCaller(run.caller);
-      if (typeof input === 'string') {
-        input = { text: input, ...(delivered ? { caller: delivered } : {}) };
-      } else if (input && typeof input === 'object' && !Array.isArray(input) && delivered) {
-        input = { ...(input as Record<string, unknown>), caller: delivered };
+      const delivered = run.trigger === 'smoke' ? undefined : runtimeCallerOf(run.caller);
+      if (delivered) {
+        if (typeof input === 'string') {
+          input = { text: input, caller: delivered };
+        } else if (input && typeof input === 'object' && !Array.isArray(input)) {
+          input = { ...(input as Record<string, unknown>), caller: delivered };
+        } else {
+          input = { caller: delivered };
+        }
       }
       const tzRaw = state.configs?.current(run.agentId)?.agent?.timezone;
       let timeZone = 'America/Los_Angeles';
@@ -4524,7 +4604,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         agentKind: agentKindOf(state, runCreate[1]),
         privilege: 'agents.wake',
         owners: ownersOf(state, runCreate[1]),
-        ...(explicitOwnerOf(state, runCreate[1]) ? { explicitOwner: explicitOwnerOf(state, runCreate[1]) } : {}),
+        ...explicitOwnerAuthField(state, runCreate[1], link?.actor),
+        ...(state.principals ? { principals: state.principals } : {}),
         grants: linkGrants?.grants,
         link,
         isIngressCaller: isIngress,
@@ -4567,7 +4648,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       input = copy;
     }
     const isMcpCall = Boolean(mcpContextStorage.getStore()?.via);
-    const injectCallerIntoInput = !isMcpCall && Boolean(caller && (requestedBy || runCreate[2] === 'wake'));
+    // Wake and ingress turns keep the caller inside the stored input. Other runs record it on the run
+    // so GET /runs/:id/input can deliver it without changing the stored input shape.
+    const embedCallerInInput = !isMcpCall && Boolean(caller && (requestedBy || runCreate[2] === 'wake'));
     const out = await createRun(state, runCreate[1], {
       actor: principal.actor,
       trigger: isMcpCall ? 'mcp' : (runCreate[2] === 'wake' ? 'manual' : 'api'),
@@ -4575,10 +4658,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       callbackUrl: body.callbackUrl as string | undefined,
       model: body.model as string | undefined,
       ...(requestedBy ? { requestedBy } : {}),
-      ...(injectCallerIntoInput ? { caller } : {}),
+      ...(caller ? { caller, embedCallerInInput } : {}),
       factoryTurn: true,
     });
-    if (caller && (isMcpCall || !injectCallerIntoInput)) {
+    if (caller) {
       attachCallerToRunResult(state, out, caller);
     }
     json(res, out.status, out.body);
@@ -4765,7 +4848,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         agentKind: effectiveAgentKind(agent),
         privilege: 'agents.converse',
         owners: ownersOf(state, agent.id),
-        ...(explicitOwnerOf(state, agent.id) ? { explicitOwner: explicitOwnerOf(state, agent.id) } : {}),
+        ...explicitOwnerAuthField(state, agent.id, link?.actor),
+        ...(state.principals ? { principals: state.principals } : {}),
         grants: linkGrants?.grants,
         link,
         isIngressCaller: isIngress,
@@ -4809,24 +4893,27 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         json(res, applied.status, { error: applied.error, message: applied.message });
         return;
       }
-      delivered = applied.delivered;
+      const teamDelivered = overlayTeamSpeakAs(state, agent.id, applied.delivered);
+      delivered = teamDelivered;
       conversationId = applied.conversation.id;
-      // Role mapping is from the speak-as actor (and their relationship), never the via client (agent:rosie).
+      // Role mapping is from the speak-as actor (and their team membership), never the via client (agent:rosie).
+      // Factory roles come from the speaker's own fleet grants, so an operator is not narrowed and a forged roles list is not trusted.
+      const speakerRoles = factoryRolesForSpeaker(state, teamDelivered.actor);
       caller = {
-        actor: applied.delivered.actor,
-        role: applied.delivered.isOwner ? 'agent-owner' : 'agent-member',
-        roles: [],
+        actor: teamDelivered.actor,
+        role: teamDelivered.isOwner ? 'agent-owner' : 'agent-member',
+        roles: speakerRoles,
         verified: true,
-        channel: applied.delivered.channel,
-        via: applied.delivered.via,
-        assurance: applied.delivered.assurance,
-        mode: applied.delivered.mode,
-        ...(applied.delivered.name ? { name: applied.delivered.name } : {}),
-        ...(applied.delivered.relationship ? { relationship: applied.delivered.relationship } : {}),
-        ...(applied.delivered.isOwner ? { isOwner: true } : {}),
-        ...(applied.delivered.agentRoles?.length ? { agentRoles: applied.delivered.agentRoles } : {}),
+        channel: teamDelivered.channel,
+        via: teamDelivered.via,
+        assurance: teamDelivered.assurance,
+        mode: teamDelivered.mode,
+        ...(teamDelivered.name ? { name: teamDelivered.name } : {}),
+        ...(teamDelivered.relationship ? { relationship: teamDelivered.relationship } : {}),
+        isOwner: teamDelivered.isOwner === true,
+        ...(teamDelivered.agentRoles?.length ? { agentRoles: teamDelivered.agentRoles } : { agentRoles: [] }),
       };
-      delivered = leanDeliveredCaller(caller) ?? applied.delivered;
+      delivered = leanDeliveredCaller(caller) ?? teamDelivered;
     }
     const turnId = randomUUID();
 
@@ -6364,12 +6451,18 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         resolvedRecordKind === 'team'
           ? (canonicalGrantSubject ?? ownership.accountableLead ?? previousAgent?.accountableLead)
           : undefined;
-      if (ownership.configOwners !== undefined || resolvedRecordKind === 'team') {
+      if (resolvedRecordKind === 'team') {
+        // accountableLead / actAs must not wipe the admin-set explicit owner. Only an explicit empty owners list does.
+        const clearsExplicitOwner = Array.isArray(body.owners) && body.owners.length === 0;
+        if (previousAgent && !clearsExplicitOwner) {
+          replaceConfigOwners = false;
+        } else {
+          replaceConfigOwners = true;
+          nextConfigOwners = undefined;
+        }
+      } else if (ownership.configOwners !== undefined) {
         replaceConfigOwners = true;
-        nextConfigOwners =
-          resolvedRecordKind === 'team'
-            ? undefined
-            : (canonicalGrantSubject ? [canonicalGrantSubject] : ownership.configOwners);
+        nextConfigOwners = canonicalGrantSubject ? [canonicalGrantSubject] : ownership.configOwners;
       }
     }
 

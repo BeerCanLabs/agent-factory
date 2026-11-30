@@ -123,7 +123,30 @@ export function explicitOwnerOf(state: FactoryState, agentId: string): string | 
   const agent = findAgentRecord(state, agentId);
   if (!agent || effectiveAgentKind(agent) !== 'team') return undefined;
   const owners = state.configs?.current(agentId)?.owners ?? [];
-  return owners.length === 1 ? owners[0] : undefined;
+  if (owners.length !== 1) return undefined;
+  // A stored cloudflare:/oidc: email is the same person as their user: id. Callers compare this value.
+  try {
+    return normalizeActorToPrincipal(owners[0], state.principals);
+  } catch {
+    return owners[0];
+  }
+}
+
+/**
+ * The explicit owner as `authorize` must see it. When `actor` is that owner under another alias, the field is
+ * `actor` itself so a string compare succeeds. Otherwise it is the canonical principal, which does not match them.
+ */
+export function explicitOwnerAuthField(state: FactoryState, agentId: string, actor?: string): { explicitOwner: string } | Record<string, never> {
+  const owner = explicitOwnerOf(state, agentId);
+  if (!owner) return {};
+  if (actor) {
+    try {
+      if (normalizeActorToPrincipal(actor, state.principals) === owner) return { explicitOwner: actor };
+    } catch {
+      if (actor.toLowerCase() === owner.toLowerCase()) return { explicitOwner: actor };
+    }
+  }
+  return { explicitOwner: owner };
 }
 
 export const MAX_OWNERS = 10;
@@ -352,7 +375,19 @@ async function handleOwners(state: FactoryState, req: http.IncomingMessage, res:
 
   let storedOwners = checked.owners;
   // A team agent's explicit owner is config, not a content-owner grant (team agents still cannot have one).
-  if (state.grants && agent.kind !== 'team') {
+  // Store the canonical principal so a later sign-in as user:<id> matches a cloudflare: or oidc: email.
+  if (agent.kind === 'team') {
+    if (checked.owners.length === 1) {
+      try {
+        storedOwners = [normalizeActorToPrincipal(checked.owners[0], state.principals)];
+      } catch (err) {
+        json(res, 400, { error: 'invalid_owner', message: err instanceof Error ? err.message : String(err) });
+        return true;
+      }
+    } else {
+      storedOwners = [];
+    }
+  } else if (state.grants) {
     wireGrantStoreKindLookup(state);
     let byActor = principal.actor;
     try {

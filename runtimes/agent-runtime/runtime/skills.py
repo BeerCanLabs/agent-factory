@@ -290,7 +290,9 @@ def skill_action_refusal(roles: object, caller: object, skill: str, action: str)
 
 def run_tool(tool: Tool, raw_arguments: str, context: dict) -> str:
     label = f"{tool.skill}/{tool.name}"
-    if not context.get("smoke"):
+    # Built-in runtime tools (relay_message_to_owner) are not adopted skills. A role cannot name "runtime"
+    # (the settings route rejects it), so the skill gate must not apply to them.
+    if not context.get("smoke") and tool.skill != "runtime":
         refused = skill_action_refusal(context.get("roles"), context.get("caller"), tool.skill, tool.name)
         if refused is not None:
             log_tool_error(label, "reported: role_denied")

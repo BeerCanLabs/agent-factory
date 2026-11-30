@@ -378,6 +378,11 @@ export type IngressAuthorizeRequest = {
    * list, which stays suppressed on a team agent. Absent on a personal agent.
    */
   explicitOwner?: string;
+  /**
+   * When set, `cloudflare:` / `oidc:` emails and `user:` ids for the same person match as the explicit owner.
+   * The stored owner string is not rewritten onto the caller.
+   */
+  principals?: PrincipalStore;
   grants?: readonly EffectiveGrant[];
   link?: {
     actor: string;
@@ -397,9 +402,14 @@ function sameActor(a: string, b: string): boolean {
   return a.toLowerCase() === b.trim().toLowerCase();
 }
 
-/** True when `actor` is the team agent's single admin-set owner. */
-export function explicitOwnerMatches(actor: string, explicitOwner?: string): boolean {
-  return typeof explicitOwner === 'string' && explicitOwner.trim() !== '' && sameActor(actor, explicitOwner);
+/** True when `actor` is the team agent's single admin-set owner, including a legacy email alias of that principal. */
+export function explicitOwnerMatches(actor: string, explicitOwner?: string, store?: PrincipalStore): boolean {
+  if (typeof explicitOwner !== 'string' || explicitOwner.trim() === '') return false;
+  try {
+    return normalizeActorToPrincipal(actor, store) === normalizeActorToPrincipal(explicitOwner, store);
+  } catch {
+    return sameActor(actor, explicitOwner);
+  }
 }
 
 /**
@@ -464,6 +474,7 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
   }
 
   const actor = link.actor;
+  const isExplicitOwner = explicitOwnerMatches(actor, req.explicitOwner, req.principals);
   const isCloudflare = actor.startsWith('cloudflare:');
   const email = isCloudflare ? actor.slice('cloudflare:'.length).trim().toLowerCase() : '';
   const isEmailAdmin = Boolean(email && req.adminEmails?.some((e) => e.trim().toLowerCase() === email));
@@ -500,7 +511,9 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
       agentId,
       agentKind: req.agentKind,
       owners,
-      ...(req.explicitOwner ? { explicitOwner: req.explicitOwner } : {}),
+      // Pass the caller's own actor when they are the owner under a different alias, so authorize's
+      // string compare sees one principal. A different person still sees the real owner and does not match.
+      ...(req.explicitOwner ? { explicitOwner: isExplicitOwner ? actor : req.explicitOwner } : {}),
       memberRoles: linkAgentRoles,
       grants: req.grants,
     },
@@ -526,7 +539,7 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
   const suppressLegacyOwner = effectiveKind === 'team' || req.grants !== undefined;
 
   const isOwner =
-    explicitOwnerMatches(actor, req.explicitOwner) ||
+    isExplicitOwner ||
     hasActiveGrantOwner ||
     (!suppressLegacyOwner && owners.some((o) => o.toLowerCase() === actor.toLowerCase()));
   const stripSubrolePrefix = (r: string): string =>
@@ -619,7 +632,7 @@ export function directCaller(
   principal: Principal,
   owners: readonly string[],
   privilege: Privilege,
-  opts?: { agentId?: string; agentKind?: 'personal' | 'team'; grants?: readonly EffectiveGrant[]; explicitOwner?: string },
+  opts?: { agentId?: string; agentKind?: 'personal' | 'team'; grants?: readonly EffectiveGrant[]; explicitOwner?: string; principals?: PrincipalStore },
 ): AuthenticatedCaller {
   const agentGrants =
     opts?.grants && opts.agentId
@@ -634,7 +647,7 @@ export function directCaller(
     agentGrants.some((eg) => !eg.readOnly && eg.source === 'direct' && eg.grant.role === 'content-owner');
   const suppressLegacyOwner = effectiveKind === 'team' || opts?.grants !== undefined;
   const isOwner =
-    explicitOwnerMatches(principal.actor, opts?.explicitOwner) ||
+    explicitOwnerMatches(principal.actor, opts?.explicitOwner, opts?.principals) ||
     hasActiveGrantOwner ||
     (!suppressLegacyOwner && owners.some((o) => o.toLowerCase() === principal.actor.toLowerCase()));
   const grantFleetRoles = (opts?.grants ?? [])

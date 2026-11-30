@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   authorizeIngress,
   directCaller,
+  explicitOwnerMatches,
   IdentityLinkStore,
   normalizeActorToPrincipal,
   normalizeGroupMembersToPrincipals,
@@ -607,6 +608,39 @@ describe('team agent explicit owner and TeamMember (#440)', () => {
       assert.equal(viaGroup.caller?.isOwner, false);
       assert.deepEqual(viaGroup.caller?.agentRoles, ['TeamMember']);
     }
+  });
+
+  it('a cloudflare explicit owner matches the signed-in user id', () => {
+    const principals = {
+      findByEmail: (email: string) => (email === 'dale.sackrider@gmail.com' ? { id: 'user:dale' } : undefined),
+      get: (id: string) => (id === 'user:dale' || id === 'user:dale.sackrider@gmail.com' ? { id: 'user:dale' } : undefined),
+    } as unknown as PrincipalStore;
+    assert.equal(explicitOwnerMatches('user:dale', 'cloudflare:dale.sackrider@gmail.com', principals), true);
+    assert.equal(explicitOwnerMatches('cloudflare:dale.sackrider@gmail.com', 'user:dale', principals), true);
+    assert.equal(explicitOwnerMatches('user:sam', 'cloudflare:dale.sackrider@gmail.com', principals), false);
+    const owner = authorizeIngress({
+      requestedBy: { provider: 'discord', id: 'dale' },
+      agentId: 'rosie',
+      agentKind: 'team',
+      explicitOwner: 'cloudflare:dale.sackrider@gmail.com',
+      link: { actor: 'user:dale', roles: ['viewer'] },
+      grants: [],
+      principals,
+    });
+    assert.equal(owner.allowed, true);
+    if (owner.allowed) {
+      assert.equal(owner.caller?.isOwner, true);
+      assert.deepEqual(owner.caller?.agentRoles, ['Owner']);
+    }
+    const direct = directCaller({ actor: 'user:dale', roles: ['viewer'] }, [], 'agents.converse', {
+      agentId: 'rosie',
+      agentKind: 'team',
+      explicitOwner: 'cloudflare:dale.sackrider@gmail.com',
+      grants: [],
+      principals,
+    });
+    assert.equal(direct.isOwner, true);
+    assert.deepEqual(direct.agentRoles, ['Owner']);
   });
 
   it('an outsider is neither Owner nor TeamMember', () => {

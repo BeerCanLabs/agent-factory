@@ -1,7 +1,7 @@
 // E12 item 4 (TSK-174): what a run's requesting person may reach through the agent's skills' routes. The gatekeeper-egress
 // asks the control plane for the answer with the rest of the run (`GET /api/v1/gatekeeper-egress/runs/:id`) and refuses a
 // call the person's roles do not allow, before any credential is injected. The agent is never asked and cannot change it.
-import { TEAM_MEMBER_AGENT_ROLE } from '@beercanlabs/factory-bouncer';
+import { TEAM_MEMBER_AGENT_ROLE, explicitOwnerMatches } from '@beercanlabs/factory-bouncer';
 import { effectiveAccess, type RouteAccess } from '@beercanlabs/factory-contract';
 import type { Run } from '@beercanlabs/factory-property-manager';
 import { effectiveAgentKind, type AgentRecord } from '@beercanlabs/factory-registrar';
@@ -27,9 +27,26 @@ function skillIdsOf(agent: Pick<AgentRecord, 'skillIds' | 'skillRoutes' | 'roles
 }
 
 /** Everything that fails here fails closed: a person the factory cannot place is restricted to nothing. */
+function sameExplicitOwner(state: FactoryState, actor: string | undefined, agentId: string): boolean {
+  if (!actor) return false;
+  return explicitOwnerMatches(actor, explicitOwnerOf(state, agentId), state.principals);
+}
+
 export function accessForRun(state: FactoryState, run: Run, agent: AgentRecord): RunAccess {
   // Speak-as (and any factory-stamped speaker): authorize the person speaking, not the via/client identity.
   const rel = run.caller?.relationship;
+  const kind = agentKindOf(state, agent.id) ?? effectiveAgentKind(agent);
+  if (kind === 'team') {
+    if (rel === 'child') return restrictedTo(agent, []);
+    if (sameExplicitOwner(state, run.caller?.actor, agent.id)) return NOT_RESTRICTED;
+    // A speak-as relationship is not a team role. Family stays on personal agents. The stamped speaker is who we check.
+    const speaker = run.caller?.actor;
+    const requester =
+      speaker && (rel === 'owner' || rel === 'family')
+        ? { kind: 'principal' as const, actor: speaker }
+        : requesterOfRun(state, run);
+    return accessForRequester(state, agent, requester, run.trigger === 'schedule', run.caller?.roles);
+  }
   if (rel === 'child') return restrictedTo(agent, []);
   if (run.caller?.isOwner === true || rel === 'owner') return NOT_RESTRICTED;
   if (rel === 'family') return restrictedTo(agent, ['Family']);
@@ -75,8 +92,7 @@ function evaluateGrantStoreAccess(
       return NOT_RESTRICTED;
     }
   } else if (kind === 'team') {
-    const owner = explicitOwnerOf(state, agentId);
-    if (owner && owner.toLowerCase() === lowerActor) return NOT_RESTRICTED;
+    if (sameExplicitOwner(state, actor, agentId)) return NOT_RESTRICTED;
     // An agent that declares TeamMember checks that role. One that does not keeps today's open member and lead access.
     if (!declaresTeamMember) {
       if (isLead) return NOT_RESTRICTED;
@@ -93,7 +109,7 @@ function evaluateGrantStoreAccess(
     const normalized = r.toLowerCase().startsWith('subrole:') ? r.slice('subrole:'.length) : r;
     if (normalized) heldSet.add(normalized);
   }
-  if (kind === 'team' && declaresTeamMember && (isMember || isLead) && lowerActor !== (explicitOwnerOf(state, agentId) ?? '').toLowerCase()) {
+  if (kind === 'team' && declaresTeamMember && (isMember || isLead) && !sameExplicitOwner(state, actor, agentId)) {
     heldSet.add(TEAM_MEMBER_AGENT_ROLE);
   }
   return restrictedTo(agent, [...heldSet]);
@@ -130,8 +146,7 @@ export function accessForRequester(
     }
     const kind = agentKindOf(state, agentId) ?? effectiveAgentKind(agent);
     if (kind === 'team') {
-      const owner = explicitOwnerOf(state, agentId);
-      if (owner && owner.toLowerCase() === lowerActor) return NOT_RESTRICTED;
+      if (sameExplicitOwner(state, requester.actor, agentId)) return NOT_RESTRICTED;
     } else {
       const owners = ownersOf(state, agentId).map((o) => o.toLowerCase());
       if (owners.includes(lowerActor)) return NOT_RESTRICTED;
@@ -159,8 +174,7 @@ export function accessForRequester(
 
   const kind = agentKindOf(state, agentId) ?? effectiveAgentKind(agent);
   if (kind === 'team') {
-    const owner = explicitOwnerOf(state, agentId);
-    if (owner && owner.toLowerCase() === actor) return NOT_RESTRICTED;
+    if (sameExplicitOwner(state, link.actor, agentId)) return NOT_RESTRICTED;
   } else {
     const owners = ownersOf(state, agentId).map((o) => o.toLowerCase());
     if (owners.includes(actor)) return NOT_RESTRICTED;
