@@ -12,6 +12,9 @@ export type Painter = {
   fillText(text: string, x: number, y: number): void;
 };
 
+export const EMPTY_PROMPT = 'The factory is quiet. No agents yet';
+export const EMPTY_CTA = 'Create an agent in Console';
+
 export const PALETTE = { grass: '#8bac0f', path: '#c4cfa1', wall: '#306230', floor: '#e0f8d0', furniture: '#9b7653', ink: '#0f380f', dale: '#d4a017', daleHair: '#5a3a1a' } as const;
 const AGENT_PALETTE = {
   bunk: ['#4a6b53', '#2d4a3e'],
@@ -106,10 +109,24 @@ export function renderFrame(p: Painter, world: World): void {
     const label = typeof raw === 'string' && raw.length > 0 ? raw : b.name;
     p.fillText(label.toUpperCase(), b.bounds.x + b.bounds.w / 2, b.bounds.y + 10);
   }
-  const blinkOn = Math.floor(world.ticks / BLINK_PERIOD_TICKS) % 2 === 0;
+  // prefers-reduced-motion keeps $! / ERR visible and steady (#624).
+  const blinkOn = world.reducedMotion === true || Math.floor(world.ticks / BLINK_PERIOD_TICKS) % 2 === 0;
   for (const agent of world.agents) drawAgent(p, agent, blinkOn);
-  // Dale is drawn last so he stays on top.
+  // Dale is drawn last so he stays on top of the compound. The quiet prompt, when there are no agents, sits over him.
   rect(p, PALETTE.dale, { x: Math.round(world.x), y: Math.round(world.y), w: DALE_SIZE.w, h: DALE_SIZE.h });
   rect(p, PALETTE.daleHair, { x: Math.round(world.x), y: Math.round(world.y), w: DALE_SIZE.w, h: 2 });
+  if (world.agents.length === 0 && !world.dialog && world.settled !== false) renderQuiet(p);
   renderDialog(p, world);
+}
+
+/** NES one-line prompt when the compound has no agents (#624). */
+function renderQuiet(p: Painter): void {
+  const box: Rect = { x: 8, y: 56, w: 144, h: 32 };
+  rect(p, PALETTE.ink, box);
+  rect(p, PALETTE.floor, { x: 10, y: 58, w: 140, h: 28 });
+  p.font = '5px monospace';
+  p.textAlign = 'center';
+  p.fillStyle = PALETTE.ink;
+  p.fillText(EMPTY_PROMPT, 80, 70);
+  p.fillText(EMPTY_CTA, 80, 82);
 }

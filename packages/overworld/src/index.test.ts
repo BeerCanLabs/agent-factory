@@ -135,6 +135,63 @@ describe('mountOverworld (#620)', () => {
     }
   });
 
+  it('#624 a shell click listener runs while a frame is queued and the loop keeps running', () => {
+    const h = createMountHarness();
+    try {
+      const shell = createEventTargetStub();
+      const seen: { ticks: number; frameStillQueued: boolean }[] = [];
+      let ctrl!: ReturnType<typeof mountOverworld>;
+      shell.addEventListener('click', (event: unknown) => {
+        const click = event as { type?: string; target?: unknown };
+        assert.equal(click.type, 'click');
+        assert.equal(click.target, shell);
+        seen.push({ ticks: ctrl.world.ticks, frameStillQueued: h.scheduled.size === 1 });
+      });
+      ctrl = mountOverworld(h.canvas);
+      assert.equal(ctrl.world.ticks, 0);
+      assert.equal(h.scheduled.size, 1);
+      shell.emit('click', { type: 'click', target: shell });
+      assert.deepEqual(seen, [{ ticks: 0, frameStillQueued: true }]);
+      h.flushFrame();
+      assert.ok(ctrl.world.ticks >= 1);
+      assert.equal(h.scheduled.size, 1);
+      shell.emit('click', { type: 'click', target: shell });
+      assert.equal(seen.length, 2);
+      assert.ok(seen[1]!.ticks >= 1);
+      assert.equal(seen[1]!.frameStillQueued, true);
+      ctrl.destroy();
+      assert.equal(h.scheduled.size, 0);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it('#624 reduced motion is honored and a client snapshot settles the compound', async () => {
+    const h = createMountHarness();
+    try {
+      const held = mountOverworld(h.canvas, { reducedMotion: true });
+      assert.equal(held.world.reducedMotion, true);
+      assert.equal(held.world.settled, true);
+      held.destroy();
+      let agents: { id: string; placement: ReturnType<typeof placementFor> }[] = [];
+      const client: OverworldClient = {
+        async fetchTopology() { return structuredClone(DEFAULT_TOPOLOGY); },
+        async fetchAgents() { return agents; },
+      };
+      const ctrl = mountOverworld(h.canvas, { client, pollMs: 0 });
+      assert.equal(ctrl.world.settled, false);
+      await ctrl.refresh();
+      assert.equal(ctrl.world.settled, true);
+      assert.equal(ctrl.world.agents.length, 0);
+      agents = [{ id: 'rosie', placement: placementFor(DEFAULT_TOPOLOGY, 'rosie', 'idle') }];
+      await ctrl.refresh();
+      assert.equal(ctrl.world.agents.length, 1);
+      ctrl.destroy();
+    } finally {
+      h.cleanup();
+    }
+  });
+
   it('destroy() clears held keys, cancels animation frame, and removes all listeners', () => {
     const h = createMountHarness(true);
     try {
