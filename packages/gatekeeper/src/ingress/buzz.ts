@@ -61,9 +61,9 @@ const PUBKEY_RECHECK_MS = 5 * 60 * 1000;
 const PING_MS = 30_000;
 const PRESENCE_REFRESH_MS = 60_000;
 
-export type BuzzConfig = { relayUrl?: string; groups: string[]; inviteCode?: string; maxA2aHops?: number };
+export type BuzzConfig = { relayUrl?: string; groups: string[]; inviteCode?: string; maxA2aHops?: number; relayPubkey?: string };
 
-/** `BUZZ_RELAY_URL` (ws/wss), `BUZZ_GROUPS` (comma-separated NIP-29 group ids), optional `BUZZ_INVITE_CODE` and `MAX_A2A_HOPS`. Anything invalid leaves the head sleeping. */
+/** `BUZZ_RELAY_URL` (ws/wss), `BUZZ_GROUPS` (comma-separated NIP-29 group ids), optional `BUZZ_INVITE_CODE`, `MAX_A2A_HOPS`, and `BUZZ_RELAY_PUBKEY`. Anything invalid leaves the head sleeping. */
 export function buzzConfigFromEnv(env: Record<string, string | undefined> = process.env): BuzzConfig {
   const groups = [...new Set((env.BUZZ_GROUPS ?? '').split(',').map((g) => g.trim()).filter(Boolean))];
   const bad = groups.filter((g) => !GROUP_ID.test(g));
@@ -86,11 +86,18 @@ export function buzzConfigFromEnv(env: Record<string, string | undefined> = proc
     if (/^\d+$/.test(rawMaxHops)) maxA2aHops = Number(rawMaxHops);
     else console.error('[gatekeeper-ingress:buzz] MAX_A2A_HOPS must be a non-negative integer; using default');
   }
+  const rawRelayPubkey = env.BUZZ_RELAY_PUBKEY?.trim();
+  let relayPubkey: string | undefined;
+  if (rawRelayPubkey) {
+    if (HEX64_ANY.test(rawRelayPubkey)) relayPubkey = rawRelayPubkey.toLowerCase();
+    else console.error('[gatekeeper-ingress:buzz] BUZZ_RELAY_PUBKEY must be a 64-char hex pubkey; ignoring');
+  }
   return {
     relayUrl,
     groups: groups.filter((g) => GROUP_ID.test(g)),
     ...(inviteCode ? { inviteCode } : {}),
     ...(maxA2aHops !== undefined ? { maxA2aHops } : {}),
+    ...(relayPubkey ? { relayPubkey } : {}),
   };
 }
 
@@ -100,6 +107,7 @@ export function nostrEventId(e: Pick<NostrEvent, 'pubkey' | 'created_at' | 'kind
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
+const HEX64_ANY = /^[0-9a-fA-F]{64}$/;
 const HEX128 = /^[0-9a-f]{128}$/;
 
 /** A well-formed NIP-01 event, narrowed; undefined for anything else. Does not check the hash or signature. */
@@ -182,6 +190,13 @@ export type BuzzHeadOptions = BuzzConfig & {
 };
 
 type DmChannelState = { participants: Set<string> };
+type DmMetaRecord = {
+  createdAt: number;
+  eventId: string;
+  issuerPubkey: string;
+  inactive: boolean;
+  participants: Set<string>;
+};
 type AgentState = { pubkey?: string; checkedAt: number; presence: Presence; name?: string; about?: string };
 type AgentConn = {
   agentId: string;
@@ -196,6 +211,7 @@ type AgentConn = {
   pendingAuthId?: string;
   joinedGroups: boolean;
   dmChannels: Map<string, DmChannelState>;
+  dmMetaRecords: Map<string, DmMetaRecord>;
   dmDiscEose: boolean;
   dmSubscribed: boolean;
   pendingDmReplaySince?: number;
@@ -217,6 +233,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const maxMs = opts.backoff?.maxMs ?? 60_000;
   const enabled = !!opts.relayUrl && opts.groups.length > 0;
   const groups = new Set(opts.groups);
+  const configuredRelayPubkey = opts.relayPubkey && HEX64_ANY.test(opts.relayPubkey) ? opts.relayPubkey.toLowerCase() : undefined;
   const agents = new Map<string, AgentState>();
   const conns = new Map<string, AgentConn>();
   const seen = new Set<string>();
@@ -513,11 +530,18 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     conn.dmSubTimer.unref?.();
   }
 
+  function isValidMetaIssuer(issuerPk: string): boolean {
+    if (configuredRelayPubkey && issuerPk !== configuredRelayPubkey) return false;
+    if (hosted().some((h) => h.pubkey.toLowerCase() === issuerPk)) return false;
+    return true;
+  }
+
   function startDmDiscovery(conn: AgentConn) {
     const pk = agents.get(conn.agentId)?.pubkey?.toLowerCase();
     if (!pk || !conn.ws || !conn.open || !conn.authOk) return;
     conn.dmDiscEose = false;
     conn.dmChannels.clear();
+    conn.dmMetaRecords.clear();
     const notifSince = Math.max(0, getDmCursor(conn.agentId) - 5);
     conn.ws.send(JSON.stringify(['REQ', DM_DISC_SUB_ID, { kinds: [BUZZ_GROUP_METADATA_KIND], '#t': ['dm'], '#p': [pk] }]));
     conn.ws.send(
@@ -537,19 +561,58 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     const agentPk = agents.get(conn.agentId)?.pubkey?.toLowerCase();
     if (!agentPk) return;
 
-    if (ev.tags.some((t) => t[0] === 'archived' && t[1] === 'true')) {
+    const issuerPk = ev.pubkey.toLowerCase();
+    if (!isValidMetaIssuer(issuerPk)) return;
+
+    const prev = conn.dmMetaRecords.get(dmId);
+    if (prev && prev.issuerPubkey !== issuerPk) return;
+    if (prev && ev.created_at < prev.createdAt) return;
+    if (prev && ev.created_at === prev.createdAt && prev.eventId === ev.id) return;
+
+    const pTags = ev.tags.filter((t) => t[0] === 'p');
+    if (pTags.some((t) => typeof t[1] !== 'string' || !HEX64_ANY.test(t[1]))) return;
+    const participants = new Set(pTags.map((t) => t[1]!.toLowerCase()));
+
+    const firstT = ev.tags.find((t) => t[0] === 't' && typeof t[1] === 'string')?.[1];
+    const hasConflictingType = ev.tags.some(
+      (t) => t[0] === 't' && (t[1] === 'stream' || t[1] === 'forum' || t[1] === 'system'),
+    );
+    const isPrivate =
+      ev.tags.some((t) => t[0] === 'private') && !ev.tags.some((t) => t[0] === 'public' || t[0] === 'open');
+    const isArchived = ev.tags.some((t) => t[0] === 'archived' && t[1] === 'true');
+
+    let nextInactive: boolean;
+    if (firstT !== 'dm' || hasConflictingType) {
+      if (!prev) return;
+      nextInactive = true;
+    } else {
+      nextInactive = isArchived || !isPrivate || !participants.has(agentPk);
+    }
+
+    if (prev && ev.created_at === prev.createdAt) {
+      if (prev.inactive && !nextInactive) return;
+      if (
+        !prev.inactive &&
+        !nextInactive &&
+        (participants.size < prev.participants.size ||
+          (participants.size === prev.participants.size && ev.id >= prev.eventId))
+      ) {
+        return;
+      }
+    }
+
+    conn.dmMetaRecords.set(dmId, {
+      createdAt: ev.created_at,
+      eventId: ev.id,
+      issuerPubkey: issuerPk,
+      inactive: nextInactive,
+      participants: nextInactive ? new Set() : participants,
+    });
+
+    if (nextInactive) {
       if (conn.dmChannels.delete(dmId) && conn.dmDiscEose) scheduleDmSub(conn);
       return;
     }
-
-    const firstT = ev.tags.find((t) => t[0] === 't' && typeof t[1] === 'string')?.[1];
-    const isHidden = ev.tags.some((t) => t[0] === 'hidden');
-    if (firstT !== 'dm' && !(firstT === undefined && isHidden)) return;
-
-    const participants = new Set(
-      ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string' && HEX64.test(t[1])).map((t) => t[1].toLowerCase()),
-    );
-    if (!participants.has(agentPk)) return;
 
     const isNew = !conn.dmChannels.has(dmId);
     conn.dmChannels.set(dmId, { participants });
@@ -569,8 +632,21 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     const chId = groupOf(ev);
     if (!chId || !GROUP_ID.test(chId) || groups.has(chId)) return;
 
+    const issuerPk = ev.pubkey.toLowerCase();
+    if (!isValidMetaIssuer(issuerPk)) return;
+    const prev = conn.dmMetaRecords.get(chId);
+    if (prev && prev.issuerPubkey !== issuerPk) return;
+
     dmCursors.set(conn.agentId, Math.max(getDmCursor(conn.agentId), Math.min(ev.created_at, Math.floor(now() / 1000))));
     if (ev.kind === BUZZ_MEMBER_REMOVED_KIND) {
+      if (!prev || ev.created_at < prev.createdAt) return;
+      conn.dmMetaRecords.set(chId, {
+        createdAt: ev.created_at,
+        eventId: ev.id,
+        issuerPubkey: issuerPk,
+        inactive: true,
+        participants: new Set(),
+      });
       if (conn.dmChannels.delete(chId)) scheduleDmSub(conn);
       return;
     }
@@ -711,6 +787,11 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     try {
       if (ev.pubkey.toLowerCase() === agentPk.toLowerCase()) {
         markDmSeen(conn.agentId, dedupKey, ev);
+        return;
+      }
+      if (!dmMeta.participants.has(ev.pubkey.toLowerCase())) {
+        markDmSeen(conn.agentId, dedupKey, ev);
+        log(`dropped event ${short(ev.id)}: sender_not_dm_participant`);
         return;
       }
       const resolved = await resolveSenderAndObserve(ev, dmId, () => markDmSeen(conn.agentId, dedupKey, ev));
@@ -866,6 +947,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     conn.pendingAuthId = undefined;
     conn.pendingDmReplaySince = undefined;
     conn.dmChannels.clear();
+    conn.dmMetaRecords.clear();
     lastPresence.delete(conn.agentId);
     lastProfile.delete(conn.agentId);
     conn.ws = undefined;
@@ -917,6 +999,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         authedInflight: false,
         joinedGroups: false,
         dmChannels: new Map(),
+        dmMetaRecords: new Map(),
         dmDiscEose: false,
         dmSubscribed: false,
         attempts: 0,

@@ -1040,6 +1040,15 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
         relayKey,
         published,
         sockSubs,
+        addRawMeta(ev: NostrEvent) {
+          storedMeta.push(ev);
+          deliverToMatchingSubs(ev);
+          return ev;
+        },
+        emitRaw(ev: NostrEvent) {
+          deliverToMatchingSubs(ev);
+          return ev;
+        },
         addMeta(dmId: string, participants: Key[], extraTags: string[][] = [], createdAt = nowSec()) {
           const ev = signWith(relayKey, {
             kind: BUZZ_GROUP_METADATA_KIND,
@@ -1246,6 +1255,144 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
         'hop cap stop notice posted in group DM',
       );
       assert.equal(wake.calls.length, 2);
+    });
+
+    it('rejects forged/non-private DM metadata, enforces created_at monotonicity & issuer pinning, counts uppercase p tags, and drops non-participant senders', async () => {
+      const donna = newKey();
+      const skippy = newKey();
+      const human = newKey();
+      const outsider = newKey();
+      const attacker = newKey();
+
+      assert.equal(
+        buzzConfigFromEnv({ BUZZ_RELAY_URL: 'wss://buzz.example.com', BUZZ_GROUPS: 'g1', BUZZ_RELAY_PUBKEY: ` ${donna.pk.toUpperCase()} ` }).relayPubkey,
+        donna.pk,
+      );
+      assert.equal(
+        buzzConfigFromEnv({ BUZZ_RELAY_URL: 'wss://buzz.example.com', BUZZ_GROUPS: 'g1', BUZZ_RELAY_PUBKEY: 'not-hex' }).relayPubkey,
+        undefined,
+      );
+
+      const relay = await dmRelayHarness();
+      const t0 = nowSec();
+      const hiddenNoType = '66666666-6666-4666-8666-666666666666';
+      const nonPrivateDm = '77777777-7777-4777-8777-777777777777';
+      const groupDm = '88888888-8888-4888-8888-888888888888';
+
+      // 1. hidden without t=dm AND t=dm with public (without private) must both be ignored
+      relay.addRawMeta(
+        signWith(relay.relayKey, {
+          kind: BUZZ_GROUP_METADATA_KIND,
+          created_at: t0,
+          tags: [['d', hiddenNoType], ['hidden'], ['private'], ['p', human.pk], ['p', donna.pk]],
+          content: '',
+        }),
+      );
+      relay.addRawMeta(
+        signWith(relay.relayKey, {
+          kind: BUZZ_GROUP_METADATA_KIND,
+          created_at: t0,
+          tags: [['d', nonPrivateDm], ['t', 'dm'], ['public'], ['p', human.pk], ['p', donna.pk]],
+          content: '',
+        }),
+      );
+
+      // 2. Valid 3-party DM including an uppercase hex p tag must keep participants.size === 3 (mention-scoped!)
+      relay.addRawMeta(
+        signWith(relay.relayKey, {
+          kind: BUZZ_GROUP_METADATA_KIND,
+          created_at: t0,
+          tags: [['d', groupDm], ['t', 'dm'], ['private'], ['p', human.pk], ['p', donna.pk], ['p', skippy.pk.toUpperCase()]],
+          content: '',
+        }),
+      );
+
+      const exchange = fakeExchange({ donna, skippy }, new Set([donna.pk, skippy.pk, human.pk, outsider.pk]));
+      const wake = fakeWake();
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        relayPubkey: relay.relayKey.pk,
+        exchange,
+        wake,
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', presence: 'available' }]);
+
+      await until(
+        () => [...relay.sockSubs.values()].some((subs) => subs.has('buzz-dm-msgs')),
+        'donna subscribed only to valid private groupDm',
+      );
+
+      // Verify hidden-without-t=dm and non-private DMs do not wake Donna
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', hiddenNoType]], content: 'hidden channel' }));
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', nonPrivateDm]], content: 'public t=dm' }));
+      // Unmentioned message in 3-party groupDm (uppercase 3rd p tag) must NOT wake without mention
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', groupDm]], content: 'unmentioned 3-party msg' }));
+      await sleep(50);
+      assert.equal(wake.calls.length, 0);
+
+      // 3. Attacker forging 2-party kind:39000 (wrong issuer / relayPubkey) AND stale t0-10 kind:39000 cannot downgrade groupDm to 1:1
+      relay.addRawMeta(
+        signWith(attacker, {
+          kind: BUZZ_GROUP_METADATA_KIND,
+          created_at: t0 + 100,
+          tags: [['d', groupDm], ['t', 'dm'], ['private'], ['p', human.pk], ['p', donna.pk]],
+          content: '',
+        }),
+      );
+      relay.addRawMeta(
+        signWith(relay.relayKey, {
+          kind: BUZZ_GROUP_METADATA_KIND,
+          created_at: t0 - 10,
+          tags: [['d', groupDm], ['t', 'dm'], ['private'], ['p', human.pk], ['p', donna.pk]],
+          content: '',
+        }),
+      );
+      // Attacker forging kind:44101 cannot DoS-evict groupDm either
+      relay.emitRaw(
+        signWith(attacker, {
+          kind: BUZZ_MEMBER_REMOVED_KIND,
+          created_at: t0 + 100,
+          tags: [['h', groupDm], ['p', donna.pk]],
+          content: '',
+        }),
+      );
+      await sleep(30);
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', groupDm]], content: 'still mention-scoped' }));
+      // Non-participant linked human (outsider) even with @donna must be dropped
+      relay.postChat(signWith(outsider, { kind: 9, tags: [['h', groupDm]], content: '@donna outsider spoof' }));
+      await sleep(50);
+      assert.equal(wake.calls.length, 0);
+
+      // Explicit @donna from actual participant (human) still works (forged 44101 did not evict subscription)
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', groupDm]], content: '@donna still here' }));
+      await until(() => wake.calls.length === 1, 'real participant mention wakes donna');
+
+      // 4. Legitimate newer archive tombstone at t0+5 cannot be resurrected by stale t0 event
+      relay.addRawMeta(
+        signWith(relay.relayKey, {
+          kind: BUZZ_GROUP_METADATA_KIND,
+          created_at: t0 + 5,
+          tags: [['d', groupDm], ['t', 'dm'], ['private'], ['archived', 'true'], ['p', human.pk], ['p', donna.pk]],
+          content: '',
+        }),
+      );
+      await until(
+        () => [...relay.sockSubs.values()].every((subs) => !subs.has('buzz-dm-msgs')),
+        'unsubscribed after archive',
+      );
+      relay.addRawMeta(
+        signWith(relay.relayKey, {
+          kind: BUZZ_GROUP_METADATA_KIND,
+          created_at: t0 + 5,
+          tags: [['d', groupDm], ['t', 'dm'], ['private'], ['p', human.pk], ['p', donna.pk]],
+          content: '',
+        }),
+      );
+      await sleep(40);
+      assert.equal([...relay.sockSubs.values()].every((subs) => !subs.has('buzz-dm-msgs')), true);
     });
   });
 });

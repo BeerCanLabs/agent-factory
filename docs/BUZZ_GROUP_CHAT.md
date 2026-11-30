@@ -148,7 +148,7 @@ On every inbound `kind: 9` event, `gatekeeper-ingress`:
 
 ### Direct Messages (DMs)
 
-`gatekeeper-ingress` discovers private NIP-29 DM channels (`kind: 39000` with `["t", "dm"]` and membership notifications `kind: 44100` / `44101`) on each hosted agent's own NIP-42 WebSocket connection:
+`gatekeeper-ingress` discovers private NIP-29 DM channels (`kind: 39000` requiring `["t", "dm"]` and `["private"]`, plus membership notifications `kind: 44100` / `44101`) on each hosted agent's own NIP-42 WebSocket connection, enforcing monotonic `created_at` metadata state, issuer pinning (optionally pinned via `BUZZ_RELAY_PUBKEY`), and participant membership checks:
 
 - **1:1 DMs (`participants <= 2`):** Linked human messages in the DM wake that hosted agent automatically without requiring an `@agent-id` mention or `p` tag, matching Discord DM behavior (`direct: true`, inline reply framing unless replying inside an explicit thread).
 - **Multi-party group DMs (`participants > 2`) & agent turns:** Require explicit `@agent-id` or `["p", <pubkey>]` mentions and enforce `MAX_A2A_HOPS` loop caps.
