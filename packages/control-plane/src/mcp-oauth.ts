@@ -23,6 +23,13 @@ import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@bee
 import { actorIsAdmin, effectiveGrantsForActor, identify, json, readBody, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import { principalAuthMethod, requestAuthMethod, type AuthMethod } from './auth-method.js';
 import { allowedIssuerOrigins, ensureAsKeys, resolveAsIssuer } from './as-discovery.js';
+import {
+  TOKEN_EXCHANGE_GRANT,
+  defaultStsTransport,
+  exchangeWorkloadIdentity,
+  hostnameFromHostHeader,
+  workloadGrantIsPublic,
+} from './workload-identity.js';
 import { SESSION_COOKIE, cookieValue, sameOrigin, sessionEmail, sessionIdp } from './login.js';
 import { isSnapshotConflict } from './revocation-set.js';
 
@@ -1900,6 +1907,31 @@ async function decideDeviceCode(
   return decision;
 }
 
+/** Key-store anchor so the resource verifier accepts the workload JWT. The plaintext is never returned. */
+async function anchorWorkloadKey(state: FactoryState, owner: string, clientId: string): Promise<string> {
+  const keys = state.keys;
+  if (!keys) throw new Error('key store unavailable');
+  const expiresAt = new Date(Date.now() + (ACCESS_TOKEN_TTL_SECONDS + 30) * 1000).toISOString();
+  const now = Date.now();
+  const existing = keys.list({ owner }).find((k) => k.oauthClientId === clientId && (k.expiresAt === null || Date.parse(k.expiresAt) > now));
+  const input = {
+    by: 'service:control-plane',
+    expiresAt,
+    secretPrefix: 'fk_at_' as const,
+    oauthClientId: clientId,
+    oauthClientName: owner,
+  };
+  if (existing) {
+    try {
+      return (await keys.rotate(existing.id, input)).record.id;
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code !== 'key_not_found') throw err;
+    }
+  }
+  return (await keys.create({ owner, ...input })).record.id;
+}
+
 async function handleTokenPost(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -1911,6 +1943,57 @@ async function handleTokenPost(
 
   const { fields: body, resources } = await readOAuthBody(req);
   const grantType = body.grant_type;
+
+  if (grantType === TOKEN_EXCHANGE_GRANT) {
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    const cf = req.headers['cf-connecting-ip'];
+    const cfConnectingIp = Array.isArray(cf) ? cf.join(',') : typeof cf === 'string' ? cf : undefined;
+    if (workloadGrantIsPublic({ cfConnectingIp, hostname: hostnameFromHostHeader(hostHeader) }, isPrivateOrInternalHost)) {
+      return json(res, 400, { error: 'unsupported_grant_type', error_description: 'Grant type not supported' }), true;
+    }
+    const decision = await exchangeWorkloadIdentity({
+      fields: body,
+      resources,
+      issuer,
+      identitiesRaw: process.env.FACTORY_WORKLOAD_IDENTITIES,
+      sts: state.workloadStsFetch ?? defaultStsTransport,
+    });
+    if (!decision.ok) return json(res, 400, { error: decision.error, error_description: decision.description }), true;
+    if (!state.keys) return json(res, 503, { error: 'server_error', error_description: 'Key store unavailable' }), true;
+    const subject = `service:${decision.serviceName}`;
+    const clientId = `workload:${decision.serviceName}`;
+    let sid: string;
+    try {
+      sid = await anchorWorkloadKey(state, subject, clientId);
+    } catch {
+      return json(res, 503, { error: 'server_error', error_description: 'Key store unavailable' }), true;
+    }
+    const signed = await signAccessToken(await ensureAsKeys(state), {
+      issuer,
+      subject,
+      audiences: decision.audiences,
+      clientId,
+      scope: decision.scope,
+      sid,
+      amr: ['sts'],
+      hints: grantHints(state, subject),
+    });
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: 'control-plane',
+      type: 'action',
+      action: 'WORKLOAD_TOKEN_ISSUED',
+      actor: subject,
+      subject: decision.roleArn,
+    });
+    return json(res, 200, {
+      access_token: signed.token,
+      issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      token_type: 'Bearer',
+      expires_in: signed.expiresIn,
+      scope: decision.scope,
+    }), true;
+  }
 
   if (grantType === 'authorization_code') {
     const code = body.code;

@@ -233,6 +233,8 @@ export type FactoryState = {
   legacyCredentialUse?: LegacyCredentialUse;
   /** S12: test seam for the IdP's token/userinfo/discovery calls; defaults to global fetch. */
   oauthFetch?: typeof fetch;
+  /** E2a: replay a presigned STS GetCallerIdentity. Tests substitute a fake STS. Production calls STS. */
+  workloadStsFetch?: import('./workload-identity.js').StsExchangeTransport;
   /**
    * §6.12 A2: the identity-aware proxy's signed assertion, verified against its issuer, audience and keys. Absent:
    * Access identity is disabled and only factory credentials (bearer tokens, OIDC, run tokens) authenticate.
