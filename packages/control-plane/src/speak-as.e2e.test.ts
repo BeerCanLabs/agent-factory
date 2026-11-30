@@ -296,7 +296,7 @@ describe('speak-as grants, speaker field, discovery, and delivered caller', { co
     assert.equal(allowed.body.caller.actor, 'user:partner');
     assert.equal(allowed.body.caller.relationship, 'family');
     assert.equal(allowed.body.caller.isOwner, undefined);
-    assert.deepEqual(allowed.body.caller.agentRoles, ['Family']);
+    assert.equal(allowed.body.caller.agentRoles, undefined, 'Family is not a team-agent role');
   });
 
   it('stamps an errand with mode=errand and lists callable agents per speaker', async () => {

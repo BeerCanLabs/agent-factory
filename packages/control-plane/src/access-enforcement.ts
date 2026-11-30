@@ -1,11 +1,12 @@
 // E12 item 4 (TSK-174): what a run's requesting person may reach through the agent's skills' routes. The gatekeeper-egress
 // asks the control plane for the answer with the rest of the run (`GET /api/v1/gatekeeper-egress/runs/:id`) and refuses a
 // call the person's roles do not allow, before any credential is injected. The agent is never asked and cannot change it.
+import { TEAM_MEMBER_AGENT_ROLE, explicitOwnerMatches } from '@beercanlabs/factory-bouncer';
 import { effectiveAccess, type RouteAccess } from '@beercanlabs/factory-contract';
 import type { Run } from '@beercanlabs/factory-property-manager';
 import { effectiveAgentKind, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { agentKindOf, effectiveGrantsForActor, type FactoryState } from './app.js';
-import { ownersOf } from './config-store.js';
+import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { requesterOfRun } from './schedules.js';
 import { agentInForce } from './agent-settings.js';
 
@@ -26,9 +27,26 @@ function skillIdsOf(agent: Pick<AgentRecord, 'skillIds' | 'skillRoutes' | 'roles
 }
 
 /** Everything that fails here fails closed: a person the factory cannot place is restricted to nothing. */
+function sameExplicitOwner(state: FactoryState, actor: string | undefined, agentId: string): boolean {
+  if (!actor) return false;
+  return explicitOwnerMatches(actor, explicitOwnerOf(state, agentId), state.principals);
+}
+
 export function accessForRun(state: FactoryState, run: Run, agent: AgentRecord): RunAccess {
   // Speak-as (and any factory-stamped speaker): authorize the person speaking, not the via/client identity.
   const rel = run.caller?.relationship;
+  const kind = agentKindOf(state, agent.id) ?? effectiveAgentKind(agent);
+  if (kind === 'team') {
+    if (rel === 'child') return restrictedTo(agent, []);
+    if (sameExplicitOwner(state, run.caller?.actor, agent.id)) return NOT_RESTRICTED;
+    // A speak-as relationship is not a team role. Family stays on personal agents. The stamped speaker is who we check.
+    const speaker = run.caller?.actor;
+    const requester =
+      speaker && (rel === 'owner' || rel === 'family')
+        ? { kind: 'principal' as const, actor: speaker }
+        : requesterOfRun(state, run);
+    return accessForRequester(state, agent, requester, run.trigger === 'schedule', run.caller?.roles);
+  }
   if (rel === 'child') return restrictedTo(agent, []);
   if (run.caller?.isOwner === true || rel === 'owner') return NOT_RESTRICTED;
   if (rel === 'family') return restrictedTo(agent, ['Family']);
@@ -65,27 +83,34 @@ function evaluateGrantStoreAccess(
   const kind = agentKindOf(state, agentId) ?? effectiveAgentKind(agent);
   const declaredRoles = agent.roles ?? [];
   const definesMemberRole = declaredRoles.some((r) => r.name === 'member');
+  const declaresTeamMember = declaredRoles.some((r) => r.name === TEAM_MEMBER_AGENT_ROLE);
+  const isLead = agentGrants.some((eg) => !eg.readOnly && eg.source === 'direct' && eg.grant.role === 'accountable-lead');
+  const isMember = agentGrants.some((eg) => !eg.readOnly && eg.grant.role === 'member');
 
   if (kind === 'personal') {
     if (agentGrants.some((eg) => eg.source === 'direct' && eg.grant.role === 'content-owner')) {
       return NOT_RESTRICTED;
     }
   } else if (kind === 'team') {
-    if (agentGrants.some((eg) => eg.source === 'direct' && eg.grant.role === 'accountable-lead')) {
-      return NOT_RESTRICTED;
-    }
-    if (!definesMemberRole && agentGrants.some((eg) => eg.grant.role === 'member')) {
-      return NOT_RESTRICTED;
+    if (sameExplicitOwner(state, actor, agentId)) return NOT_RESTRICTED;
+    // An agent that declares TeamMember checks that role. One that does not keeps today's open member and lead access.
+    if (!declaresTeamMember) {
+      if (isLead) return NOT_RESTRICTED;
+      if (!definesMemberRole && isMember) return NOT_RESTRICTED;
     }
   }
 
-  const heldSet = new Set<string>(legacyHeldRoles);
+  const heldSet = new Set<string>(kind === 'team' ? legacyHeldRoles.filter((r) => r.toLowerCase() !== 'family') : legacyHeldRoles);
   for (const eg of agentGrants) {
     const r = eg.grant.role;
     if (r === 'content-owner' || r === 'accountable-lead' || r === 'agent-member' || r === 'owner') continue;
     if (kind === 'team' && r === 'member' && !definesMemberRole) continue;
+    if (kind === 'team' && r.toLowerCase() === 'family') continue;
     const normalized = r.toLowerCase().startsWith('subrole:') ? r.slice('subrole:'.length) : r;
     if (normalized) heldSet.add(normalized);
+  }
+  if (kind === 'team' && declaresTeamMember && (isMember || isLead) && !sameExplicitOwner(state, actor, agentId)) {
+    heldSet.add(TEAM_MEMBER_AGENT_ROLE);
   }
   return restrictedTo(agent, [...heldSet]);
 }
@@ -120,7 +145,9 @@ export function accessForRequester(
       return NOT_RESTRICTED;
     }
     const kind = agentKindOf(state, agentId) ?? effectiveAgentKind(agent);
-    if (kind !== 'team') {
+    if (kind === 'team') {
+      if (sameExplicitOwner(state, requester.actor, agentId)) return NOT_RESTRICTED;
+    } else {
       const owners = ownersOf(state, agentId).map((o) => o.toLowerCase());
       if (owners.includes(lowerActor)) return NOT_RESTRICTED;
     }
@@ -146,7 +173,9 @@ export function accessForRequester(
   const isAdmin = roles.includes('admin');
 
   const kind = agentKindOf(state, agentId) ?? effectiveAgentKind(agent);
-  if (kind !== 'team') {
+  if (kind === 'team') {
+    if (sameExplicitOwner(state, link.actor, agentId)) return NOT_RESTRICTED;
+  } else {
     const owners = ownersOf(state, agentId).map((o) => o.toLowerCase());
     if (owners.includes(actor)) return NOT_RESTRICTED;
   }
