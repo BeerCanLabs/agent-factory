@@ -1,4 +1,5 @@
 /** Game Boy Color style painter for the compound (#620) and live topology-placed agents (#621, GAP-301 / TSK-382). */
+import { EMPTY_CTA, EMPTY_PROMPT } from './a11y.js';
 import { DIALOG_FRAME, DIALOG_ROW_RECTS, buildDialogView } from './dialog.js';
 import { BUILDINGS, PLAZA, SCREEN, SOLIDS, type Rect } from './layout.js';
 import { AGENT_SIZE, DALE_SIZE, type World, type WorldAgent } from './movement.js';
@@ -106,10 +107,24 @@ export function renderFrame(p: Painter, world: World): void {
     const label = typeof raw === 'string' && raw.length > 0 ? raw : b.name;
     p.fillText(label.toUpperCase(), b.bounds.x + b.bounds.w / 2, b.bounds.y + 10);
   }
-  const blinkOn = Math.floor(world.ticks / BLINK_PERIOD_TICKS) % 2 === 0;
+  // prefers-reduced-motion keeps $! / ERR visible and steady (#624).
+  const blinkOn = world.reducedMotion === true || Math.floor(world.ticks / BLINK_PERIOD_TICKS) % 2 === 0;
   for (const agent of world.agents) drawAgent(p, agent, blinkOn);
-  // Dale is drawn last so he stays on top.
+  // Dale is drawn last so he stays on top of the compound. The quiet prompt, when there are no agents, sits over him.
   rect(p, PALETTE.dale, { x: Math.round(world.x), y: Math.round(world.y), w: DALE_SIZE.w, h: DALE_SIZE.h });
   rect(p, PALETTE.daleHair, { x: Math.round(world.x), y: Math.round(world.y), w: DALE_SIZE.w, h: 2 });
+  if (world.agents.length === 0 && !world.dialog && world.settled !== false) renderQuiet(p);
   renderDialog(p, world);
+}
+
+/** NES one-line prompt when the compound has no agents (#624). */
+function renderQuiet(p: Painter): void {
+  const box: Rect = { x: 8, y: 56, w: 144, h: 32 };
+  rect(p, PALETTE.ink, box);
+  rect(p, PALETTE.floor, { x: 10, y: 58, w: 140, h: 28 });
+  p.font = '5px monospace';
+  p.textAlign = 'center';
+  p.fillStyle = PALETTE.ink;
+  p.fillText(EMPTY_PROMPT, 80, 70);
+  p.fillText(EMPTY_CTA, 80, 82);
 }

@@ -13,7 +13,7 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsx --test src/layout.test.ts src/movement.test.ts src/render.test.ts src/placement.test.ts src/dialog.test.ts src/index.test.ts",
+    "test": "tsx --test src/layout.test.ts src/movement.test.ts src/render.test.ts src/placement.test.ts src/dialog.test.ts src/a11y.test.ts src/index.test.ts",
     "dev": "npm run build && node demo/serve.mjs"
   },
   "devDependencies": {

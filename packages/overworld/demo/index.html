@@ -1,10 +1,10 @@
 <!doctype html>
 <meta charset="utf-8" />
 <title>Overworld</title>
-<body style="margin:0;background:#0f380f;display:grid;place-items:center;min-height:100vh">
+<body style="margin:0;background:#0f380f;min-height:100vh">
   <canvas id="overworld"></canvas>
   <script type="module">
     import { mountOverworld } from '/dist/index.js';
-    mountOverworld(document.getElementById('overworld'), { scale: 4 });
+    mountOverworld(document.getElementById('overworld'));
   </script>
 </body>

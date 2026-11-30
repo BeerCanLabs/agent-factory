@@ -37,6 +37,10 @@ export type World = {
   x: number; y: number; path: { x: number; y: number }[]; agents: WorldAgent[];
   approvals: OverworldApprovalRecord[]; approvalsAuthError?: boolean; dialog: OverworldDialog | null;
   topology?: Topology; ticks: number;
+  /** When true, $! and ERR markers stay lit instead of blinking (#624). */
+  reducedMotion?: boolean;
+  /** False until the first snapshot, so a loading compound is not announced as empty (#624). */
+  settled?: boolean;
 };
 
 export const daleRect = (x: number, y: number): Rect => ({ x, y, w: DALE_SIZE.w, h: DALE_SIZE.h });

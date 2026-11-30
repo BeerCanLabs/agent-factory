@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_TOPOLOGY, placementFor, type Placement, type Topology, type TopologyBuildingId, type TopologyState } from '@beercanlabs/factory-contract';
+import { EMPTY_CTA, EMPTY_PROMPT } from './a11y.js';
 import { createOverworldClient, loadOverworldSnapshot, type OverworldAgentRecord } from './client.js';
 import { BUILDINGS, SCREEN, blocked, buildingById, buildingInterior, deskSeat, insideRect, overlapsRect } from './layout.js';
 import { agentRect, applySnapshot, createWorld, daleRect, step, tick, walkTo, type World } from './movement.js';
@@ -158,7 +159,7 @@ describe('Overworld live agent placement (#621)', () => {
     applySnapshot(world, { topology: customTopology, agents: [] });
     const { p, texts, fills } = recorder();
     renderFrame(p, world);
-    assert.deepEqual(texts.sort(), ['BARRACKS', 'INFIRMARY', 'TREASURY', 'WORKSHOP']);
+    assert.deepEqual(texts.sort(), ['BARRACKS', EMPTY_CTA, EMPTY_PROMPT, 'INFIRMARY', 'TREASURY', 'WORKSHOP'].sort());
     assert.equal(BUILDINGS.length, 4);
     for (const f of fills) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width && f.y + f.h <= SCREEN.height);
   });
