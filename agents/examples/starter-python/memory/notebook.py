@@ -261,10 +261,21 @@ def search_volumes(
     fetch=None,
     db_file: str = NOTEBOOK_FILE,
     session_name: str | None = None,
+    aliases: list[str] | tuple[str, ...] = (),
 ) -> list[dict]:
     """Search this person's turns in closed volumes, newest first, fetching each volume only when needed (AM4)."""
     fetch = fetch or (lambda d, n: request_volume(d, n, timeout_s=10.0, db_file=db_file))
+    actors = [user_id]
+    seen_actors = {user_id}
+    for raw in aliases or ():
+        if not isinstance(raw, str):
+            continue
+        alias = raw.strip()
+        if alias and alias not in seen_actors and alias.startswith(("cloudflare:", "oidc:", "user:")):
+            seen_actors.add(alias)
+            actors.append(alias)
     hits: list[dict] = []
+    seen_hits: set[tuple[str, Any]] = set()
     for v in list_volumes(conn)[:VOLUMES_SEARCHED]:
         if len(hits) >= limit:
             break
@@ -276,8 +287,17 @@ def search_volumes(
         except sqlite3.Error:
             continue
         try:
-            for h in episodic.recall_conversation(vol, user_id, query, session_name=session_name, limit=limit - len(hits)):
-                hits.append({**h, "volume": v["name"]})
+            for actor_key in actors:
+                if len(hits) >= limit:
+                    break
+                for h in episodic.recall_conversation(vol, actor_key, query, session_name=session_name, limit=limit - len(hits)):
+                    dedup_key = (v["name"], h.get("turn_id"))
+                    if dedup_key in seen_hits:
+                        continue
+                    seen_hits.add(dedup_key)
+                    hits.append({**h, "volume": v["name"]})
+                    if len(hits) >= limit:
+                        break
         except sqlite3.Error as e:
             # A volume from before conversations were kept per person has no such tables: skip it, search the rest.
             print(f"[notebook] Volume {v['name']} not searchable: {e}", flush=True)

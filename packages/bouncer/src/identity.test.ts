@@ -723,6 +723,11 @@ describe('AM2 a person conversing directly speaks as themselves', () => {
     assert.equal(svc.provider, 'api', 'a canonical service principal is an API client');
     const user = directCaller({ actor: 'user:dale', roles: ['admin'] }, [], 'agents.converse');
     assert.equal(user.provider, 'console');
+    const unverifiedOidc = directCaller({ actor: 'OIDC:Victim@Example.com', roles: ['operator'] }, [], 'agents.converse');
+    assert.equal(unverifiedOidc.actor, 'oidc-unverified:victim@example.com');
+    assert.equal(unverifiedOidc.id, 'oidc-unverified:victim@example.com');
+    const verifiedOidc = directCaller({ actor: 'oidc:victim@example.com', roles: ['operator'], emailVerified: true }, [], 'agents.converse');
+    assert.equal(verifiedOidc.actor, 'oidc:victim@example.com');
   });
 });
 

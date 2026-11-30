@@ -230,10 +230,27 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
 
 
 def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
-    aliases_map = getattr(factory, "principal_aliases", None)
-    if not isinstance(aliases_map, dict) or not isinstance(who, str):
+    if not isinstance(who, str) or not who.startswith("user:"):
         return
+    aliases_map = getattr(factory, "principal_aliases", None)
+    if not isinstance(aliases_map, dict):
+        aliases_map = {}
+        factory.principal_aliases = aliases_map
     aliases = aliases_map.get(who)
+    if aliases is None:
+        checked = getattr(factory, "_checked_alias_speakers", None)
+        if not isinstance(checked, set):
+            checked = set()
+            factory._checked_alias_speakers = checked
+        if who not in checked and callable(getattr(factory, "config", None)):
+            checked.add(who)
+            try:
+                refreshed = factory.config()
+            except Exception:
+                refreshed = None
+            if isinstance(refreshed, dict):
+                aliases_map.update(_parse_principal_aliases(refreshed.get("principalAliases")))
+                aliases = aliases_map.get(who)
     if aliases:
         mind.adopt_aliases(who, aliases)
 
@@ -390,18 +407,20 @@ def main(factory: Factory | None = None) -> int:
         write_result({"status": "failed", "output": {"error": reason}})
         return 1
     soul = str(config.get("soul") or "")
+    memory_dir = Path(os.environ.get("MEMORY_DIR", "/tmp/mind"))
+    principal_aliases = _parse_principal_aliases(config.get("principalAliases"))
     try:
-        mind = open_mind(config.get("memory") or {}, Path(os.environ.get("MEMORY_DIR", "/tmp/mind")))
+        mind = open_mind(config.get("memory") or {}, memory_dir, principal_aliases=principal_aliases)
     except ValueError as err:
         print(f"[runtime] {err}", file=sys.stderr)
         write_result({"status": "failed", "output": {"error": str(err)}})
         return 1
-    memory_dir = Path(os.environ.get("MEMORY_DIR", "/tmp/mind"))
     factory.memory_dir = memory_dir
     factory.owners = config.get("owners") if isinstance(config.get("owners"), list) else []
     factory.timezone = config.get("timezone") if isinstance(config.get("timezone"), str) else None
     factory.facts = config.get("facts") if isinstance(config.get("facts"), list) else None
-    factory.principal_aliases = _parse_principal_aliases(config.get("principalAliases"))
+    factory.principal_aliases = principal_aliases
+    factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed}
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved)

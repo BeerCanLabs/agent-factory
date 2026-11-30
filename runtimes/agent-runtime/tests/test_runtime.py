@@ -1288,3 +1288,71 @@ class TestCrossSurfacePrincipalAdoption(Base):
         recalled = episodic.recall_conversation(db, "user:dale", "Falcon")
         self.assertTrue(any("Project Falcon" in r["content"] for r in recalled))
         db.close()
+
+    def test_purpose_built_warm_alias_adoption_preserves_turns_without_error(self):
+        from runtime.mind import PurposeBuilt
+
+        pb = PurposeBuilt({"max_messages": 20, "max_chars": 24000, "retention_days": 30})
+        pb.remember("cloudflare:dale@example.com", {}, "remember token alpha", "saved alpha", "discord", "dm-1")
+        pb.remember("user:dale", {}, "hello from buzz", "hi buzz", "buzz", "dm-2")
+        pb.adopt_aliases("user:dale", ["cloudflare:dale@example.com", "oidc-unverified:dale@example.com"])
+        hist, _ = pb.history("user:dale", {})
+        joined = "\n".join(m["content"] for m in hist)
+        self.assertIn("remember token alpha", joined)
+        self.assertIn("hello from buzz", joined)
+        self.assertNotIn("cloudflare:dale@example.com", pb.boards)
+
+    def test_scheduled_session_adoption_does_not_collide_if_legacy_actor_fires_again(self):
+        db = sqlite3.connect(":memory:")
+        episodic.init_episodic_tables(db)
+        old_sched, _ = episodic.get_or_create_scheduled_session(db, "oidc:alex@example.com", schedule_id="daily-brief")
+        episodic.remember_turn(db, old_sched, "oidc:alex@example.com", "run daily brief", "brief complete", surface="schedule")
+
+        # Also create named secondary active session to verify consolidated name lookup
+        s_primary, _ = episodic.get_or_create_active_session(db, "cloudflare:alex@example.com")
+        episodic.remember_turn(db, s_primary, "cloudflare:alex@example.com", "turn one", "ans one")
+        episodic.remember_turn(db, s_primary, "cloudflare:alex@example.com", "turn two", "ans two")
+        s_sec, _ = episodic.get_or_create_active_session(db, "user:alex")
+        episodic.rename_active_session(db, "user:alex", "Roadmap")
+        episodic.remember_turn(db, s_sec, "user:alex", "milestone delta", "got delta")
+
+        adopted = episodic.adopt_legacy_actor_aliases(db, "user:alex", ["oidc:alex@example.com", "cloudflare:alex@example.com"])
+        self.assertGreaterEqual(adopted, 6)
+
+        # Consolidated named session lookup finds the populated primary session, never the drained 0-turn shell
+        named_hits = episodic.recall_conversation(db, "user:alex", "milestone", session_name="Roadmap")
+        self.assertEqual(len(named_hits), 1)
+        self.assertIn("milestone delta", named_hits[0]["content"])
+
+        # Adopted scheduled turn is searchable under user:alex
+        sched_hits = episodic.recall_conversation(db, "user:alex", "brief")
+        self.assertTrue(any("brief complete" in r["content"] for r in sched_hits))
+
+        # Subsequent scheduled run under legacy oidc: actor succeeds with zero IntegrityError
+        again_sched, _ = episodic.get_or_create_scheduled_session(db, "oidc:alex@example.com", schedule_id="daily-brief")
+        episodic.remember_turn(db, again_sched, "oidc:alex@example.com", "run brief 2", "brief 2 ok", surface="schedule")
+        db.close()
+
+    def test_closed_volume_search_and_boot_rotation_preserve_legacy_alias_recall(self):
+        from memory import notebook
+        from runtime.mind import open_mind
+
+        # Populate legacy turns, rotate into a read-only closed volume BEFORE principalAliases existed
+        pa1 = open_mind({"archetype": "personal-assistant"}, self.mind)
+        pa1.remember("cloudflare:dale@example.com", {}, "archived vault phrase Orion-77", "Archived Orion-77.", "discord", "dm-1")
+        pa1.db = notebook.rotate(self.mind, pa1.db, init_fn=episodic.init_episodic_tables)
+        # Clear carried-forward turns in active DB to prove recall comes strictly from the read-only closed volume
+        pa1.db.execute("DELETE FROM conversation_turns")
+        pa1.db.execute("DELETE FROM conversation_fts")
+        pa1.db.commit()
+        pa1.close()
+
+        pa2 = open_mind(
+            {"archetype": "personal-assistant"},
+            self.mind,
+            principal_aliases={"user:dale": ["cloudflare:dale@example.com"]},
+        )
+        _, recall_fn = pa2.tools()[0]
+        raw = recall_fn({"query": "Orion-77"}, "user:dale")
+        self.assertIn("Orion-77", raw)
+        pa2.close()

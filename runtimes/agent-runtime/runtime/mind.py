@@ -107,18 +107,28 @@ class PurposeBuilt(Mind):
         if not isinstance(who, str) or not who.startswith("user:") or not aliases:
             return
         legacy_turns = []
-        for alias in aliases:
-            if not isinstance(alias, str) or alias == who:
+        seen = set()
+        for raw in aliases:
+            if not isinstance(raw, str):
                 continue
+            alias = raw.strip()
+            if (
+                not alias
+                or alias == who
+                or alias in seen
+                or not alias.startswith(("cloudflare:", "oidc:", "user:"))
+            ):
+                continue
+            seen.add(alias)
             prior = self.boards.pop(alias, None)
-            if prior and getattr(prior, "turns", None):
-                legacy_turns.extend(prior.turns)
+            if prior and getattr(prior, "_turns", None):
+                legacy_turns.extend(prior._turns)
         if not legacy_turns:
             return
         target = self._board(who, {})
-        target.turns = legacy_turns + list(target.turns)
-        if len(target.turns) > 2 * target.max_messages:
-            target.turns = target.turns[-(2 * target.max_messages) :]
+        target._turns = legacy_turns + list(target._turns)
+        if len(target._turns) > target.max_messages:
+            target._turns = target._turns[-target.max_messages :]
 
     def remember(self, who, payload, user_text, reply, surface, channel_id):
         self._board(who, payload).remember_turn(user_text, reply)
@@ -127,14 +137,19 @@ class PurposeBuilt(Mind):
 class PersonalAssistant(Mind):
     archetype = ARCHETYPE_PERSONAL_ASSISTANT
 
-    def __init__(self, memory_dir: Path, bounds: dict):
+    def __init__(self, memory_dir: Path, bounds: dict, principal_aliases: dict[str, list[str]] | None = None):
         self.memory_dir = memory_dir
         self.bounds = bounds
+        self.principal_aliases: dict[str, list[str]] = {
+            k: list(v) for k, v in (principal_aliases or {}).items()
+        }
         self.db = _connect(memory_dir / "agent_state.db")
         episodic.init_episodic_tables(self.db)
         notebook.init_notebook_tables(self.db)
         # #552: an agent's pre-shared-runtime notebook comes forward once, loudly if it cannot.
         self.legacy = legacy_import.import_legacy(memory_dir, self.db)
+        for who_id, aliases in self.principal_aliases.items():
+            episodic.adopt_legacy_actor_aliases(self.db, who_id, aliases)
         if notebook.should_rotate(memory_dir, self.db):
             # Tables a legacy import brought in are carried whole, or rotation would lose them again.
             schemas = legacy_import.table_sql(self.db, legacy_import.carried_tables(memory_dir))
@@ -155,6 +170,8 @@ class PersonalAssistant(Mind):
         return (reply or "") if handled else None
 
     def adopt_aliases(self, who, aliases):
+        if isinstance(who, str) and who.startswith("user:") and aliases:
+            self.principal_aliases[who] = [a for a in aliases if isinstance(a, str) and a.strip()]
         episodic.adopt_legacy_actor_aliases(self.db, who, aliases)
 
     def _session(self, who: str, payload: dict) -> tuple[str, str | None]:
@@ -183,7 +200,15 @@ class PersonalAssistant(Mind):
             session_name = args.get("session_name")
             rows = episodic.recall_conversation(self.db, who, query, session_name)
             if len(rows) < 5:
-                rows += notebook.search_volumes(self.memory_dir, self.db, who, query, session_name=session_name, limit=5 - len(rows))
+                rows += notebook.search_volumes(
+                    self.memory_dir,
+                    self.db,
+                    who,
+                    query,
+                    session_name=session_name,
+                    limit=5 - len(rows),
+                    aliases=self.principal_aliases.get(who, ()),
+                )
             return json.dumps(rows)[:8000]
 
         return [(episodic.RECALL_TOOL_SPEC, recall)]
@@ -194,7 +219,7 @@ class PersonalAssistant(Mind):
             return {"conversations": [{"id": s["id"], "name": s["name"], "is_active": s["is_active"], "turn_count": s["turn_count"]} for s in episodic.list_sessions(self.db, who, limit)]}
         # Only among this person's conversations.
         row = self.db.execute(
-            "SELECT id, name FROM conversation_sessions WHERE user_id = ? AND (id = ? OR LOWER(name) = LOWER(?)) LIMIT 1",
+            "SELECT id, name FROM conversation_sessions WHERE user_id = ? AND (id = ? OR LOWER(name) = LOWER(?)) ORDER BY is_active DESC, updated_at DESC LIMIT 1",
             (who, conversation or "", conversation or ""),
         ).fetchone()
         if not row:
@@ -280,13 +305,17 @@ def bounds_of(memory: dict) -> dict:
     }
 
 
-def open_mind(memory: dict, memory_dir: Path) -> Mind:
+def open_mind(
+    memory: dict,
+    memory_dir: Path,
+    principal_aliases: dict[str, list[str]] | None = None,
+) -> Mind:
     """Open memory by the archetype the factory's configuration names; an unknown one fails closed (nothing is opened)."""
     memory_dir.mkdir(parents=True, exist_ok=True)
     kind = canonical_archetype(str(memory.get("archetype", "")))
     bounds = bounds_of(memory)
     if kind == ARCHETYPE_PERSONAL_ASSISTANT:
-        return PersonalAssistant(memory_dir, bounds)
+        return PersonalAssistant(memory_dir, bounds, principal_aliases=principal_aliases)
     if kind == ARCHETYPE_TEAM_MEMBER:
         mind = TeamMember(memory_dir, bounds)
         # A team member's memory is per-project workspaces, not one notebook, so nothing is imported; say so, loudly.

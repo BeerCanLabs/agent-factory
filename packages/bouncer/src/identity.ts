@@ -614,13 +614,21 @@ export function directCaller(
         (hasAgentMemberGrant ? 'agent-member' : (allRoles[0] ?? 'operator')));
   // A service token (token:<name> or service:<name>) is an API client, not a person at the console.
   const provider = principal.actor.startsWith('token:') || principal.actor.startsWith('service:') ? 'api' : 'console';
+  const lowerActor = principal.actor.trim().toLowerCase();
+  const isUnverifiedOidcEmail =
+    lowerActor.startsWith('oidc:') &&
+    lowerActor.slice('oidc:'.length).includes('@') &&
+    principal.emailVerified !== true;
+  const callerActor = isUnverifiedOidcEmail
+    ? `oidc-unverified:${lowerActor.slice('oidc:'.length)}`
+    : principal.actor;
   return {
-    actor: principal.actor,
+    actor: callerActor,
     role,
     roles: opts?.grants !== undefined ? allRoles : [...principal.roles],
     ...(effectiveAgentRoles !== undefined ? { agentRoles: effectiveAgentRoles } : {}),
     isOwner,
     provider,
-    id: principal.actor,
+    id: callerActor,
   };
 }

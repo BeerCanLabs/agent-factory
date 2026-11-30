@@ -102,17 +102,30 @@ describe('ownerContactsFor', () => {
     assert.deepEqual(contacts[0]?.discordUserIds, []);
   });
 
-  it('principalAliasesFor maps each canonical user principal to verified legacy aliases (GAP-307)', () => {
+  it('principalAliasesFor scopes strictly to agent owners/grants/links and run caller, blocking unrelated PII leaks and user:<email> collisions (GAP-307)', () => {
     const st = {
       principals: {
         healthy: true,
         list: () => [
           { id: 'user:dale.sackrider', displayName: 'Dale', emails: ['dale.sackrider@gmail.com', 'dale@beercanlabs.com'] },
           { id: 'user:stephaniesackrider', displayName: 'Stephanie', emails: ['stephanie@example.com'] },
+          { id: 'user:unrelated.tenant', displayName: 'Unrelated', emails: ['secret@other.org'] },
+          { id: 'user:legacy@example.com', displayName: 'LegacyOwner', emails: ['moved@example.com'] },
+          { id: 'user:reclaimer', displayName: 'Reclaimer', emails: ['legacy@example.com'] },
+        ],
+      },
+      configs: {
+        current: (id: string) => (id === 'donna' ? { owners: ['cloudflare:dale.sackrider@gmail.com'] } : undefined),
+      },
+      identityLinks: {
+        list: () => [
+          { provider: 'discord', id: '999', actor: 'user:stephaniesackrider', agentRoles: { rosie: ['Family'] } },
         ],
       },
     } as unknown as FactoryState;
-    assert.deepEqual(principalAliasesFor(st), {
+
+    // Donna run with no extra caller exposes only Donna's owner (Dale), never Stephanie or Unrelated
+    assert.deepEqual(principalAliasesFor(st, 'donna'), {
       'user:dale.sackrider': [
         'cloudflare:dale.sackrider@gmail.com',
         'cloudflare:dale@beercanlabs.com',
@@ -121,12 +134,31 @@ describe('ownerContactsFor', () => {
         'user:dale.sackrider@gmail.com',
         'user:dale@beercanlabs.com',
       ].sort(),
+    });
+
+    // Rosie run with Reclaimer as verified caller includes Stephanie (agentRoles on rosie) + Reclaimer,
+    // omitting user:legacy@example.com from Reclaimer's aliases because another PrincipalRecord holds that id (AM2)
+    assert.deepEqual(principalAliasesFor(st, 'rosie', { caller: { actor: 'user:reclaimer', role: 'operator' } }), {
+      'user:stephaniesackrider': [
+        'cloudflare:stephanie@example.com',
+        'oidc:stephanie@example.com',
+        'user:stephanie@example.com',
+      ].sort(),
+      'user:reclaimer': [
+        'cloudflare:legacy@example.com',
+        'oidc:legacy@example.com',
+      ].sort(),
+    });
+
+    // Unverified OIDC caller never resolves aliases
+    assert.deepEqual(principalAliasesFor(st, 'rosie', { caller: { actor: 'oidc-unverified:secret@other.org', role: 'operator' } }), {
       'user:stephaniesackrider': [
         'cloudflare:stephanie@example.com',
         'oidc:stephanie@example.com',
         'user:stephanie@example.com',
       ].sort(),
     });
-    assert.deepEqual(principalAliasesFor({ principals: { healthy: false, list: () => { throw new Error('boom'); } } } as unknown as FactoryState), {});
+
+    assert.deepEqual(principalAliasesFor({ principals: { healthy: false, list: () => { throw new Error('boom'); } } } as unknown as FactoryState, 'donna'), {});
   });
 });

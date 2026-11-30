@@ -127,7 +127,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     return;
   }
   const owners = ownerContactsFor(state, run.agentId);
-  const principalAliases = principalAliasesFor(state);
+  const principalAliases = principalAliasesFor(state, run.agentId, run);
   json(res, 200, {
     soul: current.agent.soul ?? '',
     memory: current.agent.memory ?? {},

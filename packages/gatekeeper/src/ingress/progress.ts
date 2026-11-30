@@ -99,14 +99,14 @@ export function applyActivityToStats(
   }
 }
 
-export function formatSummary(stats: ProgressStats, failed = false): string {
+export function formatSummary(stats: ProgressStats, failed = false, nowMs = Date.now()): string {
   const prefix = failed ? '⚠️' : '✓';
   const hasModelActivity = stats.thoughtMs > 0 || stats.inputTokens > 0 || stats.outputTokens > 0;
   if (!hasModelActivity && stats.toolCallsCount === 0) {
-    const elapsed = Date.now() - stats.startedAt;
+    const elapsed = Math.max(0, nowMs - stats.startedAt);
     return `${prefix} Done in ${formatDuration(elapsed)}`;
   }
-  const thoughtDuration = formatDuration(stats.thoughtMs > 0 ? stats.thoughtMs : Date.now() - stats.startedAt);
+  const thoughtDuration = formatDuration(stats.thoughtMs > 0 ? stats.thoughtMs : Math.max(0, nowMs - stats.startedAt));
   const toolStr = `${stats.toolCallsCount} tool${stats.toolCallsCount === 1 ? '' : 's'}`;
   const inputTokensStr = stats.inputTokens.toLocaleString();
   const outputTokensStr = stats.outputTokens.toLocaleString();

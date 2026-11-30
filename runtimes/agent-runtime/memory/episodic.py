@@ -181,12 +181,21 @@ def get_or_create_scheduled_session(
         if isinstance(schedule_name, str) and schedule_name.strip()
         else (f"Schedule: {schedule_id.strip()}" if isinstance(schedule_id, str) and schedule_id.strip() else "Scheduled runs")
     )
-    row = conn.execute(
-        "SELECT id, name FROM conversation_sessions WHERE id = ? AND user_id = ? LIMIT 1",
-        (session_id, user_id),
+    existing = conn.execute(
+        "SELECT id, user_id, name FROM conversation_sessions WHERE id = ? LIMIT 1",
+        (session_id,),
     ).fetchone()
-    if row:
-        return row[0], row[1] or clean_name
+    if existing:
+        if existing[1] == user_id:
+            return existing[0], existing[2] or clean_name
+        alt_digest = hashlib.sha256(f"{user_id}::{session_id}".encode("utf-8")).hexdigest()[:12]
+        session_id = f"s_sched_{alt_digest}"
+        row = conn.execute(
+            "SELECT id, name FROM conversation_sessions WHERE id = ? AND user_id = ? LIMIT 1",
+            (session_id, user_id),
+        ).fetchone()
+        if row:
+            return row[0], row[1] or clean_name
 
     now = datetime.now(timezone.utc).isoformat()
     conn.execute(
@@ -206,7 +215,8 @@ def adopt_legacy_actor_aliases(
 
     Never deletes turns (AM3). Re-keys `conversation_sessions`, `conversation_turns`, and
     `conversation_fts` for each legacy alias (`cloudflare:...`, `oidc:...`, or alt `user:...`),
-    and consolidates multiple `is_active = 1` interactive sessions into one continuous session.
+    migrates scheduled turns into canonical `s_sched_*` sessions without colliding if the legacy
+    alias fires again, and consolidates multiple `is_active = 1` interactive sessions cleanly.
     """
     if not isinstance(canonical_user_id, str) or not canonical_user_id.startswith("user:"):
         return 0
@@ -232,20 +242,55 @@ def adopt_legacy_actor_aliases(
     changed_sessions = 0
     with conn:
         for alias in clean_aliases:
+            sched_moved = 0
+            sched_rows = conn.execute(
+                "SELECT id, name, channel_id, created_at, updated_at FROM conversation_sessions WHERE user_id = ? AND id LIKE 's_sched_%'",
+                (alias,),
+            ).fetchall()
+            for old_sched_id, sched_name, ch_id, created_at, updated_at in sched_rows:
+                has_turns = conn.execute(
+                    "SELECT 1 FROM conversation_turns WHERE session_id = ? AND user_id = ? LIMIT 1",
+                    (old_sched_id, alias),
+                ).fetchone()
+                if not has_turns:
+                    continue
+                canon_digest = hashlib.sha256(f"{canonical_user_id}:adopted:{old_sched_id}".encode("utf-8")).hexdigest()[:12]
+                canon_sched_id = f"s_sched_{canon_digest}"
+                conn.execute(
+                    "INSERT OR IGNORE INTO conversation_sessions (id, user_id, name, channel_id, created_at, updated_at, is_active) VALUES (?, ?, ?, ?, ?, ?, 0)",
+                    (canon_sched_id, canonical_user_id, sched_name, ch_id, created_at, updated_at),
+                )
+                conn.execute(
+                    "UPDATE conversation_sessions SET updated_at = MAX(updated_at, ?) WHERE id = ? AND user_id = ?",
+                    (updated_at, canon_sched_id, canonical_user_id),
+                )
+                cur_st = conn.execute(
+                    "UPDATE conversation_turns SET session_id = ?, user_id = ? WHERE session_id = ? AND user_id = ?",
+                    (canon_sched_id, canonical_user_id, old_sched_id, alias),
+                )
+                conn.execute(
+                    "UPDATE conversation_fts SET session_id = ?, user_id = ? WHERE session_id = ? AND user_id = ?",
+                    (canon_sched_id, canonical_user_id, old_sched_id, alias),
+                )
+                sched_moved += max(cur_st.rowcount, 0)
+
             cur_s = conn.execute(
-                "UPDATE conversation_sessions SET user_id = ? WHERE user_id = ?",
+                "UPDATE conversation_sessions SET user_id = ? WHERE user_id = ? AND id NOT LIKE 's_sched_%'",
                 (canonical_user_id, alias),
             )
             cur_t = conn.execute(
                 "UPDATE conversation_turns SET user_id = ? WHERE user_id = ?",
                 (canonical_user_id, alias),
             )
-            conn.execute(
-                "UPDATE conversation_fts SET user_id = ? WHERE user_id = ?",
-                (canonical_user_id, alias),
-            )
-            changed_sessions += max(cur_s.rowcount, 0)
-            adopted_turns += max(cur_t.rowcount, 0)
+            s_count = max(cur_s.rowcount, 0)
+            t_count = max(cur_t.rowcount, 0)
+            if s_count > 0 or t_count > 0:
+                conn.execute(
+                    "UPDATE conversation_fts SET user_id = ? WHERE user_id = ?",
+                    (canonical_user_id, alias),
+                )
+            changed_sessions += s_count
+            adopted_turns += t_count + sched_moved
 
         active_rows = conn.execute(
             """
@@ -277,7 +322,7 @@ def adopt_legacy_actor_aliases(
                     (primary_id, sec_id, canonical_user_id),
                 )
                 conn.execute(
-                    "UPDATE conversation_sessions SET is_active = 0 WHERE id = ? AND user_id = ?",
+                    "UPDATE conversation_sessions SET is_active = 0, name = NULL WHERE id = ? AND user_id = ?",
                     (sec_id, canonical_user_id),
                 )
             conn.execute(
@@ -564,7 +609,7 @@ def recall_conversation(
     target_session_id = None
     if session_name:
         row = conn.execute(
-            "SELECT id FROM conversation_sessions WHERE user_id = ? AND (LOWER(name) = LOWER(?) OR id = ?) LIMIT 1",
+            "SELECT id FROM conversation_sessions WHERE user_id = ? AND (LOWER(name) = LOWER(?) OR id = ?) ORDER BY is_active DESC, updated_at DESC LIMIT 1",
             (user_id, session_name.strip(), session_name.strip()),
         ).fetchone()
         if row:
