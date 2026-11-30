@@ -1,4 +1,4 @@
-// DESIGN_AUTHORITY.md GAP-326, TSK-415 (#588): POST /api/v1/schedules/:id/run and MCP run_schedule_now
+// DESIGN_AUTHORITY.md GAP-332, TSK-421 (#588): POST /api/v1/schedules/:id/run and MCP run_schedule_now
 // fire a schedule once through the timer path, ledger the actor and schedule id, and leave the next fire alone.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -114,7 +114,7 @@ async function call(port: number, path: string, method = 'GET', token?: string, 
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-describe('GAP-326 run a schedule now', { concurrency: false }, () => {
+describe('GAP-332 run a schedule now', { concurrency: false }, () => {
   it('AC1: fires once, ledgers the actor and schedule id, and leaves the next timer fire unchanged', async () => {
     const { state, runtime, server } = boot();
     const port = await listen(server);
