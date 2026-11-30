@@ -185,7 +185,7 @@ export const ROUTE_EXCEPTIONS = {
   'run-token': {
     id: 'run-token',
     protection: 'run-token',
-    rationale: 'Agent runtime endpoint authenticated via ephemeral run token minted at container start (D18, SV2)',
+    rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and still accepts HS256 until those tokens expire (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
   },
   'ui-session': {
     id: 'ui-session',
@@ -3818,6 +3818,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/mcp/run",
     summary: "Container Run Token Model Context Protocol JSON-RPC endpoint",
+    description: "POST /mcp/run accepts the run's live token. With FACTORY_RUN_TOKEN_ALG unset the token is HS256. With FACTORY_RUN_TOKEN_ALG=ES256 the control plane also accepts an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, including a rotated-out key still published, and still accepts HS256 until those tokens expire (#601). Wrong audience, expiry, or an unknown kid is 401. Leave the flag off until #764 verifies the same tokens at egress.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
