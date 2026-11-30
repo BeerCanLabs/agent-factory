@@ -301,6 +301,24 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     const stranger = await signIn({ email: 'nobody@elsewhere.test', email_verified: true }, { cliQuery: q });
     assert.equal(stranger.status, 403);
   });
+
+  it('#623 the shared session exchanges for a bearer and does not return a refresh token', async () => {
+    const { McpOAuthStore } = await import('./mcp-oauth.js');
+    state.mcpOAuthStore = await McpOAuthStore.open();
+    const anon = await fetch(`http://127.0.0.1:${port}/api/v1/auth/bff/token`, { method: 'POST', headers: { origin: BASE } });
+    assert.equal(anon.status, 401);
+    const cb = await signIn({ email: 'stephanie@example.com', email_verified: true });
+    const cookie = sessionCookie(cb);
+    const tok = await fetch(`http://127.0.0.1:${port}/api/v1/auth/bff/token`, { method: 'POST', headers: { cookie, origin: BASE } });
+    assert.equal(tok.status, 200, await tok.clone().text());
+    const body = (await tok.json()) as { access_token?: string; token_type?: string; refresh_token?: string };
+    assert.equal(body.token_type, 'Bearer');
+    assert.equal(typeof body.access_token, 'string');
+    assert.ok(body.access_token && body.access_token.length > 20);
+    assert.equal(body.refresh_token, undefined);
+    assert.equal(JSON.stringify(body).includes('factory_session'), false);
+    assert.equal(JSON.stringify(body).includes(process.env.FACTORY_TOKEN ?? '___none___'), false);
+  });
 });
 
 describe('R13 verified email per provider (#420)', () => {

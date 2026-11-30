@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type net from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { lensReturnTo, neckOrigin, signInLocation } from './src/lens/return-to.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -94,6 +95,30 @@ export function rewriteGarrisonLocation(loc: string | undefined): string | undef
   return loc.startsWith('/') && !skip ? `/garrison${loc}` : loc;
 }
 
+const LENS_RETURN_COOKIE = 'factory_lens_return';
+
+export function lensReturnCookieValue(header: string | undefined): string | undefined {
+  for (const part of String(header ?? '').split(';')) {
+    const i = part.indexOf('=');
+    if (i <= 0 || part.slice(0, i).trim() !== LENS_RETURN_COOKIE) continue;
+    try {
+      return lensReturnTo(decodeURIComponent(part.slice(i + 1).trim()));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function lensReturnSetCookie(value: string, maxAge: number): string {
+  return `${LENS_RETURN_COOKIE}=${encodeURIComponent(value)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
+}
+
+function appendSetCookie(headers: http.OutgoingHttpHeaders, cookie: string) {
+  const cur = headers['set-cookie'];
+  headers['set-cookie'] = cur === undefined ? cookie : Array.isArray(cur) ? [...cur, cookie] : [String(cur), cookie];
+}
+
 function sendJsonError(res: http.ServerResponse, status: number, error: string, message?: string) {
   if (res.headersSent) return res.destroy();
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -158,11 +183,20 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   const garrisonUpstream = parseUrlSafe(opts.garrisonUrl);
   const anonymousLiveness = opts.anonymousLiveness !== false;
 
-  function proxy(req: http.IncomingMessage, res: http.ServerResponse, target: URL) {
+  function proxy(req: http.IncomingMessage, res: http.ServerResponse, target: URL, plantReturn?: string) {
     const headers = forwardHeaders(req, target);
+    const resume = lensReturnCookieValue(typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined);
     const proxyReq = transportOf(target).request(target, { method: req.method, headers }, (proxyRes) => {
       proxyRes.on('error', (err) => sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`));
-      res.writeHead(proxyRes.statusCode || 500, proxyRes.headers);
+      const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+      if (plantReturn) appendSetCookie(outHeaders, lensReturnSetCookie(plantReturn, 600));
+      const loc = typeof proxyRes.headers.location === 'string' ? proxyRes.headers.location : undefined;
+      const status = proxyRes.statusCode || 500;
+      if (resume && status >= 300 && status < 400 && (loc === '/ui' || loc === '/')) {
+        outHeaders.location = resume;
+        appendSetCookie(outHeaders, lensReturnSetCookie(resume, 0));
+      }
+      res.writeHead(status, outHeaders);
       proxyRes.pipe(res);
     });
     proxyReq.on('error', (err) => sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`));
@@ -283,7 +317,80 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       pathname.startsWith('/mcp/');
 
     if (isControlPlaneRoute) {
-      return proxy(req, res, new URL(pathname + parsedUrl.search, cp));
+      let plantReturn: string | undefined;
+      if (pathname === '/login' && req.method === 'GET') {
+        const requested = parsedUrl.searchParams.get('return_to');
+        if (requested !== null) {
+          plantReturn = lensReturnTo(requested);
+          parsedUrl.searchParams.delete('return_to');
+        }
+      }
+      return proxy(req, res, new URL(pathname + parsedUrl.search, cp), plantReturn);
+    }
+
+    // Shared session → BFF bearer. The cookie stays on this origin. The neck receives only the bearer.
+    if (pathname === '/bff/session' && (req.method === 'GET' || req.method === 'POST')) {
+      return verifyCaller(req, (ok) => {
+        if (!ok) {
+          res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          return res.end(JSON.stringify({ error: 'unauthorized' }));
+        }
+        let api: string;
+        try {
+          api = neckOrigin(process.env.FACTORY_API_ORIGIN);
+        } catch (err) {
+          return sendJsonError(res, 500, 'neck_origin', err instanceof Error ? err.message : 'neck origin refused');
+        }
+        const target = new URL('/api/v1/auth/bff/token', cp);
+        const headers = forwardHeaders(req, target);
+        delete headers['content-length'];
+        delete headers['transfer-encoding'];
+        headers.origin = target.origin;
+        headers.accept = 'application/json';
+        const r = transportOf(target).request(target, { method: 'POST', headers }, (cpRes) => {
+          const chunks: Buffer[] = [];
+          cpRes.on('data', (c) => chunks.push(c));
+          cpRes.on('error', (err) => sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`));
+          cpRes.on('end', () => {
+            let body: Record<string, unknown> = {};
+            try {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+            } catch {
+              body = {};
+            }
+            if (cpRes.statusCode !== 200 || body.token_type !== 'Bearer' || typeof body.access_token !== 'string') {
+              res.writeHead(cpRes.statusCode && cpRes.statusCode >= 400 ? cpRes.statusCode : 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+              return res.end(JSON.stringify({ error: 'unauthorized' }));
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ access_token: body.access_token, token_type: 'Bearer', expires_in: body.expires_in, api }));
+          });
+        });
+        r.on('error', (err) => sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`));
+        return r.end();
+      });
+    }
+
+    if (pathname === '/lens/overworld' || pathname.startsWith('/lens/overworld/')) {
+      return verifyCaller(req, (ok) => {
+        if (!ok) {
+          const html = ((req.method === 'GET' || req.method === 'HEAD') && !/\.[A-Za-z0-9]+$/.test(pathname)) || String(req.headers.accept ?? '').includes('text/html');
+          if (!html) {
+            res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            return res.end(JSON.stringify({ error: 'unauthorized' }));
+          }
+          const safe = lensReturnTo(pathname + parsedUrl.search);
+          const location = safe ? signInLocation(safe) : '/login';
+          res.writeHead(302, {
+            Location: location,
+            'Cache-Control': 'no-store',
+            ...(safe ? { 'Set-Cookie': lensReturnSetCookie(safe, 600) } : {}),
+          });
+          return res.end('');
+        }
+        return serveStatic(pathname, res);
+      });
     }
 
     // 4. Garrison (3D) proxy under /garrison and /garrison/* (S12 verified caller, §6.12 A2 zero added credentials).

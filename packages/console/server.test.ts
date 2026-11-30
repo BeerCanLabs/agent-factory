@@ -512,3 +512,106 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
     }
   });
 });
+
+describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
+  it('sends a signed-out visitor to sign-in and back to /lens/overworld, and refuses an outside return_to', async () => {
+    const cp = http.createServer((req, res) => {
+      if (req.url === '/api/v1/whoami') {
+        const ok = String(req.headers.cookie ?? '').includes('factory_session=g');
+        res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(ok ? { actor: 'user:dale', roles: ['admin'] } : { error: 'unauthorized' }));
+      }
+      if (req.url?.startsWith('/api/v1/auth/oidc/callback')) {
+        res.writeHead(302, { location: '/ui' });
+        return res.end('');
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<p>login</p>');
+    });
+    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
+    const port = await listen(server);
+    try {
+      const nav = await fetch(`http://127.0.0.1:${port}/lens/overworld?hold=HLD-409`, { redirect: 'manual', headers: { accept: 'text/html' } });
+      assert.equal(nav.status, 302);
+      assert.equal(nav.headers.get('location'), '/login?return_to=%2Flens%2Foverworld%3Fhold%3DHLD-409');
+      assert.match(nav.headers.get('set-cookie') ?? '', /factory_lens_return=/);
+
+      const evil = await fetch(`http://127.0.0.1:${port}/login?return_to=https://evil.example/phish`, { redirect: 'manual' });
+      assert.equal(evil.status, 200);
+      assert.equal(evil.headers.get('set-cookie'), null);
+      const legacy = await fetch(`http://127.0.0.1:${port}/login?return_to=https://factory-dashboard.dalesackrider.com/lens/overworld`, { redirect: 'manual' });
+      assert.equal(legacy.headers.get('set-cookie'), null);
+
+      const planted = await fetch(`http://127.0.0.1:${port}/login?return_to=%2Flens%2Foverworld`, { redirect: 'manual' });
+      assert.match(planted.headers.get('set-cookie') ?? '', /factory_lens_return=%2Flens%2Foverworld/);
+
+      const back = await fetch(`http://127.0.0.1:${port}/api/v1/auth/oidc/callback?code=1`, {
+        redirect: 'manual',
+        headers: { cookie: 'factory_lens_return=%2Flens%2Foverworld' },
+      });
+      assert.equal(back.status, 302);
+      assert.equal(back.headers.get('location'), '/lens/overworld');
+    } finally {
+      server.closeAllConnections();
+      cp.closeAllConnections();
+      server.close();
+      cp.close();
+    }
+  });
+
+  it('gives a signed-in operator the Overworld shell and Garrison on the same session, with a bearer and no refresh token', async () => {
+    const seen: { url?: string; headers: http.IncomingHttpHeaders }[] = [];
+    const cp = http.createServer((req, res) => {
+      seen.push({ url: req.url, headers: req.headers });
+      if (req.url === '/api/v1/whoami') {
+        const ok = String(req.headers.cookie ?? '').includes('factory_session=g');
+        res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(ok ? { actor: 'user:dale', roles: ['admin'] } : { error: 'unauthorized' }));
+      }
+      if (req.url === '/api/v1/auth/bff/token' && req.method === 'POST') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ access_token: 'bff-access-token', token_type: 'Bearer', expires_in: 600, refresh_token: 'do-not-forward' }));
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ path: req.url }));
+    });
+    const garrison = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      res.end('<html><head></head><body>garrison</body></html>');
+    });
+    const server = createConsoleServer({
+      controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}`,
+      garrisonUrl: `http://127.0.0.1:${await listen(garrison)}`,
+    });
+    const port = await listen(server);
+    try {
+      const anon = await fetch(`http://127.0.0.1:${port}/bff/session`);
+      assert.equal(anon.status, 401);
+      const session = await fetch(`http://127.0.0.1:${port}/bff/session`, { headers: { cookie: 'factory_session=g' } });
+      assert.equal(session.status, 200);
+      const body = (await session.json()) as { access_token: string; token_type: string; api: string; refresh_token?: string };
+      assert.equal(body.token_type, 'Bearer');
+      assert.equal(body.access_token, 'bff-access-token');
+      assert.equal(body.api, 'https://api.dalesackrider.com');
+      assert.equal(body.refresh_token, undefined);
+      const bffCall = seen.find((row) => row.url === '/api/v1/auth/bff/token');
+      assert.ok(bffCall);
+      assert.match(String(bffCall!.headers.cookie), /factory_session=g/);
+      assert.equal(JSON.stringify(seen).includes(process.env.FACTORY_TOKEN!), false);
+      assert.equal(JSON.stringify(seen).includes('factory-dashboard'), false);
+
+      const page = await fetch(`http://127.0.0.1:${port}/lens/overworld`, { headers: { cookie: 'factory_session=g' }, redirect: 'manual' });
+      assert.notEqual(page.status, 302);
+      const garrisonPage = await fetch(`http://127.0.0.1:${port}/garrison/`, { headers: { cookie: 'factory_session=g' }, redirect: 'manual' });
+      assert.equal(garrisonPage.status, 200);
+      assert.match(await garrisonPage.text(), /garrison/);
+    } finally {
+      server.closeAllConnections();
+      cp.closeAllConnections();
+      garrison.closeAllConnections();
+      server.close();
+      cp.close();
+      garrison.close();
+    }
+  });
+});

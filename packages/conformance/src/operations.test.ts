@@ -369,6 +369,7 @@ describe('Operations Contract & Schema Conformance (GAP-249, CL11, TSK-336)', ()
   it('Round 3 Conformance Guard: every noRequestBody: true route is in an audited explicit allowlist of verified bodyless handlers', () => {
     const AUDITED_NO_REQUEST_BODY_OPERATIONS = new Set([
       'logout_session',
+      'exchange_bff_browser_token',
       'revoke_account_session',
       'revoke_refresh_family',
       'cutover_auth_migration',

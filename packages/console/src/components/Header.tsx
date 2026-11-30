@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   UserCheck,
@@ -20,6 +20,7 @@ import { useAuth } from '../auth/CloudflareAuth.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
 import { FACTORY_HEADS, resolveActiveHead, type FactoryHeadId, type FactoryHeadItem } from './head-switcher.js';
+import { isOverworldShortcut, LENS_OVERWORLD_PATH } from '../lens/return-to.js';
 
 interface HeaderProps {
   onRefresh: () => void;
@@ -58,6 +59,18 @@ export const Header: React.FC<HeaderProps> = ({
   const [verifyingWorm, setVerifyingWorm] = useState(false);
   const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>('verified');
   const currentHead = activeHead ?? resolveActiveHead(typeof window !== 'undefined' ? window.location.pathname : '/');
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!isOverworldShortcut(event)) return;
+      const path = window.location.pathname;
+      if (path === LENS_OVERWORLD_PATH || path.startsWith(`${LENS_OVERWORLD_PATH}/`)) return;
+      event.preventDefault();
+      window.location.assign(LENS_OVERWORLD_PATH);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const handleVerifyWorm = async () => {
     setVerifyingWorm(true);
