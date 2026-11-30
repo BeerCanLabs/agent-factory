@@ -856,6 +856,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/api/v1/runs/nope/reply', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/role-requests', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/builder', body: {} },
+      { method: 'POST', path: '/api/v1/runs/nope/skill-builder', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/events' },
       { method: 'GET', path: '/api/v1/runs/nope/models' },
       { method: 'PUT', path: '/api/v1/runs/nope/models', body: {} },
