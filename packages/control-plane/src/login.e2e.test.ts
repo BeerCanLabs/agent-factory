@@ -318,6 +318,24 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     assert.equal(body.refresh_token, undefined);
     assert.equal(JSON.stringify(body).includes('factory_session'), false);
     assert.equal(JSON.stringify(body).includes(process.env.FACTORY_TOKEN ?? '___none___'), false);
+    const session = state.sessions!.listForEmails(['stephanie@example.com'])[0];
+    assert.ok(session?.sid);
+    const payload = JSON.parse(Buffer.from(body.access_token!.split('.')[1]!, 'base64url').toString()) as { sid?: string };
+    assert.equal(payload.sid, session.sid, 'the access token sid is the browser session');
+    const family = state.mcpOAuthStore!.liveFamily(session.sid);
+    assert.equal(family?.familyId, session.sid);
+    assert.equal(family?.revoked, false);
+    assert.equal(state.mcpOAuthStore!.listFamilies('user:stephanie').filter((f) => f.familyId === session.sid).length, 1);
+    const again = await fetch(`http://127.0.0.1:${port}/api/v1/auth/bff/token`, { method: 'POST', headers: { cookie, origin: BASE } });
+    assert.equal(again.status, 200);
+    const second = (await again.json()) as { access_token?: string; refresh_token?: string };
+    assert.equal(second.refresh_token, undefined);
+    const secondSid = JSON.parse(Buffer.from(second.access_token!.split('.')[1]!, 'base64url').toString()) as { sid?: string };
+    assert.equal(secondSid.sid, session.sid);
+    assert.equal(state.mcpOAuthStore!.listFamilies('user:stephanie').filter((f) => f.familyId === session.sid).length, 1, 'a second exchange reuses the session family');
+    const out = await fetch(`http://127.0.0.1:${port}/api/v1/auth/logout`, { method: 'POST', headers: { cookie, origin: BASE } });
+    assert.equal(out.status, 200);
+    assert.equal(state.mcpOAuthStore!.liveFamily(session.sid)?.revoked, true, 'sign-out revokes the token family named by the session');
   });
 });
 

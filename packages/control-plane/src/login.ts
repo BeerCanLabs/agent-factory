@@ -498,8 +498,8 @@ export async function handleLoginRoutes(state: FactoryState, req: http.IncomingM
 
   if (path === '/api/v1/auth/bff/token' && req.method === 'POST') {
     const email = sessionEmail(state, req);
-    if (!email) return json(res, 401, { error: 'unauthorized' }), true;
     const sid = state.sessions?.get(cookieValue(req, SESSION_COOKIE))?.sid;
+    if (!email || !sid) return json(res, 401, { error: 'unauthorized' }), true;
     const idp = sessionIdp(state, req) ?? 'oidc';
     try {
       const { issueSessionBrowserAccessToken } = await import('./mcp-oauth.js');
