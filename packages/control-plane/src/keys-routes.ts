@@ -1,8 +1,17 @@
 import http from 'node:http';
 import type { KeyScopes, Principal, Role } from '@beercanlabs/factory-auth';
 import { ROLES } from '@beercanlabs/factory-auth';
-import { ApiKeyStoreError, publicKeyView, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
+import { ApiKeyStoreError, BREAK_GLASS_OWNER, publicKeyView, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
 import { actorIsAdmin, identify, json, readJson, type FactoryState } from './app.js';
+import { breakGlassSecretWriter } from './recover.js';
+
+/** Vault write failed. The message is fixed so a provider error cannot carry the new plaintext. */
+class BreakGlassVaultError extends Error {
+  constructor() {
+    super('vault_write_failed');
+    this.name = 'BreakGlassVaultError';
+  }
+}
 
 /**
  * S5 (R6, D3, D10, D14, D23): issue, rotate, revoke and list factory API keys.
@@ -129,6 +138,41 @@ export async function handleKeysRoutes(
       return true;
     }
     const body = await readJson(req);
+    if (cur.owner === BREAK_GLASS_OWNER) {
+      const secretId = process.env.FACTORY_BREAK_GLASS_SECRET_ID?.trim() ?? '';
+      if (!secretId) {
+        json(res, 409, { error: 'break_glass_secret_unconfigured', message: 'FACTORY_BREAK_GLASS_SECRET_ID is unset' });
+        return true;
+      }
+      const grace = Number(body.graceSeconds ?? 0);
+      if (Number.isFinite(grace) && grace > 0) {
+        json(res, 400, { error: 'invalid_grace', message: 'the break-glass key is revoked immediately; graceSeconds must be 0' });
+        return true;
+      }
+      const writer = state.writeBreakGlassSecret ?? breakGlassSecretWriter(secretId);
+      try {
+        const out = await state.keys!.rotate(cur.id, {
+          graceSeconds: 0,
+          by: c.principal.actor,
+          beforeCommit: async (plaintext) => {
+            try {
+              await writer(plaintext);
+            } catch {
+              throw new BreakGlassVaultError();
+            }
+          },
+        });
+        ledger(state, 'BREAK_GLASS_ROTATED', c, out.record);
+        json(res, 200, { key: publicKeyView(out.record), secret: out.plaintext });
+      } catch (err) {
+        if (err instanceof BreakGlassVaultError) {
+          json(res, 502, { error: 'vault_write_failed' });
+          return true;
+        }
+        storeError(res, err);
+      }
+      return true;
+    }
     try {
       const out = await state.keys!.rotate(cur.id, { graceSeconds: Number(body.graceSeconds ?? 0), by: c.principal.actor });
       ledger(state, 'KEY_ROTATED', c, out.record);

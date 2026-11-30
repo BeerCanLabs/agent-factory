@@ -279,6 +279,20 @@ describe('S5: factory API keys (#357)', { concurrency: false }, () => {
 
   const bearer = (k: string) => ({ authorization: `Bearer ${k}` });
 
+  async function withBreakGlassVault(write: (plaintext: string) => Promise<void>, fn: () => Promise<void>) {
+    const prev = process.env.FACTORY_BREAK_GLASS_SECRET_ID;
+    const prevWriter = state.writeBreakGlassSecret;
+    process.env.FACTORY_BREAK_GLASS_SECRET_ID = 'factory/test/BREAK_GLASS_KEY';
+    state.writeBreakGlassSecret = write;
+    try {
+      await fn();
+    } finally {
+      state.writeBreakGlassSecret = prevWriter;
+      if (prev === undefined) delete process.env.FACTORY_BREAK_GLASS_SECRET_ID;
+      else process.env.FACTORY_BREAK_GLASS_SECRET_ID = prev;
+    }
+  }
+
   it('AC1: an admin-minted non-expiring tesla key for Stephanie converses with higgins while granted, 403 after the grant is revoked, 401 once the key is revoked', async () => {
     await principals.create({ id: 'user:stephanie', displayName: 'Stephanie', emails: ['stephanie@example.com'], by: 'user:admin' });
     const g = await grants.grant({ subject: 'user:stephanie', scope: { kind: 'agent', id: 'higgins' }, role: 'member', by: 'user:admin', granterIsAdmin: true });
@@ -367,7 +381,9 @@ describe('S5: factory API keys (#357)', { concurrency: false }, () => {
     assert.equal((await call('GET', '/api/v1/whoami', { token: TOKENS.alice })).body.breakGlassAlert, true);
     assert.equal((await call('GET', '/api/v1/setup/status', { token: TOKENS.alice })).body.breakGlassAlert, true);
     await new Promise((r) => setTimeout(r, 5));
-    assert.equal((await call('POST', `/api/v1/keys/${bg.body.key.id}/rotate`, { token: TOKENS.admin, body: {} })).status, 200);
+    await withBreakGlassVault(async () => {}, async () => {
+      assert.equal((await call('POST', `/api/v1/keys/${bg.body.key.id}/rotate`, { token: TOKENS.admin, body: {} })).status, 200);
+    });
     assert.equal((await call('GET', '/api/v1/whoami', { token: TOKENS.alice })).body.breakGlassAlert, false);
 
     const idp = { providers: [{ id: 'google', clientId: 'cid', clientSecretRef: 'factory/prod/GOOGLE_OAUTH', allowedDomains: ['sackrider.org'] }] };
@@ -377,5 +393,95 @@ describe('S5: factory API keys (#357)', { concurrency: false }, () => {
     const st = await call('GET', '/api/v1/setup/status', { token: TOKENS.alice });
     assert.equal(st.body.setupComplete, true);
     assert.deepEqual(st.body.providers, ['google']);
+  });
+
+  it('#606 AC1: rotating the break-glass key writes the new secret, then revokes the old one, and clears the banner', async () => {
+    const bg = await call('POST', '/api/v1/keys', { token: TOKENS.admin, body: { owner: 'service:break-glass', roles: ['admin'] } });
+    assert.equal(bg.status, 201, JSON.stringify(bg.body));
+    assert.equal((await call('GET', '/api/v1/agents', { headers: bearer(bg.body.secret) })).status, 200);
+    await new Promise((r) => setTimeout(r, 30));
+    const written: string[] = [];
+    let oldStillVerified = false;
+    await withBreakGlassVault(async (plaintext) => {
+      oldStillVerified = state.keys!.verify(bg.body.secret)?.id === bg.body.key.id;
+      written.push(plaintext);
+    }, async () => {
+      const rot = await call('POST', `/api/v1/keys/${bg.body.key.id}/rotate`, { token: TOKENS.admin, body: {} });
+      assert.equal(rot.status, 200, JSON.stringify(rot.body));
+      assert.equal(written.length, 1);
+      assert.equal(rot.body.secret, written[0]);
+      assert.notEqual(rot.body.secret, bg.body.secret);
+      assert.equal((await call('GET', '/api/v1/whoami', { headers: bearer(bg.body.secret) })).status, 401);
+      assert.equal((await call('GET', '/api/v1/whoami', { token: TOKENS.alice })).body.breakGlassAlert, false);
+      const rows = JSON.stringify(ledger.query());
+      assert.ok(rows.includes(`BREAK_GLASS_ROTATED:${bg.body.key.id}`));
+      assert.ok(!rows.includes(rot.body.secret), 'the new key is not ledgered');
+      assert.equal((await call('GET', '/api/v1/whoami', { headers: bearer(rot.body.secret) })).status, 200);
+      const grace = await call('POST', `/api/v1/keys/${bg.body.key.id}/rotate`, { token: TOKENS.admin, body: { graceSeconds: 60 } });
+      assert.equal(grace.status, 400);
+      assert.equal(grace.body.error, 'invalid_grace');
+      assert.equal((await call('GET', '/api/v1/whoami', { headers: bearer(rot.body.secret) })).status, 200, 'a refused grace does not revoke');
+    });
+    assert.equal(oldStillVerified, true, 'the old key still verifies during the vault write');
+  });
+
+  it('#606 AC2: a failed vault write leaves the old break-glass key active and issues nothing', async () => {
+    const bg = await call('POST', '/api/v1/keys', { token: TOKENS.admin, body: { owner: 'service:break-glass', roles: ['admin'] } });
+    assert.equal(bg.status, 201, JSON.stringify(bg.body));
+    let attempts = 0;
+    await withBreakGlassVault(async (plaintext) => {
+      attempts += 1;
+      throw new Error(`denied ${plaintext}`);
+    }, async () => {
+      const rot = await call('POST', `/api/v1/keys/${bg.body.key.id}/rotate`, { token: TOKENS.admin, body: {} });
+      assert.equal(rot.status, 502);
+      assert.equal(rot.body.error, 'vault_write_failed');
+      assert.equal(rot.body.secret, undefined);
+      assert.ok(!JSON.stringify(rot.body).includes('fk_'), JSON.stringify(rot.body));
+    });
+    assert.equal(attempts, 1);
+    assert.equal((await call('GET', '/api/v1/whoami', { headers: bearer(bg.body.secret) })).status, 200);
+    assert.ok(!ledger.query().some((e) => e.action === `BREAK_GLASS_ROTATED:${bg.body.key.id}`));
+  });
+
+  it('#606 AC3: an unset FACTORY_BREAK_GLASS_SECRET_ID refuses break-glass rotation', async () => {
+    const bg = await call('POST', '/api/v1/keys', { token: TOKENS.admin, body: { owner: 'service:break-glass', roles: ['admin'] } });
+    assert.equal(bg.status, 201, JSON.stringify(bg.body));
+    const prev = process.env.FACTORY_BREAK_GLASS_SECRET_ID;
+    const prevWriter = state.writeBreakGlassSecret;
+    delete process.env.FACTORY_BREAK_GLASS_SECRET_ID;
+    let called = false;
+    state.writeBreakGlassSecret = async () => {
+      called = true;
+    };
+    try {
+      const rot = await call('POST', `/api/v1/keys/${bg.body.key.id}/rotate`, { token: TOKENS.admin, body: {} });
+      assert.equal(rot.status, 409);
+      assert.equal(rot.body.error, 'break_glass_secret_unconfigured');
+      assert.equal(rot.body.secret, undefined);
+    } finally {
+      state.writeBreakGlassSecret = prevWriter;
+      if (prev === undefined) delete process.env.FACTORY_BREAK_GLASS_SECRET_ID;
+      else process.env.FACTORY_BREAK_GLASS_SECRET_ID = prev;
+    }
+    assert.equal(called, false);
+    assert.equal((await call('GET', '/api/v1/whoami', { headers: bearer(bg.body.secret) })).status, 200);
+    assert.ok(!ledger.query().some((e) => e.action === `BREAK_GLASS_ROTATED:${bg.body.key.id}`));
+  });
+
+  it('#606 AC4: rotating any other key does not write the break-glass secret', async () => {
+    let called = false;
+    await withBreakGlassVault(async () => {
+      called = true;
+    }, async () => {
+      const minted = await call('POST', '/api/v1/keys', { token: TOKENS.alice, body: { deviceFamily: 'bg-other' } });
+      assert.equal(minted.status, 201, JSON.stringify(minted.body));
+      const rot = await call('POST', `/api/v1/keys/${minted.body.key.id}/rotate`, { token: TOKENS.alice, body: { graceSeconds: 0 } });
+      assert.equal(rot.status, 200, JSON.stringify(rot.body));
+      assert.equal(rot.body.key.id, minted.body.key.id);
+      assert.ok(ledger.query().some((e) => e.action === `KEY_ROTATED:${minted.body.key.id}`));
+      assert.ok(!ledger.query().some((e) => e.action === `BREAK_GLASS_ROTATED:${minted.body.key.id}`));
+    });
+    assert.equal(called, false);
   });
 });

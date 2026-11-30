@@ -215,6 +215,12 @@ export type FactoryState = {
   auth: AuthProvider;
   /** S5: factory API keys (`fk_`), verified before routing on /api/v1 and /mcp. */
   keys?: ApiKeyStore;
+  /**
+   * #606: writes the new `service:break-glass` plaintext before the old key is revoked. Production uses
+   * `breakGlassSecretWriter` (the same `PutSecretValue` path as `--reseed-break-glass`). Tests inject a fake.
+   * Never log the argument.
+   */
+  writeBreakGlassSecret?: (plaintext: string) => Promise<void>;
   /** S6: trusted identity providers for this deployment (a setup value, D16). */
   idpConfig?: IdpConfigStore;
   /** S12 / D-4: server-backed browser sessions. Durable when the process opened a document backend. */

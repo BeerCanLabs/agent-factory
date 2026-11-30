@@ -118,6 +118,14 @@ resource "aws_iam_role_policy" "control_plane" {
         Resource = concat(local.keymaster_grant_arns, local.keymaster_app_arns)
       },
       {
+        # #606: rotating service:break-glass writes that one existing secret (PutSecretValue only, no CreateSecret).
+        # Applied by ops after merge; until then the control plane refuses the rotation (409) when the id is unset.
+        Sid      = "BreakGlassKeyWrite"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:PutSecretValue"]
+        Resource = "${local.secret_arn}/BREAK_GLASS_KEY-??????"
+      },
+      {
         # K5: owners supply an agent's static secrets through the Keymaster (write-only). Gatekeeper-held provider
         # keys stay unreadable: NeverReadProviderKeys below denies reading them.
         Sid      = "KeymasterAgentSecrets"

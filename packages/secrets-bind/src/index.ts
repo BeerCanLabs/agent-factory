@@ -225,6 +225,29 @@ const isCurrent = (stages: Record<string, string[]> | undefined): boolean =>
   Object.values(stages ?? {}).some((s) => s.includes('AWSCURRENT'));
 
 /**
+ * Replace the current value of an existing secret (`PutSecretValue` only). A missing secret fails and is not created,
+ * so a caller that may write one named entry does not also need `CreateSecret`. The value is never logged.
+ * K6: the call goes through the SDK client in-process.
+ */
+export async function putExistingSecretValue(
+  secretId: string,
+  value: string,
+  client?: SecretsManagerSend,
+  options?: { timeoutMs?: number },
+): Promise<void> {
+  const id = secretId.trim();
+  if (!id) throw new Error('secret id is empty');
+  const timeoutMs = options?.timeoutMs ?? SECRET_CALL_TIMEOUT_MS;
+  let ownClient: SecretsManagerSend | undefined;
+  const sm = (): SecretsManagerSend => client ?? (ownClient ??= new SecretsManagerClient({}) as SecretsManagerSend);
+  await withTimeout(
+    timeoutMs,
+    (signal) => sm().send(new PutSecretValueCommand({ SecretId: id, SecretString: value }), { abortSignal: signal }),
+    'Secrets Manager call',
+  );
+}
+
+/**
  * Secrets Manager under a name prefix (e.g. `factory/prod/`). The same prefix the ECS task
  * definition's `secrets` block reads from, so pre-flight checks exactly what the task will receive.
  * K6: calls go through the SDK client in-process; no process is started per call.

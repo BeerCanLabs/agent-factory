@@ -1241,6 +1241,11 @@ const ApiKeyCreateBodySchema: JsonSchemaObject = jsonSchema.object({
 
 const ApiKeyRotateBodySchema: JsonSchemaObject = jsonSchema.object({
   expiresAt: jsonSchema.string({ description: 'Updated ISO-8601 expiration timestamp' }),
+  graceSeconds: jsonSchema.integer({
+    minimum: 0,
+    maximum: 604800,
+    description: 'Seconds the previous secret keeps working. The break-glass key is revoked immediately; a positive value is refused (400 invalid_grace).',
+  }),
 });
 
 const IdpSetupBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -2075,13 +2080,13 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/keys/:id/rotate",
     summary: "Rotate API key",
-    description: "Rotate API key (S5)",
+    description: "Rotate an API key (S5). For service:break-glass, the new plaintext is written to FACTORY_BREAK_GLASS_SECRET_ID (PutSecretValue only, the same writer as --reseed-break-glass) and only then is the old key revoked. BREAK_GLASS_ROTATED is ledgered with no value and the break-glass banner clears. 409 break_glass_secret_unconfigured when that id is unset. 502 vault_write_failed leaves the old key active and issues nothing. Other keys are unchanged (#606).",
     staff: "bouncer",
     mcpExposure: "console-or-cli-only",
     exception: "keys-self-rotate",
     requestBodySchema: ApiKeyRotateBodySchema,
     responseSchema: ApiKeyRecordResponseSchema,
-    statusCodes: [200],
+    statusCodes: [200, 400, 409, 502],
   },
   {
     operationId: "revoke_api_key",

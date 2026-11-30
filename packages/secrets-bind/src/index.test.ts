@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { awsSecretsManagerProvider, bindSecrets, envProvider, fileProvider, httpProvider, runBounded, type SecretsManagerSend } from './index.js';
+import { awsSecretsManagerProvider, bindSecrets, envProvider, fileProvider, httpProvider, putExistingSecretValue, runBounded, type SecretsManagerSend } from './index.js';
 
 // K6: a stand-in for SecretsManagerClient that records each command's class name and input and answers from `answer`.
 type Recorded = { name: string; input: Record<string, any> };
@@ -139,6 +139,22 @@ describe('bindSecrets', () => {
     assert.deepEqual(calls[0].input.Filters, [{ Key: 'name', Values: ['factory/prod/'] }]);
     assert.equal(calls[1].input.NextToken, 'page-2');
     assert.ok(!calls.some((c) => c.name === 'GetSecretValueCommand'), 'metadata only');
+  });
+
+  it('K6: putExistingSecretValue is PutSecretValue only and does not create a missing secret', async () => {
+    const value = 'fk_break-glass-plaintext';
+    const { client, calls } = fakeSecrets(() => ({}));
+    await putExistingSecretValue('factory/prod/BREAK_GLASS_KEY', value, client);
+    assert.deepEqual(calls.map((c) => c.name), ['PutSecretValueCommand']);
+    assert.equal(calls[0].input.SecretId, 'factory/prod/BREAK_GLASS_KEY');
+    assert.equal(calls[0].input.SecretString, value);
+    assert.equal(JSON.stringify({ ...calls[0].input, SecretString: undefined }).includes(value), false);
+    const missing = fakeSecrets(() => {
+      throw notFound();
+    });
+    await assert.rejects(putExistingSecretValue('factory/prod/BREAK_GLASS_KEY', value, missing.client), (err: Error) => err.name === 'ResourceNotFoundException');
+    assert.deepEqual(missing.calls.map((c) => c.name), ['PutSecretValueCommand']);
+    await assert.rejects(putExistingSecretValue('  ', value, client), /secret id is empty/);
   });
 
   it('K6: writes AWS secrets with PutSecretValue, creating the secret when it does not exist yet', async () => {
