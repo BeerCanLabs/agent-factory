@@ -325,6 +325,17 @@ stays on the issuer origin (`auth.<domain>`) and is never an API credential. (Ph
 `/api/v1/*` only while the neck still shares a host with the console during migration; once `api.` and `factory.` are
 split, the cookie must not be accepted on the neck.)
 
+**Console BFF (#597), off unless `FACTORY_CONSOLE_BEARER=1`.** The console server runs authorization code + PKCE as the
+seeded first-party client `factory-console` (`GET /authorize`, `POST /token`, `POST /revoke`, already in the operation
+contract and the generated OpenAPI and MCP schema). It stores the refresh token in process memory, keyed by an
+HttpOnly, Secure, SameSite=Lax cookie `factory_bff` on the console origin. The browser receives no access token and no
+refresh token. While the flag is on, `/api/v1/*` is proxied with `Authorization: Bearer` and `factory_session` is not
+forwarded. An access token within 60 seconds of expiry is refreshed once; `invalid_grant` clears the BFF session and
+sends the browser back to sign-in. Sign-out revokes that refresh family at `/revoke` and clears the cookie. With the
+flag unset, the console forwards the caller exactly as before. This is not the Overworld shared-session exchange
+(#623): that exchange keeps the refresh token in the authorization-server store and does not return it. Turning the
+flag on is an operator step. The in-memory map is local to one console process. The token holder is the library in this change; the console server uses it when the stacked change lands.
+
 ### 5.4 Removed credential paths
 `Cf-Access-Jwt-Assertion` (credential 4), `FACTORY_TOKEN` (credential 2a), external `FACTORY_OIDC_*` bearer
 (credential 2b — re-introduced only as an *IdP behind the login page*), non-expiring person `fk_` keys.
@@ -385,7 +396,7 @@ days.
 
 **Phase 2 — Any-origin consoles and device flow (≈1 week).**
 - CORS from client registry; `resource=…/api` audience allowed for browser clients.
-- First-party console switched to Bearer tokens (BFF on its own origin).
+- First-party console switched to Bearer tokens (BFF on its own origin). Implemented behind `FACTORY_CONSOLE_BEARER=1` (#597); the flag ships off.
 - Device authorization endpoint + `/device` approval page (with act-as for admins, ledgered).
 - CLI issues tokens (loopback + `--device`) instead of `cli` `fk_` keys.
 - Proof: a demo console on `mygarrison.dalesackrider.com` signs in via the front door and lists agents.
