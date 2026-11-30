@@ -568,6 +568,72 @@ describe('S2b: Agent types (personal vs team) and ownership model (#352)', { con
     assert.equal(badKind.body.error, 'invalid_kind');
   });
 
+  it('a cloudflare explicit owner is the signed-in user, and re-registration keeps that owner (#440 review)', async () => {
+    const created = await call(
+      'POST',
+      '/api/v1/registry/agents',
+      {
+        repo: 'https://github.com/BeerCanLabs/SM-rosie-alias',
+        commit: SHA,
+        kind: 'team',
+        accountableLead: 'user:sarah',
+        cartridge: { id: 'rosie-alias', name: 'Rosie Alias', memory: { archetype: 'team-member' } },
+      },
+      TOKENS.admin,
+    );
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+
+    const put = await call(
+      'PUT',
+      '/api/v1/agents/rosie-alias/owners',
+      { owners: ['cloudflare:sarah@sackrider.org'] },
+      TOKENS.admin,
+    );
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+    assert.deepEqual(state.configs!.current('rosie-alias')?.owners, ['user:sarah']);
+    assert.equal(explicitOwnerOf(state, 'rosie-alias'), 'user:sarah');
+    assert.deepEqual(ownersOf(state, 'rosie-alias'), [], 'the explicit owner is not a content-owner');
+
+    const who = await call('GET', '/api/v1/whoami', undefined, TOKENS.sarah);
+    assert.equal(who.status, 200, JSON.stringify(who.body));
+    const sarahPrivs: string[] = who.body.privileges?.agents?.['rosie-alias'] ?? [];
+    assert.ok(sarahPrivs.includes('agents.settings.set'), `owner privileges missing: ${JSON.stringify(who.body.privileges)}`);
+    const geordi = await call('GET', '/api/v1/whoami', undefined, TOKENS.geordi);
+    const geordiPrivs: string[] = geordi.body.privileges?.agents?.['rosie-alias'] ?? [];
+    assert.equal(geordiPrivs.includes('agents.settings.set'), false);
+
+    const kept = await call(
+      'POST',
+      '/api/v1/registry/agents',
+      {
+        repo: 'https://github.com/BeerCanLabs/SM-rosie-alias',
+        commit: SHA,
+        kind: 'team',
+        accountableLead: 'user:sarah',
+        cartridge: { id: 'rosie-alias', name: 'Rosie Alias', memory: { archetype: 'team-member' } },
+      },
+      TOKENS.admin,
+    );
+    assert.equal(kept.status, 201, JSON.stringify(kept.body));
+    assert.equal(explicitOwnerOf(state, 'rosie-alias'), 'user:sarah', 're-registration must keep the explicit owner');
+
+    const cleared = await call(
+      'POST',
+      '/api/v1/registry/agents',
+      {
+        repo: 'https://github.com/BeerCanLabs/SM-rosie-alias',
+        commit: SHA,
+        kind: 'team',
+        accountableLead: 'user:sarah',
+        owners: [],
+        cartridge: { id: 'rosie-alias', name: 'Rosie Alias', memory: { archetype: 'team-member' } },
+      },
+      TOKENS.admin,
+    );
+    assert.equal(cleared.status, 201, JSON.stringify(cleared.body));
+    assert.equal(explicitOwnerOf(state, 'rosie-alias'), undefined);
+  });
+
   it('AC4: live GrantStore agentKindLookup wired to state.agents rejects mismatched roles and second content-owner with 409', async () => {
     // Granting content-owner on registered team agent incident-triage (even omitting agentKind) -> 409 agent_kind_conflict
     await assert.rejects(
