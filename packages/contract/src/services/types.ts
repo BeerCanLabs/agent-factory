@@ -58,6 +58,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/gatekeeper/src/egress/gatekeeper-egress.ts',
       'packages/gatekeeper/src/egress/grounding.ts',
       'packages/gatekeeper/src/egress/read-only.ts',
+      'packages/gatekeeper/src/egress/skill-docs.ts',
       'packages/gatekeeper/src/egress/main.ts',
       'packages/gatekeeper/src/buzz-exchange.ts',
       'packages/gatekeeper/src/ingress/arbitration.ts',
