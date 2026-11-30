@@ -1388,12 +1388,23 @@ const OAuthConsentDecisionBodySchema: JsonSchemaObject = jsonSchema.object({
 });
 
 const OAuthTokenBodySchema: JsonSchemaObject = jsonSchema.object({
-  grant_type: jsonSchema.string({ description: 'OAuth 2.1 grant type', enum: ['authorization_code', 'refresh_token'] }),
+  grant_type: jsonSchema.string({
+    description: 'OAuth grant type. token-exchange is accepted only from a private host and is omitted from public AS metadata.',
+    enum: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:token-exchange'],
+  }),
   code: jsonSchema.string({ description: 'Authorization code (for authorization_code grant)' }),
   client_id: jsonSchema.string({ description: 'OAuth client identifier' }),
   redirect_uri: jsonSchema.string({ description: 'Redirect URI passed in authorization request' }),
   code_verifier: jsonSchema.string({ description: 'PKCE code verifier' }),
   refresh_token: jsonSchema.string({ description: 'Rotating refresh token (for refresh_token grant)' }),
+  subject_token: jsonSchema.string({
+    description: 'RFC 8693 subject token: base64url JSON of a SigV4-presigned STS GetCallerIdentity request ({method,url,headers,body})',
+  }),
+  subject_token_type: jsonSchema.string({
+    description: 'RFC 8693 subject token type for workload identity',
+    enum: ['urn:beercanlabs:params:aws:sts-get-caller-identity'],
+  }),
+  resource: jsonSchema.string({ description: 'RFC 8707 resource. Required for token-exchange; a canonical api or mcp audience.' }),
 }, { required: ['grant_type'] });
 
 const OAuthRevokeBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1773,7 +1784,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/token",
     summary: "OAuth 2.1 token endpoint",
-    description: "OAuth 2.1 authorization_code and refresh_token exchange. The first-party console BFF (#597) calls this server-side and keeps the access and refresh tokens off the browser. Generated into OpenAPI and the MCP schema from this contract.",
+    description: "OAuth 2.1 authorization_code and refresh_token exchange. The first-party console BFF (#597) calls this server-side and keeps both tokens off the browser. On a private host, also RFC 8693 token-exchange (FACTORY_WORKLOAD_IDENTITIES), which is not an MCP tool and is not in public metadata.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-token",
@@ -1786,7 +1797,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/auth/oauth/token",
     summary: "OAuth 2.1 token endpoint (API alias)",
-    description: "OAuth 2.1 token endpoint alias",
+    description: "OAuth 2.1 token endpoint alias, including private-network workload-identity token-exchange. Not an MCP tool.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-token",
