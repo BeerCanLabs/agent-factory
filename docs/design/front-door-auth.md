@@ -335,7 +335,7 @@ forwarded. An access token within 60 seconds of expiry is refreshed once; `inval
 sends the browser back to sign-in. Sign-out revokes that refresh family at `/revoke` and clears the cookie. With the
 flag unset, the console forwards the caller exactly as before. This is not the Overworld shared-session exchange
 (#623): that exchange keeps the refresh token in the authorization-server store and does not return it. Turning the
-flag on is an operator step. The in-memory map is local to one console process. The token holder is the library in this change; the console server uses it when the stacked change lands.
+flag on is an operator step. The in-memory map is local to one console process.
 
 ### 5.4 Removed credential paths
 `Cf-Access-Jwt-Assertion` (credential 4), `FACTORY_TOKEN` (credential 2a), external `FACTORY_OIDC_*` bearer
