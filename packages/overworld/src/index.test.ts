@@ -135,20 +135,30 @@ describe('mountOverworld (#620)', () => {
     }
   });
 
-  it('#624 a shell control runs while the render loop is queued', () => {
+  it('#624 a shell click listener runs while a frame is queued and the loop keeps running', () => {
     const h = createMountHarness();
     try {
-      const shell = { clicks: 0, click() { this.clicks += 1; } };
-      const ctrl = mountOverworld(h.canvas);
+      const shell = createEventTargetStub();
+      const seen: { ticks: number; frameStillQueued: boolean }[] = [];
+      let ctrl!: ReturnType<typeof mountOverworld>;
+      shell.addEventListener('click', (event: unknown) => {
+        const click = event as { type?: string; target?: unknown };
+        assert.equal(click.type, 'click');
+        assert.equal(click.target, shell);
+        seen.push({ ticks: ctrl.world.ticks, frameStillQueued: h.scheduled.size === 1 });
+      });
+      ctrl = mountOverworld(h.canvas);
       assert.equal(ctrl.world.ticks, 0);
       assert.equal(h.scheduled.size, 1);
-      shell.click();
-      assert.equal(shell.clicks, 1);
+      shell.emit('click', { type: 'click', target: shell });
+      assert.deepEqual(seen, [{ ticks: 0, frameStillQueued: true }]);
       h.flushFrame();
       assert.ok(ctrl.world.ticks >= 1);
       assert.equal(h.scheduled.size, 1);
-      shell.click();
-      assert.equal(shell.clicks, 2);
+      shell.emit('click', { type: 'click', target: shell });
+      assert.equal(seen.length, 2);
+      assert.ok(seen[1]!.ticks >= 1);
+      assert.equal(seen[1]!.frameStillQueued, true);
       ctrl.destroy();
       assert.equal(h.scheduled.size, 0);
     } finally {
