@@ -146,6 +146,14 @@ On every inbound `kind: 9` event, `gatekeeper-ingress`:
 2. Enforces the closed allowlist (`provider: 'buzz'` in `IdentityLinkStore`): unlinked senders are dropped and never wake agents.
 3. Wakes **only** hosted agents explicitly addressed via `["p", <agent-pubkey>]` or `@<agent-id>` in the message content. Unaddressed room chatter is ignored, and self-echoes are suppressed.
 
+### Direct Messages (DMs)
+
+`gatekeeper-ingress` discovers private NIP-29 DM channels (`kind: 39000` with `["t", "dm"]` and membership notifications `kind: 44100` / `44101`) on each hosted agent's own NIP-42 WebSocket connection:
+
+- **1:1 DMs (`participants <= 2`):** Linked human messages in the DM wake that hosted agent automatically without requiring an `@agent-id` mention or `p` tag, matching Discord DM behavior (`direct: true`, inline reply framing unless replying inside an explicit thread).
+- **Multi-party group DMs (`participants > 2`) & agent turns:** Require explicit `@agent-id` or `["p", <pubkey>]` mentions and enforce `MAX_A2A_HOPS` loop caps.
+- **Closed policy & Bouncer authorization preserved:** Unlinked senders and agents unauthorized for that caller are dropped before waking.
+
 ### `MAX_A2A_HOPS` Loop Cap & Human Preemption (`!stop` / `!pause` / `/stop`)
 
 - **Verified hop tracking:** `gatekeeper-ingress` tracks bot-to-bot hops per `(groupId, threadId)` from verified room history (`max(localHops + 1, declaredHop)`), never trusting an inbound message to lower its hop count. `gatekeeper-egress` also rejects `hop > MAX_A2A_HOPS` with HTTP `429 a2a_hop_cap_exceeded`.
