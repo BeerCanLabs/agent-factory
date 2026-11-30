@@ -338,3 +338,45 @@ test("ignores PENDING reviews and restricts follow-up COMMENTED tallies to trust
   });
   assert.equal(memberFollowup.ok, true);
 });
+
+const SDLC_NO_JURY = `## Review round 1 — PR #10
+
+**Result:** Clean: nothing kept, ready to merge. Send-backs: 0 of 3.
+
+**Reviewer:** rev-bcl · **Coder:** cody-bcl
+
+**Findings:** none, no jury required (the reviewer's pass found nothing to vote on).`;
+
+test("sdlc-reviewer 1.8.0: a no-findings approval passes with no jury", () => {
+  const res = evaluateJurorTally({
+    headSha: HEAD_A,
+    reviews: [{ id: 40, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-30T11:00:00Z", body: SDLC_NO_JURY }],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.source, "sdlc-reviewer-no-jury");
+  assert.match(res.summary, /no jury required/);
+});
+
+test("the no-jury line never passes beside a findings table or a juror list, on an old head, or from the PR author", () => {
+  const withTable = `${SDLC_NO_JURY}\n\n| ID | Severity | Where | Finding | Votes | Decision |\n|---|---|---|---|---|---|`;
+  assert.equal(parseJurorTally(withTable).valid, false);
+  const withJurors = `**Jurors:** juror-1 (a), juror-2 (b), juror-3 (c)\n${SDLC_NO_JURY}`;
+  assert.equal(parseJurorTally(withJurors).valid, false);
+  assert.equal(parseJurorTally("Findings: none, no jury required").valid, false);
+  const stale = evaluateJurorTally({
+    headSha: HEAD_B,
+    reviews: [{ id: 41, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-30T11:00:00Z", body: SDLC_NO_JURY }],
+  });
+  assert.equal(stale.ok, false);
+  const own = evaluateJurorTally({
+    headSha: HEAD_A,
+    prAuthor: "reviewer",
+    reviews: [{ id: 42, ...REVIEWER, state: "APPROVED", commit_id: HEAD_A, submitted_at: "2026-11-30T11:00:00Z", body: SDLC_NO_JURY }],
+  });
+  assert.equal(own.ok, false);
+});
+
+test("a 2-ballot sdlc-reviewer table (a juror shown as —) still fails", () => {
+  const twoOfThree = `**Jurors:** juror-1 (gpt-oss-20b), juror-2 (grok-4.7-grok-sub), juror-3 (claude-haiku-5-5)\n\n| ID | Severity | Where | Finding | Votes | Decision |\n|---|---|---|---|---|---|\n| F1 | bug | \`a.ts:1\` | x | juror-1 (gpt-oss-20b): drop<br>juror-2 (grok-4.7-grok-sub): drop<br>juror-3 (claude-haiku-5-5): — | dropped (0/3) |`;
+  assert.equal(parseJurorTally(twoOfThree).valid, false);
+});
