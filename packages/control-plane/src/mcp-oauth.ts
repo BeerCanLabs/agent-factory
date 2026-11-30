@@ -47,6 +47,11 @@ export type McpOAuthClientRecord = {
   firstParty?: boolean;
   /** Admin-set. Authorize and token refuse a blocked client, and its refresh families are revoked. */
   blocked?: boolean;
+  /**
+   * Set only by `ensureFirstPartyHeads` (the `FACTORY_FACTORY_ORIGIN` seed).
+   * Admin delete refuses these heads. A later registration cannot clear the flag.
+   */
+  seededFromOrigin?: boolean;
 };
 
 export type McpOAuthConsentRecord = {
@@ -375,6 +380,7 @@ export class McpOAuthStore {
         next.firstParty = existing?.firstParty === true;
         next.blocked = existing?.blocked === true;
       }
+      if (existing?.seededFromOrigin) next.seededFromOrigin = true;
       this.clientsById.set(client.clientId, next);
       return structuredClone(next);
     });
@@ -411,6 +417,7 @@ export class McpOAuthStore {
         tokenEndpointAuthMethod: 'none',
         createdAt: existing?.createdAt ?? this.now().toISOString(),
         ...(existing?.isCimd ? { isCimd: true, clientUri: existing.clientUri } : {}),
+        ...(existing?.seededFromOrigin ? { seededFromOrigin: true } : {}),
         firstParty,
         blocked,
       };
@@ -418,6 +425,27 @@ export class McpOAuthStore {
       const families = blocked && existing?.blocked !== true ? this.markFamilies((r) => r.clientId === input.clientId) : [];
       return { record: structuredClone(record), families };
     });
+  }
+
+  /**
+   * Remove a registered client, every consent for it, and every refresh-token row for it.
+   * The caller records the returned families in the revocation set so outstanding access tokens fail.
+   * A head seeded from `FACTORY_FACTORY_ORIGIN` is refused.
+   */
+  async deleteClient(clientId: string): Promise<{ families: FamilyRevocation[] }> {
+    const removed = await this.change('admin', () => {
+      const existing = this.clientsById.get(clientId);
+      if (!existing) throw new Error('not_found');
+      if (existing.seededFromOrigin === true) throw new Error('first_party_seeded');
+      this.clientsById.delete(clientId);
+      for (const [principalId, userMap] of this.consentsByPrincipal) {
+        if (!userMap.delete(clientId)) continue;
+        if (userMap.size === 0) this.consentsByPrincipal.delete(principalId);
+      }
+      return { families: this.removeFamilies((r) => r.clientId === clientId) };
+    });
+    this.dropEphemeral(clientId);
+    return removed;
   }
 
   /** Flag Console, Garrison, Web Chat, and Connect as first-party for one factory origin. */
@@ -445,6 +473,7 @@ export class McpOAuthStore {
           createdAt: existing?.createdAt ?? this.now().toISOString(),
           firstParty: true,
           blocked: existing?.blocked === true,
+          seededFromOrigin: true,
         });
       }
     });
@@ -746,6 +775,29 @@ export class McpOAuthStore {
     return this.change(by, () => this.markFamilies(match));
   }
 
+  /** Caller holds the write lock. Deletes matching refresh rows and returns their family and anchor key ids. */
+  private removeFamilies(match: (r: McpOAuthRefreshTokenRecord) => boolean): FamilyRevocation[] {
+    const byFamily = new Map<string, string[]>();
+    for (const [hash, r] of this.refreshTokensByHash) {
+      if (!match(r)) continue;
+      const keys = byFamily.get(r.familyId) ?? [];
+      if (r.keyId && !keys.includes(r.keyId)) keys.push(r.keyId);
+      byFamily.set(r.familyId, keys);
+      this.refreshTokensByHash.delete(hash);
+    }
+    return [...byFamily.entries()].map(([familyId, keyIds]) => ({ familyId, keyIds }));
+  }
+
+  /** Pending codes and authorize requests are memory-only. Drop them once the client row is gone. */
+  private dropEphemeral(clientId: string): void {
+    for (const [nonce, pending] of this.pendingRequests) {
+      if (pending.clientId === clientId) this.pendingRequests.delete(nonce);
+    }
+    for (const [code, pending] of this.pendingCodes) {
+      if (pending.clientId === clientId) this.pendingCodes.delete(code);
+    }
+  }
+
   /** Caller holds the write lock. Marks matching families revoked and returns their anchor key ids. */
   private markFamilies(match: (r: McpOAuthRefreshTokenRecord) => boolean): FamilyRevocation[] {
     const byFamily = new Map<string, string[]>();
@@ -907,6 +959,9 @@ export async function handleMcpOAuthRoutes(
   }
   if (path === '/api/v1/oauth/clients' && (req.method === 'PUT' || req.method === 'PATCH')) {
     return handleClientAdminPut(state, req, res, req.method === 'PATCH');
+  }
+  if (path === '/api/v1/oauth/clients' && req.method === 'DELETE') {
+    return handleClientAdminDelete(state, req, res);
   }
 
   return false;
@@ -2164,6 +2219,48 @@ async function handleClientAdminPut(
   return json(res, 200, {
     client: oauthClientAdminView(record),
   }), true;
+}
+
+async function handleClientAdminDelete(
+  state: FactoryState,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<boolean> {
+  const admin = await requireOAuthClientAdmin(state, req, res);
+  if (!admin) return true;
+  const clientId = new URL(req.url ?? '/', 'http://x').searchParams.get('clientId')?.trim() ?? '';
+  if (!clientId || clientId.length > 300) {
+    return json(res, 400, { error: 'invalid_client', message: 'clientId is required' }), true;
+  }
+  const store = state.mcpOAuthStore!;
+  try {
+    await store.reload();
+  } catch {
+    return json(res, 503, { error: 'auth_store_unavailable', message: 'OAuth store could not be read' }), true;
+  }
+  let removed: { families: FamilyRevocation[] };
+  try {
+    removed = await store.deleteClient(clientId);
+  } catch (err) {
+    const code = err instanceof Error ? err.message : '';
+    if (code === 'not_found') {
+      return json(res, 404, { error: 'not_found', message: 'OAuth client not found' }), true;
+    }
+    if (code === 'first_party_seeded') {
+      return json(res, 409, { error: 'first_party_seeded', message: 'A client seeded from FACTORY_FACTORY_ORIGIN cannot be deleted' }), true;
+    }
+    throw err;
+  }
+  if (removed.families.length > 0) await applyFamilyRevocation(state, removed.families, 'client-deleted');
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: 'control-plane',
+    type: 'action',
+    action: `OAUTH_CLIENT_DELETED:${clientId}`,
+    actor: admin.actor,
+    subject: clientId,
+  });
+  return json(res, 200, { deleted: true }), true;
 }
 
 async function handleConsentDelete(
