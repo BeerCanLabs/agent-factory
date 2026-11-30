@@ -4,8 +4,13 @@ import {
   ListTaskDefinitionsCommand,
   DeregisterTaskDefinitionCommand,
 } from "@aws-sdk/client-ecs";
+import { CloudWatchLogsClient, GetLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
 import { SecretsManagerClient, DescribeSecretCommand } from "@aws-sdk/client-secrets-manager";
+import { RunLogsUnavailableError, type RunLogPage } from "../runtime.js";
 import { agentContainerSecrets } from "./gatekeeper-held.js";
+
+/** Container name in the agent task definition. The awslogs stream is `agent-<agentId>/<this>/<taskId>`. */
+export const AGENT_CONTAINER_NAME = "agent-container";
 
 const ecsClient = new ECSClient({});
 const smClient = new SecretsManagerClient({});
@@ -94,7 +99,7 @@ export async function registerAgentTaskDefinition(
     executionRoleArn: execRoleArn,
     containerDefinitions: [
       {
-        name: `agent-container`,
+        name: AGENT_CONTAINER_NAME,
         image: imageUri,
         essential: true,
         secrets: resolvedSecrets,
@@ -163,4 +168,64 @@ export async function deregisterAgentTaskDefinitions(
   } while (nextToken);
 
   return deregistered;
+}
+
+type LogsSend = { send(command: GetLogEventsCommand): Promise<{ events?: Array<{ timestamp?: number; message?: string }>; nextForwardToken?: string }> };
+
+/** Last path segment of an ECS task ARN (`.../task/<cluster>/<id>` or a bare task id). */
+export function taskIdFromHandle(taskHandle: string): string {
+  const id = taskHandle.split("/").filter(Boolean).pop() ?? "";
+  if (!id || id.includes(":") || id.includes("..")) throw new RunLogsUnavailableError();
+  return id;
+}
+
+/** CloudWatch stream the awslogs driver opens for one agent task: `agent-<agentId>/<container>/<taskId>`. */
+export function agentLogStreamName(agentId: string, taskHandle: string, containerName = AGENT_CONTAINER_NAME): string {
+  if (!agentId || agentId.includes("/") || agentId.includes("..") || containerName.includes("/")) throw new RunLogsUnavailableError();
+  return `agent-${agentId}/${containerName}/${taskIdFromHandle(taskHandle)}`;
+}
+
+function awsErrorName(err: unknown): string {
+  return err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
+}
+
+/**
+ * GAP-318: one page of an agent task's container logs, oldest first.
+ * `AccessDenied` and every other CloudWatch failure throw {@link RunLogsUnavailableError} with no ARN in the message.
+ * A stream that does not exist yet is an empty page, not an error.
+ */
+export async function readAgentRunLogs(
+  agentId: string,
+  taskHandle: string,
+  opts: { cursor?: string; limit: number },
+  deps?: { client?: LogsSend; logGroup?: string },
+): Promise<RunLogPage> {
+  const logGroup = deps?.logGroup ?? process.env.FACTORY_LOG_GROUP;
+  if (!logGroup) throw new RunLogsUnavailableError();
+  const logStreamName = agentLogStreamName(agentId, taskHandle);
+  const client = deps?.client ?? new CloudWatchLogsClient({});
+  let out: { events?: Array<{ timestamp?: number; message?: string }>; nextForwardToken?: string };
+  try {
+    out = await client.send(new GetLogEventsCommand({
+      logGroupName: logGroup,
+      logStreamName,
+      limit: opts.limit,
+      startFromHead: true,
+      ...(opts.cursor ? { nextToken: opts.cursor } : {}),
+    }));
+  } catch (err) {
+    if (awsErrorName(err) === "ResourceNotFoundException") return { lines: [] };
+    throw new RunLogsUnavailableError();
+  }
+  const lines = (out.events ?? [])
+    .map((event, index) => ({
+      index,
+      ts: new Date(event.timestamp ?? 0).toISOString(),
+      message: typeof event.message === "string" ? event.message : "",
+    }))
+    .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.index - b.index))
+    .map(({ ts, message }) => ({ ts, message }));
+  const next = typeof out.nextForwardToken === "string" ? out.nextForwardToken : undefined;
+  const nextCursor = next && next !== opts.cursor && lines.length >= opts.limit ? next : undefined;
+  return { lines, ...(nextCursor ? { nextCursor } : {}) };
 }

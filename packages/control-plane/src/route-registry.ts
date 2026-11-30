@@ -394,6 +394,16 @@ const RunRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   state: jsonSchema.string({ description: 'Run state' }),
 });
 
+const RunLogLineSchema: JsonSchemaObject = jsonSchema.object({
+  ts: jsonSchema.string({ description: 'Line timestamp, ISO-8601' }),
+  message: jsonSchema.string({ description: 'Log line. A secret or run token bound to the run is replaced with [REDACTED].' }),
+}, { required: ['ts', 'message'] });
+
+const RunLogsResponseSchema: JsonSchemaObject = jsonSchema.object({
+  lines: jsonSchema.array(RunLogLineSchema, { description: 'Container log lines, oldest first' }),
+  nextCursor: jsonSchema.string({ description: 'Opaque cursor for the next page. Absent when this page is the last.' }),
+}, { required: ['lines'] });
+
 const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Schedule identifier' }),
   agentId: jsonSchema.string({ description: 'Target agent ID' }),
@@ -1474,6 +1484,11 @@ const RunsQuerySchema: JsonSchemaObject = jsonSchema.object({
   active: jsonSchema.boolean({ description: 'Filter only active (non-terminal) runs' }),
   limit: jsonSchema.integer({ description: 'Max runs to return (1-1000)', minimum: 1, maximum: 1000 }),
   offset: jsonSchema.integer({ description: 'Pagination offset', minimum: 0 }),
+});
+
+const RunLogsQuerySchema: JsonSchemaObject = jsonSchema.object({
+  limit: jsonSchema.integer({ description: 'Max lines to return. Defaults to 200 and is capped at 1000.', minimum: 1, maximum: 1000, default: 200 }),
+  cursor: jsonSchema.string({ description: 'Opaque cursor from a previous page' }),
 });
 
 const AuthzCheckQuerySchema: JsonSchemaObject = jsonSchema.object({
@@ -3181,6 +3196,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     inCoreToolset: true,
     privilege: "runs.read",
     responseSchema: RunRecordResponseSchema,
+  },
+  {
+    operationId: "get_run_logs",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/logs",
+    summary: "Read one run's container logs",
+    description: "Container log lines for one run, oldest first. limit defaults to 200 and is capped at 1000. A provider that cannot read logs answers 501 logs_unsupported. A denied cloud read answers 502 logs_unavailable and does not echo an ARN. Secrets and run tokens in a line are replaced with [REDACTED].",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "runs",
+    mcpToolName: "get_run_logs",
+    privilege: "runs.read",
+    querySchema: RunLogsQuerySchema,
+    responseSchema: RunLogsResponseSchema,
+    statusCodes: [200, 404, 501, 502],
   },
   {
     operationId: "cancel_run",
