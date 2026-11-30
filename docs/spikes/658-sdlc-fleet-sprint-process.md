@@ -187,7 +187,7 @@ sprint:
 
 Field notes #659 needs:
 
-- **`cadence.length`.** `hours` with a count that divides 24 (1, 2, 3, 4, 6, 8, 12, 24) tiles the day from `start.time`. Any other hour count requires `boundaries`. `days` with `count: 1` is daily at `start.time`. Exactly 7 days requires `start.weekday`. Any other day count, including 14, requires `start.date` as the first boundary, because a weekday does not say which week a two-week sprint starts on.
+- **`cadence.length`.** `hours` with a count that divides 24 (1, 2, 3, 4, 6, 8, 12, 24) tiles the day from `start.time`. Any other hour count requires `boundaries`. A day length splits three ways. `count: 1` is daily at `start.time` and needs no date or weekday. `count: 7` requires `start.weekday`. Any day count above 1 other than 7, including 14, requires `start.date` as the first boundary, because a weekday does not say which week a two-week sprint starts on.
 - **`board.columns`.** Keys are stable. Values are the project’s Status option names. BeerCanLabs Board 4 uses the names in the example (GAP-278, `.github/scripts/board-sync.mjs` `STATUS`).
 - **`issue`.** One sprint issue holds assignments. The planning issue only points at the active sprint issue. The sprint issue stays in Current Sprint until the work is done, moves to In Review for the review and the retro comment, then moves to Done.
 - **`stretch`.** Enabled, and the list lives on the sprint issue. Claiming takes the top unclaimed item. Ticket numbers are not config.
