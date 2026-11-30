@@ -425,8 +425,11 @@ describe('Bouncer authorizeIngress', () => {
     assert.equal(resTeamLead.allowed, true);
     if (resTeamLead.allowed && resTeamLead.caller) {
       assert.equal(resTeamLead.caller.role, 'agent-member');
-      assert.deepEqual(resTeamLead.caller.agentRoles, ['Finance']);
+      assert.deepEqual(resTeamLead.caller.agentRoles, ['Finance', 'TeamMember']);
+      assert.equal(resTeamLead.caller.isOwner, false);
       assert.ok(!resTeamLead.caller.agentRoles.includes('accountable-lead'));
+      assert.ok(!resTeamLead.caller.agentRoles.includes('Owner'));
+      assert.ok(!resTeamLead.caller.agentRoles.includes('Family'));
     }
 
     const resAgentMember = authorizeIngress({
