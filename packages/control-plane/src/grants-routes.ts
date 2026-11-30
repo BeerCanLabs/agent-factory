@@ -38,7 +38,7 @@ import {
   unverifiedOidcEmailPrincipal,
   type FactoryState,
 } from './app.js';
-import { ownersOf } from './config-store.js';
+import { explicitOwnerAuthField, ownersOf } from './config-store.js';
 import { adoptContextForAgent, resolveSkillContentOwner, skillRegistry } from './skills.js';
 import { authMethodOf } from './auth-method.js';
 
@@ -225,6 +225,7 @@ export function getWhoami(
             agentId,
             agentKind,
             owners,
+            ...explicitOwnerAuthField(state, agentId, canonicalPrincipal),
             ...(grantRes.grants !== undefined ? { grants: grantRes.grants } : {}),
           },
         }).allowed
@@ -379,6 +380,7 @@ export function checkAuthz(
           agentId,
           agentKind: agentKindOf(state, agentId),
           owners: normalizedOwnersForAgent(state, agentId),
+          ...explicitOwnerAuthField(state, agentId, canonicalActor),
         }
       : {}),
     ...(skillId ? { skillId } : {}),
@@ -893,6 +895,7 @@ export function listGrants(
         agentId: scopeId,
         agentKind: agentKindOf(state, scopeId),
         owners: normalizedOwnersForAgent(state, scopeId),
+        ...explicitOwnerAuthField(state, scopeId, principal.onBehalfOf ?? principal.actor),
         ...(grantRes.grants !== undefined ? { grants: grantRes.grants } : {}),
       };
       const decision = authorize({ principal, privilege: 'agents.roles.assign', resource });
@@ -1015,6 +1018,7 @@ export async function grantRole(
         agentId: parsedScope.id,
         agentKind: kind,
         owners: normalizedOwnersForAgent(state, parsedScope.id),
+        ...explicitOwnerAuthField(state, parsedScope.id, principal.onBehalfOf ?? principal.actor),
         ...(callerGrantRes.grants !== undefined ? { grants: callerGrantRes.grants } : {}),
       };
       const decision = authorize({ principal, privilege: 'agents.roles.assign', resource });
@@ -1264,6 +1268,7 @@ export async function revokeGrant(
         agentId: existing.scope.id,
         agentKind: kind,
         owners: normalizedOwnersForAgent(state, existing.scope.id),
+        ...explicitOwnerAuthField(state, existing.scope.id, principal.onBehalfOf ?? principal.actor),
         ...(callerGrantRes.grants !== undefined ? { grants: callerGrantRes.grants } : {}),
       };
       const decision = authorize({ principal, privilege: 'agents.roles.assign', resource });
