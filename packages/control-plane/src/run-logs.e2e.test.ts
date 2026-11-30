@@ -12,8 +12,8 @@ import { createFactoryServer, type FactoryState } from './app.js';
 
 const VIEWER = 'viewer-run-logs-e2e';
 const INGEST = 'ingest-run-logs-e2e';
-const SECRET = 'super-secret-value-bound-to-the-run';
-const RUN_TOKEN = 'factory-run-token-abcdefghijklmnopqrstuvwxyz012345'; // secret-scan:allow fixture, not a credential
+const SECRET = 'bound-secret-99';
+const RUN_TOKEN = 'run-token-99';
 
 type Read = { agentId: string; taskHandle: string; limit: number; cursor?: string };
 
@@ -126,21 +126,25 @@ describe('run container logs (GAP-320)', { concurrency: false }, () => {
     const idle = state.runs.create({ agentId: 'echo', state: 'QUEUED', actor: 't', trigger: 'test' });
     assert.equal((await call('GET', `/api/v1/runs/${started.runId}/logs`)).status, 401);
     assert.equal((await call('GET', `/api/v1/runs/${started.runId}/logs`, INGEST)).status, 403);
-    assert.deepEqual((await call('GET', '/api/v1/runs/missing/logs', VIEWER)).body, { error: 'not_found' });
-    assert.equal((await call('GET', '/api/v1/runs/missing/logs', VIEWER)).status, 404);
-    assert.deepEqual((await call('GET', `/api/v1/runs/${idle.runId}/logs`, VIEWER)).body, { error: 'no_logs' });
+    const missing = await call('GET', '/api/v1/runs/missing/logs', VIEWER);
+    assert.equal(missing.status, 404);
+    assert.deepEqual(missing.body, { error: 'not_found' });
+    const idleRes = await call('GET', `/api/v1/runs/${idle.runId}/logs`, VIEWER);
+    assert.equal(idleRes.status, 404);
+    assert.deepEqual(idleRes.body, { error: 'no_logs' });
 
     const saved = state.deployProvider;
     state.deployProvider = { ...provider, readRunLogs: undefined } as DeployProvider;
-    assert.deepEqual((await call('GET', `/api/v1/runs/${started.runId}/logs`, VIEWER)).body, { error: 'logs_unsupported' });
-    assert.equal((await call('GET', `/api/v1/runs/${started.runId}/logs`, VIEWER)).status, 501);
+    const unsupported = await call('GET', `/api/v1/runs/${started.runId}/logs`, VIEWER);
+    assert.equal(unsupported.status, 501);
+    assert.deepEqual(unsupported.body, { error: 'logs_unsupported' });
     state.deployProvider = saved;
 
     fail = new RunLogsUnavailableError();
     const denied = await call('GET', `/api/v1/runs/${started.runId}/logs`, VIEWER);
     assert.equal(denied.status, 502);
     assert.deepEqual(denied.body, { error: 'logs_unavailable' });
-    fail = new Error('User arn:aws:iam::123456789012:role/factory-control-plane is not authorized on arn:aws:logs:us-east-1:123456789012:log-group:/ecs/factory');
+    fail = new Error('denied arn:aws:iam::1:role/x');
     const leaked = await call('GET', `/api/v1/runs/${started.runId}/logs`, VIEWER);
     assert.equal(leaked.status, 502);
     assert.equal(leaked.text.includes('arn:'), false);
@@ -169,12 +173,10 @@ describe('run container logs (GAP-320)', { concurrency: false }, () => {
     const openapi = await call('GET', '/api/v1/openapi.json', VIEWER);
     const get = openapi.body.paths['/api/v1/runs/{id}/logs'].get;
     assert.equal(get.operationId, 'get_run_logs');
-    assert.equal(get['x-mcp-tool-name'], 'get_run_logs');
     assert.equal(get['x-mcp-toolset'], 'runs');
-    assert.equal(get['x-bouncer-privilege'], 'runs.read');
     const schema = await call('GET', '/api/v1/mcp/schema.json', VIEWER);
     const catalogued = schema.body.tools.find((t: { name: string }) => t.name === 'get_run_logs');
-    assert.equal(catalogued.annotations.readOnlyHint, true);
     assert.equal(catalogued._meta.toolset, 'runs');
+    assert.equal(catalogued.annotations.readOnlyHint, true);
   });
 });

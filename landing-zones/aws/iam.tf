@@ -98,8 +98,7 @@ resource "aws_iam_role_policy" "control_plane" {
         Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.factory.arn } }
       },
       {
-        # GAP-320 (#587): read one run's container logs. GetLogEvents authorizes on a log stream, so the
-        # resource is this log group's streams (`:log-stream:…`, which `:*` matches). It is not `"*"`.
+        # GAP-320 (#587): GetLogEvents is a log-stream action, so `:*` is this group's streams, not `"*"`.
         Sid      = "ReadAgentRunLogs"
         Effect   = "Allow"
         Action   = ["logs:GetLogEvents"]

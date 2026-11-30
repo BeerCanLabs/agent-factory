@@ -419,7 +419,7 @@ export function json(res: http.ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-/** GAP-320: `limit` defaults to 200 and is capped at 1000. A missing or unusable value uses the default. */
+/** GAP-320: limit defaults to 200 and caps at 1000. */
 export function runLogLimit(raw: string | null): number {
   if (raw === null || raw.trim() === '') return 200;
   const n = Number(raw);
@@ -427,7 +427,7 @@ export function runLogLimit(raw: string | null): number {
   return Math.min(n, 1000);
 }
 
-/** CL6: replace a secret or run token bound in this process with `[REDACTED]`. Values shorter than 8 are ignored. */
+/** CL6: replace a bound secret or run token (length >= 8) with [REDACTED]. */
 export function redactRunLog(message: string, secrets: Iterable<string>): string {
   const list = [...secrets].filter((s) => typeof s === 'string' && s.length >= 8).sort((a, b) => b.length - a.length);
   let out = message;
@@ -4787,7 +4787,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
 
   const runLogs = path.match(/^\/api\/v1\/runs\/([^/]+)\/logs$/);
   if (runLogs && req.method === 'GET') {
-    // Same gate as get_run: fleet runs.read, asked before the run is loaded so a missing run is 401 when unsigned.
+    // Same runs.read gate as get_run, before the lookup, so an unsigned caller gets 401.
     if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
     const run = state.runs.get(runLogs[1]);
     if (!run) {
@@ -4819,7 +4819,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       });
     } catch {
-      // Never copy the provider error: CloudWatch names the role and the log group ARN.
+      // Do not copy the provider error: it names ARNs.
       json(res, 502, { error: 'logs_unavailable' });
     }
     return;

@@ -395,13 +395,13 @@ const RunRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
 });
 
 const RunLogLineSchema: JsonSchemaObject = jsonSchema.object({
-  ts: jsonSchema.string({ description: 'Line timestamp, ISO-8601' }),
-  message: jsonSchema.string({ description: 'Log line. A secret or run token bound to the run is replaced with [REDACTED].' }),
+  ts: jsonSchema.string({ description: 'ISO-8601 timestamp' }),
+  message: jsonSchema.string({ description: 'Line text; secrets become [REDACTED]' }),
 }, { required: ['ts', 'message'] });
 
 const RunLogsResponseSchema: JsonSchemaObject = jsonSchema.object({
-  lines: jsonSchema.array(RunLogLineSchema, { description: 'Container log lines, oldest first' }),
-  nextCursor: jsonSchema.string({ description: 'Opaque cursor for the next page. Absent when this page is the last.' }),
+  lines: jsonSchema.array(RunLogLineSchema),
+  nextCursor: jsonSchema.string({ description: 'Next page, if any' }),
 }, { required: ['lines'] });
 
 const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -1503,8 +1503,8 @@ const RunsQuerySchema: JsonSchemaObject = jsonSchema.object({
 });
 
 const RunLogsQuerySchema: JsonSchemaObject = jsonSchema.object({
-  limit: jsonSchema.integer({ description: 'Max lines to return. Defaults to 200 and is capped at 1000.', minimum: 1, maximum: 1000, default: 200 }),
-  cursor: jsonSchema.string({ description: 'Opaque cursor from a previous page' }),
+  limit: jsonSchema.integer({ description: 'Max lines. Default 200, cap 1000.', minimum: 1, maximum: 1000, default: 200 }),
+  cursor: jsonSchema.string({ description: 'Page cursor' }),
 });
 
 const AuthzCheckQuerySchema: JsonSchemaObject = jsonSchema.object({
@@ -3218,7 +3218,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/api/v1/runs/:id/logs",
     summary: "Read one run's container logs",
-    description: "Container log lines for one run, oldest first. limit defaults to 200 and is capped at 1000. A provider that cannot read logs answers 501 logs_unsupported. A denied cloud read answers 502 logs_unavailable and does not echo an ARN. Secrets and run tokens in a line are replaced with [REDACTED].",
+    description: "Oldest-first container lines. limit defaults to 200 and caps at 1000. 501 logs_unsupported, 502 logs_unavailable (no ARN). Secrets and run tokens become [REDACTED].",
     staff: "property-manager",
     mcpExposure: "tool",
     toolset: "runs",

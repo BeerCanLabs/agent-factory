@@ -189,11 +189,7 @@ function awsErrorName(err: unknown): string {
   return err && typeof err === "object" && "name" in err ? String((err as { name: unknown }).name) : "";
 }
 
-/**
- * GAP-320: one page of an agent task's container logs, oldest first.
- * `AccessDenied` and every other CloudWatch failure throw {@link RunLogsUnavailableError} with no ARN in the message.
- * A stream that does not exist yet is an empty page, not an error.
- */
+/** GAP-320: one page, oldest first. CloudWatch failures throw RunLogsUnavailableError (no ARN). A missing stream is empty. */
 export async function readAgentRunLogs(
   agentId: string,
   taskHandle: string,

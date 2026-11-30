@@ -189,10 +189,7 @@ export type RunLogLine = { ts: string; message: string };
 /** A page of container logs, oldest first. `nextCursor` is set only when another page remains. */
 export type RunLogPage = { lines: RunLogLine[]; nextCursor?: string };
 
-/**
- * The cloud log read failed (denied, or it could not be completed). The message is a fixed code: a provider error
- * often names an ARN, and that text must not leave this process (GAP-320).
- */
+/** GAP-320: cloud log read failed. The message is a fixed code so an ARN never leaves this process. */
 export class RunLogsUnavailableError extends Error {
   constructor() {
     super('logs_unavailable');
@@ -243,10 +240,6 @@ export type DeployProvider = {
   provisionHelperCompute?(computeId: string, imageUri: string): Promise<void>;
   /** TSK-341 (GAP-250): teardown cloud resources (IAM roles, ECS task definitions, ECR image tags) on agent purge. */
   purgeCompute?(agentId: string): Promise<PurgeComputeResult>;
-  /**
-   * Read one run's container logs (GAP-320, #587). Optional: a provider without it cannot serve logs, and the control
-   * plane answers 501 `logs_unsupported`. `taskHandle` is the handle `Runtime.start` stored on the run. Lines are
-   * oldest first. Throws {@link RunLogsUnavailableError} when the cloud read is denied or cannot be completed.
-   */
+  /** GAP-320: optional log read. Absent means 501. Throws RunLogsUnavailableError on a denied read. Lines are oldest first. */
   readRunLogs?(agentId: string, taskHandle: string, opts: { cursor?: string; limit: number }): Promise<RunLogPage>;
 };
