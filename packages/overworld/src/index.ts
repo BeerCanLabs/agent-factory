@@ -2,6 +2,7 @@
  * Overworld head (#620, #621). Mounts the compound on a canvas, optionally polls `GET /api/v1/topology` and
  * `GET /api/v1/agents` through an injected `OverworldClient`, and holds no factory credentials or placement rules.
  */
+import { actionFromId, attachChrome, fitCompound, viewportFrom, type DirKey, type Fit, type OverworldChrome } from './a11y.js';
 import { isAuthFailure, loadOverworldSnapshot, type OverworldClient, type OverworldSnapshot } from './client.js';
 import { closeDialog, findClickTarget, handleDialogKey, hitTestDialog, interactAtDale, openAgentDialog, openBunksDialog, openHoldDialog, type DialogAction } from './dialog.js';
 import { SCREEN } from './layout.js';
@@ -16,8 +17,12 @@ export * from './render.js';
 
 export type MountOverworldOptions = {
   scale?: number; client?: OverworldClient; pollMs?: number; initialSnapshot?: OverworldSnapshot; onError?: (error: unknown) => void;
+  /** CSS viewport. A phone-width viewport fits the whole compound and shows the d-pad. */
+  viewport?: { width: number; height: number };
   /** Overrides `prefers-reduced-motion`. */
   reducedMotion?: boolean;
+  /** Empty-state link. Defaults to the Console create-agent screen. */
+  createAgentHref?: string;
 };
 export type OverworldController = { world: World; refresh: () => Promise<void>; destroy: () => void };
 
@@ -27,14 +32,13 @@ const KEYS: Record<string, [number, number]> = {
   a: [-1, 0], ArrowLeft: [-1, 0],
   d: [1, 0], ArrowRight: [1, 0],
 };
+const DIRS: Record<DirKey, [number, number]> = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
 
-/** Paint the compound into `canvas`. The frame is one requestAnimationFrame callback, so the shell stays interactive. */
+/** Paint the compound into `canvas`. The frame is scheduled with requestAnimationFrame so the shell stays interactive. */
 export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworldOptions = {}): OverworldController {
-  const scale = Math.max(1, Math.floor(options.scale ?? 4));
+  const preferred = Math.max(1, Math.floor(options.scale ?? 4));
   canvas.width = SCREEN.width;
   canvas.height = SCREEN.height;
-  canvas.style.width = `${SCREEN.width * scale}px`;
-  canvas.style.height = `${SCREEN.height * scale}px`;
   canvas.style.imageRendering = 'pixelated';
   canvas.tabIndex = 0;
   const ctx = canvas.getContext('2d');
@@ -46,6 +50,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
 
   let destroyed = false;
   let refreshSeq = 0;
+  let afterSnapshot = () => {};
   let actionSeq = 0;
   let activeAbort: AbortController | undefined;
   let actionAbort: AbortController | undefined;
@@ -61,6 +66,7 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
       if (!destroyed && !controller.signal.aborted && seq === refreshSeq) {
         applySnapshot(world, { ...snapshot, ...(app && 'approvals' in app ? { approvals: app.approvals } : {}) });
         world.settled = true;
+        afterSnapshot();
         if (app && 'err' in app) {
           if (isAuthFailure(app.err)) { world.approvals = []; world.approvalsAuthError = true; }
           else options.onError?.(app.err);
@@ -106,31 +112,79 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   };
 
   const held = new Set<string>();
+  const heldTouch = new Map<DirKey, [number, number]>();
+  let chrome: OverworldChrome | null = null;
+  let lastFit: Fit = { phone: false, cssWidth: SCREEN.width * preferred, cssHeight: SCREEN.height * preferred };
+  const publish = () => chrome?.sync(world, lastFit);
+  afterSnapshot = publish;
+  const applyFit = () => {
+    const vp = viewportFrom(options.viewport, typeof window !== 'undefined' ? window : undefined);
+    lastFit = vp ? fitCompound(vp, preferred) : { phone: false, cssWidth: SCREEN.width * preferred, cssHeight: SCREEN.height * preferred };
+    canvas.style.width = `${lastFit.cssWidth}px`;
+    canvas.style.height = `${lastFit.cssHeight}px`;
+    publish();
+  };
+  const stopWalking = () => { held.clear(); heldTouch.clear(); };
+  chrome = attachChrome(canvas, {
+    onDirection(key, down) {
+      if (world.dialog) {
+        stopWalking();
+        if (down) void runAction(handleDialogKey(world, key)).finally(publish);
+        return;
+      }
+      if (down) { heldTouch.set(key, DIRS[key]); world.path = []; }
+      else heldTouch.delete(key);
+    },
+    onA() {
+      stopWalking();
+      if (world.dialog) void runAction(handleDialogKey(world, 'e')).finally(publish);
+      else interactAtDale(world);
+      publish();
+    },
+    onB() {
+      if (world.dialog) return;
+      stopWalking();
+      openHoldDialog(world);
+      publish();
+    },
+    onAction(id) { void runAction(actionFromId(world, id)).finally(publish); },
+    onDismiss() { stopWalking(); void runAction({ kind: 'close' }); publish(); },
+    onTarget(target) {
+      stopWalking();
+      if (target.kind === 'bunk') openBunksDialog(world);
+      else {
+        const agent = world.agents.find((a) => a.id === target.id);
+        if (agent) openAgentDialog(world, agent);
+      }
+      publish();
+    },
+  }, options.createAgentHref);
+  applyFit();
   const keyOf = (e: KeyboardEvent) => (e.key.length === 1 ? e.key.toLowerCase() : e.key);
   const onDown = (e: KeyboardEvent) => {
     const k = keyOf(e);
     if (world.dialog) {
-      held.clear();
+      stopWalking();
       if (k === 'Escape' || k === 'Enter' || k === ' ' || k === 'Tab' || k.startsWith('Arrow') || KEYS[k] || k === 'e') e.preventDefault?.();
       return void runAction(handleDialogKey(world, k));
     }
     if (k === 'z' || k === 'b' || ((k === ' ' || k === 'e') && interactAtDale(world))) {
-      held.clear();
+      stopWalking();
       if (k === 'z') openBunksDialog(world); else if (k === 'b') openHoldDialog(world);
       return void e.preventDefault?.();
     }
     if (KEYS[k]) { held.add(k); world.path = []; e.preventDefault(); }
   };
   const onUp = (e: KeyboardEvent) => held.delete(keyOf(e));
-  const onBlur = () => held.clear();
+  const onBlur = () => stopWalking();
   const onClick = (e: PointerEvent) => {
     const box = canvas.getBoundingClientRect();
     if (!(box.width > 0 && box.height > 0)) return;
     const [px, py] = [((e.clientX - box.left) / box.width) * SCREEN.width, ((e.clientY - box.top) / box.height) * SCREEN.height];
     canvas.focus();
-    if (world.dialog) { held.clear(); return void runAction(hitTestDialog(world, px, py)); }
+    if (world.dialog) { stopWalking(); return void runAction(hitTestDialog(world, px, py)); }
     const target = findClickTarget(world, px, py);
-    if (target) { held.clear(); return void (target.kind === 'agent' ? openAgentDialog(world, target.agent) : openBunksDialog(world)); }
+    if (target) { stopWalking(); return void (target.kind === 'agent' ? openAgentDialog(world, target.agent) : openBunksDialog(world)); }
     walkTo(world, px, py);
   };
   const win =
@@ -142,6 +196,8 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   canvas.addEventListener('blur', onBlur);
   canvas.addEventListener('pointerdown', onClick);
   win?.addEventListener('blur', onBlur);
+  const onResize = () => { if (!options.viewport) applyFit(); };
+  if (!options.viewport) win?.addEventListener('resize', onResize);
   let motionQuery: MediaQueryList | undefined;
   let onMotion: (() => void) | undefined;
   if (options.reducedMotion === undefined && typeof matchMedia === 'function') {
@@ -166,12 +222,14 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
   }
 
   let raf = 0;
-  // One callback per frame, then control returns to the browser so a Lens tab or holds badge can run.
+  // One rAF callback per frame. It returns to the browser so a Lens tab or holds badge can run without stopping the loop.
   const frame = () => {
     if (destroyed) return;
     for (const k of held) step(world, ...KEYS[k]!);
+    for (const v of heldTouch.values()) step(world, v[0], v[1]);
     tick(world);
     renderFrame(ctx, world);
+    publish();
     raf = requestAnimationFrame(frame);
   };
   raf = requestAnimationFrame(frame);
@@ -187,13 +245,16 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
       activeAbort = undefined;
       cancelAnimationFrame(raf);
       if (pollTimer !== undefined) clearInterval(pollTimer);
-      held.clear();
+      stopWalking();
       if (onMotion) motionQuery?.removeEventListener?.('change', onMotion);
+      chrome?.destroy();
+      chrome = null;
       canvas.removeEventListener('keydown', onDown);
       canvas.removeEventListener('keyup', onUp);
       canvas.removeEventListener('blur', onBlur);
       canvas.removeEventListener('pointerdown', onClick);
       win?.removeEventListener('blur', onBlur);
+      win?.removeEventListener('resize', onResize);
     },
   };
 }
