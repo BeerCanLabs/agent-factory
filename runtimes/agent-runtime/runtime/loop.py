@@ -41,7 +41,7 @@ TURN_GUIDANCE = (
     "asked where it came from, name those tools, and never say you made it up."
 )
 
-# GAP-325: the runtime's record, kept with the answer in memory, of the tools that answer used. Past turns' tool calls
+# GAP-333: the runtime's record, kept with the answer in memory, of the tools that answer used. Past turns' tool calls
 # are not replayed into history, so without it a follow-up turn sees only the answer, and the model, told that answers
 # without tools are footnoted, decided its own knowledge-base answers were invented.
 TOOLS_USED_PREFIX = "[tools used for this answer:"

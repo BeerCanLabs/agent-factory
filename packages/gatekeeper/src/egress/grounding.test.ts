@@ -289,7 +289,7 @@ describe('AP3 through the gatekeeper-egress', { concurrency: false }, () => {
     }
   });
 
-  it('GAP-325 tools the agent ran in its own container are reported once each: progress for the turn summary, a ledger row by name', async () => {
+  it('GAP-333 tools the agent ran in its own container are reported once each: progress for the turn summary, a ledger row by name', async () => {
     const t = await setup({ routes: ['models', 'discord'], models: ['fake-model'] }, [{ content: 'next' }, { content: 'From the knowledge base.' }]);
     try {
       const round1 = [
@@ -323,7 +323,7 @@ describe('AP3 through the gatekeeper-egress', { concurrency: false }, () => {
     }
   });
 
-  it('GAP-325 newToolResults: only results after the last tool request in this turn, named from the tool call', () => {
+  it('GAP-333 newToolResults: only results after the last tool request in this turn, named from the tool call', () => {
     assert.deepEqual(newToolResults([{ role: 'user', content: 'hi' }]), []);
     assert.deepEqual(newToolResults('nope'), []);
     const msgs = [

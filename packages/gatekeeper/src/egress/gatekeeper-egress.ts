@@ -1685,7 +1685,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const readMark = replies.readMark(ctx.run.runId);
     // Judged on arrival: a read's age and whether it is still unused are as of this request, not its answer.
     const readsGround = replies.consultedBefore(ctx.run.runId, readMark);
-    // GAP-325: tools the agent ran in its own container since its last model call (skills, memory recall) never came
+    // GAP-333: tools the agent ran in its own container since its last model call (skills, memory recall) never came
     // through here as calls, so the turn summary said "called 0 tools" and the ledger had no record. Report each
     // result once, as the request that first carries it arrives: a progress event (counted by the Discord and Buzz
     // turn summaries) and a ledger row with the tool's name, never its arguments or result.

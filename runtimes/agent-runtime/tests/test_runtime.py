@@ -1364,7 +1364,7 @@ class TestCrossSurfacePrincipalAdoption(Base):
 
 
 class ToolsUsedProvenance(unittest.TestCase):
-    """GAP-325: an answer built from tools keeps a runtime-written record of them, so a later turn knows it was not invented."""
+    """GAP-333: an answer built from tools keeps a runtime-written record of them, so a later turn knows it was not invented."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -63,7 +63,7 @@ function toolResultFailed(content: unknown): boolean {
 }
 
 /**
- * GAP-325: the tools an agent ran in its own container (an adopted skill, memory recall) since its last model call.
+ * GAP-333: the tools an agent ran in its own container (an adopted skill, memory recall) since its last model call.
  * Those runs never pass through the gatekeeper-egress as calls of their own, so the turn summary said "called 0 tools"
  * and the ledger had no record of them. The model request is where they show: the tool results after the last
  * assistant message that asked for tools, within this turn. Each result is reported once, by the request that first
