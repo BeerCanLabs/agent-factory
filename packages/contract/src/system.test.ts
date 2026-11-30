@@ -162,6 +162,34 @@ describe('system definition schemas', () => {
     }
   });
 
+  it('a docs profile is a public http system with no credential (GAP-326)', () => {
+    const ok = validateSystemProposal({
+      id: 'vetted-docs',
+      name: 'Vetted docs',
+      kind: 'http',
+      upstream: 'https://docs.vetted.example',
+      profile: 'docs',
+    });
+    assert.equal(ok.ok, true);
+    const cred = validateSystemProposal({
+      id: 'vetted-docs',
+      name: 'Vetted docs',
+      kind: 'http',
+      upstream: 'https://docs.vetted.example',
+      profile: 'docs',
+      credential: { secret: 'DOCS_TOKEN', header: 'authorization' },
+    });
+    assert.equal(cred.ok, false);
+    const mcp = validateSystemProposal({
+      id: 'vetted-docs',
+      name: 'Vetted docs',
+      kind: 'mcp',
+      upstream: 'https://docs.vetted.example',
+      profile: 'docs',
+    });
+    assert.equal(mcp.ok, false);
+  });
+
   it('refuses a non-https upstream and a model provider as a system (E10, E5)', () => {
     const base = { id: 'x', name: 'X', kind: 'http' };
     assert.equal(validateSystemProposal({ ...base, upstream: 'http://example.com' }).ok, false);

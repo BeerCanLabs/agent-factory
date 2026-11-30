@@ -40,6 +40,9 @@ export type EgressRoute = {
   hold?: { methods: string[]; preview?: string };
   stripSignInLinks?: boolean;
   maxContentChars?: number;
+  /** Set on an approved `profile: 'docs'` system. Discovery GETs stay read-only and unauthenticated (S1). */
+  readOnly?: boolean;
+  profile?: 'docs';
 };
 
 
@@ -128,6 +131,7 @@ export class SystemsStore {
         stripSignInLinks: r.stripSignInLinks,
         maxContentChars: r.maxContentChars,
         oauth: r.oauth,
+        ...(r.profile === 'docs' ? { profile: 'docs' as const } : {}),
       });
       if (!v.ok) {
         skipped.push(`${id}: ${v.issues.map((i) => i.message).join('; ')}`);
@@ -156,6 +160,7 @@ export class SystemsStore {
       stripSignInLinks: proposal.stripSignInLinks,
       maxContentChars: proposal.maxContentChars,
       oauth: proposal.oauth,
+      ...(proposal.profile ? { profile: proposal.profile } : {}),
     };
     const hash = payloadHash(content);
     const at = new Date().toISOString();
@@ -205,6 +210,7 @@ export class SystemsStore {
       stripSignInLinks: proposal.stripSignInLinks,
       maxContentChars: proposal.maxContentChars,
       oauth: proposal.oauth,
+      ...(proposal.profile ? { profile: proposal.profile } : {}),
     };
     const hash = payloadHash(content);
     const def: SystemDefinition = {
@@ -401,6 +407,7 @@ export class SystemsStore {
         hold: def.hold,
         stripSignInLinks: def.stripSignInLinks,
         maxContentChars: def.maxContentChars,
+        ...(def.profile === 'docs' ? { readOnly: true as const, profile: 'docs' as const } : {}),
       });
     }
     return routes;
