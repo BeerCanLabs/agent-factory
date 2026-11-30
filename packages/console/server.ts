@@ -5,6 +5,27 @@ import path from 'node:path';
 import type net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { lensReturnTo, neckOrigin, signInLocation } from './src/lens/return-to.js';
+import {
+  BffSessions,
+  BFF_COOKIE,
+  BFF_PKCE_COOKIE,
+  attachCallerAccessToken,
+  authorizationCodeFields,
+  authorizePath,
+  bffSessionCookie,
+  clearBffCookie,
+  clearPkceCookie,
+  consoleBearerEnabled,
+  omitSessionCookie,
+  pkceCookie,
+  pkcePair,
+  readCookie,
+  readTokenResult,
+  refreshFields,
+  revokeFields,
+  safeReturnPath,
+  wantsDocument,
+} from './src/bff.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +53,13 @@ export type ConsoleOptions = {
    * `FACTORY_CONSOLE_ANON_LIVENESS=off`) once those probes move to the private probe port.
    */
   anonymousLiveness?: boolean;
+  /** #597: when true, `/api/v1/*` uses the caller's BFF access token and does not forward `factory_session`. */
+  bearer?: boolean;
+  /** Public console origin registered as the first-party redirect (`FACTORY_FACTORY_ORIGIN`). */
+  publicOrigin?: string;
+  /** Authorization-server origin for the `api` and `mcp` resource values. Defaults to `publicOrigin`. */
+  oauthIssuer?: string;
+  now?: () => number;
 };
 
 /** Minimal liveness: names no service, version, dependency or timing. */
@@ -182,14 +210,44 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   const cp = opts.controlPlaneUrl;
   const garrisonUpstream = parseUrlSafe(opts.garrisonUrl);
   const anonymousLiveness = opts.anonymousLiveness !== false;
+  const bearer = opts.bearer === true;
+  const sessions = new BffSessions();
+  const clock = opts.now ?? (() => Date.now());
 
-  function proxy(req: http.IncomingMessage, res: http.ServerResponse, target: URL, plantReturn?: string) {
+  function originOf(req: http.IncomingMessage): string {
+    if (opts.publicOrigin?.trim()) return opts.publicOrigin.trim().replace(/\/$/, '');
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
+    const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : 'http';
+    return `${proto}://${host}`;
+  }
+
+  function issuerOf(req: http.IncomingMessage): string {
+    const configured = (opts.oauthIssuer || opts.publicOrigin || '').trim().replace(/\/$/, '');
+    return configured || originOf(req);
+  }
+
+  function hasLegacyCredential(req: http.IncomingMessage): boolean {
+    if (req.headers.authorization) return true;
+    if (req.headers['cf-access-jwt-assertion']) return true;
+    return /(?:^|;\s*)CF_Authorization=/.test(String(req.headers.cookie ?? ''));
+  }
+
+  function proxy(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    target: URL,
+    plantReturn?: string,
+    prepare?: (headers: http.OutgoingHttpHeaders) => void,
+    extraSetCookies?: readonly string[],
+  ) {
     const headers = forwardHeaders(req, target);
+    prepare?.(headers);
     const resume = lensReturnCookieValue(typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined);
     const proxyReq = transportOf(target).request(target, { method: req.method, headers }, (proxyRes) => {
       proxyRes.on('error', (err) => sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`));
       const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
       if (plantReturn) appendSetCookie(outHeaders, lensReturnSetCookie(plantReturn, 600));
+      for (const cookie of extraSetCookies ?? []) appendSetCookie(outHeaders, cookie);
       const loc = typeof proxyRes.headers.location === 'string' ? proxyRes.headers.location : undefined;
       const status = proxyRes.statusCode || 500;
       if (resume && status >= 300 && status < 400 && (loc === '/ui' || loc === '/')) {
@@ -199,9 +257,120 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       res.writeHead(status, outHeaders);
       proxyRes.pipe(res);
     });
-    proxyReq.on('error', (err) => sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`));
+    proxyReq.on('error', (err) => {
+      if (extraSetCookies?.length && !res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Set-Cookie': [...extraSetCookies] });
+        res.end(JSON.stringify({ error: `Control Plane unreachable: ${err.message}` }));
+        return;
+      }
+      sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`);
+    });
     req.on('aborted', () => proxyReq.destroy());
     req.pipe(proxyReq);
+  }
+
+  async function postOAuth(oauthPath: string, fields: Record<string, string>): Promise<{ status: number; body: unknown }> {
+    const res = await fetch(new URL(oauthPath, cp), {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body: new URLSearchParams(fields),
+    });
+    const text = await res.text();
+    if (!text) return { status: res.status, body: {} };
+    try {
+      return { status: res.status, body: JSON.parse(text) as unknown };
+    } catch {
+      return { status: res.status, body: {} };
+    }
+  }
+
+  async function gateAccess(req: http.IncomingMessage): Promise<{ token?: string; signedOut: boolean }> {
+    const id = readCookie(req.headers.cookie, BFF_COOKIE);
+    if (!id) return { signedOut: false };
+    const outcome = await sessions.refreshIfDue(id, clock(), async (refreshToken) => {
+      const posted = await postOAuth('/token', refreshFields(refreshToken));
+      return readTokenResult(posted.status, posted.body);
+    });
+    if (outcome === 'invalid_grant') return { signedOut: true };
+    const token = sessions.accessToken(id);
+    if (!token) return { signedOut: true };
+    return { token, signedOut: false };
+  }
+
+  function applyCallerToken(headers: http.OutgoingHttpHeaders, token: string | undefined): void {
+    omitSessionCookie(headers);
+    if (token && !headers.authorization) attachCallerAccessToken(headers, token);
+  }
+
+  function beginSignIn(req: http.IncomingMessage, res: http.ServerResponse, returnPath: string): void {
+    const pair = pkcePair();
+    sessions.savePending(pair.state, { verifier: pair.verifier, returnPath: safeReturnPath(returnPath), expiresAt: clock() + 10 * 60 * 1000 });
+    const location = authorizePath({
+      redirectUri: `${originOf(req)}/oauth/callback`,
+      challenge: pair.challenge,
+      state: pair.state,
+      issuer: issuerOf(req),
+    });
+    res.writeHead(302, { Location: location, 'Cache-Control': 'no-store', 'Set-Cookie': [pkceCookie(pair.state), clearBffCookie()] });
+    res.end();
+  }
+
+  function sendSignedOut(req: http.IncomingMessage, res: http.ServerResponse, returnPath: string): void {
+    const pathOnly = returnPath.split('?')[0] || '/';
+    if (wantsDocument(req.method, pathOnly, typeof req.headers.accept === 'string' ? req.headers.accept : undefined)) {
+      beginSignIn(req, res, returnPath);
+      return;
+    }
+    res.writeHead(401, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      'x-factory-sign-in': `/oauth/start?return_to=${encodeURIComponent(safeReturnPath(returnPath))}`,
+      'Set-Cookie': [clearBffCookie(), clearPkceCookie()],
+    });
+    res.end(JSON.stringify({ error: 'invalid_grant' }));
+  }
+
+  async function finishCallback(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL): Promise<void> {
+    const code = parsedUrl.searchParams.get('code') ?? '';
+    const state = parsedUrl.searchParams.get('state') ?? '';
+    const pending = state && state === readCookie(req.headers.cookie, BFF_PKCE_COOKIE) ? sessions.takePending(state, clock()) : undefined;
+    if (!pending || !code || parsedUrl.searchParams.get('error')) {
+      res.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Set-Cookie': clearPkceCookie() });
+      res.end(JSON.stringify({ error: 'invalid_request' }));
+      return;
+    }
+    const redirectUri = `${originOf(req)}/oauth/callback`;
+    const posted = await postOAuth('/token', authorizationCodeFields({ code, verifier: pending.verifier, redirectUri }));
+    const token = readTokenResult(posted.status, posted.body);
+    if (!token.ok) {
+      res.writeHead(token.error === 'invalid_grant' ? 401 : 502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Set-Cookie': clearPkceCookie() });
+      res.end(JSON.stringify({ error: token.error === 'invalid_grant' ? 'invalid_grant' : 'token_unavailable' }));
+      return;
+    }
+    const id = sessions.save(token, clock());
+    res.writeHead(302, { Location: pending.returnPath, 'Cache-Control': 'no-store', 'Set-Cookie': [bffSessionCookie(id), clearPkceCookie()] });
+    res.end();
+  }
+
+  async function bffSignOut(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL): Promise<void> {
+    const id = readCookie(req.headers.cookie, BFF_COOKIE);
+    const refresh = id ? sessions.takeRefresh(id) : undefined;
+    if (refresh) {
+      try {
+        await postOAuth('/revoke', revokeFields(refresh));
+      } catch {
+        // The browser session still ends.
+      }
+    }
+    proxy(req, res, new URL(parsedUrl.pathname + parsedUrl.search, cp), undefined, undefined, [clearBffCookie(), clearPkceCookie()]);
+  }
+
+  async function bffProxyApi(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL): Promise<void> {
+    const gate = await gateAccess(req);
+    const returnPath = parsedUrl.pathname + parsedUrl.search;
+    if (gate.signedOut || (!gate.token && !req.headers.authorization && !hasLegacyCredential(req))) return sendSignedOut(req, res, returnPath);
+    proxy(req, res, new URL(returnPath, cp), undefined, (headers) => applyCallerToken(headers, gate.token));
   }
 
   function proxyGarrisonHttp(req: http.IncomingMessage, res: http.ServerResponse, parsedUrl: URL) {
@@ -256,6 +425,30 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
         res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'GET, HEAD' });
         return res.end(JSON.stringify({ error: 'method_not_allowed' }));
       }
+      if (bearer) {
+        void (async () => {
+          const gate = await gateAccess(req);
+          if (gate.signedOut) {
+            res.writeHead(anonymousLiveness ? 200 : 401, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+              'Set-Cookie': [clearBffCookie(), clearPkceCookie()],
+            });
+            res.end(anonymousLiveness && req.method !== 'HEAD' ? LIVENESS_BODY : anonymousLiveness ? undefined : JSON.stringify({ error: 'unauthorized' }));
+            return;
+          }
+          if (gate.token || hasLegacyCredential(req)) {
+            return proxy(req, res, new URL('/api/v1/health', cp), undefined, (headers) => applyCallerToken(headers, gate.token));
+          }
+          if (anonymousLiveness) {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            return res.end(req.method === 'HEAD' ? undefined : LIVENESS_BODY);
+          }
+          res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ error: 'unauthorized' }));
+        })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
+        return;
+      }
       if (presentsCredential(req)) {
         return proxy(req, res, new URL('/api/v1/health', cp));
       }
@@ -267,12 +460,34 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       return res.end(JSON.stringify({ error: 'unauthorized' }));
     }
 
+    if (bearer && (pathname === '/oauth/start' || pathname === '/oauth/callback')) {
+      void (async () => {
+        if (pathname === '/oauth/start') return beginSignIn(req, res, parsedUrl.searchParams.get('return_to') ?? '/');
+        await finishCallback(req, res, parsedUrl);
+      })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
+      return;
+    }
+
     // 2. Who the control plane says the caller is (verified there, never decoded here).
     if (pathname === '/api/auth/me') {
       const target = new URL('/api/v1/whoami', cp);
       const headers = forwardHeaders(req, target);
       delete headers['content-length'];
-      const r = transportOf(target).request(target, { method: 'GET', headers }, (cpRes) => {
+      if (bearer) {
+        void (async () => {
+          const gate = await gateAccess(req);
+          if (gate.signedOut) return sendSignedOut(req, res, '/');
+          applyCallerToken(headers, gate.token);
+          relayWhoami(res, target, headers);
+        })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
+        return;
+      }
+      relayWhoami(res, target, headers);
+      return;
+    }
+
+  function relayWhoami(res: http.ServerResponse, target: URL, headers: http.OutgoingHttpHeaders) {
+    const r = transportOf(target).request(target, { method: 'GET', headers }, (cpRes) => {
         const chunks: Buffer[] = [];
         cpRes.on('data', (c) => chunks.push(c));
         cpRes.on('error', (err) => sendJsonError(res, 502, `Control Plane unreachable: ${err.message}`));
@@ -317,6 +532,14 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       pathname.startsWith('/mcp/');
 
     if (isControlPlaneRoute) {
+      if (bearer && pathname === '/api/v1/auth/logout' && req.method === 'POST') {
+        void bffSignOut(req, res, parsedUrl).catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
+        return;
+      }
+      if (bearer && pathname.startsWith('/api/v1/')) {
+        void bffProxyApi(req, res, parsedUrl).catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
+        return;
+      }
       let plantReturn: string | undefined;
       if (pathname === '/login' && req.method === 'GET') {
         const requested = parsedUrl.searchParams.get('return_to');
@@ -406,10 +629,21 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     }
 
     // 5. SPA assets only for a caller the control plane verifies (S12, D22): HTML navigations go to /login, the rest 401.
-    return verifyCaller(req, (ok) => {
+    if (bearer && wantsDocument(req.method, pathname, typeof req.headers.accept === 'string' ? req.headers.accept : undefined) && !readCookie(req.headers.cookie, BFF_COOKIE) && !hasLegacyCredential(req)) {
+      beginSignIn(req, res, pathname + parsedUrl.search);
+      return;
+    }
+    const openStatic = (token?: string) => verifyCaller(req, (ok) => {
       if (ok) return serveStatic(pathname, res);
       return respondUnauthorized(req, res, pathname);
-    });
+    }, token);
+    if (!bearer) return openStatic();
+    void (async () => {
+      const gate = await gateAccess(req);
+      if (gate.signedOut) return sendSignedOut(req, res, pathname + parsedUrl.search);
+      openStatic(gate.token);
+    })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
+    return;
   });
 
   server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
@@ -485,12 +719,13 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
 
   return server;
 
-  function verifyCaller(req: http.IncomingMessage, done: (ok: boolean) => void) {
+  function verifyCaller(req: http.IncomingMessage, done: (ok: boolean) => void, accessToken?: string) {
     const target = new URL('/api/v1/whoami', cp);
     const headers = forwardHeaders(req, target);
     for (const h of ['content-length', 'transfer-encoding', 'upgrade', 'connection', 'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-extensions', 'sec-websocket-protocol']) {
       delete headers[h];
     }
+    if (accessToken) applyCallerToken(headers, accessToken);
     const r = transportOf(target).request(target, { method: 'GET', headers }, (cpRes) => {
       cpRes.resume();
       cpRes.on('error', () => done(false));
@@ -529,10 +764,19 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
   const CP_URL = process.env.FACTORY_CONTROL_PLANE_URL || 'http://127.0.0.1:8088';
   const GARRISON_UPSTREAM = resolveGarrisonUpstream();
   const anonymousLiveness = (process.env.FACTORY_CONSOLE_ANON_LIVENESS ?? '').toLowerCase() !== 'off';
-  createConsoleServer({ controlPlaneUrl: CP_URL, garrisonUrl: GARRISON_UPSTREAM, anonymousLiveness }).listen(PORT, '0.0.0.0', () => {
+  const bearerOn = consoleBearerEnabled();
+  createConsoleServer({
+    controlPlaneUrl: CP_URL,
+    garrisonUrl: GARRISON_UPSTREAM,
+    anonymousLiveness,
+    bearer: bearerOn,
+    publicOrigin: process.env.FACTORY_FACTORY_ORIGIN,
+    oauthIssuer: process.env.FACTORY_OAUTH_ISSUER || process.env.FACTORY_FACTORY_ORIGIN,
+  }).listen(PORT, '0.0.0.0', () => {
     console.log(`[factory-console] Listening on http://0.0.0.0:${PORT}`);
     console.log(`[factory-console] Control Plane target: ${CP_URL}`);
     console.log(`[factory-console] Garrison 3D target: ${GARRISON_UPSTREAM ?? '(unconfigured)'}`);
+    console.log(`[factory-console] BFF bearer: ${bearerOn ? 'on' : 'off'}`);
   });
   const PROBE_PORT = parseInt(process.env.FACTORY_CONSOLE_INTERNAL_HEALTH_PORT ?? '', 10);
   if (Number.isInteger(PROBE_PORT) && PROBE_PORT > 0 && PROBE_PORT !== PORT) {
