@@ -2413,8 +2413,8 @@ describe('Bouncer: one authorization rule', () => {
         const units = controlPlaneUnits().map((u) => {
           if (!u.file.endsWith('/app.ts')) return u;
           const mutated = u.src.replace(
-            '(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder)',
-            '(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder|nuke)',
+            '(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder|skill-builder)',
+            '(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder|skill-builder|nuke)',
           );
           assert.notEqual(mutated, u.src, 'Expected runSelf regex in app.ts to be mutated');
           return { file: u.file, src: mutated };

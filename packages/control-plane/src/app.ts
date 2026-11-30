@@ -105,6 +105,7 @@ import { handleAgentSettings, agentInForce } from './agent-settings.js';
 import { handleAgentMemory } from './agent-memory.js';
 import { handleAgentBundle } from './agent-bundle.js';
 import { handleAgentBuilder } from './agent-builder.js';
+import { handleSkillBuilder } from './skill-builder.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
@@ -4220,12 +4221,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  const runSelf = path.match(/^\/api\/v1\/runs\/([^/]+)\/(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder)$/);
+  const runSelf = path.match(/^\/api\/v1\/runs\/([^/]+)\/(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder|skill-builder)$/);
   if (runSelf && (((runSelf[2] === 'input' || runSelf[2] === 'mailbox' || runSelf[2] === 'agent-config') && req.method === 'GET') || (runSelf[2] !== 'input' && runSelf[2] !== 'mailbox' && runSelf[2] !== 'agent-config' && req.method === 'POST'))) {
     const run = await authenticateRun(req, res, state, runSelf[1]);
     if (!run) return;
     if (runSelf[2] === 'builder') {
       await handleAgentBuilder(state, run, req, res);
+      return;
+    }
+    if (runSelf[2] === 'skill-builder') {
+      await handleSkillBuilder(state, run, req, res);
       return;
     }
     if (runSelf[2] === 'agent-config') {

@@ -3323,6 +3323,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200, 201],
   },
   {
+    operationId: "run_skill_builder",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/skill-builder",
+    summary: "Skill builder catalog, package admission, attach, and system proposal (run token)",
+    staff: "registrar",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: GenericObjectBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 201],
+  },
+  {
     operationId: "run_stream_events",
     method: "GET",
     pattern: "/api/v1/runs/:id/events",
