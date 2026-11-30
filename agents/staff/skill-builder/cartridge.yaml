@@ -1,0 +1,32 @@
+schemaVersion: "1.0"
+id: skill-builder
+name: "Skill Builder"
+role: "House staff: interview, search the catalog, and register a spec: 1 skill"
+prompt: "./soul.md"
+category: user
+
+triggers:
+  - type: http
+    path: /wake
+
+secrets:
+  requires: []
+
+persistence:
+  enabled: true
+  prefix: skill-builder
+
+memory:
+  archetype: personal-assistant
+  retentionDays: 30
+  maxMessages: 40
+  maxChars: 24000
+
+compute:
+  localCommand:
+    - python3
+    - agent.py
+
+egress:
+  routes:
+    - models
