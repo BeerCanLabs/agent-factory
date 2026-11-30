@@ -1,4 +1,4 @@
-// #605 / GAP-326: setup status reports day-zero bootstrap, the recovery runbook, and the last recovery.
+// #605 / GAP-329: setup status reports day-zero bootstrap, the recovery runbook, and the last recovery.
 // Health reports whether the private probe listener is configured and never its port or address.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
