@@ -10,6 +10,9 @@ import { createGatekeeperIngress } from './index.js';
 import { createGatekeeperIngressHttp } from './http.js';
 import {
   BUZZ_GROUP_MESSAGE_KIND,
+  BUZZ_GROUP_METADATA_KIND,
+  BUZZ_MEMBER_ADDED_KIND,
+  BUZZ_MEMBER_REMOVED_KIND,
   BUZZ_PRESENCE_KIND,
   buzzConfigFromEnv,
   buzzPresenceOf,
@@ -539,7 +542,7 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
             s.send(JSON.stringify(['OK', ev.id, ok, ok ? '' : 'one-pubkey-per-socket']));
           } else if (f[0] === 'REQ') {
             if (!pubBySock.has(s)) return void s.send(JSON.stringify(['CLOSED', f[1], 'auth-required: authenticate first']));
-            subs.set(s, String(f[1]));
+            if (f[1] === 'buzz-head') subs.set(s, String(f[1]));
             s.send(JSON.stringify(['EOSE', f[1]]));
           } else if (f[0] === 'EVENT') {
             const ev = f[1] as NostrEvent;
@@ -651,12 +654,14 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
           } else if (f[0] === 'REQ') {
             const pk = pubBySock.get(s);
             if (!pk) return void s.send(JSON.stringify(['CLOSED', f[1], 'auth-required: authenticate first']));
-            reqCounts.set(pk, (reqCounts.get(pk) ?? 0) + 1);
-            if (pk === alpha.pk) {
-              // First authenticated socket has group subscription rejected -> must fail over to beta without spinning.
-              return void s.send(JSON.stringify(['CLOSED', f[1], 'restricted: not in group']));
+            if (f[1] === 'buzz-head') {
+              reqCounts.set(pk, (reqCounts.get(pk) ?? 0) + 1);
+              if (pk === alpha.pk) {
+                // First authenticated socket has group subscription rejected -> must fail over to beta without spinning.
+                return void s.send(JSON.stringify(['CLOSED', f[1], 'restricted: not in group']));
+              }
+              subs.set(s, String(f[1]));
             }
-            subs.set(s, String(f[1]));
             s.send(JSON.stringify(['EOSE', f[1]]));
           } else if (f[0] === 'EVENT') {
             const ev = f[1] as NostrEvent;
@@ -925,6 +930,322 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
 
       await head.reconcile([{ agentId: 'echo-1', presence: 'offline' }]);
       await until(() => relay.published.filter((e) => e.kind === 9021).length === 1, 'joined on retry');
+    });
+  });
+
+  describe('Direct Messages (TSK-394, #730)', () => {
+    async function dmRelayHarness() {
+      const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+      await new Promise<void>((r) => wss.on('listening', r));
+      const port = (wss.address() as { port: number }).port;
+      const url = `ws://127.0.0.1:${port}/`;
+      const relayKey = newKey();
+      const storedMeta: NostrEvent[] = [];
+      const storedChat = new Map<string, NostrEvent[]>();
+      const sockSubs = new Map<WS, Map<string, Record<string, unknown>>>();
+      const sockPubkey = new Map<WS, string>();
+      const published: NostrEvent[] = [];
+
+      const matchesFilter = (ev: NostrEvent, filter: Record<string, unknown>, pk?: string): boolean => {
+        const kinds = filter.kinds as number[] | undefined;
+        if (kinds && !kinds.includes(ev.kind)) return false;
+        const since = typeof filter.since === 'number' ? filter.since : undefined;
+        if (since !== undefined && ev.created_at < since) return false;
+        const hList = filter['#h'] as string[] | undefined;
+        if (hList) {
+          const h = ev.tags.find((t) => t[0] === 'h')?.[1];
+          if (!h || !hList.includes(h)) return false;
+        }
+        const dList = filter['#d'] as string[] | undefined;
+        if (dList) {
+          const d = ev.tags.find((t) => t[0] === 'd')?.[1];
+          if (!d || !dList.includes(d)) return false;
+        }
+        const tList = filter['#t'] as string[] | undefined;
+        if (tList) {
+          const t = ev.tags.find((tg) => tg[0] === 't')?.[1];
+          if (!t || !tList.includes(t)) return false;
+        }
+        const pList = filter['#p'] as string[] | undefined;
+        if (pList) {
+          if (!ev.tags.some((tg) => tg[0] === 'p' && pList.includes(tg[1] ?? ''))) return false;
+          if (ev.kind === BUZZ_MEMBER_ADDED_KIND || ev.kind === BUZZ_MEMBER_REMOVED_KIND) {
+            if (!pk || !pList.includes(pk)) return false;
+          }
+        }
+        return true;
+      };
+
+      const deliverToMatchingSubs = (ev: NostrEvent) => {
+        for (const [sock, subs] of sockSubs) {
+          if (sock.readyState !== 1) continue;
+          const pk = sockPubkey.get(sock);
+          if (!pk) continue;
+          for (const [subId, filter] of subs) {
+            if (matchesFilter(ev, filter, pk)) {
+              sock.send(JSON.stringify(['EVENT', subId, ev]));
+            }
+          }
+        }
+      };
+
+      wss.on('connection', (s) => {
+        sockSubs.set(s, new Map());
+        const chal = `dm-chal-${Math.random().toString(36).slice(2, 8)}`;
+        s.send(JSON.stringify(['AUTH', chal]));
+        s.on('close', () => {
+          sockSubs.delete(s);
+          sockPubkey.delete(s);
+        });
+        s.on('message', (d) => {
+          const f = JSON.parse(d.toString()) as unknown[];
+          if (f[0] === 'AUTH') {
+            const ev = f[1] as NostrEvent;
+            const ok =
+              !sockPubkey.has(s) &&
+              ev.kind === 22242 &&
+              verifyNostrEvent(ev) &&
+              ev.tags.some((t) => t[0] === 'challenge' && t[1] === chal) &&
+              ev.tags.some((t) => t[0] === 'relay' && t[1] === url);
+            if (ok) sockPubkey.set(s, ev.pubkey);
+            s.send(JSON.stringify(['OK', ev.id, ok, ok ? '' : 'invalid auth']));
+          } else if (f[0] === 'REQ') {
+            const subId = String(f[1]);
+            const filter = (f[2] ?? {}) as Record<string, unknown>;
+            const pk = sockPubkey.get(s);
+            if (!pk) return void s.send(JSON.stringify(['CLOSED', subId, 'auth-required: authenticate first']));
+            sockSubs.get(s)!.set(subId, filter);
+            const allStored = [...storedMeta, ...[...storedChat.values()].flat()];
+            for (const ev of allStored) {
+              if (matchesFilter(ev, filter, pk)) {
+                s.send(JSON.stringify(['EVENT', subId, ev]));
+              }
+            }
+            s.send(JSON.stringify(['EOSE', subId]));
+          } else if (f[0] === 'CLOSE') {
+            sockSubs.get(s)?.delete(String(f[1]));
+          } else if (f[0] === 'EVENT') {
+            const ev = f[1] as NostrEvent;
+            const ok = sockPubkey.get(s) === ev.pubkey && verifyNostrEvent(ev);
+            if (ok) published.push(ev);
+            s.send(JSON.stringify(['OK', ev.id, ok, '']));
+          }
+        });
+      });
+
+      cleanups.push(() => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }));
+
+      return {
+        url,
+        relayKey,
+        published,
+        sockSubs,
+        addMeta(dmId: string, participants: Key[], extraTags: string[][] = [], createdAt = nowSec()) {
+          const ev = signWith(relayKey, {
+            kind: BUZZ_GROUP_METADATA_KIND,
+            created_at: createdAt,
+            tags: [['d', dmId], ['t', 'dm'], ['private'], ...extraTags, ...participants.map((p) => ['p', p.pk])],
+            content: '',
+          });
+          storedMeta.push(ev);
+          deliverToMatchingSubs(ev);
+          return ev;
+        },
+        notifyMembership(kind: number, chId: string, target: Key, createdAt = nowSec()) {
+          const ev = signWith(relayKey, {
+            kind,
+            created_at: createdAt,
+            tags: [['h', chId], ['p', target.pk]],
+            content: '',
+          });
+          deliverToMatchingSubs(ev);
+          return ev;
+        },
+        postChat(ev: NostrEvent) {
+          const ch = ev.tags.find((t) => t[0] === 'h')?.[1] ?? '';
+          const arr = storedChat.get(ch) ?? [];
+          arr.push(ev);
+          storedChat.set(ch, arr);
+          deliverToMatchingSubs(ev);
+          return ev;
+        },
+      };
+    }
+
+    it('discovers existing 1:1 DMs, wakes on unmentioned human messages with inline DM framing, and drops archived or unlinked DMs', async () => {
+      const relay = await dmRelayHarness();
+      const donna = newKey();
+      const human = newKey();
+      const stranger = newKey();
+      const activeDm = '11111111-1111-4111-8111-111111111111';
+      const archivedDm = '22222222-2222-4222-8222-222222222222';
+      const exchange = fakeExchange({ donna }, new Set([donna.pk, human.pk]));
+      const wake = fakeWake();
+
+      // Seed existing active DM and an archived DM before connecting
+      relay.addMeta(activeDm, [human, donna]);
+      relay.addMeta(archivedDm, [human, donna], [['archived', 'true']]);
+
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange,
+        wake,
+        backoff: { initialMs: 10, maxMs: 40 },
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', presence: 'offline' }]);
+      await until(
+        () => [...relay.sockSubs.values()].some((subs) => subs.has('buzz-dm-msgs')),
+        'subscribed to discovered DM channel',
+      );
+
+      // 1. Plain unmentioned 1:1 DM wakes Donna with direct: true and inline reply framing (no threadId)
+      const dmEv = signWith(human, { kind: 9, tags: [['h', activeDm]], content: 'hey donna, status check' });
+      relay.postChat(dmEv);
+      await until(() => wake.calls.length === 1, 'unmentioned 1:1 DM wakes donna');
+      assert.equal(wake.calls[0].agentId, 'donna');
+      assert.equal(wake.calls[0].msg.direct, true);
+      assert.equal(wake.calls[0].msg.channelId, activeDm);
+      assert.equal(wake.calls[0].msg.messageId, `dm:${dmEv.id}`);
+      assert.equal(wake.calls[0].msg.threadId, undefined);
+      assert.equal(wake.calls[0].msg.content, 'hey donna, status check');
+
+      // 2. Threaded reply inside the DM preserves threadId and raw messageId
+      const rootId = 'c'.repeat(64);
+      const threadedEv = signWith(human, {
+        kind: 9,
+        tags: [['h', activeDm], ['e', rootId, '', 'reply']],
+        content: 'follow-up on that thread',
+      });
+      relay.postChat(threadedEv);
+      await until(() => wake.calls.length === 2, 'threaded DM wakes donna');
+      assert.equal(wake.calls[1].msg.direct, true);
+      assert.equal(wake.calls[1].msg.messageId, threadedEv.id);
+      assert.equal(wake.calls[1].msg.threadId, rootId);
+
+      // 3. Unlinked sender, self-echo, and archived DM never wake
+      relay.postChat(signWith(stranger, { kind: 9, tags: [['h', activeDm]], content: 'unlinked' }));
+      relay.postChat(signWith(donna, { kind: 9, tags: [['h', activeDm]], content: 'self echo' }));
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', archivedDm]], content: 'archived room' }));
+      await sleep(50);
+      assert.equal(wake.calls.length, 2);
+    });
+
+    it('subscribes live via kind:44100, replays initial DM message, ignores non-DM private rooms, and stops on kind:44101', async () => {
+      const relay = await dmRelayHarness();
+      const donna = newKey();
+      const human = newKey();
+      const liveDm = '33333333-3333-4333-8333-333333333333';
+      const privateRoom = '44444444-4444-4444-8444-444444444444';
+      const exchange = fakeExchange({ donna }, new Set([donna.pk, human.pk]));
+      const wake = fakeWake();
+
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange,
+        wake,
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', presence: 'available' }]);
+      await until(
+        () => [...relay.sockSubs.values()].some((subs) => subs.has('buzz-dm-notif')),
+        'subscribed to DM membership notifications',
+      );
+
+      // Non-DM private channel kind:44100 does NOT auto-subscribe without BUZZ_GROUPS
+      relay.notifyMembership(BUZZ_MEMBER_ADDED_KIND, privateRoom, donna);
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', privateRoom]], content: 'private room msg' }));
+      await sleep(50);
+      assert.equal(wake.calls.length, 0);
+
+      // Open a live DM and post the first message right away; kind:44100 + kind:39000 triggers replay from DM creation
+      const t0 = nowSec();
+      const firstMsg = signWith(human, { kind: 9, tags: [['h', liveDm]], content: 'first DM message', created_at: t0 });
+      relay.addMeta(liveDm, [human, donna], [], t0);
+      relay.postChat(firstMsg);
+      relay.notifyMembership(BUZZ_MEMBER_ADDED_KIND, liveDm, donna, t0);
+
+      await until(() => wake.calls.length === 1, 'live DM first message replayed and woken');
+      assert.equal(wake.calls[0].msg.channelId, liveDm);
+      assert.equal(wake.calls[0].msg.direct, true);
+
+      // Removing Donna from the DM stops further deliveries
+      relay.notifyMembership(BUZZ_MEMBER_REMOVED_KIND, liveDm, donna);
+      await until(
+        () => [...relay.sockSubs.values()].every((subs) => !subs.has('buzz-dm-msgs')),
+        'unsubscribed after kind:44101 removal',
+      );
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', liveDm]], content: 'after removal' }));
+      await sleep(50);
+      assert.equal(wake.calls.length, 1);
+    });
+
+    it('requires mentions in multi-party group DMs and enforces MAX_A2A_HOPS', async () => {
+      const relay = await dmRelayHarness();
+      const donna = newKey();
+      const skippy = newKey();
+      const human = newKey();
+      const groupDm = '55555555-5555-4555-8555-555555555555';
+      const exchange = fakeExchange({ donna, skippy }, new Set([donna.pk, skippy.pk, human.pk]));
+      const wake = fakeWake();
+
+      relay.addMeta(groupDm, [human, donna, skippy]);
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        maxA2aHops: 1,
+        exchange,
+        wake,
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([
+        { agentId: 'donna', name: 'Donna', presence: 'available' },
+        { agentId: 'skippy', name: 'Skippy', presence: 'available' },
+      ]);
+      await until(
+        () => [...relay.sockSubs.values()].filter((subs) => subs.has('buzz-dm-msgs')).length === 2,
+        'both agents subscribed to multi-party group DM',
+      );
+
+      // Unmentioned human message in 3-participant DM must NOT wake both agents
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', groupDm]], content: 'general chatter in group DM' }));
+      await sleep(50);
+      assert.equal(wake.calls.length, 0);
+
+      // Explicit @donna mention wakes only Donna
+      const rootEv = signWith(human, { kind: 9, tags: [['h', groupDm]], content: '@donna take this' });
+      relay.postChat(rootEv);
+      await until(() => wake.calls.length === 1, 'only donna woken on explicit mention');
+      assert.equal(wake.calls[0].agentId, 'donna');
+      assert.equal(wake.calls[0].msg.direct, true);
+
+      // Bot-to-bot hop 1 is allowed; hop 2 exceeds maxA2aHops=1 and posts stop notice
+      relay.postChat(
+        signWith(donna, {
+          kind: 9,
+          tags: [['h', groupDm], ['e', rootEv.id, '', 'root'], ['a2a', 'v1', 'agent', '1']],
+          content: '@skippy verify',
+        }),
+      );
+      await until(() => wake.calls.length === 2 && wake.calls[1].agentId === 'skippy', 'hop 1 allowed in group DM');
+
+      relay.postChat(
+        signWith(skippy, {
+          kind: 9,
+          tags: [['h', groupDm], ['e', rootEv.id, '', 'root'], ['a2a', 'v1', 'agent', '2']],
+          content: '@donna exceeding cap',
+        }),
+      );
+      await until(
+        () => relay.published.some((e) => e.kind === 9 && e.tags.some((t) => t[0] === 'a2a' && t[3] === 'cap')),
+        'hop cap stop notice posted in group DM',
+      );
+      assert.equal(wake.calls.length, 2);
     });
   });
 });

@@ -39,12 +39,20 @@ export type { BuzzArbitrationDecision };
 export const BUZZ_PROVIDER = 'buzz';
 export const BUZZ_PROFILE_KIND = 0;
 export const BUZZ_GROUP_MESSAGE_KIND = 9;
+export const BUZZ_GROUP_METADATA_KIND = 39000;
+export const BUZZ_MEMBER_ADDED_KIND = 44100;
+export const BUZZ_MEMBER_REMOVED_KIND = 44101;
 const AUTH_KIND = 22242;
 export const BUZZ_PRESENCE_KIND = 20001;
 export type BuzzPresenceStatus = 'online' | 'away' | 'offline';
 /** Discord's three states on Buzz. */
 export const buzzPresenceOf = (p: Presence): BuzzPresenceStatus => (p === 'available' ? 'online' : p === 'starting' ? 'away' : 'offline');
 const SUB_ID = 'buzz-head';
+const DM_DISC_SUB_ID = 'buzz-dm-disc';
+const DM_NOTIF_SUB_ID = 'buzz-dm-notif';
+const DM_MSG_SUB_ID = 'buzz-dm-msgs';
+const DM_CHECK_PREFIX = 'buzz-dm-chk:';
+const DM_SUB_DEBOUNCE_MS = 20;
 const GROUP_ID = /^[\w.'-]{1,128}$/;
 const HOSTED_AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const MAX_PAYLOAD_BYTES = 256 * 1024;
@@ -131,6 +139,7 @@ export type BuzzAddressed = {
   threadId?: string;
   senderKind?: A2ASenderKind;
   verifiedHop?: number;
+  direct?: boolean;
 };
 /**
  * THE one hook for #709 (mention scoping, hop caps, cooldowns, `!stop`). It runs after verification, the closed link
@@ -172,6 +181,7 @@ export type BuzzHeadOptions = BuzzConfig & {
   fetch?: typeof fetch;
 };
 
+type DmChannelState = { participants: Set<string> };
 type AgentState = { pubkey?: string; checkedAt: number; presence: Presence; name?: string; about?: string };
 type AgentConn = {
   agentId: string;
@@ -185,6 +195,11 @@ type AgentConn = {
   authedInflight: boolean;
   pendingAuthId?: string;
   joinedGroups: boolean;
+  dmChannels: Map<string, DmChannelState>;
+  dmDiscEose: boolean;
+  dmSubscribed: boolean;
+  pendingDmReplaySince?: number;
+  dmSubTimer?: NodeJS.Timeout;
   attempts: number;
   timer?: NodeJS.Timeout;
   pinger?: NodeJS.Timeout;
@@ -206,7 +221,18 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const conns = new Map<string, AgentConn>();
   const seen = new Set<string>();
   const inflightEvents = new Set<string>();
+  const dmSeen = new Set<string>();
+  const dmInflight = new Set<string>();
+  const dmCursors = new Map<string, number>();
   let cursor = Math.floor(now() / 1000);
+  const getDmCursor = (agentId: string): number => {
+    let cur = dmCursors.get(agentId);
+    if (cur === undefined) {
+      cur = Math.floor(now() / 1000);
+      dmCursors.set(agentId, cur);
+    }
+    return cur;
+  };
   let subscriberAgentId: string | undefined;
   const lastPresence = new Map<string, BuzzPresenceStatus>();
   const presenceQueue = new Map<string, Promise<void>>();
@@ -451,38 +477,140 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     cursor = Math.max(cursor, Math.min(ev.created_at, Math.floor(now() / 1000)));
   }
 
-  async function onEvent(raw: unknown) {
-    const ev = parseNostrEvent(raw);
-    if (!ev || !verifyNostrEvent(ev)) return void log(`dropped event ${typeof (raw as { id?: unknown })?.id === 'string' ? short((raw as { id: string }).id) : '?'}: invalid_event_or_signature`);
-    if (ev.kind !== BUZZ_GROUP_MESSAGE_KIND) return;
-    const groupId = groupOf(ev);
-    if (!groupId || !groups.has(groupId)) return void log(`dropped event ${short(ev.id)}: group_not_allowed`);
-    if (seen.has(ev.id) || inflightEvents.has(ev.id)) return;
-    inflightEvents.add(ev.id);
-    try {
+  function markDmSeen(agentId: string, dedupKey: string, ev: NostrEvent) {
+    dmSeen.add(dedupKey);
+    if (dmSeen.size > MAX_SEEN) dmSeen.delete(dmSeen.values().next().value as string);
+    dmCursors.set(agentId, Math.max(getDmCursor(agentId), Math.min(ev.created_at, Math.floor(now() / 1000))));
+  }
 
+  function syncDmSub(conn: AgentConn) {
+    clearTimeout(conn.dmSubTimer);
+    conn.dmSubTimer = undefined;
+    if (stopped || !conn.ws || !conn.open || !conn.authOk) return;
+    if (conn.dmChannels.size === 0) {
+      if (conn.dmSubscribed) {
+        conn.dmSubscribed = false;
+        conn.ws.send(JSON.stringify(['CLOSE', DM_MSG_SUB_ID]));
+      }
+      conn.pendingDmReplaySince = undefined;
+      return;
+    }
+    const cur = getDmCursor(conn.agentId);
+    const since = conn.pendingDmReplaySince !== undefined ? Math.min(cur, conn.pendingDmReplaySince) : cur;
+    conn.pendingDmReplaySince = undefined;
+    conn.dmSubscribed = true;
+    conn.ws.send(
+      JSON.stringify(['REQ', DM_MSG_SUB_ID, { kinds: [BUZZ_GROUP_MESSAGE_KIND], '#h': [...conn.dmChannels.keys()], since }]),
+    );
+  }
+
+  function scheduleDmSub(conn: AgentConn) {
+    if (stopped || conn.dmSubTimer || !conn.open || !conn.authOk) return;
+    conn.dmSubTimer = setTimeout(() => {
+      conn.dmSubTimer = undefined;
+      syncDmSub(conn);
+    }, DM_SUB_DEBOUNCE_MS);
+    conn.dmSubTimer.unref?.();
+  }
+
+  function startDmDiscovery(conn: AgentConn) {
+    const pk = agents.get(conn.agentId)?.pubkey?.toLowerCase();
+    if (!pk || !conn.ws || !conn.open || !conn.authOk) return;
+    conn.dmDiscEose = false;
+    conn.dmChannels.clear();
+    const notifSince = Math.max(0, getDmCursor(conn.agentId) - 5);
+    conn.ws.send(JSON.stringify(['REQ', DM_DISC_SUB_ID, { kinds: [BUZZ_GROUP_METADATA_KIND], '#t': ['dm'], '#p': [pk] }]));
+    conn.ws.send(
+      JSON.stringify([
+        'REQ',
+        DM_NOTIF_SUB_ID,
+        { kinds: [BUZZ_MEMBER_ADDED_KIND, BUZZ_MEMBER_REMOVED_KIND], '#p': [pk], since: notifSince },
+      ]),
+    );
+  }
+
+  function onDmMetadata(conn: AgentConn, raw: unknown) {
+    const ev = parseNostrEvent(raw);
+    if (!ev || !verifyNostrEvent(ev) || ev.kind !== BUZZ_GROUP_METADATA_KIND) return;
+    const dmId = ev.tags.find((t) => t[0] === 'd' && typeof t[1] === 'string')?.[1];
+    if (!dmId || !GROUP_ID.test(dmId) || groups.has(dmId)) return;
+    const agentPk = agents.get(conn.agentId)?.pubkey?.toLowerCase();
+    if (!agentPk) return;
+
+    if (ev.tags.some((t) => t[0] === 'archived' && t[1] === 'true')) {
+      if (conn.dmChannels.delete(dmId) && conn.dmDiscEose) scheduleDmSub(conn);
+      return;
+    }
+
+    const firstT = ev.tags.find((t) => t[0] === 't' && typeof t[1] === 'string')?.[1];
+    const isHidden = ev.tags.some((t) => t[0] === 'hidden');
+    if (firstT !== 'dm' && !(firstT === undefined && isHidden)) return;
+
+    const participants = new Set(
+      ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string' && HEX64.test(t[1])).map((t) => t[1].toLowerCase()),
+    );
+    if (!participants.has(agentPk)) return;
+
+    const isNew = !conn.dmChannels.has(dmId);
+    conn.dmChannels.set(dmId, { participants });
+    if (conn.dmDiscEose && isNew) {
+      conn.pendingDmReplaySince = Math.min(conn.pendingDmReplaySince ?? Infinity, Math.max(0, ev.created_at - 5));
+      scheduleDmSub(conn);
+    }
+  }
+
+  function onDmNotification(conn: AgentConn, raw: unknown) {
+    const ev = parseNostrEvent(raw);
+    if (!ev || !verifyNostrEvent(ev)) return;
+    if (ev.kind !== BUZZ_MEMBER_ADDED_KIND && ev.kind !== BUZZ_MEMBER_REMOVED_KIND) return;
+    const agentPk = agents.get(conn.agentId)?.pubkey?.toLowerCase();
+    if (!agentPk) return;
+    if (!ev.tags.some((t) => t[0] === 'p' && t[1]?.toLowerCase() === agentPk)) return;
+    const chId = groupOf(ev);
+    if (!chId || !GROUP_ID.test(chId) || groups.has(chId)) return;
+
+    dmCursors.set(conn.agentId, Math.max(getDmCursor(conn.agentId), Math.min(ev.created_at, Math.floor(now() / 1000))));
+    if (ev.kind === BUZZ_MEMBER_REMOVED_KIND) {
+      if (conn.dmChannels.delete(chId)) scheduleDmSub(conn);
+      return;
+    }
+    if (conn.dmChannels.has(chId) || !conn.ws || !conn.open || !conn.authOk) return;
+    conn.pendingDmReplaySince = Math.min(conn.pendingDmReplaySince ?? Infinity, Math.max(0, ev.created_at - 5));
+    conn.ws.send(
+      JSON.stringify([
+        'REQ',
+        `${DM_CHECK_PREFIX}${chId.slice(0, 48)}`,
+        { kinds: [BUZZ_GROUP_METADATA_KIND], '#d': [chId], '#t': ['dm'], '#p': [agentPk], limit: 1 },
+      ]),
+    );
+  }
+
+  async function resolveSenderAndObserve(ev: NostrEvent, groupId: string, recordSeen: () => void) {
     const a2a = parseA2ATag(ev.tags);
     if (a2a?.senderKind === 'system-notice') {
-      markSeen(ev);
-      return;
+      recordSeen();
+      return undefined;
     }
 
     let senderActor: string | undefined;
     try {
       const link = await opts.exchange.link(ev.pubkey);
-      markSeen(ev);
-      if (!link.linked) return void log(`dropped event ${short(ev.id)} from ${short(ev.pubkey)}: unlinked_sender`);
+      recordSeen();
+      if (!link.linked) {
+        log(`dropped event ${short(ev.id)} from ${short(ev.pubkey)}: unlinked_sender`);
+        return undefined;
+      }
       senderActor = link.actor;
     } catch (err) {
-      // Transient link lookup failure: do not record in `seen` or advance `cursor` so reconnect can retry.
-      return void log(`dropped event ${short(ev.id)}: link lookup failed (${err instanceof Error ? err.message : String(err)})`);
+      // Transient link lookup failure: do not mark seen or advance cursor so reconnect can retry.
+      log(`dropped event ${short(ev.id)}: link lookup failed (${err instanceof Error ? err.message : String(err)})`);
+      return undefined;
     }
 
     const isHumanActor =
       typeof senderActor === 'string' &&
       (senderActor.startsWith('user:') || senderActor.startsWith('oidc:') || senderActor.startsWith('cloudflare:'));
     const senderKind: 'human' | 'agent' = isHumanActor && a2a?.senderKind !== 'agent' ? 'human' : 'agent';
-
     const threadId = extractThreadRoot(ev);
     const observed = arbitrator.observe({
       groupId,
@@ -495,45 +623,108 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     });
     if (observed.stopped) {
       log(`human stop command in ${groupId} (thread ${short(threadId)}) by ${short(ev.pubkey)}`);
+      return undefined;
+    }
+    return { senderActor, senderKind, threadId, observed };
+  }
+
+  async function dispatchTarget(
+    target: { agentId: string; pubkey: string },
+    groupId: string,
+    ev: NostrEvent,
+    resolved: {
+      senderActor: string | undefined;
+      senderKind: 'human' | 'agent';
+      threadId: string;
+      observed: { verifiedHop: number };
+    },
+    direct: boolean,
+  ) {
+    const ctx: BuzzAddressed = {
+      agentId: target.agentId,
+      agentPubkey: target.pubkey,
+      senderPubkey: ev.pubkey,
+      senderActor: resolved.senderActor,
+      groupId,
+      event: ev,
+      threadId: resolved.threadId,
+      senderKind: resolved.senderKind,
+      verifiedHop: resolved.observed.verifiedHop,
+      ...(direct ? { direct: true } : {}),
+    };
+    let decision: BuzzArbitrationDecision;
+    try {
+      decision = await arbitrate(ctx);
+    } catch (err) {
+      decision = { allow: false, reason: `arbitration_error: ${err instanceof Error ? err.message : String(err)}` };
+    }
+    if (!decision.allow) {
+      log(`ignored event ${short(ev.id)} for ${target.agentId}: ${decision.reason}`);
+      if (decision.postStopNotice) {
+        await publishStopNotice(target.agentId, groupId, resolved.threadId);
+      }
       return;
     }
+    await deliver(ctx);
+  }
 
-    const mentionedPubkeys = new Set(ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string').map((t) => t[1].toLowerCase()));
-    const mentionedHandles = new Set(extractHandleMentions(ev.content));
-    const targets = hosted().filter(
-      (h) => mentionedPubkeys.has(h.pubkey.toLowerCase()) || mentionedHandles.has(h.agentId.toLowerCase()),
-    );
-    if (targets.length === 0) return;
+  async function onEvent(raw: unknown) {
+    const ev = parseNostrEvent(raw);
+    if (!ev || !verifyNostrEvent(ev)) return void log(`dropped event ${typeof (raw as { id?: unknown })?.id === 'string' ? short((raw as { id: string }).id) : '?'}: invalid_event_or_signature`);
+    if (ev.kind !== BUZZ_GROUP_MESSAGE_KIND) return;
+    const groupId = groupOf(ev);
+    if (!groupId || !groups.has(groupId)) return void log(`dropped event ${short(ev.id)}: group_not_allowed`);
+    if (seen.has(ev.id) || inflightEvents.has(ev.id)) return;
+    inflightEvents.add(ev.id);
+    try {
+      const resolved = await resolveSenderAndObserve(ev, groupId, () => markSeen(ev));
+      if (!resolved) return;
 
-    for (const t of targets) {
-      const ctx: BuzzAddressed = {
-        agentId: t.agentId,
-        agentPubkey: t.pubkey,
-        senderPubkey: ev.pubkey,
-        senderActor,
-        groupId,
-        event: ev,
-        threadId,
-        senderKind,
-        verifiedHop: observed.verifiedHop,
-      };
-      let decision: BuzzArbitrationDecision;
-      try {
-        decision = await arbitrate(ctx);
-      } catch (err) {
-        decision = { allow: false, reason: `arbitration_error: ${err instanceof Error ? err.message : String(err)}` };
+      const mentionedPubkeys = new Set(ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string').map((t) => t[1].toLowerCase()));
+      const mentionedHandles = new Set(extractHandleMentions(ev.content));
+      const targets = hosted().filter(
+        (h) => mentionedPubkeys.has(h.pubkey.toLowerCase()) || mentionedHandles.has(h.agentId.toLowerCase()),
+      );
+      if (targets.length === 0) return;
+
+      for (const t of targets) {
+        await dispatchTarget(t, groupId, ev, resolved, false);
       }
-      if (!decision.allow) {
-        log(`ignored event ${short(ev.id)} for ${t.agentId}: ${decision.reason}`);
-        if (decision.postStopNotice) {
-          await publishStopNotice(t.agentId, groupId, threadId);
-        }
-        continue;
-      }
-      await deliver(ctx);
-    }
     } finally {
       inflightEvents.delete(ev.id);
+    }
+  }
+
+  async function onDmEvent(conn: AgentConn, raw: unknown) {
+    const ev = parseNostrEvent(raw);
+    if (!ev || !verifyNostrEvent(ev)) return void log(`dropped event ${typeof (raw as { id?: unknown })?.id === 'string' ? short((raw as { id: string }).id) : '?'}: invalid_event_or_signature`);
+    if (ev.kind !== BUZZ_GROUP_MESSAGE_KIND) return;
+    const dmId = groupOf(ev);
+    const dmMeta = dmId ? conn.dmChannels.get(dmId) : undefined;
+    if (!dmId || !dmMeta) return;
+    const agentPk = agents.get(conn.agentId)?.pubkey;
+    if (!agentPk) return;
+
+    const dedupKey = `${conn.agentId}:${ev.id}`;
+    if (dmSeen.has(dedupKey) || dmInflight.has(dedupKey)) return;
+    dmInflight.add(dedupKey);
+    try {
+      if (ev.pubkey.toLowerCase() === agentPk.toLowerCase()) {
+        markDmSeen(conn.agentId, dedupKey, ev);
+        return;
+      }
+      const resolved = await resolveSenderAndObserve(ev, dmId, () => markDmSeen(conn.agentId, dedupKey, ev));
+      if (!resolved) return;
+
+      const mentionedPubkeys = new Set(ev.tags.filter((t) => t[0] === 'p' && typeof t[1] === 'string').map((t) => t[1].toLowerCase()));
+      const mentionedHandles = new Set(extractHandleMentions(ev.content));
+      const isMentioned = mentionedPubkeys.has(agentPk.toLowerCase()) || mentionedHandles.has(conn.agentId.toLowerCase());
+      const isOneToOneHumanDm = resolved.senderKind === 'human' && dmMeta.participants.size <= 2;
+      if (!isMentioned && !isOneToOneHumanDm) return;
+
+      await dispatchTarget({ agentId: conn.agentId, pubkey: agentPk }, dmId, ev, resolved, true);
+    } finally {
+      dmInflight.delete(dedupKey);
     }
   }
 
@@ -541,15 +732,17 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     const state = agents.get(ctx.agentId);
     const asleep = (state?.presence ?? 'offline') === 'offline';
     const senderKind = ctx.senderKind ?? 'human';
+    const isDirect = Boolean(ctx.direct);
+    const hasExplicitThread = ctx.event.tags.some((t) => t[0] === 'e' && typeof t[1] === 'string' && t[1].length > 0);
     const msg = {
       provider: BUZZ_PROVIDER,
       agentId: ctx.agentId,
       channelId: ctx.groupId,
-      messageId: ctx.event.id,
+      messageId: isDirect && !hasExplicitThread ? `dm:${ctx.event.id}` : ctx.event.id,
       content: ctx.event.content,
       authorId: ctx.senderPubkey,
-      direct: false,
-      threadId: ctx.threadId ?? extractThreadRoot(ctx.event),
+      direct: isDirect,
+      ...(isDirect && !hasExplicitThread ? {} : { threadId: ctx.threadId ?? extractThreadRoot(ctx.event) }),
       replyTo: ctx.event.id,
       hop: senderKind === 'human' ? 0 : (ctx.verifiedHop ?? 0),
       senderKind,
@@ -595,6 +788,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
           conn.authOk = true;
           conn.subRejected = false;
           conn.attempts = 0;
+          startDmDiscovery(conn);
           ensureSubscriber();
           log(`authenticated ${conn.agentId}`);
           await syncPresence(conn.agentId, true); // republish from the agent list on (re)connect
@@ -611,6 +805,12 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         if (frame[1] === SUB_ID) {
           conn.eose = true;
           conn.attempts = 0;
+        } else if (frame[1] === DM_DISC_SUB_ID) {
+          conn.dmDiscEose = true;
+          if (conn.dmChannels.size > 0) syncDmSub(conn);
+        } else if (typeof frame[1] === 'string' && frame[1].startsWith(DM_CHECK_PREFIX)) {
+          conn.ws?.send(JSON.stringify(['CLOSE', frame[1]]));
+          if (conn.dmChannels.size > 0 && !conn.dmSubscribed) syncDmSub(conn);
         }
         return;
       case 'CLOSED':
@@ -622,10 +822,24 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
           if (subscriberAgentId === conn.agentId) subscriberAgentId = undefined;
           log(`subscription closed by relay: ${String(frame[2] ?? '').slice(0, 80)}`);
           ensureSubscriber();
+        } else if (frame[1] === DM_MSG_SUB_ID) {
+          conn.dmSubscribed = false;
+          log(`dm subscription closed by relay: ${String(frame[2] ?? '').slice(0, 80)}`);
         }
         return;
       case 'EVENT':
-        if (frame[1] === SUB_ID && subscriberAgentId === conn.agentId) await onEvent(frame[2]);
+        if (frame[1] === SUB_ID && subscriberAgentId === conn.agentId) {
+          await onEvent(frame[2]);
+        } else if (
+          frame[1] === DM_DISC_SUB_ID ||
+          (typeof frame[1] === 'string' && frame[1].startsWith(DM_CHECK_PREFIX))
+        ) {
+          onDmMetadata(conn, frame[2]);
+        } else if (frame[1] === DM_NOTIF_SUB_ID) {
+          onDmNotification(conn, frame[2]);
+        } else if (frame[1] === DM_MSG_SUB_ID) {
+          await onDmEvent(conn, frame[2]);
+        }
         return;
       default:
     }
@@ -634,11 +848,24 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   function teardownConn(conn: AgentConn) {
     clearInterval(conn.pinger);
     clearInterval(conn.refresher);
+    clearTimeout(conn.dmSubTimer);
     conn.pinger = undefined;
     conn.refresher = undefined;
-    conn.open = conn.authOk = conn.eose = conn.subscribed = conn.subRejected = conn.authedInflight = conn.joinedGroups = false;
+    conn.dmSubTimer = undefined;
+    conn.open =
+      conn.authOk =
+      conn.eose =
+      conn.subscribed =
+      conn.subRejected =
+      conn.authedInflight =
+      conn.joinedGroups =
+      conn.dmDiscEose =
+      conn.dmSubscribed =
+        false;
     conn.challenge = undefined;
     conn.pendingAuthId = undefined;
+    conn.pendingDmReplaySince = undefined;
+    conn.dmChannels.clear();
     lastPresence.delete(conn.agentId);
     lastProfile.delete(conn.agentId);
     conn.ws = undefined;
@@ -689,6 +916,9 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         subRejected: false,
         authedInflight: false,
         joinedGroups: false,
+        dmChannels: new Map(),
+        dmDiscEose: false,
+        dmSubscribed: false,
         attempts: 0,
       };
       conns.set(agentId, conn);
@@ -808,6 +1038,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       for (const conn of active) {
         clearTimeout(conn.timer);
         conn.timer = undefined;
+        clearTimeout(conn.dmSubTimer);
+        conn.dmSubTimer = undefined;
         clearInterval(conn.pinger);
         clearInterval(conn.refresher);
       }
