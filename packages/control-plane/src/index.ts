@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, archiveAndStartSegment, checkpointSinkFromEnv, hydrateLedgerFromSink, readSegment, secretValuesFromEnv, segmentWormUri } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
-import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases } from '@beercanlabs/factory-auth';
+import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
 import {
   BUILTIN_SYSTEM_AGENTS,
@@ -20,7 +20,7 @@ import { createFactoryServer, createProbeServer, FactoryState, relinkVendorModel
 import { sdkS3Reader } from './aws/s3-reader.js';
 import { DeliveryLog } from './github-webhooks.js';
 import { HelperWakeLog } from './helper-wakes.js';
-import { activeRun, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, RunTokens, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
@@ -337,7 +337,8 @@ const state: FactoryState = {
       settleOnEnd(state)(run);
     },
   }),
-  runTokens: new RunTokens(process.env.FACTORY_RUN_TOKEN_KEY),
+  // #601: FACTORY_RUN_TOKEN_ALG defaults unset (HS256). ES256 waits on #764 before anyone turns the flag on.
+  runTokens: runTokensFromEnv(process.env, asKeys),
   // CF6: new agents are created from a configuration, not registered from a repository. Agents already registered are untouched.
   newAgentsFromConfigurationOnly: true,
   repositoryAgentIds: new Set((process.env.FACTORY_REPOSITORY_AGENT_IDS ?? '').split(',').map((v) => v.trim()).filter(Boolean)),
@@ -417,7 +418,9 @@ if (clearedReleaseMetadata.length) {
 
 process.env.FACTORY_STARTED_AT = String(Date.now());
 
-if (state.runTokens.ephemeral) {
+if (state.runTokens.ephemeral && state.runTokens.alg === 'ES256') {
+  console.warn('[control-plane] FACTORY_RUN_TOKEN_KEY unset: HS256 run tokens minted before FACTORY_RUN_TOKEN_ALG=ES256 cannot be verified after restart');
+} else if (state.runTokens.ephemeral) {
   console.warn('[control-plane] FACTORY_RUN_TOKEN_KEY unset: run tokens die with this process');
 }
 
