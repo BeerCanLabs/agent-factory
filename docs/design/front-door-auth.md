@@ -62,7 +62,7 @@ In order, first match wins:
 | Route group | Today's protection | Deviates from front door? |
 |---|---|---|
 | `/login`, `/`, `/api/v1/auth/:idp/start`, `/api/v1/auth/:idp/callback`, `/api/v1/auth/logout` | Public (`login-page`, `oauth-state-pkce`); IdPs = Google, Meta, Cloudflare, generic OIDC (`idp-config.ts`) | No — this is the front door. |
-| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/mcp]`, `/register`, `/api/v1/auth/register`, `/authorize`, `/token`, `/revoke` (+ `/api/v1/auth/oauth/*` aliases) | Public OAuth endpoints; DCR rate-limited per IP in-process; `/authorize` requires a factory session + consent | No — but tokens it mints are `/mcp`-only (audience check in `verifyApiKeyBeforeRouting`: *"Token audience does not permit direct API access"*), and only `authorization_code` + `refresh_token` grants exist (no device flow). |
+| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/mcp]`, `/register`, `/api/v1/auth/register`, `/authorize`, `/token`, `/revoke` (+ `/api/v1/auth/oauth/*` aliases) | Public OAuth endpoints; DCR rate-limited per IP in-process; `/authorize` requires a factory session + consent | No — but tokens it mints are audience-checked, and public metadata lists only `authorization_code` + `refresh_token`. E2a adds a private-network token-exchange grant on `/token` that discovery does not advertise (no device flow yet). |
 | `/ui` | Session (else 302 `/login`) | No. |
 | 220 privileged `/api/v1/*` routes | Any of credentials 1–4 then Bouncer | **Yes** — accept static `FACTORY_TOKEN`, external OIDC bearer, Cloudflare Access JWT, and long-lived `fk_` keys alongside the session. |
 | `/mcp` | `fk_` / `fk_at_` bearer, or session/Access via `identify()`; 401 carries `WWW-Authenticate: Bearer resource_metadata=…` | **Partly** — MCP OAuth is front-door, but static `fk_` device keys (Higgins, Rosie) also work. |
@@ -187,8 +187,9 @@ Third-party or additional consoles may still be hosted on any origin (`mygarriso
 - **Grant types**: `authorization_code` + PKCE S256 (all browser apps, MCP clients, CLI), `refresh_token` (rotating,
   family-revocation on reuse — already built in `mcp-oauth.ts`), `urn:ietf:params:oauth:grant-type:device_code`
   (RFC 8628; Higgins, Rosie, headless automations), `urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693; only for
-  the factory's own internal services and speak-as, §5.5–5.6). No implicit, no password grant, no client-credentials for
-  people.
+  the factory's own internal services and speak-as, §4.5 and §5.5–5.6). No implicit, no password grant, no client-credentials for
+  people. Public `grant_types_supported` lists only `authorization_code` and `refresh_token`. The token-exchange grant is
+  not advertised in authorization-server metadata.
 - **Client registry**: public clients only for anything outside the cluster (`token_endpoint_auth_method: none`).
   Registration by (a) Client ID Metadata Documents (already supported, `client_id_metadata_document_supported: true`),
   (b) Dynamic Client Registration (RFC 7591, kept for MCP spec compatibility), (c) admin pre-registration for
