@@ -9,6 +9,7 @@ import {
   SERVICE_BODY,
   SLUG_BODY,
   TOKEN_BODY,
+  isValidUserPrincipalId,
   normalizeEmail,
   type PrincipalStore,
 } from './principals.js';
@@ -530,10 +531,22 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
       ? [...new Set([...baseFaithfulRoles, ...grantFleetRoles])]
       : [...baseFaithfulRoles];
 
+  let callerActor = actor;
+  if (actor.startsWith('cloudflare:') || actor.startsWith('oidc:')) {
+    const directUserSubjects = new Set(
+      (req.grants ?? [])
+        .filter((eg) => eg.source === 'direct' && isValidUserPrincipalId(eg.grant.subject))
+        .map((eg) => eg.grant.subject.toLowerCase()),
+    );
+    if (directUserSubjects.size === 1) {
+      callerActor = directUserSubjects.values().next().value as string;
+    }
+  }
+
   return {
     allowed: true,
     caller: {
-      actor,
+      actor: callerActor,
       name: link.name,
       role: satisfyingRole,
       roles: faithfulRoles,
@@ -601,13 +614,21 @@ export function directCaller(
         (hasAgentMemberGrant ? 'agent-member' : (allRoles[0] ?? 'operator')));
   // A service token (token:<name> or service:<name>) is an API client, not a person at the console.
   const provider = principal.actor.startsWith('token:') || principal.actor.startsWith('service:') ? 'api' : 'console';
+  const lowerActor = principal.actor.trim().toLowerCase();
+  const isUnverifiedOidcEmail =
+    lowerActor.startsWith('oidc:') &&
+    lowerActor.slice('oidc:'.length).includes('@') &&
+    principal.emailVerified !== true;
+  const callerActor = isUnverifiedOidcEmail
+    ? `oidc-unverified:${lowerActor.slice('oidc:'.length)}`
+    : principal.actor;
   return {
-    actor: principal.actor,
+    actor: callerActor,
     role,
     roles: opts?.grants !== undefined ? allRoles : [...principal.roles],
     ...(effectiveAgentRoles !== undefined ? { agentRoles: effectiveAgentRoles } : {}),
     isOwner,
     provider,
-    id: principal.actor,
+    id: callerActor,
   };
 }

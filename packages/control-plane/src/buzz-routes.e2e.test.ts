@@ -216,4 +216,56 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
       assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: bad })).status, 400);
     }
   });
+
+  it('TSK-397 signs kind 20002 typing indicators and kind 40003 status edits with strict tag/content validation', async () => {
+    const targetId = 'c'.repeat(64);
+    const rootId = 'd'.repeat(64);
+
+    const typing = await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, {
+      agentId: 'echo-1',
+      event: {
+        kind: 20002,
+        created_at: 1700000010,
+        tags: [
+          ['h', 'room-ops'],
+          ['e', rootId, '', 'root'],
+        ],
+        content: '',
+      },
+    });
+    assert.equal(typing.status, 200, JSON.stringify(typing.body));
+    assert.equal(typing.body.kind, 20002);
+    assert.ok(schnorr.verify(Buffer.from(typing.body.sig, 'hex'), Buffer.from(typing.body.id, 'hex'), Buffer.from(typing.body.pubkey, 'hex')));
+
+    const edit = await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, {
+      agentId: 'echo-1',
+      event: {
+        kind: 40003,
+        created_at: 1700000011,
+        tags: [
+          ['h', 'room-ops'],
+          ['e', targetId],
+        ],
+        content: '✓ Done in 1.2s',
+      },
+    });
+    assert.equal(edit.status, 200, JSON.stringify(edit.body));
+    assert.equal(edit.body.kind, 40003);
+    assert.ok(schnorr.verify(Buffer.from(edit.body.sig, 'hex'), Buffer.from(edit.body.id, 'hex'), Buffer.from(edit.body.pubkey, 'hex')));
+
+    const rejected = [
+      // 20002 with non-empty content or missing h or disallowed p tag
+      { kind: 20002, created_at: 1700000010, tags: [['h', 'room-ops']], content: 'hi' },
+      { kind: 20002, created_at: 1700000010, tags: [], content: '' },
+      { kind: 20002, created_at: 1700000010, tags: [['h', 'room-ops'], ['p', targetId]], content: '' },
+      // 40003 with empty content, missing e, bad e hex, or p tag mention
+      { kind: 40003, created_at: 1700000011, tags: [['h', 'room-ops'], ['e', targetId]], content: '   ' },
+      { kind: 40003, created_at: 1700000011, tags: [['h', 'room-ops']], content: 'edited' },
+      { kind: 40003, created_at: 1700000011, tags: [['h', 'room-ops'], ['e', 'not-hex']], content: 'edited' },
+      { kind: 40003, created_at: 1700000011, tags: [['h', 'room-ops'], ['e', targetId], ['p', targetId]], content: 'edited' },
+    ];
+    for (const bad of rejected) {
+      assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: bad })).status, 400);
+    }
+  });
 });

@@ -13,7 +13,9 @@ import {
   BUZZ_GROUP_METADATA_KIND,
   BUZZ_MEMBER_ADDED_KIND,
   BUZZ_MEMBER_REMOVED_KIND,
+  BUZZ_MESSAGE_EDIT_KIND,
   BUZZ_PRESENCE_KIND,
+  BUZZ_TYPING_KIND,
   buzzConfigFromEnv,
   buzzPresenceOf,
   createBuzzHead,
@@ -26,7 +28,7 @@ import {
 } from './buzz.js';
 import type { BuzzExchange, NostrEvent, NostrEventTemplate } from '../buzz-exchange.js';
 import type { WakePath, WakeRequester } from './wake.js';
-import { WakeRefusedError } from './wake.js';
+import { UnauthorizedCallerError, WakeRefusedError } from './wake.js';
 
 const GROUP = 'room-ops';
 const nowSec = () => Math.floor(Date.now() / 1000);
@@ -836,7 +838,9 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       await until(() => relay.published.some((e) => e.kind === 9), 'stop notice published');
       await sleep(40);
       assert.equal(wake.calls.length, 3);
-      const notices = relay.published.filter((e) => e.kind === 9);
+      const notices = relay.published.filter(
+        (e) => e.kind === 9 && e.tags.some((t) => t[0] === 'a2a' && t[2] === 'system-notice' && t[3] === 'cap'),
+      );
       assert.equal(notices.length, 1);
       assert.deepEqual(notices[0].tags, [
         ['h', GROUP],
@@ -1393,6 +1397,242 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       );
       await sleep(40);
       assert.equal([...relay.sockSubs.values()].every((subs) => !subs.has('buzz-dm-msgs')), true);
+    });
+
+    it('TSK-397 (#741) publishes typing (kind 20002), ⏳ Working…, live kind 40003 progress edits, and final ✓ Thought summary on DM reply without self-echo loop', async () => {
+      const relay = await dmRelayHarness();
+      const donna = newKey();
+      const human = newKey();
+      const dmId = '33333333-3333-4333-8333-333333333333';
+      relay.addMeta(dmId, [human, donna]);
+      const wake = fakeWake();
+      (wake as any).deliver = async (agentId: string, msg: any, requester: any, state: any) => {
+        wake.calls.push({ agentId, msg, requester, asleep: state.asleep });
+        return { runId: 'run-status-1', woke: false };
+      };
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange: fakeExchange({ donna }, new Set([human.pk])),
+        wake,
+        backoff: { initialMs: 10, maxMs: 20 },
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', presence: 'available' }]);
+      await head.onAgentWorking('donna');
+      await until(
+        () => [...relay.sockSubs.values()].some((subs) => subs.has('buzz-dm-msgs')),
+        'dm subscribed',
+      );
+
+      const prompt = signWith(human, { kind: 9, tags: [['h', dmId]], content: 'hello Donna' });
+      relay.postChat(prompt);
+      await until(() => wake.calls.length === 1, 'wake delivered');
+
+      await until(
+        () =>
+          relay.published.some((e) => e.kind === BUZZ_TYPING_KIND && e.pubkey === donna.pk) &&
+          relay.published.some((e) => e.kind === 9 && e.pubkey === donna.pk && e.content === '⏳ Working…'),
+        'typing 20002 and Working status card published',
+      );
+      const workingCard = relay.published.find((e) => e.kind === 9 && e.pubkey === donna.pk && e.content === '⏳ Working…')!;
+      // 1:1 top-level DM status card is inline (no e tags), tagged system-notice status
+      assert.ok(!workingCard.tags.some((t) => t[0] === 'e'));
+      assert.ok(workingCard.tags.some((t) => t[0] === 'a2a' && t[2] === 'system-notice' && t[3] === '0' && t[4] === 'status'));
+
+      // Own status card echoed back over the relay must NOT wake donna or finalize the turn prematurely
+      relay.postChat(workingCard);
+      await sleep(30);
+      assert.equal(wake.calls.length, 1);
+      assert.equal(relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.startsWith('✓')), false);
+
+      // Stream model & tool activity; ignore background trigger and messaging route
+      await head.onAgentActivity?.('donna', { runId: 'run-status-1', trigger: 'smoke', route: 'models', model: 'grok-fast', kind: 'call.end', durationMs: 999 });
+      await head.onAgentActivity?.('donna', { runId: 'run-status-1', trigger: 'conversation', route: 'models', model: 'claude-sonnet', kind: 'call.start' });
+      await head.onAgentActivity?.('donna', { runId: 'run-status-1', trigger: 'conversation', route: 'models', model: 'claude-sonnet', kind: 'call.end', durationMs: 1400, inputTokens: 1200, outputTokens: 180 });
+      await head.onAgentActivity?.('donna', { runId: 'run-status-1', trigger: 'conversation', route: 'google', kind: 'call.start' });
+      await head.onAgentActivity?.('donna', { runId: 'run-status-1', trigger: 'conversation', route: 'google', kind: 'call.end', durationMs: 300 });
+      await head.onAgentActivity?.('donna', { runId: 'run-status-1', trigger: 'conversation', route: 'buzz', kind: 'call.end', durationMs: 150 });
+
+      await until(
+        () => relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.includes('🧠 claude-sonnet ✓') && e.content.includes('🔧 google ✓')),
+        'kind 40003 progress edit',
+      );
+      assert.equal(
+        relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.includes('grok-fast')),
+        false,
+        'background smoke trigger ignored',
+      );
+      assert.equal(
+        relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.includes('buzz')),
+        false,
+        'messaging route buzz ignored in progress lines',
+      );
+
+      // Agent publishes real reply kind:9 in DM -> finalizes status card via kind:40003
+      const realReply = signWith(donna, { kind: 9, tags: [['h', dmId]], content: 'Here is your answer!' });
+      relay.postChat(realReply);
+      await until(
+        () =>
+          relay.published.some(
+            (e) =>
+              e.kind === BUZZ_MESSAGE_EDIT_KIND &&
+              e.tags.some((t) => t[0] === 'e' && t[1] === workingCard.id) &&
+              e.content === '✓ Thought for 1.4s, called 1 tool, spent 1,200 input tokens and 180 output tokens',
+          ),
+        'finalized kind 40003 summary',
+      );
+    });
+  });
+
+  describe('TSK-397 (#741): Discord-parity status indicators on Buzz groups', () => {
+    it('posts cold-wake Standby status, updates at warn/fail timers, and edits standby with WakeRefusedError on 402', async () => {
+      const relay = await mockRelay();
+      cleanups.push(() => relay.close());
+      const skippy = newKey();
+      const human = newKey();
+      const wake = fakeWake();
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange: fakeExchange({ skippy }, new Set([human.pk])),
+        wake,
+        typingIntervalMs: 40,
+        standbyWarnMs: 50,
+        standbyFailMs: 250,
+        backoff: { initialMs: 10, maxMs: 20 },
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+
+      await head.reconcile([{ agentId: 'skippy', name: 'Skippy', presence: 'offline' }]);
+      await until(() => relay.reqs.length >= 1, 'subscribed to #general');
+
+      // Group message mentioning @skippy while offline triggers threaded Standby card
+      const q = signWith(human, { kind: 9, tags: [['h', GROUP], ['p', skippy.pk]], content: '@skippy wake up' });
+      relay.push(q);
+      await until(
+        () => relay.published.some((e) => e.kind === 9 && e.pubkey === skippy.pk && e.content.includes('Standby while I get Skippy')),
+        'standby card posted in group thread',
+      );
+      const standbyCard = relay.published.find((e) => e.kind === 9 && e.pubkey === skippy.pk && e.content.includes('Standby'))!;
+      assert.ok(standbyCard.tags.some((t) => t[0] === 'e' && t[1] === q.id));
+      await until(
+        () => relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.includes('taking longer than expected')),
+        'warn timer edit',
+      );
+
+      // Now test 402 WakeRefusedError editing status card cleanly
+      wake.fail = new WakeRefusedError('perDay', 'wake');
+      const q2 = signWith(human, { kind: 9, tags: [['h', GROUP], ['p', skippy.pk]], content: '@skippy budget check' });
+      relay.push(q2);
+      await until(
+        () =>
+          relay.published.some(
+            (e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.includes('over its daily budget (perDay)'),
+          ),
+        '402 budget refusal edit',
+      );
+    });
+
+    it('isolates 403 unauthorized callers without clobbering live turns, leaks no timers on 503, clears standby on activity, and finalizes on onAgentIdle with monotonic 40003 created_at', async () => {
+      const relay = await mockRelay();
+      cleanups.push(() => relay.close());
+      const skippy = newKey();
+      const owner = newKey();
+      const intruder = newKey();
+      let deliverImpl: (agentId: string, msg: any, req: any, st: any) => Promise<any> = async () => ({
+        runId: 'run-owner-1',
+        woke: true,
+      });
+      const wake: WakePath = {
+        wake: async (id, m, r) => deliverImpl(id, m, r, { asleep: true }),
+        handoff: async (id, m, r) => deliverImpl(id, m, r, { asleep: false }),
+        deliver: async (id, m, r, st) => deliverImpl(id, m, r, st),
+      };
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange: fakeExchange({ skippy }, new Set([owner.pk, intruder.pk])),
+        wake,
+        typingIntervalMs: 40,
+        standbyWarnMs: 80,
+        standbyFailMs: 160,
+        backoff: { initialMs: 10, maxMs: 20 },
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+
+      await head.reconcile([{ agentId: 'skippy', name: 'Skippy', presence: 'offline' }]);
+      await until(() => relay.reqs.length >= 1, 'subscribed');
+
+      // 1. Generic 503 failure before cold wake starts zero standby cards or typing pulses
+      deliverImpl = async () => {
+        throw new Error('factory answered 503');
+      };
+      relay.push(signWith(owner, { kind: 9, tags: [['h', GROUP], ['p', skippy.pk]], content: '@skippy fail 503' }));
+      await sleep(60);
+      assert.equal(relay.published.some((e) => e.kind === BUZZ_TYPING_KIND), false);
+      assert.equal(relay.published.some((e) => e.kind === 9 && e.pubkey === skippy.pk), false);
+
+      // 2. Authorized owner wakes Skippy; cold-wake Standby card is posted
+      deliverImpl = async (_id, _m, r) => {
+        if (r?.id === intruder.pk) throw new UnauthorizedCallerError('not allowed');
+        return { runId: 'run-owner-1', woke: false };
+      };
+      const qOwner = signWith(owner, { kind: 9, tags: [['h', GROUP], ['p', skippy.pk]], content: '@skippy check status' });
+      relay.push(qOwner);
+      await until(
+        () => relay.published.some((e) => e.kind === 9 && e.pubkey === skippy.pk && e.content.includes('Standby')),
+        'owner standby card posted',
+      );
+      const ownerCard = relay.published.find((e) => e.kind === 9 && e.pubkey === skippy.pk && e.content.includes('Standby'))!;
+
+      // 3. Unauthorized intruder spams twice within 15s: gets at most 1 standalone refusal, never edits/cancels ownerCard
+      relay.push(signWith(intruder, { kind: 9, tags: [['h', GROUP], ['p', skippy.pk]], content: '@skippy hijack 1' }));
+      relay.push(signWith(intruder, { kind: 9, tags: [['h', GROUP], ['p', skippy.pk]], content: '@skippy hijack 2' }));
+      await until(
+        () => relay.published.some((e) => e.kind === 9 && e.content.includes('not authorized')),
+        'intruder standalone refusal posted',
+      );
+      await sleep(30);
+      assert.equal(relay.published.filter((e) => e.kind === 9 && e.content.includes('not authorized')).length, 1);
+      assert.equal(
+        relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.tags.some((t) => t[0] === 'e' && t[1] === ownerCard.id) && e.content.includes('not authorized')),
+        false,
+        'intruder 403 must never overwrite owner status card',
+      );
+
+      // 4. Activity arrives for run-owner-1 -> clears standby timers so 80ms/160ms warn/fail never overwrite Working card
+      await head.onAgentWorking('skippy');
+      await head.onAgentActivity?.('skippy', { runId: 'run-owner-1', trigger: 'conversation', route: 'models', model: 'claude-sonnet', kind: 'call.start' });
+      await head.onAgentActivity?.('skippy', { runId: 'run-owner-1', trigger: 'conversation', route: 'models', model: 'claude-sonnet', kind: 'call.end', durationMs: 800, inputTokens: 500, outputTokens: 90 });
+      await until(
+        () => relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.includes('🧠 claude-sonnet ✓')),
+        'progress edit on ownerCard',
+      );
+      await sleep(190);
+      assert.equal(
+        relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.includes('Failed to wake')),
+        false,
+        'cleared standby failTimer must not fire after activity began',
+      );
+
+      // 5. Silent completion via onAgentIdle finalizes ownerCard cleanly with strictly monotonic created_at
+      await head.onAgentIdle('skippy');
+      await until(
+        () => relay.published.some((e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.content.startsWith('✓ Thought for 0.8s')),
+        'onAgentIdle finalized status card',
+      );
+      const editsForOwner = relay.published.filter(
+        (e) => e.kind === BUZZ_MESSAGE_EDIT_KIND && e.tags.some((t) => t[0] === 'e' && t[1] === ownerCard.id),
+      );
+      assert.ok(editsForOwner.length >= 2);
+      for (let i = 1; i < editsForOwner.length; i += 1) {
+        assert.ok(editsForOwner[i].created_at > editsForOwner[i - 1].created_at, 'monotonic kind 40003 created_at');
+      }
     });
   });
 });

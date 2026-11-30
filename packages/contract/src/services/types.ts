@@ -66,6 +66,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/gatekeeper/src/ingress/http.ts',
       'packages/gatekeeper/src/ingress/index.ts',
       'packages/gatekeeper/src/ingress/presence.ts',
+      'packages/gatekeeper/src/ingress/progress.ts',
       'packages/gatekeeper/src/ingress/server.ts',
       'packages/gatekeeper/src/ingress/slack.ts',
       'packages/gatekeeper/src/ingress/wake.ts',

@@ -48,6 +48,130 @@ function nameFor(
   return named?.name?.trim().slice(0, 60);
 }
 
+/**
+ * Verified legacy alias map per canonical `user:<id>` principal for non-destructive
+ * runtime session adoption (GAP-307 / TSK-396). Strictly scoped to principals bound
+ * to `agentId` (owners, active agent grants/groups, agent-scoped identity links) plus
+ * the active run's verified caller/subject so unrelated fleet user emails are never
+ * exposed to a run token, and guarded against cross-principal `user:<email>` collisions (AM2).
+ */
+export function principalAliasesFor(
+  state: FactoryState,
+  agentId?: string,
+  run?: { caller?: { actor?: string; role?: string }; input?: unknown },
+): Record<string, string[]> {
+  const principals = state.principals;
+  if (!principals || typeof principals.list !== 'function') return {};
+  if ('healthy' in principals && principals.healthy === false) return {};
+  let records;
+  try {
+    records = principals.list();
+  } catch {
+    return {};
+  }
+  const byId = new Map<string, { id: string; emails?: readonly string[] }>();
+  const byEmail = new Map<string, string>();
+  for (const rec of records) {
+    if (!rec || typeof rec.id !== 'string' || !rec.id.startsWith('user:')) continue;
+    const lowerId = rec.id.toLowerCase();
+    byId.set(lowerId, rec);
+    for (const rawEmail of rec.emails ?? []) {
+      const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+      if (email && email.includes('@') && !byEmail.has(email)) {
+        byEmail.set(email, rec.id);
+      }
+    }
+  }
+  if (byId.size === 0) return {};
+
+  const resolveCanonicalUserId = (rawActor: unknown): string | undefined => {
+    if (typeof rawActor !== 'string') return undefined;
+    const clean = rawActor.trim().toLowerCase();
+    if (!clean || clean.startsWith('oidc-unverified:')) return undefined;
+    const direct = byId.get(clean);
+    if (direct) return direct.id;
+    const colon = clean.indexOf(':');
+    if (colon === -1) return byEmail.get(clean);
+    const prefix = clean.slice(0, colon);
+    const rest = clean.slice(colon + 1);
+    if ((prefix === 'cloudflare' || prefix === 'oidc' || prefix === 'user') && rest.includes('@')) {
+      return byEmail.get(rest);
+    }
+    return undefined;
+  };
+
+  const allowedCanonicalIds = new Set<string>();
+  const addActor = (actor: unknown) => {
+    const id = resolveCanonicalUserId(actor);
+    if (id) allowedCanonicalIds.add(id);
+  };
+
+  if (agentId) {
+    try {
+      for (const o of ownersOf(state, agentId)) addActor(o);
+    } catch {
+      /* partial mock state without agents map */
+    }
+    for (const o of state.configs?.current(agentId)?.owners ?? []) addActor(o);
+    if (state.grants && (!('healthy' in state.grants) || state.grants.healthy !== false) && typeof state.grants.list === 'function') {
+      try {
+        for (const g of state.grants.list({ scopeKind: 'agent', scopeId: agentId })) {
+          if (!g || g.state !== 'active') continue;
+          if (g.subject.startsWith('user:')) {
+            addActor(g.subject);
+          } else if (g.subject.startsWith('group:')) {
+            const grp = (state as { groups?: { get?: (id: string) => { members?: readonly string[] } | undefined } }).groups?.get?.(g.subject);
+            for (const m of grp?.members ?? []) addActor(m);
+          }
+        }
+      } catch {
+        /* unhealthy or unavailable grant store yields no extra aliases */
+      }
+    }
+    const lowerAgentId = agentId.toLowerCase();
+    for (const link of state.identityLinks?.list() ?? []) {
+      if (!link?.agentRoles || typeof link.agentRoles !== 'object') continue;
+      for (const [k, roles] of Object.entries(link.agentRoles)) {
+        if (k.toLowerCase() === lowerAgentId && Array.isArray(roles) && roles.length > 0) {
+          addActor(link.actor);
+        }
+      }
+    }
+  }
+
+  addActor(run?.caller?.actor);
+  if (
+    run?.caller?.role === 'admin' &&
+    run?.input &&
+    typeof run.input === 'object' &&
+    (run.input as { kind?: unknown }).kind === 'conversation-request'
+  ) {
+    const reqObj = (run.input as { request?: { subject?: unknown } }).request;
+    addActor(reqObj?.subject);
+  }
+
+  const out: Record<string, string[]> = {};
+  for (const canonicalId of allowedCanonicalIds) {
+    const rec = byId.get(canonicalId.toLowerCase());
+    if (!rec) continue;
+    const aliases = new Set<string>();
+    for (const rawEmail of rec.emails ?? []) {
+      const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+      if (!email || !email.includes('@')) continue;
+      aliases.add(`cloudflare:${email}`);
+      aliases.add(`oidc:${email}`);
+      const emailUser = `user:${email}`;
+      if (emailUser.toLowerCase() !== rec.id.toLowerCase() && !byId.has(emailUser.toLowerCase())) {
+        aliases.add(emailUser);
+      }
+    }
+    if (aliases.size > 0) {
+      out[rec.id] = [...aliases].sort();
+    }
+  }
+  return out;
+}
+
 /** The agent's owners, each with Discord user ids from identity links that belong to that person. */
 export function ownerContactsFor(state: FactoryState, agentId: string): OwnerContact[] {
   let owners = ownersOf(state, agentId);

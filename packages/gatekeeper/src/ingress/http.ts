@@ -120,7 +120,10 @@ export function createGatekeeperIngressHttp(
       // Events are applied in order: a late call.start must not overwrite a newer call.end.
       const events = Array.isArray(payload.events) ? payload.events.slice(0, ACTIVITY_MAX_EVENTS) : [payload];
       for (const evt of events) {
-        if (evt && typeof evt.agentId === 'string') await door.onAgentActivity?.(evt.agentId, evt);
+        if (evt && typeof evt.agentId === 'string') {
+          await door.onAgentActivity?.(evt.agentId, evt);
+          await buzz?.onAgentActivity?.(evt.agentId, evt);
+        }
       }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ status: 'ok' }));

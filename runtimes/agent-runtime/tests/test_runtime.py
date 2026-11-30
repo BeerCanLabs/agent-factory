@@ -1217,3 +1217,142 @@ class TestOutputCap(unittest.TestCase):
     def test_turn_reply_cap(self):
         from runtime import factory as fmod
         self.assertEqual(fmod.MAX_OUTPUT_TOKENS, 8192)
+
+
+class TestCrossSurfacePrincipalAdoption(Base):
+    """GAP-307 / TSK-396: pre-principal cloudflare/oidc turns consolidate non-destructively into user:<id> across surfaces."""
+
+    def test_legacy_discord_turns_and_buzz_turns_consolidate_into_single_canonical_session(self):
+        # 1. Historical Discord turns saved under legacy actor
+        self.wake(
+            PA,
+            [turn("my secret project codename is Project Falcon", actor="cloudflare:dale@example.com", reply={"channel": "discord", "channelId": "dm-1"})],
+            lambda m, t: {"role": "assistant", "content": "Noted from Discord."},
+        )
+        self.wake(
+            PA,
+            [turn("also remember my bike lock code is 4242", actor="cloudflare:dale@example.com", reply={"channel": "discord", "channelId": "dm-1"})],
+            lambda m, t: {"role": "assistant", "content": "Got 4242 from Discord."},
+        )
+        # 2. A Buzz turn before adoption created a separate active session under user:dale
+        self.wake(
+            PA,
+            [turn("hello on buzz", actor="user:dale", reply={"channel": "buzz", "channelId": "dm-buzz-1"})],
+            lambda m, t: {"role": "assistant", "content": "Hi on Buzz."},
+        )
+        # 3. Separate user must remain completely isolated (AM2)
+        self.wake(
+            PA,
+            [turn("stranger secret pineapple", actor="cloudflare:other@example.com", reply={"channel": "discord", "channelId": "dm-2"})],
+            lambda m, t: {"role": "assistant", "content": "Stranger noted."},
+        )
+
+        # 4. Next turn over Buzz with principalAliases consolidates legacy Discord + Buzz into one active session
+        seen = {}
+        cfg = {
+            **PA,
+            "principalAliases": {
+                "user:dale": ["cloudflare:dale@example.com", "oidc:dale@example.com"],
+            },
+        }
+
+        def model(messages, tools):
+            seen["messages"] = messages
+            return {"role": "assistant", "content": "Project Falcon and 4242."}
+
+        code, _, result = self.wake(
+            cfg,
+            [turn("what is my project codename?", actor="user:dale", reply={"channel": "buzz", "channelId": "dm-buzz-1"})],
+            model,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "succeeded")
+        contents = "\n".join(str(m.get("content", "")) for m in seen["messages"])
+        self.assertIn("Project Falcon", contents)
+        self.assertIn("4242", contents)
+        self.assertIn("hello on buzz", contents)
+        self.assertNotIn("pineapple", contents)
+
+        # Verify DB state: zero deleted turns, single active session for user:dale, FTS search works under user:dale
+        db = sqlite3.connect(str(self.mind / "agent_state.db"))
+        active_sessions = db.execute(
+            "SELECT id FROM conversation_sessions WHERE user_id = ? AND is_active = 1 AND id NOT LIKE 's_sched_%'",
+            ("user:dale",),
+        ).fetchall()
+        self.assertEqual(len(active_sessions), 1)
+        legacy_turns = db.execute(
+            "SELECT COUNT(*) FROM conversation_turns WHERE user_id = ?",
+            ("cloudflare:dale@example.com",),
+        ).fetchone()[0]
+        self.assertEqual(legacy_turns, 0)
+        recalled = episodic.recall_conversation(db, "user:dale", "Falcon")
+        self.assertTrue(any("Project Falcon" in r["content"] for r in recalled))
+        db.close()
+
+    def test_purpose_built_warm_alias_adoption_preserves_turns_without_error(self):
+        from runtime.mind import PurposeBuilt
+
+        pb = PurposeBuilt({"max_messages": 20, "max_chars": 24000, "retention_days": 30})
+        pb.remember("cloudflare:dale@example.com", {}, "remember token alpha", "saved alpha", "discord", "dm-1")
+        pb.remember("user:dale", {}, "hello from buzz", "hi buzz", "buzz", "dm-2")
+        pb.adopt_aliases("user:dale", ["cloudflare:dale@example.com", "oidc-unverified:dale@example.com"])
+        hist, _ = pb.history("user:dale", {})
+        joined = "\n".join(m["content"] for m in hist)
+        self.assertIn("remember token alpha", joined)
+        self.assertIn("hello from buzz", joined)
+        self.assertNotIn("cloudflare:dale@example.com", pb.boards)
+
+    def test_scheduled_session_adoption_does_not_collide_if_legacy_actor_fires_again(self):
+        db = sqlite3.connect(":memory:")
+        episodic.init_episodic_tables(db)
+        old_sched, _ = episodic.get_or_create_scheduled_session(db, "oidc:alex@example.com", schedule_id="daily-brief")
+        episodic.remember_turn(db, old_sched, "oidc:alex@example.com", "run daily brief", "brief complete", surface="schedule")
+
+        # Also create named secondary active session to verify consolidated name lookup
+        s_primary, _ = episodic.get_or_create_active_session(db, "cloudflare:alex@example.com")
+        episodic.remember_turn(db, s_primary, "cloudflare:alex@example.com", "turn one", "ans one")
+        episodic.remember_turn(db, s_primary, "cloudflare:alex@example.com", "turn two", "ans two")
+        s_sec, _ = episodic.get_or_create_active_session(db, "user:alex")
+        episodic.rename_active_session(db, "user:alex", "Roadmap")
+        episodic.remember_turn(db, s_sec, "user:alex", "milestone delta", "got delta")
+
+        adopted = episodic.adopt_legacy_actor_aliases(db, "user:alex", ["oidc:alex@example.com", "cloudflare:alex@example.com"])
+        self.assertGreaterEqual(adopted, 6)
+
+        # Consolidated named session lookup finds the populated primary session, never the drained 0-turn shell
+        named_hits = episodic.recall_conversation(db, "user:alex", "milestone", session_name="Roadmap")
+        self.assertEqual(len(named_hits), 1)
+        self.assertIn("milestone delta", named_hits[0]["content"])
+
+        # Adopted scheduled turn is searchable under user:alex
+        sched_hits = episodic.recall_conversation(db, "user:alex", "brief")
+        self.assertTrue(any("brief complete" in r["content"] for r in sched_hits))
+
+        # Subsequent scheduled run under legacy oidc: actor succeeds with zero IntegrityError
+        again_sched, _ = episodic.get_or_create_scheduled_session(db, "oidc:alex@example.com", schedule_id="daily-brief")
+        episodic.remember_turn(db, again_sched, "oidc:alex@example.com", "run brief 2", "brief 2 ok", surface="schedule")
+        db.close()
+
+    def test_closed_volume_search_and_boot_rotation_preserve_legacy_alias_recall(self):
+        from memory import notebook
+        from runtime.mind import open_mind
+
+        # Populate legacy turns, rotate into a read-only closed volume BEFORE principalAliases existed
+        pa1 = open_mind({"archetype": "personal-assistant"}, self.mind)
+        pa1.remember("cloudflare:dale@example.com", {}, "archived vault phrase Orion-77", "Archived Orion-77.", "discord", "dm-1")
+        pa1.db = notebook.rotate(self.mind, pa1.db, init_fn=episodic.init_episodic_tables)
+        # Clear carried-forward turns in active DB to prove recall comes strictly from the read-only closed volume
+        pa1.db.execute("DELETE FROM conversation_turns")
+        pa1.db.execute("DELETE FROM conversation_fts")
+        pa1.db.commit()
+        pa1.close()
+
+        pa2 = open_mind(
+            {"archetype": "personal-assistant"},
+            self.mind,
+            principal_aliases={"user:dale": ["cloudflare:dale@example.com"]},
+        )
+        _, recall_fn = pa2.tools()[0]
+        raw = recall_fn({"query": "Orion-77"}, "user:dale")
+        self.assertIn("Orion-77", raw)
+        pa2.close()

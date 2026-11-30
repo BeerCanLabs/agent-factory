@@ -162,4 +162,39 @@ describe('gatekeeper-ingress http', () => {
   it('returns 404 on GitHub Issues webhook path when no GitHub Issues adapter is configured', async () => {
     assert.equal(await call(port, '/api/v1/github/issues/echo-agent', 'POST', undefined, {}), 404);
   });
+
+  it('forwards single and batched activity events to buzz adapter when mounted', async () => {
+    const discord = fakeDiscordClient();
+    const buzzEvents: Array<{ agentId: string; kind?: string; route?: string; runId?: string }> = [];
+    const door = createGatekeeperIngress({ discord, providers: [envProvider({})], wake: async () => {}, handoff: async () => {} });
+    const s = createGatekeeperIngressHttp(door, bearerAuth([{ name: 'control-plane', token: 'presence-token', roles: ['operator'] }]), {
+      buzz: {
+        status: () => ({ buzz: 'awake' }),
+        async onAgentIdle() {},
+        async onAgentStarting() {},
+        async onAgentWorking() {},
+        async onAgentActivity(agentId, activity) {
+          buzzEvents.push({ agentId, kind: activity.kind, route: activity.route, runId: activity.runId });
+        },
+      },
+    });
+    const p = await listen(s);
+    try {
+      assert.equal(
+        await call(p, '/api/v1/activity', 'POST', 'presence-token', {
+          events: [
+            { agentId: 'donna', runId: 'r-1', route: 'models', kind: 'call.start' },
+            { agentId: 'donna', runId: 'r-1', route: 'models', kind: 'call.end' },
+          ],
+        }),
+        200,
+      );
+      assert.deepEqual(buzzEvents, [
+        { agentId: 'donna', runId: 'r-1', route: 'models', kind: 'call.start' },
+        { agentId: 'donna', runId: 'r-1', route: 'models', kind: 'call.end' },
+      ]);
+    } finally {
+      await new Promise<void>((r) => s.close(() => r()));
+    }
+  });
 });

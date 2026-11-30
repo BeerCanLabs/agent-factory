@@ -19,9 +19,22 @@ import { WebSocket } from 'ws';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
-import type { Presence } from './index.js';
+import type { AgentActivity, Presence } from './index.js';
 import type { WakePath } from './wake.js';
-import { UnauthorizedCallerError, WakeRefusedError, wakeRequester } from './wake.js';
+import { UnauthorizedCallerError, WakeRefusedError, unauthorizedCallerText, wakeRefusedText, wakeRequester } from './wake.js';
+import {
+  TYPING_MIN_GAP_MS,
+  applyActivityToStats,
+  emptyRunStats,
+  formatSummary,
+  isBackgroundTrigger,
+  isInternalActivity,
+  isMessagingActivity,
+  isModelActivity,
+  renderProgressText,
+  type ProgressStats,
+  type RunStatsCounters,
+} from './progress.js';
 import type { BuzzExchange, NostrEvent } from '../buzz-exchange.js';
 import {
   A2A_TAG,
@@ -44,6 +57,8 @@ export const BUZZ_MEMBER_ADDED_KIND = 44100;
 export const BUZZ_MEMBER_REMOVED_KIND = 44101;
 const AUTH_KIND = 22242;
 export const BUZZ_PRESENCE_KIND = 20001;
+export const BUZZ_TYPING_KIND = 20002;
+export const BUZZ_MESSAGE_EDIT_KIND = 40003;
 export type BuzzPresenceStatus = 'online' | 'away' | 'offline';
 /** Discord's three states on Buzz. */
 export const buzzPresenceOf = (p: Presence): BuzzPresenceStatus => (p === 'available' ? 'online' : p === 'starting' ? 'away' : 'offline');
@@ -160,12 +175,13 @@ export const defaultBuzzArbitration: BuzzArbitration = (ctx) =>
   ctx.senderPubkey === ctx.agentPubkey ? { allow: false, reason: 'self_echo' } : { allow: true };
 
 export type BuzzStatus = { buzz: 'sleeping' | 'awake' };
-/** What `http.ts` mounts: health and the control plane's presence notices (same shape as the Slack adapter's). */
+/** What `http.ts` mounts: health, activity, and the control plane's presence notices (same shape as the Slack/Discord adapters). */
 export type BuzzHttpAdapter = {
   status(): BuzzStatus;
   onAgentIdle(agentId: string): Promise<void>;
   onAgentStarting(agentId: string): Promise<void>;
   onAgentWorking(agentId: string): Promise<void>;
+  onAgentActivity?(agentId: string, activity: AgentActivity): Promise<void>;
 };
 
 export type BuzzHead = BuzzHttpAdapter & {
@@ -183,11 +199,58 @@ export type BuzzHeadOptions = BuzzConfig & {
   backoff?: { initialMs?: number; maxMs?: number };
   /** How often online/away is republished while it holds (the relay forgets after 180 s). Default 60 s. */
   presenceRefreshMs?: number;
+  /** How long a turn may go without activity before the ingress goes silent. Default: `GATEKEEPER_INGRESS_TURN_LEASE_MS` or 30 s. */
+  turnLeaseMs?: number;
+  /** How often typing (kind 20002) is re-sent while working/standing by. Default 7 s. */
+  typingIntervalMs?: number;
+  /** Cold-wake standby warning edit delay. Default 90 s. */
+  standbyWarnMs?: number;
+  /** Cold-wake standby failure edit delay. Default 180 s. */
+  standbyFailMs?: number;
+  /** Whether to post and live-edit status cards (kind 9 + kind 40003). Default: true. */
+  progressMessage?: boolean;
   now?: () => number;
   log?: (line: string) => void;
   /** Tests: inject fetch for NIP-98 invite claiming (`POST /api/invites/claim`). */
   fetch?: typeof fetch;
 };
+
+type StandbySession = {
+  key: string;
+  agentId: string;
+  groupId: string;
+  label: string;
+  messageId?: string;
+  postingMessage?: Promise<string | undefined>;
+  typingInterval: NodeJS.Timeout;
+  warnTimer: NodeJS.Timeout;
+  failTimer: NodeJS.Timeout;
+};
+
+type ActiveTurnSession = {
+  key: string;
+  agentId: string;
+  groupId: string;
+  threadTags: string[][];
+  progressMessageId?: string;
+  postingPromise?: Promise<string | undefined>;
+  runId?: string;
+  queuedWake?: boolean;
+  statsByRunId: Map<string, RunStatsCounters>;
+  stats: ProgressStats;
+  typingInterval?: NodeJS.Timeout;
+  lastActivityAt: number;
+  lastTypingAt: number;
+  editTimer?: NodeJS.Timeout;
+  lastEditAt: number;
+  dirty: boolean;
+  finalized?: boolean;
+  finalizeFailed?: boolean;
+  finalText?: string;
+};
+
+const MAX_OWN_INDICATORS = 2000;
+const turnKey = (agentId: string, groupId: string) => `${agentId}:${groupId}`;
 
 type DmChannelState = { participants: Set<string> };
 type DmMetaRecord = {
@@ -234,6 +297,11 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const enabled = !!opts.relayUrl && opts.groups.length > 0;
   const groups = new Set(opts.groups);
   const configuredRelayPubkey = opts.relayPubkey && HEX64_ANY.test(opts.relayPubkey) ? opts.relayPubkey.toLowerCase() : undefined;
+  const turnLeaseMs = opts.turnLeaseMs ?? (Number(process.env.GATEKEEPER_INGRESS_TURN_LEASE_MS) || 30_000);
+  const typingIntervalMs = opts.typingIntervalMs ?? 7000;
+  const standbyWarnMs = opts.standbyWarnMs ?? 90_000;
+  const standbyFailMs = opts.standbyFailMs ?? 180_000;
+  const progressEnabled = opts.progressMessage !== false;
   const agents = new Map<string, AgentState>();
   const conns = new Map<string, AgentConn>();
   const seen = new Set<string>();
@@ -241,6 +309,13 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const dmSeen = new Set<string>();
   const dmInflight = new Set<string>();
   const dmCursors = new Map<string, number>();
+  const standbySessions = new Map<string, StandbySession>();
+  const activeTurns = new Map<string, ActiveTurnSession>();
+  const ownIndicatorIds = new Set<string>();
+  const recentUnauthorized = new Map<string, number>();
+  const editChains = new Map<string, Promise<void>>();
+  const lastEditCreatedAt = new Map<string, number>();
+  const replySeqByKey = new Map<string, number>();
   let cursor = Math.floor(now() / 1000);
   const getDmCursor = (agentId: string): number => {
     let cur = dmCursors.get(agentId);
@@ -261,6 +336,409 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
 
   const hosted = () => [...agents].filter(([, a]) => a.pubkey).map(([agentId, a]) => ({ agentId, pubkey: a.pubkey as string }));
   const short = (s: string) => s.slice(0, 8);
+  const agentLabel = (agentId: string) => agents.get(agentId)?.name?.trim() || agentId;
+
+  function markOwnIndicator(eventId: string) {
+    ownIndicatorIds.add(eventId);
+    if (ownIndicatorIds.size > MAX_OWN_INDICATORS) {
+      ownIndicatorIds.delete(ownIndicatorIds.values().next().value as string);
+    }
+  }
+
+  function statusThreadTags(ev: NostrEvent, isDirect: boolean, hasExplicitThread: boolean): string[][] {
+    if (isDirect && !hasExplicitThread) return [];
+    const rawRoot = extractThreadRoot(ev);
+    const evId = ev.id.toLowerCase();
+    const root = typeof rawRoot === 'string' && HEX64_ANY.test(rawRoot) ? rawRoot.toLowerCase() : evId;
+    return root === evId ? [['e', root, '', 'root']] : [['e', root, '', 'root'], ['e', evId, '', 'reply']];
+  }
+
+  async function publishSignedEvent(
+    agentId: string,
+    template: { kind: number; tags: string[][]; content: string },
+    publishOpts?: { trackIndicator?: boolean; createdAt?: number; shouldAbort?: () => boolean },
+  ): Promise<string | undefined> {
+    if (stopped || publishOpts?.shouldAbort?.()) return undefined;
+    const conn = conns.get(agentId);
+    const sock = conn?.ws;
+    if (!conn || !sock || !conn.open || !conn.authOk) return undefined;
+    try {
+      const ev = await opts.exchange.sign(agentId, {
+        kind: template.kind,
+        created_at: publishOpts?.createdAt ?? Math.floor(now() / 1000),
+        tags: template.tags,
+        content: template.content,
+      });
+      if (publishOpts?.trackIndicator) markOwnIndicator(ev.id);
+      if (stopped || conn.ws !== sock || !conn.open || publishOpts?.shouldAbort?.()) return undefined;
+      sock.send(JSON.stringify(['EVENT', ev]));
+      return ev.id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  function publishTyping(agentId: string, groupId: string, threadTags: string[][]): void {
+    void publishSignedEvent(agentId, {
+      kind: BUZZ_TYPING_KIND,
+      tags: [['h', groupId], ...threadTags],
+      content: '',
+    });
+  }
+
+  async function publishStatusMessage(
+    agentId: string,
+    groupId: string,
+    content: string,
+    threadTags: string[][],
+    shouldAbort?: () => boolean,
+  ): Promise<string | undefined> {
+    return publishSignedEvent(
+      agentId,
+      {
+        kind: BUZZ_GROUP_MESSAGE_KIND,
+        tags: [['h', groupId], ...threadTags, [A2A_TAG, A2A_VERSION, 'system-notice', '0', 'status']],
+        content,
+      },
+      { trackIndicator: true, shouldAbort },
+    );
+  }
+
+  async function editStatusMessage(
+    agentId: string,
+    groupId: string,
+    targetId: string,
+    content: string,
+    shouldAbort?: () => boolean,
+  ): Promise<void> {
+    const prev = editChains.get(targetId) ?? Promise.resolve();
+    const next = prev.then(async () => {
+      if (stopped || shouldAbort?.()) return;
+      const minSec = (lastEditCreatedAt.get(targetId) ?? 0) + 1;
+      const createdAt = Math.max(Math.floor(now() / 1000), minSec);
+      const sentId = await publishSignedEvent(
+        agentId,
+        {
+          kind: BUZZ_MESSAGE_EDIT_KIND,
+          tags: [['h', groupId], ['e', targetId], [A2A_TAG, A2A_VERSION, 'system-notice', '0', 'status']],
+          content,
+        },
+        { createdAt, shouldAbort },
+      );
+      if (sentId) {
+        lastEditCreatedAt.delete(targetId);
+        lastEditCreatedAt.set(targetId, createdAt);
+        if (lastEditCreatedAt.size > MAX_OWN_INDICATORS) {
+          lastEditCreatedAt.delete(lastEditCreatedAt.keys().next().value as string);
+        }
+      }
+    });
+    const tracked = next.finally(() => {
+      if (editChains.get(targetId) === tracked) editChains.delete(targetId);
+    });
+    editChains.set(targetId, tracked);
+    await tracked;
+  }
+
+  function clearStandbySession(key: string): void {
+    const s = standbySessions.get(key);
+    if (!s) return;
+    clearInterval(s.typingInterval);
+    clearTimeout(s.warnTimer);
+    clearTimeout(s.failTimer);
+    standbySessions.delete(key);
+  }
+
+  function clearActiveTurn(key: string): void {
+    const t = activeTurns.get(key);
+    if (!t) return;
+    clearInterval(t.typingInterval);
+    clearTimeout(t.editTimer);
+    activeTurns.delete(key);
+  }
+
+  function clearAgentStatuses(agentId: string): void {
+    for (const [k, s] of standbySessions) {
+      if (s.agentId === agentId) clearStandbySession(k);
+    }
+    for (const [k, t] of activeTurns) {
+      if (t.agentId === agentId) clearActiveTurn(k);
+    }
+  }
+
+  async function finalizeTurn(key: string, failed = false): Promise<void> {
+    const turn = activeTurns.get(key);
+    if (!turn) return;
+    if (turn.finalized) {
+      clearActiveTurn(key);
+      return;
+    }
+    const summary = formatSummary(turn.stats, failed, now());
+    turn.finalized = true;
+    turn.finalizeFailed = failed;
+    turn.finalText = summary;
+    clearInterval(turn.typingInterval);
+    clearTimeout(turn.editTimer);
+    turn.editTimer = undefined;
+    activeTurns.delete(key);
+    const pendingPost = turn.postingPromise;
+    let msgId = turn.progressMessageId;
+    if (!msgId && pendingPost) {
+      msgId = await pendingPost.catch(() => undefined);
+    }
+    if (!msgId) return;
+    await editStatusMessage(turn.agentId, turn.groupId, msgId, summary);
+  }
+
+  function scheduleEdit(turn: ActiveTurnSession): void {
+    if (!turn.progressMessageId && !turn.postingPromise) return;
+    turn.dirty = true;
+    if (turn.editTimer) return;
+    const waitMs = Math.max(0, turn.lastEditAt + 1000 - now());
+    turn.editTimer = setTimeout(async () => {
+      turn.editTimer = undefined;
+      if (turn.finalized || !turn.dirty) return;
+      turn.dirty = false;
+      turn.lastEditAt = now();
+      if (!turn.progressMessageId && turn.postingPromise) {
+        turn.progressMessageId = await turn.postingPromise.catch(() => undefined);
+      }
+      if (turn.finalized || !turn.progressMessageId) return;
+      await editStatusMessage(
+        turn.agentId,
+        turn.groupId,
+        turn.progressMessageId,
+        renderProgressText(turn.stats.recentLines),
+        () => turn.finalized === true,
+      );
+      // Late edit guard (#676): ensure a finalized turn summary or refusal is never overwritten by an in-flight Working edit.
+      if (turn.finalized && turn.progressMessageId) {
+        const finalContent = turn.finalText ?? formatSummary(turn.stats, turn.finalizeFailed === true, now());
+        await editStatusMessage(turn.agentId, turn.groupId, turn.progressMessageId, finalContent);
+      }
+    }, waitMs);
+    turn.editTimer.unref?.();
+  }
+
+  function startStandbySession(agentId: string, groupId: string, threadTags: string[][]): StandbySession {
+    const key = turnKey(agentId, groupId);
+    const existing = standbySessions.get(key);
+    if (existing) return existing;
+    const label = agentLabel(agentId);
+    publishTyping(agentId, groupId, threadTags);
+    const typingInterval = setInterval(() => {
+      publishTyping(agentId, groupId, threadTags);
+    }, typingIntervalMs);
+    typingInterval.unref?.();
+
+    const session: StandbySession = {
+      key,
+      agentId,
+      groupId,
+      label,
+      typingInterval,
+      warnTimer: setTimeout(async () => {
+        const cur = standbySessions.get(key);
+        if (!cur) return;
+        const msgId = cur.messageId ?? (await cur.postingMessage?.catch(() => undefined));
+        if (msgId && standbySessions.get(key) === cur) {
+          void editStatusMessage(
+            agentId,
+            groupId,
+            msgId,
+            `⏳ *This is taking longer than expected. Still waiting on ${label}...*`,
+            () => standbySessions.get(key) !== cur,
+          );
+        }
+      }, standbyWarnMs),
+      failTimer: setTimeout(async () => {
+        const cur = standbySessions.get(key);
+        if (!cur) return;
+        const failText = `❌ *Failed to wake ${label} within 3 minutes. Please try your message again, or check the Factory Console.*`;
+        const turn = activeTurns.get(key);
+        if (turn) {
+          turn.finalized = true;
+          turn.finalizeFailed = true;
+          turn.finalText = failText;
+        }
+        clearStandbySession(key);
+        clearActiveTurn(key);
+        const msgId = cur.messageId ?? (await cur.postingMessage?.catch(() => undefined));
+        if (msgId) {
+          void editStatusMessage(agentId, groupId, msgId, failText);
+        }
+      }, standbyFailMs),
+    };
+    session.warnTimer.unref?.();
+    session.failTimer.unref?.();
+    standbySessions.set(key, session);
+    if (progressEnabled) {
+      session.postingMessage = publishStatusMessage(
+        agentId,
+        groupId,
+        `⏳ *Standby while I get ${label} for you — this can take up to 90 seconds...*`,
+        threadTags,
+        () => standbySessions.get(key) !== session && !activeTurns.has(key),
+      ).then((id) => {
+        if (id && standbySessions.get(key) === session) session.messageId = id;
+        return id;
+      });
+    }
+    return session;
+  }
+
+  function heartbeatTurn(key: string): void {
+    const turn = activeTurns.get(key);
+    if (!turn || standbySessions.has(key)) return;
+    const effectiveLeaseMs = turn.queuedWake ? Math.max(turnLeaseMs, 180_000) : turnLeaseMs;
+    if (now() - turn.lastActivityAt > effectiveLeaseMs) {
+      void finalizeTurn(key, true);
+      return;
+    }
+    turn.lastTypingAt = now();
+    publishTyping(turn.agentId, turn.groupId, turn.threadTags);
+  }
+
+  async function startActiveTurn(agentId: string, groupId: string, threadTags: string[][]): Promise<void> {
+    const key = turnKey(agentId, groupId);
+    const prior = activeTurns.get(key);
+    if (prior && !prior.finalized) {
+      await finalizeTurn(key, false);
+    } else {
+      clearActiveTurn(key);
+    }
+    const ts = now();
+    const standby = standbySessions.get(key);
+    const turn: ActiveTurnSession = {
+      key,
+      agentId,
+      groupId,
+      threadTags,
+      statsByRunId: new Map(),
+      stats: { startedAt: ts, ...emptyRunStats() },
+      lastActivityAt: ts,
+      lastTypingAt: ts,
+      lastEditAt: 0,
+      dirty: false,
+    };
+    if (!standby) publishTyping(agentId, groupId, threadTags);
+    turn.typingInterval = setInterval(() => heartbeatTurn(key), typingIntervalMs);
+    turn.typingInterval.unref?.();
+    activeTurns.set(key, turn);
+
+    if (standby) {
+      turn.progressMessageId = standby.messageId;
+      if (!turn.progressMessageId && standby.postingMessage) {
+        turn.postingPromise = standby.postingMessage.then((id) => {
+          if (id) turn.progressMessageId = id;
+          return id;
+        });
+      }
+    } else if (progressEnabled) {
+      turn.postingPromise = publishStatusMessage(agentId, groupId, '⏳ Working…', threadTags, () => turn.finalized === true).then((id) => {
+        if (id) turn.progressMessageId = id;
+        return id;
+      });
+    }
+  }
+
+  function bindTurnRun(agentId: string, groupId: string, runId: string, woke?: boolean): void {
+    const turn = activeTurns.get(turnKey(agentId, groupId));
+    if (!turn || turn.finalized) return;
+    if (woke) {
+      turn.queuedWake = true;
+    }
+    if (turn.runId === runId) return;
+    turn.runId = runId;
+    if (turn.statsByRunId.size > 0) {
+      const priorLines = turn.stats.recentLines.join('\n');
+      const mine = turn.statsByRunId.get(runId) ?? emptyRunStats();
+      turn.stats = {
+        startedAt: turn.stats.startedAt,
+        thoughtMs: mine.thoughtMs,
+        toolCallsCount: mine.toolCallsCount,
+        inputTokens: mine.inputTokens,
+        outputTokens: mine.outputTokens,
+        recentLines: [...mine.recentLines],
+      };
+      turn.statsByRunId.clear();
+      if (turn.stats.recentLines.join('\n') !== priorLines) {
+        scheduleEdit(turn);
+      }
+    }
+  }
+
+  async function onAgentReply(agentId: string, groupId: string): Promise<void> {
+    const key = turnKey(agentId, groupId);
+    replySeqByKey.delete(key);
+    replySeqByKey.set(key, (replySeqByKey.get(key) ?? 0) + 1);
+    if (replySeqByKey.size > MAX_OWN_INDICATORS) {
+      replySeqByKey.delete(replySeqByKey.keys().next().value as string);
+    }
+    const hasStandby = standbySessions.has(key);
+    if (hasStandby) {
+      clearStandbySession(key);
+      const a = agents.get(agentId);
+      if (a && a.presence === 'starting') {
+        a.presence = 'available';
+        void syncPresence(agentId);
+      }
+    }
+    if (activeTurns.has(key)) {
+      await finalizeTurn(key, false);
+    }
+  }
+
+  async function refuseBuzzTurn(
+    agentId: string,
+    groupId: string,
+    threadTags: string[][],
+    text: string,
+  ): Promise<void> {
+    const key = turnKey(agentId, groupId);
+    const standby = standbySessions.get(key);
+    const turn = activeTurns.get(key);
+    let indicatorId = turn?.progressMessageId || standby?.messageId;
+    const pendingPost = turn?.postingPromise ?? standby?.postingMessage;
+    if (turn) {
+      turn.finalized = true;
+      turn.finalizeFailed = true;
+      turn.finalText = text;
+      clearInterval(turn.typingInterval);
+      clearTimeout(turn.editTimer);
+      turn.editTimer = undefined;
+    }
+    clearStandbySession(key);
+    clearActiveTurn(key);
+    if (!indicatorId && pendingPost) {
+      indicatorId = await pendingPost.catch(() => undefined);
+    }
+    if (indicatorId) {
+      await editStatusMessage(agentId, groupId, indicatorId, text);
+    } else if (progressEnabled) {
+      await publishStatusMessage(agentId, groupId, text, threadTags);
+    }
+  }
+
+  async function refuseUnauthorizedBuzzCaller(
+    agentId: string,
+    groupId: string,
+    senderPubkey: string,
+    threadTags: string[][],
+  ): Promise<void> {
+    const rlKey = `${agentId}:${groupId}:${senderPubkey.toLowerCase()}`;
+    const ts = now();
+    const last = recentUnauthorized.get(rlKey);
+    if (last !== undefined && ts - last < 15_000) return;
+    recentUnauthorized.delete(rlKey);
+    recentUnauthorized.set(rlKey, ts);
+    if (recentUnauthorized.size > MAX_OWN_INDICATORS) {
+      recentUnauthorized.delete(recentUnauthorized.keys().next().value as string);
+    }
+    if (progressEnabled) {
+      await publishStatusMessage(agentId, groupId, unauthorizedCallerText(agentLabel(agentId)), threadTags);
+    }
+  }
 
   function httpOriginFromRelay(relayUrl: string): string | undefined {
     try {
@@ -753,6 +1231,13 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     if (seen.has(ev.id) || inflightEvents.has(ev.id)) return;
     inflightEvents.add(ev.id);
     try {
+      const selfHosted = hosted().find((h) => h.pubkey.toLowerCase() === ev.pubkey.toLowerCase());
+      if (selfHosted) {
+        const a2a = parseA2ATag(ev.tags);
+        if (!ownIndicatorIds.has(ev.id) && a2a?.senderKind !== 'system-notice') {
+          void onAgentReply(selfHosted.agentId, groupId);
+        }
+      }
       const resolved = await resolveSenderAndObserve(ev, groupId, () => markSeen(ev));
       if (!resolved) return;
 
@@ -787,6 +1272,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     try {
       if (ev.pubkey.toLowerCase() === agentPk.toLowerCase()) {
         markDmSeen(conn.agentId, dedupKey, ev);
+        const a2a = parseA2ATag(ev.tags);
+        if (!ownIndicatorIds.has(ev.id) && a2a?.senderKind !== 'system-notice') {
+          await onAgentReply(conn.agentId, dmId);
+        }
         return;
       }
       if (!dmMeta.participants.has(ev.pubkey.toLowerCase())) {
@@ -812,9 +1301,11 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   async function deliver(ctx: BuzzAddressed) {
     const state = agents.get(ctx.agentId);
     const asleep = (state?.presence ?? 'offline') === 'offline';
+    const wasNotAvailable = (state?.presence ?? 'offline') !== 'available';
     const senderKind = ctx.senderKind ?? 'human';
     const isDirect = Boolean(ctx.direct);
-    const hasExplicitThread = ctx.event.tags.some((t) => t[0] === 'e' && typeof t[1] === 'string' && t[1].length > 0);
+    const hasExplicitThread = ctx.event.tags.some((t) => t[0] === 'e' && typeof t[1] === 'string' && HEX64_ANY.test(t[1]));
+    const threadTags = statusThreadTags(ctx.event, isDirect, hasExplicitThread);
     const msg = {
       provider: BUZZ_PROVIDER,
       agentId: ctx.agentId,
@@ -829,16 +1320,35 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       senderKind,
       ...(ctx.senderActor !== undefined ? { senderActor: ctx.senderActor } : {}),
     };
+    const trackHumanStatus = senderKind === 'human';
+    const key = turnKey(ctx.agentId, ctx.groupId);
+    const seqBefore = replySeqByKey.get(key) ?? 0;
     if (asleep && state) {
       state.presence = 'starting';
       void syncPresence(ctx.agentId);
     }
     try {
-      await opts.wake.deliver(ctx.agentId, msg, wakeRequester(BUZZ_PROVIDER, ctx.senderPubkey), { asleep });
+      const wakeResult = await opts.wake.deliver(ctx.agentId, msg, wakeRequester(BUZZ_PROVIDER, ctx.senderPubkey), { asleep });
+      if (trackHumanStatus && (replySeqByKey.get(key) ?? 0) === seqBefore) {
+        if (wasNotAvailable) {
+          startStandbySession(ctx.agentId, ctx.groupId, threadTags);
+        }
+        await startActiveTurn(ctx.agentId, ctx.groupId, threadTags);
+        if (wakeResult && typeof wakeResult === 'object' && typeof wakeResult.runId === 'string' && wakeResult.runId) {
+          bindTurnRun(ctx.agentId, ctx.groupId, wakeResult.runId, wakeResult.woke);
+        }
+      }
     } catch (err) {
       if (asleep && state && state.presence === 'starting') {
         state.presence = 'offline';
         void syncPresence(ctx.agentId);
+      }
+      if (trackHumanStatus) {
+        if (err instanceof WakeRefusedError) {
+          await refuseBuzzTurn(ctx.agentId, ctx.groupId, threadTags, wakeRefusedText(agentLabel(ctx.agentId), err.window, err.kind));
+        } else if (err instanceof UnauthorizedCallerError) {
+          await refuseUnauthorizedBuzzCaller(ctx.agentId, ctx.groupId, ctx.senderPubkey, threadTags);
+        }
       }
       const why = err instanceof WakeRefusedError ? `budget_exceeded (${err.window})` : err instanceof UnauthorizedCallerError ? 'unauthorized_caller' : err instanceof Error ? err.message : String(err);
       log(`wake ${ctx.agentId} for event ${short(ctx.event.id)} refused: ${why}`);
@@ -955,6 +1465,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   }
 
   function closeAgentConn(agentId: string) {
+    clearAgentStatuses(agentId);
     const conn = conns.get(agentId);
     if (!conn) return;
     conns.delete(agentId);
@@ -1101,6 +1612,16 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       const a = agents.get(agentId);
       if (!a) return;
       a.presence = 'offline';
+      for (const [key, turn] of [...activeTurns.entries()]) {
+        if (turn.agentId !== agentId || turn.queuedWake) continue;
+        clearStandbySession(key);
+        await finalizeTurn(key, false);
+      }
+      for (const [key, s] of [...standbySessions.entries()]) {
+        if (s.agentId !== agentId) continue;
+        if (activeTurns.get(key)?.queuedWake) continue;
+        clearStandbySession(key);
+      }
       await syncPresence(agentId);
     },
     async onAgentStarting(agentId) {
@@ -1113,10 +1634,50 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       const a = agents.get(agentId);
       if (!a) return;
       a.presence = 'available';
+      for (const turn of activeTurns.values()) {
+        if (turn.agentId === agentId) turn.queuedWake = false;
+      }
       await syncPresence(agentId);
+    },
+    async onAgentActivity(agentId, activity) {
+      if (stopped || isBackgroundTrigger(activity.trigger)) return;
+      const isModel = isModelActivity(activity);
+      const isMessaging = isMessagingActivity(activity);
+      const isInternal = isInternalActivity(activity);
+      const isTool = !isModel && !isMessaging && !isInternal && Boolean(activity.route);
+      const ts = now();
+      for (const turn of activeTurns.values()) {
+        if (turn.agentId !== agentId || turn.finalized) continue;
+        if (turn.runId !== undefined && activity.runId !== undefined && turn.runId !== activity.runId) {
+          continue;
+        }
+        if (turn.runId !== undefined && activity.runId === turn.runId) {
+          turn.queuedWake = false;
+        }
+        if (turn.runId === undefined && activity.runId !== undefined) {
+          let perRun = turn.statsByRunId.get(activity.runId);
+          if (!perRun) {
+            perRun = emptyRunStats();
+            turn.statsByRunId.set(activity.runId, perRun);
+          }
+          applyActivityToStats(perRun, activity, isModel, isMessaging, isInternal, isTool);
+        }
+        turn.lastActivityAt = ts;
+        clearStandbySession(turn.key);
+        if (ts - turn.lastTypingAt > TYPING_MIN_GAP_MS) {
+          turn.lastTypingAt = ts;
+          publishTyping(turn.agentId, turn.groupId, turn.threadTags);
+        }
+        applyActivityToStats(turn.stats, activity, isModel, isMessaging, isInternal, isTool);
+        if (!isMessaging && !isInternal) {
+          scheduleEdit(turn);
+        }
+      }
     },
     async stop() {
       stopped = true;
+      for (const k of [...standbySessions.keys()]) clearStandbySession(k);
+      for (const k of [...activeTurns.keys()]) clearActiveTurn(k);
       const active = [...conns.values()];
       for (const conn of active) {
         clearTimeout(conn.timer);
