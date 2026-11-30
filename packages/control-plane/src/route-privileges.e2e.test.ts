@@ -614,6 +614,8 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       '/api/v1/auth/oauth/authorize',
       '/token',
       '/api/v1/auth/oauth/token',
+      '/device_authorization',
+      '/api/v1/auth/oauth/device_authorization',
       '/revoke',
       '/api/v1/auth/oauth/revoke',
     ]) {

@@ -158,7 +158,9 @@ function newUserCode(): string {
   return out;
 }
 
-const PUBLIC_CLIENT_GRANTS = ['authorization_code', 'refresh_token'];
+/** Kept as a literal so this module can load while `as-discovery` is still initializing. */
+const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
+const PUBLIC_CLIENT_GRANTS = ['authorization_code', 'refresh_token', DEVICE_CODE_GRANT];
 
 export type PendingOAuthRequest = {
   clientId: string;
@@ -1104,7 +1106,10 @@ export async function handleMcpOAuthRoutes(
     if (req.method === 'POST') return handleAuthorizePost(state, req, res);
   }
 
-  // 4. Token endpoint
+  // 4. Device authorization (RFC 8628) and token endpoint
+  if ((path === '/device_authorization' || path === '/api/v1/auth/oauth/device_authorization') && req.method === 'POST') {
+    return handleDeviceAuthorizationPost(state, req, res);
+  }
   if ((path === '/token' || path === '/api/v1/auth/oauth/token') && req.method === 'POST') {
     return handleTokenPost(state, req, res);
   }
@@ -1849,6 +1854,152 @@ export async function issueSessionBrowserAccessToken(
   return { access_token: minted.accessToken, expires_in: minted.expiresIn };
 }
 
+function requesterIp(req: http.IncomingMessage): string {
+  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1')
+    .split(',')[0]!
+    .trim();
+}
+
+async function handleDeviceAuthorizationPost(
+  state: FactoryState,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+): Promise<boolean> {
+  const store = state.mcpOAuthStore!;
+  res.setHeader('cache-control', 'no-store');
+  if (!store.checkDeviceAuthRateLimit(requesterIp(req))) {
+    return json(res, 429, { error: 'rate_limit_exceeded', error_description: 'Too many device authorization requests from this IP' }), true;
+  }
+  const { fields, resources } = await readOAuthBody(req);
+  const clientId = fields.client_id?.trim();
+  if (!clientId) {
+    return json(res, 400, { error: 'invalid_request', error_description: 'client_id is required' }), true;
+  }
+  try {
+    await store.reload();
+  } catch {
+    return json(res, 503, { error: 'server_error', error_description: 'Sign-in state could not be read' }), true;
+  }
+  const client = store.getClient(clientId);
+  if (!client || client.blocked) {
+    return json(res, 401, { error: 'invalid_client', error_description: 'Unknown or blocked client' }), true;
+  }
+  const normalized = normalizeRequestedScopes(fields.scope, client.firstParty === true);
+  if (!normalized.ok) {
+    return json(res, 400, { error: 'invalid_scope', error_description: 'Requested scope is unknown or not available to this application' }), true;
+  }
+  const issuer = getOAuthIssuer(state, req);
+  let resource: string | undefined;
+  if (resources.length > 0) {
+    const canon = canonicalAudiences(issuer, resources);
+    if (!canon.ok) {
+      return json(res, 400, { error: 'invalid_target', error_description: 'resource is not an authorized api or mcp audience' }), true;
+    }
+    resource = canon.audiences.join(' ');
+  }
+  const started = await store.beginDeviceAuthorization({
+    clientId,
+    clientName: client.clientName,
+    scope: normalized.scope,
+    resource,
+  });
+  const verificationUri = `${issuer}/device`;
+  return json(res, 200, {
+    device_code: started.deviceCode,
+    user_code: started.userCode,
+    verification_uri: verificationUri,
+    verification_uri_complete: `${verificationUri}?user_code=${encodeURIComponent(started.userCode)}`,
+    expires_in: started.expiresIn,
+    interval: started.interval,
+  }), true;
+}
+
+function deviceGrantError(res: http.ServerResponse, error: string, extra?: Record<string, unknown>): boolean {
+  return json(res, 400, { error, ...extra }), true;
+}
+
+async function handleDeviceCodeGrant(
+  state: FactoryState,
+  res: http.ServerResponse,
+  body: Record<string, string>,
+  issuer: string,
+  resources: string[],
+): Promise<boolean> {
+  const store = state.mcpOAuthStore!;
+  const deviceCode = body.device_code;
+  const clientId = body.client_id?.trim();
+  if (!deviceCode || !clientId) {
+    return json(res, 400, { error: 'invalid_request', error_description: 'device_code and client_id are required' }), true;
+  }
+  try {
+    await store.reload();
+  } catch {
+    return json(res, 503, { error: 'server_error', error_description: 'Sign-in state could not be read' }), true;
+  }
+  const client = store.getClient(clientId);
+  if (!client || client.blocked) {
+    return deviceGrantError(res, 'invalid_grant', { error_description: 'Unknown or blocked client' });
+  }
+  const poll = await store.pollDeviceAuthorization(hashApiKey(deviceCode), clientId);
+  if (poll.kind === 'slow_down') {
+    return deviceGrantError(res, 'slow_down', { error_description: 'Polling too frequently', interval: poll.interval });
+  }
+  if (poll.kind === 'authorization_pending') {
+    return deviceGrantError(res, 'authorization_pending', { error_description: 'The authorization request is still pending' });
+  }
+  if (poll.kind === 'access_denied') return deviceGrantError(res, 'access_denied');
+  if (poll.kind === 'expired_token') return deviceGrantError(res, 'expired_token');
+  if (poll.kind !== 'issue') return deviceGrantError(res, 'invalid_grant', { error_description: 'Invalid or expired device code' });
+
+  const granted = poll.record;
+  if (!state.keys) {
+    return json(res, 503, { error: 'server_error', error_description: 'Key store unavailable' }), true;
+  }
+  if (!granted.principalId) return deviceGrantError(res, 'invalid_grant', { error_description: 'Invalid or expired device code' });
+  const selected = selectAudiences(issuer, granted.resource, resources);
+  if (!selected.ok) return deviceGrantError(res, 'invalid_target', { error_description: 'resource is not an authorized api or mcp audience' });
+  const refreshTtl = refreshLifetimeMs('device');
+  const familyId = 'fam_' + randomBytes(16).toString('hex');
+  const minted = await mintAccessToken(state, {
+    issuer,
+    principalId: granted.principalId,
+    clientId,
+    clientName: granted.clientName,
+    scope: granted.scope,
+    audiences: selected.audiences,
+    amr: granted.amr,
+    sid: familyId,
+    refreshTtlMs: refreshTtl,
+  });
+  const refreshTokenPlaintext = 'fk_rt_' + b64url(randomBytes(32));
+  const refreshExpiresAt = new Date(Date.now() + refreshTtl).toISOString();
+  await store.saveRefreshToken({
+    tokenHash: hashApiKey(refreshTokenPlaintext),
+    familyId,
+    generation: 1,
+    principalId: granted.principalId,
+    clientId,
+    clientName: granted.clientName,
+    deviceFamily: minted.deviceFamily,
+    keyId: minted.keyId,
+    scope: granted.scope,
+    audience: selected.audiences[0],
+    audiences: selected.audiences,
+    amr: granted.amr,
+    holder: 'device',
+    ...(granted.sessionSid ? { sessionSid: granted.sessionSid } : {}),
+    expiresAt: refreshExpiresAt,
+    createdAt: new Date().toISOString(),
+  });
+  return json(res, 200, {
+    access_token: minted.accessToken,
+    token_type: 'Bearer',
+    expires_in: minted.expiresIn,
+    refresh_token: refreshTokenPlaintext,
+    scope: granted.scope,
+  }), true;
+}
+
 /**
  * Approval API the `/device` page calls. Binds a pending user code to `principalId` and records consent.
  * `actor` is set when an admin approves for someone else (the page's act-as case).
@@ -2199,6 +2350,10 @@ async function handleTokenPost(
       scope: rec.scope ?? DEFAULT_OAUTH_SCOPE,
     }), true;
   }
+
+    if (grantType === DEVICE_CODE_GRANT) {
+      return handleDeviceCodeGrant(state, res, body, issuer, resources);
+    }
 
     return json(res, 400, { error: 'unsupported_grant_type', error_description: 'Grant type not supported' }), true;
   }
