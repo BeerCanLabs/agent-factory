@@ -128,12 +128,12 @@ The control plane is the only ingress point to the factory kernel. Routes expect
 | GET | `/api/v1/metrics`, `/metrics` | viewer | runtime and ledger telemetry (active runs, agent states, spend) |
 | POST | `/mcp` | viewer; or a live run token (temporary shim, #510; remove when [agentic-sdlc #132](https://github.com/BeerCanLabs/agentic-sdlc/issues/132) lands) | Principal MCP telemetry and operational query surface (tools: `query_ledger`, `verify_ledger`, `spend`, `list_runs`, etc.). A live run token on exactly this path, with no read-only or toolset headers, is served like `POST /mcp/run`. `/mcp/readonly` and `/mcp/x/*` still refuse run tokens. |
 | POST | `/mcp/run` | run token | container run-token MCP surface for in-flight subagents and model slot inspection |
-| GET/PUT | `/api/v1/policies/budget` | admin | Manage global and departmental Policy Engine limits. |
+| GET/PUT | `/api/v1/policies/budget` | admin | Read (`policy.budget.read`) and set (`policy.budget.set`) the system budget policy. |
 | GET/PUT | `/api/v1/agents/:id/policy` | viewer / admin | egress policy (routes, models, tools, per-agent budget, TPM) |
 | GET | `/api/v1/approvals?state=pending` | viewer | held tool calls |
 | POST | `/api/v1/approvals/:id` | approver, the run's requesting user, or an owner of the agent (see Roles) | `{decision: approve\|reject}` |
 | PUT | `/api/v1/agents/:id/owners` | admin | `{owners: ["cloudflare:alice@example.com", ...]}` the agent's owners, a new configuration version |
-| GET | `/api/v1/config/export[?agent=:id]` | admin; an owner for its own agent | configuration history, all agents or one |
+| GET | `/api/v1/config/export[?agent=:id]` | admin; an owner for its own agent | configuration snapshot, all agents or one |
 | GET | `/api/v1/identity-links` | admin | Discord ids linked to people |
 | PUT/DELETE | `/api/v1/identity-links/:provider/:id` | admin | `{actor}` link or unlink a Discord id to a principal (ledgered) |
 | GET | `/api/v1/gatekeeper-egress/runs/:runId` | gatekeeper-egress | run state, agent kill-switch state, policy, spend |

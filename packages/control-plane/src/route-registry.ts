@@ -4018,6 +4018,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "get_system_budget_policy",
+    method: "GET",
+    pattern: "/api/v1/policies/budget",
+    summary: "Read system budget policy",
+    staff: "accountant",
+    mcpExposure: "tool",
+    toolset: "spend",
+    mcpToolName: "get_system_budget_policy",
+    privilege: "policy.budget.read",
+    responseSchema: AgentPolicyResponseSchema,
+  },
+  {
     operationId: "set_system_budget_policy",
     method: "PUT",
     pattern: "/api/v1/policies/budget",

@@ -2,6 +2,7 @@ import { strict as assert } from 'node:assert';
 import { describe, it } from 'node:test';
 import type { Principal, Role } from '@beercanlabs/factory-auth';
 import { PRIVILEGES, authorize, type Privilege } from './index.js';
+import { DERIVED_ROLE_PRIVILEGES, FLEET_GRANT_ROLE_PRIVILEGES, ROLE_PRIVILEGES } from './privileges.js';
 
 const ROLES: readonly Role[] = ['viewer', 'operator', 'approver', 'ingest', 'gatekeeper-egress', 'gatekeeper-ingress', 'admin'];
 
@@ -63,6 +64,7 @@ const CENSUS: Record<string, Role> = {
   'registry.model.set': 'admin',
   'policy.set': 'admin',
   'policy.budget.set': 'admin',
+  'policy.budget.read': 'admin',
   'config.export': 'admin',
   'config.export.agent': 'admin',
   'agents.owners.set': 'admin',
@@ -156,7 +158,7 @@ const principal = (roles: Role[]): Principal => ({ actor: 'test:a', roles });
 
 describe('authorize', () => {
   it('the census has exactly the PRIVILEGES names', () => {
-    assert.equal(PRIVILEGES.length, 110);
+    assert.equal(PRIVILEGES.length, 111);
     assert.deepEqual([...PRIVILEGES].sort(), Object.keys(CENSUS).sort());
   });
 
@@ -208,6 +210,19 @@ describe('authorize', () => {
     for (const r of ROLES.filter((x) => x !== 'admin')) {
       assert.equal(authorize({ principal: principal([r]), privilege: 'buzz.provision' }).allowed, false, r);
     }
+  });
+
+  it('every role that holds policy.budget.set also holds policy.budget.read (#589)', () => {
+    const tables = [ROLE_PRIVILEGES, FLEET_GRANT_ROLE_PRIVILEGES, DERIVED_ROLE_PRIVILEGES];
+    for (const table of tables) {
+      for (const [role, held] of Object.entries(table)) {
+        if (held.includes('policy.budget.set')) {
+          assert.ok(held.includes('policy.budget.read'), `${role} holds policy.budget.set`);
+        }
+      }
+    }
+    assert.equal(authorize({ principal: principal(['admin']), privilege: 'policy.budget.read' }).allowed, true);
+    assert.equal(authorize({ principal: principal(['viewer']), privilege: 'policy.budget.read' }).allowed, false);
   });
 
   it('keeps the five hasRole assertions from auth, for equivalent privileges', () => {
