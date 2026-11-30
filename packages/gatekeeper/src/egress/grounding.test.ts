@@ -20,6 +20,7 @@ import {
   mcpResultOk,
   replySha256,
   toolResultsInTurn,
+  newToolResults,
   withGroundingNote,
 } from './grounding.js';
 
@@ -179,6 +180,7 @@ describe('AP3 through the gatekeeper-egress', { concurrency: false }, () => {
     const runId = `ap3-${Math.random().toString(36).slice(2)}`;
     const ctx: RunContext = { run: { runId, agentId: 'rosie', state: 'WORKING', live: true }, agentState: 'WORKING', policy, spend: { run: 0, day: 0, month: 0 } };
     const ledger: Array<Record<string, any>> = [];
+    const progressEvents: Array<Record<string, any>> = [];
     const seenRequests: ChatRequest[] = [];
     const posted: string[] = [];
     const discord = http.createServer((req, res) => {
@@ -221,8 +223,10 @@ describe('AP3 through the gatekeeper-egress', { concurrency: false }, () => {
       async requestApproval() { throw new Error('unused'); },
       async consumeApproval() { return false; },
       async ledger(e) { ledger.push(e); return true; },
+      async progress(events) { progressEvents.push(...events); },
     } as ControlClient;
     const gk = createGatekeeperEgress({
+      progress: { flushMs: 5 },
       routes: [{ id: 'models', kind: 'models' }, { id: 'discord', kind: 'http', upstream: `http://127.0.0.1:${dPort}/discord` }, { id: 'health', kind: 'http', upstream: `http://127.0.0.1:${dPort}/data` }],
       prices: {},
       runTokens: tokens,
@@ -237,7 +241,7 @@ describe('AP3 through the gatekeeper-egress', { concurrency: false }, () => {
       await new Promise<void>((r) => gk.close(() => r()));
       await new Promise<void>((r) => discord.close(() => r()));
     };
-    return { port, token, ledger, seenRequests, posted, close, waitGated: () => gated.promise, release: (c: string) => release(c) };
+    return { port, token, ledger, progressEvents, seenRequests, posted, close, waitGated: () => gated.promise, release: (c: string) => release(c) };
   }
   const TOOLS = [{ type: 'function', function: { name: 'get_kitty_litter_status', parameters: { type: 'object', properties: {} } } }];
   const settle = () => new Promise((r) => setTimeout(r, 20));
@@ -283,6 +287,56 @@ describe('AP3 through the gatekeeper-egress', { concurrency: false }, () => {
     } finally {
       await t.close();
     }
+  });
+
+  it('GAP-325 tools the agent ran in its own container are reported once each: progress for the turn summary, a ledger row by name', async () => {
+    const t = await setup({ routes: ['models', 'discord'], models: ['fake-model'] }, [{ content: 'next' }, { content: 'From the knowledge base.' }]);
+    try {
+      const round1 = [
+        { role: 'user', content: 'tell me about the architecture' },
+        { role: 'assistant', content: null, tool_calls: [
+          { id: 'k1', type: 'function', function: { name: 'search_knowledge', arguments: '{"query":"architecture"}' } },
+          { id: 'k2', type: 'function', function: { name: 'get_concept', arguments: '{"id":"x"}' } },
+        ] },
+        { role: 'tool', tool_call_id: 'k1', content: '{"results":[{"id":"agent-factory"}]}' },
+        { role: 'tool', tool_call_id: 'k2', content: 'error: not found' },
+      ];
+      await call(t.port, '/models/v1/chat/completions', t.token, { messages: round1, tools: TOOLS });
+      // The next round carries the same results again, then one newer result: only the newer one is reported.
+      const round2 = [
+        ...round1,
+        { role: 'assistant', content: null, tool_calls: [{ id: 'k3', type: 'function', function: { name: 'search knowledge; rm -rf', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'k3', content: '{"results":[]}' },
+      ];
+      await call(t.port, '/models/v1/chat/completions', t.token, { messages: round2, tools: TOOLS });
+      // A follow-up turn whose history holds earlier results reports nothing new.
+      await call(t.port, '/models/v1/chat/completions', t.token, { messages: [...round2, { role: 'assistant', content: 'From the knowledge base.' }, { role: 'user', content: 'thanks' }], tools: TOOLS });
+      await new Promise((r) => setTimeout(r, 60));
+      const rows = t.ledger.filter((e) => e.action === 'AGENT_TOOL_RESULT' || e.action === 'AGENT_TOOL_ERROR').map((e) => `${e.action}:${e.mcpName}`);
+      assert.deepEqual(rows, ['AGENT_TOOL_RESULT:search_knowledge', 'AGENT_TOOL_ERROR:get_concept', 'AGENT_TOOL_RESULT:tool']);
+      assert.equal(JSON.stringify(t.ledger).includes('architecture'), false, 'tool arguments never reach the ledger');
+      assert.equal(JSON.stringify(t.ledger).includes('agent-factory'), false, 'tool results never reach the ledger');
+      const ends = t.progressEvents.filter((e) => e.kind === 'call.end' && String(e.route).startsWith('tool:'));
+      assert.deepEqual(ends.map((e) => [e.route, e.outcome]), [['tool:search_knowledge', 'ok'], ['tool:get_concept', 'error'], ['tool:tool', 'ok']]);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('GAP-325 newToolResults: only results after the last tool request in this turn, named from the tool call', () => {
+    assert.deepEqual(newToolResults([{ role: 'user', content: 'hi' }]), []);
+    assert.deepEqual(newToolResults('nope'), []);
+    const msgs = [
+      { role: 'user', content: 'a' },
+      { role: 'assistant', tool_calls: [{ id: 'x', function: { name: 'old_tool' } }] },
+      { role: 'tool', tool_call_id: 'x', content: 'ok' },
+      { role: 'user', content: 'b' },
+      { role: 'assistant', tool_calls: [{ id: 'y', function: { name: 'factory_get_models' } }, { id: 'z', function: { name: 'recall_conversation' } }] },
+      { role: 'tool', tool_call_id: 'y', content: '{}' },
+      { role: 'tool', tool_call_id: 'z', content: '{"error":"nothing"}' },
+    ];
+    assert.deepEqual(newToolResults(msgs, ['factory_get_models']), [{ name: 'recall_conversation', ok: false }]);
+    assert.deepEqual(newToolResults(msgs.slice(0, 4)), [], 'a result from an earlier turn is not new');
   });
 
   it('AP3 a read the run made through a data route grounds its next answer, once; failures, writes and Discord traffic do not', async () => {

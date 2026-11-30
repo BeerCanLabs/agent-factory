@@ -57,6 +57,8 @@ export function routeLabel(route?: string, model?: string): string {
   }
   if (!route) return '🔧 tool';
   if (route.startsWith('proxy-')) return `🌐 ${route.slice(6)}`;
+  // GAP-325: a tool the agent ran in its own container (reported by the gatekeeper-egress from its model request).
+  if (route.startsWith('tool:')) return `🔧 ${route.slice(5)}`;
   return `🔧 ${route}`;
 }
 
