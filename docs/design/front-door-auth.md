@@ -62,7 +62,7 @@ In order, first match wins:
 | Route group | Today's protection | Deviates from front door? |
 |---|---|---|
 | `/login`, `/`, `/api/v1/auth/:idp/start`, `/api/v1/auth/:idp/callback`, `/api/v1/auth/logout` | Public (`login-page`, `oauth-state-pkce`); IdPs = Google, Meta, Cloudflare, generic OIDC (`idp-config.ts`) | No — this is the front door. |
-| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/mcp]`, `/register`, `/api/v1/auth/register`, `/authorize`, `/token`, `/revoke` (+ `/api/v1/auth/oauth/*` aliases) | Public OAuth endpoints; DCR rate-limited per IP in-process; `/authorize` requires a factory session + consent | No — but tokens it mints are audience-checked, and public metadata lists only `authorization_code` + `refresh_token`. E2a adds a private-network token-exchange grant on `/token` that discovery does not advertise (no device flow yet). |
+| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/mcp]`, `/register`, `/api/v1/auth/register`, `/authorize`, `/device_authorization`, `/token`, `/revoke` (+ `/api/v1/auth/oauth/*` aliases) | Public OAuth endpoints; DCR and device authorization are rate-limited per IP in-process; `/authorize` requires a factory session + consent | No — audience-checked tokens. Public metadata lists `authorization_code`, `refresh_token`, and RFC 8628 `device_code`. Private-host token-exchange (#599) is not advertised. The `/device` page is [#761](https://github.com/BeerCanLabs/agent-factory/issues/761). |
 | `/ui` | Session (else 302 `/login`) | No. |
 | 220 privileged `/api/v1/*` routes | Any of credentials 1–4 then Bouncer | **Yes** — accept static `FACTORY_TOKEN`, external OIDC bearer, Cloudflare Access JWT, and long-lived `fk_` keys alongside the session. |
 | `/mcp` | `fk_` / `fk_at_` bearer, or session/Access via `identify()`; 401 carries `WWW-Authenticate: Bearer resource_metadata=…` | **Partly** — MCP OAuth is front-door, but static `fk_` device keys (Higgins, Rosie) also work. |
@@ -186,10 +186,8 @@ Third-party or additional consoles may still be hosted on any origin (`mygarriso
   the authorization request.
 - **Grant types**: `authorization_code` + PKCE S256 (all browser apps, MCP clients, CLI), `refresh_token` (rotating,
   family-revocation on reuse — already built in `mcp-oauth.ts`), `urn:ietf:params:oauth:grant-type:device_code`
-  (RFC 8628; Higgins, Rosie, headless automations), `urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693; only for
-  the factory's own internal services and speak-as, §4.5 and §5.5–5.6). No implicit, no password grant, no client-credentials for
-  people. Public `grant_types_supported` lists only `authorization_code` and `refresh_token`. The token-exchange grant is
-  not advertised in authorization-server metadata.
+  (RFC 8628; `POST /device_authorization` and the `/token` grant are in place; the `/device` page is [#761](https://github.com/BeerCanLabs/agent-factory/issues/761)), `urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693; internal services and speak-as, §4.5 and §5.5–5.6). No implicit, no password grant, no client-credentials for
+  people. Public metadata lists `authorization_code`, `refresh_token`, and `device_code`, not token-exchange.
 - **Client registry**: public clients only for anything outside the cluster (`token_endpoint_auth_method: none`).
   Registration by (a) Client ID Metadata Documents (already supported, `client_id_metadata_document_supported: true`),
   (b) Dynamic Client Registration (RFC 7591, kept for MCP spec compatibility), (c) admin pre-registration for
@@ -474,11 +472,11 @@ days.
 4. **AS signing keys, JWKS and OIDC discovery** — KMS/Secrets-Manager-held ES256 keys with `kid` rotation. Tracked in [#562](https://github.com/BeerCanLabs/agent-factory/issues/562) (also closes [#527](https://github.com/BeerCanLabs/agent-factory/issues/527)).
 5. **JWT access tokens (RFC 9068) from `/token` with `api` and `mcp` audiences** — dual-accept alongside `fk_at_`. Tracked in [#563](https://github.com/BeerCanLabs/agent-factory/issues/563).
 6. **Durable sessions, refresh families and revocation set** — survive restarts and multiple tasks (D-4). Tracked in [#564](https://github.com/BeerCanLabs/agent-factory/issues/564).
-7. **Scopes and scope-based consent; first-party client flag** — replace `mcp:full`. Tracked in [#565](https://github.com/BeerCanLabs/agent-factory/issues/565). Implemented: the consent screen lists each scope in plain language and names the client origin; third-party clients are not offered `admin`, `grants:manage`, or `keys:manage`; an admin can block a client; first-party heads skip that screen. `FACTORY_FACTORY_ORIGIN` seeds Console, Garrison, Web Chat, and Connect as first-party. Current authorization-code clients stay person holders. Legacy `fk_` and `fk_at_` keys keep working. Device-holder clients stay Phase 2.
+7. **Scopes and scope-based consent; first-party client flag** — replace `mcp:full`. Tracked in [#565](https://github.com/BeerCanLabs/agent-factory/issues/565). Implemented: the consent screen lists each scope in plain language and names the client origin; third-party clients are not offered `admin`, `grants:manage`, or `keys:manage`; an admin can block a client; first-party heads skip that screen. `FACTORY_FACTORY_ORIGIN` seeds Console, Garrison, Web Chat, and Connect as first-party. Current authorization-code clients stay person holders. Legacy `fk_` and `fk_at_` keys keep working. A device-code grant issues a device holder (90-day sliding refresh, D-4).
 8. **Single resource-server verifier for `/api/v1/*` and `/mcp`** — JWT → live grants ∩ scope → Bouncer (D-5). Tracked in [#566](https://github.com/BeerCanLabs/agent-factory/issues/566).
 9. **CORS driven by the client registry** — exact-origin allow-list, no credentials.
 10. **First-party web shell uses Bearer tokens via a BFF on `factory.<domain>`** — cookie only at the AS (`auth.<domain>`); the shell talks only to `api.<domain>`.
-11. **Device authorization grant (RFC 8628) and `/device` approval page** — incl. admin act-as with ledger.
+11. **Device authorization grant (RFC 8628) and `/device` approval page** — E1a ([#598](https://github.com/BeerCanLabs/agent-factory/issues/598)) is `POST /device_authorization` and the `device_code` grant, with codes hashed and a 90-day device refresh. The `/device` page and ledgered admin act-as are E1b ([#761](https://github.com/BeerCanLabs/agent-factory/issues/761)); CLI `--device` is E1c ([#762](https://github.com/BeerCanLabs/agent-factory/issues/762)).
 12. **CLI: tokens instead of `cli` `fk_` keys; `factory login --device`.**
 13. **Migrate Higgins (Tesla) to OAuth/device flow; revoke Stephanie's `tesla` key after 7 clean days.**
 14. **Migrate Rosie (Reachy) to OAuth/device flow; revoke its key after 7 clean days.**
