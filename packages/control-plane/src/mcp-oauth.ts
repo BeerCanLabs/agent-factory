@@ -6,6 +6,7 @@ import {
   accessKindOfUrl,
   canonicalAccessResource,
   canonicalAudiences,
+  stripTrailingSlash,
   hashApiKey,
   isFactoryAccessJwt,
   sameHash,
@@ -809,6 +810,26 @@ export function getOAuthIssuer(state: FactoryState, req?: http.IncomingMessage):
   return resolveAsIssuer(state, req);
 }
 
+export type ProtectedResourceKind = 'api' | 'mcp';
+
+/** RFC 9728 document. The root names the API resource; `/mcp` names the MCP resource. */
+export function protectedResourceMetadata(issuer: string, kind: ProtectedResourceKind) {
+  const base = stripTrailingSlash(issuer);
+  return {
+    resource: canonicalAccessResource(base, kind),
+    authorization_servers: [base],
+    bearer_methods_supported: ['header'],
+    scopes_supported: [...FACTORY_SCOPES],
+  };
+}
+
+/** `WWW-Authenticate` challenge. API 401s point at the root document; MCP keeps `/mcp`. */
+export function wwwAuthenticateResourceMetadata(issuer: string, kind: ProtectedResourceKind): string {
+  const base = stripTrailingSlash(issuer);
+  const path = kind === 'mcp' ? '/.well-known/oauth-protected-resource/mcp' : '/.well-known/oauth-protected-resource';
+  return `Bearer resource_metadata="${base}${path}"`;
+}
+
 export async function handleMcpOAuthRoutes(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -826,13 +847,9 @@ export async function handleMcpOAuthRoutes(
     req.method === 'GET'
   ) {
     const issuer = getOAuthIssuer(state, req);
+    const kind: ProtectedResourceKind = path === '/.well-known/oauth-protected-resource' ? 'api' : 'mcp';
     res.setHeader('cache-control', 'public, max-age=3600');
-    return json(res, 200, {
-      resource: `${issuer}/mcp`,
-      authorization_servers: [issuer],
-      bearer_methods_supported: ['header'],
-      scopes_supported: [...FACTORY_SCOPES],
-    }), true;
+    return json(res, 200, protectedResourceMetadata(issuer, kind)), true;
   }
 
   // Authorization-server metadata is served by handleAsDiscoveryRoutes (Phase 1 Slice 1)
