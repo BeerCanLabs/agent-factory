@@ -118,7 +118,7 @@ describe('GAP-247 (TSK-334): Temporal grounding and history guidance for histori
     const loopSrc = read(`${RUNTIME}/runtime/loop.py`);
     assert.match(
       loopSrc,
-      /Earlier user messages in history begin with \[YYYY-MM-DD HH:MM UTC\] showing when they were sent,\s+and intermediate tool calls from completed past turns are omitted\. Never prefix your own replies with a timestamp\./,
+      /Earlier user messages in history begin with \[YYYY-MM-DD HH:MM UTC\] showing when they were sent,\s+and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them\. Never prefix your own replies with a timestamp\./,
       'loop.py system_prompt must include exact history grounding guidance',
     );
   });
