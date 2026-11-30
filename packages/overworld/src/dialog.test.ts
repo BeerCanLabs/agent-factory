@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_TOPOLOGY, placementFor, type Topology, type TopologyState } from '@beercanlabs/factory-contract';
-import { CLOSE_BUTTON_RECT, DIALOG_ROW_RECTS, HOLD_BUTTON_RECTS, SCREEN, buildingById, createOverworldClient, mountOverworld, step, tick, walkTo, type OverworldAgentRecord, type OverworldApprovalRecord, type Painter } from './index.js';
+import { CLOSE_BUTTON_RECT, DIALOG_ROW_RECTS, HOLD_BUTTON_RECTS, RENDER_SCALE, SCREEN, buildingById, createOverworldClient, mountOverworld, step, tick, walkTo, type OverworldAgentRecord, type OverworldApprovalRecord, type Painter } from './index.js';
 
 const topology: Topology = structuredClone(DEFAULT_TOPOLOGY);
 const rec = (id: string, st: TopologyState, extra: Partial<OverworldAgentRecord> = {}): OverworldAgentRecord => ({ id, name: extra.name ?? id, placement: placementFor(topology, id, st), ...extra });
@@ -61,7 +61,7 @@ describe('Overworld controls (#622)', () => {
       tick(ctrl.world); const t0 = ctrl.world.ticks;
       h.key('d'); h.frame(10); assert.equal(ctrl.world.ticks, t0);
       assert.deepEqual([{ x: ctrl.world.x, y: ctrl.world.y }, { x: r.x, y: r.y }], [d0, r0]);
-      h.fills.forEach((f) => assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width && f.y + f.h <= SCREEN.height));
+      h.fills.forEach((f) => assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width * RENDER_SCALE && f.y + f.h <= SCREEN.height * RENDER_SCALE));
       h.key('Escape'); assert.equal(ctrl.world.dialog, null);
       h.key('d'); h.frame(20);
       assert.ok(ctrl.world.ticks > t0 && ctrl.world.x > d0.x && (r.x !== r0.x || r.y !== r0.y));

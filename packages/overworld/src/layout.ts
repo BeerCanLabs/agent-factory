@@ -7,6 +7,9 @@ import type { TopologyBuildingId } from '@beercanlabs/factory-contract';
 
 export const SCREEN = { width: 160, height: 144 } as const;
 
+/** Backing-store pixels per logical unit (GAP-326): one art pixel is one device pixel, so text and sprites stay crisp. */
+export const RENDER_SCALE = 5;
+
 export type Rect = { x: number; y: number; w: number; h: number };
 export type BuildingName = 'Barracks' | 'The Factory' | 'Treasury' | 'Infirmary';
 export type Building = { id: TopologyBuildingId; name: BuildingName; bounds: Rect; furniture: Rect[]; door: Rect };
@@ -26,7 +29,10 @@ function building(name: BuildingName, x: number, y: number, doorAtBottom: boolea
   return { id: BUILDING_IDS[name], name, bounds: { x, y, w: B_W, h: B_H }, furniture, door: { x: doorX, y: doorY, w: DOOR, h: WALL } };
 }
 
-/** Barracks top-left, The Factory top-right, Treasury bottom-left, Infirmary bottom-right; doors face the plaza. */
+/**
+ * Positions follow Dale's approved UX Design prototype (GAP-326 / TSK-415): Barracks top-left, The Factory top-right,
+ * Infirmary bottom-left, Treasury bottom-right; every door faces the central plaza.
+ */
 export const BUILDINGS: readonly Building[] = [
   building('Barracks', 8, 8, true, true, [
     { x: 14, y: 22, w: 10, h: 18 },
@@ -34,12 +40,15 @@ export const BUILDINGS: readonly Building[] = [
     { x: 42, y: 22, w: 10, h: 18 },
   ]),
   building('The Factory', 88, 8, true, false, [{ x: 100, y: 22, w: 26, h: 9 }]),
-  building('Treasury', 8, 84, false, true, [{ x: 20, y: 110, w: 26, h: 9 }]),
-  building('Infirmary', 88, 84, false, false, [
-    { x: 98, y: 112, w: 14, h: 8 },
-    { x: 118, y: 112, w: 14, h: 8 },
+  building('Infirmary', 8, 84, false, true, [
+    { x: 16, y: 112, w: 14, h: 8 },
+    { x: 34, y: 112, w: 14, h: 8 },
   ]),
+  building('Treasury', 88, 84, false, false, [{ x: 112, y: 110, w: 26, h: 9 }]),
 ];
+
+/** The in-screen HUD strip along the top edge (B HOLDS, Z BUNKS, hearts, counters). Nothing walks under it. */
+export const HUD_HEIGHT = 7;
 
 /** The plaza is the open cross between the four buildings. */
 export const PLAZA: Rect = { x: 72, y: 60, w: 16, h: 24 };
@@ -77,7 +86,7 @@ export const insideRect = (inner: Rect, outer: Rect): boolean =>
 
 /** Does a rectangle leave the screen or touch scenery? */
 export function blocked(r: Rect): boolean {
-  if (r.x < 0 || r.y < 0 || r.x + r.w > SCREEN.width || r.y + r.h > SCREEN.height) return true;
+  if (r.x < 0 || r.y < HUD_HEIGHT || r.x + r.w > SCREEN.width || r.y + r.h > SCREEN.height) return true;
   return SOLIDS.some((s) => overlaps(r, s));
 }
 

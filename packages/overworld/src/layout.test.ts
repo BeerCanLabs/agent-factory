@@ -4,7 +4,10 @@ import { BUILDINGS, PLAZA, SCREEN, SOLIDS, blocked, overlapsRect } from './layou
 
 describe('Overworld layout (#620)', () => {
   it('holds the four buildings, all inside one screen, none overlapping', () => {
-    assert.deepEqual(BUILDINGS.map((b) => b.name), ['Barracks', 'The Factory', 'Treasury', 'Infirmary']);
+    assert.deepEqual(BUILDINGS.map((b) => b.name), ['Barracks', 'The Factory', 'Infirmary', 'Treasury']);
+    // Dale's approved prototype (GAP-326): Barracks top-left, Factory top-right, Infirmary bottom-left, Treasury bottom-right.
+    const at = Object.fromEntries(BUILDINGS.map((b) => [b.name, [b.bounds.x < SCREEN.width / 2 ? 'left' : 'right', b.bounds.y < SCREEN.height / 2 ? 'top' : 'bottom']]));
+    assert.deepEqual(at, { Barracks: ['left', 'top'], 'The Factory': ['right', 'top'], Infirmary: ['left', 'bottom'], Treasury: ['right', 'bottom'] });
     for (const b of BUILDINGS) {
       assert.ok(b.bounds.x >= 0 && b.bounds.y >= 0 && b.bounds.x + b.bounds.w <= SCREEN.width && b.bounds.y + b.bounds.h <= SCREEN.height, `${b.name} is on screen`);
     }

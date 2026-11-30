@@ -233,13 +233,17 @@ export function attachChrome(canvas: HTMLCanvasElement, hooks: ChromeHooks, crea
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.tabIndex = -1;
-  dialog.style.boxSizing = 'border-box';
-  dialog.style.width = '100%';
-  dialog.style.maxWidth = '100%';
-  dialog.style.background = '#0f380f';
-  dialog.style.color = '#e0f8d0';
-  dialog.style.border = '4px double #e0f8d0';
-  dialog.style.padding = '8px';
+  // GAP-326: the NES box is painted inside the game screen (Dale, UX Design: holds pop up in-screen, never below the
+  // game). This mirror keeps the same text and actions in the accessibility tree but is visually hidden.
+  dialog.style.position = 'absolute';
+  dialog.style.width = '1px';
+  dialog.style.height = '1px';
+  dialog.style.overflow = 'hidden';
+  dialog.style.clipPath = 'inset(50%)';
+  dialog.style.whiteSpace = 'nowrap';
+  dialog.style.margin = '-1px';
+  dialog.style.padding = '0';
+  dialog.style.border = '0';
   dialog.style.fontFamily = 'monospace';
   dialog.style.display = 'none';
   dialog.style.flexDirection = 'column';
@@ -270,6 +274,8 @@ export function attachChrome(canvas: HTMLCanvasElement, hooks: ChromeHooks, crea
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowUp') return;
     const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
     buttons[(i + dir + buttons.length) % buttons.length]?.focus();
+    // The mirror is visually hidden (GAP-326), so the painted ▶ cursor follows the same arrow key.
+    hooks.onDirection(e.key as DirKey, true);
     e.preventDefault?.();
   });
 
