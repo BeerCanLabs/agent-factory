@@ -1,0 +1,561 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/BeerCanLabs/agent-factory/docs/spikes/658-sprint-process.schema.json",
+  "title": "Sprint process config (proposed)",
+  "description": "Proposed `sprint` object for an adopter's agentic-sdlc sdlc.yaml. Spike BeerCanLabs/agent-factory#658. Nothing in the factory or the fleet reads this file yet. Issue #659 builds on this schema. The narrative that explains the fields lives in docs/spikes/658-sdlc-fleet-sprint-process.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "cadence",
+    "board",
+    "issue",
+    "stretch",
+    "retro",
+    "review",
+    "mergeGate",
+    "deploy",
+    "reassignment",
+    "reservations"
+  ],
+  "properties": {
+    "cadence": { "$ref": "#/$defs/cadence" },
+    "board": { "$ref": "#/$defs/board" },
+    "issue": { "$ref": "#/$defs/sprintIssue" },
+    "stretch": { "$ref": "#/$defs/stretch" },
+    "retro": { "$ref": "#/$defs/retro" },
+    "review": { "$ref": "#/$defs/review" },
+    "mergeGate": { "$ref": "#/$defs/mergeGate" },
+    "deploy": { "$ref": "#/$defs/deployRule" },
+    "reassignment": { "$ref": "#/$defs/reassignment" },
+    "reservations": { "$ref": "#/$defs/reservations" }
+  },
+  "$defs": {
+    "columnKey": {
+      "type": "string",
+      "enum": [
+        "backlog",
+        "ready",
+        "currentSprint",
+        "nextSprint",
+        "inProgress",
+        "inReview",
+        "done"
+      ]
+    },
+    "duration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["unit", "count"],
+      "properties": {
+        "unit": {
+          "type": "string",
+          "enum": ["minutes", "hours", "days", "sprint"],
+          "description": "`sprint` means one configured cadence length, so the timeout scales when the adopter changes the length."
+        },
+        "count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "cadence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["length", "timezone", "start"],
+      "description": "When a sprint starts and ends. Even splits of a day (4 hours, 8 hours) need no start date. A length that does not tile a day (2 weeks) needs start.date.",
+      "properties": {
+        "length": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["unit", "count"],
+          "properties": {
+            "unit": { "type": "string", "enum": ["hours", "days"] },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "N in 'N hours' or 'N days'. BeerCanLabs today is 4 hours. An 8-hour adopter sets 8. A 2-week adopter sets unit days and count 14."
+            }
+          }
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "description": "IANA time zone name. BeerCanLabs uses America/Phoenix (MST, UTC-7, no DST)."
+        },
+        "start": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["time"],
+          "description": "One boundary in the adopter's zone. Later boundaries are this time plus N, 2N, ... unless `boundaries` is set.",
+          "properties": {
+            "time": {
+              "type": "string",
+              "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+              "description": "Local HH:MM of one boundary. BeerCanLabs uses 00:00, which yields 00:00, 04:00, 08:00, 12:00, 16:00 and 20:00."
+            },
+            "weekday": {
+              "type": "string",
+              "enum": ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
+              "description": "Required when length is exactly 7 days. A weekday does not say which week a 14-day sprint starts on."
+            },
+            "date": {
+              "type": "string",
+              "format": "date",
+              "description": "First boundary date in `timezone`. Required when length.unit is days and length.count is greater than 1 and is not 7 (for example 14 days)."
+            }
+          }
+        },
+        "boundaries": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "description": "Optional explicit local HH:MM bells. When set, these are the bells and `length` must still describe one gap. Use this only when the bells are not an even split from `start.time`.",
+          "items": {
+            "type": "string",
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "length": {
+                "type": "object",
+                "properties": { "unit": { "const": "hours" } },
+                "required": ["unit"]
+              },
+              "boundaries": false
+            },
+            "required": ["length"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "length": {
+                "type": "object",
+                "properties": {
+                  "count": {
+                    "type": "integer",
+                    "enum": [1, 2, 3, 4, 6, 8, 12, 24],
+                    "description": "Hour lengths must divide 24 so the bells tile the day. Other hour lengths set `boundaries`."
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "length": {
+                "type": "object",
+                "properties": {
+                  "unit": { "const": "days" },
+                  "count": { "const": 7 }
+                },
+                "required": ["unit", "count"]
+              }
+            },
+            "required": ["length"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "object",
+                "required": ["time", "weekday"],
+                "properties": {
+                  "time": true,
+                  "weekday": true
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "length": {
+                "type": "object",
+                "properties": {
+                  "unit": { "const": "days" },
+                  "count": { "type": "integer", "minimum": 2, "not": { "const": 7 } }
+                },
+                "required": ["unit", "count"]
+              }
+            },
+            "required": ["length"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "start": {
+                "type": "object",
+                "required": ["time", "date"],
+                "properties": {
+                  "time": true,
+                  "date": true
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "board": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceOfTruth", "labelsNeverOverride", "readyAreSprintCandidates", "columns"],
+      "properties": {
+        "sourceOfTruth": {
+          "type": "string",
+          "const": "status",
+          "description": "Board status is the only source of truth for which work is in a sprint. Captured 2026-11-27/28."
+        },
+        "labelsNeverOverride": {
+          "type": "boolean",
+          "description": "A label does not choose sprint membership. Ready on the board is what makes a sprint candidate. This does not remove the claim, pull-request and merge moves recorded in GAP-278: those record that work has started or finished, and they do not pull a Backlog card into a sprint."
+        },
+        "readyAreSprintCandidates": {
+          "type": "boolean",
+          "description": "Items whose status is `columns.ready` are the sprint candidates."
+        },
+        "columns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "backlog",
+            "ready",
+            "currentSprint",
+            "nextSprint",
+            "inProgress",
+            "inReview",
+            "done"
+          ],
+          "description": "Display names of the status field options. Keys are what the rest of this schema refers to. BeerCanLabs Board 4 uses the names in the example. An adopter renames the values to match their project. The fleet skill's current vocabulary is a different list; see the spike.",
+          "properties": {
+            "backlog": { "type": "string", "minLength": 1 },
+            "ready": { "type": "string", "minLength": 1 },
+            "currentSprint": { "type": "string", "minLength": 1 },
+            "nextSprint": { "type": "string", "minLength": 1 },
+            "inProgress": { "type": "string", "minLength": 1 },
+            "inReview": { "type": "string", "minLength": 1 },
+            "done": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "sprintIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "onePerSprint",
+        "holdsAssignments",
+        "planningIssueHoldsAssignments",
+        "planningIssuePointsAtActive",
+        "untilWorkComplete",
+        "then",
+        "afterRetro",
+        "retroCommentRequired"
+      ],
+      "properties": {
+        "onePerSprint": {
+          "type": "boolean",
+          "description": "Every sprint gets its own issue. That issue holds the assignments."
+        },
+        "holdsAssignments": { "type": "boolean" },
+        "planningIssueHoldsAssignments": {
+          "type": "boolean",
+          "description": "The planning issue does not hold the running sprint's assignment list."
+        },
+        "planningIssuePointsAtActive": {
+          "type": "boolean",
+          "description": "The planning issue only points at the active sprint issue."
+        },
+        "untilWorkComplete": {
+          "$ref": "#/$defs/columnKey",
+          "description": "Column key the sprint issue sits in until all of its work is complete."
+        },
+        "then": {
+          "$ref": "#/$defs/columnKey",
+          "description": "Column key once the work is complete and the team reviews what was done and what failed or was blocked."
+        },
+        "afterRetro": {
+          "$ref": "#/$defs/columnKey",
+          "description": "Column key after the retro comment is posted."
+        },
+        "retroCommentRequired": {
+          "type": "boolean",
+          "description": "A retro comment is posted on the sprint issue before it moves to `afterRetro`."
+        }
+      }
+    },
+    "stretch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "livesOn", "claim"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "livesOn": {
+          "type": "string",
+          "const": "sprint-issue",
+          "description": "The stretch list is content of the sprint issue, not a list of ticket numbers in this config. The list changes every sprint."
+        },
+        "claim": {
+          "type": "string",
+          "const": "top-unclaimed",
+          "description": "An owner who finishes early pulls the top unclaimed stretch item."
+        }
+      }
+    },
+    "retro": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contributors"],
+      "properties": {
+        "contributors": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Who owes retro feedback. Only providers that took part in the sprint. BeerCanLabs names AGY, Grok and BCL, each for Flow, Cody and Rev.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider", "roles", "when"],
+            "properties": {
+              "provider": { "type": "string", "minLength": 1 },
+              "roles": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "type": "string", "enum": ["flow", "cody", "rev"] }
+              },
+              "when": { "type": "string", "const": "took-part" }
+            }
+          }
+        },
+        "later": {
+          "type": "array",
+          "description": "Named participants who join the retro later. BeerCanLabs names Thanos. This repo does not bind that name to an agent id.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "when"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "when": { "type": "string", "const": "later" }
+            }
+          }
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pairing", "sameVendorFallback"],
+      "properties": {
+        "pairing": {
+          "type": "array",
+          "description": "Cross-vendor review pairs. BeerCanLabs: AGY-Rev reviews Grok-Cody, and Grok-Rev reviews AGY-Cody.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["author", "reviewer"],
+            "properties": {
+              "author": { "type": "string", "minLength": 1 },
+              "reviewer": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "sameVendorFallback": {
+          "type": "string",
+          "const": "call-out",
+          "description": "Same-vendor review is a fallback. The review body says that it is a fallback."
+        }
+      }
+    },
+    "mergeGate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ci", "jurors", "humanGate"],
+      "properties": {
+        "ci": {
+          "type": "string",
+          "const": "green",
+          "description": "Required checks on the reviewed head are green. Which checks are required stays in sdlc.yaml `required_checks`."
+        },
+        "jurors": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9,
+          "description": "How many juror verdicts the approving review must carry. BeerCanLabs is 3. This is the number `scripts/check-juror-tally.mjs` hardcodes today."
+        },
+        "humanGate": {
+          "type": "boolean",
+          "description": "BeerCanLabs merges with no human gate. An adopter sets true to require a person. This is the sprint merge. It is not `deploy.requires_approval` on the pin PR, and it is not the plan-budget hold in PROCESS.md."
+        },
+        "jury": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Carried from agentic-sdlc PROCESS.md section 3 so the review jury's '3' is the same number as `jurors` and is not a second hidden constant. Not part of the 2026-11-27/28 sprint note. #659 may revise the ceremonies.",
+          "required": ["blockerOrBugKeep", "nitKeep", "maxSendBacks"],
+          "properties": {
+            "blockerOrBugKeep": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["atLeast"],
+              "properties": {
+                "atLeast": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "A blocker or bug survives when at least this many jurors keep it, out of `mergeGate.jurors`."
+                }
+              }
+            },
+            "nitKeep": {
+              "type": "string",
+              "const": "all",
+              "description": "A nit survives only when every juror keeps it."
+            },
+            "maxSendBacks": {
+              "type": "integer",
+              "const": 3,
+              "description": "Matches sdlc.schema.json limits.max_sendbacks, which is const 3 today."
+            }
+          }
+        }
+      }
+    },
+    "deployRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["nonDisruptive", "disruptive"],
+      "description": "When a merged change ships. Distinct from sdlc.yaml `deploy.requires_approval`, which is the pin-PR deploy approval in the fleet pattern.",
+      "properties": {
+        "nonDisruptive": {
+          "type": "string",
+          "const": "at-bell",
+          "description": "Non-disruptive changes deploy at the sprint bell."
+        },
+        "disruptive": {
+          "type": "string",
+          "const": "owner-sets-time",
+          "description": "A disruptive change is held until the owner sets a time."
+        }
+      }
+    },
+    "reassignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["silence", "liveCheck", "logOn"],
+      "description": "An unresponsive agent's work is reassigned. No minute count is written down today. The captured practice is one sprint of silence, then a live check, then a log line on the planning issue.",
+      "properties": {
+        "silence": { "$ref": "#/$defs/duration" },
+        "liveCheck": {
+          "type": "boolean",
+          "description": "Before the move, check that vendor's live activity (comments, reviews, commits), not the silence window alone. Dale, 2026-11-28, planning issue #583."
+        },
+        "logOn": {
+          "type": "string",
+          "const": "planning-issue",
+          "description": "The move is logged on the planning issue."
+        }
+      }
+    },
+    "reservations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["where", "series"],
+      "properties": {
+        "where": {
+          "type": "string",
+          "const": "planning-issue",
+          "description": "Design Authority ID reservations are comments on the planning issue. They are not made on the sprint issue."
+        },
+        "series": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "ID series reserved there. BeerCanLabs uses GAP and TSK. An adopter with no design-authority ledger uses an empty array."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "cadence": {
+        "length": { "unit": "hours", "count": 4 },
+        "timezone": "America/Phoenix",
+        "start": { "time": "00:00" },
+        "boundaries": ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00"]
+      },
+      "board": {
+        "sourceOfTruth": "status",
+        "labelsNeverOverride": true,
+        "readyAreSprintCandidates": true,
+        "columns": {
+          "backlog": "Backlog",
+          "ready": "Ready",
+          "currentSprint": "Current Sprint",
+          "nextSprint": "Next Sprint",
+          "inProgress": "In Progress",
+          "inReview": "In Review",
+          "done": "Done"
+        }
+      },
+      "issue": {
+        "onePerSprint": true,
+        "holdsAssignments": true,
+        "planningIssueHoldsAssignments": false,
+        "planningIssuePointsAtActive": true,
+        "untilWorkComplete": "currentSprint",
+        "then": "inReview",
+        "afterRetro": "done",
+        "retroCommentRequired": true
+      },
+      "stretch": {
+        "enabled": true,
+        "livesOn": "sprint-issue",
+        "claim": "top-unclaimed"
+      },
+      "retro": {
+        "contributors": [
+          { "provider": "AGY", "roles": ["flow", "cody", "rev"], "when": "took-part" },
+          { "provider": "Grok", "roles": ["flow", "cody", "rev"], "when": "took-part" },
+          { "provider": "BCL", "roles": ["flow", "cody", "rev"], "when": "took-part" }
+        ],
+        "later": [{ "name": "Thanos", "when": "later" }]
+      },
+      "review": {
+        "pairing": [
+          { "author": "grok-cody", "reviewer": "agy-rev" },
+          { "author": "agy-cody", "reviewer": "grok-rev" }
+        ],
+        "sameVendorFallback": "call-out"
+      },
+      "mergeGate": {
+        "ci": "green",
+        "jurors": 3,
+        "humanGate": false,
+        "jury": {
+          "blockerOrBugKeep": { "atLeast": 2 },
+          "nitKeep": "all",
+          "maxSendBacks": 3
+        }
+      },
+      "deploy": {
+        "nonDisruptive": "at-bell",
+        "disruptive": "owner-sets-time"
+      },
+      "reassignment": {
+        "silence": { "unit": "sprint", "count": 1 },
+        "liveCheck": true,
+        "logOn": "planning-issue"
+      },
+      "reservations": {
+        "where": "planning-issue",
+        "series": ["GAP", "TSK"]
+      }
+    }
+  ]
+}
