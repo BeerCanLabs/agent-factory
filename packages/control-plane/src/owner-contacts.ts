@@ -48,6 +48,40 @@ function nameFor(
   return named?.name?.trim().slice(0, 60);
 }
 
+/**
+ * Verified legacy alias map per canonical `user:<id>` principal for non-destructive
+ * runtime session adoption (GAP-307 / TSK-396). Maps each canonical principal id
+ * to its verified `cloudflare:<email>` and `oidc:<email>` (plus `user:<email>`) actors.
+ */
+export function principalAliasesFor(state: FactoryState): Record<string, string[]> {
+  const principals = state.principals;
+  if (!principals || typeof principals.list !== 'function') return {};
+  if ('healthy' in principals && principals.healthy === false) return {};
+  let records;
+  try {
+    records = principals.list();
+  } catch {
+    return {};
+  }
+  const out: Record<string, string[]> = {};
+  for (const rec of records) {
+    if (!rec || typeof rec.id !== 'string' || !rec.id.startsWith('user:')) continue;
+    const aliases = new Set<string>();
+    for (const rawEmail of rec.emails ?? []) {
+      const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+      if (!email || !email.includes('@')) continue;
+      aliases.add(`cloudflare:${email}`);
+      aliases.add(`oidc:${email}`);
+      const emailUser = `user:${email}`;
+      if (emailUser !== rec.id) aliases.add(emailUser);
+    }
+    if (aliases.size > 0) {
+      out[rec.id] = [...aliases].sort();
+    }
+  }
+  return out;
+}
+
 /** The agent's owners, each with Discord user ids from identity links that belong to that person. */
 export function ownerContactsFor(state: FactoryState, agentId: string): OwnerContact[] {
   let owners = ownersOf(state, agentId);

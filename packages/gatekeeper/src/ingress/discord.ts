@@ -1,6 +1,19 @@
 import { Client, GatewayIntentBits, Partials, Events, ActivityType } from 'discord.js';
 import type { DiscordClient, Conversation, Presence, AgentActivity } from './index.js';
 import { wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
+import {
+  TYPING_MIN_GAP_MS,
+  applyActivityToStats,
+  emptyRunStats,
+  formatSummary,
+  isBackgroundTrigger,
+  isInternalActivity,
+  isMessagingActivity,
+  isModelActivity,
+  renderProgressText,
+  type ProgressStats,
+  type RunStatsCounters,
+} from './progress.js';
 
 /**
  * The Discord adapter's part of the shared wake path (wake.ts): the provider it speaks for, and who wrote, as Discord
@@ -19,17 +32,6 @@ interface StandbySession {
   warnTimer: NodeJS.Timeout;
   failTimer: NodeJS.Timeout;
 }
-
-interface ProgressStats {
-  startedAt: number;
-  thoughtMs: number;
-  toolCallsCount: number;
-  inputTokens: number;
-  outputTokens: number;
-  recentLines: string[];
-}
-
-type RunStatsCounters = Omit<ProgressStats, 'startedAt'>;
 
 interface ActiveTurnSession {
   channelId: string;
@@ -56,16 +58,6 @@ interface ActiveTurnSession {
   postingProgress?: boolean;
 }
 
-function emptyRunStats(): RunStatsCounters {
-  return {
-    thoughtMs: 0,
-    toolCallsCount: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    recentLines: [],
-  };
-}
-
 export type DiscordClientOptions = {
   /** How long a turn may go without activity before the ingress goes silent. Default: `GATEKEEPER_INGRESS_TURN_LEASE_MS` or 30 s. */
   turnLeaseMs?: number;
@@ -75,96 +67,8 @@ export type DiscordClientOptions = {
   progressMessage?: boolean;
 };
 
-function isModelActivity(activity: { model?: string; route?: string }): boolean {
-  return Boolean(activity.model || activity.route?.startsWith('model') || activity.route === 'models');
-}
-
-function isMessagingActivity(activity: { route?: string }): boolean {
-  return Boolean(activity.route === 'discord' || activity.route?.startsWith('discord-'));
-}
-
-function isInternalActivity(activity: { route?: string }): boolean {
-  return Boolean(activity.route === 'control-plane' || activity.route === 'auth');
-}
-
-function isBackgroundTrigger(trigger?: string): boolean {
-  return trigger === 'schedule' || trigger === 'cron' || trigger === 'smoke';
-}
-
-function applyActivityToStats(
-  stats: RunStatsCounters,
-  activity: AgentActivity,
-  isModel: boolean,
-  isMessaging: boolean,
-  isInternal: boolean,
-  isTool: boolean,
-): void {
-  if (activity.kind === 'call.end') {
-    if (isModel) {
-      stats.thoughtMs += activity.durationMs ?? 0;
-      stats.inputTokens += activity.inputTokens ?? 0;
-      stats.outputTokens += activity.outputTokens ?? 0;
-    } else if (isTool) {
-      stats.toolCallsCount += 1;
-    }
-  }
-
-  if (!isMessaging && !isInternal) {
-    const label = routeLabel(activity.route, activity.model);
-    if (activity.kind === 'call.start') {
-      stats.recentLines.push(`${label}…`);
-    } else if (activity.kind === 'call.end') {
-      const outcomeSymbol =
-        activity.outcome === 'error' || activity.outcome === 'timeout' || (activity.status !== undefined && activity.status >= 400)
-          ? '⚠️'
-          : '✓';
-      const durStr = activity.durationMs !== undefined ? ` ${formatDuration(activity.durationMs)}` : '';
-      const finishedLine = `${label} ${outcomeSymbol}${durStr}`.trim();
-      const lastIdx = stats.recentLines.map((l) => l.replace(/…$/, '')).lastIndexOf(label);
-      if (lastIdx !== -1) {
-        stats.recentLines[lastIdx] = finishedLine;
-      } else {
-        stats.recentLines.push(finishedLine);
-      }
-    }
-  }
-}
-
-function formatDuration(ms?: number): string {
-  if (ms === undefined) return '';
-  const s = ms / 1000.0;
-  return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${Math.round(s % 60)}s`;
-}
-
-function routeLabel(route?: string, model?: string): string {
-  if (model || route?.startsWith('model') || route === 'models') {
-    return model ? `🧠 ${model}` : '🧠 Thinking';
-  }
-  if (!route) return '🔧 tool';
-  if (route.startsWith('proxy-')) return `🌐 ${route.slice(6)}`;
-  return `🔧 ${route}`;
-}
-
-function formatSummary(stats: ProgressStats, failed = false): string {
-  const prefix = failed ? '⚠️' : '✓';
-  const hasModelActivity = stats.thoughtMs > 0 || stats.inputTokens > 0 || stats.outputTokens > 0;
-  if (!hasModelActivity && stats.toolCallsCount === 0) {
-    const elapsed = Date.now() - stats.startedAt;
-    return `${prefix} Done in ${formatDuration(elapsed)}`;
-  }
-  const thoughtDuration = formatDuration(stats.thoughtMs > 0 ? stats.thoughtMs : (Date.now() - stats.startedAt));
-  const toolStr = `${stats.toolCallsCount} tool${stats.toolCallsCount === 1 ? '' : 's'}`;
-  const inputTokensStr = stats.inputTokens.toLocaleString();
-  const outputTokensStr = stats.outputTokens.toLocaleString();
-  return `${prefix} Thought for ${thoughtDuration}, called ${toolStr}, spent ${inputTokensStr} input tokens and ${outputTokensStr} output tokens`;
-}
-
 function renderProgressContent(turn: ActiveTurnSession): string {
-  const lines = ['⏳ Working…'];
-  for (const line of turn.stats.recentLines.slice(-5)) {
-    lines.push(line);
-  }
-  return lines.join('\n');
+  return renderProgressText(turn.stats.recentLines);
 }
 
 async function safeSend(channel: any, content: string, replyToId?: string): Promise<any> {
@@ -228,8 +132,7 @@ async function safeEdit(msg: any, channel: any, content: string, msgId?: string)
   return false;
 }
 
-/** Typing is re-sent on activity only when the last pulse is older than this. */
-const TYPING_MIN_GAP_MS = 4000;
+/** Editing a Discord message takes the instance or fetches by id; typing/thinking helpers are shared in `./progress.js`. */
 
 export function createDiscordClient(
   client: Client = new Client({

@@ -703,7 +703,10 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       () => headLogs.slice(capLogBase2).some((l) => l.includes('a2a_hop_cap_reached')),
       'second over-cap message evaluated and ignored',
     );
-    const notices = relay.chatEvents.filter((ev) => parseA2ATag(ev.tags)?.senderKind === 'system-notice');
+    const notices = relay.chatEvents.filter((ev) => {
+      const a2a = parseA2ATag(ev.tags);
+      return a2a?.senderKind === 'system-notice' && a2a.taskRef !== 'status';
+    });
     assert.equal(notices.length, 1, 'only ONE system-notice cap message per capped thread');
     assert.equal(wakes.length, 3);
 

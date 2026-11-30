@@ -1217,3 +1217,74 @@ class TestOutputCap(unittest.TestCase):
     def test_turn_reply_cap(self):
         from runtime import factory as fmod
         self.assertEqual(fmod.MAX_OUTPUT_TOKENS, 8192)
+
+
+class TestCrossSurfacePrincipalAdoption(Base):
+    """GAP-307 / TSK-396: pre-principal cloudflare/oidc turns consolidate non-destructively into user:<id> across surfaces."""
+
+    def test_legacy_discord_turns_and_buzz_turns_consolidate_into_single_canonical_session(self):
+        # 1. Historical Discord turns saved under legacy actor
+        self.wake(
+            PA,
+            [turn("my secret project codename is Project Falcon", actor="cloudflare:dale@example.com", reply={"channel": "discord", "channelId": "dm-1"})],
+            lambda m, t: {"role": "assistant", "content": "Noted from Discord."},
+        )
+        self.wake(
+            PA,
+            [turn("also remember my bike lock code is 4242", actor="cloudflare:dale@example.com", reply={"channel": "discord", "channelId": "dm-1"})],
+            lambda m, t: {"role": "assistant", "content": "Got 4242 from Discord."},
+        )
+        # 2. A Buzz turn before adoption created a separate active session under user:dale
+        self.wake(
+            PA,
+            [turn("hello on buzz", actor="user:dale", reply={"channel": "buzz", "channelId": "dm-buzz-1"})],
+            lambda m, t: {"role": "assistant", "content": "Hi on Buzz."},
+        )
+        # 3. Separate user must remain completely isolated (AM2)
+        self.wake(
+            PA,
+            [turn("stranger secret pineapple", actor="cloudflare:other@example.com", reply={"channel": "discord", "channelId": "dm-2"})],
+            lambda m, t: {"role": "assistant", "content": "Stranger noted."},
+        )
+
+        # 4. Next turn over Buzz with principalAliases consolidates legacy Discord + Buzz into one active session
+        seen = {}
+        cfg = {
+            **PA,
+            "principalAliases": {
+                "user:dale": ["cloudflare:dale@example.com", "oidc:dale@example.com"],
+            },
+        }
+
+        def model(messages, tools):
+            seen["messages"] = messages
+            return {"role": "assistant", "content": "Project Falcon and 4242."}
+
+        code, _, result = self.wake(
+            cfg,
+            [turn("what is my project codename?", actor="user:dale", reply={"channel": "buzz", "channelId": "dm-buzz-1"})],
+            model,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "succeeded")
+        contents = "\n".join(str(m.get("content", "")) for m in seen["messages"])
+        self.assertIn("Project Falcon", contents)
+        self.assertIn("4242", contents)
+        self.assertIn("hello on buzz", contents)
+        self.assertNotIn("pineapple", contents)
+
+        # Verify DB state: zero deleted turns, single active session for user:dale, FTS search works under user:dale
+        db = sqlite3.connect(str(self.mind / "agent_state.db"))
+        active_sessions = db.execute(
+            "SELECT id FROM conversation_sessions WHERE user_id = ? AND is_active = 1 AND id NOT LIKE 's_sched_%'",
+            ("user:dale",),
+        ).fetchall()
+        self.assertEqual(len(active_sessions), 1)
+        legacy_turns = db.execute(
+            "SELECT COUNT(*) FROM conversation_turns WHERE user_id = ?",
+            ("cloudflare:dale@example.com",),
+        ).fetchone()[0]
+        self.assertEqual(legacy_turns, 0)
+        recalled = episodic.recall_conversation(db, "user:dale", "Falcon")
+        self.assertTrue(any("Project Falcon" in r["content"] for r in recalled))
+        db.close()

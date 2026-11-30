@@ -197,6 +197,99 @@ def get_or_create_scheduled_session(
     return session_id, clean_name
 
 
+def adopt_legacy_actor_aliases(
+    conn: sqlite3.Connection,
+    canonical_user_id: str,
+    aliases: list[str] | tuple[str, ...],
+) -> int:
+    """Non-destructively re-key verified legacy actor sessions/turns into canonical `user:<id>` (GAP-307).
+
+    Never deletes turns (AM3). Re-keys `conversation_sessions`, `conversation_turns`, and
+    `conversation_fts` for each legacy alias (`cloudflare:...`, `oidc:...`, or alt `user:...`),
+    and consolidates multiple `is_active = 1` interactive sessions into one continuous session.
+    """
+    if not isinstance(canonical_user_id, str) or not canonical_user_id.startswith("user:"):
+        return 0
+    clean_aliases = []
+    seen = set()
+    for raw in aliases or ():
+        if not isinstance(raw, str):
+            continue
+        alias = raw.strip()
+        if (
+            not alias
+            or alias == canonical_user_id
+            or alias in seen
+            or not alias.startswith(("cloudflare:", "oidc:", "user:"))
+        ):
+            continue
+        seen.add(alias)
+        clean_aliases.append(alias)
+    if not clean_aliases:
+        return 0
+
+    adopted_turns = 0
+    changed_sessions = 0
+    with conn:
+        for alias in clean_aliases:
+            cur_s = conn.execute(
+                "UPDATE conversation_sessions SET user_id = ? WHERE user_id = ?",
+                (canonical_user_id, alias),
+            )
+            cur_t = conn.execute(
+                "UPDATE conversation_turns SET user_id = ? WHERE user_id = ?",
+                (canonical_user_id, alias),
+            )
+            conn.execute(
+                "UPDATE conversation_fts SET user_id = ? WHERE user_id = ?",
+                (canonical_user_id, alias),
+            )
+            changed_sessions += max(cur_s.rowcount, 0)
+            adopted_turns += max(cur_t.rowcount, 0)
+
+        active_rows = conn.execute(
+            """
+            SELECT s.id, s.name, s.updated_at,
+                   (SELECT COUNT(*) FROM conversation_turns t WHERE t.session_id = s.id) AS turn_count
+            FROM conversation_sessions s
+            WHERE s.user_id = ? AND s.is_active = 1 AND s.id NOT LIKE 's_sched_%'
+            ORDER BY turn_count DESC, s.created_at ASC, s.id ASC
+            """,
+            (canonical_user_id,),
+        ).fetchall()
+        if len(active_rows) > 1:
+            primary_id, primary_name, _, _ = active_rows[0]
+            merged_name = primary_name if isinstance(primary_name, str) and primary_name.strip() else None
+            if not merged_name:
+                for row in active_rows[1:]:
+                    if isinstance(row[1], str) and row[1].strip():
+                        merged_name = row[1].strip()
+                        break
+            max_updated_at = max(str(r[2] or "") for r in active_rows)
+            for row in active_rows[1:]:
+                sec_id = row[0]
+                conn.execute(
+                    "UPDATE conversation_turns SET session_id = ? WHERE session_id = ? AND user_id = ?",
+                    (primary_id, sec_id, canonical_user_id),
+                )
+                conn.execute(
+                    "UPDATE conversation_fts SET session_id = ? WHERE session_id = ? AND user_id = ?",
+                    (primary_id, sec_id, canonical_user_id),
+                )
+                conn.execute(
+                    "UPDATE conversation_sessions SET is_active = 0 WHERE id = ? AND user_id = ?",
+                    (sec_id, canonical_user_id),
+                )
+            conn.execute(
+                "UPDATE conversation_sessions SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (merged_name, max_updated_at, primary_id, canonical_user_id),
+            )
+
+    if adopted_turns or changed_sessions or len(active_rows) > 1:
+        return adopted_turns
+    return 0
+
+
 def start_new_session(conn: sqlite3.Connection, user_id: str, name: str | None = None, channel_id: str | None = None) -> tuple[str, str]:
     """Deactivate existing sessions for this user and activate a fresh session."""
     conn.execute("UPDATE conversation_sessions SET is_active = 0 WHERE user_id = ?", (user_id,))
@@ -265,6 +358,7 @@ def list_sessions(conn: sqlite3.Connection, user_id: str, limit: int = 10) -> li
         LEFT JOIN conversation_turns t ON s.id = t.session_id
         WHERE s.user_id = ?
         GROUP BY s.id
+        HAVING COUNT(t.id) > 0 OR s.is_active = 1
         ORDER BY s.is_active DESC, s.updated_at DESC
         LIMIT ?
         """,

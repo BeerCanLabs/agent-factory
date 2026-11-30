@@ -465,6 +465,75 @@ describe('Bouncer authorizeIngress', () => {
       assert.ok(!resAgentMember.caller.agentRoles.includes('agent-member'));
     }
   });
+
+  it('GAP-307: canonicalizes legacy cloudflare/oidc link.actor to user:<id> when a direct user grant exists, ignoring domain/group grants', () => {
+    const resDirect = authorizeIngress({
+      requestedBy: { provider: 'discord', id: 'dale_disc' },
+      agentId: 'donna',
+      link: {
+        actor: 'cloudflare:dale@example.com',
+        name: 'Dale',
+        roles: ['admin'],
+      },
+      grants: [
+        {
+          grant: {
+            id: 'g-dale',
+            subject: 'user:dale',
+            scope: { kind: 'fleet' },
+            role: 'admin',
+            state: 'active',
+            version: 1,
+            createdAt: '2026-11-02T00:00:00.000Z',
+            createdBy: 'user:dale',
+            updatedAt: '2026-11-02T00:00:00.000Z',
+            updatedBy: 'user:dale',
+            expiresAt: null,
+          },
+          source: 'direct',
+          readOnly: false,
+        },
+      ],
+    });
+    assert.equal(resDirect.allowed, true);
+    if (resDirect.allowed) {
+      assert.equal(resDirect.caller?.actor, 'user:dale');
+      assert.equal(resDirect.caller?.name, 'Dale');
+      assert.equal(resDirect.caller?.role, 'admin');
+    }
+
+    const resDomainOnly = authorizeIngress({
+      requestedBy: { provider: 'discord', id: 'domain_disc' },
+      agentId: 'donna',
+      link: {
+        actor: 'oidc:alex@example.com',
+        name: 'Alex',
+      },
+      grants: [
+        {
+          grant: {
+            id: 'g-domain',
+            subject: 'domain:example.com',
+            scope: { kind: 'fleet' },
+            role: 'operator',
+            state: 'active',
+            version: 1,
+            createdAt: '2026-11-02T00:00:00.000Z',
+            createdBy: 'user:dale',
+            updatedAt: '2026-11-02T00:00:00.000Z',
+            updatedBy: 'user:dale',
+            expiresAt: null,
+          },
+          source: 'domain',
+          readOnly: false,
+        },
+      ],
+    });
+    assert.equal(resDomainOnly.allowed, true);
+    if (resDomainOnly.allowed) {
+      assert.equal(resDomainOnly.caller?.actor, 'oidc:alex@example.com');
+    }
+  });
 });
 
 describe('Bouncer IdentityLinkStore', () => {

@@ -229,8 +229,18 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
     return f"{helper_system_soul(soul, payload)}{facts_note}{speaking}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
 
 
+def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
+    aliases_map = getattr(factory, "principal_aliases", None)
+    if not isinstance(aliases_map, dict) or not isinstance(who, str):
+        return
+    aliases = aliases_map.get(who)
+    if aliases:
+        mind.adopt_aliases(who, aliases)
+
+
 def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payload: dict) -> str:
     who = who_of(payload)
+    _adopt_aliases_for(factory, mind, who)
     user_text = text_of(payload)
     owners = getattr(factory, "owners", None) or []
     memory_dir = getattr(factory, "memory_dir", None)
@@ -306,7 +316,7 @@ def deliver(factory: Factory, payload: dict, reply: str) -> bool:
     return False
 
 
-def answer_request(mind: Mind, payload: dict) -> str:
+def answer_request(factory: Factory, mind: Mind, payload: dict) -> str:
     """AM5: the console asks the agent, never the factory's own copy, for a person's conversations. Only a request the
     factory built (`factoryKind`) is one, so a person's message cannot ask for another person's conversations; an admin's
     request names its subject, anyone else's is about themselves."""
@@ -315,6 +325,7 @@ def answer_request(mind: Mind, payload: dict) -> str:
         return json.dumps({"error": "a conversation request needs a verified asker"})
     req = payload.get("request") if isinstance(payload.get("request"), dict) else {}
     subject = req.get("subject") if isinstance(req.get("subject"), str) and req.get("subject") else asker
+    _adopt_aliases_for(factory, mind, subject)
     try:
         limit = int(req.get("limit") or 10)
     except (TypeError, ValueError):
@@ -350,9 +361,22 @@ def handle(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payl
             if not reply.strip():
                 raise RuntimeError("empty smoke reply")
             return reply
-    reply = answer_request(mind, payload) if kind == "conversation-request" else converse(factory, soul, mind, tools, payload)
+    reply = answer_request(factory, mind, payload) if kind == "conversation-request" else converse(factory, soul, mind, tools, payload)
     deliver(factory, payload, reply)
     return reply
+
+
+def _parse_principal_aliases(raw: object) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k.startswith("user:") or not isinstance(v, list):
+            continue
+        aliases = [a for a in v if isinstance(a, str) and a.strip()]
+        if aliases:
+            out[k] = aliases
+    return out
 
 
 def main(factory: Factory | None = None) -> int:
@@ -377,6 +401,7 @@ def main(factory: Factory | None = None) -> int:
     factory.owners = config.get("owners") if isinstance(config.get("owners"), list) else []
     factory.timezone = config.get("timezone") if isinstance(config.get("timezone"), str) else None
     factory.facts = config.get("facts") if isinstance(config.get("facts"), list) else None
+    factory.principal_aliases = _parse_principal_aliases(config.get("principalAliases"))
     relayed = relay_tools(factory, memory_dir, factory.owners)
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed}
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved)

@@ -22,11 +22,15 @@ import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 
 /**
  * The event kinds the exchange will sign: NIP-01 profile metadata (0, strictly name/display_name/about),
- * NIP-42 AUTH (22242), NIP-29 chat message (9), Buzz presence (20001), NIP-29 join request (9021),
- * and NIP-98 HTTP auth (27235, strictly scoped to POST /api/invites/claim). Never an arbitrary kind.
+ * NIP-42 AUTH (22242), NIP-29 chat message (9), Buzz presence (20001), Buzz typing indicator (20002),
+ * NIP-29 join request (9021), NIP-98 HTTP auth (27235, strictly scoped to POST /api/invites/claim), and
+ * Buzz stream/status message edit (40003). Never an arbitrary kind.
  */
-export const BUZZ_SIGNABLE_KINDS: readonly number[] = [0, 22242, 9, 20001, 9021, 27235];
+export const BUZZ_SIGNABLE_KINDS: readonly number[] = [0, 22242, 9, 20001, 20002, 9021, 27235, 40003];
 const ALLOWED_PROFILE_KEYS = new Set(['name', 'display_name', 'about']);
+const GROUP_ID = /^[\w.'-]{1,128}$/;
+const HEX64 = /^[0-9a-f]{64}$/;
+const MAX_EDIT_CONTENT = 4096;
 const MAX_TAGS = 64;
 const MAX_CONTENT = 64 * 1024;
 const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -83,6 +87,37 @@ const validTemplate = (e: unknown): e is { kind: number; created_at: number; tag
       return false;
     }
     if (typeof obj.name !== 'string' || obj.name.trim().length === 0) return false;
+  }
+  if (t.kind === 20002) {
+    if (t.content !== '') return false;
+    const tags = t.tags as string[][];
+    if (tags.length < 1 || tags.length > 3) return false;
+    const hTags = tags.filter((tag) => tag[0] === 'h');
+    const eTags = tags.filter((tag) => tag[0] === 'e');
+    if (hTags.length !== 1 || hTags.length + eTags.length !== tags.length) return false;
+    if (typeof hTags[0][1] !== 'string' || !GROUP_ID.test(hTags[0][1])) return false;
+    if (eTags.length > 2 || !eTags.every((tag) => typeof tag[1] === 'string' && HEX64.test(tag[1]))) return false;
+  }
+  if (t.kind === 40003) {
+    if ((t.content as string).trim().length === 0 || (t.content as string).length > MAX_EDIT_CONTENT) return false;
+    const tags = t.tags as string[][];
+    if (tags.length < 2 || tags.length > 3) return false;
+    const hTags = tags.filter((tag) => tag[0] === 'h');
+    const eTags = tags.filter((tag) => tag[0] === 'e');
+    const a2aTags = tags.filter((tag) => tag[0] === 'a2a');
+    if (hTags.length !== 1 || eTags.length !== 1 || hTags.length + eTags.length + a2aTags.length !== tags.length) return false;
+    if (typeof hTags[0][1] !== 'string' || !GROUP_ID.test(hTags[0][1])) return false;
+    if (eTags[0].length !== 2 || typeof eTags[0][1] !== 'string' || !HEX64.test(eTags[0][1])) return false;
+    if (
+      a2aTags.length > 0 &&
+      (a2aTags[0].length !== 5 ||
+        a2aTags[0][1] !== 'v1' ||
+        a2aTags[0][2] !== 'system-notice' ||
+        a2aTags[0][3] !== '0' ||
+        a2aTags[0][4] !== 'status')
+    ) {
+      return false;
+    }
   }
   if (t.kind === 27235) {
     if (t.content !== '') return false;

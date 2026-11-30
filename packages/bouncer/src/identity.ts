@@ -9,6 +9,7 @@ import {
   SERVICE_BODY,
   SLUG_BODY,
   TOKEN_BODY,
+  isValidUserPrincipalId,
   normalizeEmail,
   type PrincipalStore,
 } from './principals.js';
@@ -530,10 +531,22 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
       ? [...new Set([...baseFaithfulRoles, ...grantFleetRoles])]
       : [...baseFaithfulRoles];
 
+  let callerActor = actor;
+  if (actor.startsWith('cloudflare:') || actor.startsWith('oidc:')) {
+    const directUserSubjects = new Set(
+      (req.grants ?? [])
+        .filter((eg) => eg.source === 'direct' && isValidUserPrincipalId(eg.grant.subject))
+        .map((eg) => eg.grant.subject.toLowerCase()),
+    );
+    if (directUserSubjects.size === 1) {
+      callerActor = directUserSubjects.values().next().value as string;
+    }
+  }
+
   return {
     allowed: true,
     caller: {
-      actor,
+      actor: callerActor,
       name: link.name,
       role: satisfyingRole,
       roles: faithfulRoles,

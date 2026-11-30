@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { IdentityLinkStore } from '@beercanlabs/factory-bouncer';
-import { ownerContactsFor } from './owner-contacts.js';
+import { ownerContactsFor, principalAliasesFor } from './owner-contacts.js';
 import type { FactoryState } from './app.js';
 
 function state(opts: {
@@ -100,5 +100,33 @@ describe('ownerContactsFor', () => {
       'donna',
     );
     assert.deepEqual(contacts[0]?.discordUserIds, []);
+  });
+
+  it('principalAliasesFor maps each canonical user principal to verified legacy aliases (GAP-307)', () => {
+    const st = {
+      principals: {
+        healthy: true,
+        list: () => [
+          { id: 'user:dale.sackrider', displayName: 'Dale', emails: ['dale.sackrider@gmail.com', 'dale@beercanlabs.com'] },
+          { id: 'user:stephaniesackrider', displayName: 'Stephanie', emails: ['stephanie@example.com'] },
+        ],
+      },
+    } as unknown as FactoryState;
+    assert.deepEqual(principalAliasesFor(st), {
+      'user:dale.sackrider': [
+        'cloudflare:dale.sackrider@gmail.com',
+        'cloudflare:dale@beercanlabs.com',
+        'oidc:dale.sackrider@gmail.com',
+        'oidc:dale@beercanlabs.com',
+        'user:dale.sackrider@gmail.com',
+        'user:dale@beercanlabs.com',
+      ].sort(),
+      'user:stephaniesackrider': [
+        'cloudflare:stephanie@example.com',
+        'oidc:stephanie@example.com',
+        'user:stephanie@example.com',
+      ].sort(),
+    });
+    assert.deepEqual(principalAliasesFor({ principals: { healthy: false, list: () => { throw new Error('boom'); } } } as unknown as FactoryState), {});
   });
 });

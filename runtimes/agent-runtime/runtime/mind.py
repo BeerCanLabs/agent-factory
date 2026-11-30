@@ -75,6 +75,9 @@ class Mind:
     def conversations(self, who: str, op: str, conversation: str | None, limit: int) -> dict:
         return {"conversations": []} if op == "list" else {"conversation": None, "turns": []}
 
+    def adopt_aliases(self, who: str, aliases: list[str] | tuple[str, ...]) -> None:
+        pass
+
     def close(self) -> None:
         pass
 
@@ -99,6 +102,23 @@ class PurposeBuilt(Mind):
 
     def history(self, who, payload):
         return self._board(who, payload).load_whiteboard()
+
+    def adopt_aliases(self, who, aliases):
+        if not isinstance(who, str) or not who.startswith("user:") or not aliases:
+            return
+        legacy_turns = []
+        for alias in aliases:
+            if not isinstance(alias, str) or alias == who:
+                continue
+            prior = self.boards.pop(alias, None)
+            if prior and getattr(prior, "turns", None):
+                legacy_turns.extend(prior.turns)
+        if not legacy_turns:
+            return
+        target = self._board(who, {})
+        target.turns = legacy_turns + list(target.turns)
+        if len(target.turns) > 2 * target.max_messages:
+            target.turns = target.turns[-(2 * target.max_messages) :]
 
     def remember(self, who, payload, user_text, reply, surface, channel_id):
         self._board(who, payload).remember_turn(user_text, reply)
@@ -133,6 +153,9 @@ class PersonalAssistant(Mind):
     def fast_path(self, who, text):
         handled, reply = episodic.handle_turn_intent(self.db, user_id=who, text=text)
         return (reply or "") if handled else None
+
+    def adopt_aliases(self, who, aliases):
+        episodic.adopt_legacy_actor_aliases(self.db, who, aliases)
 
     def _session(self, who: str, payload: dict) -> tuple[str, str | None]:
         if is_scheduled_payload(payload):
