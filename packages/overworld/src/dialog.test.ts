@@ -91,7 +91,7 @@ describe('Overworld controls (#622)', () => {
       h.click(DIALOG_ROW_RECTS[0]!.x + 10, DIALOG_ROW_RECTS[0]!.y + 4); await settle();
       assert.equal(ctrl.world.dialog, null); assert.equal(ctrl.world.agents[0]!.placement.state, 'idle');
       assert.deepEqual(calls.find((c) => c.url.endsWith('/agents/higgins/wake'))?.body, { input: {} });
-      h.key('b'); h.frame(); assert.ok(h.texts.includes('>APPROVE') && h.texts.includes('DENY') && h.texts.includes('LATER'));
+      h.key('b'); h.frame(); assert.ok(h.texts.includes('▶APPROVE') && h.texts.includes('DENY') && h.texts.includes('LATER'));
       h.click(HOLD_BUTTON_RECTS[2].x + 5, HOLD_BUTTON_RECTS[2].y + 5); await settle();
       assert.equal(ctrl.world.dialog, null); assert.equal(decs.length, 0); assert.equal(ctrl.world.approvals.length, 2);
       decSt = 401; h.key('b'); h.key('Enter'); await settle();
@@ -120,9 +120,9 @@ describe('Overworld controls (#622)', () => {
       assert.ok(h.texts.includes('CHUCK FINLEY') && h.texts.some((t) => t.includes('TREASURER')) && h.texts.some((t) => t.includes('IDLE')));
       h.click(CLOSE_BUTTON_RECT.x + 5, CLOSE_BUTTON_RECT.y + 5); assert.equal(ctrl.world.dialog, null);
       h.click(don!.x + 2, don!.y + 2); h.frame();
-      assert.ok(h.texts.includes('TREASURY ALERT') && h.texts.some((t) => t.includes('$12.50 / $10.00')) && h.texts.includes('>CLOSE'));
+      assert.ok(h.texts.includes('TREASURY ALERT') && h.texts.some((t) => t.includes('$12.50 / $10.00')) && h.texts.includes('▶CLOSE'));
       h.key('Enter'); h.click(geo!.x + 2, geo!.y + 2); h.frame();
-      assert.ok(h.texts.includes('INFIRMARY (READ-ONLY)') && h.texts.some((t) => t.includes('Heartbeat timeout')) && h.texts.includes('>CLOSE'));
+      assert.ok(h.texts.includes('INFIRMARY (READ-ONLY)') && h.texts.some((t) => t.includes('Heartbeat timeout')) && h.texts.includes('▶CLOSE'));
       ctrl.destroy();
     } finally { h.cleanup(); }
   });
