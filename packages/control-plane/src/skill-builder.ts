@@ -74,7 +74,7 @@ const HOST_URL = /\b(?:https?|wss?):\/\/([^/\s"'<>]+)/gi;
 
 function allow(state: FactoryState, principal: Principal, privilege: Privilege, resource: AuthorizeResource = {}): boolean {
   const actor = principal.onBehalfOf ?? principal.actor;
-  const grantRes = state.grants ? effectiveGrantsForActor(state, principal.actor) : undefined;
+  const grantRes = state.grants ? effectiveGrantsForActor(state, actor) : undefined;
   return authorize({
     principal,
     privilege,
