@@ -1556,6 +1556,71 @@ async function mintAccessToken(
   return { accessToken: signed.token, expiresIn: signed.expiresIn, keyId: recordId, deviceFamily };
 }
 
+/**
+ * First-party browser token for the Lens shell (#623). The refresh token stays in the OAuth store.
+ * Callers receive only the short-lived access token.
+ */
+export async function issueSessionBrowserAccessToken(
+  state: FactoryState,
+  input: { email: string; amr: string; sessionSid: string },
+): Promise<{ access_token: string; expires_in: number }> {
+  const store = state.mcpOAuthStore;
+  const keys = state.keys;
+  if (!store || !keys) throw Object.assign(new Error('auth_store_unavailable'), { status: 503 });
+  if (!input.sessionSid) throw Object.assign(new Error('session_required'), { status: 401 });
+  try {
+    await state.revocations?.reload();
+  } catch {
+    throw Object.assign(new Error('auth_store_unavailable'), { status: 503 });
+  }
+  if (state.revocations?.has(input.sessionSid)) throw Object.assign(new Error('session_revoked'), { status: 401 });
+  const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${input.email}`, roles: [], emailVerified: true }, true);
+  const issuer = getOAuthIssuer(state);
+  const audiences = [canonicalAccessResource(issuer, 'api'), canonicalAccessResource(issuer, 'mcp')];
+  const scope = 'api agents:read agents:manage';
+  const clientId = 'factory-overworld';
+  // The access-token sid is the browser session. Sign-out revokes that sid, and the verifier rejects it.
+  const familyId = input.sessionSid;
+  const prior = store.liveFamily(familyId);
+  if (prior?.revoked || (prior && (prior.principalId !== who.actor || prior.clientId !== clientId))) {
+    throw Object.assign(new Error('session_revoked'), { status: 401 });
+  }
+  const refreshTtl = refreshLifetimeMs('person');
+  const minted = await mintAccessToken(state, {
+    issuer,
+    principalId: who.actor,
+    clientId,
+    clientName: 'Overworld',
+    scope,
+    audiences,
+    amr: [input.amr],
+    sid: familyId,
+    refreshTtlMs: refreshTtl,
+  });
+  if (!prior) {
+    const refreshPlain = `fk_rt_${b64url(randomBytes(32))}`;
+    await store.saveRefreshToken({
+      tokenHash: hashApiKey(refreshPlain),
+      familyId,
+      generation: 1,
+      principalId: who.actor,
+      clientId,
+      clientName: 'Overworld',
+      deviceFamily: minted.deviceFamily,
+      keyId: minted.keyId,
+      scope,
+      audience: audiences[0],
+      audiences,
+      amr: [input.amr],
+      holder: 'person',
+      sessionSid: input.sessionSid,
+      expiresAt: new Date(Date.now() + refreshTtl).toISOString(),
+      createdAt: new Date().toISOString(),
+    });
+  }
+  return { access_token: minted.accessToken, expires_in: minted.expiresIn };
+}
+
 async function handleTokenPost(
   state: FactoryState,
   req: http.IncomingMessage,

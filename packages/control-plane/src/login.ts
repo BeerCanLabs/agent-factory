@@ -496,6 +496,22 @@ export async function handleLoginRoutes(state: FactoryState, req: http.IncomingM
   }
   if (path === '/api/v1/auth/cli/token' && req.method === 'POST') return cliToken(state, req, res);
 
+  if (path === '/api/v1/auth/bff/token' && req.method === 'POST') {
+    const email = sessionEmail(state, req);
+    const sid = state.sessions?.get(cookieValue(req, SESSION_COOKIE))?.sid;
+    if (!email || !sid) return json(res, 401, { error: 'unauthorized' }), true;
+    const idp = sessionIdp(state, req) ?? 'oidc';
+    try {
+      const { issueSessionBrowserAccessToken } = await import('./mcp-oauth.js');
+      const minted = await issueSessionBrowserAccessToken(state, { email, amr: idp, sessionSid: sid });
+      res.setHeader('cache-control', 'no-store');
+      return json(res, 200, { access_token: minted.access_token, token_type: 'Bearer', expires_in: minted.expires_in }), true;
+    } catch (err) {
+      const status = typeof (err as { status?: number }).status === 'number' ? (err as { status: number }).status : 503;
+      return json(res, status, { error: 'token_unavailable' }), true;
+    }
+  }
+
   if (path === '/api/v1/auth/logout' && req.method === 'POST') {
     const id = cookieValue(req, SESSION_COOKIE);
     if (id && state.sessions?.get(id) && !sessionEmail(state, req)) return json(res, 403, { error: 'cross_origin' }), true;

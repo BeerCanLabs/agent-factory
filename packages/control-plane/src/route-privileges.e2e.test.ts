@@ -508,6 +508,10 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/cli/token', cred, { code: 'never-issued-code-0123', verifier: 'v' })).status, 400, `cli token as ${cred}`);
   });
 
+  it('#623: the BFF browser token exchange needs the caller\'s own session', async () => {
+    for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/bff/token', cred)).status, 401, `bff token as ${cred}`);
+  });
+
   it('CL9 S17 AC1: the retired CLI discovery endpoint answers 404 to anyone', async () => {
     for (const cred of CREDENTIALS) {
       const r = await call(port, 'GET', '/.well-known/factory-cli', cred);
