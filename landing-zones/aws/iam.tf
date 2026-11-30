@@ -98,7 +98,7 @@ resource "aws_iam_role_policy" "control_plane" {
         Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.factory.arn } }
       },
       {
-        # GAP-318 (#587): read one run's container logs. GetLogEvents authorizes on a log stream, so the
+        # GAP-320 (#587): read one run's container logs. GetLogEvents authorizes on a log stream, so the
         # resource is this log group's streams (`:log-stream:…`, which `:*` matches). It is not `"*"`.
         Sid      = "ReadAgentRunLogs"
         Effect   = "Allow"
@@ -124,6 +124,14 @@ resource "aws_iam_role_policy" "control_plane" {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue", "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret"]
         Resource = concat(local.keymaster_grant_arns, local.keymaster_app_arns)
+      },
+      {
+        # #606: rotating service:break-glass writes that one existing secret (PutSecretValue only, no CreateSecret).
+        # Applied by ops after merge; until then the control plane refuses the rotation (409) when the id is unset.
+        Sid      = "BreakGlassKeyWrite"
+        Effect   = "Allow"
+        Action   = ["secretsmanager:PutSecretValue"]
+        Resource = "${local.secret_arn}/BREAK_GLASS_KEY-??????"
       },
       {
         # K5: owners supply an agent's static secrets through the Keymaster (write-only). Gatekeeper-held provider

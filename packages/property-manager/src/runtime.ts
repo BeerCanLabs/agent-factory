@@ -191,7 +191,7 @@ export type RunLogPage = { lines: RunLogLine[]; nextCursor?: string };
 
 /**
  * The cloud log read failed (denied, or it could not be completed). The message is a fixed code: a provider error
- * often names an ARN, and that text must not leave this process (GAP-318).
+ * often names an ARN, and that text must not leave this process (GAP-320).
  */
 export class RunLogsUnavailableError extends Error {
   constructor() {
@@ -244,7 +244,7 @@ export type DeployProvider = {
   /** TSK-341 (GAP-250): teardown cloud resources (IAM roles, ECS task definitions, ECR image tags) on agent purge. */
   purgeCompute?(agentId: string): Promise<PurgeComputeResult>;
   /**
-   * Read one run's container logs (GAP-318, #587). Optional: a provider without it cannot serve logs, and the control
+   * Read one run's container logs (GAP-320, #587). Optional: a provider without it cannot serve logs, and the control
    * plane answers 501 `logs_unsupported`. `taskHandle` is the handle `Runtime.start` stored on the run. Lines are
    * oldest first. Throws {@link RunLogsUnavailableError} when the cloud read is denied or cannot be completed.
    */

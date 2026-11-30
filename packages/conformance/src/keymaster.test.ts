@@ -116,6 +116,16 @@ describe('K1 the Keymaster owns OAuth grants and app secrets', () => {
       /Sid\s*=\s*"NeverKeymasterGrants"[\s\S]*?Effect\s*=\s*"Deny"[\s\S]*?Action\s*=\s*\["secretsmanager:\*"\][\s\S]*?Resource\s*=\s*concat\(local\.keymaster_grant_arns/,
     );
   });
+
+  it('#606: the control plane may PutSecretValue on the one break-glass secret and names it', () => {
+    const cp = read('landing-zones/aws/iam.tf').match(/resource "aws_iam_role_policy" "control_plane" \{[\s\S]*?\n\}\n/)?.[0] ?? '';
+    const stmt = cp.match(/Sid\s+=\s+"BreakGlassKeyWrite"[\s\S]*?\n      \},/)?.[0] ?? '';
+    assert.match(stmt, /Action\s+=\s+\["secretsmanager:PutSecretValue"\]/);
+    assert.match(stmt, /Resource\s+=\s+"\$\{local\.secret_arn\}\/BREAK_GLASS_KEY-\?{6}"/);
+    assert.doesNotMatch(stmt, /CreateSecret|GetSecretValue/);
+    const ecs = read('landing-zones/aws/ecs.tf');
+    assert.match(ecs, /name = "FACTORY_BREAK_GLASS_SECRET_ID", value = "factory\/\$\{var\.environment\}\/BREAK_GLASS_KEY"/);
+  });
 });
 
 /** Source with comments removed and string/template literal contents blanked, so only code is inspected. */

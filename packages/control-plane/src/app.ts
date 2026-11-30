@@ -215,6 +215,12 @@ export type FactoryState = {
   auth: AuthProvider;
   /** S5: factory API keys (`fk_`), verified before routing on /api/v1 and /mcp. */
   keys?: ApiKeyStore;
+  /**
+   * #606: writes the new `service:break-glass` plaintext before the old key is revoked. Production uses
+   * `breakGlassSecretWriter` (the same `PutSecretValue` path as `--reseed-break-glass`). Tests inject a fake.
+   * Never log the argument.
+   */
+  writeBreakGlassSecret?: (plaintext: string) => Promise<void>;
   /** S6: trusted identity providers for this deployment (a setup value, D16). */
   idpConfig?: IdpConfigStore;
   /** S12 / D-4: server-backed browser sessions. Durable when the process opened a document backend. */
@@ -227,6 +233,8 @@ export type FactoryState = {
   legacyCredentialUse?: LegacyCredentialUse;
   /** S12: test seam for the IdP's token/userinfo/discovery calls; defaults to global fetch. */
   oauthFetch?: typeof fetch;
+  /** E2a: replay a presigned STS GetCallerIdentity. Tests substitute a fake STS. Production calls STS. */
+  workloadStsFetch?: import('./workload-identity.js').StsExchangeTransport;
   /**
    * §6.12 A2: the identity-aware proxy's signed assertion, verified against its issuer, audience and keys. Absent:
    * Access identity is disabled and only factory credentials (bearer tokens, OIDC, run tokens) authenticate.
@@ -411,7 +419,7 @@ export function json(res: http.ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
-/** GAP-318: `limit` defaults to 200 and is capped at 1000. A missing or unusable value uses the default. */
+/** GAP-320: `limit` defaults to 200 and is capped at 1000. A missing or unusable value uses the default. */
 export function runLogLimit(raw: string | null): number {
   if (raw === null || raw.trim() === '') return 200;
   const n = Number(raw);

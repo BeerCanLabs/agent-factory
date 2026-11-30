@@ -62,7 +62,7 @@ In order, first match wins:
 | Route group | Today's protection | Deviates from front door? |
 |---|---|---|
 | `/login`, `/`, `/api/v1/auth/:idp/start`, `/api/v1/auth/:idp/callback`, `/api/v1/auth/logout` | Public (`login-page`, `oauth-state-pkce`); IdPs = Google, Meta, Cloudflare, generic OIDC (`idp-config.ts`) | No — this is the front door. |
-| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/mcp]`, `/register`, `/api/v1/auth/register`, `/authorize`, `/token`, `/revoke` (+ `/api/v1/auth/oauth/*` aliases) | Public OAuth endpoints; DCR rate-limited per IP in-process; `/authorize` requires a factory session + consent | No — but tokens it mints are `/mcp`-only (audience check in `verifyApiKeyBeforeRouting`: *"Token audience does not permit direct API access"*), and only `authorization_code` + `refresh_token` grants exist (no device flow). |
+| `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource[/mcp]`, `/register`, `/api/v1/auth/register`, `/authorize`, `/token`, `/revoke` (+ `/api/v1/auth/oauth/*` aliases) | Public OAuth endpoints; DCR rate-limited per IP in-process; `/authorize` requires a factory session + consent | No — but tokens it mints are audience-checked, and public metadata lists only `authorization_code` + `refresh_token`. E2a adds a private-network token-exchange grant on `/token` that discovery does not advertise (no device flow yet). |
 | `/ui` | Session (else 302 `/login`) | No. |
 | 220 privileged `/api/v1/*` routes | Any of credentials 1–4 then Bouncer | **Yes** — accept static `FACTORY_TOKEN`, external OIDC bearer, Cloudflare Access JWT, and long-lived `fk_` keys alongside the session. |
 | `/mcp` | `fk_` / `fk_at_` bearer, or session/Access via `identify()`; 401 carries `WWW-Authenticate: Bearer resource_metadata=…` | **Partly** — MCP OAuth is front-door, but static `fk_` device keys (Higgins, Rosie) also work. |
@@ -187,8 +187,9 @@ Third-party or additional consoles may still be hosted on any origin (`mygarriso
 - **Grant types**: `authorization_code` + PKCE S256 (all browser apps, MCP clients, CLI), `refresh_token` (rotating,
   family-revocation on reuse — already built in `mcp-oauth.ts`), `urn:ietf:params:oauth:grant-type:device_code`
   (RFC 8628; Higgins, Rosie, headless automations), `urn:ietf:params:oauth:grant-type:token-exchange` (RFC 8693; only for
-  the factory's own internal services and speak-as, §5.5–5.6). No implicit, no password grant, no client-credentials for
-  people.
+  the factory's own internal services and speak-as, §4.5 and §5.5–5.6). No implicit, no password grant, no client-credentials for
+  people. Public `grant_types_supported` lists only `authorization_code` and `refresh_token`. The token-exchange grant is
+  not advertised in authorization-server metadata.
 - **Client registry**: public clients only for anything outside the cluster (`token_endpoint_auth_method: none`).
   Registration by (a) Client ID Metadata Documents (already supported, `client_id_metadata_document_supported: true`),
   (b) Dynamic Client Registration (RFC 7591, kept for MCP spec compatibility), (c) admin pre-registration for
@@ -279,8 +280,8 @@ Already largely conformant; the changes are:
 | Rosie (Reachy) | `fk_` key + speak-as grant | Same as Higgins (device flow, client `rosie-reachy`). |
 | Claude / Cursor / other MCP hosts | MCP OAuth (already front door) | Unchanged apart from JWT tokens. |
 | Scheduled automations owned by a person | `fk_` key, family `automation` | Device flow once → refresh token in the automation's secret store. |
-| Factory-internal services (gatekeeper ingress/egress, ingest, health probe) | `service:*` `fk_` keys; static `FACTORY_TOKEN` | Workload identity: the service proves itself with its cloud identity (AWS IAM role / ECS task role, signed STS `GetCallerIdentity` or an IAM-signed JWT) at `/token` via token exchange and receives a 10-min `service:<name>` token. No static secret in env. Inside the private network only; never exposed through Cloudflare. |
-| Break-glass | Non-expiring `service:break-glass` key in Secrets Manager | Kept as the *one* documented exception (R9: must work when the login page/IdPs are down), reachable only from the private network via `bcl-aws`, every use ledgered + bannered (already). Decision D-6. |
+| Factory-internal services (gatekeeper ingress/egress, ingest, health probe) | `service:*` `fk_` keys; static `FACTORY_TOKEN` | Workload identity (E2a, #599): on a private host the service posts `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with `subject_token_type=urn:beercanlabs:params:aws:sts-get-caller-identity`. `subject_token` is base64url JSON of a SigV4-presigned STS `GetCallerIdentity` (`{method,url,headers,body}`), including a signed `x-factory-audience` header equal to the issuer. The control plane forwards that request to STS, maps the assumed-role ARN to the IAM role ARN, and, when `FACTORY_WORKLOAD_IDENTITIES` lists that role, returns a 10-minute JWT with `sub=service:<name>` and `aud` the requested `resource`. A role that is not listed, a presign older than 5 minutes, a non-STS target, or an audience that is missing or unsigned is `invalid_grant`. A request with `CF-Connecting-IP` or a public hostname is `unsupported_grant_type`. Success is ledgered as `WORKLOAD_TOKEN_ISSUED` (service and role only). The grant is not an MCP tool. Removing `FACTORY_TOKEN` waits until the gatekeeper switches over (E2b). |
+| Break-glass | Non-expiring `service:break-glass` key in Secrets Manager | Kept as the *one* documented exception (R9: must work when the login page/IdPs are down), reachable only from the private network via `bcl-aws`, every use ledgered + bannered (already). Online rotation (`POST /api/v1/keys/:id/rotate`) writes the new value to `FACTORY_BREAK_GLASS_SECRET_ID` before the old key is revoked (#606). Decision D-6 stays open. |
 
 ### 4.6 Speak-as with verified identity preserved
 

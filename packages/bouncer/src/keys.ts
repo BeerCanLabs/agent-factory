@@ -204,6 +204,11 @@ export class ApiKeyStore {
       oauthClientId?: string;
       oauthClientName?: string;
       scopes?: KeyScopes;
+      /**
+       * Runs after the new secret is generated and before the old hash is replaced. A throw leaves the stored key
+       * unchanged, so a vault write can fail without issuing or revoking anything (#606).
+       */
+      beforeCommit?: (plaintext: string) => Promise<void>;
     },
   ): Promise<{ record: ApiKeyRecord; plaintext: string }> {
     return this.serial(async () => {
@@ -256,6 +261,7 @@ export class ApiKeyStore {
         next.graceHash = cur.hash;
         next.graceUntil = new Date(now.getTime() + grace * 1000).toISOString();
       }
+      if (input.beforeCommit) await input.beforeCommit(gen.plaintext);
       await this.commit(next, input.by);
       return { record: structuredClone(next), plaintext: gen.plaintext };
     });

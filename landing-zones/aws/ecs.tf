@@ -127,6 +127,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_LEDGER_RECOVER_SEQ", value = var.ledger_recover_seq },
         { name = "FACTORY_LEDGER_RECOVER_REASON", value = var.ledger_recover_reason },
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
+        # #606: online rotation of service:break-glass writes this existing secret, then revokes the old key.
+        { name = "FACTORY_BREAK_GLASS_SECRET_ID", value = "factory/${var.environment}/BREAK_GLASS_KEY" },
         { name = "FACTORY_PUBLIC_URL", value = local.cp_url },
         # §6.11: where people's browsers reach the factory (OAuth consent callbacks and reconnect links).
         { name = "FACTORY_PUBLIC_BASE_URL", value = var.factory_public_base_url },

@@ -1251,6 +1251,11 @@ const ApiKeyCreateBodySchema: JsonSchemaObject = jsonSchema.object({
 
 const ApiKeyRotateBodySchema: JsonSchemaObject = jsonSchema.object({
   expiresAt: jsonSchema.string({ description: 'Updated ISO-8601 expiration timestamp' }),
+  graceSeconds: jsonSchema.integer({
+    minimum: 0,
+    maximum: 604800,
+    description: 'Seconds the previous secret keeps working. The break-glass key is revoked immediately; a positive value is refused (400 invalid_grace).',
+  }),
 });
 
 const IdpSetupBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1393,12 +1398,23 @@ const OAuthConsentDecisionBodySchema: JsonSchemaObject = jsonSchema.object({
 });
 
 const OAuthTokenBodySchema: JsonSchemaObject = jsonSchema.object({
-  grant_type: jsonSchema.string({ description: 'OAuth 2.1 grant type', enum: ['authorization_code', 'refresh_token'] }),
+  grant_type: jsonSchema.string({
+    description: 'OAuth grant type. token-exchange is accepted only from a private host and is omitted from public AS metadata.',
+    enum: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:token-exchange'],
+  }),
   code: jsonSchema.string({ description: 'Authorization code (for authorization_code grant)' }),
   client_id: jsonSchema.string({ description: 'OAuth client identifier' }),
   redirect_uri: jsonSchema.string({ description: 'Redirect URI passed in authorization request' }),
   code_verifier: jsonSchema.string({ description: 'PKCE code verifier' }),
   refresh_token: jsonSchema.string({ description: 'Rotating refresh token (for refresh_token grant)' }),
+  subject_token: jsonSchema.string({
+    description: 'RFC 8693 subject token: base64url JSON of a SigV4-presigned STS GetCallerIdentity request ({method,url,headers,body})',
+  }),
+  subject_token_type: jsonSchema.string({
+    description: 'RFC 8693 subject token type for workload identity',
+    enum: ['urn:beercanlabs:params:aws:sts-get-caller-identity'],
+  }),
+  resource: jsonSchema.string({ description: 'RFC 8707 resource. Required for token-exchange; a canonical api or mcp audience.' }),
 }, { required: ['grant_type'] });
 
 const OAuthRevokeBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1783,7 +1799,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/token",
     summary: "OAuth 2.1 token endpoint",
-    description: "OAuth 2.1 authorization_code and refresh_token exchange",
+    description: "OAuth 2.1 authorization_code and refresh_token exchange. On a private host, also RFC 8693 token-exchange for an allow-listed AWS task role (FACTORY_WORKLOAD_IDENTITIES). That grant is not an MCP tool and is not listed in public AS metadata.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-token",
@@ -1796,7 +1812,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/auth/oauth/token",
     summary: "OAuth 2.1 token endpoint (API alias)",
-    description: "OAuth 2.1 token endpoint alias",
+    description: "OAuth 2.1 token endpoint alias, including private-network workload-identity token-exchange. Not an MCP tool.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-token",
@@ -2090,13 +2106,13 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/keys/:id/rotate",
     summary: "Rotate API key",
-    description: "Rotate API key (S5)",
+    description: "Rotate an API key (S5). For service:break-glass, the new plaintext is written to FACTORY_BREAK_GLASS_SECRET_ID (PutSecretValue only, the same writer as --reseed-break-glass) and only then is the old key revoked. BREAK_GLASS_ROTATED is ledgered with no value and the break-glass banner clears. 409 break_glass_secret_unconfigured when that id is unset. 502 vault_write_failed leaves the old key active and issues nothing. Other keys are unchanged (#606).",
     staff: "bouncer",
     mcpExposure: "console-or-cli-only",
     exception: "keys-self-rotate",
     requestBodySchema: ApiKeyRotateBodySchema,
     responseSchema: ApiKeyRecordResponseSchema,
-    statusCodes: [200],
+    statusCodes: [200, 400, 409, 502],
   },
   {
     operationId: "revoke_api_key",

@@ -1,4 +1,4 @@
-// GAP-318 / TSK-407 (#587): an operator reads one run's container logs over REST and MCP.
+// GAP-320 / TSK-409 (#587): an operator reads one run's container logs over REST and MCP.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -17,7 +17,7 @@ const RUN_TOKEN = 'factory-run-token-abcdefghijklmnopqrstuvwxyz012345'; // secre
 
 type Read = { agentId: string; taskHandle: string; limit: number; cursor?: string };
 
-describe('run container logs (GAP-318)', { concurrency: false }, () => {
+describe('run container logs (GAP-320)', { concurrency: false }, () => {
   let cp: http.Server;
   let port = 0;
   let state: FactoryState;

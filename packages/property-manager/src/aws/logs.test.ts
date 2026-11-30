@@ -9,7 +9,7 @@ import { AGENT_CONTAINER_NAME, agentLogStreamName, readAgentRunLogs } from './ec
 const TASK = 'arn:aws:ecs:us-east-1:123456789012:task/factory/abc123def';
 const GROUP = '/ecs/factory-test';
 
-describe('readAgentRunLogs (GAP-318)', () => {
+describe('readAgentRunLogs (GAP-320)', () => {
   it('asks GetLogEvents for agent-<id>/<container>/<taskId>, oldest first, and pages a full result', async () => {
     const sent: GetLogEventsCommand[] = [];
     const client = {
@@ -85,7 +85,7 @@ describe('readAgentRunLogs (GAP-318)', () => {
   });
 });
 
-describe('control-plane log read IAM (GAP-318)', () => {
+describe('control-plane log read IAM (GAP-320)', () => {
   it('grants logs:GetLogEvents on the factory log group streams only', () => {
     const iam = readFileSync(fileURLToPath(new URL('../../../../landing-zones/aws/iam.tf', import.meta.url)), 'utf8');
     const start = iam.indexOf('Sid      = "ReadAgentRunLogs"');
