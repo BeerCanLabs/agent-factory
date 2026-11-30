@@ -1,0 +1,236 @@
+// #593 / GAP-315: GitHubAppStartBodySchema declares every field handleGitHubAppSetup reads.
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { createHmac } from 'node:crypto';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MemoryLedger } from '@beercanlabs/factory-ledger';
+import { bearerAuth } from '@beercanlabs/factory-auth';
+import { verifyConsentState } from './connections.js';
+import { createFactoryServer, type FactoryState } from './app.js';
+import { GITHUB_APP_EVENTS, githubAppSecretNames } from './github-app-setup.js';
+import { OWNER } from './github-app-owners.js';
+import { CONTROL_PLANE_ROUTES, getMcpSchemaCatalog, getOpenApiDocument } from './route-registry.js';
+
+const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'github-app-setup.ts'), 'utf8');
+const ADMIN = 'admin-token';
+const SIGNING = 'github-app-schema-signing-key-0123456789';
+const UNKNOWN = 'zz-not-a-start-field';
+
+/** Body fields the start handler reads, including flags it passes through to appNeeds. */
+function fieldsTheHandlerReads(text: string): Set<string> {
+  const start = text.indexOf('export async function handleGitHubAppSetup');
+  const end = text.indexOf('async function callback', start);
+  assert.ok(start >= 0 && end > start, 'start handler not found');
+  const fn = text.slice(start, end);
+  const fields = new Set<string>();
+  for (const match of fn.matchAll(/\bbody\.([A-Za-z_][A-Za-z0-9_]*)/g)) fields.add(match[1]);
+  assert.ok(fields.size > 0, 'no body fields found in the start handler');
+  if (/appNeeds\s*\(\s*agent\s*,\s*body\s*\)/.test(fn)) {
+    const needsStart = text.indexOf('export function appNeeds');
+    const needsEnd = text.indexOf('export function buildManifest', needsStart);
+    assert.ok(needsStart >= 0 && needsEnd > needsStart, 'appNeeds not found');
+    for (const match of text.slice(needsStart, needsEnd).matchAll(/\bdeclared\.([A-Za-z_][A-Za-z0-9_]*)/g)) fields.add(match[1]);
+  }
+  return fields;
+}
+
+function startSchema() {
+  const route = CONTROL_PLANE_ROUTES.find((r) => r.operationId === 'start_github_app_flow');
+  assert.ok(route?.requestBodySchema?.properties, 'start_github_app_flow request body schema');
+  return route.requestBodySchema;
+}
+
+function nameRule(text: string): { pattern: string; maxLength: number } {
+  const match = text.match(/typeof body\.name !== 'string' \|\| !\/(\^[^/\n]+)\/\.test\(body\.name\) \|\| body\.name\.length > (\d+)/);
+  assert.ok(match, 'handler name pattern not found');
+  return { pattern: match[1], maxLength: Number(match[2]) };
+}
+
+function orgPattern(text: string): string {
+  const match = text.match(/const ORG = \/(\^[^/\n]+)\/;/);
+  assert.ok(match, 'handler ORG pattern not found');
+  return match[1];
+}
+
+describe('GitHub App start schema (#593)', () => {
+  it('declares replace, owner, ownerType, migrate, and name with the handler patterns and limits', () => {
+    const schema = startSchema();
+    const props = schema.properties!;
+    const name = nameRule(source);
+    const ownerMax = Number(OWNER.source.match(/\{0,(\d+)\}/)?.[1]);
+    assert.ok(Number.isFinite(ownerMax));
+
+    assert.equal(props.replace.type, 'boolean');
+    assert.equal(typeof props.replace.description, 'string');
+    assert.ok(props.replace.description!.length > 0);
+
+    assert.equal(props.owner.type, 'string');
+    assert.equal(props.owner.pattern, OWNER.source);
+    assert.equal(props.owner.minLength, 1);
+    assert.equal(props.owner.maxLength, 1 + ownerMax);
+    assert.equal(typeof props.owner.description, 'string');
+    assert.ok(props.owner.description!.length > 0);
+
+    assert.equal(props.ownerType.type, 'string');
+    assert.deepEqual([...(props.ownerType.enum ?? [])], ['org', 'user']);
+    assert.match(source, /body\.ownerType !== 'org' && body\.ownerType !== 'user'/);
+    assert.equal(typeof props.ownerType.description, 'string');
+    assert.ok(props.ownerType.description!.length > 0);
+
+    assert.equal(props.migrate.type, 'boolean');
+    assert.equal(typeof props.migrate.description, 'string');
+    assert.ok(props.migrate.description!.length > 0);
+
+    assert.equal(props.name.type, 'string');
+    assert.equal(props.name.pattern, name.pattern);
+    assert.equal(props.name.maxLength, name.maxLength);
+    assert.equal(props.name.minLength, 1);
+    assert.equal(typeof props.name.description, 'string');
+    assert.ok(props.name.description!.length > 0);
+
+    assert.equal(schema.required, undefined, 'every field stays optional, as the handler treats them');
+    for (const key of Object.keys(props)) {
+      assert.equal(typeof props[key].description, 'string', `${key} description`);
+      assert.ok(props[key].description!.length > 0, `${key} description`);
+    }
+  });
+});
+
+describe('GitHub App start drift guard (#593)', { concurrency: false }, () => {
+  let cp: http.Server;
+  let port = 0;
+  const stored = new Map<string, string>();
+  const dir = mkdtempSync(join(tmpdir(), 'gh-app-schema-'));
+
+  before(async () => {
+    const state = {
+      registryDir: dir,
+      agents: new Map([['archie', { id: 'archie', name: 'Archie', state: 'IDLE', roles: [], requires: [], skillIds: [] } as any]]),
+      ledger: new MemoryLedger(),
+      auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),
+      version: '0.1.0',
+      providers: [{ name: 'mem', async get(n: string) { return stored.get(n); }, async put(n: string, v: string) { stored.set(n, v); } }],
+      secretValues: new Set(),
+      callbacks: { signingKey: SIGNING, allowInsecure: true, attempts: 1, backoffMs: 0 },
+      publicBaseUrl: 'https://factory.example.com',
+      githubWebBase: 'https://github.example',
+    } as unknown as FactoryState;
+    cp = createFactoryServer(state);
+    await new Promise<void>((resolve) => cp.listen(0, '127.0.0.1', resolve));
+    port = (cp.address() as { port: number }).port;
+  });
+  after(() => {
+    cp.closeAllConnections?.();
+    cp.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const post = async (body: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/archie/github-app/start`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() as any };
+  };
+
+  it('sends each schema field and an unknown field, and fails if the handler reads a field the schema does not declare', async () => {
+    const props = startSchema().properties!;
+    const declared = new Set(Object.keys(props));
+    const read = fieldsTheHandlerReads(source);
+    const undeclared = [...read].filter((field) => !declared.has(field));
+    assert.deepEqual(undeclared, [], `handler reads a field the schema does not declare: ${undeclared.join(', ')}`);
+    assert.equal(props.org.pattern, orgPattern(source));
+
+    const samples: Record<string, unknown> = {
+      replace: true,
+      owner: 'GetDraft',
+      ownerType: 'org',
+      migrate: true,
+      name: 'Flow App 1',
+      org: 'acme-org',
+      events: true,
+      projects: true,
+      workflows: true,
+      ci: true,
+    };
+    for (const field of declared) assert.ok(field in samples, `schema field ${field} has no value to send`);
+    assert.equal(declared.has('notAStartField'), false);
+
+    stored.set(githubAppSecretNames('archie', 'getdraft').slug, 'archie-getdraft');
+    const refused = await post({ owner: 'GetDraft', ownerType: 'org' });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.error, 'github_app_exists');
+
+    const sent = await post({ ...samples, notAStartField: UNKNOWN });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.equal(sent.body.owner, 'getdraft');
+    assert.equal(sent.body.ownerType, 'org');
+    assert.equal(sent.body.manifest.name, 'Flow App 1');
+    assert.ok(sent.body.action.startsWith('https://github.example/organizations/getdraft/settings/apps/new?state='));
+    assert.equal(sent.body.manifest.default_permissions.organization_projects, 'write');
+    assert.equal(sent.body.manifest.default_permissions.actions, 'write');
+    assert.equal(sent.body.manifest.default_permissions.checks, 'read');
+    assert.equal(sent.body.manifest.default_permissions.statuses, 'read');
+    assert.deepEqual(sent.body.manifest.default_events, [...GITHUB_APP_EVENTS, 'workflow_run']);
+    assert.equal(sent.body.manifest.hook_attributes.url, 'https://factory.example.com/api/v1/hooks/archie');
+    assert.equal(JSON.stringify(sent.body).includes(UNKNOWN), false);
+
+    const key = createHmac('sha256', SIGNING).update('factory:keymaster:github-app-state:v1').digest();
+    const state = verifyConsentState(key, sent.body.state);
+    assert.ok(state, 'signed state verifies');
+    assert.equal(state.owner, 'getdraft');
+    assert.equal(state.ownerType, 'org');
+    assert.equal(state.migrate, true);
+    assert.equal('notAStartField' in state, false);
+
+    // ci is masked when events is also set; this request is the one that shows ci itself arrived.
+    const ciOnly = await post({ ci: true });
+    assert.equal(ciOnly.status, 200, JSON.stringify(ciOnly.body));
+    assert.equal(ciOnly.body.manifest.default_permissions.checks, 'read');
+    assert.equal(ciOnly.body.manifest.default_permissions.statuses, 'read');
+    assert.deepEqual(ciOnly.body.manifest.default_events, []);
+    assert.equal('hook_attributes' in ciOnly.body.manifest, false);
+    assert.equal('actions' in ciOnly.body.manifest.default_permissions, false);
+    assert.equal('organization_projects' in ciOnly.body.manifest.default_permissions, false);
+
+    // org is read only when owner is omitted.
+    const orgOnly = await post({ org: 'acme-org' });
+    assert.equal(orgOnly.status, 200, JSON.stringify(orgOnly.body));
+    assert.ok(orgOnly.body.action.startsWith('https://github.example/organizations/acme-org/settings/apps/new?state='));
+    assert.equal((await post({ org: 'no/slash' })).body.error, 'invalid_org');
+  });
+
+  it('lists the fields on generated OpenAPI and the start_github_app_flow MCP tool', async () => {
+    const props = startSchema().properties!;
+    const openApi = await fetch(`http://127.0.0.1:${port}/api/v1/openapi.json`, { headers: { authorization: `Bearer ${ADMIN}` } });
+    assert.equal(openApi.status, 200);
+    const doc = await openApi.json() as any;
+    const published = doc.paths['/api/v1/keymaster/agents/{id}/github-app/start'].post.requestBody.content['application/json'].schema.properties;
+    const mcpRes = await fetch(`http://127.0.0.1:${port}/api/v1/mcp/schema.json`, { headers: { authorization: `Bearer ${ADMIN}` } });
+    assert.equal(mcpRes.status, 200);
+    const catalog = await mcpRes.json() as { tools: Array<{ name: string; inputSchema: { properties?: Record<string, { type?: string; enum?: string[] }> } }> };
+    const tool = catalog.tools.find((entry) => entry.name === 'start_github_app_flow');
+    assert.ok(tool, 'start_github_app_flow is a named MCP tool');
+    for (const field of Object.keys(props)) {
+      assert.equal(published[field].description, props[field].description, `openapi ${field}`);
+      assert.ok(tool.inputSchema.properties?.[field], `mcp ${field}`);
+    }
+    assert.deepEqual(published.ownerType.enum, ['org', 'user']);
+    assert.deepEqual(tool.inputSchema.properties?.ownerType.enum, ['org', 'user']);
+    assert.equal(published.notAStartField, undefined);
+    assert.equal(tool.inputSchema.properties?.notAStartField, undefined);
+
+    const generated = getOpenApiDocument() as any;
+    const mcp = getMcpSchemaCatalog();
+    assert.deepEqual(
+      generated.paths['/api/v1/keymaster/agents/{id}/github-app/start'].post.requestBody.content['application/json'].schema.properties,
+      published,
+    );
+    assert.deepEqual(mcp.tools.find((entry) => entry.name === 'start_github_app_flow')?.inputSchema, tool.inputSchema);
+  });
+});
