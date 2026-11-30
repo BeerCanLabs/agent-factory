@@ -6,8 +6,9 @@
  * every identity link.
  */
 import type { IdentityLink, PrincipalStore } from '@beercanlabs/factory-bouncer';
+import { effectiveAgentKind } from '@beercanlabs/factory-registrar';
 import type { FactoryState } from './app.js';
-import { ownersOf } from './config-store.js';
+import { explicitOwnerOf, ownersOf } from './config-store.js';
 
 export type OwnerContact = {
   actor: string;
@@ -174,12 +175,20 @@ export function principalAliasesFor(
 
 /** The agent's owners, each with Discord user ids from identity links that belong to that person. */
 export function ownerContactsFor(state: FactoryState, agentId: string): OwnerContact[] {
-  let owners = ownersOf(state, agentId);
-  // Grants are authoritative when a content-owner exists, but some personal agents only
-  // record the owner on the configuration (Donna: cloudflare:dale.sackrider@gmail.com).
-  if (!owners.length) {
-    const fromConfig = state.configs?.current(agentId)?.owners ?? [];
-    owners = fromConfig.filter((o): o is string => typeof o === 'string' && o.trim().length > 0).map((o) => o.trim());
+  const record = state.agents.get(agentId);
+  let owners: string[];
+  if (record && effectiveAgentKind(record) === 'team') {
+    // A longer legacy owners list stays suppressed. Only the one explicit owner is a contact.
+    const owner = explicitOwnerOf(state, agentId);
+    owners = owner ? [owner] : [];
+  } else {
+    owners = ownersOf(state, agentId);
+    // Grants are authoritative when a content-owner exists, but some personal agents only
+    // record the owner on the configuration (Donna: cloudflare:dale.sackrider@gmail.com).
+    if (!owners.length) {
+      const fromConfig = state.configs?.current(agentId)?.owners ?? [];
+      owners = fromConfig.filter((o): o is string => typeof o === 'string' && o.trim().length > 0).map((o) => o.trim());
+    }
   }
   if (!owners.length) return [];
   const links = state.identityLinks?.list() ?? [];

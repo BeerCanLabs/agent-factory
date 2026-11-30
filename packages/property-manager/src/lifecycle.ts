@@ -326,6 +326,11 @@ export type CreateRunOptions = {
   model?: string;
   requestedBy?: { provider: string; id: string };
   caller?: AuthenticatedCaller;
+  /**
+   * When false, `caller` is recorded on the run for `GET /runs/:id/input` and is not copied into the stored input.
+   * A forged `input.caller` is still removed. Defaults to copying the caller into the input.
+   */
+  embedCallerInInput?: boolean;
   /** What the factory itself says this input is (`conversation-request`, `approval`, `smoke`); the only way it gets onto an input. */
   factoryKind?: 'conversation-request' | 'approval' | 'smoke';
   /** The caller has already set `turnId` and `replyTo` itself (a conversation turn). Otherwise a sender's are removed: they are the factory's. */
@@ -393,18 +398,29 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     } else if (opts.factoryKind) {
       copy.factoryKind = opts.factoryKind;
     }
-    if (opts.caller && !isSmoke) {
-      const c = opts.caller as { actor: string; verified?: boolean; channel?: string; via?: string; assurance?: string; mode?: string };
+    const embedCaller = opts.caller && !isSmoke && opts.embedCallerInInput !== false;
+    if (embedCaller && opts.caller) {
+      const c = opts.caller;
       if (c.verified && c.via && (c.mode === 'call' || c.mode === 'errand')) {
-        copy.caller = { actor: c.actor, verified: true, channel: c.channel, via: c.via, assurance: c.assurance, mode: c.mode };
+        copy.caller = {
+          actor: c.actor,
+          verified: true,
+          channel: c.channel,
+          via: c.via,
+          assurance: c.assurance,
+          mode: c.mode,
+          ...(c.isOwner === true ? { isOwner: true } : {}),
+          ...(c.agentRoles?.length ? { agentRoles: [...c.agentRoles] } : {}),
+          ...(c.roles?.length ? { roles: [...c.roles] } : {}),
+        };
       } else {
         copy.caller = { ...opts.caller };
       }
     }
     sanitizedInput = copy;
-  } else if (opts.caller && opts.input === undefined && !isSmoke) {
+  } else if (opts.caller && opts.embedCallerInInput !== false && opts.input === undefined && !isSmoke) {
     sanitizedInput = { caller: { ...opts.caller } };
-  } else if (opts.caller && typeof opts.input === 'string' && !isSmoke) {
+  } else if (opts.caller && opts.embedCallerInInput !== false && typeof opts.input === 'string' && !isSmoke) {
     sanitizedInput = { text: opts.input, caller: { ...opts.caller } };
   } else if (isSmoke && (opts.input === undefined || typeof opts.input !== 'object')) {
     sanitizedInput = { factoryKind: 'smoke' };
