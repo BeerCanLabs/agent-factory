@@ -60,7 +60,7 @@ import {
 import { clearCartridgeReleaseMetadata } from './updates.js';
 import { applyConfig, buildSkillsFor, runDeploy } from './apply.js';
 import { changeReason, configOf, ledgerVersion, ownersOf, parseOwners, recordConfig, removeConfig } from './config-store.js';
-import { ownerContactsFor } from './owner-contacts.js';
+import { ownerContactsFor, principalAliasesFor } from './owner-contacts.js';
 import { ownMindPrefix, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildSkill, type Run } from '@beercanlabs/factory-property-manager';
 import { runActivationSmoke } from './smoke.js';
 import { adoptContextForAgent, agentAuthorityActors, skillRegistry, activeDefaultSkills } from './skills.js';
@@ -127,6 +127,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     return;
   }
   const owners = ownerContactsFor(state, run.agentId);
+  const principalAliases = principalAliasesFor(state, run.agentId, run);
   json(res, 200, {
     soul: current.agent.soul ?? '',
     memory: current.agent.memory ?? {},
@@ -138,6 +139,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     ...(Array.isArray(current.agent.facts) && current.agent.facts.length ? { facts: current.agent.facts } : {}),
     ...(Array.isArray(current.agent.roles) && current.agent.roles.length ? { roles: current.agent.roles } : {}),
     owners,
+    ...(Object.keys(principalAliases).length ? { principalAliases } : {}),
   });
 }
 

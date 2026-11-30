@@ -45,10 +45,26 @@ resource "aws_ecs_task_definition" "control_plane" {
   family                   = "${local.name}-control-plane"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "512"
-  memory                   = "1024"
+  cpu                      = tostring(var.control_plane_cpu)
+  memory                   = tostring(var.control_plane_memory)
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.control_plane.arn
+
+  lifecycle {
+    # Fargate CPU/memory pairs (MiB): an invalid pair fails at plan, not when ECS rejects the task definition.
+    precondition {
+      condition = (
+        var.control_plane_cpu == 256 ? contains([512, 1024, 2048], var.control_plane_memory) :
+        var.control_plane_cpu == 512 ? var.control_plane_memory >= 1024 && var.control_plane_memory <= 4096 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 1024 ? var.control_plane_memory >= 2048 && var.control_plane_memory <= 8192 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 2048 ? var.control_plane_memory >= 4096 && var.control_plane_memory <= 16384 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 4096 ? var.control_plane_memory >= 8192 && var.control_plane_memory <= 30720 && var.control_plane_memory % 1024 == 0 :
+        var.control_plane_cpu == 8192 ? var.control_plane_memory >= 16384 && var.control_plane_memory <= 61440 && var.control_plane_memory % 4096 == 0 :
+        var.control_plane_memory >= 32768 && var.control_plane_memory <= 122880 && var.control_plane_memory % 8192 == 0
+      )
+      error_message = "control_plane_memory is not a valid Fargate memory size for control_plane_cpu."
+    }
+  }
 
   volume {
     name = "data"
@@ -115,6 +131,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         # §6.11: where people's browsers reach the factory (OAuth consent callbacks and reconnect links).
         { name = "FACTORY_PUBLIC_BASE_URL", value = var.factory_public_base_url },
         { name = "FACTORY_LOGIN_BASE_URL", value = var.factory_login_base_url },
+        # GAP-306: hosts a sign-in may start and finish on (factory., auth.), so the callback follows the host people browse.
+        { name = "FACTORY_LOGIN_ALLOWED_ORIGINS", value = join(",", var.factory_login_allowed_origins) },
         { name = "FACTORY_GATEKEEPER_EGRESS_URL", value = local.gatekeeper_egress_url },
         # Where factory-registered agents keep their minds and send logs (aws/ecs.ts registers their task definitions).
         { name = "FACTORY_MIND_BUCKET", value = aws_s3_bucket.mind.bucket },
@@ -170,7 +188,7 @@ resource "aws_ecs_service" "control_plane" {
   deployment_minimum_healthy_percent = 0
   deployment_maximum_percent         = 100
   # The old task is stopped first (LG1), so the new one waits for the ledger lease, loads configuration and only then listens
-  # on the probe port (about 60 to 100 s). Without a grace period the ALB's 3 failed probes (90 s) can stop it before it is up
+  # on the probe port (about 60 to 100 s before the fast start, GAP-288). Without a grace period the ALB's 3 failed probes (90 s) can stop it before it is up
   # (28 Nov 2026: b94d9b8 rolled twice and failed ELB health checks; the same image served traffic in between).
   health_check_grace_period_seconds = 600
   network_configuration {
@@ -220,6 +238,7 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_DEFAULT_MODEL", value = var.default_model },
         { name = "FACTORY_TRACE_PROMPTS", value = var.trace_prompts ? "on" : "off" },
         { name = "FACTORY_TRACE_DIR", value = "/tmp/traces" },
+        { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
       ])
       secrets = [
         { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = data.aws_secretsmanager_secret.service_key["GATEKEEPER_EGRESS"].arn },
@@ -286,11 +305,16 @@ resource "aws_ecs_task_definition" "gatekeeper_ingress" {
       { name = "FACTORY_URL", value = local.cp_url },
       { name = "FACTORY_CONTROL_PLANE_URL", value = local.cp_url },
       { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
+      { name = "BUZZ_RELAY_URL", value = var.buzz_relay_url },
+      { name = "BUZZ_GROUPS", value = var.buzz_groups },
+      { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
     ]
-    secrets = [
+    secrets = concat([
       { name = "FACTORY_TOKEN", valueFrom = data.aws_secretsmanager_secret.service_key["GATEKEEPER_INGRESS"].arn },
       { name = "GATEKEEPER_INGRESS_TOKEN", valueFrom = local.secret["GATEKEEPER_INGRESS_TOKEN"] },
-    ]
+      ], var.buzz_invite_code_secret_arn == "" ? [] : [
+      { name = "BUZZ_INVITE_CODE", valueFrom = var.buzz_invite_code_secret_arn },
+    ])
     logConfiguration = local.log["gatekeeper-ingress"]
   }])
 }
@@ -416,12 +440,12 @@ resource "aws_ecs_task_definition" "console" {
       essential    = true
       # 3001: private probe listener (front-door Phase 0, R17). The ALB health-checks it; no listener rule routes to it.
       portMappings = [{ containerPort = 3000, protocol = "tcp" }, { containerPort = 3001, protocol = "tcp" }]
-      environment = [
+      environment = concat([
         { name = "NODE_ENV", value = "production" },
         { name = "FACTORY_CONTROL_PLANE_URL", value = "http://control-plane.factory.internal:8088" },
         { name = "PORT", value = "3000" },
-        { name = "FACTORY_CONSOLE_INTERNAL_HEALTH_PORT", value = "3001" }
-      ]
+        { name = "FACTORY_CONSOLE_INTERNAL_HEALTH_PORT", value = "3001" },
+      ], var.garrison_image != "" ? [{ name = "GARRISON_UPSTREAM", value = "http://garrison.factory.internal:3000" }] : [])
       # §6.12 A2: no secrets. The console forwards each caller's own Access assertion; it holds no factory token.
       logConfiguration = {
         logDriver = "awslogs"

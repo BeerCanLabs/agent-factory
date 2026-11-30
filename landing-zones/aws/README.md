@@ -23,6 +23,7 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 |---|---|---|---|---|
 | `cp_from_alb` | `control_plane` | 8088 | `alb` | API & MCP tools via ALB |
 | `garrison_from_alb` | `control_plane` | 3000 | `alb` | Garrison Web UI via ALB |
+| `garrison_from_cp` | `control_plane` | 3000 | `control_plane` | Garrison 3D proxy from console (`factory.<domain>/garrison`) |
 | `cp_from_cp` | `control_plane` | 8088 | `control_plane` | Garrison/internal proxy loopback |
 | `cp_from_ag` | `control_plane` | 8088 | `agents` | Agent input/result/heartbeat/mailbox |
 | `cp_from_gw` | `control_plane` | 8088 | `gatekeeper_egress` | Run context, ledger sync, connection tokens, catalog sync |

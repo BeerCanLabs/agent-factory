@@ -42,7 +42,7 @@ describe('RT2 the loop has no extension points', () => {
 
   it('RT2 the runtime reads a fixed list of environment variables, by any way of reading them', () => {
     const allowed = new Set([
-      'FACTORY_URL', 'FACTORY_RUN_ID', 'FACTORY_RUN_TOKEN', 'FACTORY_MODEL_BASE_URL', 'FACTORY_MODEL', 'DISCORD_BASE_URL',
+      'FACTORY_URL', 'FACTORY_RUN_ID', 'FACTORY_RUN_TOKEN', 'FACTORY_MODEL_BASE_URL', 'FACTORY_MODEL', 'DISCORD_BASE_URL', 'BUZZ_BASE_URL',
       'FACTORY_RESULT_FILE', 'MEMORY_DIR', 'SKILLS_DIR',
       'FACTORY_NOTEBOOK_MAX_BYTES', 'FACTORY_NOTEBOOK_MAX_DAYS', 'FACTORY_NOTEBOOK_VOLUMES_DIR', 'FACTORY_VOLUME_REQUESTS_DIR',
     ]);

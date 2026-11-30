@@ -21,7 +21,7 @@ export type SystemSummary = {
   id: string;
   name: string;
   description?: string;
-  kind: 'http' | 'mcp' | 'ai-provider';
+  kind: 'http' | 'mcp' | 'ai-provider' | 'buzz';
   upstream: string;
   status: 'proposed' | 'approved' | 'rejected';
   latestVersion: number;
@@ -32,7 +32,7 @@ export type SystemSummary = {
 
 export type EgressRoute = {
   id: string;
-  kind: 'http' | 'mcp';
+  kind: 'http' | 'mcp' | 'buzz';
   upstream?: string;
   credential?: { secret: string; header?: string; format?: string; fallback?: boolean; encoding?: 'basic' | 'aws-sigv4' | 'gcp-sa-jwt' };
   connection?: string;

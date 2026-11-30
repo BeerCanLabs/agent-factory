@@ -14,6 +14,7 @@ import {
   dockerRuntime,
   dockerApi,
   parseImageMap,
+  reconcileRuns,
   secretGeneration,
   type DockerApi,
   type PropertyManagerState,
@@ -485,5 +486,147 @@ describe('GAP-269 pre-flight secret invalidation (#503)', () => {
     assert.equal(state.secretCache?.get('SECRET_A')?.value, 'new-secret-a-value');
 
     await finishRun(state, (second.body as { runId: string }).runId, 'DONE', { actor: 'run:preflight', exitCode: 0 });
+  });
+});
+
+describe('reconcileRuns batches status and never overlaps itself (control-plane CPU, Nov 29)', () => {
+  function batchState(answer: (handles: string[]) => Promise<Map<string, { state: 'running' } | { state: 'stopped'; exitCode: number | null }>>) {
+    const batches: string[][] = [];
+    let singles = 0;
+    const state: PropertyManagerState = {
+      agents: new Map(),
+      ledger: new MemoryLedger(),
+      providers: [envProvider({})],
+      runtime: {
+        async start() {
+          return { handle: 'unused' };
+        },
+        async stop() {},
+        running: () => [],
+        async status() {
+          singles++;
+          return { state: 'running' as const };
+        },
+        async statuses(handles: string[]) {
+          batches.push(handles);
+          return answer(handles);
+        },
+      },
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens('pm-reconcile-test-key-0123456789abcdef'),
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: { get: () => ({ routes: [], models: [] }), has: () => true },
+      spend: new SpendTracker(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      secretValues: new Set(),
+    };
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      ids.push(state.runs.create({ agentId: `agent-${i}`, state: 'WORKING', actor: 't', trigger: 'test', taskHandle: `task-${i}`, startedAt: new Date().toISOString() }).runId);
+    }
+    return { state, ids, batches, singles: () => singles };
+  }
+
+  it('asks once for every active run, finishes the stopped one and retries the unanswered one', async () => {
+    const { state, ids, batches, singles } = batchState(async (hs) => {
+      const m = new Map<string, { state: 'running' } | { state: 'stopped'; exitCode: number | null }>();
+      for (const h of hs) if (h !== 'task-4') m.set(h, h === 'task-0' ? { state: 'stopped', exitCode: 0 } : { state: 'running' });
+      return m;
+    });
+    await reconcileRuns(state);
+    assert.equal(batches.length, 1, 'one batched describe per pass');
+    assert.equal(batches[0].length, 5);
+    assert.equal(singles(), 0, 'no per-run describe');
+    assert.equal(state.runs.get(ids[0])!.state, 'DONE');
+    assert.equal(state.runs.get(ids[4])!.state, 'WORKING', 'no answer is not "task lost"');
+  });
+
+  it('a failed batch leaves every run for the next pass', async () => {
+    const { state, ids } = batchState(async () => {
+      throw new Error('Rate exceeded');
+    });
+    await reconcileRuns(state);
+    for (const id of ids) assert.equal(state.runs.get(id)!.state, 'WORKING');
+  });
+
+  it('a tick while a pass is still running does not start a second pass', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const { state, batches } = batchState(async (hs) => {
+      await gate;
+      return new Map(hs.map((h) => [h, { state: 'running' as const }]));
+    });
+    const first = reconcileRuns(state);
+    await reconcileRuns(state);
+    release();
+    await first;
+    assert.equal(batches.length, 1, 'the overlapping tick was skipped');
+    await reconcileRuns(state);
+    assert.equal(batches.length, 2, 'the next tick after the pass runs normally');
+  });
+});
+
+describe('GAP-288 reconcileRuns asks for task status together, a few at a time', () => {
+  function stateWith(statusDelayMs: number, taskCount: number) {
+    let inFlight = 0;
+    let peak = 0;
+    const asked: string[] = [];
+    const state: PropertyManagerState = {
+      agents: new Map(),
+      ledger: new MemoryLedger(),
+      providers: [envProvider({})],
+      runtime: {
+        async start() {
+          return { handle: 'unused' };
+        },
+        async stop() {},
+        running: () => [],
+        async status(handle: string) {
+          asked.push(handle);
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          await new Promise((r) => setTimeout(r, statusDelayMs));
+          inFlight--;
+          if (handle === 'task-stopped') return { state: 'stopped' as const, exitCode: 0 };
+          if (handle === 'task-throttled') throw new Error('Rate exceeded');
+          return { state: 'running' as const };
+        },
+      },
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens('pm-reconcile-test-key-0123456789abcdef'),
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: { get: () => ({ routes: [], models: [] }), has: () => true },
+      spend: new SpendTracker(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      secretValues: new Set(),
+    };
+    const ids: string[] = [];
+    for (let i = 0; i < taskCount; i++) {
+      const run = state.runs.create({ agentId: `agent-${i}`, state: 'WORKING', actor: 't', trigger: 'test', taskHandle: `task-${i}`, startedAt: new Date().toISOString() });
+      ids.push(run.runId);
+    }
+    return { state, ids, asked, peak: () => peak };
+  }
+
+  it('overlaps the status calls (bounded) instead of running them one after the other', async () => {
+    const { state, asked, peak } = stateWith(40, 12);
+    const t0 = Date.now();
+    await reconcileRuns(state);
+    const took = Date.now() - t0;
+    assert.equal(asked.length, 12, 'every run is asked about exactly once');
+    assert.ok(peak() > 1, 'calls overlap');
+    assert.ok(peak() <= 6, `at most 6 in flight, saw ${peak()}`);
+    assert.ok(took < 12 * 40, `one pass took ${took} ms; sequential would be at least ${12 * 40} ms`);
+  });
+
+  it('still finishes a stopped task and leaves a throttled one for the next pass', async () => {
+    const { state, ids } = stateWith(5, 2);
+    state.runs.update(ids[0], { taskHandle: 'task-stopped' });
+    state.runs.update(ids[1], { taskHandle: 'task-throttled' });
+    await reconcileRuns(state);
+    assert.equal(state.runs.get(ids[0])!.state, 'DONE');
+    assert.equal(state.runs.get(ids[1])!.state, 'WORKING', 'a status call that failed says nothing about the task (#336)');
   });
 });

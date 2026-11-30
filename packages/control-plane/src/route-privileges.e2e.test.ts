@@ -47,6 +47,8 @@ type RouteRow = {
   firstRole?: Role;
   /** Held by its role alone (the row's `role`, a service role): an admin gets a 403 after authentication. */
   exclusive?: boolean;
+  /** An exclusive privilege that a second service role also holds (TSK-387: `buzz.sign` is the ingress's and the egress's). */
+  alsoExclusive?: Role;
   /** Asked after `role`, and held by this service role alone: no single-role credential passes, so the credentials that pass `role` are named this role. The requester.e2e test covers the credential that passes both. */
   thenExclusive?: Role;
   body?: unknown;
@@ -88,6 +90,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/runs/nope', privilege: 'runs.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/ledger', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/ledger/verify', privilege: 'ledger.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/auth/legacy-credentials', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/models', privilege: 'models.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/metrics', privilege: 'metrics.read', role: 'viewer' },
   { method: 'GET', path: '/metrics', privilege: 'metrics.read', role: 'viewer' },
@@ -127,6 +130,10 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/ingress/approval-prompts', privilege: 'approvals.channel', role: 'gatekeeper-ingress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/ingress/approvals/nope/asked', privilege: 'approvals.channel', role: 'gatekeeper-ingress', exclusive: true, body: {} },
   { method: 'POST', path: '/api/v1/ingress/approvals/decision', privilege: 'approvals.channel', role: 'gatekeeper-ingress', exclusive: true, body: {} },
+  { method: 'GET', path: '/api/v1/gatekeeper/buzz/pubkey/nope', privilege: 'buzz.sign', role: 'gatekeeper-egress', exclusive: true, alsoExclusive: 'gatekeeper-ingress' },
+  { method: 'POST', path: '/api/v1/gatekeeper/buzz/sign', privilege: 'buzz.sign', role: 'gatekeeper-egress', exclusive: true, alsoExclusive: 'gatekeeper-ingress', body: {} },
+  { method: 'GET', path: `/api/v1/gatekeeper/buzz/links/${'a'.repeat(64)}`, privilege: 'buzz.sign', role: 'gatekeeper-egress', exclusive: true, alsoExclusive: 'gatekeeper-ingress' },
+  { method: 'POST', path: '/api/v1/agents/nope/buzz/provision', privilege: 'buzz.provision', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/wake', privilege: 'agents.wake', role: 'operator', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/pause', privilege: 'agents.pause', role: 'operator', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/resume', privilege: 'agents.resume', role: 'operator', body: {} },
@@ -200,6 +207,7 @@ const ROUTES: RouteRow[] = [
   { method: 'PUT', path: '/api/v1/registry/agents/nope/model', privilege: 'registry.model.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents/nope/models/approve', privilege: 'registry.model.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/models/scan', privilege: 'models.manage', role: 'admin', body: { vendorId: 'openai' } },
+  { method: 'POST', path: '/api/v1/models/probe', privilege: 'models.manage', role: 'admin', body: { model: 'claude-haiku-4-5', kind: 'json' } },
   { method: 'POST', path: '/api/v1/models/admit', privilege: 'models.manage', role: 'admin', body: { name: 'm', provider: 'p', id: 'i' } },
   { method: 'PUT', path: '/api/v1/models/m/pricing', privilege: 'models.manage', role: 'admin', body: { price: { inputPerMTok: 1, outputPerMTok: 2 } } },
   { method: 'DELETE', path: '/api/v1/models/m', privilege: 'models.manage', role: 'admin' },
@@ -419,7 +427,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
           if (r.status !== 401) failures.push(`${label} (want 401)`);
           continue;
         }
-        const allowed = row.thenExclusive ? false : row.exclusive ? cred === row.role : oldHasRole(roles, row.role) || row.alsoRole === cred;
+        const allowed = row.thenExclusive ? false : row.exclusive ? cred === row.role || cred === row.alsoExclusive : oldHasRole(roles, row.role) || row.alsoRole === cred;
         const named = row.firstRole && !oldHasRole(roles, row.firstRole) ? row.firstRole : row.thenExclusive && oldHasRole(roles, row.role) ? row.thenExclusive : row.role;
         if (allowed) {
           if (r.status === 401 || r.status === 403) failures.push(`${label} (want it to pass)`);
@@ -482,6 +490,15 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('#638 GAP-296: the Overworld topology needs only a verified principal, like whoami', async () => {
+    assert.equal((await call(port, 'GET', '/api/v1/topology', 'none')).status, 401, '/api/v1/topology without a credential');
+    for (const cred of CREDENTIALS.filter((c) => c !== 'none')) {
+      const r = await call(port, 'GET', '/api/v1/topology', cred);
+      assert.equal(r.status, 200, `/api/v1/topology as ${cred}`);
+      assert.equal((r.body as { version?: number })?.version, 1);
+    }
+  });
+
   it('S12: logout needs no credential and only clears the cookie', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/logout', cred)).status, 200, `logout as ${cred}`);
   });
@@ -507,6 +524,23 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       assert.deepEqual(ok.body, { status: 'ok' });
       assert.equal((await call(p, 'GET', '/api/v1/agents', 'none')).status, 404);
       assert.equal((await call(p, 'POST', '/healthz', 'none')).status, 404);
+    } finally {
+      await new Promise<void>((r) => probe.close(() => r()));
+    }
+  });
+
+  it('GAP-288: the probe answers 503 "starting" until the factory is ready, then 200', async () => {
+    const { createProbeServer } = await import('./app.js');
+    let ready = false;
+    const probe = createProbeServer(() => ready);
+    const p = await listen(probe);
+    try {
+      const early = await call(p, 'GET', '/healthz', 'none');
+      assert.equal(early.status, 503);
+      assert.deepEqual(early.body, { status: 'starting' });
+      assert.equal((await call(p, 'GET', '/api/v1/agents', 'none')).status, 404, 'still nothing else while starting');
+      ready = true;
+      assert.equal((await call(p, 'GET', '/healthz', 'none')).status, 200);
     } finally {
       await new Promise<void>((r) => probe.close(() => r()));
     }
@@ -588,6 +622,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       '/api/v1/oauth/consents',
       '/api/v1/oauth/consents/client1',
       '/api/v1/oauth/clients',
+      '/api/v1/auth/legacy-credentials',
       '/api/v1/account/sessions',
       '/api/v1/account/sessions/sess_x',
       '/api/v1/account/refresh-families',

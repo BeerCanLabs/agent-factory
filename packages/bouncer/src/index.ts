@@ -25,6 +25,7 @@ export {
   PRINCIPAL_ACTOR,
   PROVIDERS,
   TEAM_MEMBER_AGENT_ROLE,
+  canonicalExternalId,
   authorizeIngress,
   callerAgentRoles,
   directCaller,
@@ -144,3 +145,4 @@ export {
   verifySpeakAs,
   verifySpeakAsRequest,
 } from './speak-as.js';
+export { buzzNpub, looksLikeNsec, normalizeBuzzPubkey } from './buzz-id.js';

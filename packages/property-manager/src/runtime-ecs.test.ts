@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+import { DESCRIBE_TASKS_MAX, ECS_OVERRIDES_MAX, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+import { SHIM_REBUILT_ROUTE_BASE_URL_KEYS, evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
+import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
 const echo: AgentRecord = {
@@ -190,5 +192,202 @@ describe('ecsRuntime', () => {
       );
       assert.equal(h.calls(), 13);
     });
+  });
+});
+
+describe('ecsOverrides (#678: the 8192-byte RunTask limit)', () => {
+  const token = 'h.' + 'p'.repeat(280) + '.s';
+  const gw = 'http://gatekeeper-egress.factory.internal:8081';
+  const base = {
+    FACTORY_RUN_ID: 'run-1',
+    FACTORY_RUN_TOKEN: token,
+    FACTORY_GATEKEEPER_EGRESS_URL: gw,
+    ...gatekeeperEgressEnv({ FACTORY_GATEKEEPER_EGRESS_URL: gw, FACTORY_RUN_TOKEN: token, FACTORY_EGRESS_ROUTES: 'github,models,github-git' }),
+  };
+  const names = (o: string) => (JSON.parse(o).containerOverrides[0].environment as Array<{ name: string }>).map((e) => e.name);
+
+  it('passes a small environment through unchanged', () => {
+    const out = ecsOverrides('agent-container', base);
+    assert.deepEqual(names(out), Object.keys(base));
+  });
+
+  it('over the limit, leaves out only the aliases the shim rebuilds, and keeps the rest', () => {
+    const env = { ...base, SDLC_FLEET_CONFIG: JSON.stringify({ repos: 'x'.repeat(3600) }) };
+    assert.ok(JSON.stringify({ containerOverrides: [{ name: 'agent-container', environment: Object.entries(env).map(([name, value]) => ({ name, value })) }] }).length > ECS_OVERRIDES_MAX);
+    const out = ecsOverrides('agent-container', env);
+    assert.ok(out.length <= ECS_OVERRIDES_MAX);
+    const kept = names(out);
+    for (const k of ['FACTORY_RUN_ID', 'FACTORY_RUN_TOKEN', 'FACTORY_GATEKEEPER_EGRESS_URL', 'SDLC_FLEET_CONFIG', 'GITHUB_GIT_BASE_URL', 'MODELS_BASE_URL']) {
+      assert.ok(kept.includes(k), `${k} kept`);
+    }
+    for (const k of ['HTTP_PROXY', 'https_proxy', 'ANTHROPIC_API_KEY', 'DISCORD_BASE_URL']) assert.ok(!kept.includes(k), `${k} left to the shim`);
+    // The shim rebuilds exactly what was left out, from the two variables that stayed.
+    const rebuilt = gatekeeperEgressEnv(Object.fromEntries(kept.map((k) => [k, (env as Record<string, string>)[k]])));
+    for (const k of Object.keys(env)) if (!kept.includes(k)) assert.equal(rebuilt[k], (env as Record<string, string>)[k], k);
+  });
+
+  it('a landing-zone mapped task (no factory shim) keeps every variable, so over the limit is an error', () => {
+    const env = { ...base, SDLC_FLEET_CONFIG: JSON.stringify({ repos: 'x'.repeat(3600) }) };
+    assert.throws(() => ecsOverrides('worker', env, { shim: false }), /8192-byte limit/);
+  });
+
+  it('keeps headroom: overrides near 8 KB (refused by ECS in prod) are trimmed', () => {
+    const env = { ...base, SDLC_FLEET_CONFIG: 'c'.repeat(7600 - JSON.stringify(base).length) };
+    const out = ecsOverrides('agent-container', env);
+    assert.ok(!names(out).includes('HTTP_PROXY'));
+    assert.ok(out.length <= ECS_OVERRIDES_MAX);
+  });
+
+  it('still over the limit is a clear error naming the largest variables, never their values', () => {
+    const secretish = 'v'.repeat(9000);
+    assert.throws(() => ecsOverrides('agent-container', { ...base, BIG: secretish }), (err: Error) => {
+      assert.match(err.message, /^RunTask overrides are \d+ bytes, over the 7168-byte budget for ECS's 8192-byte limit; largest: BIG \(9000 bytes\)/);
+      assert.ok(!err.message.includes(secretish));
+      return true;
+    });
+  });
+
+  it('keeps SHIM_REBUILT_ROUTE_BASE_URL_KEYS aligned with gatekeeperEgressEnv', () => {
+    const actual = Object.keys(gatekeeperEgressEnv({ FACTORY_GATEKEEPER_EGRESS_URL: gw, FACTORY_RUN_TOKEN: 'x' }))
+      .filter((k) => k.endsWith('_BASE_URL'))
+      .sort();
+    assert.deepEqual([...SHIM_REBUILT_ROUTE_BASE_URL_KEYS].sort(), actual);
+  });
+
+  it('measures UTF-8 byte length rather than UTF-16 code units in overrides', () => {
+    const euroValue = '\u20ac'.repeat(2500); // 2500 JS chars, 7500 UTF-8 bytes
+    assert.throws(() => ecsOverrides('agent-container', { ...base, SDLC_EURO: euroValue }), (err: Error) => {
+      assert.match(err.message, /^RunTask overrides are \d+ bytes, over the 7168-byte budget for ECS's 8192-byte limit; largest: SDLC_EURO \(7500 bytes\)/);
+      assert.ok(!err.message.includes(euroValue));
+      assert.ok(!err.message.includes(token));
+      return true;
+    });
+  });
+
+  it('GAP-300: policy env within validateEnv budget fits inside ECS_OVERRIDES_MAX on realistic and helper/juror runs', async () => {
+    const routes = ['models', 'github', 'github-git'];
+    const { maxEnvSerializedBytes } = evaluatePolicyEnvBudget([], { routes });
+    const fleetJson = JSON.stringify({ repos: Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`org/repo-${i}`, { branch: 'main' }])) });
+    const check = evaluatePolicyEnvBudget([['SDLC_FLEET_CONFIG', fleetJson], ['SDLC_APPROVALS_FALLBACK', 'github']], { routes });
+    assert.equal(check.overBudget, false);
+    assert.ok(check.serializedEntriesBytes <= maxEnvSerializedBytes);
+
+    const helperToken = 'h.' + 'p'.repeat(300) + '.s';
+    const helperRunEnv: Record<string, string> = {
+      SDLC_FLEET_CONFIG: fleetJson,
+      SDLC_APPROVALS_FALLBACK: 'github',
+      FACTORY_RUN_ID: '01234567-89ab-cdef-0123-456789abcdef',
+      FACTORY_RUN_TOKEN: helperToken,
+      FACTORY_URL: 'https://factory.internal.example.com:8088',
+      FACTORY_MODEL: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+      FACTORY_MEMORY_ARCHETYPE: 'personal-assistant',
+      FACTORY_MEMORY: 'false',
+      ...notebookEnv(),
+      FACTORY_GATEKEEPER_EGRESS_URL: gw,
+      ...gatekeeperEgressEnv({
+        FACTORY_GATEKEEPER_EGRESS_URL: gw,
+        FACTORY_RUN_TOKEN: helperToken,
+        FACTORY_EGRESS_ROUTES: routes.join(','),
+      }),
+    };
+    const out = ecsOverrides('agent-container', helperRunEnv);
+    assert.ok(Buffer.byteLength(out, 'utf8') <= ECS_OVERRIDES_MAX);
+    const kept = names(out);
+    assert.ok(kept.includes('FACTORY_MEMORY'));
+    assert.ok(kept.includes('MODELS_BASE_URL'));
+    assert.ok(kept.includes('GITHUB_GIT_BASE_URL'));
+    assert.ok(kept.includes('SDLC_FLEET_CONFIG'));
+
+    // Also verify end-to-end through ecsRuntime.start() for a helper/juror compute record.
+    const sent: string[][] = [];
+    const rt = ecsRuntime({
+      cluster: 'agent-factory-prod',
+      taskMap: {},
+      subnets: ['subnet-1'],
+      securityGroups: ['sg-1'],
+      cli: async (args) => {
+        sent.push(args);
+        return JSON.stringify({ tasks: [{ taskArn: 'arn:task/juror-1' }] });
+      },
+    });
+    const helper = { ...echo, id: 'juror.helper.0123456789ab', provider: 'cloud', computeId: '__helper_juror' } as AgentRecord;
+    const { handle } = await rt.start(helper, {}, { runId: 'run-juror-1', runEnv: helperRunEnv });
+    assert.equal(handle, 'arn:task/juror-1');
+    const overridesArg = sent[0][sent[0].indexOf('--overrides') + 1];
+    assert.ok(Buffer.byteLength(overridesArg, 'utf8') <= ECS_OVERRIDES_MAX);
+  });
+});
+
+describe('ecsRuntime.statuses batches DescribeTasks (control-plane CPU, Nov 29)', () => {
+  function batchFake(failures: Array<{ arn: string; reason: string }> = []) {
+    const calls: string[][] = [];
+    const rt = ecsRuntime({
+      cluster: 'c',
+      taskMap: {},
+      subnets: [],
+      securityGroups: [],
+      cli: async (args) => {
+        calls.push(args);
+        const asked = args.slice(args.indexOf('--tasks') + 1);
+        const failed = new Set(failures.map((f) => f.arn));
+        return JSON.stringify({
+          tasks: asked
+            .filter((h) => !failed.has(h))
+            .map((h) =>
+              h.endsWith('-stopped')
+                ? { taskArn: h, lastStatus: 'STOPPED', stoppedReason: 'Essential container exited', containers: [{ name: 'agent-container', exitCode: 2 }] }
+                : { taskArn: h, lastStatus: 'RUNNING' },
+            ),
+          failures: failures.filter((f) => asked.includes(f.arn)),
+        });
+      },
+    });
+    return { rt, calls };
+  }
+
+  it('asks for up to 100 tasks per AWS CLI call', async () => {
+    const { rt, calls } = batchFake();
+    const handles = Array.from({ length: 150 }, (_, i) => `arn:aws:ecs:us-east-1:1:task/c/t${i}`);
+    const got = await rt.statuses!(handles);
+    assert.equal(calls.length, 2, 'two describe-tasks calls for 150 tasks');
+    assert.equal(calls[0].slice(calls[0].indexOf('--tasks') + 1).length, DESCRIBE_TASKS_MAX);
+    assert.equal(got.size, 150);
+    assert.deepEqual(got.get(handles[149]), { state: 'running' });
+  });
+
+  it('a failed chunk leaves only its own handles unanswered', async () => {
+    let n = 0;
+    const rt = ecsRuntime({
+      cluster: 'c',
+      taskMap: {},
+      subnets: [],
+      securityGroups: [],
+      cli: async (args) => {
+        if (n++ === 1) throw new Error('Command failed: aws ecs describe-tasks: timeout');
+        const asked = args.slice(args.indexOf('--tasks') + 1);
+        return JSON.stringify({ tasks: asked.map((h) => ({ taskArn: h, lastStatus: 'RUNNING' })) });
+      },
+    });
+    const handles = Array.from({ length: 150 }, (_, i) => `arn:task/t${i}`);
+    const got = await rt.statuses!(handles);
+    assert.equal(got.size, DESCRIBE_TASKS_MAX, 'the first chunk keeps its answers');
+    assert.equal(got.has('arn:task/t120'), false);
+  });
+
+  it('every chunk failing rejects the batch', async () => {
+    const rt = ecsRuntime({ cluster: 'c', taskMap: {}, subnets: [], securityGroups: [], cli: async () => { throw new Error('Rate exceeded'); } });
+    await assert.rejects(rt.statuses!(['arn:task/a', 'arn:task/b']), /Rate exceeded/);
+  });
+
+  it('reports stopped tasks with their exit code, MISSING as unknown, and leaves other failures unanswered', async () => {
+    const { rt } = batchFake([
+      { arn: 'arn:task/gone', reason: 'MISSING' },
+      { arn: 'arn:task/throttled', reason: 'Rate exceeded' },
+    ]);
+    const got = await rt.statuses!(['arn:task/a-stopped', 'arn:task/b', 'arn:task/gone', 'arn:task/throttled']);
+    assert.deepEqual(got.get('arn:task/a-stopped'), { state: 'stopped', exitCode: 2, reason: 'Essential container exited' });
+    assert.deepEqual(got.get('arn:task/b'), { state: 'running' });
+    assert.deepEqual(got.get('arn:task/gone'), { state: 'unknown' });
+    assert.equal(got.has('arn:task/throttled'), false, 'a non-MISSING failure says nothing about the task');
   });
 });

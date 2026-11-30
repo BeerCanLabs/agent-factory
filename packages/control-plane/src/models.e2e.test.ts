@@ -786,4 +786,66 @@ describe('Model Selection & Persistent Failback E2E (TSK-165, TSK-166, GAP-126)'
     assert.equal(lastFailover.model, 'model-g');
     assert.deepEqual(lastFailover.models, ['model-e', 'model-g']);
   });
+
+  it('POST /api/v1/models/probe is admin-only, rejects non-chat models, and forwards to egress complete()', async () => {
+    const viewer = await call(port, '/api/v1/models/probe', 'POST', VIEWER, { model: 'claude-haiku-4-5', kind: 'json' });
+    assert.equal(viewer.status, 403);
+
+    const missing = await call(port, '/api/v1/models/probe', 'POST', ADMIN, {});
+    assert.equal(missing.status, 400);
+
+    const image = await call(port, '/api/v1/models/probe', 'POST', ADMIN, { model: 'grok-imagine-image-2.0-grok-sub', kind: 'json' });
+    assert.equal(image.status, 400);
+    assert.equal(image.body.error, 'not_a_chat_model');
+
+    const unknown = await call(port, '/api/v1/models/probe', 'POST', ADMIN, { model: 'claude-sonnet-5-5', kind: 'json' });
+    assert.equal(unknown.status, 404);
+    assert.equal(unknown.body.error, 'unknown_model');
+
+    const unconfigured = await call(port, '/api/v1/models/probe', 'POST', ADMIN, { model: 'claude-haiku-4-5', kind: 'json' });
+    assert.equal(unconfigured.status, 503);
+    assert.equal(unconfigured.body.error, 'probe_unavailable');
+
+    let seen: unknown;
+    const egress = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        assert.equal(req.url?.split('?')[0], '/internal/model-probe');
+        assert.equal(req.headers.authorization, 'Bearer egress-probe-token');
+        seen = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          ok: true,
+          model: 'claude-haiku-4-5',
+          kind: 'json',
+          content: '{"ok":true,"model":"claude-haiku-4-5"}',
+          finishReason: 'stop',
+          usage: { input: 12, output: 9 },
+          maxTokens: 16384,
+        }));
+      });
+    });
+    await new Promise<void>((r) => egress.listen(0, '127.0.0.1', r));
+    const addr = egress.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    state.gatekeeperEgressUrl = `http://127.0.0.1:${addr.port}`;
+    state.gatekeeperEgressToken = 'egress-probe-token';
+
+    const probe = await call(port, '/api/v1/models/probe', 'POST', ADMIN, { model: 'claude-haiku-4-5', kind: 'json' });
+    assert.equal(probe.status, 200);
+    assert.equal(probe.body.ok, true);
+    assert.equal(probe.body.content, '{"ok":true,"model":"claude-haiku-4-5"}');
+    assert.deepEqual(seen, { model: 'claude-haiku-4-5', kind: 'json' });
+
+    const entries = state.ledger.query().filter((e: any) => e.action === 'MODEL_PROBE');
+    assert.ok(entries.length >= 1);
+    const last = entries.at(-1) as any;
+    assert.equal(last.model, 'claude-haiku-4-5');
+    assert.equal(last.status, 200);
+
+    state.gatekeeperEgressUrl = undefined;
+    state.gatekeeperEgressToken = undefined;
+    await new Promise<void>((r) => egress.close(() => r()));
+  });
 });

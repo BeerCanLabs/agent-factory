@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -57,6 +58,7 @@ CALLER_GUIDANCE = (
 
 _RELATIONSHIPS = frozenset({"owner", "family", "child"})
 _ROLE_NAME = frozenset({"Owner", "Family", "TeamMember"})
+_NPUB_RE = re.compile(r"\bnpub1[02-9ac-hj-np-z]{58}\b")
 
 
 def _plain_token(value: object, max_len: int) -> str | None:
@@ -227,8 +229,35 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
     return f"{helper_system_soul(soul, payload)}{facts_note}{speaking}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
 
 
+def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
+    if not isinstance(who, str) or not who.startswith("user:"):
+        return
+    aliases_map = getattr(factory, "principal_aliases", None)
+    if not isinstance(aliases_map, dict):
+        aliases_map = {}
+        factory.principal_aliases = aliases_map
+    aliases = aliases_map.get(who)
+    if aliases is None:
+        checked = getattr(factory, "_checked_alias_speakers", None)
+        if not isinstance(checked, set):
+            checked = set()
+            factory._checked_alias_speakers = checked
+        if who not in checked and callable(getattr(factory, "config", None)):
+            checked.add(who)
+            try:
+                refreshed = factory.config()
+            except Exception:
+                refreshed = None
+            if isinstance(refreshed, dict):
+                aliases_map.update(_parse_principal_aliases(refreshed.get("principalAliases")))
+                aliases = aliases_map.get(who)
+    if aliases:
+        mind.adopt_aliases(who, aliases)
+
+
 def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payload: dict) -> str:
     who = who_of(payload)
+    _adopt_aliases_for(factory, mind, who)
     user_text = text_of(payload)
     owners = getattr(factory, "owners", None) or []
     memory_dir = getattr(factory, "memory_dir", None)
@@ -286,10 +315,25 @@ def deliver(factory: Factory, payload: dict, reply: str) -> bool:
     elif to.get("channel") == "discord" and to.get("channelId"):
         factory.reply_discord(str(to["channelId"]), reply)
         return True
+    elif to.get("channel") == "buzz" and to.get("channelId"):
+        in_hop = to.get("hop")
+        next_hop = (in_hop + 1) if isinstance(in_hop, int) and not isinstance(in_hop, bool) and in_hop >= 0 else 1
+        thread_id = to.get("threadId") if isinstance(to.get("threadId"), str) else None
+        msg_id = to.get("messageId") if isinstance(to.get("messageId"), str) else None
+        npubs = list(dict.fromkeys(_NPUB_RE.findall(reply.lower())))
+        factory.reply_buzz(
+            str(to["channelId"]),
+            reply,
+            thread_id=thread_id or msg_id,
+            reply_to=msg_id,
+            hop=next_hop,
+            mentions=npubs or None,
+        )
+        return True
     return False
 
 
-def answer_request(mind: Mind, payload: dict) -> str:
+def answer_request(factory: Factory, mind: Mind, payload: dict) -> str:
     """AM5: the console asks the agent, never the factory's own copy, for a person's conversations. Only a request the
     factory built (`factoryKind`) is one, so a person's message cannot ask for another person's conversations; an admin's
     request names its subject, anyone else's is about themselves."""
@@ -298,6 +342,7 @@ def answer_request(mind: Mind, payload: dict) -> str:
         return json.dumps({"error": "a conversation request needs a verified asker"})
     req = payload.get("request") if isinstance(payload.get("request"), dict) else {}
     subject = req.get("subject") if isinstance(req.get("subject"), str) and req.get("subject") else asker
+    _adopt_aliases_for(factory, mind, subject)
     try:
         limit = int(req.get("limit") or 10)
     except (TypeError, ValueError):
@@ -333,9 +378,22 @@ def handle(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payl
             if not reply.strip():
                 raise RuntimeError("empty smoke reply")
             return reply
-    reply = answer_request(mind, payload) if kind == "conversation-request" else converse(factory, soul, mind, tools, payload)
+    reply = answer_request(factory, mind, payload) if kind == "conversation-request" else converse(factory, soul, mind, tools, payload)
     deliver(factory, payload, reply)
     return reply
+
+
+def _parse_principal_aliases(raw: object) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k.startswith("user:") or not isinstance(v, list):
+            continue
+        aliases = [a for a in v if isinstance(a, str) and a.strip()]
+        if aliases:
+            out[k] = aliases
+    return out
 
 
 def main(factory: Factory | None = None) -> int:
@@ -349,18 +407,21 @@ def main(factory: Factory | None = None) -> int:
         write_result({"status": "failed", "output": {"error": reason}})
         return 1
     soul = str(config.get("soul") or "")
+    memory_dir = Path(os.environ.get("MEMORY_DIR", "/tmp/mind"))
+    principal_aliases = _parse_principal_aliases(config.get("principalAliases"))
     try:
-        mind = open_mind(config.get("memory") or {}, Path(os.environ.get("MEMORY_DIR", "/tmp/mind")))
+        mind = open_mind(config.get("memory") or {}, memory_dir, principal_aliases=principal_aliases)
     except ValueError as err:
         print(f"[runtime] {err}", file=sys.stderr)
         write_result({"status": "failed", "output": {"error": str(err)}})
         return 1
-    memory_dir = Path(os.environ.get("MEMORY_DIR", "/tmp/mind"))
     factory.memory_dir = memory_dir
     factory.owners = config.get("owners") if isinstance(config.get("owners"), list) else []
     factory.timezone = config.get("timezone") if isinstance(config.get("timezone"), str) else None
     factory.facts = config.get("facts") if isinstance(config.get("facts"), list) else None
     factory.roles = config.get("roles") if isinstance(config.get("roles"), list) else []
+    factory.principal_aliases = principal_aliases
+    factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed}
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved)

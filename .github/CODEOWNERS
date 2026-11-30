@@ -11,3 +11,5 @@
 /scripts/conformance.sh       @dsackr
 /scripts/conformance-hook.sh  @dsackr
 /scripts/secret-scan.sh       @dsackr
+/scripts/check-juror-tally.mjs @dsackr
+/scripts/check-juror-tally.test.mjs @dsackr

@@ -1,5 +1,5 @@
 // Front-door Phase 1 Slice 4 (#565, D-2). Turn a requested scope string into the consented set,
-// and into the key-scope ceiling the Bouncer already enforces. Slice 5 is the one verifier.
+// and into the key-scope ceiling the Bouncer already enforces. Slice 5 intersects that ceiling with live grants.
 import type { KeyScopes } from '@beercanlabs/factory-auth';
 import {
   DEFAULT_OAUTH_SCOPE,
@@ -133,15 +133,18 @@ export function scopeViews(scopes: readonly string[]): { id: string; label: stri
 
 /**
  * Key-scope ceiling for an access token. `admin` does not narrow (the person's live grants are the ceiling).
- * Any other set narrows. A broad `mcp` / `api` grant stays below admin. Absent scopes do the same, so a
- * token cannot become an admin grant by leaving `scope` off.
+ * Any other set narrows. A broad `mcp` / `api` grant stays below admin (unioned with any narrow scopes also
+ * requested). Absent/empty scopes stay below admin so leaving `scope` off cannot elevate to admin, whereas
+ * identity/offline-only scopes (`openid`, `profile`, `email`, `offline_access`) carry no API/MCP privileges.
  */
 export function mapOAuthScopeToKeyScopes(scopeStr?: string): KeyScopes | undefined {
+  if (scopeStr === undefined || scopeStr.trim() === '') return { privileges: [...BELOW_ADMIN] };
   const scopes = canonicalScopeTokens(scopeStr);
   if (scopes.includes('admin')) return undefined;
+  const hasBroad = scopes.includes('mcp') || scopes.includes('api');
   const narrowing = scopes.filter((scope) => NARROW[scope]);
-  if (narrowing.length === 0) return { privileges: [...BELOW_ADMIN] };
-  const privileges = new Set<string>(['mcp.use']);
+  if (!hasBroad && narrowing.length === 0) return { privileges: [] };
+  const privileges = new Set<string>(hasBroad ? BELOW_ADMIN : ['mcp.use']);
   for (const scope of narrowing) {
     for (const privilege of NARROW[scope] ?? []) privileges.add(privilege);
   }

@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   AlertCircle,
 } from 'lucide-react';
+import { bech32 } from '@scure/base';
 import { factoryApi } from '../api/client.js';
 import type { FactoryRole, IdentityLink, IdentityProvider } from '../api/types.js';
 import { IDENTITY_PROVIDERS } from '../api/types.js';
@@ -32,6 +33,35 @@ const ALL_ROLES: Array<{ role: FactoryRole; label: string; desc: string }> = [
 const ADMIN_PRESET: FactoryRole[] = ALL_ROLES.map((r) => r.role);
 const OPERATOR_PRESET: FactoryRole[] = ['operator', 'approver', 'viewer'];
 const VIEWER_PRESET: FactoryRole[] = ['viewer'];
+
+/**
+ * GAP-304: a Buzz participant is a Nostr pubkey, hosted or self-held alike. Accepts an `npub1...` (NIP-19, checksummed) or
+ * 64-hex pubkey and returns the canonical lowercase hex the factory stores; an `nsec` is refused (S1: register the public key only).
+ */
+export function parseBuzzPubkey(input: string): { ok: true; hex: string; npub: string } | { ok: false; error: string } {
+  const s = input.trim();
+  if (/^nsec1/i.test(s)) return { ok: false, error: 'That is a private key (nsec). Never enter it: register the public npub only.' };
+  let bytes: Uint8Array | undefined;
+  if (/^[0-9a-f]{64}$/i.test(s)) bytes = Uint8Array.from(s.toLowerCase().match(/../g)!.map((h) => parseInt(h, 16)));
+  else if (/^npub1/i.test(s) && (s === s.toLowerCase() || s === s.toUpperCase())) {
+    try {
+      const d = bech32.decode(s.toLowerCase() as `npub1${string}`, 1000);
+      if (d.prefix === 'npub') bytes = Uint8Array.from(bech32.fromWords(d.words));
+    } catch {
+      bytes = undefined;
+    }
+  }
+  if (!bytes || bytes.length !== 32) return { ok: false, error: 'Enter a valid npub1... (NIP-19) or a 64-character hex Nostr public key.' };
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return { ok: true, hex, npub: bech32.encode('npub', bech32.toWords(bytes), 1000) };
+}
+
+/** A Buzz link is shown as its npub (the stored id is canonical hex); every other provider shows its id as stored. */
+const displayId = (link: IdentityLink): string => {
+  if (link.provider !== 'buzz') return link.id;
+  const p = parseBuzzPubkey(link.id);
+  return p.ok ? p.npub : link.id;
+};
 
 const PROVIDER_INFO: Record<IdentityProvider, { label: string; badgeClass: string; placeholder: string; helper: string }> = {
   discord: {
@@ -64,7 +94,26 @@ const PROVIDER_INFO: Record<IdentityProvider, { label: string; badgeClass: strin
     placeholder: 'e.g. dev-macbook-user',
     helper: 'External workstation or CLI client identifier.',
   },
+  github: {
+    label: 'GitHub',
+    badgeClass: 'bg-zinc-500/10 text-zinc-300 border-zinc-500/30',
+    placeholder: 'e.g. octocat',
+    helper: 'GitHub username (login) of the account.',
+  },
+  buzz: {
+    label: 'Buzz (Nostr)',
+    badgeClass: 'bg-yellow-500/10 text-yellow-400 border-yellow-500/30',
+    placeholder: 'npub1... or 64-hex public key',
+    helper: 'Nostr public key of any Buzz participant (a Factory agent or an external agent such as AGY, Grok or Claude). Public key only, never an nsec.',
+  },
 };
+
+/** A provider the console has no entry for is shown by its own name with a neutral badge. It never throws. */
+export function providerInfo(provider: string): (typeof PROVIDER_INFO)[IdentityProvider] {
+  return Object.prototype.hasOwnProperty.call(PROVIDER_INFO, provider)
+    ? PROVIDER_INFO[provider as IdentityProvider]
+    : { label: provider, badgeClass: 'bg-slate-800 text-slate-300 border-slate-700', placeholder: '', helper: 'Identifier from a provider this console does not label.' };
+}
 
 const ROLE_BADGE: Record<FactoryRole, string> = {
   admin: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
@@ -90,12 +139,16 @@ function validateActor(actor: string): string | null {
   return null;
 }
 
-export const IdentitiesView: React.FC = () => {
+export interface IdentitiesViewProps {
+  initialLinks?: IdentityLink[];
+}
+
+export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks }) => {
   const { user } = useAuth();
   const { canManageIdentities } = usePermissions();
 
-  const [links, setLinks] = useState<IdentityLink[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [links, setLinks] = useState<IdentityLink[]>(initialLinks ?? []);
+  const [loading, setLoading] = useState(initialLinks === undefined);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -194,7 +247,15 @@ export const IdentitiesView: React.FC = () => {
       setModalError('External ID is required.');
       return;
     }
-    if (!EXTERNAL_ID_REGEX.test(trimmedId)) {
+    let linkId = trimmedId;
+    if (modalProvider === 'buzz') {
+      const parsed = parseBuzzPubkey(trimmedId);
+      if (!parsed.ok) {
+        setModalError(parsed.error);
+        return;
+      }
+      linkId = parsed.hex;
+    } else if (!EXTERNAL_ID_REGEX.test(trimmedId)) {
       setModalError('External ID must only contain letters, digits, dot, dash, or underscore (1-128 chars).');
       return;
     }
@@ -211,7 +272,7 @@ export const IdentitiesView: React.FC = () => {
 
     try {
       setModalSubmitting(true);
-      await factoryApi.setIdentityLink(modalProvider, trimmedId, {
+      await factoryApi.setIdentityLink(modalProvider, linkId, {
         actor: trimmedActor,
         ...(trimmedName ? { name: trimmedName } : {}),
         roles: canonicalRoles,
@@ -346,8 +407,10 @@ export const IdentitiesView: React.FC = () => {
         </div>
         <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Active Surfaces</div>
-          <div className="text-2xl font-bold text-emerald-500 mt-1">{activeProvidersCount} / 5</div>
-          <div className="text-[11px] text-slate-400 mt-1">Discord, Slack, Teams, Web, CLI</div>
+          <div className="text-2xl font-bold text-emerald-500 mt-1">{activeProvidersCount} / {IDENTITY_PROVIDERS.length}</div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {IDENTITY_PROVIDERS.map((p) => providerInfo(p).label).join(', ')}
+          </div>
         </div>
         <div className="bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-[11px] font-medium text-slate-500 uppercase tracking-wider">Perimeter Policy</div>
@@ -383,7 +446,7 @@ export const IdentitiesView: React.FC = () => {
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
               }`}
             >
-              <span>{PROVIDER_INFO[p].label}</span>
+              <span>{providerInfo(p).label}</span>
               <span className="text-[10px] opacity-75 font-mono">({providerCounts[p]})</span>
             </button>
           ))}
@@ -464,7 +527,7 @@ export const IdentitiesView: React.FC = () => {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {filteredLinks.map((link) => {
-                  const pInfo = PROVIDER_INFO[link.provider];
+                  const pInfo = providerInfo(link.provider);
                   const copyKey = `${link.provider}:${link.id}`;
                   const isCopied = copiedKey === copyKey;
 
@@ -485,7 +548,7 @@ export const IdentitiesView: React.FC = () => {
                       {/* External ID with copy button */}
                       <td className="py-3 px-4">
                         <div className="flex items-center space-x-1.5 font-mono text-[11px] text-slate-800 dark:text-slate-200">
-                          <span>{link.id}</span>
+                          <span title={link.provider === 'buzz' ? link.id : undefined}>{displayId(link)}</span>
                           <button
                             onClick={() => void copyToClipboard(link.id, copyKey)}
                             className="p-1 text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800 transition"
@@ -651,7 +714,7 @@ export const IdentitiesView: React.FC = () => {
               >
                 {IDENTITY_PROVIDERS.map((p) => (
                   <option key={p} value={p}>
-                    {PROVIDER_INFO[p].label}
+                    {providerInfo(p).label}
                   </option>
                 ))}
               </select>
@@ -664,13 +727,13 @@ export const IdentitiesView: React.FC = () => {
               </label>
               <input
                 type="text"
-                placeholder={PROVIDER_INFO[modalProvider].placeholder}
+                placeholder={providerInfo(modalProvider).placeholder}
                 value={modalId}
                 onChange={(e) => setModalId(e.target.value)}
                 disabled={isEditing || modalSubmitting}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
-              <p className="text-[11px] text-slate-500 mt-1">{PROVIDER_INFO[modalProvider].helper}</p>
+              <p className="text-[11px] text-slate-500 mt-1">{providerInfo(modalProvider).helper}</p>
             </div>
 
             {/* Principal Actor */}
@@ -848,3 +911,41 @@ export const IdentitiesView: React.FC = () => {
     </div>
   );
 };
+/** One bad row (or any render error) shows a message in place of the page, never a blank screen. */
+export class IdentitiesErrorBoundary extends React.Component<{ children: React.ReactNode }, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('Identities & Access failed to render:', error);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="p-12 text-center text-xs text-rose-400 space-y-3">
+          <AlertCircle className="w-8 h-8 mx-auto text-rose-500" />
+          <p className="font-semibold text-rose-300">Identities & Access could not render</p>
+          <p className="text-slate-400 text-[11px] font-mono">{this.state.error.message}</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-lg text-xs transition"
+          >
+            <span>Try again</span>
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export const IdentitiesView: React.FC<IdentitiesViewProps> = ({ initialLinks }) => (
+  <IdentitiesErrorBoundary>
+    <IdentitiesViewBody initialLinks={initialLinks} />
+  </IdentitiesErrorBoundary>
+);

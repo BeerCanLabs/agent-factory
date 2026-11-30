@@ -231,6 +231,41 @@ describe('system definition schemas', () => {
     const plain = validateSystemProposal({ ...base, oauth: { kind: 'oauth-user', authUrl: 'http://evil.example/auth', tokenUrl: 'https://login.microsoftonline.com/t' } });
     assert.equal(plain.ok, false);
   });
+
+  it('TSK-388 validates kind: buzz system proposals and definitions (https upstream, no connection/oauth)', () => {
+    const res = validateSystemProposal({
+      id: 'buzz',
+      name: 'Buzz NIP-29 Relay',
+      kind: 'buzz',
+      upstream: 'https://buzz.example.com',
+    });
+    assert.equal(res.ok, true);
+    if (res.ok) assert.equal(res.proposal.kind, 'buzz');
+
+    assert.equal(
+      validateSystemProposal({ id: 'buzz', name: 'Buzz', kind: 'buzz', upstream: 'http://buzz.example.com' }).ok,
+      false,
+    );
+    assert.equal(
+      validateSystemProposal({ id: 'buzz', name: 'Buzz', kind: 'buzz', upstream: 'https://buzz.example.com', connection: 'buzz' }).ok,
+      false,
+    );
+
+    const def = systemDefinitionSchema.safeParse({
+      id: 'buzz',
+      name: 'Buzz NIP-29 Relay',
+      kind: 'buzz',
+      upstream: 'https://buzz.example.com',
+      version: 1,
+      status: 'approved',
+      proposedBy: 'admin',
+      proposedAt: new Date().toISOString(),
+      decidedBy: 'admin',
+      decidedAt: new Date().toISOString(),
+      hash: 'buzzhash',
+    });
+    assert.equal(def.success, true);
+  });
 });
 
 

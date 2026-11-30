@@ -20,6 +20,7 @@ describe('gatekeeperEgressEnv', () => {
     assert.equal(env.FACTORY_MODEL_BASE_URL, 'http://gw:8081/models/v1');
     assert.equal(env.DISCORD_BASE_URL, 'http://gw:8081/discord');
     assert.equal(env.DISCORD_API_BASE, 'http://gw:8081/discord');
+    assert.equal(env.BUZZ_BASE_URL, 'http://gw:8081/buzz');
     assert.equal(env.GOOGLE_CALENDAR_BASE_URL, 'http://gw:8081/google-calendar');
     assert.equal(env.GOOGLE_OAUTH_BASE_URL, 'http://gw:8081/google-oauth');
     assert.equal(env.GMAIL_BASE_URL, 'http://gw:8081/google-gmail');

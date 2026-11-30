@@ -75,3 +75,9 @@ export type { ResponsesAdapterOptions, SubscriptionTokenResult, SubscriptionDisc
 export function isSubscriptionEntry(entry: { credentialMode?: string; connection?: string }): entry is { credentialMode: 'subscription'; connection: string } {
   return entry.credentialMode === 'subscription' && typeof entry.connection === 'string' && entry.connection.length > 0;
 }
+
+export { extractJson, looksTruncatedJson } from './json.js';
+export type { JsonExtraction } from './json.js';
+export { applyMaxTokens, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT } from './capabilities.js';
+export { asText, toProviderContent, fromAnthropicMessages, openAiMessageContent } from './models.js';
+export type { ContentPart, MessageContent } from './models.js';

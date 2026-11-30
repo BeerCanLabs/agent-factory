@@ -990,8 +990,62 @@ export async function routeEvents(state: PropertyManagerState, event: { type: st
   }
 }
 
+const RECONCILE_STATUS_CONCURRENCY = 6;
+
+/** A pass still running when the next 15 s tick fires is not started again: on a CPU-starved control plane the AWS CLI
+ * calls outlast the interval, and overlapping passes doubled the load they were waiting on. */
+const reconciling = new WeakSet<PropertyManagerState>();
+
 /** Poll runtimes whose tasks outlive this process; finish runs whose tasks stopped. */
 export async function reconcileRuns(state: PropertyManagerState): Promise<void> {
+  if (reconciling.has(state)) return;
+  reconciling.add(state);
+  try {
+    await reconcilePass(state);
+  } finally {
+    reconciling.delete(state);
+  }
+}
+
+async function reconcilePass(state: PropertyManagerState): Promise<void> {
+  // Status calls are independent of one another (each is a describe on a different task), so ask for them together, a few
+  // at a time, rather than one after the other: on the AWS CLI each costs seconds, and start-up waits on the sum.
+  type TaskNow = Awaited<ReturnType<NonNullable<typeof state.runtime.status>>>;
+  type Polled = { s: TaskNow } | { err: unknown };
+  const polled = new Map<string, Promise<Polled>>();
+  let inFlight = 0;
+  const waiting: Array<() => void> = [];
+  const limited = async (call: () => Promise<TaskNow>): Promise<Polled> => {
+    while (inFlight >= RECONCILE_STATUS_CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve));
+    inFlight++;
+    try {
+      return { s: await call() };
+    } catch (err) {
+      return { err };
+    } finally {
+      inFlight--;
+      waiting.shift()?.();
+    }
+  };
+  const toPoll = state.runs.list({ active: true }).filter((r) => r.state !== 'QUEUED' && !startsInFlight.has(r.runId) && state.runtime.status && r.taskHandle);
+  if (state.runtime.statuses && toPoll.length) {
+    // One batched describe for every active run (the ECS runtime asks for up to 100 tasks per AWS CLI call).
+    const batch: Promise<Map<string, TaskNow> | { err: unknown }> = state.runtime
+      .statuses(toPoll.map((r) => r.taskHandle!))
+      .catch((err: unknown) => ({ err }));
+    for (const r of toPoll) {
+      polled.set(
+        r.runId,
+        batch.then((got): Polled => {
+          if (!(got instanceof Map)) return got;
+          const s = got.get(r.taskHandle!);
+          return s ? { s } : { err: new Error('no status in the batched describe') };
+        }),
+      );
+    }
+  } else {
+    for (const r of toPoll) polled.set(r.runId, limited(() => state.runtime.status!(r.taskHandle!)));
+  }
   for (const run of state.runs.list({ active: true })) {
     if (run.state === 'QUEUED' || startsInFlight.has(run.runId)) continue;
     if (!state.runtime.status || !run.taskHandle) {
@@ -1004,7 +1058,9 @@ export async function reconcileRuns(state: PropertyManagerState): Promise<void> 
     // pass. Only a describe that answers without the task counts toward "task lost".
     let s: Awaited<ReturnType<NonNullable<typeof state.runtime.status>>>;
     try {
-      s = await state.runtime.status(run.taskHandle);
+      const got = await (polled.get(run.runId) ?? limited(() => state.runtime.status!(run.taskHandle!)));
+      if ('err' in got) throw got.err;
+      s = got.s;
     } catch (err) {
       console.warn(`[reconciler] status for run ${run.runId} failed; retrying next pass:`, err instanceof Error ? err.message.slice(0, 200) : err);
       continue;

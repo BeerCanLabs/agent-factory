@@ -1193,18 +1193,23 @@ describe('M5 Conformance: Model Subscriptions & Owner BYOM', { concurrency: fals
     assert.equal(cB1.body.choices[0].message.content, 'Agent B call unaffected');
 
     // Advance simulated clock past UTC midnight -> resets cap (SUBSCRIPTION_CAP_RESET)
-    clock += 24 * 3600_000 + 10_000;
-    // Trigger reset query / check
-    const midnightRes = await api('/api/v1/gatekeeper-egress/subscription-windows', 'GET', TOKENS.egress);
-    assert.equal(midnightRes.status, 200);
-    const capResetRows = state.ledger.query().filter((e: any) => e.action === 'SUBSCRIPTION_CAP_RESET' && e.agentId === 'dale-personal');
-    assert.equal(capResetRows.length >= 1, true, 'SUBSCRIPTION_CAP_RESET ledgered after midnight');
+    const savedClock = clock;
+    try {
+      clock += 24 * 3600_000 + 10_000;
+      // Trigger reset query / check
+      const midnightRes = await api('/api/v1/gatekeeper-egress/subscription-windows', 'GET', TOKENS.egress);
+      assert.equal(midnightRes.status, 200);
+      const capResetRows = state.ledger.query().filter((e: any) => e.action === 'SUBSCRIPTION_CAP_RESET' && e.agentId === 'dale-personal');
+      assert.equal(capResetRows.length >= 1, true, 'SUBSCRIPTION_CAP_RESET ledgered after midnight');
 
-    // Agent A can call the subscription model again
-    responsesReply = () => sseOk('Agent A works on new day', 10, 5);
-    const cA3 = await chat(tokA);
-    assert.equal(cA3.status, 200);
-    assert.equal(cA3.body.choices[0].message.content, 'Agent A works on new day');
+      // Agent A can call the subscription model again
+      responsesReply = () => sseOk('Agent A works on new day', 10, 5);
+      const cA3 = await chat(tokA);
+      assert.equal(cA3.status, 200);
+      assert.equal(cA3.body.choices[0].message.content, 'Agent A works on new day');
+    } finally {
+      clock = savedClock;
+    }
 
     // Clean up cap
     await api(`/api/v1/subscriptions/${daleConnId}`, 'PATCH', TOKENS.dale, { dailyTokenCap: null });

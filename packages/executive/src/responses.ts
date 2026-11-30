@@ -1,5 +1,5 @@
 import { SUBSCRIPTION_TEMPLATES, type SubscriptionErrorRecogniser, type SubscriptionTemplate } from '@beercanlabs/factory-contract';
-import { ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ToolCall } from './models.js';
+import { asText, modelCapabilities, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ToolCall } from './models.js';
 
 /**
  * The Responses API adapter for subscription models (DESIGN_AUTHORITY §6.9 M5(3), (6), (7)).
@@ -94,13 +94,25 @@ type ResponsesInput = Record<string, unknown>;
 export function toResponsesRequest(modelId: string, req: ChatRequest, vendor: SubscriptionTemplate['vendor']): Record<string, unknown> {
   const instructions: string[] = [];
   const input: ResponsesInput[] = [];
+  const vision = modelCapabilities(modelId).vision;
   for (const m of req.messages) {
     if (m.role === 'system') {
-      if (m.content) instructions.push(m.content);
+      const text = asText(m.content);
+      if (text) instructions.push(text);
     } else if (m.role === 'user') {
-      input.push({ role: 'user', content: [{ type: 'input_text', text: m.content }] });
+      const materialized = toProviderContent(m.content, vision);
+      if (typeof materialized === 'string') input.push({ role: 'user', content: [{ type: 'input_text', text: materialized }] });
+      else {
+        const parts: Array<Record<string, unknown>> = [];
+        for (const part of materialized) {
+          if (part.type === 'text' && part.text) parts.push({ type: 'input_text', text: part.text });
+          else if (part.type === 'image_url') parts.push({ type: 'input_image', image_url: part.image_url.url });
+        }
+        input.push({ role: 'user', content: parts });
+      }
     } else if (m.role === 'assistant') {
-      if (m.content) input.push({ role: 'assistant', content: [{ type: 'output_text', text: m.content }] });
+      const text = asText(m.content);
+      if (text) input.push({ role: 'assistant', content: [{ type: 'output_text', text }] });
       for (const tc of m.toolCalls ?? []) {
         input.push({ type: 'function_call', call_id: tc.id, name: tc.function.name, arguments: tc.function.arguments });
       }
@@ -157,11 +169,19 @@ type ResponsesObject = {
 
 export function fromResponses(r: ResponsesObject, fallbackText = ''): ChatResult {
   let content = '';
+  const reasoningParts: string[] = [];
   const toolCalls: ToolCall[] = [];
   for (const item of r.output ?? []) {
     if (item.type === 'message' && Array.isArray(item.content)) {
       for (const part of item.content as Array<{ type?: unknown; text?: unknown }>) {
         if ((part.type === 'output_text' || part.type === 'text') && typeof part.text === 'string') content += part.text;
+      }
+    } else if (item.type === 'reasoning') {
+      const summary = (item as { summary?: Array<{ text?: unknown }> }).summary;
+      if (Array.isArray(summary)) {
+        for (const part of summary) {
+          if (typeof part?.text === 'string' && part.text) reasoningParts.push(part.text);
+        }
       }
     } else if (item.type === 'function_call' && typeof item.name === 'string') {
       toolCalls.push({
@@ -176,8 +196,10 @@ export function fromResponses(r: ResponsesObject, fallbackText = ''): ChatResult
   const finishReason = toolCalls.length > 0 ? 'tool_calls' : reason === 'max_output_tokens' ? 'length' : reason === 'content_filter' ? 'content_filter' : 'stop';
   const inTok = r.usage?.input_tokens;
   const outTok = r.usage?.output_tokens;
+  const reasoning = reasoningParts.join('\n') || undefined;
   return {
     content,
+    ...(reasoning ? { reasoning } : {}),
     finishReason,
     usage: typeof inTok === 'number' && typeof outTok === 'number' ? { input: inTok, output: outTok } : null,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),

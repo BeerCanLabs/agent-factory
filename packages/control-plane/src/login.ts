@@ -356,6 +356,7 @@ export function sameOrigin(state: FactoryState, req: http.IncomingMessage): bool
   const allowed = new Set<string>();
   if (state.publicBaseUrl) allowed.add(safeOrigin(state.publicBaseUrl) ?? '');
   if (state.loginBaseUrl) allowed.add(safeOrigin(state.loginBaseUrl) ?? '');
+  for (const o of state.loginAllowedOrigins ?? []) allowed.add(o);
   if (req.headers.host) for (const p of ['https', 'http']) allowed.add(`${p}://${req.headers.host}`);
   return allowed.has(String(origin));
 }
@@ -448,7 +449,34 @@ export function emailVerified(idp: string, info: { email_verified?: unknown }): 
   return idp === 'cloudflare' && info.email_verified === undefined;
 }
 
-const callbackUrl = (state: FactoryState, idp: string) => `${loginBase(state)!.replace(/\/$/, '')}/api/v1/auth/${idp}/callback`;
+/** FACTORY_LOGIN_ALLOWED_ORIGINS: comma-separated `https://host` origins; anything else is dropped. */
+export function parseLoginAllowedOrigins(raw: string | undefined): string[] {
+  const out: string[] = [];
+  for (const part of (raw ?? '').split(',')) {
+    const o = safeOrigin(part.trim());
+    if (o && o.startsWith('https://') && !out.includes(o)) out.push(o);
+  }
+  return out;
+}
+
+/**
+ * The origin a sign-in started on, if it is one of the factory's own login hosts (FACTORY_LOGIN_BASE_URL plus
+ * FACTORY_LOGIN_ALLOWED_ORIGINS), else the configured login base. The console puts the browser's host in x-forwarded-host.
+ * The OAuth state cookie is host-only, so the IdP must send the browser back to the host it left, or the callback
+ * arrives without its cookie and fails (the factory. -> factory-dashboard. sign-in bug, 29 Nov 2026).
+ */
+export function loginOrigin(state: FactoryState, req: http.IncomingMessage): string {
+  const base = loginBase(state)!.replace(/\/$/, '');
+  const fwd = String(req.headers['x-forwarded-host'] ?? '').split(',')[0]!.trim().toLowerCase();
+  const host = fwd || String(req.headers.host ?? '').trim().toLowerCase();
+  if (!host || !/^[a-z0-9.-]+(:[0-9]+)?$/.test(host)) return base;
+  const candidate = safeOrigin(`https://${host}`);
+  const allowed = new Set<string>([safeOrigin(base) ?? '']);
+  for (const o of state.loginAllowedOrigins ?? []) allowed.add(o);
+  return candidate && allowed.has(candidate) ? candidate : base;
+}
+
+const callbackUrl = (state: FactoryState, req: http.IncomingMessage, idp: string) => `${loginOrigin(state, req)}/api/v1/auth/${idp}/callback`;
 
 function ledger(state: FactoryState, action: 'SIGN_IN' | 'SIGN_OUT', email: string, idp: string): void {
   state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action, actor: `oidc:${email}`, subject: `idp:${idp}` });
@@ -492,7 +520,7 @@ export async function handleLoginRoutes(state: FactoryState, req: http.IncomingM
   const start = path.match(/^\/api\/v1\/auth\/([^/]+)\/start$/);
   if (start && req.method === 'GET') {
     const q = new URL(req.url ?? '/', 'http://x').searchParams;
-    return beginSignIn(state, res, start[1], cliLoginOf(q), q.get('oauth_req') ?? undefined);
+    return beginSignIn(state, req, res, start[1], cliLoginOf(q), q.get('oauth_req') ?? undefined);
   }
   const cb = path.match(/^\/api\/v1\/auth\/([^/]+)\/callback$/);
   if (cb && req.method === 'GET') return finishSignIn(state, req, res, cb[1]);
@@ -508,14 +536,14 @@ async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: str
   return { p, ep };
 }
 
-async function beginSignIn(state: FactoryState, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string): Promise<boolean> {
+async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string): Promise<boolean> {
   const r = await resolveIdp(state, res, id);
   if (!r) return true;
   const { p, ep } = r;
   {
     const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq);
     const u = new URL(ep.authorize);
-    u.search = new URLSearchParams({ response_type: 'code', client_id: p.clientId, redirect_uri: callbackUrl(state, p.id), scope: ep.scope, state: st, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
+    u.search = new URLSearchParams({ response_type: 'code', client_id: p.clientId, redirect_uri: callbackUrl(state, req, p.id), scope: ep.scope, state: st, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     res.writeHead(302, { location: u.toString(), 'cache-control': 'no-store', 'set-cookie': `${STATE_COOKIE}=${st}; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=${STATE_TTL_MS / 1000}` });
     res.end();
     return true;
@@ -539,7 +567,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     secret = b.ok ? b.env[p.clientSecretRef] : undefined;
     if (!secret) return json(res, 503, { error: 'idp_secret_missing' }), true;
   }
-  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl(state, p.id), client_id: p.clientId, code_verifier: verifier });
+  const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl(state, req, p.id), client_id: p.clientId, code_verifier: verifier });
   if (secret) form.set('client_secret', secret);
   const tok = await fetcher(state)(ep.token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: form.toString() }).catch(() => undefined);
   const access = tok?.ok ? ((await tok.json()) as { access_token?: string }).access_token : undefined;

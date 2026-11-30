@@ -1,7 +1,15 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import type http from 'node:http';
-import { allowedIssuerOrigins, buildAsMetadata, resolveAsIssuer } from './as-discovery.js';
+import { loadAsKeySet } from '@beercanlabs/factory-auth';
+import {
+  EPHEMERAL_AS_KEY_WARNING,
+  allowedIssuerOrigins,
+  buildAsMetadata,
+  logAsKeyStartupNotice,
+  resolveAsIssuer,
+} from './as-discovery.js';
 
 function req(host: string, proto = 'https'): http.IncomingMessage {
   return { headers: { host, 'x-forwarded-proto': proto } } as http.IncomingMessage;
@@ -40,5 +48,41 @@ describe('resolveAsIssuer and AS metadata (front-door Phase 1 Slice 1)', () => {
     assert.deepEqual(meta.id_token_signing_alg_values_supported, ['ES256']);
     assert.deepEqual(meta.subject_types_supported, ['public']);
     assert.deepEqual(meta.code_challenge_methods_supported, ['S256']);
+  });
+
+  it('logAsKeyStartupNotice logs error without duplicate warning in prod, warning only outside prod, and nothing when durable', async () => {
+    const ephemeral = await loadAsKeySet({ allowEphemeral: true });
+
+    const prodCalls: { warns: string[]; errors: string[] } = { warns: [], errors: [] };
+    logAsKeyStartupNotice(
+      { FACTORY_SECRETS_AWS_PREFIX: 'factory/prod/' },
+      ephemeral,
+      { warn: (m) => prodCalls.warns.push(m), error: (m) => prodCalls.errors.push(m) },
+    );
+    assert.equal(prodCalls.warns.length, 0);
+    assert.equal(prodCalls.errors.length, 1);
+    assert.match(prodCalls.errors[0]!, /^\[control-plane\] FACTORY_AS_SIGNING_KEY is unset in prod/);
+    assert.match(prodCalls.errors[0]!, /Set FACTORY_AS_SIGNING_KEY_SECRET to FACTORY_AS_SIGNING_KEY\./);
+
+    const devCalls: { warns: string[]; errors: string[] } = { warns: [], errors: [] };
+    logAsKeyStartupNotice(
+      { FACTORY_SECRETS_AWS_PREFIX: 'factory/dev/' },
+      ephemeral,
+      { warn: (m) => devCalls.warns.push(m), error: (m) => devCalls.errors.push(m) },
+    );
+    assert.deepEqual(devCalls.warns, [EPHEMERAL_AS_KEY_WARNING]);
+    assert.equal(devCalls.errors.length, 0);
+
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const durable = await loadAsKeySet({ currentMaterial: pem, currentKid: 'durable' });
+    const durableCalls: { warns: string[]; errors: string[] } = { warns: [], errors: [] };
+    logAsKeyStartupNotice(
+      { FACTORY_SECRETS_AWS_PREFIX: 'factory/prod/' },
+      durable,
+      { warn: (m) => durableCalls.warns.push(m), error: (m) => durableCalls.errors.push(m) },
+    );
+    assert.equal(durableCalls.warns.length, 0);
+    assert.equal(durableCalls.errors.length, 0);
   });
 });

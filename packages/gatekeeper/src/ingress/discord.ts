@@ -1,6 +1,29 @@
 import { Client, GatewayIntentBits, Partials, Events, ActivityType } from 'discord.js';
 import type { DiscordClient, Conversation, Presence, AgentActivity } from './index.js';
-import { wakeRefusedText, unauthorizedCallerText } from './wake.js';
+import { wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
+import {
+  TYPING_MIN_GAP_MS,
+  applyActivityToStats,
+  emptyRunStats,
+  formatSummary,
+  isBackgroundTrigger,
+  isInternalActivity,
+  isMessagingActivity,
+  isModelActivity,
+  renderProgressText,
+  type ProgressStats,
+  type RunStatsCounters,
+} from './progress.js';
+
+/**
+ * The Discord adapter's part of the shared wake path (wake.ts): the provider it speaks for, and who wrote, as Discord
+ * verified it (the message author's id). Everything else a wake needs is the same for every head.
+ */
+export const DISCORD_PROVIDER = 'discord';
+
+export function discordRequester(msg: unknown): WakeRequester | undefined {
+  return wakeRequester(DISCORD_PROVIDER, (msg as { authorId?: unknown } | undefined)?.authorId);
+}
 
 interface StandbySession {
   messageId: string;
@@ -9,17 +32,6 @@ interface StandbySession {
   warnTimer: NodeJS.Timeout;
   failTimer: NodeJS.Timeout;
 }
-
-interface ProgressStats {
-  startedAt: number;
-  thoughtMs: number;
-  toolCallsCount: number;
-  inputTokens: number;
-  outputTokens: number;
-  recentLines: string[];
-}
-
-type RunStatsCounters = Omit<ProgressStats, 'startedAt'>;
 
 interface ActiveTurnSession {
   channelId: string;
@@ -41,16 +53,9 @@ interface ActiveTurnSession {
   editTimer?: NodeJS.Timeout;
   lastEditAt: number;
   dirty: boolean;
-}
-
-function emptyRunStats(): RunStatsCounters {
-  return {
-    thoughtMs: 0,
-    toolCallsCount: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    recentLines: [],
-  };
+  finalized?: boolean;
+  finalizeFailed?: boolean;
+  postingProgress?: boolean;
 }
 
 export type DiscordClientOptions = {
@@ -62,96 +67,8 @@ export type DiscordClientOptions = {
   progressMessage?: boolean;
 };
 
-function isModelActivity(activity: { model?: string; route?: string }): boolean {
-  return Boolean(activity.model || activity.route?.startsWith('model') || activity.route === 'models');
-}
-
-function isMessagingActivity(activity: { route?: string }): boolean {
-  return Boolean(activity.route === 'discord' || activity.route?.startsWith('discord-'));
-}
-
-function isInternalActivity(activity: { route?: string }): boolean {
-  return Boolean(activity.route === 'control-plane' || activity.route === 'auth');
-}
-
-function isBackgroundTrigger(trigger?: string): boolean {
-  return trigger === 'schedule' || trigger === 'cron' || trigger === 'smoke';
-}
-
-function applyActivityToStats(
-  stats: RunStatsCounters,
-  activity: AgentActivity,
-  isModel: boolean,
-  isMessaging: boolean,
-  isInternal: boolean,
-  isTool: boolean,
-): void {
-  if (activity.kind === 'call.end') {
-    if (isModel) {
-      stats.thoughtMs += activity.durationMs ?? 0;
-      stats.inputTokens += activity.inputTokens ?? 0;
-      stats.outputTokens += activity.outputTokens ?? 0;
-    } else if (isTool) {
-      stats.toolCallsCount += 1;
-    }
-  }
-
-  if (!isMessaging && !isInternal) {
-    const label = routeLabel(activity.route, activity.model);
-    if (activity.kind === 'call.start') {
-      stats.recentLines.push(`${label}…`);
-    } else if (activity.kind === 'call.end') {
-      const outcomeSymbol =
-        activity.outcome === 'error' || activity.outcome === 'timeout' || (activity.status !== undefined && activity.status >= 400)
-          ? '⚠️'
-          : '✓';
-      const durStr = activity.durationMs !== undefined ? ` ${formatDuration(activity.durationMs)}` : '';
-      const finishedLine = `${label} ${outcomeSymbol}${durStr}`.trim();
-      const lastIdx = stats.recentLines.map((l) => l.replace(/…$/, '')).lastIndexOf(label);
-      if (lastIdx !== -1) {
-        stats.recentLines[lastIdx] = finishedLine;
-      } else {
-        stats.recentLines.push(finishedLine);
-      }
-    }
-  }
-}
-
-function formatDuration(ms?: number): string {
-  if (ms === undefined) return '';
-  const s = ms / 1000.0;
-  return s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${Math.round(s % 60)}s`;
-}
-
-function routeLabel(route?: string, model?: string): string {
-  if (model || route?.startsWith('model') || route === 'models') {
-    return model ? `🧠 ${model}` : '🧠 Thinking';
-  }
-  if (!route) return '🔧 tool';
-  if (route.startsWith('proxy-')) return `🌐 ${route.slice(6)}`;
-  return `🔧 ${route}`;
-}
-
-function formatSummary(stats: ProgressStats, failed = false): string {
-  const prefix = failed ? '⚠️' : '✓';
-  const hasModelActivity = stats.thoughtMs > 0 || stats.inputTokens > 0 || stats.outputTokens > 0;
-  if (!hasModelActivity && stats.toolCallsCount === 0) {
-    const elapsed = Date.now() - stats.startedAt;
-    return `${prefix} Done in ${formatDuration(elapsed)}`;
-  }
-  const thoughtDuration = formatDuration(stats.thoughtMs > 0 ? stats.thoughtMs : (Date.now() - stats.startedAt));
-  const toolStr = `${stats.toolCallsCount} tool${stats.toolCallsCount === 1 ? '' : 's'}`;
-  const inputTokensStr = stats.inputTokens.toLocaleString();
-  const outputTokensStr = stats.outputTokens.toLocaleString();
-  return `${prefix} Thought for ${thoughtDuration}, called ${toolStr}, spent ${inputTokensStr} input tokens and ${outputTokensStr} output tokens`;
-}
-
 function renderProgressContent(turn: ActiveTurnSession): string {
-  const lines = ['⏳ Working…'];
-  for (const line of turn.stats.recentLines.slice(-5)) {
-    lines.push(line);
-  }
-  return lines.join('\n');
+  return renderProgressText(turn.stats.recentLines);
 }
 
 async function safeSend(channel: any, content: string, replyToId?: string): Promise<any> {
@@ -175,26 +92,47 @@ async function safeSend(channel: any, content: string, replyToId?: string): Prom
   }
 }
 
-async function safeEdit(msg: any, channel: any, content: string, msgId?: string): Promise<void> {
-  try {
-    if (msg && typeof msg.edit === 'function') {
-      await msg.edit(content);
-      return;
-    }
-    const id = msgId || msg?.id;
-    if (id && channel?.messages && typeof channel.messages.fetch === 'function') {
-      const fetched = await channel.messages.fetch(id);
-      if (fetched && typeof fetched.edit === 'function') {
-        await fetched.edit(content);
-      }
-    }
-  } catch (err) {
-    console.warn('[gatekeeper-ingress] Failed to edit progress message:', err);
-  }
+const EDIT_RETRY_DELAYS_MS = [200, 400];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Typing is re-sent on activity only when the last pulse is older than this. */
-const TYPING_MIN_GAP_MS = 4000;
+async function editOnce(msg: any, channel: any, content: string, msgId?: string): Promise<boolean> {
+  if (msg && typeof msg.edit === 'function') {
+    await msg.edit(content);
+    return true;
+  }
+  const id = msgId || msg?.id;
+  if (id && channel?.messages && typeof channel.messages.fetch === 'function') {
+    const fetched = await channel.messages.fetch(id);
+    if (fetched && typeof fetched.edit === 'function') {
+      await fetched.edit(content);
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Edit a progress message, retrying transient Discord API failures. Returns whether the edit landed. */
+async function safeEdit(msg: any, channel: any, content: string, msgId?: string): Promise<boolean> {
+  const attempts = [0, ...EDIT_RETRY_DELAYS_MS];
+  let lastErr: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    if (attempts[i] > 0) await sleep(attempts[i]);
+    try {
+      if (await editOnce(msg, channel, content, msgId)) return true;
+      return false;
+    } catch (err) {
+      lastErr = err;
+      console.warn('[gatekeeper-ingress] Failed to edit progress message:', err);
+    }
+  }
+  console.warn('[gatekeeper-ingress] Exhausted retries editing progress message:', lastErr);
+  return false;
+}
+
+/** Editing a Discord message takes the instance or fetches by id; typing/thinking helpers are shared in `./progress.js`. */
 
 export function createDiscordClient(
   client: Client = new Client({
@@ -244,6 +182,41 @@ export function createDiscordClient(
     activeTurns.delete(channelId);
   }
 
+  /**
+   * #676: every turn must leave a final status on the in-channel progress message
+   * (success summary, error, or timeout). A late "Working…" edit cannot overwrite it.
+   */
+  async function finalizeTurn(channelId: string, failed = false): Promise<void> {
+    const turn = activeTurns.get(channelId);
+    if (!turn) return;
+    if (turn.finalized) {
+      clearActiveTurn(channelId);
+      resetIdlePresence();
+      return;
+    }
+    turn.finalized = true;
+    turn.finalizeFailed = failed;
+    if (turn.editTimer) {
+      clearTimeout(turn.editTimer);
+      turn.editTimer = undefined;
+    }
+    // Close the turn and clear the bot status before awaiting Discord, so a reply with
+    // no progress message still resets presence synchronously (#676, existing tests).
+    const msg = turn.progressMessage;
+    const msgId = turn.progressMessageId;
+    const channel = turn.channel;
+    const summary = formatSummary(turn.stats, failed);
+    const hasIndicator = Boolean(msg || msgId);
+    clearActiveTurn(channelId);
+    resetIdlePresence();
+    if (hasIndicator) {
+      const ok = await safeEdit(msg, channel, summary, msgId);
+      if (!ok) {
+        console.warn(`[gatekeeper-ingress] Could not finalize progress message in channel ${channelId}`);
+      }
+    }
+  }
+
   function pulseTyping(turn: ActiveTurnSession) {
     turn.lastTypingAt = Date.now();
     void turn.channel.sendTyping().catch(() => {});
@@ -260,19 +233,19 @@ export function createDiscordClient(
     const effectiveLeaseMs = turn.queuedWake ? Math.max(turnLeaseMs, 180_000) : turnLeaseMs;
     if (Date.now() - turn.lastActivityAt > effectiveLeaseMs) {
       console.log(`[gatekeeper-ingress] Turn lease expired for channel ${channelId}, going silent.`);
-      if (turn.progressMessage || turn.progressMessageId) {
-        const summary = formatSummary(turn.stats, true);
-        void safeEdit(turn.progressMessage, turn.channel, summary, turn.progressMessageId);
-      }
-      clearActiveTurn(channelId);
-      resetIdlePresence();
+      void finalizeTurn(channelId, true).then(() => resetIdlePresence());
       return;
     }
     pulseTyping(turn);
   }
 
   async function startActiveTurn(channelId: string, channel: any, userMessageId?: string) {
-    clearActiveTurn(channelId);
+    const prior = activeTurns.get(channelId);
+    if (prior && !prior.finalized) {
+      await finalizeTurn(channelId, false);
+    } else {
+      clearActiveTurn(channelId);
+    }
     const now = Date.now();
     const stats: ProgressStats = {
       startedAt: now,
@@ -298,6 +271,7 @@ export function createDiscordClient(
       turn.progressMessageId = standby.messageId;
       turn.progressMessage = standby.message;
     } else if (opts.progressMessage !== false && typeof channel.send === 'function') {
+      turn.postingProgress = true;
       try {
         const sent = await safeSend(channel, '⏳ Working…', userMessageId);
         if (sent) {
@@ -306,6 +280,8 @@ export function createDiscordClient(
         }
       } catch (err) {
         console.warn('[gatekeeper-ingress] Could not post progress message:', err);
+      } finally {
+        turn.postingProgress = false;
       }
     }
   }
@@ -318,60 +294,74 @@ export function createDiscordClient(
     const waitMs = Math.max(0, turn.lastEditAt + 1000 - now);
     turn.editTimer = setTimeout(async () => {
       turn.editTimer = undefined;
-      if (!turn.dirty) return;
+      if (turn.finalized || !turn.dirty) return;
       turn.dirty = false;
       turn.lastEditAt = Date.now();
       const content = renderProgressContent(turn);
       await safeEdit(turn.progressMessage, turn.channel, content, turn.progressMessageId);
+      // #676: a late Working… write must not land after the final status.
+      if (turn.finalized && (turn.progressMessage || turn.progressMessageId)) {
+        await safeEdit(
+          turn.progressMessage,
+          turn.channel,
+          formatSummary(turn.stats, turn.finalizeFailed === true),
+          turn.progressMessageId,
+        );
+      }
     }, waitMs);
   }
 
-  client.on(Events.MessageCreate, async (message) => {
-    // If it's a message from this bot
-    if (message.author.id === client.user?.id) {
-      const session = standbySessions.get(message.channelId);
-      const turn = activeTurns.get(message.channelId);
+  function isOwnIndicator(message: { id: string; channelId: string }): boolean {
+    const session = standbySessions.get(message.channelId);
+    const turn = activeTurns.get(message.channelId);
+    if (session && message.id === session.messageId) return true;
+    if (turn && turn.progressMessageId && message.id === turn.progressMessageId) return true;
+    if (turn?.postingProgress) return true;
+    return false;
+  }
 
-      // If this message IS the standby message we just sent/edited, ignore it!
-      if (session && message.id === session.messageId) {
-        return;
+  /** Agent output in the channel (a new message or an edit) ends the turn with a final status. Empty content still counts. */
+  async function onBotMessage(message: { id: string; channelId: string; channel: any }): Promise<void> {
+    const turn = activeTurns.get(message.channelId);
+    if (isOwnIndicator(message)) {
+      // The Working… post may emit MessageCreate before startActiveTurn has stored the id.
+      if (turn?.postingProgress && !turn.progressMessageId) {
+        turn.progressMessageId = message.id;
+        turn.progressMessage = message;
       }
-      // If this message IS the progress message we sent, ignore it!
-      if (turn && turn.progressMessageId && message.id === turn.progressMessageId) {
-        return;
-      }
+      return;
+    }
 
-      // This is the real reply from the agent container!
+    const session = standbySessions.get(message.channelId);
+    if (turn) {
       if (session) {
         clearStandbySession(message.channelId);
         if (currentPresence === 'starting') {
           currentPresence = 'available';
         }
       }
-
-      if (turn) {
-        if (turn.editTimer) {
-          clearTimeout(turn.editTimer);
-          turn.editTimer = undefined;
-        }
-        const summary = formatSummary(turn.stats);
-        const targetMsg = turn.progressMessage || (session ? { id: session.messageId } : undefined);
-        const targetId = turn.progressMessageId || session?.messageId;
-        if (targetMsg || targetId) {
-          await safeEdit(targetMsg, turn.channel, summary, targetId);
-        }
-        clearActiveTurn(message.channelId);
-      } else if (session) {
-        try {
-          const standbyMsg = await message.channel.messages?.fetch(session.messageId);
-          if (standbyMsg) {
-            await standbyMsg.delete();
-          }
-        } catch {
-          // ignore delete errors (e.g. already deleted or missing perm)
-        }
+      await finalizeTurn(message.channelId, false);
+    } else if (session) {
+      clearStandbySession(message.channelId);
+      if (currentPresence === 'starting') {
+        currentPresence = 'available';
       }
-      resetIdlePresence();
+      try {
+        const standbyMsg = await message.channel.messages?.fetch(session.messageId);
+        if (standbyMsg) {
+          await standbyMsg.delete();
+        }
+      } catch {
+        // ignore delete errors (e.g. already deleted or missing perm)
+      }
+    }
+    resetIdlePresence();
+  }
+
+  client.on(Events.MessageCreate, async (message) => {
+    // If it's a message from this bot
+    if (message.author.id === client.user?.id) {
+      await onBotMessage(message);
       return;
     }
 
@@ -448,6 +438,8 @@ export function createDiscordClient(
             } catch (err) {
               console.warn('[gatekeeper-ingress] Failed to update failure standby message:', err);
             }
+            const turning = activeTurns.get(message.channelId);
+            if (turning) turning.finalized = true;
             clearStandbySession(message.channelId);
             clearActiveTurn(message.channelId);
             resetIdlePresence();
@@ -476,6 +468,18 @@ export function createDiscordClient(
         });
       }
     }
+  });
+
+  client.on(Events.MessageUpdate, async (_oldMessage, message) => {
+    if (message.partial) {
+      try {
+        message = await message.fetch();
+      } catch {
+        return;
+      }
+    }
+    if (message.author?.id !== client.user?.id) return;
+    await onBotMessage(message);
   });
 
   client.on(Events.ClientReady, () => {
@@ -582,6 +586,16 @@ export function createDiscordClient(
     },
     async refuseWake(channelId: string, window: string, kind: 'wake' | 'handoff' = 'wake') {
       const session = standbySessions.get(channelId);
+      const turn = activeTurns.get(channelId);
+      const indicatorId = turn?.progressMessageId || session?.messageId;
+      if (turn) {
+        turn.finalized = true;
+        turn.finalizeFailed = true;
+        if (turn.editTimer) {
+          clearTimeout(turn.editTimer);
+          turn.editTimer = undefined;
+        }
+      }
       clearStandbySession(channelId);
       clearActiveTurn(channelId);
       resetIdlePresence();
@@ -589,7 +603,7 @@ export function createDiscordClient(
       try {
         const channel = await client.channels.fetch(channelId);
         if (channel && 'send' in channel && 'messages' in channel) {
-          if (session) await (await channel.messages.fetch(session.messageId)).edit(text);
+          if (indicatorId) await (await channel.messages.fetch(indicatorId)).edit(text);
           else await channel.send(text);
         }
       } catch (err) {
@@ -613,11 +627,22 @@ export function createDiscordClient(
     },
     async refuseUnauthorized(channelId: string) {
       const session = standbySessions.get(channelId);
+      const turn = activeTurns.get(channelId);
+      const indicatorId = turn?.progressMessageId || session?.messageId;
+      const hadIndicator = Boolean(indicatorId);
+      if (turn) {
+        turn.finalized = true;
+        turn.finalizeFailed = true;
+        if (turn.editTimer) {
+          clearTimeout(turn.editTimer);
+          turn.editTimer = undefined;
+        }
+      }
       clearStandbySession(channelId);
       clearActiveTurn(channelId);
       resetIdlePresence();
       const last = recentUnauthorized.get(channelId);
-      if (last && Date.now() - last < 15_000 && !session) {
+      if (last && Date.now() - last < 15_000 && !hadIndicator) {
         return;
       }
       recentUnauthorized.set(channelId, Date.now());
@@ -625,7 +650,7 @@ export function createDiscordClient(
       try {
         const channel = await client.channels.fetch(channelId);
         if (channel && 'send' in channel && 'messages' in channel) {
-          if (session) await (await channel.messages.fetch(session.messageId)).edit(text);
+          if (indicatorId) await (await channel.messages.fetch(indicatorId)).edit(text);
           else await channel.send(text);
         }
       } catch (err) {
@@ -637,10 +662,11 @@ export function createDiscordClient(
       if (!client.isReady()) return;
       client.user?.setStatus(discordStatus(status));
       if (status === 'offline') {
-        for (const [channelId, turn] of activeTurns.entries()) {
+        for (const [channelId, turn] of [...activeTurns.entries()]) {
           // #345: preserve queued interactive wakes across transient offline presence notifications while a prior run tears down.
           if (turn.queuedWake) continue;
-          clearActiveTurn(channelId);
+          // #676: going idle must still leave a final status; clearing the turn used to leave "⏳ Working…" stuck.
+          await finalizeTurn(channelId, false);
         }
         if (activeTurns.size === 0) {
           client.user?.setPresence({ activities: [] });
@@ -651,11 +677,11 @@ export function createDiscordClient(
       handlers.push(handler);
     },
     async destroy() {
-      for (const channelId of standbySessions.keys()) {
+      for (const channelId of [...standbySessions.keys()]) {
         clearStandbySession(channelId);
       }
-      for (const channelId of activeTurns.keys()) {
-        clearActiveTurn(channelId);
+      for (const channelId of [...activeTurns.keys()]) {
+        await finalizeTurn(channelId, true);
       }
       await client.destroy();
     },

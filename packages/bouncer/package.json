@@ -13,11 +13,12 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsx --test src/approvals.test.ts src/wire.test.ts src/hold.test.ts src/decisions.test.ts src/privileges.test.ts src/roles.test.ts src/identity.test.ts src/principals.test.ts src/grants.test.ts src/keys.test.ts src/speak-as.test.ts"
+    "test": "tsx --test src/approvals.test.ts src/wire.test.ts src/hold.test.ts src/decisions.test.ts src/privileges.test.ts src/roles.test.ts src/identity.test.ts src/principals.test.ts src/grants.test.ts src/keys.test.ts src/speak-as.test.ts src/buzz-id.test.ts"
   },
   "dependencies": {
     "@beercanlabs/factory-auth": "0.1.0",
-    "@beercanlabs/factory-ledger": "0.1.0"
+    "@beercanlabs/factory-ledger": "0.1.0",
+    "@scure/base": "^2.4.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

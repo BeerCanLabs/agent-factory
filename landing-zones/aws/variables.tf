@@ -447,3 +447,63 @@ variable "factory_login_base_url" {
   type        = string
   default     = ""
 }
+
+variable "factory_login_allowed_origins" {
+  description = "Extra origins a sign-in may start and finish on, e.g. [\"https://factory.example.com\", \"https://auth.example.com\"]. A sign-in started on one of these (or on factory_login_base_url) sends the IdP back to the same host, so the host-only OAuth state cookie, the callback and the session share it. Register <origin>/api/v1/auth/<idp>/callback at every IdP. Empty: only factory_login_base_url."
+  type        = list(string)
+  default     = []
+}
+
+variable "buzz_relay_url" {
+  description = "WebSocket URL (ws:// or wss://) of the Buzz NIP-29 relay (GAP-304). Empty leaves the gatekeeper-ingress Buzz head sleeping."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.buzz_relay_url == "" || can(regex("^wss?://", var.buzz_relay_url))
+    error_message = "buzz_relay_url must be empty or a ws:// or wss:// URL."
+  }
+}
+
+variable "buzz_groups" {
+  description = "Comma-separated NIP-29 group IDs the gatekeeper-ingress Buzz head listens on. Empty keeps the Buzz head sleeping."
+  type        = string
+  default     = ""
+}
+
+variable "buzz_max_a2a_hops" {
+  description = "Maximum autonomous bot-to-bot A2A hop count enforced by gatekeeper-ingress arbitration and gatekeeper-egress Buzz publishing (non-negative integer)."
+  type        = number
+  default     = 6
+  validation {
+    condition     = var.buzz_max_a2a_hops >= 0 && floor(var.buzz_max_a2a_hops) == var.buzz_max_a2a_hops
+    error_message = "buzz_max_a2a_hops must be a non-negative integer."
+  }
+}
+
+variable "buzz_invite_code_secret_arn" {
+  description = "Optional AWS Secrets Manager ARN under factory/<env>/ for BUZZ_INVITE_CODE container secret injection on gatekeeper-ingress. Never store plaintext invite codes in git or Terraform state."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.buzz_invite_code_secret_arn == "" || can(regex("^arn:aws:secretsmanager:", var.buzz_invite_code_secret_arn))
+    error_message = "buzz_invite_code_secret_arn must be empty or an AWS Secrets Manager ARN."
+  }
+}
+
+# #723: 0.5 vCPU saturated under normal fleet load (the control plane does its AWS I/O through AWS CLI subprocesses).
+# Fargate pairs 1 vCPU with 2-8 GB.
+variable "control_plane_cpu" {
+  type        = number
+  default     = 1024
+  description = "Fargate CPU units for the control-plane task (1024 = 1 vCPU)."
+  validation {
+    condition     = contains([256, 512, 1024, 2048, 4096, 8192, 16384], var.control_plane_cpu)
+    error_message = "control_plane_cpu must be a Fargate CPU value: 256, 512, 1024, 2048, 4096, 8192 or 16384."
+  }
+}
+
+variable "control_plane_memory" {
+  type        = number
+  default     = 2048
+  description = "Memory (MiB) for the control-plane task; must be valid for control_plane_cpu on Fargate."
+}

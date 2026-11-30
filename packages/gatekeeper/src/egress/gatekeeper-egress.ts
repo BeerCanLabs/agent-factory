@@ -9,7 +9,7 @@ import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, offeredModels, resolveProviderSecret, usageFromJson, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
@@ -18,11 +18,13 @@ import { readOnlyVerdict } from './read-only.js';
 import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, parseBillingSecret, signBillingRequest } from './aws-billing.js';
 import { gcpBillingActionOf, gcpTokenCache, isGcpSaJwt, mintGcpAccessToken, parseServiceAccount } from './gcp-billing.js';
 import { ProgressCall, ProgressEmitter, type ProgressEvent, type ProgressOptions } from '@beercanlabs/factory-inspector';
+import { handleBuzzRoute } from './buzz.js';
+import type { BuzzExchange } from '../buzz-exchange.js';
 
 export type Route = {
   id: string;
   /** `models` is the factory model API (§6.9): no fixed upstream; the model catalog routes each call. */
-  kind: 'llm' | 'mcp' | 'http' | 'models';
+  kind: 'llm' | 'mcp' | 'http' | 'models' | 'buzz';
   provider?: Provider;
   upstream?: string;
   /**
@@ -272,6 +274,10 @@ export type GatekeeperEgressOptions = {
    * the Compose proof's mock). GAP-182: otherwise a key goes only to its built-in vendor host or its system's upstream.
    */
   trustedModelHosts?: readonly string[];
+  /** Buzz gatekeeper-side signing exchange (S1): required to serve `kind: 'buzz'` routes. */
+  buzzExchange?: BuzzExchange;
+  /** Maximum autonomous bot-to-bot A2A hop count accepted on `kind: 'buzz'` /publish (default DEFAULT_MAX_A2A_HOPS = 6). */
+  maxA2aHops?: number;
 };
 
 
@@ -357,7 +363,8 @@ function isHostAllowed(policy: Policy, routes: Map<string, Route>, destHost: str
     const r = routes.get(rId);
     // Connection routes are reachable only through the gatekeeper-egress's token injection, never as a raw tunnel host.
     // E3.1: neither are read-only routes; a raw tunnel would skip the read-only check.
-    if (r?.upstream && !r.connection && !r.readOnly) {
+    // E1/S1: neither are buzz routes; agents publish only via signed /publish and never get raw relay access.
+    if (r?.upstream && r.kind !== 'buzz' && !r.connection && !r.readOnly) {
       try {
         allowed.add(new URL(r.upstream).hostname);
       } catch {}
@@ -431,7 +438,7 @@ export function routeProblem(r: Route, system = false, allowHttp = false): strin
   if (r.maxContentChars !== undefined && !(Number.isInteger(r.maxContentChars) && r.maxContentChars > 0)) return 'maxContentChars must be a positive integer';
   if (r.readOnly !== undefined && typeof r.readOnly !== 'boolean') return 'readOnly must be a boolean';
   if (!system) return undefined;
-  if (r.kind !== 'http' && r.kind !== 'mcp') return `kind ${String(r.kind)} is not a system kind (model routes belong to the landing zone, E5)`;
+  if (r.kind !== 'http' && r.kind !== 'mcp' && r.kind !== 'buzz') return `kind ${String(r.kind)} is not a system kind (model routes belong to the landing zone, E5)`;
   if (typeof r.upstream !== 'string' || !(allowHttp ? /^https?:\/\/[^/]/ : /^https:\/\/[^/]/).test(r.upstream)) return 'upstream must be an https URL';
   if (MODEL_PROVIDER_HOST.test(new URL(r.upstream).hostname)) return 'upstream is a model provider (E5: model calls use provider routes)';
   return undefined;
@@ -1010,12 +1017,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   const githubAppHosts: Record<string, 'api' | 'git'> = opts.githubAppHosts ?? { 'api.github.com': 'api', 'github.com': 'git' };
-  const appCache = new Map<string, { token: string; expiresAtMs: number; org: string }>();
-  /** #501: one control-plane token request per agent and org at a time; concurrent calls of a run share it. */
-  const appPending = new Map<string, Promise<{ token: string; expiresAtMs: number; org: string } | undefined>>();
   /**
-   * #334: the agent's GitHub App key for this call, formatted like the route's credential, or undefined to fall back.
+   * #334, #506: the agent's GitHub App key for this call, formatted like the route's credential, or undefined to fall back.
    * A helper gets its parent's app key; read-only was already enforced before this, so it can still only read.
+   * Each call asks the control plane with this run's own runId. There is no shared request and no cached token.
    */
   async function githubAppCredential(route: Route, ctx: RunContext, rest: string, graphql?: { req: http.IncomingMessage; raw: Buffer }): Promise<{ header: string; org: string } | undefined> {
     if (!opts.control.githubAppToken) return undefined;
@@ -1023,35 +1028,22 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const org = githubOrgOf(route, rest, graphql);
     if (!org) return undefined;
     const agentId = ctx.helperOf ?? ctx.run.agentId;
-    const key = `${agentId}\u0000${org.toLowerCase()}`;
-    let hit = appCache.get(key);
-    if (!hit || hit.expiresAtMs - 60_000 <= Date.now()) {
-      let pending = appPending.get(key);
-      if (!pending) {
-        const t0 = Date.now();
-        // '*' (a GraphQL call with no org hint) asks without an org: the control plane uses the app's only chosen org.
-        pending = control.githubAppToken({ runId: ctx.run.runId, agentId, ...(org === '*' ? {} : { org }) })
-          .then((r) => {
-            if (!r.ok) {
-              // #501: a refusal used to be silent. 4xx refusals (no app, org not chosen) are routine; log the rest.
-              if (r.status >= 500) console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${r.status} ${r.error} after ${Date.now() - t0} ms; using the route credential`);
-              return undefined;
-            }
-            if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
-            const v = { token: r.accessToken, expiresAtMs: Date.parse(r.expiresAt) || Date.now() + 5 * 60_000, org: org === '*' ? r.org ?? org : org };
-            appCache.set(key, v);
-            return v;
-          })
-          .catch((err: unknown) => {
-            console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${err instanceof Error ? err.message : String(err)} after ${Date.now() - t0} ms; using the route credential`);
-            return undefined;
-          })
-          .finally(() => appPending.delete(key));
-        appPending.set(key, pending);
+    const t0 = Date.now();
+    let hit: { token: string; org: string };
+    try {
+      // '*' (a GraphQL call with no org hint) asks without an org: the control plane uses the app's only chosen org.
+      const r = await control.githubAppToken({ runId: ctx.run.runId, agentId, ...(org === '*' ? {} : { org }) });
+      if (!r.ok) {
+        // #501: a refusal used to be silent. 4xx refusals (no app, org not chosen) are routine; log the rest.
+        if (r.status >= 500) console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${r.status} ${r.error} after ${Date.now() - t0} ms; using the route credential`);
+        return undefined;
       }
-      hit = await pending;
+      if (r.accessToken.length >= 4) secretValues.add(r.accessToken);
+      hit = { token: r.accessToken, org: org === '*' ? r.org ?? org : org };
+    } catch (err: unknown) {
+      console.error(`[gatekeeper-egress] github app token ${route.id} for ${agentId}/${org}: ${err instanceof Error ? err.message : String(err)} after ${Date.now() - t0} ms; using the route credential`);
+      return undefined;
     }
-    if (!hit) return undefined;
     const host = new URL(route.upstream!).hostname.toLowerCase();
     // git over HTTPS takes Basic x-access-token:<key>; the REST API takes `token <key>`.
     const header = githubAppHosts[host] === 'git' ? `Basic ${Buffer.from(`x-access-token:${hit.token}`).toString('base64')}` : `token ${hit.token}`;
@@ -2494,6 +2486,79 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         }
       }
 
+      if (url.split('?')[0] === '/internal/model-probe' && req.method === 'POST') {
+        if (!opts.serviceToken) return send(res, 404, { error: 'not_found' });
+        const presented = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+        const a = Buffer.from(presented);
+        const b = Buffer.from(opts.serviceToken);
+        if (a.length !== b.length || !timingSafeEqual(a, b)) return send(res, 401, { error: 'unauthorized' });
+        const raw = await new Promise<Buffer>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          let n = 0;
+          req.on('data', (c: Buffer) => {
+            n += c.length;
+            if (n > 16 * 1024) reject(new Error('too_large'));
+            else chunks.push(c);
+          });
+          req.on('end', () => resolve(Buffer.concat(chunks)));
+          req.on('error', reject);
+        }).catch(() => undefined);
+        if (!raw) return send(res, 413, { error: 'body_too_large' });
+        const body = tryJson(raw) as { model?: unknown; kind?: unknown; max_tokens?: unknown; prompt?: unknown } | undefined;
+        const model = typeof body?.model === 'string' ? body.model.trim() : '';
+        if (!model) return send(res, 400, { error: 'invalid_request', message: 'model is required' });
+        if (body?.kind !== undefined && body.kind !== 'json' && body.kind !== 'long') {
+          return send(res, 400, { error: 'invalid_request', message: 'kind must be json or long' });
+        }
+        const kind = body?.kind === 'long' ? 'long' : 'json';
+        const caps = modelCapabilities(model);
+        if (caps.kind !== 'chat') return send(res, 400, { error: 'not_a_chat_model', message: `${model} is a ${caps.kind} generator, not a chat model` });
+        await ensureCatalog();
+        const entry = findModel(activeCatalog, model);
+        if (!entry) return send(res, 404, { error: 'unknown_model', message: `no admitted model "${model}"` });
+        const prompt =
+          typeof body?.prompt === 'string' && body.prompt.trim()
+            ? body.prompt
+            : kind === 'long'
+              ? LONG_PROBE_PROMPT
+              : JSON_PROBE_PROMPT;
+        const maxTokens = typeof body?.max_tokens === 'number' && Number.isFinite(body.max_tokens) ? Math.floor(body.max_tokens) : undefined;
+        const started = Date.now();
+        const done = await complete({
+          entry,
+          adapters: adaptersFor(entry),
+          body: {
+            model,
+            messages: [{ role: 'user', content: prompt }],
+            ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+            ...(kind === 'json' ? { response_format: { type: 'json_object' } } : {}),
+          },
+        });
+        if (!done.ok) {
+          if (done.kind === 'refused') return send(res, done.status, { error: done.code, detail: done.detail });
+          return send(res, done.error.status, { error: done.error.code, message: done.error.message });
+        }
+        return send(res, 200, {
+          ok: true,
+          model,
+          kind,
+          content: done.result.content,
+          ...(done.result.reasoning ? { reasoning: done.result.reasoning } : {}),
+          finishReason: done.result.finishReason,
+          usage: done.result.usage,
+          maxTokens: done.request.maxTokens,
+          capabilities: {
+            kind: caps.kind,
+            maxOutputTokens: caps.maxOutputTokens,
+            maxOutputTokensCap: caps.maxOutputTokensCap,
+            jsonMode: caps.jsonMode,
+            vision: caps.vision,
+            reasoning: caps.reasoning,
+          },
+          elapsedMs: Date.now() - started,
+        });
+      }
+
       if (url === '/healthz') {
         if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) {
           await ensureRoutes();
@@ -2665,6 +2730,23 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         }).held &&
         (await holdOrRelease(req, res, ctx, route, rest, raw))
       ) return;
+      // Agent-authored Buzz room posts act as `agent:<id>` under its own `npub`, not impersonating a human under E9.
+      if (route.kind === 'buzz') {
+        return await handleBuzzRoute({
+          req,
+          res,
+          ctx,
+          route,
+          rest,
+          raw,
+          buzzExchange: opts.buzzExchange,
+          maxA2aHops: opts.maxA2aHops,
+          allowHttpSystems: opts.allowHttpSystems === true,
+          deny,
+          ledger,
+          send,
+        });
+      }
       if (route.connection) return await handleConnection(req, res, ctx, route, rest, raw);
       // #334: the agent's own GitHub App key when it has one installed on the target org; else the route's credential.
       // GAP-256: a GraphQL call names its org in X-GitHub-Org (or its variables); a hint that is not an org name is refused.
@@ -2739,7 +2821,6 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (route.credential && !cred) return deny(res, ctx, route, 503, 'credential_unbound');
       const status = await forward(req, res, route, rest, raw, cred, undefined, undefined, appCred ? 'authorization' : undefined);
       if (app) ledger(ctx, route, { type: 'action', action: 'GITHUB_APP_KEY_USED', org: app.org });
-      if (status === 401 && appCred) for (const k of appCache.keys()) if (k.startsWith(`${ctx.helperOf ?? ctx.run.agentId}\u0000`)) appCache.delete(k);
       // AP3.2: a successful read consults the system; a write, or anything on the Discord route, does not.
       if (status >= 200 && status < 300 && isReadMethod(req.method) && !isDiscordRoute(route)) replies.sawDataRead(ctx.run.runId);
       ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });

@@ -1,0 +1,189 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { applyMaxTokens, modelCapabilities } from './capabilities.js';
+import { fromAnthropicMessages, fromConverse, openAiMessageContent, parseChatRequest, toAnthropicMessages, toConverse, toOpenAiMessages } from './models.js';
+
+describe('capability profile (tokens, JSON, vision, kind)', () => {
+  it('classifies policy chat models as chat with a default cap above the old 4096', () => {
+    const chat = [
+      'claude-haiku-5-5',
+      'claude-sonnet-5-5',
+      'deepseek-v3.2',
+      'minimax-m2.5',
+      'gpt-oss-20b',
+      'qwen3-coder-next',
+      'gemini-4-argon',
+      'grok-4.7-grok-sub',
+    ];
+    for (const id of chat) {
+      const caps = modelCapabilities(id);
+      assert.equal(caps.kind, 'chat', id);
+      assert.ok(caps.maxOutputTokens > 4096, id);
+      assert.ok(caps.maxOutputTokensCap >= caps.maxOutputTokens, id);
+    }
+  });
+
+  it('skips image and video generators', () => {
+    assert.equal(modelCapabilities('grok-imagine-image-2.0-grok-sub').kind, 'image');
+    assert.equal(modelCapabilities('gemini-3.1-flash-image-preview').kind, 'image');
+    assert.equal(modelCapabilities('grok-imagine-video-0.1').kind, 'video');
+  });
+
+  it('marks Claude and Gemini chat as vision, and Bedrock open models as not', () => {
+    assert.equal(modelCapabilities('claude-sonnet-5-5').vision, true);
+    assert.equal(modelCapabilities('gemini-4-argon').vision, true);
+    assert.equal(modelCapabilities('grok-4.7').vision, true);
+    assert.equal(modelCapabilities('deepseek-v3.2').vision, false);
+    assert.equal(modelCapabilities('gpt-oss-20b').vision, false);
+    assert.equal(modelCapabilities('qwen3-coder-next').vision, false);
+  });
+
+  it('chooses a JSON mode per family', () => {
+    assert.equal(modelCapabilities('grok-4.7-grok-sub').jsonMode, 'response_format');
+    assert.equal(modelCapabilities('gemini-4-argon').jsonMode, 'mime_type');
+    assert.equal(modelCapabilities('claude-haiku-5-5').jsonMode, 'prompt');
+    assert.equal(modelCapabilities('deepseek-v3.2').jsonMode, 'prompt');
+  });
+
+  it('fills a default max token cap and clamps a request that is too large', () => {
+    assert.equal(applyMaxTokens('claude-sonnet-5-5'), 16384);
+    assert.equal(applyMaxTokens('claude-sonnet-5-5', 64), 64);
+    assert.equal(applyMaxTokens('claude-sonnet-5-5', 1_000_000), modelCapabilities('claude-sonnet-5-5').maxOutputTokensCap);
+  });
+});
+
+describe('reasoning isolation in reply parsers', () => {
+  it('keeps Bedrock reasoningContent out of visible content', () => {
+    const got = fromConverse({
+      output: {
+        message: {
+          content: [{ reasoningContent: { reasoningText: { text: 'I will think' } } }, { text: 'Hello.' }],
+        },
+      },
+      stopReason: 'end_turn',
+      usage: { inputTokens: 3, outputTokens: 2 },
+    });
+    assert.equal(got.content, 'Hello.');
+    assert.equal(got.reasoning, 'I will think');
+  });
+
+  it('keeps Anthropic thinking blocks out of visible content', () => {
+    const got = fromAnthropicMessages({
+      content: [
+        { type: 'thinking', thinking: 'plan' },
+        { type: 'text', text: 'Answer.' },
+      ],
+      stop_reason: 'end_turn',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+    assert.equal(got.content, 'Answer.');
+    assert.equal(got.reasoning, 'plan');
+  });
+
+  it('joins OpenAI content arrays and isolates reasoning_content', () => {
+    const got = openAiMessageContent({
+      content: [
+        { type: 'text', text: 'Hello ' },
+        { type: 'text', text: 'Dale.' },
+      ],
+      reasoning_content: 'scratch',
+    });
+    assert.equal(got.content, 'Hello Dale.');
+    assert.equal(got.reasoning, 'scratch');
+  });
+
+  it('does not treat a Gemini thought part as visible (via thought: true on an OpenAI-style part)', () => {
+    const got = openAiMessageContent({
+      content: [
+        { type: 'text', text: 'hidden', thought: true },
+        { type: 'text', text: 'visible' },
+      ],
+    });
+    assert.equal(got.content, 'visible');
+    assert.equal(got.reasoning, 'hidden');
+  });
+});
+
+describe('image parts on the request path', () => {
+  it('parses a user image_url part instead of rejecting it', () => {
+    const parsed = parseChatRequest({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'look' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,QQ==' } },
+          ],
+        },
+      ],
+    });
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.ok(Array.isArray(parsed.req.messages[0].content));
+  });
+
+  it('sends image blocks to a vision Claude model and a text note to a non-vision model', () => {
+    const vision = toAnthropicMessages(
+      {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'look' },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,QQ==' } },
+            ],
+          },
+        ],
+      },
+      'claude-sonnet-5-5',
+    );
+    const content = (vision as { messages: Array<{ content: unknown }> }).messages[0].content;
+    assert.ok(Array.isArray(content));
+    assert.ok((content as Array<{ type: string }>).some((b) => b.type === 'image'));
+
+    const note = toConverse(
+      {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'look' },
+              { type: 'image_url', image_url: { url: 'data:image/png;base64,QQ==' } },
+            ],
+          },
+        ],
+      },
+      'deepseek-v3.2',
+    );
+    assert.deepEqual(note.messages[0].content, [{ text: 'look' }, { text: '[image attached]' }]);
+  });
+
+  it('sends OpenAI image_url parts only when the model is marked vision', () => {
+    const withImage = toOpenAiMessages(
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'look' },
+            { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+          ],
+        },
+      ],
+      { vision: true },
+    );
+    assert.ok(Array.isArray(withImage[0].content));
+    const noted = toOpenAiMessages(
+      [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'look' },
+            { type: 'image_url', image_url: { url: 'https://example.com/a.png' } },
+          ],
+        },
+      ],
+      { vision: false },
+    );
+    assert.equal(noted[0].content, 'look\n[image attached]');
+  });
+});

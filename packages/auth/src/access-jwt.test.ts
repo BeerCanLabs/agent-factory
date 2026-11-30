@@ -107,7 +107,11 @@ describe('RFC 9068 access tokens (front-door Phase 1 Slice 2)', () => {
     const keys = await keySet();
     const issued = await signAccessToken(keys, base);
     const [h, p, s] = issued.token.split('.');
-    const tampered = `${h}.${p}.${s!.slice(0, -2)}aa`;
+    // ES256 signatures are 64 bytes (86 base64url chars); the last char carries
+    // only 2 bits, so rewriting the suffix can decode to the same 64 bytes.
+    const raw = Buffer.from(s!, 'base64url');
+    raw[0] ^= 0xff;
+    const tampered = `${h}.${p}.${raw.toString('base64url')}`;
     assert.deepEqual(await verifyAccessToken(tampered, { keys, issuers: [ISSUER], audience: MCP }), { ok: false, reason: 'invalid' });
 
     const other = await keySet();
@@ -147,5 +151,25 @@ describe('RFC 9068 access tokens (front-door Phase 1 Slice 2)', () => {
       .sign(keys.current.privateKey);
     assert.equal(isFactoryAccessJwt(noTyp), false);
     assert.deepEqual(await verifyAccessToken(noTyp, { keys, issuers: [ISSUER], audience: MCP }), { ok: false, reason: 'invalid' });
+  });
+
+  it('accepts the Phase 3 issuer alias and rejects a kid that is not in the JWKS', async () => {
+    const keys = await keySet();
+    const alias = 'https://factory-dashboard.example.test';
+    const aliasApi = canonicalAccessResource(alias, 'api');
+    const issued = await signAccessToken(keys, { ...base, issuer: alias, audiences: [aliasApi], scope: 'agents:read' });
+    const ok = await verifyAccessToken(issued.token, {
+      keys,
+      issuers: [ISSUER, alias],
+      audience: [API, aliasApi],
+    });
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    if (ok.ok) assert.equal(ok.token.iss, alias);
+    const wrongIssuer = await verifyAccessToken(issued.token, { keys, issuers: [ISSUER], audience: [API, aliasApi] });
+    assert.equal(wrongIssuer.ok, false);
+
+    const retired = await keySet('retired-kid');
+    const staleKid = await signAccessToken(retired, { ...base, jti: 'retired' });
+    assert.deepEqual(await verifyAccessToken(staleKid.token, { keys, issuers: [ISSUER], audience: MCP }), { ok: false, reason: 'invalid' });
   });
 });

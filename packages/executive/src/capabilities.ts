@@ -1,0 +1,133 @@
+/**
+ * What a catalog model accepts and how the factory should talk to it: default and maximum
+ * output tokens, whether it has a native JSON mode, whether it accepts image parts, and
+ * whether its replies may include a reasoning/thinking block that must be isolated.
+ *
+ * Sampling and forced tool choice stay the GAP-171 / GAP-175 rules (see `modelCapabilities`).
+ */
+
+export type ModelKind = 'chat' | 'image' | 'video';
+export type JsonMode = 'response_format' | 'mime_type' | 'prompt' | 'none';
+
+export type ModelCapabilities = {
+  /** `temperature` / `top_p`. */
+  sampling: boolean;
+  /** Forced tool choice: OpenAI `required` or a named function (Anthropic `any` / `tool`). */
+  forcedToolChoice: boolean;
+  kind: ModelKind;
+  /** Used when the request omits `max_tokens`. */
+  maxOutputTokens: number;
+  /** The factory will not send a larger cap than this, even if the caller asks. */
+  maxOutputTokensCap: number;
+  jsonMode: JsonMode;
+  vision: boolean;
+  /** The provider may emit a reasoning/thinking block that must not leak into `content`. */
+  reasoning: boolean;
+};
+
+const DEFAULT_CHAT: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
+  kind: 'chat',
+  maxOutputTokens: 8192,
+  maxOutputTokensCap: 16384,
+  jsonMode: 'prompt',
+  vision: false,
+  reasoning: false,
+};
+
+const CHAT_16K: Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> = {
+  kind: 'chat',
+  maxOutputTokens: 16384,
+  maxOutputTokensCap: 65536,
+  jsonMode: 'prompt',
+  vision: false,
+  reasoning: false,
+};
+
+type PartialProfile = Partial<Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'>>;
+
+/** Friendly catalog names and common vendor ids. Longer / more specific keys first. */
+const BY_NAME: Array<{ test: RegExp; profile: PartialProfile }> = [
+  { test: /imagine-video|lyria|tts|transcribe|embedding|aqa\b/i, profile: { kind: 'video', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0 } },
+  { test: /imagine-image|flash-image|pro-image|image-quality|image-preview|nano-banana/i, profile: { kind: 'image', jsonMode: 'none', maxOutputTokens: 0, maxOutputTokensCap: 0 } },
+  // Claude on the Anthropic API (and leftover Bedrock/Vertex ids).
+  { test: /claude-(sonnet|opus|haiku|fable|mythos)/i, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: true, reasoning: true } },
+  // Gemini chat (not the image/video generators caught above).
+  { test: /gemini-4-argon|gemini-3\.8-flash(?!-)|gemini-3\.1-pro-preview(?!-)|gemini-3\.1-flash-lite(?!-image)|gemini-3-flash|gemini-2\.5-(flash|pro)(?!-image)|gemini-pro-latest|gemini-flash-latest|gemini-omni/i, profile: { ...CHAT_16K, jsonMode: 'mime_type', vision: true, reasoning: true } },
+  { test: /gemini-/i, profile: { ...CHAT_16K, jsonMode: 'mime_type', vision: true, reasoning: true } },
+  // xAI chat.
+  { test: /grok-4\.7|grok-4\.20|grok-4\.[3-6]|grok-4$/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true } },
+  { test: /grok-4\.20-0309-reasoning|grok-4\.20-multi-agent/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: true, reasoning: true } },
+  { test: /grok-build/, profile: { ...CHAT_16K, jsonMode: 'response_format', vision: false, reasoning: false } },
+  // Bedrock open models.
+  { test: /deepseek/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
+  { test: /minimax/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
+  { test: /kimi|moonshot/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
+  { test: /glm-5|zai\.glm/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
+  { test: /qwen/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: false } },
+  { test: /gpt-oss/, profile: { ...CHAT_16K, jsonMode: 'prompt', vision: false, reasoning: true } },
+];
+
+function kindAndIo(modelId: string): Omit<ModelCapabilities, 'sampling' | 'forcedToolChoice'> {
+  const id = modelId ?? '';
+  for (const row of BY_NAME) {
+    if (row.test.test(id)) return { ...DEFAULT_CHAT, ...row.profile };
+  }
+  return { ...DEFAULT_CHAT };
+}
+
+/**
+ * The capability profile for a model id (GAP-175 plus tokens, JSON, vision and reasoning).
+ * Non-Claude ids accept sampling and forced tool choice. For Claude, on direct (`claude-haiku-5-5`),
+ * Vertex (`claude-opus-4-5@20251101`) and Bedrock (`us.anthropic.claude-sonnet-4-5-20250929-v1:0`) ids:
+ * - sampling: Claude 4.6 and earlier; rejected (400) from Opus 4.7 on, including Haiku 5.5 and Fable / Mythos.
+ * - forced tool choice: rejected (400) by Opus 5.5, Sonnet 5.5, Fable 5.1 and Mythos 5.1; earlier models accept it.
+ * Any later or unrecognised Claude id is treated as accepting neither.
+ */
+export function modelCapabilities(modelId: string): ModelCapabilities {
+  const io = kindAndIo(modelId);
+  if (!/claude/.test(modelId)) return { ...io, sampling: true, forcedToolChoice: true };
+  const version = (major: string, minor?: string) => Number(major) * 100 + (minor === undefined ? 0 : Number(minor));
+  const current = /claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
+  if (current) {
+    const v = version(current[2], current[3]);
+    return {
+      ...io,
+      sampling: v <= 406,
+      // Haiku 5.5 still accepts forced tool choice; Opus and Sonnet stop at 5.5.
+      forcedToolChoice: current[1] === 'haiku' ? v <= 505 : v < 505,
+    };
+  }
+  const frontier = /claude-(?:fable|mythos)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
+  if (frontier) return { ...io, sampling: false, forcedToolChoice: version(frontier[1], frontier[2]) < 501 };
+  // Pre-4 naming: claude-3-5-sonnet, claude-2.1, claude-instant-1.2.
+  if (/claude-(?:instant|\d)/.test(modelId)) return { ...io, sampling: true, forcedToolChoice: true };
+  return { ...io, sampling: false, forcedToolChoice: false };
+}
+
+/** Whether a Claude model accepts `temperature`/`top_p` (GAP-171). Kept for callers; see `modelCapabilities`. */
+export function claudeAcceptsSampling(modelId: string): boolean {
+  return /claude/.test(modelId) && modelCapabilities(modelId).sampling;
+}
+
+/** Clamp or fill `maxTokens` for this model. */
+export function applyMaxTokens(modelId: string, requested?: number): number {
+  const caps = modelCapabilities(modelId);
+  if (caps.kind !== 'chat') return 0;
+  if (requested === undefined || !Number.isFinite(requested) || requested <= 0) return caps.maxOutputTokens;
+  return Math.min(Math.floor(requested), caps.maxOutputTokensCap);
+}
+
+export const JSON_PROBE_PROMPT =
+  'Reply with only a JSON object with keys ok (boolean true) and model (a short string naming the model you are). No markdown and no other text.';
+
+export const LONG_PROBE_PROMPT =
+  'Write a numbered list of 120 short unique facts about software testing, one fact per line. Do not stop early and do not add a preamble.';
+
+export const CONTINUE_PROMPT =
+  'Continue exactly from where you left off. Do not repeat what you already wrote. Do not add a preamble.';
+
+export const JSON_RETRY_PROMPT =
+  'Your previous reply was not valid JSON. Reply with only the JSON object, no markdown and no other text.';
+
+export const VISIBLE_ANSWER_PROMPT =
+  'Reply with the visible answer only. Do not include chain-of-thought or hidden reasoning.';

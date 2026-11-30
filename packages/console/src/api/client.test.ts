@@ -157,6 +157,52 @@ it('OAuth consents management: listOAuthConsents and revokeOAuthConsent', async 
   assert.equal(revoke.ok, true);
 });
 
+it('#653: listOAuthClients and updateOAuthClient use GET/PATCH /api/v1/oauth/clients without sending redirectUris or clientName', async () => {
+  const calls: { url: string; method?: string; body?: string }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), method: init?.method ?? 'GET', body: init?.body ? String(init.body) : undefined });
+    if (init?.method === 'PATCH') {
+      return new Response(
+        JSON.stringify({
+          client: {
+            clientId: 'mcpc_5244',
+            clientName: 'Cursor',
+            redirectUris: ['http://127.0.0.1:9999/callback'],
+            firstParty: true,
+            blocked: false,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        clients: [
+          {
+            clientId: 'mcpc_5244',
+            clientName: 'Cursor',
+            redirectUris: ['http://127.0.0.1:9999/callback'],
+            firstParty: false,
+            blocked: false,
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const list = await factoryApi.listOAuthClients();
+  assert.equal(calls[0].url, '/api/v1/oauth/clients');
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(list.clients[0].clientId, 'mcpc_5244');
+
+  const updated = await factoryApi.updateOAuthClient('mcpc_5244', { firstParty: true });
+  assert.equal(calls[1].url, '/api/v1/oauth/clients');
+  assert.equal(calls[1].method, 'PATCH');
+  assert.deepEqual(JSON.parse(calls[1].body!), { clientId: 'mcpc_5244', firstParty: true });
+  assert.equal(updated.client.firstParty, true);
+});
+
 it('#520: decideApproval sends capUsd when approving and leaves it off every other call', async () => {
   const calls: { url: string; body: string }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
@@ -179,4 +225,43 @@ it('#520: decideApproval sends capUsd when approving and leaves it off every oth
 
   await factoryApi.decideApproval('id 1', 'approve');
   assert.deepEqual(JSON.parse(calls[3].body), { decision: 'approve' });
+});
+
+it('S9: a stale grants header asks the console to reload whoami', async () => {
+  const events: string[] = [];
+  const urls: string[] = [];
+  const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
+  const previousWindow = (globalThis as { window?: { dispatchEvent: (event: Event) => void } }).window;
+  const previousFetch = globalThis.fetch;
+  (globalThis as { window?: { dispatchEvent: (event: Event) => void } }).window = {
+    dispatchEvent: (event: Event) => events.push(event.type),
+  };
+  try {
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ kinds: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'x-factory-grants-stale': '1' },
+      });
+    }) as typeof fetch;
+    await factoryApi.legacyCredentialUse();
+    assert.deepEqual(urls, ['/api/v1/auth/legacy-credentials']);
+    assert.deepEqual(events, ['factory-grants-stale']);
+
+    events.length = 0;
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ error: 'forbidden' }), {
+        status: 403,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    await factoryApi.legacyCredentialUse().catch(() => undefined);
+    assert.deepEqual(urls, ['/api/v1/auth/legacy-credentials', '/api/v1/auth/legacy-credentials']);
+    assert.deepEqual(events, ['factory-grants-stale']);
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (hadWindow) (globalThis as { window?: typeof previousWindow }).window = previousWindow;
+    else delete (globalThis as { window?: unknown }).window;
+  }
 });

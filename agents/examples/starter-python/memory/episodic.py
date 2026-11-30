@@ -181,12 +181,21 @@ def get_or_create_scheduled_session(
         if isinstance(schedule_name, str) and schedule_name.strip()
         else (f"Schedule: {schedule_id.strip()}" if isinstance(schedule_id, str) and schedule_id.strip() else "Scheduled runs")
     )
-    row = conn.execute(
-        "SELECT id, name FROM conversation_sessions WHERE id = ? AND user_id = ? LIMIT 1",
-        (session_id, user_id),
+    existing = conn.execute(
+        "SELECT id, user_id, name FROM conversation_sessions WHERE id = ? LIMIT 1",
+        (session_id,),
     ).fetchone()
-    if row:
-        return row[0], row[1] or clean_name
+    if existing:
+        if existing[1] == user_id:
+            return existing[0], existing[2] or clean_name
+        alt_digest = hashlib.sha256(f"{user_id}::{session_id}".encode("utf-8")).hexdigest()[:12]
+        session_id = f"s_sched_{alt_digest}"
+        row = conn.execute(
+            "SELECT id, name FROM conversation_sessions WHERE id = ? AND user_id = ? LIMIT 1",
+            (session_id, user_id),
+        ).fetchone()
+        if row:
+            return row[0], row[1] or clean_name
 
     now = datetime.now(timezone.utc).isoformat()
     conn.execute(
@@ -195,6 +204,135 @@ def get_or_create_scheduled_session(
     )
     conn.commit()
     return session_id, clean_name
+
+
+def adopt_legacy_actor_aliases(
+    conn: sqlite3.Connection,
+    canonical_user_id: str,
+    aliases: list[str] | tuple[str, ...],
+) -> int:
+    """Non-destructively re-key verified legacy actor sessions/turns into canonical `user:<id>` (GAP-307).
+
+    Never deletes turns (AM3). Re-keys `conversation_sessions`, `conversation_turns`, and
+    `conversation_fts` for each legacy alias (`cloudflare:...`, `oidc:...`, or alt `user:...`),
+    migrates scheduled turns into canonical `s_sched_*` sessions without colliding if the legacy
+    alias fires again, and consolidates multiple `is_active = 1` interactive sessions cleanly.
+    """
+    if not isinstance(canonical_user_id, str) or not canonical_user_id.startswith("user:"):
+        return 0
+    clean_aliases = []
+    seen = set()
+    for raw in aliases or ():
+        if not isinstance(raw, str):
+            continue
+        alias = raw.strip()
+        if (
+            not alias
+            or alias == canonical_user_id
+            or alias in seen
+            or not alias.startswith(("cloudflare:", "oidc:", "user:"))
+        ):
+            continue
+        seen.add(alias)
+        clean_aliases.append(alias)
+    if not clean_aliases:
+        return 0
+
+    adopted_turns = 0
+    changed_sessions = 0
+    with conn:
+        for alias in clean_aliases:
+            sched_moved = 0
+            sched_rows = conn.execute(
+                "SELECT id, name, channel_id, created_at, updated_at FROM conversation_sessions WHERE user_id = ? AND id LIKE 's_sched_%'",
+                (alias,),
+            ).fetchall()
+            for old_sched_id, sched_name, ch_id, created_at, updated_at in sched_rows:
+                has_turns = conn.execute(
+                    "SELECT 1 FROM conversation_turns WHERE session_id = ? AND user_id = ? LIMIT 1",
+                    (old_sched_id, alias),
+                ).fetchone()
+                if not has_turns:
+                    continue
+                canon_digest = hashlib.sha256(f"{canonical_user_id}:adopted:{old_sched_id}".encode("utf-8")).hexdigest()[:12]
+                canon_sched_id = f"s_sched_{canon_digest}"
+                conn.execute(
+                    "INSERT OR IGNORE INTO conversation_sessions (id, user_id, name, channel_id, created_at, updated_at, is_active) VALUES (?, ?, ?, ?, ?, ?, 0)",
+                    (canon_sched_id, canonical_user_id, sched_name, ch_id, created_at, updated_at),
+                )
+                conn.execute(
+                    "UPDATE conversation_sessions SET updated_at = MAX(updated_at, ?) WHERE id = ? AND user_id = ?",
+                    (updated_at, canon_sched_id, canonical_user_id),
+                )
+                cur_st = conn.execute(
+                    "UPDATE conversation_turns SET session_id = ?, user_id = ? WHERE session_id = ? AND user_id = ?",
+                    (canon_sched_id, canonical_user_id, old_sched_id, alias),
+                )
+                conn.execute(
+                    "UPDATE conversation_fts SET session_id = ?, user_id = ? WHERE session_id = ? AND user_id = ?",
+                    (canon_sched_id, canonical_user_id, old_sched_id, alias),
+                )
+                sched_moved += max(cur_st.rowcount, 0)
+
+            cur_s = conn.execute(
+                "UPDATE conversation_sessions SET user_id = ? WHERE user_id = ? AND id NOT LIKE 's_sched_%'",
+                (canonical_user_id, alias),
+            )
+            cur_t = conn.execute(
+                "UPDATE conversation_turns SET user_id = ? WHERE user_id = ?",
+                (canonical_user_id, alias),
+            )
+            s_count = max(cur_s.rowcount, 0)
+            t_count = max(cur_t.rowcount, 0)
+            if s_count > 0 or t_count > 0:
+                conn.execute(
+                    "UPDATE conversation_fts SET user_id = ? WHERE user_id = ?",
+                    (canonical_user_id, alias),
+                )
+            changed_sessions += s_count
+            adopted_turns += t_count + sched_moved
+
+        active_rows = conn.execute(
+            """
+            SELECT s.id, s.name, s.updated_at,
+                   (SELECT COUNT(*) FROM conversation_turns t WHERE t.session_id = s.id) AS turn_count
+            FROM conversation_sessions s
+            WHERE s.user_id = ? AND s.is_active = 1 AND s.id NOT LIKE 's_sched_%'
+            ORDER BY turn_count DESC, s.created_at ASC, s.id ASC
+            """,
+            (canonical_user_id,),
+        ).fetchall()
+        if len(active_rows) > 1:
+            primary_id, primary_name, _, _ = active_rows[0]
+            merged_name = primary_name if isinstance(primary_name, str) and primary_name.strip() else None
+            if not merged_name:
+                for row in active_rows[1:]:
+                    if isinstance(row[1], str) and row[1].strip():
+                        merged_name = row[1].strip()
+                        break
+            max_updated_at = max(str(r[2] or "") for r in active_rows)
+            for row in active_rows[1:]:
+                sec_id = row[0]
+                conn.execute(
+                    "UPDATE conversation_turns SET session_id = ? WHERE session_id = ? AND user_id = ?",
+                    (primary_id, sec_id, canonical_user_id),
+                )
+                conn.execute(
+                    "UPDATE conversation_fts SET session_id = ? WHERE session_id = ? AND user_id = ?",
+                    (primary_id, sec_id, canonical_user_id),
+                )
+                conn.execute(
+                    "UPDATE conversation_sessions SET is_active = 0, name = NULL WHERE id = ? AND user_id = ?",
+                    (sec_id, canonical_user_id),
+                )
+            conn.execute(
+                "UPDATE conversation_sessions SET name = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (merged_name, max_updated_at, primary_id, canonical_user_id),
+            )
+
+    if adopted_turns or changed_sessions or len(active_rows) > 1:
+        return adopted_turns
+    return 0
 
 
 def start_new_session(conn: sqlite3.Connection, user_id: str, name: str | None = None, channel_id: str | None = None) -> tuple[str, str]:
@@ -265,6 +403,7 @@ def list_sessions(conn: sqlite3.Connection, user_id: str, limit: int = 10) -> li
         LEFT JOIN conversation_turns t ON s.id = t.session_id
         WHERE s.user_id = ?
         GROUP BY s.id
+        HAVING COUNT(t.id) > 0 OR s.is_active = 1
         ORDER BY s.is_active DESC, s.updated_at DESC
         LIMIT ?
         """,
@@ -470,7 +609,7 @@ def recall_conversation(
     target_session_id = None
     if session_name:
         row = conn.execute(
-            "SELECT id FROM conversation_sessions WHERE user_id = ? AND (LOWER(name) = LOWER(?) OR id = ?) LIMIT 1",
+            "SELECT id FROM conversation_sessions WHERE user_id = ? AND (LOWER(name) = LOWER(?) OR id = ?) ORDER BY is_active DESC, updated_at DESC LIMIT 1",
             (user_id, session_name.strip(), session_name.strip()),
         ).fetchone()
         if row:

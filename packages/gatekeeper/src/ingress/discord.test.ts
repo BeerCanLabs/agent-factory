@@ -581,4 +581,271 @@ describe('gatekeeper-ingress discord client', () => {
       await discord.destroy();
     });
   });
+
+  describe('progress message finalization (#676)', () => {
+    function progressChannel(id = 'progress-msg-1') {
+      const sent: { id: string; content: string; edit: (c: string) => Promise<void> }[] = [];
+      const edits: string[] = [];
+      const channel = {
+        sendTyping: async () => {},
+        send: async (options: any) => {
+          const msg = {
+            id: `${id}-${sent.length + 1}`,
+            content: typeof options === 'string' ? options : options.content,
+            edit: async (c: string) => {
+              edits.push(c);
+              msg.content = c;
+            },
+          };
+          sent.push(msg);
+          return msg;
+        },
+      };
+      return { channel, sent, edits };
+    }
+
+    const botMsg = (channel: unknown, content: string, id = 'bot-reply-1') => ({
+      id,
+      channelId: 'ch1',
+      guildId: null,
+      author: { id: 'bot-id-123', bot: true },
+      channel,
+      content,
+    });
+
+    it('replaces Working… with the token summary when the agent goes idle without a reply', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      const { channel, sent } = progressChannel();
+      mockClient.emit(Events.MessageCreate, userMsg(channel));
+      await sleep(20);
+      await discord.recordActivity?.({
+        route: 'models',
+        model: 'haiku',
+        kind: 'call.end',
+        durationMs: 9400,
+        outcome: 'ok',
+        inputTokens: 22998,
+        outputTokens: 1101,
+      });
+      await discord.setPresence('offline');
+      assert.equal(
+        sent[0].content,
+        '✓ Thought for 9.4s, called 0 tools, spent 22,998 input tokens and 1,101 output tokens',
+      );
+      await discord.destroy();
+    });
+
+    it('finalizes on an empty-content bot reply', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      const { channel, sent } = progressChannel();
+      mockClient.emit(Events.MessageCreate, userMsg(channel));
+      await sleep(20);
+      await discord.recordActivity?.({
+        route: 'models',
+        model: 'haiku',
+        kind: 'call.end',
+        durationMs: 500,
+        inputTokens: 100,
+        outputTokens: 20,
+      });
+      mockClient.emit(Events.MessageCreate, botMsg(channel, ''));
+      await sleep(20);
+      assert.equal(
+        sent[0].content,
+        '✓ Thought for 0.5s, called 0 tools, spent 100 input tokens and 20 output tokens',
+      );
+      await discord.destroy();
+    });
+
+    it('finalizes when the agent edits an existing message instead of posting a new one', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      const { channel, sent } = progressChannel();
+      mockClient.emit(Events.MessageCreate, userMsg(channel));
+      await sleep(20);
+      await discord.recordActivity?.({
+        route: 'models',
+        model: 'haiku',
+        kind: 'call.end',
+        durationMs: 800,
+        inputTokens: 400,
+        outputTokens: 50,
+      });
+      const edited = botMsg(channel, 'updated answer', 'bot-edit-1');
+      mockClient.emit(Events.MessageUpdate, { ...edited, content: 'old' }, edited);
+      await sleep(20);
+      assert.equal(
+        sent[0].content,
+        '✓ Thought for 0.8s, called 0 tools, spent 400 input tokens and 50 output tokens',
+      );
+      await discord.destroy();
+    });
+
+    it('finalizes the previous Working… message when a follow-up turn starts', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      const { channel, sent } = progressChannel();
+      mockClient.emit(Events.MessageCreate, userMsg(channel, 'm1'));
+      await sleep(20);
+      await discord.recordActivity?.({
+        route: 'models',
+        model: 'haiku',
+        kind: 'call.end',
+        durationMs: 500,
+        inputTokens: 100,
+        outputTokens: 20,
+      });
+      mockClient.emit(Events.MessageCreate, userMsg(channel, 'm2'));
+      await sleep(20);
+      assert.equal(sent.length, 2, 'a new progress message is posted for the follow-up');
+      assert.equal(
+        sent[0].content,
+        '✓ Thought for 0.5s, called 0 tools, spent 100 input tokens and 20 output tokens',
+      );
+      assert.equal(sent[1].content, '⏳ Working…');
+      await discord.destroy();
+    });
+
+    it('does not let a late Working… edit overwrite the final summary', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+
+      let releaseEdit: () => void = () => {};
+      let startEdit: () => void = () => {};
+      const started = new Promise<void>((r) => {
+        startEdit = r;
+      });
+      const released = new Promise<void>((r) => {
+        releaseEdit = r;
+      });
+      let sentMessage: any = null;
+      const edits: string[] = [];
+      const channel = {
+        sendTyping: async () => {},
+        send: async (options: any) => {
+          sentMessage = {
+            id: 'progress-msg-race',
+            content: typeof options === 'string' ? options : options.content,
+            edit: async (c: string) => {
+              if (c.includes('⏳')) {
+                startEdit();
+                await released;
+              }
+              edits.push(c);
+              sentMessage.content = c;
+            },
+          };
+          return sentMessage;
+        },
+      };
+
+      mockClient.emit(Events.MessageCreate, userMsg(channel));
+      await sleep(20);
+      await discord.recordActivity?.({ route: 'tavily', kind: 'call.start' });
+      await started;
+      mockClient.emit(Events.MessageCreate, botMsg(channel, 'Here is the answer!'));
+      await sleep(20);
+      assert.match(sentMessage.content, /^✓ /);
+      releaseEdit();
+      await sleep(20);
+      assert.match(sentMessage.content, /^✓ /);
+      assert.equal(edits.at(-1)?.startsWith('✓'), true, `last edit must be the summary, got ${edits.at(-1)}`);
+      await discord.destroy();
+    });
+
+    it('retries a failed progress-message edit and then lands the summary', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      let attempts = 0;
+      let sentMessage: any = null;
+      const channel = {
+        sendTyping: async () => {},
+        send: async (options: any) => {
+          sentMessage = {
+            id: 'progress-msg-retry',
+            content: typeof options === 'string' ? options : options.content,
+            edit: async (c: string) => {
+              attempts++;
+              if (attempts < 3) throw new Error('rate limited');
+              sentMessage.content = c;
+            },
+          };
+          return sentMessage;
+        },
+      };
+      mockClient.emit(Events.MessageCreate, userMsg(channel));
+      await sleep(20);
+      await discord.recordActivity?.({
+        route: 'models',
+        model: 'haiku',
+        kind: 'call.end',
+        durationMs: 500,
+        inputTokens: 10,
+        outputTokens: 5,
+      });
+      mockClient.emit(Events.MessageCreate, botMsg(channel, 'done'));
+      await sleep(800);
+      assert.equal(attempts, 3);
+      assert.equal(
+        sentMessage.content,
+        '✓ Thought for 0.5s, called 0 tools, spent 10 input tokens and 5 output tokens',
+      );
+      await discord.destroy();
+    });
+
+    it('does not treat the Working… post itself as the agent reply', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      let sentMessage: any = null;
+      const channel = {
+        sendTyping: async () => {},
+        send: async (options: any) => {
+          const content = typeof options === 'string' ? options : options.content;
+          sentMessage = {
+            id: 'progress-msg-self',
+            content,
+            edit: async (c: string) => {
+              sentMessage.content = c;
+            },
+          };
+          mockClient.emit(Events.MessageCreate, {
+            id: 'progress-msg-self',
+            channelId: 'ch1',
+            guildId: null,
+            author: { id: 'bot-id-123', bot: true },
+            channel,
+            content,
+          });
+          return sentMessage;
+        },
+      };
+      mockClient.emit(Events.MessageCreate, userMsg(channel));
+      await sleep(20);
+      assert.equal(sentMessage.content, '⏳ Working…');
+      await discord.recordActivity?.({
+        route: 'models',
+        model: 'haiku',
+        kind: 'call.end',
+        durationMs: 500,
+        inputTokens: 100,
+        outputTokens: 20,
+      });
+      mockClient.emit(Events.MessageCreate, botMsg(channel, 'Hello!'));
+      await sleep(20);
+      assert.equal(
+        sentMessage.content,
+        '✓ Thought for 0.5s, called 0 tools, spent 100 input tokens and 20 output tokens',
+      );
+      await discord.destroy();
+    });
+  });
 });

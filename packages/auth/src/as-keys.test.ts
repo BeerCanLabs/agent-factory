@@ -7,6 +7,7 @@ import {
   generateEphemeralAsKey,
   loadAsKeySet,
   loadAsKeySetFromEnv,
+  missingDurableAsKeyError,
   parseIssuerAliases,
   publicJwksOf,
   type SecretReader,
@@ -162,5 +163,33 @@ describe('AS signing keys (front-door Phase 1 Slice 1)', () => {
       'https://factory-dashboard.example.com',
     ]);
     assert.deepEqual(parseIssuerAliases(undefined), []);
+  });
+
+  it('a durable key reloaded after restart keeps tokens signed before it valid, and prod without one is flagged', async () => {
+    const pem = pemPair();
+    const before = await loadAsKeySet({ currentMaterial: pem, currentKid: 'durable' });
+    const token = await new SignJWT({ sub: 'user:dale' })
+      .setProtectedHeader({ alg: 'ES256', typ: 'at+jwt', kid: before.current.kid })
+      .setIssuer('https://auth.example.test')
+      .setAudience('api')
+      .setExpirationTime('10m')
+      .sign(before.current.privateKey);
+    // Restart: a new process loads the same durable secret and publishes the same JWKS.
+    const after = await loadAsKeySet({ currentMaterial: pem, currentKid: 'durable' });
+    const jwk = publicJwksOf(after).keys[0]!;
+    const { payload } = await jwtVerify(token, await importJWK(jwk), {
+      issuer: 'https://auth.example.test',
+      audience: 'api',
+      algorithms: ['ES256'],
+    });
+    assert.equal(payload.sub, 'user:dale');
+    assert.equal(missingDurableAsKeyError({ FACTORY_SECRETS_AWS_PREFIX: 'factory/prod/' }, before), undefined);
+
+    const ephemeral = await loadAsKeySet({ allowEphemeral: true });
+    const prodError = missingDurableAsKeyError({ FACTORY_SECRETS_AWS_PREFIX: 'factory/prod/' }, ephemeral) ?? '';
+    assert.match(prodError, /FACTORY_AS_SIGNING_KEY is unset in prod/);
+    assert.match(prodError, /Set FACTORY_AS_SIGNING_KEY_SECRET to FACTORY_AS_SIGNING_KEY\./);
+    assert.equal(prodError.includes('factory/prod/FACTORY_AS_SIGNING_KEY'), false);
+    assert.equal(missingDurableAsKeyError({ FACTORY_SECRETS_AWS_PREFIX: 'factory/dev/' }, ephemeral), undefined);
   });
 });

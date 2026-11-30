@@ -52,6 +52,36 @@ export function connectedAppsIntro(): string {
   return 'Connected apps show the scopes you granted. First-party factory apps (Console, Garrison, Web Chat, and Connect) are marked First-party so they are not shown as third-party consoles. Revoking an app invalidates its tokens immediately. Legacy fk_ and fk_at_ keys stay listed above and keep working.';
 }
 
+export interface OAuthClientAdminRow {
+  clientId: string;
+  clientName: string;
+  redirectUris: string[];
+  firstParty: boolean;
+  blocked: boolean;
+}
+
+export function oauthClientsAdminIntro(): string {
+  return 'Registered OAuth 2.1 clients across the factory. Marking a client First-party skips the third-party consent screen while keeping its redirect URIs intact. Blocking a client rejects new grants and revokes its refresh tokens immediately.';
+}
+
+export function oauthClientToggleCopy(client: OAuthClientAdminRow): {
+  kindLabel: string;
+  firstPartyButton: string;
+  nextFirstParty: boolean;
+  blockButton: string;
+  nextBlocked: boolean;
+  redirectSummary: string;
+} {
+  return {
+    kindLabel: client.firstParty ? 'First-party' : 'Third-party',
+    firstPartyButton: client.firstParty ? 'Make third-party' : 'Make first-party',
+    nextFirstParty: !client.firstParty,
+    blockButton: client.blocked ? 'Unblock' : 'Block',
+    nextBlocked: !client.blocked,
+    redirectSummary: client.redirectUris.join(', '),
+  };
+}
+
 export function factoryIssuerInfo(
   origin: string,
   meta?: { issuer?: unknown; jwks_uri?: unknown } | null,

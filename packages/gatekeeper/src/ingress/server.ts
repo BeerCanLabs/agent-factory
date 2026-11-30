@@ -2,8 +2,10 @@ import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createGatekeeperIngress, type ApprovalAdapter, type ApprovalPrompt } from './index.js';
 import { createGatekeeperIngressHttp } from './http.js';
-import { createDiscordClient } from './discord.js';
-import { WakeRefusedError, UnauthorizedCallerError, wakeBody, wakeFailure } from './wake.js';
+import { createDiscordClient, discordRequester } from './discord.js';
+import { createWakePath } from './wake.js';
+import { buzzConfigFromEnv, createBuzzHead } from './buzz.js';
+import { createBuzzExchangeClient } from '../buzz-exchange.js';
 import { initialPresence } from './presence.js';
 import { installGracefulShutdown } from '../shutdown.js';
 
@@ -53,43 +55,28 @@ const approvals: ApprovalAdapter = {
   },
 };
 
+/** One wake path for every head: a second head calls this same path with its own requester, never a second wake service. */
+const wakePath = createWakePath({ factoryUrl: FACTORY_URL, token: FACTORY_TOKEN });
+
+/**
+ * TSK-387 / TSK-388: the Buzz head (NIP-29 group chat). `BUZZ_RELAY_URL` (ws/wss), `BUZZ_GROUPS` (comma-separated group ids),
+ * optional `BUZZ_INVITE_CODE` and `MAX_A2A_HOPS` configure it; unset, it is `sleeping` on /healthz and boot is unaffected.
+ * NIP-42 signing and sender links go through the control plane's exchange, so no nsec is ever in this process (S1);
+ * FACTORY_TOKEN must hold `gatekeeper-ingress`.
+ */
+const buzz = createBuzzHead({
+  ...buzzConfigFromEnv(),
+  exchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: FACTORY_TOKEN }),
+  wake: wakePath,
+});
+
 const door = createGatekeeperIngress({
   approvals,
   discordFactory: createDiscordClient,
   providers: providersFromEnv(),
-  wake: async (agentId, msg) => {
-    const res = await fetch(`${FACTORY_URL}/api/v1/agents/${encodeURIComponent(agentId)}/wake`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(FACTORY_TOKEN ? { Authorization: `Bearer ${FACTORY_TOKEN}` } : {}),
-      },
-      body: wakeBody(msg),
-    });
-    if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
-    const body = (await res.json().catch(() => ({}))) as { runId?: unknown };
-    return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
-  },
-  handoff: async (msg) => {
-    const res = await fetch(`${FACTORY_URL}/api/v1/agents/${encodeURIComponent(msg.agentId)}/conversation`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(FACTORY_TOKEN ? { Authorization: `Bearer ${FACTORY_TOKEN}` } : {}),
-      },
-      body: JSON.stringify({
-        input: msg,
-        ...(msg.authorId ? { requestedBy: { provider: 'discord', id: msg.authorId } } : {}),
-      }),
-    });
-    if (res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { runId?: unknown; woke?: unknown };
-      return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
-    }
-    const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
-    if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError) throw failure;
-    console.error(`[gatekeeper-ingress] handoff ${msg.agentId} ${res.status}`);
-  },
+  // Discord is the first adapter on the shared wake path: it only says who wrote.
+  wake: (agentId, msg) => wakePath.wake(agentId, msg, discordRequester(msg)),
+  handoff: (msg) => wakePath.handoff(msg.agentId, msg, discordRequester(msg)),
 });
 
 let isReconciling = false;
@@ -105,6 +92,7 @@ async function reconcileFromFactory() {
     const agents = (await res.json()) as Array<{
       id: string;
       name?: string;
+      role?: string;
       state?: string;
       liveRun?: boolean;
       triggers?: Array<{ type: string; secretRef?: string }>;
@@ -120,6 +108,7 @@ async function reconcileFromFactory() {
         })),
     );
     await door.reconcile(surfaces);
+    await buzz.reconcile(agents.map((a) => ({ agentId: a.id, name: a.name, about: a.role, presence: initialPresence(a) })));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[gatekeeper-ingress] reconcile: ${message}`);
@@ -128,12 +117,20 @@ async function reconcileFromFactory() {
   }
 }
 
-const server = createGatekeeperIngressHttp(door, presenceAuth);
+const server = createGatekeeperIngressHttp(door, presenceAuth, { buzz });
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[gatekeeper-ingress] idle mailbox on :${PORT} (no Discord app required to deploy)`);
 });
-installGracefulShutdown(server, { name: 'gatekeeper-ingress' });
+installGracefulShutdown(server, {
+  name: 'gatekeeper-ingress',
+  // Publish `offline` for hosted agents before exiting (bounded so a dead control plane never stalls ECS stop).
+  exit: (code) => {
+    void Promise.race([buzz.stop().catch(() => {}), new Promise<void>((r) => setTimeout(r, 2000))]).finally(() =>
+      process.exit(code),
+    );
+  },
+});
 
 async function pollReconcile() {
   try {

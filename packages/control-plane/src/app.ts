@@ -1,12 +1,11 @@
 import http from 'node:http';
 import { handleAuthMigration } from './auth-migration.js';
-import { apiKeyFromAuthorization, canonicalAccessResource, isFactoryAccessJwt, verifyAccessToken } from '@beercanlabs/factory-auth';
-import { BREAK_GLASS_OWNER, type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
+import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
+import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
 import {
   bearerAuthMethod,
   buildAuthRequestLogEntry,
   keyAuthMethod,
-  keyKindOf,
   principalAuthMethod,
   requestAccessJwt,
   requestAuthMethod,
@@ -98,7 +97,7 @@ import { handleSubscriptionWindows } from './subscription-windows.js';
 import { getSubscriptionCaps } from './subscription-caps.js';
 import { handleCredentials } from './credentials.js';
 import { githubAppSecretNames, handleGitHubAppSetup } from './github-app-setup.js';
-import { ownerApps } from './github-app-owners.js';
+import { deliveryOwner, ownerApp, ownerApps } from './github-app-owners.js';
 import { handleGitHubAppInstall } from './github-app-install.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
@@ -148,8 +147,12 @@ import {
 } from './mcp.js';
 export { handleMcp, handleAgentMcp, redactMcpResponse, SUPPORTED_MCP_PROTOCOL_VERSIONS } from './mcp.js';
 import { handleChannelApprovals } from './channel-approvals.js';
-import { handleMcpOAuthRoutes, mapOAuthScopeToKeyScopes, McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
-import { allowedIssuerOrigins, ensureAsKeys, handleAsDiscoveryRoutes } from './as-discovery.js';
+import { handleBuzz } from './buzz-routes.js';
+import { handleMcpOAuthRoutes, McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
+import { handleAsDiscoveryRoutes } from './as-discovery.js';
+import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
+import { verifyResourceRequest } from './resource-verifier.js';
+import type { LegacyCredentialUse } from './legacy-credential-use.js';
 export { McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
 import { CONDUCTOR_SKILL, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, conductorEventFor, conductorInput, opsEventFor } from './github-webhooks.js';
 import { handleSystems, type SystemsStore } from './systems.js';
@@ -157,10 +160,11 @@ import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { handleSpend, type Treasury } from './spend.js';
 import { sanitizeOutputWithProvenance } from './provenance.js';
 import { decisionDelivery, handleDecisionHolds, holdDecider, parseCapUsd } from './decision-holds.js';
-import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, type FleetStateStore } from './fleet-state.js';
+import { placementOfAgent, topologyOf } from './topology.js';
+import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetOpsState, wireDeployLockRelease, type FleetStateStore } from './fleet-state.js';
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
-import { formatModelDisplayLabel, isServiceTier, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
+import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
 import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
 /**
@@ -218,6 +222,8 @@ export type FactoryState = {
   revocations?: RevocationSet;
   /** Front-door Phase 0: one structured line per external request naming its verified sign-in method (no secrets). */
   authRequestLog?: (entry: AuthRequestLogEntry) => void;
+  /** Slice 5: counts of fk_, factory-token, oidc-bearer, and cloudflare-access use, fed by those log lines. */
+  legacyCredentialUse?: LegacyCredentialUse;
   /** S12: test seam for the IdP's token/userinfo/discovery calls; defaults to global fetch. */
   oauthFetch?: typeof fetch;
   /**
@@ -291,6 +297,8 @@ export type FactoryState = {
   publicBaseUrl?: string;
   /** S12: origin for sign-in callbacks when people browse a different host than publicBaseUrl (the console). */
   loginBaseUrl?: string;
+  /** Extra origins a sign-in may start and finish on (`https://factory.<domain>`, `https://auth.<domain>`), so the OAuth state cookie, the IdP callback and the session share the host people browse. Each must be registered at the IdP. */
+  loginAllowedOrigins?: string[];
   /** Front-door Phase 1: primary AS issuer (`https://auth.<domain>`). */
   asIssuer?: string;
   /** Front-door Phase 1: alias issuers (e.g. `https://factory-dashboard.<domain>`) until Phase 3. */
@@ -1748,8 +1756,9 @@ export async function identify(
   let method: AuthMethod | undefined = base ? (principalAuthMethod.get(base) ?? requestAuthMethod.get(req)) : undefined;
   const accessJwt = requestAccessJwt.get(req);
   if (!base && accessJwt) {
-    // D-5: the token's role and grant claims are hints. Live grants are loaded from the principal, and the token
-    // scope only narrows them (the same rule as an fk_ key). Slice 5 replaces this with the unified verifier.
+    // D-5: verifyResourceRequest already checked the JWT and intersected its scopes with live grants.
+    // Role and grant claims are not on this context. Load the principal again so a grant revoked
+    // between that check and this call is the one the Bouncer sees.
     const owner = await resolveVerifiedPrincipal(state, { actor: accessJwt.sub, roles: [], emailVerified: true }, false);
     base = { ...owner, keyId: accessJwt.sid, ...(accessJwt.scopes ? { keyScopes: structuredClone(accessJwt.scopes) } : {}) };
     method = 'access-jwt';
@@ -2087,6 +2096,8 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     mindPrefix: a.memoryPrefix ? `s3://beercanlabs-minds/${a.memoryPrefix}/` : `s3://beercanlabs-minds/${a.id}/`,
     sqliteSizeKb: (a as any).sqliteSizeKb ?? 0,
     model: pol?.currentModel !== undefined ? pol.currentModel : ((a as any).model ?? null),
+    /** #638: where this agent is in the Overworld, computed once here so heads render it and keep no rule table of their own. */
+    placement: placementOfAgent(a.id, a.state, activeR?.state),
   };
 }
 
@@ -2260,12 +2271,25 @@ function rememberConsoleTurn(state: FactoryState, turnId: string, agentId: strin
 }
 
 /**
- * AM2: where a turn's reply goes. A Discord message is answered in its channel; a person conversing directly is answered
+ * AM2: where a turn's reply goes. A Discord or Buzz message is answered in its channel; a person conversing directly is answered
  * in the console. Anything else (another ingress) names no address yet.
  */
-function replyAddress(isIngress: boolean, caller: AuthenticatedCaller | undefined, input: Record<string, unknown>): { channel: string; channelId?: string } | undefined {
+function replyAddress(
+  isIngress: boolean,
+  caller: AuthenticatedCaller | undefined,
+  input: Record<string, unknown>,
+): { channel: string; channelId?: string; threadId?: string; messageId?: string; hop?: number } | undefined {
   if (!isIngress) return { channel: 'console' };
   if (caller?.provider === 'discord' && typeof input.channelId === 'string' && /^\d{1,32}$/.test(input.channelId)) return { channel: 'discord', channelId: input.channelId };
+  if (caller?.provider === 'buzz' && typeof input.channelId === 'string' && /^[\w.'-]{1,128}$/.test(input.channelId)) {
+    return {
+      channel: 'buzz',
+      channelId: input.channelId,
+      ...(typeof input.threadId === 'string' && /^[0-9a-f]{64}$/i.test(input.threadId) ? { threadId: input.threadId.toLowerCase() } : {}),
+      ...(typeof input.messageId === 'string' && /^[0-9a-f]{64}$/i.test(input.messageId) ? { messageId: input.messageId.toLowerCase() } : {}),
+      ...(typeof input.hop === 'number' && Number.isInteger(input.hop) && input.hop >= 0 ? { hop: input.hop } : {}),
+    };
+  }
   return undefined;
 }
 
@@ -3512,6 +3536,8 @@ export function createFactoryServer(state: FactoryState): http.Server {
   wireSubscriptionRuntime(state);
   // #481: a helper's end wakes its parent agent (and the wakes a previous control plane owed are finished).
   wireHelperWakes(state);
+  // #487: a deploy whose holding run has ended releases its lock. Once here, and again only when a run ends. No timer.
+  wireDeployLockRelease(state);
   // #493: finish a fleet-resumed fan-out a previous control plane did not.
   void resumeFleetWakes(state).catch((err) => console.warn('[control-plane] could not resume fleet-resumed wakes:', err));
   // SK1: copy registered packages still only on the local volume into the configured store, then follow in-flight checks.
@@ -3522,7 +3548,7 @@ export function createFactoryServer(state: FactoryState): http.Server {
       ? startSubscriptionDiscoveryTimer(state, state.subscriptionDiscoveryIntervalMs)
       : undefined;
   const server = http.createServer(async (req, res) => {
-    if (state.authRequestLog) attachAuthRequestLog(state, req, res, state.authRequestLog);
+    if (state.authRequestLog || state.legacyCredentialUse) attachAuthRequestLog(state, req, res, state.authRequestLog);
     await dispatchControlPlaneHttp(state, req, res);
   });
   if (discoveryTimer) {
@@ -3541,15 +3567,17 @@ export function attachAuthRequestLog(
   state: FactoryState,
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  sink: (entry: AuthRequestLogEntry) => void,
+  sink?: (entry: AuthRequestLogEntry) => void,
 ): void {
   const startedAt = Date.now();
   res.once('finish', () => {
     try {
       const run = requestRun.get(req);
       const actor =
-        requestBasePrincipal.get(req)?.actor ?? requestApiKey.get(req)?.owner ?? requestLogActor.get(req) ?? (run ? `agent:${run.agentId}` : undefined);
-      sink(buildAuthRequestLogEntry(req, res.statusCode, startedAt, actor));
+        requestBasePrincipal.get(req)?.actor ?? requestApiKey.get(req)?.owner ?? requestAccessJwt.get(req)?.sub ?? requestLogActor.get(req) ?? (run ? `agent:${run.agentId}` : undefined);
+      const entry = buildAuthRequestLogEntry(req, res.statusCode, startedAt, actor);
+      state.legacyCredentialUse?.note(entry, state.ledger);
+      sink?.(entry);
     } catch {
       // Logging never breaks a request.
     }
@@ -3603,156 +3631,35 @@ async function route(state: FactoryState, req: http.IncomingMessage, res: http.S
 export const requestApiKey = new WeakMap<http.IncomingMessage, ApiKeyRecord>();
 
 /**
- * S5 / D23, front-door Slice 2: an `fk_` / `fk_at_` key, or a factory access JWT, on /api/v1 or /mcp is checked before
- * anything else, including body reads. An unknown, revoked or expired credential gets 401 here; a valid one is
- * remembered for identify(). Other bearers (static token, external OIDC, run token) pass through.
+ * Attribute an MCP request to its authenticated OAuth client id (verified JWT first, then verified API key),
+ * falling back to the unverified header or `'direct'` only when no verified client id is present.
  */
-export async function verifyApiKeyBeforeRouting(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> {
-  const path = (req.url ?? '/').split('?')[0];
-  const isMcp = path === '/mcp' || (path.startsWith('/mcp/') && !path.startsWith('/mcp/run'));
-  // S16: health and metrics take a machine key too, so probes can present one.
-  if (!(isMcp || path.startsWith('/api/v1/') || path === '/healthz' || path === '/' || path === '/metrics')) return true;
-  const plaintext = apiKeyFromAuthorization(req.headers.authorization);
-  if (plaintext === undefined) {
-    const bearer = bearerCredential(req.headers.authorization);
-    if (bearer && isFactoryAccessJwt(bearer)) return acceptFactoryAccessJwt(state, req, res, bearer, isMcp);
-    return true;
+export function extractMcpClientId(r: http.IncomingMessage): string {
+  const jwtClientId = requestAccessJwt.get(r)?.clientId;
+  if (jwtClientId) {
+    return jwtClientId;
   }
-  const rec = plaintext && state.keys ? state.keys.verify(plaintext) : undefined;
-  if (!rec) {
-    if (isMcp) {
-      const issuer = getOAuthIssuer(state, req);
-      res.setHeader('www-authenticate', `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource/mcp"`);
-    }
-    json(res, 401, { error: 'invalid_key', message: 'API key is unknown, revoked or expired' });
-    return false;
+  const apiKey = requestApiKey.get(r);
+  if (apiKey?.oauthClientId) {
+    return apiKey.oauthClientId;
   }
-
-  // Audience Binding (RFC 8707)
-  if (rec.audience) {
-    if (!isMcp) {
-      json(res, 401, { error: 'invalid_token_audience', message: 'Token audience does not permit direct API access' });
-      return false;
-    }
-    const issuer = getOAuthIssuer(state, req);
-    const canonicalMcp = `${issuer}/mcp`;
-    if (rec.audience !== canonicalMcp && !rec.audience.endsWith('/mcp')) {
-      json(res, 401, { error: 'invalid_token_audience', message: 'Token audience does not match this resource' });
-      return false;
-    }
+  if (apiKey?.deviceFamily?.startsWith('mcp:')) {
+    const fromFamily = apiKey.deviceFamily.slice(4).trim();
+    if (/^[a-zA-Z0-9._-]{1,64}$/.test(fromFamily)) return fromFamily;
   }
-
-  requestApiKey.set(req, rec);
-  requestKeyInfo.set(req, { keyId: rec.id, keyKind: keyKindOf(rec, BREAK_GLASS_OWNER), ...(rec.oauthClientId ? { oauthClientId: rec.oauthClientId } : {}) });
-  if (rec.owner === BREAK_GLASS_OWNER) {
-    // S6 (R11): every break-glass call is ledgered and raises the alert until the key is rotated.
-    state.ledger.append({
-      timestamp: new Date().toISOString(),
-      agentId: 'control-plane',
-      type: 'action',
-      action: 'BREAK_GLASS_USED',
-      actor: BREAK_GLASS_OWNER,
-      subject: `${req.method ?? 'GET'}:${path}`.slice(0, 200).replace(/[^A-Za-z0-9:._@+/-]/g, '_').replace(/^/, 'route:'),
-    });
-    void state.keys!.markUsed(rec.id).catch(() => undefined);
+  const fromHeader = r.headers['x-mcp-client-id'];
+  if (typeof fromHeader === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(fromHeader.trim())) {
+    return fromHeader.trim();
   }
-  return true;
-}
-
-function bearerCredential(authorization: string | undefined): string | undefined {
-  if (!authorization) return undefined;
-  const m = /^Bearer\s+(\S+)\s*$/.exec(authorization);
-  return m?.[1];
+  return 'direct';
 }
 
 /**
- * Accept one factory access JWT (RFC 9068) for this route's audience. Signature, issuer, expiry and `typ` are checked
- * against the Slice 1 key set. Slice 3: a `jti` or `sid` in the revocation set is dead, and a `sid` that names a
- * refresh family is dead when that family is revoked. Older tokens whose `sid` is still a key id use the anchor.
- * Role claims are not copied onto the principal.
+ * S5 / D-5: one resource-server verifier for `/api/v1/*` and `/mcp` (Slice 5, #566).
+ * Legacy `fk_` / `fk_at_` keys and factory access JWTs are checked here; the Bouncer decides the call.
  */
-async function acceptFactoryAccessJwt(
-  state: FactoryState,
-  req: http.IncomingMessage,
-  res: http.ServerResponse,
-  bearer: string,
-  isMcp: boolean,
-): Promise<boolean> {
-  const issuer = getOAuthIssuer(state, req);
-  const fail = (error: 'invalid_token' | 'invalid_token_audience', message: string): false => {
-    if (isMcp) {
-      res.setHeader('www-authenticate', `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource/mcp"`);
-    }
-    json(res, 401, { error, message });
-    return false;
-  };
-  const configured = allowedIssuerOrigins(state);
-  const verdict = await verifyAccessToken(bearer, {
-    keys: await ensureAsKeys(state),
-    issuers: configured.length > 0 ? configured : [issuer],
-    audience: canonicalAccessResource(issuer, isMcp ? 'mcp' : 'api'),
-  });
-  if (!verdict.ok) {
-    if (verdict.reason === 'audience') {
-      return fail(
-        'invalid_token_audience',
-        isMcp ? 'Token audience does not match this resource' : 'Token audience does not permit direct API access',
-      );
-    }
-    return fail('invalid_token', 'Access token is invalid or expired');
-  }
-  const token = verdict.token;
-  try {
-    await state.revocations?.reload();
-    await state.mcpOAuthStore?.reload();
-  } catch {
-    json(res, 503, { error: 'auth_store_unavailable', message: 'Sign-in state could not be read' });
-    return false;
-  }
-  if (state.revocations?.has(token.jti) || state.revocations?.has(token.sid)) {
-    return fail('invalid_token', 'Access token is invalid or expired');
-  }
-  const family = state.mcpOAuthStore?.liveFamily(token.sid);
-  const now = Date.now();
-  if (family) {
-    const anchor = family.keyId && state.keys?.healthy ? state.keys.get(family.keyId) : undefined;
-    if (
-      family.revoked ||
-      family.principalId !== token.sub ||
-      family.clientId !== token.clientId ||
-      (anchor &&
-        (anchor.revokedAt ||
-          (anchor.expiresAt !== null && !(Date.parse(anchor.expiresAt) > now)) ||
-          anchor.owner !== token.sub ||
-          (anchor.oauthClientId !== undefined && anchor.oauthClientId !== token.clientId)))
-    ) {
-      return fail('invalid_token', 'Access token is invalid or expired');
-    }
-  } else {
-    const anchor = state.keys?.healthy ? state.keys.get(token.sid) : undefined;
-    if (
-      !anchor ||
-      anchor.revokedAt ||
-      (anchor.expiresAt !== null && !(Date.parse(anchor.expiresAt) > now)) ||
-      anchor.owner !== token.sub ||
-      anchor.oauthClientId !== token.clientId
-    ) {
-      return fail('invalid_token', 'Access token is invalid or expired');
-    }
-  }
-  if (state.principals?.healthy && token.sub.startsWith('user:') && !state.principals.get(token.sub)) {
-    return fail('invalid_token', 'Access token is invalid or expired');
-  }
-  requestAccessJwt.set(req, {
-    sub: token.sub,
-    clientId: token.clientId,
-    sid: token.sid,
-    jti: token.jti,
-    ...(token.scope ? { scope: token.scope } : {}),
-    scopes: mapOAuthScopeToKeyScopes(token.scope),
-  });
-  requestKeyInfo.set(req, { keyId: token.sid, keyKind: 'oauth', oauthClientId: token.clientId });
-  return true;
+export async function verifyApiKeyBeforeRouting(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> {
+  return verifyResourceRequest(state, req, res);
 }
 
 async function routeInner(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse) {
@@ -3760,6 +3667,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   const started = Number(process.env.FACTORY_STARTED_AT ?? Date.now());
 
   if (await handleAsDiscoveryRoutes(state, req, res, path)) return;
+  if (await handleLegacyCredentialRoutes(state, req, res, path)) return;
   if (await handleMcpOAuthRoutes(state, req, res, path)) return;
   if (await handleAccountSessionRoutes(state, req, res, path)) return;
 
@@ -3814,6 +3722,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleRuntimeRoutes(state, req, res, path)) return;
   if (await handleAgentBundle(state, req, res, path)) return;
   if (path.startsWith('/api/v1/ingress/') && (await handleChannelApprovals(state, req, res, path))) return;
+  if ((path.startsWith('/api/v1/gatekeeper/buzz/') || path.endsWith('/buzz/provision')) && (await handleBuzz(state, req, res, path))) return;
   // GAP-259: decision holds an agent publishes, and one approval read by id.
   if ((path.includes('/holds/') || path.startsWith('/api/v1/approvals/')) && (await handleDecisionHolds(state, req, res, path))) return;
   // GAP-260: the fleet's go/stop state.
@@ -4155,6 +4064,17 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (viaApp && !delivery) {
       json(res, 400, { error: 'missing_delivery_id', message: 'a GitHub App delivery carries X-GitHub-Delivery' });
       return;
+    }
+    // #523 R2: after a migrate the original app can stay installed on the owner, so each event arrives through both
+    // apps. The owner's own app is the one that counts: a delivery verified by the original app for a repo whose owner
+    // has its own app starts nothing, and is ledgered as a duplicate (the original app is not that owner's app).
+    if (viaApp && viaOwner === undefined) {
+      const forOwner = deliveryOwner(input);
+      if (forOwner && ownerApp(state, agent.id, forOwner)) {
+        state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'WEBHOOK_DUPLICATE', actor: `webhook:${agent.id}`, ...(delivery ? { requestId: delivery } : {}) });
+        json(res, 200, { ok: true, ignored: true, duplicate: true, reason: `${forOwner} has its own GitHub App for this agent; the original app's delivery is a duplicate` });
+        return;
+      }
     }
     const adopted = (skill: string) => (agent.skillIds ?? []).includes(skill) || (state.configs?.current(agent.id)?.skills ?? []).some((sk) => sk.id === skill);
     const isConductor = adopted(CONDUCTOR_SKILL);
@@ -4521,6 +4441,17 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     });
     await settleRun(state, done);
     json(res, 200, done);
+    return;
+  }
+
+  // #638: the Overworld topology (buildings, state rules, stations) for any signed-in session; read-only, names no secrets.
+  if (path === '/api/v1/topology' && req.method === 'GET') {
+    const who = await identify(req, state);
+    if (!who.ok) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    json(res, 200, topologyOf());
     return;
   }
 
@@ -5227,6 +5158,69 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       templates: AI_PROVIDER_TEMPLATES,
     });
     return;
+  }
+
+  // Admin-only operator probe: talks to a catalog model through gatekeeper-egress complete() (no provider keys on the CP).
+  if (path === '/api/v1/models/probe' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'models.manage');
+    if (!principal) return;
+    const body = (await readJson(req)) as { model?: unknown; kind?: unknown; max_tokens?: unknown; prompt?: unknown };
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    if (!model) {
+      json(res, 400, { error: 'invalid_request', message: 'model is required' });
+      return;
+    }
+    const kind = body.kind === 'long' ? 'long' : 'json';
+    if (body.kind !== undefined && body.kind !== 'json' && body.kind !== 'long') {
+      json(res, 400, { error: 'invalid_request', message: 'kind must be json or long' });
+      return;
+    }
+    const caps = modelCapabilities(model);
+    if (caps.kind !== 'chat') {
+      json(res, 400, { error: 'not_a_chat_model', message: `${model} is a ${caps.kind} generator, not a chat model` });
+      return;
+    }
+    const catalog = state.modelStore ? state.modelStore.toEgressCatalog() : (state.modelCatalog ?? {});
+    if (!Object.hasOwn(catalog, model)) {
+      json(res, 404, { error: 'unknown_model', message: `no admitted model "${model}"` });
+      return;
+    }
+    const base = state.gatekeeperEgressUrl?.replace(/\/$/, '');
+    const token = state.gatekeeperEgressToken;
+    if (!base || !token) {
+      json(res, 503, { error: 'probe_unavailable', message: 'gatekeeper egress is not configured' });
+      return;
+    }
+    const maxTokens = typeof body.max_tokens === 'number' && Number.isFinite(body.max_tokens) ? Math.floor(body.max_tokens) : undefined;
+    const prompt = typeof body.prompt === 'string' && body.prompt.trim() ? body.prompt : undefined;
+    try {
+      const upstream = await fetch(`${base}/internal/model-probe`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model, kind, ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}), ...(prompt ? { prompt } : {}) }),
+        signal: AbortSignal.timeout(180_000),
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      state.ledger.append({
+        timestamp: new Date().toISOString(),
+        type: 'action',
+        action: 'MODEL_PROBE',
+        actor: principal.actor,
+        model,
+        kind,
+        status: upstream.status,
+      });
+      if (!upstream.ok) {
+        const status = upstream.status === 401 ? 502 : upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
+        json(res, status, payload.error ? payload : { error: 'probe_failed' });
+        return;
+      }
+      json(res, 200, payload);
+      return;
+    } catch {
+      json(res, 502, { error: 'probe_failed', message: 'model probe did not complete' });
+      return;
+    }
   }
 
   // Internal catalog endpoint with ETag for gatekeeper-egress sync (§6.9 M3, GAP-162, GAP-163)
@@ -5939,22 +5933,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const out = await decideApproval(state, decideMatch[1], b.decision, who.principal, b.notes, undefined, b.capUsd);
     json(res, out.status, out.body);
     return;
-  }
-
-  function extractMcpClientId(r: http.IncomingMessage): string {
-    const apiKey = requestApiKey.get(r);
-    if (apiKey?.oauthClientId) {
-      return apiKey.oauthClientId;
-    }
-    if (apiKey?.deviceFamily?.startsWith('mcp:')) {
-      const fromFamily = apiKey.deviceFamily.slice(4).trim();
-      if (/^[a-zA-Z0-9._-]{1,64}$/.test(fromFamily)) return fromFamily;
-    }
-    const fromHeader = r.headers['x-mcp-client-id'];
-    if (typeof fromHeader === 'string' && /^[a-zA-Z0-9._-]{1,64}$/.test(fromHeader.trim())) {
-      return fromHeader.trim();
-    }
-    return 'direct';
   }
 
   async function readMcpJsonRpcPayload(r: http.IncomingMessage, s: http.ServerResponse): Promise<Record<string, unknown> | null> {
@@ -6959,12 +6937,12 @@ function healthBody(state: FactoryState, started: number) {
 /**
  * S16 (D22): the private probe listener for ALB/ECS health checks. It answers GET /healthz with `{status:'ok'}` only and
  * 404 for everything else, so it leaks nothing even when reachable. Bind it to a port the security group opens only to
- * the load balancer.
+ * the load balancer. `isReady` (default: always) keeps it answering 503 `{status:'starting'}` until the factory serves.
  */
-export function createProbeServer(): http.Server {
+export function createProbeServer(isReady: () => boolean = () => true): http.Server {
   return http.createServer((req, res) => {
     const path = (req.url ?? '/').split('?')[0];
-    if (req.method === 'GET' && path === '/healthz') return json(res, 200, { status: 'ok' });
+    if (req.method === 'GET' && path === '/healthz') return isReady() ? json(res, 200, { status: 'ok' }) : json(res, 503, { status: 'starting' });
     return json(res, 404, { error: 'not_found' });
   });
 }
