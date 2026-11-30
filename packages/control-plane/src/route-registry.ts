@@ -1119,8 +1119,55 @@ const DiscordTokenBodySchema: JsonSchemaObject = jsonSchema.object({
   token: jsonSchema.string({ description: 'Discord bot token' }),
 }, { required: ['token'] });
 
+// #593 / GAP-315: every field handleGitHubAppSetup reads. github-app-start-schema.test.ts fails
+// when the handler reads a field this schema does not declare.
 const GitHubAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
-  replace: jsonSchema.boolean({ description: 'Whether to replace an existing GitHub App setup' }),
+  replace: jsonSchema.boolean({
+    description: 'Replace an existing GitHub App for this agent (and for owner, when owner is set). Without it, an app that is already stored is refused.',
+  }),
+  owner: {
+    ...jsonSchema.string({
+      description: 'GitHub org or user login that receives its own app. The agent\'s other apps stay. Stored lower-case. 1 to 39 characters: a letter or digit, then letters, digits, or hyphens.',
+      pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$',
+    }),
+    minLength: 1,
+    maxLength: 39,
+  },
+  ownerType: jsonSchema.string({
+    description: 'Whether owner is an organization or a personal account. One of org or user. Send it when GitHub cannot say.',
+    enum: ['org', 'user'],
+  }),
+  migrate: jsonSchema.boolean({
+    description: 'Give an owner the original app already serves its own app. Required for that owner; uninstall the original app from that owner afterwards.',
+  }),
+  name: {
+    ...jsonSchema.string({
+      description: 'GitHub App display name. 1 to 34 characters: a letter or digit, then letters, digits, spaces, and ( ) . _ -.',
+      pattern: '^[A-Za-z0-9][A-Za-z0-9 ()._-]{0,33}$',
+    }),
+    minLength: 1,
+    maxLength: 34,
+  },
+  org: {
+    ...jsonSchema.string({
+      description: 'Organization login for the original app when owner is omitted. 1 to 39 characters: a letter or digit, then letters, digits, or hyphens. Ignored when owner is set.',
+      pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$',
+    }),
+    minLength: 1,
+    maxLength: 39,
+  },
+  events: jsonSchema.boolean({
+    description: 'Subscribe the app to issue, pull request, and CI events and give it an active webhook.',
+  }),
+  projects: jsonSchema.boolean({
+    description: 'Grant organization Projects (write).',
+  }),
+  workflows: jsonSchema.boolean({
+    description: 'Subscribe to workflow_run and grant Actions (write) so the app can dispatch workflows.',
+  }),
+  ci: jsonSchema.boolean({
+    description: 'Grant checks and statuses (read) without subscribing to events.',
+  }),
 });
 
 const GitHubAppInstallationsBodySchema: JsonSchemaObject = jsonSchema.object({
