@@ -9,7 +9,7 @@ import { OverworldHttpError, type OverworldClient } from './client.js';
 import { buildingById } from './layout.js';
 import { applySnapshot, createWorld } from './movement.js';
 import { openBunksDialog, openHoldDialog } from './dialog.js';
-import { SCREEN } from './layout.js';
+import { RENDER_SCALE, SCREEN } from './layout.js';
 import { mountOverworld, type OverworldApprovalRecord } from './index.js';
 
 const topology = structuredClone(DEFAULT_TOPOLOGY);
@@ -141,8 +141,8 @@ describe('Overworld phone, accessibility, and empty compound (#624)', () => {
   it('shows a d-pad and A/B at 44px, walks, talks, and opens holds on a phone', () => {
     const h = mountPhone({ initialSnapshot: { topology, agents: [rec('higgins', 'sleeping', { name: 'Higgins' })] } });
     try {
-      assert.equal(h.canvas.width, SCREEN.width);
-      assert.equal(h.canvas.height, SCREEN.height);
+      assert.equal(h.canvas.width, SCREEN.width * RENDER_SCALE);
+      assert.equal(h.canvas.height, SCREEN.height * RENDER_SCALE);
       const cssW = Number.parseInt(h.canvas.style.width, 10);
       const cssH = Number.parseInt(h.canvas.style.height, 10);
       assert.ok(cssW <= phone.width && cssH <= phone.height - TOUCH_BAR_PX);
@@ -200,7 +200,7 @@ describe('Overworld phone, accessibility, and empty compound (#624)', () => {
     const h = mountPhone({ viewport: { width: 1280, height: 800 } });
     try {
       assert.equal(h.attr('data-overworld', 'touch')[0].style.display, 'none');
-      assert.equal(h.canvas.style.width, `${SCREEN.width * 4}px`);
+      assert.equal(h.canvas.style.width, `${SCREEN.width * RENDER_SCALE}px`);
     } finally { h.cleanup(); }
   });
 
