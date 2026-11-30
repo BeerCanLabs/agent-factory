@@ -602,6 +602,7 @@ The Cartridge model handles any autonomous agent workload. Here is how four prod
 * **Secrets:** `HASS_TOKEN`, `HASS_URL`, `DISCORD_BOT_TOKEN`.
 * **Toolbox:** Home Assistant REST/WebSocket API tool to inspect device states and inject automations.
 * **Filing Cabinet:** Persistent SQLite database in `/memory/family_patterns.db` recording time-stamped switch events. After 14 days of observing lights turned off between 10:30 PM and midnight, Rosie messages the family Discord proposing an automated routine.
+* **Live configuration:** Rosie runs as a configuration-only agent on the shared runtime. Her soul, roles, and skills are her factory agent config (`agentId: rosie`, archetype `team-member`, source `BeerCanLabs/agent-factory`). See [Where Rosie lives](./CREATING_AGENTS.md#rosie).
 
 ### Case Study 2: Higgins (Real Estate Operations Manager)
 * **Mission:** Manages weekly contact outreach for Stephanie's real estate business.

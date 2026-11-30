@@ -544,6 +544,21 @@ Conversion used to rewrite `repo` and `commit` onto the shared runtime and leave
 
 **Knowledge profile (separate repository).** `knowledge/agents/finley.md` is in [BeerCanLabs/knowledge](https://github.com/BeerCanLabs/knowledge), not this repo. `resource:` must not present the archived SM-finley repository as Chuck's live home. [BeerCanLabs/knowledge#13](https://github.com/BeerCanLabs/knowledge/pull/13) already retargets `resource:` at `BeerCanLabs/agent-factory` and labels the old cartridge as history. Merge that pull request; do not copy the profile into agent-factory.
 
+### Rosie
+
+Rosie (`agentId: rosie`) is a configuration-only agent on the shared runtime (`CF6`, `RT1`). In the live registry her source is `BeerCanLabs/agent-factory` (the pinned shared runtime) and her memory archetype is `team-member`. Her soul, roles, and skills are factory data in the configuration store. Read them here:
+
+| What | Where |
+| :--- | :--- |
+| Registry record (`createdFrom`, runtime pin, state) | `GET /api/v1/agents/rosie`, or the registry file `<FACTORY_REGISTRY_DIR>/rosie.json` |
+| Soul, roles, and memory archetype | `GET /api/v1/agents/rosie/settings` |
+| Adopted skills | `GET /api/v1/agents/rosie/skills` |
+| Versioned configuration (pinned source, skills, policy) | Registrar configuration store `<configDir>/rosie/current.json` (`packages/registrar/src/config-store.ts`) |
+
+Changes to her persona and roles go through `PUT /api/v1/agents/rosie/settings`. Skill adoption goes through `POST /api/v1/agents/rosie/skills`. Role work tracked in [#440](https://github.com/BeerCanLabs/agent-factory/issues/440) belongs in that factory config.
+
+`BeerCanLabs/SM-rosie` was archived on 2026-11-27. It is the historical cartridge. Her live configuration is the factory agent config in the table above.
+
 ---
 
 ## 6. Giving an Agent Its Own GitHub App and Discord Bot (`E5`, #291)

@@ -9,22 +9,22 @@ interface StudioViewProps {
 
 export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
   const permissions = usePermissions();
-  const [gitUrl, setGitUrl] = useState('https://github.com/dalesackrider/SM-rosie.git');
+  const [gitUrl, setGitUrl] = useState('https://github.com/example/my-agent.git');
   const [cartridgeYaml, setCartridgeYaml] = useState(`schemaVersion: "1.0"
-id: rosie
-name: "Rosie"
-role: "Engineering Assistant"
+id: my-agent
+name: "My Agent"
+role: "Example assistant"
 version: "1.0.0"
 
 runtime:
-  image: "123456789012.dkr.ecr.us-east-1.amazonaws.com/sm-rosie:latest"
+  image: "123456789012.dkr.ecr.us-east-1.amazonaws.com/my-agent:latest"
   cpu: 512
   memory: 1024
   warmDownSeconds: 300
 
 secrets:
   - ANTHROPIC_API_KEY
-  - ROSIE_DISCORD_BOT_TOKEN
+  - MY_AGENT_DISCORD_BOT_TOKEN
 
 egress:
   routes:
