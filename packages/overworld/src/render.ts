@@ -1,4 +1,5 @@
 /** Game Boy Color style painter for the compound (#620) and live topology-placed agents (#621, GAP-301 / TSK-382). */
+import { EMPTY_CTA, EMPTY_PROMPT } from './a11y.js';
 import { DIALOG_FRAME, DIALOG_ROW_RECTS, buildDialogView } from './dialog.js';
 import { BUILDINGS, PLAZA, SCREEN, SOLIDS, type Rect } from './layout.js';
 import { AGENT_SIZE, DALE_SIZE, type World, type WorldAgent } from './movement.js';
@@ -11,9 +12,6 @@ export type Painter = {
   fillRect(x: number, y: number, w: number, h: number): void;
   fillText(text: string, x: number, y: number): void;
 };
-
-export const EMPTY_PROMPT = 'The factory is quiet. No agents yet';
-export const EMPTY_CTA = 'Create an agent in Console';
 
 export const PALETTE = { grass: '#8bac0f', path: '#c4cfa1', wall: '#306230', floor: '#e0f8d0', furniture: '#9b7653', ink: '#0f380f', dale: '#d4a017', daleHair: '#5a3a1a' } as const;
 const AGENT_PALETTE = {

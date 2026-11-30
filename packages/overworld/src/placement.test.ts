@@ -1,10 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_TOPOLOGY, placementFor, type Placement, type Topology, type TopologyBuildingId, type TopologyState } from '@beercanlabs/factory-contract';
+import { EMPTY_CTA, EMPTY_PROMPT } from './a11y.js';
 import { createOverworldClient, loadOverworldSnapshot, type OverworldAgentRecord } from './client.js';
 import { BUILDINGS, SCREEN, blocked, buildingById, buildingInterior, deskSeat, insideRect, overlapsRect } from './layout.js';
 import { agentRect, applySnapshot, createWorld, daleRect, step, tick, walkTo, type World } from './movement.js';
-import { BLINK_PERIOD_TICKS, EMPTY_CTA, EMPTY_PROMPT, renderFrame, type Painter } from './render.js';
+import { BLINK_PERIOD_TICKS, renderFrame, type Painter } from './render.js';
 
 function recorder() {
   const texts: string[] = [];

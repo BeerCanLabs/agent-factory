@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { EMPTY_CTA, EMPTY_PROMPT } from './a11y.js';
 import { createWorld, type WorldAgent } from './movement.js';
-import { BLINK_PERIOD_TICKS, EMPTY_CTA, EMPTY_PROMPT, renderFrame, type Painter } from './render.js';
+import { BLINK_PERIOD_TICKS, renderFrame, type Painter } from './render.js';
 
 function recorder() {
   const texts: string[] = [];
