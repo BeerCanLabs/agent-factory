@@ -13,7 +13,7 @@ import { createFactoryServer, type FactoryState } from './app.js';
 const VIEWER = 'viewer-run-logs-e2e';
 const INGEST = 'ingest-run-logs-e2e';
 const SECRET = 'super-secret-value-bound-to-the-run';
-const RUN_TOKEN = 'factory-run-token-abcdefghijklmnopqrstuvwxyz012345';
+const RUN_TOKEN = 'factory-run-token-abcdefghijklmnopqrstuvwxyz012345'; // secret-scan:allow fixture, not a credential
 
 type Read = { agentId: string; taskHandle: string; limit: number; cursor?: string };
 
