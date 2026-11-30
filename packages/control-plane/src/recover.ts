@@ -9,6 +9,7 @@ import {
   type VersionedDocBackend,
 } from '@beercanlabs/factory-bouncer';
 import type { LedgerStore } from '@beercanlabs/factory-ledger';
+import { putExistingSecretValue } from '@beercanlabs/factory-secrets-bind';
 
 /**
  * S6 (R9, R11, R12, D5): day-zero bootstrap and out-of-band lockout recovery.
@@ -71,6 +72,16 @@ export type RecoverInput = Stores & {
   /** Writes the new break-glass plaintext to the secret store. Never log its argument. */
   writeSecret?: (plaintext: string) => Promise<void>;
 };
+
+/**
+ * The writer `--reseed-break-glass` and online rotation share (#606). `PutSecretValue` on an existing secret only;
+ * a missing secret fails and is not created. The plaintext is never logged.
+ */
+export function breakGlassSecretWriter(secretId: string): (plaintext: string) => Promise<void> {
+  const id = secretId.trim();
+  if (!id) throw new Error('break-glass secret id is empty');
+  return (plaintext) => putExistingSecretValue(id, plaintext);
+}
 
 export async function recoverLockout(input: RecoverInput): Promise<{ adminId?: string; breakGlassKeyId?: string }> {
   if (!input.email && !input.reseedBreakGlass) throw new Error('nothing to recover: pass an email and/or reseed the break-glass key');

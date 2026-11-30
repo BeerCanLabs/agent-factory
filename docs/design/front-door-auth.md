@@ -280,7 +280,7 @@ Already largely conformant; the changes are:
 | Claude / Cursor / other MCP hosts | MCP OAuth (already front door) | Unchanged apart from JWT tokens. |
 | Scheduled automations owned by a person | `fk_` key, family `automation` | Device flow once → refresh token in the automation's secret store. |
 | Factory-internal services (gatekeeper ingress/egress, ingest, health probe) | `service:*` `fk_` keys; static `FACTORY_TOKEN` | Workload identity: the service proves itself with its cloud identity (AWS IAM role / ECS task role, signed STS `GetCallerIdentity` or an IAM-signed JWT) at `/token` via token exchange and receives a 10-min `service:<name>` token. No static secret in env. Inside the private network only; never exposed through Cloudflare. |
-| Break-glass | Non-expiring `service:break-glass` key in Secrets Manager | Kept as the *one* documented exception (R9: must work when the login page/IdPs are down), reachable only from the private network via `bcl-aws`, every use ledgered + bannered (already). Decision D-6. |
+| Break-glass | Non-expiring `service:break-glass` key in Secrets Manager | Kept as the *one* documented exception (R9: must work when the login page/IdPs are down), reachable only from the private network via `bcl-aws`, every use ledgered + bannered (already). Online rotation (`POST /api/v1/keys/:id/rotate`) writes the new value to `FACTORY_BREAK_GLASS_SECRET_ID` before the old key is revoked (#606). Decision D-6 stays open. |
 
 ### 4.6 Speak-as with verified identity preserved
 

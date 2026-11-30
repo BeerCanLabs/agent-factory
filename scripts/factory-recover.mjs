@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // S6 (R12, D5): out-of-band lockout recovery with cloud IAM. Works any time, even while the control plane runs and even
-// when an admin grant exists but nobody can reach it. Prints ids only; the break-glass plaintext goes straight to the
-// secret store over stdin and is never printed.
+// when an admin grant exists but nobody can reach it. Prints ids only; the break-glass plaintext goes straight to
+// PutSecretValue through breakGlassSecretWriter (the same writer as online rotation) and is never printed.
 //
 //   node scripts/factory-recover.mjs --account 566332862296 [--email someone@example.com] [--reseed-break-glass]
 //        [--secret-id factory/prod/BREAK_GLASS_KEY]
@@ -9,12 +9,9 @@
 // Store locations come from the same env as the control plane: FACTORY_PRINCIPALS_STORE_URI, FACTORY_GRANTS_STORE_URI,
 // FACTORY_KEYS_STORE_URI, FACTORY_RECOVERY_OUTBOX_URI (s3://..., gs://... or a local path).
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ApiKeyStore, GrantStore, PrincipalStore, docBackendFromUri } from '../packages/bouncer/dist/index.js';
-import { recoverLockout } from '../packages/control-plane/dist/recover.js';
+import { breakGlassSecretWriter, recoverLockout } from '../packages/control-plane/dist/recover.js';
 
 const { values: a } = parseArgs({
   options: {
@@ -59,16 +56,7 @@ const out = await recoverLockout({
   operator: who.Arn,
   email: a.email,
   reseedBreakGlass: a['reseed-break-glass'],
-  writeSecret: async (plaintext) => {
-    // A 0600 file in a private temp dir, removed at once: /dev/stdin is not readable by the CLI in every container (#421).
-    const dir = mkdtempSync(join(tmpdir(), 'factory-recover-'));
-    const file = join(dir, 'secret');
-    try {
-      writeFileSync(file, plaintext, { mode: 0o600 });
-      await aws(['secretsmanager', 'put-secret-value', '--secret-id', a['secret-id'], '--secret-string', `file://${file}`, '--query', 'VersionId', '--output', 'text']);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  },
+  // Same PutSecretValue writer as POST /api/v1/keys/:id/rotate for service:break-glass (#606). The plaintext is not printed.
+  writeSecret: breakGlassSecretWriter(a['secret-id']),
 });
 console.log(JSON.stringify({ recovered: true, ...out, secretId: a['reseed-break-glass'] ? a['secret-id'] : undefined }));

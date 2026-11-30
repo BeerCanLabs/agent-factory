@@ -85,6 +85,10 @@ Agents call models at `${FACTORY_MODEL_BASE_URL}/chat/completions` (OpenAI Chat 
 
 When sign-in is locked and the control plane is still running, an operator with this AWS account follows [docs/runbooks/lockout-recovery.md](../../docs/runbooks/lockout-recovery.md). That procedure restores an admin grant with a one-off task of the control-plane image. It does not read Secrets Manager values and it does not add a recovery key.
 
+## Break-glass key rotation
+
+`POST /api/v1/keys/:id/rotate` on the `service:break-glass` key writes the new value with `secretsmanager:PutSecretValue` on `factory/<environment>/BREAK_GLASS_KEY` (`FACTORY_BREAK_GLASS_SECRET_ID`) and only then revokes the old key. The control-plane task role's `BreakGlassKeyWrite` statement is that one write. Ops applies this landing zone after the control-plane change merges. Until `FACTORY_BREAK_GLASS_SECRET_ID` is set, rotation of that key is refused (`409 break_glass_secret_unconfigured`). A failed write leaves the old key active (`502 vault_write_failed`). The ledger records `BREAK_GLASS_ROTATED` and not the value.
+
 ## Operator identity (Cloudflare Access)
 
 The control plane takes a person's identity only from the Access assertion it verifies itself (Design Authority §6.12 A2): an RS256 JWT in `cf-access-jwt-assertion` or the `CF_Authorization` cookie, checked against `https://<access_team_domain>/cdn-cgi/access/certs`, issuer `https://<access_team_domain>`, and `access_aud`. The `cf-access-authenticated-user-email` header grants nothing. The dashboard adds no token; it forwards each caller's assertion.

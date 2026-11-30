@@ -30,7 +30,7 @@ import { McpOAuthStore, type McpOAuthDoc } from './mcp-oauth.js';
 import { SessionStore, parseLoginAllowedOrigins, type SessionsDoc } from './login.js';
 import { RevocationSet, type RevocationDoc } from './revocation-set.js';
 import { LegacyCredentialUse } from './legacy-credential-use.js';
-import { bootstrapAdmin, drainRecoveryOutbox, type RecoveryOutboxDoc } from './recover.js';
+import { bootstrapAdmin, breakGlassSecretWriter, drainRecoveryOutbox, type RecoveryOutboxDoc } from './recover.js';
 import { SpendAccountStore, settleOnEnd } from './spend-accounts.js';
 import { ApiKeyStore, ApprovalStore, docBackendFromUri, type ApiKeysDoc, GrantStore, PrincipalStore, SpeakAsGrantStore, type GrantsDoc, type PrincipalsDoc, type SpeakAsDoc } from '@beercanlabs/factory-bouncer';
 import { FleetStateStore, auditFleetStateLoad } from './fleet-state.js';
@@ -318,6 +318,10 @@ const state: FactoryState = {
   crashLoopThreshold: parseInt(process.env.FACTORY_CRASH_LOOP_THRESHOLD || '3', 10),
   auth: authFromEnv(),
   keys,
+  // #606: the same PutSecretValue writer as --reseed-break-glass. Unset id refuses rotation (no split-brain).
+  ...(process.env.FACTORY_BREAK_GLASS_SECRET_ID?.trim()
+    ? { writeBreakGlassSecret: breakGlassSecretWriter(process.env.FACTORY_BREAK_GLASS_SECRET_ID) }
+    : {}),
   idpConfig,
   mcpOAuthStore,
   sessions,

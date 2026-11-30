@@ -37,6 +37,41 @@ describe('S5 ApiKeyStore', () => {
     assert.equal(broken.verify('fk_anything'), undefined);
   });
 
+  it('a beforeCommit failure leaves the stored key unchanged and issues nothing', async () => {
+    const store = await ApiKeyStore.open(new MemoryDocBackend<ApiKeysDoc>());
+    const a = await store.create({ owner: 'service:break-glass', roles: ['admin'], by: 'user:admin' });
+    let sawOld = false;
+    await assert.rejects(
+      store.rotate(a.record.id, {
+        by: 'user:admin',
+        beforeCommit: async (plaintext) => {
+          sawOld = store.verify(a.plaintext)?.id === a.record.id;
+          assert.notEqual(plaintext, a.plaintext);
+          throw new Error('vault_write_failed');
+        },
+      }),
+      /vault_write_failed/,
+    );
+    assert.equal(sawOld, true, 'the old key still verifies while the write is attempted');
+    assert.equal(store.verify(a.plaintext)?.hash, a.record.hash);
+    assert.equal(store.list({ owner: 'service:break-glass' }).length, 1);
+  });
+
+  it('beforeCommit runs before the old secret stops verifying', async () => {
+    const store = await ApiKeyStore.open(new MemoryDocBackend<ApiKeysDoc>());
+    const a = await store.create({ owner: 'service:ingest', roles: ['ingest'], by: 'user:admin' });
+    let during = false;
+    const r = await store.rotate(a.record.id, {
+      by: 'user:admin',
+      beforeCommit: async () => {
+        during = store.verify(a.plaintext)?.id === a.record.id;
+      },
+    });
+    assert.equal(during, true);
+    assert.equal(store.verify(a.plaintext), undefined);
+    assert.equal(store.verify(r.plaintext)?.id, a.record.id);
+  });
+
   it('accepts agent:<id> owners with admin-set roles, like service keys', async () => {
     const store = await ApiKeyStore.open(new MemoryDocBackend<ApiKeysDoc>());
     const a = await store.create({ owner: 'agent:rosie', roles: ['operator'], by: 'user:admin' });

@@ -137,7 +137,7 @@ An API key is a password for a program (a connector, a robot, a script), not for
 - A person may manage keys they own. An admin may manage anyone’s, including `service:…` and `agent:…` keys (the agent must already be registered).
 - Device families in the console are `cli`, `mcp`, `service`, and `automation`. There is no “this key may only talk to agent X” picker in the UI.
 - Key issue, rotate, and revoke are ledgered (`KEY_ISSUED`, `KEY_ROTATED`, `KEY_REVOKED`) with the key id and owner, never the secret.
-- A “break-glass” key, if used, is ledgered and raises a banner until it is rotated.
+- A “break-glass” key, if used, is ledgered and raises a banner until it is rotated. Rotating `service:break-glass` writes the new value to `FACTORY_BREAK_GLASS_SECRET_ID` and only then revokes the old key. If that id is unset the call is refused (`409 break_glass_secret_unconfigured`). If the vault write fails the old key stays active (`502 vault_write_failed`). The ledger records `BREAK_GLASS_ROTATED` and not the value.
 
 **Needs the factory team / admin session, not the Keys screen.** The console “Your API Keys” view calls `issueKey(deviceFamily)` with **no owner and no scopes** — it always issues a key for the signed-in user (`packages/console/src/api/client.ts`, `KeysView.tsx`). To issue a scoped key for Stephanie, a preschool kiosk, or `agent:rosie`, an admin must be signed in (session, OIDC, or Access — not an API key) and call `POST /api/v1/keys` with `owner`, optional `scopes`, and optional `roles`. That is how the product works; it is not something a church secretary can do from the dashboard.
 
