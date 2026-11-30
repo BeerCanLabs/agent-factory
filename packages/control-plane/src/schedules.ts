@@ -4,8 +4,9 @@
  *
  * Scoping (DESIGN_AUTHORITY.md GAP-061, TSK-058; E7, S1): a run token acts only for its own agent. It creates, lists
  * and deletes that agent's schedules and nothing else; another agent's schedule is indistinguishable from a missing
- * one. Operators keep fleet access. Creates and deletes are ledgered (SCHEDULE_CREATED, SCHEDULE_DELETED) with the
- * actor and the agent, never the prompt text.
+ * one. Operators keep fleet access. Creates, updates, deletes, and run-now are ledgered (SCHEDULE_CREATED,
+ * SCHEDULE_UPDATED, SCHEDULE_DELETED, SCHEDULE_RUN_NOW) with the actor and the agent, never the prompt text.
+ * Run-now does not save the schedule, so the timer's next fire stays as the store already recorded it.
  */
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -74,7 +75,7 @@ export function scheduleLedgerHash(s: Pick<ScheduledAction, 'id' | 'agentId' | '
   return payloadHash({ scheduleId: s.id, agentId: s.agentId, cron: s.cron, timezone: s.timezone ?? null, ...(reason ? { reason } : {}) });
 }
 
-function ledgerSchedule(state: FactoryState, caller: ScheduleCaller, action: 'SCHEDULE_CREATED' | 'SCHEDULE_DELETED' | 'SCHEDULE_UPDATED', s: ScheduledAction) {
+function ledgerSchedule(state: FactoryState, caller: ScheduleCaller, action: 'SCHEDULE_CREATED' | 'SCHEDULE_DELETED' | 'SCHEDULE_UPDATED' | 'SCHEDULE_RUN_NOW', s: ScheduledAction) {
   // Actor and agent, plus a hash of the schedule's identity (the ledger's row fields are a fixed allowlist).
   state.ledger.append({
     timestamp: new Date().toISOString(),
@@ -371,12 +372,25 @@ export async function fireScheduledAction(state: FactoryState, sched: ScheduledA
 const optionalString = (v: unknown): v is string | undefined | null => v === undefined || v === null || typeof v === 'string';
 const SCHEDULE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 
+function refusalOf(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object' || !('error' in body)) return undefined;
+  const error = (body as { error: unknown }).error;
+  return typeof error === 'string' ? error : undefined;
+}
+
+function budgetWindowOf(body: unknown): string {
+  if (!body || typeof body !== 'object' || !('window' in body)) return 'budget_exceeded';
+  const window = (body as { window: unknown }).window;
+  return typeof window === 'string' && window ? window : 'budget_exceeded';
+}
+
 // ---------------------------------------------------------------------------
 // HTTP
 // ---------------------------------------------------------------------------
 
 /**
- * `GET /api/v1/schedules`, `POST /api/v1/schedules`, `PATCH /api/v1/schedules/:id`, `DELETE /api/v1/schedules/:id`. Returns false for other paths.
+ * `GET /api/v1/schedules`, `POST /api/v1/schedules`, `PATCH /api/v1/schedules/:id`, `DELETE /api/v1/schedules/:id`,
+ * `POST /api/v1/schedules/:id/run`. Returns false for other paths.
  *
  * - A run lists only its own agent's schedules, whatever filter it sends (`agent=` or the legacy `agentId=`).
  * - A run creates only for its own agent: an `agentId` naming another agent is 403. It never chooses the id.
@@ -386,6 +400,59 @@ const SCHEDULE_ID = /^[A-Za-z0-9._:-]{1,128}$/;
  * Responses keep the shapes the agents already read: `{ schedules }`, `{ ok, schedule }`, `{ ok, deleted }`.
  */
 export async function handleSchedules(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
+  const runNow = path.match(/^\/api\/v1\/schedules\/([^/]+)\/run$/);
+  if (runNow) {
+    if (req.method !== 'POST') return false;
+    const caller = await authenticateOperatorOrRun(req, res, state);
+    if (!caller) return true;
+    if (!canWrite(caller, res)) return true;
+    const id = decodeURIComponent(runNow[1]);
+    const existing = state.schedules?.get(id);
+    if (caller.kind === 'run' && (!existing || existing.agentId !== caller.agentId)) {
+      json(res, 404, { error: 'not_found' });
+      return true;
+    }
+    if (!existing) {
+      json(res, 404, { error: 'not_found' });
+      return true;
+    }
+    if (!canModifySchedule(state, caller, existing)) {
+      if (caller.kind === 'run') json(res, 404, { error: 'not_found' });
+      else json(res, 403, { error: 'forbidden', reason: 'cannot modify a schedule created by another requester' });
+      return true;
+    }
+    // GAP-260: an unset fleet reads paused. Run-now does not save the schedule, so the timer's next fire is unchanged.
+    const fleetStatus = state.fleetState?.get().status ?? 'paused';
+    if (fleetStatus === 'paused') {
+      json(res, 409, { error: 'fleet_paused', reason: 'fleet_paused' });
+      return true;
+    }
+    const fired = await fireScheduledAction(state, existing);
+    if (!fired) {
+      json(res, 409, { error: 'schedule_skipped_unauthorized', reason: 'schedule_skipped_unauthorized' });
+      return true;
+    }
+    const refused = refusalOf(fired.body);
+    if (fired.status === 402 && refused === 'budget_exceeded') {
+      const window = budgetWindowOf(fired.body);
+      json(res, 409, { error: 'budget_exceeded', reason: window, window });
+      return true;
+    }
+    if (fired.status === 409) {
+      const reason = refused ?? 'conflict';
+      json(res, 409, { error: reason, reason });
+      return true;
+    }
+    const runId = fired.body && typeof fired.body === 'object' && 'runId' in fired.body ? fired.body.runId : undefined;
+    if (fired.status === 202 && typeof runId === 'string') {
+      ledgerSchedule(state, caller, 'SCHEDULE_RUN_NOW', existing);
+      json(res, 202, { runId });
+      return true;
+    }
+    json(res, fired.status, fired.body);
+    return true;
+  }
+
   const one = path.match(/^\/api\/v1\/schedules\/([^/]+)$/);
   if (path !== '/api/v1/schedules' && !one) return false;
   if (path === '/api/v1/schedules' && req.method !== 'GET' && req.method !== 'POST') return false;
