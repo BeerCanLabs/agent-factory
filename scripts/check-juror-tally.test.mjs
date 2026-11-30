@@ -81,6 +81,46 @@ test("AC3: passes with sdlc-reviewer verdict table and clean 'No findings.' tall
   assert.equal(resClean.source, "sdlc-reviewer-clean");
 });
 
+// Body produced by sdlc-reviewer render() for a confirmation vote whose third juror
+// fell back off claude-haiku-5-5 (agent-factory #749). Every cell is keep/drop/abstain.
+const SDLC_CONFIRMATION_FALLBACK = `## Review round 2 — PR #738
+
+**Result:** Clean: nothing kept, ready to merge. Send-backs: 0 of 3.
+
+**Reviewed head:** \`${HEAD_B}\`
+
+**Required checks:** all green on the reviewed head. Labeled \`ready-to-merge\`.
+
+**Reviewer:** SDLC PR Reviewer · **Coder:** SDLC Coder
+
+**Jurors:** juror-1 (grok-4.7-grok-sub), juror-2 (gpt-oss-20b), juror-3 (gpt-oss-20b; fallback from claude-haiku-5-5, same-vendor fallback per #583 Rule 5, worker exited 1)
+
+| ID | Severity | Where | Finding | Votes | Decision |
+|---|---|---|---|---|---|
+| F0 | bug | \`packages/control-plane/package.json:1\` | Confirmation vote: the reviewer found no blocker or bug in this PR. | juror-1 (grok-4.7-grok-sub): drop<br>juror-2 (gpt-oss-20b): drop<br>juror-3 (gpt-oss-20b): drop | dropped (0/3) |
+`;
+
+test("a rendered confirmation review with a named fallback juror parses as three real votes", () => {
+  const parsed = parseJurorTally(SDLC_CONFIRMATION_FALLBACK);
+  assert.equal(parsed.valid, true);
+  assert.equal(parsed.source, "sdlc-reviewer-table");
+  assert.deepEqual(parsed.jurors, { 1: "drop", 2: "drop", 3: "drop" });
+
+  const res = evaluateJurorTally({
+    headSha: HEAD_B,
+    reviews: [
+      { id: 4, ...REVIEWER, state: "APPROVED", commit_id: HEAD_B, submitted_at: "2026-11-30T08:13:05Z", body: SDLC_CONFIRMATION_FALLBACK },
+    ],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.reason, "valid_tally_on_head");
+
+  const blank = SDLC_CONFIRMATION_FALLBACK.replace("juror-3 (gpt-oss-20b): drop", "juror-3 (claude-haiku-5-5): —");
+  const missing = parseJurorTally(blank);
+  assert.equal(missing.valid, false);
+  assert.equal(missing.reason, "incomplete_sdlc_table");
+});
+
 test("AC1/AC4: fails when APPROVED review on current head has no 3-juror tally", () => {
   const res = evaluateJurorTally({
     headSha: HEAD_A,
