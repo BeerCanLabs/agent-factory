@@ -1,0 +1,307 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/BeerCanLabs/agent-factory/docs/spikes/659-ceremonies.schema.json",
+  "title": "Sprint ceremony extension (proposed)",
+  "description": "Properties to add to the sprint object in docs/spikes/658-sprint-process.schema.json. Spike BeerCanLabs/agent-factory#659. Nothing in the factory or the fleet reads this file yet. retroReport is stored at retro.report on that object, not as a second retro. definitionOfReady, definitionOfDone, planning, and grooming are new siblings. Cadence, board columns, review pairing, merge gate, deploy, stretch, reassignment, and reservations stay as #658 defined them. The narrative is docs/spikes/659-adopter-dor-dod-ceremonies.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "definitionOfReady",
+    "definitionOfDone",
+    "planning",
+    "grooming",
+    "retroReport"
+  ],
+  "properties": {
+    "definitionOfReady": { "$ref": "#/$defs/definitionOfReady" },
+    "definitionOfDone": { "$ref": "#/$defs/definitionOfDone" },
+    "planning": { "$ref": "#/$defs/planning" },
+    "grooming": { "$ref": "#/$defs/grooming" },
+    "retroReport": { "$ref": "#/$defs/retroReport" }
+  },
+  "$defs": {
+    "checklistItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(dor|dod)-[a-z0-9-]{1,32}$"
+        },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "definitionOfReady": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "outOfScopeList", "items"],
+      "description": "Which checklist marks a story Ready. dale-board is Dale's practiced list and the shipped default. dor-01-10 is the 31 Oct 2026 checklist the checker enforces today.",
+      "properties": {
+        "profile": {
+          "type": "string",
+          "enum": ["dale-board", "dor-01-10"]
+        },
+        "outOfScopeList": {
+          "type": "string",
+          "enum": ["not-required", "required"],
+          "description": "Locked to the profile. dale-board is not-required. dor-01-10 is required (dor-02)."
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/checklistItem" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": { "profile": { "const": "dale-board" } },
+            "required": ["profile"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "outOfScopeList": { "const": "not-required" },
+              "items": {
+                "type": "array",
+                "minItems": 5,
+                "maxItems": 5,
+                "allOf": [
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-ac" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-value" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-sprint" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-deps" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-dod" } } } }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": { "profile": { "const": "dor-01-10" } },
+            "required": ["profile"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "outOfScopeList": { "const": "required" },
+              "items": {
+                "type": "array",
+                "minItems": 10,
+                "maxItems": 10,
+                "allOf": [
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-01" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-02" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-03" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-04" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-05" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-06" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-07" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-08" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-09" } } } },
+                  { "contains": { "type": "object", "required": ["id"], "properties": { "id": { "const": "dor-10" } } } }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "definitionOfDone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["matchesAcceptanceCriteria", "items"],
+      "properties": {
+        "matchesAcceptanceCriteria": {
+          "type": "boolean",
+          "description": "Dale: the story is done when its acceptance criteria hold. A second, different done list fails dor-dod. The items below are the mechanical checks that still apply."
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/checklistItem" }
+        }
+      }
+    },
+    "planning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runsAt", "author", "reviewerFrom", "pausedVendor", "recordBudget"],
+      "description": "Who writes the sprint issue at a bell. When the bell is, which column is Ready, and that the planning issue only points at the sprint issue are already on the #658 sprint object.",
+      "properties": {
+        "runsAt": { "type": "string", "const": "bell" },
+        "author": { "type": "string", "const": "conductor" },
+        "reviewerFrom": {
+          "type": "string",
+          "const": "review.pairing",
+          "description": "The reviewer column is the cross-vendor pair already on sprint.review. This key does not store a second list."
+        },
+        "pausedVendor": {
+          "type": "string",
+          "enum": ["assign-factory-agent", "leave-unassigned"],
+          "description": "When the vendor session named as owner is not living, assign-factory-agent puts the factory coder Flow can already wake in the owner column. Spike #664."
+        },
+        "recordBudget": {
+          "type": "boolean",
+          "description": "The sprint check-in records remaining model budget. The percent at which a vendor stops new coding is that vendor's own cap, not a second field here."
+        }
+      }
+    },
+    "grooming": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trigger",
+        "author",
+        "readyRequires",
+        "mayMerge",
+        "mayClose",
+        "mayDelete",
+        "retroItemsStart"
+      ],
+      "properties": {
+        "trigger": {
+          "type": "string",
+          "const": "planning-issue-comment",
+          "description": "A comment on the planning issue starts the pass. There is no grooming cron. PROCESS.md section 5 stays event-driven."
+        },
+        "author": { "type": "string", "const": "conductor" },
+        "readyRequires": { "type": "string", "const": "definitionOfReady" },
+        "mayMerge": { "type": "boolean", "const": false },
+        "mayClose": { "type": "boolean", "const": false },
+        "mayDelete": { "type": "boolean", "const": false },
+        "retroItemsStart": {
+          "type": "string",
+          "const": "backlog",
+          "description": "Column key on sprint.board.columns. New stories from a retro start here until a grooming pass applies definitionOfReady."
+        }
+      }
+    },
+    "retroReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sections", "missingContributor", "newItemsStart"],
+      "description": "Merged onto sprint.retro as retro.report. Who owes feedback stays sprint.retro.contributors.",
+      "properties": {
+        "sections": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 5,
+          "items": { "type": "string", "minLength": 1 },
+          "allOf": [
+            { "contains": { "const": "done" } },
+            { "contains": { "const": "failedOrBlocked" } },
+            { "contains": { "const": "agreed" } },
+            { "contains": { "const": "disagreed" } },
+            { "contains": { "const": "newBacklog" } }
+          ]
+        },
+        "missingContributor": {
+          "type": "string",
+          "enum": ["record-and-continue", "block"],
+          "description": "A provider who took part and has not commented is named in the report. record-and-continue still allows the sprint issue to move to Done. block waits. The BeerCanLabs default is record-and-continue so a paused vendor session cannot hold the sprint issue in In Review."
+        },
+        "newItemsStart": { "type": "string", "const": "backlog" }
+      }
+    }
+  },
+  "examples": [
+    {
+      "definitionOfReady": {
+        "profile": "dale-board",
+        "outOfScopeList": "not-required",
+        "items": [
+          { "id": "dor-ac", "text": "Actionable, verifiable acceptance criteria" },
+          { "id": "dor-value", "text": "Roadmap value is stated" },
+          { "id": "dor-sprint", "text": "Fits one sprint" },
+          { "id": "dor-deps", "text": "Dependencies are called out" },
+          { "id": "dor-dod", "text": "Definition of Done matches the acceptance criteria" }
+        ]
+      },
+      "definitionOfDone": {
+        "matchesAcceptanceCriteria": true,
+        "items": [
+          { "id": "dod-01", "text": "Passed the review and jury quality gate with no surviving findings" },
+          { "id": "dod-02", "text": "CI green, or a recorded local equivalent when Actions is unavailable" },
+          { "id": "dod-03", "text": "PR merged" },
+          { "id": "dod-04", "text": "Every acceptance criterion has a passing test" },
+          { "id": "dod-05", "text": "Docs updated for the change" },
+          { "id": "dod-06", "text": "If the story is a deploy-point: deployed, production tests passed, no rollback" },
+          { "id": "dod-07", "text": "Issue closed with links to the PR and the test results" }
+        ]
+      },
+      "planning": {
+        "runsAt": "bell",
+        "author": "conductor",
+        "reviewerFrom": "review.pairing",
+        "pausedVendor": "assign-factory-agent",
+        "recordBudget": true
+      },
+      "grooming": {
+        "trigger": "planning-issue-comment",
+        "author": "conductor",
+        "readyRequires": "definitionOfReady",
+        "mayMerge": false,
+        "mayClose": false,
+        "mayDelete": false,
+        "retroItemsStart": "backlog"
+      },
+      "retroReport": {
+        "sections": ["done", "failedOrBlocked", "agreed", "disagreed", "newBacklog"],
+        "missingContributor": "record-and-continue",
+        "newItemsStart": "backlog"
+      }
+    },
+    {
+      "definitionOfReady": {
+        "profile": "dor-01-10",
+        "outOfScopeList": "required",
+        "items": [
+          { "id": "dor-01", "text": "Linked to an epic in an approved plan" },
+          { "id": "dor-02", "text": "One-sentence outcome; in-scope and out-of-scope listed" },
+          { "id": "dor-03", "text": "Testable acceptance criteria (Given / When / Then)" },
+          { "id": "dor-04", "text": "Files or modules expected to change, with links" },
+          { "id": "dor-05", "text": "Dependencies merged, or explicitly stubbed" },
+          { "id": "dor-06", "text": "Test plan: unit, integration, and the production check if it ships" },
+          { "id": "dor-07", "text": "Security and authorization impact noted" },
+          { "id": "dor-08", "text": "Deploy-point flag" },
+          { "id": "dor-09", "text": "Fits in one PR (about 400 lines)" },
+          { "id": "dor-10", "text": "Rollback note" }
+        ]
+      },
+      "definitionOfDone": {
+        "matchesAcceptanceCriteria": false,
+        "items": [
+          { "id": "dod-01", "text": "Passed the review and jury quality gate with no surviving findings" }
+        ]
+      },
+      "planning": {
+        "runsAt": "bell",
+        "author": "conductor",
+        "reviewerFrom": "review.pairing",
+        "pausedVendor": "leave-unassigned",
+        "recordBudget": false
+      },
+      "grooming": {
+        "trigger": "planning-issue-comment",
+        "author": "conductor",
+        "readyRequires": "definitionOfReady",
+        "mayMerge": false,
+        "mayClose": false,
+        "mayDelete": false,
+        "retroItemsStart": "backlog"
+      },
+      "retroReport": {
+        "sections": ["done", "failedOrBlocked", "agreed", "disagreed", "newBacklog", "notes"],
+        "missingContributor": "block",
+        "newItemsStart": "backlog"
+      }
+    }
+  ]
+}
