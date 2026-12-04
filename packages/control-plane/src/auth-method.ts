@@ -9,7 +9,7 @@ import type { KeyScopes } from '@beercanlabs/factory-auth';
  * - `api-key`: a factory `fk_` key (person device key or `service:<name>` key; see `keyKind`)
  * - `oauth`: a legacy `fk_at_` access token minted by the factory's OAuth 2.1 authorization server
  * - `access-jwt`: an RFC 9068 JWT access token from `/token` (front-door Phase 1 Slice 2). Role claims in the token are hints only.
- * - `google` | `meta` | `cloudflare` | `oidc`: the factory's own login session, labelled by the IdP used at `/login`
+ * - `google` | `meta` | `cloudflare` | `entra` | `oidc`: the factory's own login session, labelled by the IdP used at `/login`
  * - `static-token`: the legacy `FACTORY_TOKEN` bearer
  * - `oidc-bearer`: an external OIDC JWT verified via `FACTORY_OIDC_ISSUER`
  * - `cloudflare-access`: a Cloudflare Access assertion (`Cf-Access-Jwt-Assertion` / `CF_Authorization`)
@@ -24,6 +24,7 @@ export type AuthMethod =
   | 'google'
   | 'meta'
   | 'cloudflare'
+  | 'entra'
   | 'oidc'
   | 'static-token'
   | 'oidc-bearer'
