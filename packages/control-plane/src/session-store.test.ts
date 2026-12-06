@@ -2,9 +2,21 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryDocBackend, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { hashApiKey } from '@beercanlabs/factory-auth';
+import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { SESSION_ABSOLUTE_MS, SESSION_IDLE_MS, SessionStore, type SessionsDoc } from './login.js';
 import { isSnapshotConflict, RevocationSet, type RevocationDoc } from './revocation-set.js';
-import { McpOAuthStore, RefreshReuseError, refreshLifetimeMs, type McpOAuthDoc, type McpOAuthRefreshTokenRecord } from './mcp-oauth.js';
+import {
+  DEVICE_CODE_TTL_MS,
+  DEVICE_USER_CODE_PATTERN,
+  McpOAuthStore,
+  RefreshReuseError,
+  approveDeviceCode,
+  denyDeviceCode,
+  refreshLifetimeMs,
+  type McpOAuthDoc,
+  type McpOAuthRefreshTokenRecord,
+} from './mcp-oauth.js';
 
 describe('D-4 session lifetimes', () => {
   it('ends a session after 12 hours idle, and slides the idle window when it is used', () => {
@@ -177,5 +189,68 @@ describe('refresh lifetimes and cross-task reuse', () => {
       store.rotateRefreshTokenFamily('hash-1', 'hash-2', now, 'key_2', { holder: 'person' }),
       (err) => err instanceof RefreshReuseError,
     );
+  });
+});
+
+describe('device authorization store (RFC 8628, #598)', () => {
+  it('stores only hashes, and a second store can read the user code', async () => {
+    const backend = new MemoryDocBackend<McpOAuthDoc>();
+    const store = await McpOAuthStore.open(backend);
+    await store.upsertAdminClient({ clientId: 'higgins-tesla', clientName: 'Higgins', redirectUris: ['http://127.0.0.1/cb'] });
+    const started = await store.beginDeviceAuthorization({ clientId: 'higgins-tesla', clientName: 'Higgins', scope: 'mcp', resource: 'https://auth.example/mcp' });
+    assert.match(started.userCode, DEVICE_USER_CODE_PATTERN);
+    assert.equal(started.expiresIn, 600);
+    assert.equal(started.interval, 5);
+    const raw = JSON.stringify((await backend.loadLatest())?.data ?? {});
+    assert.equal(raw.includes(started.deviceCode), false);
+    assert.equal(raw.includes(started.userCode), false);
+    assert.equal((await backend.loadLatest())?.data.deviceAuthorizations?.[0]?.deviceCodeHash, hashApiKey(started.deviceCode));
+    const again = await McpOAuthStore.open(backend);
+    assert.equal((await again.describeDeviceUserCode(started.userCode))?.clientId, 'higgins-tesla');
+  });
+
+  it('returns authorization_pending, then slow_down, and honors the grown interval', async () => {
+    let now = 1_700_000_000_000;
+    const store = await McpOAuthStore.open(new MemoryDocBackend<McpOAuthDoc>(), { now: () => new Date(now) });
+    const started = await store.beginDeviceAuthorization({ clientId: 'c', clientName: 'C', scope: 'mcp' });
+    const hash = hashApiKey(started.deviceCode);
+    assert.equal((await store.pollDeviceAuthorization(hash, 'c')).kind, 'authorization_pending');
+    const fast = await store.pollDeviceAuthorization(hash, 'c');
+    assert.equal(fast.kind, 'slow_down');
+    if (fast.kind === 'slow_down') assert.equal(fast.interval, 10);
+    now += 5_000;
+    const still = await store.pollDeviceAuthorization(hash, 'c');
+    assert.equal(still.kind, 'slow_down');
+    if (still.kind === 'slow_down') assert.equal(still.interval, 15);
+    now += 15_000;
+    assert.equal((await store.pollDeviceAuthorization(hash, 'c')).kind, 'authorization_pending');
+  });
+
+  it('approves once, denies, and expires on the store clock', async () => {
+    let now = 1_700_000_000_000;
+    const backend = new MemoryDocBackend<McpOAuthDoc>();
+    const store = await McpOAuthStore.open(backend, { now: () => new Date(now) });
+    const ledger = new MemoryLedger();
+    const state = { mcpOAuthStore: store, ledger };
+    const approved = await store.beginDeviceAuthorization({ clientId: 'higgins-tesla', clientName: 'Higgins', scope: 'mcp' });
+    const typed = `${approved.userCode.slice(0, 4)}-${approved.userCode.slice(4)}`;
+    const decision = await approveDeviceCode(state, { userCode: typed, principalId: 'user:stephanie' });
+    assert.equal(decision.ok, true);
+    const hash = hashApiKey(approved.deviceCode);
+    assert.equal((await store.pollDeviceAuthorization(hash, 'higgins-tesla')).kind, 'issue');
+    assert.equal((await store.pollDeviceAuthorization(hash, 'higgins-tesla')).kind, 'invalid_grant');
+    const row = ledger.query().find((event) => event.action === 'DEVICE_APPROVED');
+    assert.equal(row?.subject, 'client:higgins-tesla');
+    assert.equal(JSON.stringify(row).includes(approved.userCode), false);
+
+    const denied = await store.beginDeviceAuthorization({ clientId: 'higgins-tesla', clientName: 'Higgins', scope: 'mcp' });
+    assert.equal((await denyDeviceCode(state, { userCode: denied.userCode, principalId: 'user:stephanie' })).ok, true);
+    assert.equal((await store.pollDeviceAuthorization(hashApiKey(denied.deviceCode), 'higgins-tesla')).kind, 'access_denied');
+
+    const expiring = await store.beginDeviceAuthorization({ clientId: 'higgins-tesla', clientName: 'Higgins', scope: 'mcp' });
+    now += DEVICE_CODE_TTL_MS + 1;
+    assert.equal((await store.pollDeviceAuthorization(hashApiKey(expiring.deviceCode), 'higgins-tesla')).kind, 'expired_token');
+    for (let i = 0; i < 20; i++) assert.equal(store.checkDeviceAuthRateLimit('203.0.113.9'), true);
+    assert.equal(store.checkDeviceAuthRateLimit('203.0.113.9'), false);
   });
 });
