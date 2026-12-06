@@ -223,6 +223,14 @@ export type FactoryState = {
   writeBreakGlassSecret?: (plaintext: string) => Promise<void>;
   /** S6: trusted identity providers for this deployment (a setup value, D16). */
   idpConfig?: IdpConfigStore;
+  /**
+   * #605: startup result of `bootstrapAdmin`. Absent until startup records it; the status route reads that as `unset`.
+   */
+  bootstrapAdmin?: 'bootstrapped' | 'ignored' | 'unset';
+  /**
+   * #605: the private probe listener was configured at startup. Health reports this boolean and never the port.
+   */
+  privateHealthProbe?: boolean;
   /** S12 / D-4: server-backed browser sessions. Durable when the process opened a document backend. */
   sessions?: SessionStore;
   /** Slice 3: revoked session ids, refresh-family ids, legacy anchor ids and access-token jtis. */
@@ -7096,8 +7104,24 @@ function wantsHtml(req: http.IncomingMessage): boolean {
   return String(req.headers.accept ?? '').includes('text/html');
 }
 
+/**
+ * #605 / R17: the private probe listener is configured when `FACTORY_INTERNAL_HEALTH_PORT` is a positive integer
+ * other than `PORT`. Callers pass the env; the health body never includes the port or the bind address.
+ */
+export function privateHealthProbeConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  const listen = parseInt(env.PORT || '8088', 10);
+  const probe = parseInt(env.FACTORY_INTERNAL_HEALTH_PORT ?? '', 10);
+  return Number.isInteger(probe) && probe > 0 && probe !== listen;
+}
+
 function healthBody(state: FactoryState, started: number) {
-  return { status: 'ok', version: state.version, uptime: Math.round((Date.now() - started) / 1000), timestamp: new Date().toISOString() };
+  return {
+    status: 'ok',
+    version: state.version,
+    uptime: Math.round((Date.now() - started) / 1000),
+    timestamp: new Date().toISOString(),
+    privateHealthPort: state.privateHealthProbe === true,
+  };
 }
 
 /**
