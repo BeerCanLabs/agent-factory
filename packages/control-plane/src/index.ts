@@ -16,7 +16,7 @@ import {
   registryOf,
   VersionedConfigStore,
 } from '@beercanlabs/factory-registrar';
-import { createFactoryServer, createProbeServer, FactoryState, relinkVendorModels } from './app.js';
+import { createFactoryServer, createProbeServer, FactoryState, privateHealthProbeConfigured, relinkVendorModels } from './app.js';
 import { sdkS3Reader } from './aws/s3-reader.js';
 import { DeliveryLog } from './github-webhooks.js';
 import { HelperWakeLog } from './helper-wakes.js';
@@ -83,7 +83,7 @@ startupMark('imports');
 // sees a refusal with a reason instead of a closed port, and never a healthy answer before the factory can serve.
 let factoryReady = false;
 const PROBE_PORT = parseInt(process.env.FACTORY_INTERNAL_HEALTH_PORT ?? '', 10);
-const probeEnabled = Number.isInteger(PROBE_PORT) && PROBE_PORT > 0 && PROBE_PORT !== PORT;
+const probeEnabled = privateHealthProbeConfigured();
 if (probeEnabled) {
   createProbeServer(() => factoryReady).listen(PROBE_PORT, '0.0.0.0', () => console.log(`[control-plane] health probe listener on :${PROBE_PORT} (503 until ready)`));
 }
@@ -314,6 +314,8 @@ const state: FactoryState = {
   heartbeatTimeoutMs: parseInt(process.env.FACTORY_HEARTBEAT_TIMEOUT_MS || '90000', 10),
   // GAP-176: heartbeats are judged from this process's start, not across the gap a stop-then-start deploy leaves.
   healthSince: Date.now(),
+  // #605: whether the private probe listener opened above is configured. Health returns the boolean only.
+  privateHealthProbe: probeEnabled,
   maxRssMb: parseInt(process.env.FACTORY_MAX_RSS_MB || '0', 10),
   crashLoopThreshold: parseInt(process.env.FACTORY_CRASH_LOOP_THRESHOLD || '3', 10),
   auth: authFromEnv(),
@@ -484,8 +486,10 @@ setInterval(() => void checkHealth(state), 15_000).unref();
 // S3b (D15): roll back ownership transfers left pending past their 7-day TTL.
 startTransferSweeper(state);
 // S6: FACTORY_BOOTSTRAP_ADMIN only while zero human admins exist; queued out-of-band recovery rows join the ledger.
+state.bootstrapAdmin = 'unset';
 try {
   const boot = await bootstrapAdmin({ principals, grants, ledger: state.ledger }, process.env.FACTORY_BOOTSTRAP_ADMIN);
+  state.bootstrapAdmin = boot;
   if (boot !== 'unset') console.log(`[control-plane] FACTORY_BOOTSTRAP_ADMIN ${boot}`);
 } catch (err) {
   console.error(`[control-plane] bootstrap admin failed: ${err instanceof Error ? err.message : String(err)}`);
