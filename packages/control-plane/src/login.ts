@@ -21,7 +21,7 @@ export const SESSION_ABSOLUTE_MS = 7 * 24 * 60 * 60 * 1000;
  */
 const SESSION_TOUCH_COALESCE_MS = 60 * 1000;
 const STATE_TTL_MS = 10 * 60 * 1000;
-const LABELS: Record<IdpKind, string> = { google: 'Google', meta: 'Meta', cloudflare: 'Cloudflare', oidc: 'Single sign-on' };
+const LABELS: Record<IdpKind, string> = { google: 'Google', meta: 'Meta', cloudflare: 'Cloudflare', entra: 'Microsoft', oidc: 'Single sign-on' };
 
 /** What a caller may see. The cookie secret and its hash never leave the store. */
 export type Session = {
@@ -39,7 +39,8 @@ type Pending = { idp: IdpKind | 'cli'; verifier: string; expiresAt: number; cli?
 /** S13: a CLI sign-in in flight: the loopback port, the CLI's own state, and its PKCE challenge for the key exchange. */
 export type CliLogin = { port: number; state: string; challenge: string };
 const CLI_CODE_TTL_MS = 2 * 60 * 1000;
-type Endpoints = { authorize: string; token: string; userinfo: string; scope: string };
+type Endpoints = { authorize: string; token: string; userinfo: string; scope: string; issuer?: string };
+const ENTRA_AUTHORITY = 'https://login.microsoftonline.com';
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest();
 const b64url = (b: Buffer) => b.toString('base64url');
@@ -423,6 +424,7 @@ async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoi
     // Meta's Graph API names no email_verified claim, so R13 refuses its sign-ins until it does (fail closed).
     return { authorize: 'https://www.facebook.com/v19.0/dialog/oauth', token: 'https://graph.facebook.com/v19.0/oauth/access_token', userinfo: 'https://graph.facebook.com/me?fields=id,email', scope: 'email' };
   }
+  if (p.id === 'entra') return entraEndpoints(state, p);
   if (!p.issuer) return undefined;
   const base = p.id === 'cloudflare' && !p.issuer.includes('/cdn-cgi/') ? `${p.issuer.replace(/\/$/, '')}/cdn-cgi/access/sso/oidc/${encodeURIComponent(p.clientId)}` : p.issuer.replace(/\/$/, '');
   const r = await fetcher(state)(`${base}/.well-known/openid-configuration`);
@@ -431,6 +433,44 @@ async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoi
   const https = (u?: string) => typeof u === 'string' && u.startsWith('https://');
   if (!https(d.authorization_endpoint) || !https(d.token_endpoint) || !https(d.userinfo_endpoint)) return undefined;
   return { authorize: d.authorization_endpoint!, token: d.token_endpoint!, userinfo: d.userinfo_endpoint!, scope: 'openid email profile' };
+}
+
+/**
+ * Microsoft Entra ID, single directory: discovery is read from that tenant's own v2.0 authority, and the discovery
+ * document's `issuer` (which names the tenant id) is kept so the id_token can be pinned to it at sign-in.
+ */
+async function entraEndpoints(state: FactoryState, p: IdpProvider): Promise<Endpoints | undefined> {
+  if (!p.tenant) return undefined;
+  const r = await fetcher(state)(`${ENTRA_AUTHORITY}/${encodeURIComponent(p.tenant)}/v2.0/.well-known/openid-configuration`);
+  if (!r.ok) return undefined;
+  const d = (await r.json()) as { authorization_endpoint?: string; token_endpoint?: string; userinfo_endpoint?: string; issuer?: string };
+  const https = (u?: string) => typeof u === 'string' && u.startsWith('https://');
+  if (!https(d.authorization_endpoint) || !https(d.token_endpoint) || !https(d.userinfo_endpoint) || !https(d.issuer)) return undefined;
+  return { authorize: d.authorization_endpoint!, token: d.token_endpoint!, userinfo: d.userinfo_endpoint!, scope: 'openid email profile', issuer: d.issuer };
+}
+
+/**
+ * The claims this factory relies on from an Entra id_token, or undefined if it is not for this sign-in: the issuer must
+ * be the configured tenant's (the discovery issuer names the tenant id), the audience must be this client, and it must
+ * not be expired. The token arrives straight from the token endpoint over TLS in exchange for the PKCE-bound code, so
+ * its signature is not re-checked (OpenID Connect Core 3.1.3.7, item 6); the same trust is placed in the userinfo call.
+ */
+export function entraIdTokenClaims(idToken: unknown, want: { issuer: string; clientId: string; nowSec?: number }): { email?: string } | undefined {
+  if (typeof idToken !== 'string') return undefined;
+  const parts = idToken.split('.');
+  if (parts.length !== 3) return undefined;
+  let c: Record<string, unknown>;
+  try {
+    c = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (!c || typeof c !== 'object' || c.iss !== want.issuer) return undefined;
+  const aud = c.aud;
+  if (!(aud === want.clientId || (Array.isArray(aud) && aud.includes(want.clientId)))) return undefined;
+  if (typeof c.exp !== 'number' || c.exp <= (want.nowSec ?? Math.floor(Date.now() / 1000))) return undefined;
+  const email = typeof c.email === 'string' ? c.email.trim().toLowerCase() : '';
+  return email ? { email } : {};
 }
 
 function provider(state: FactoryState, id: string): IdpProvider | undefined {
@@ -443,10 +483,15 @@ const loginBase = (state: FactoryState) => state.loginBaseUrl || state.publicBas
  * R13: only a verified email counts. Cloudflare Access issues a SaaS OIDC token only after it has verified the user's
  * email itself (one-time PIN or its upstream IdP), and its id_token/userinfo omit `email_verified` (#420). So for the
  * `cloudflare` provider only, an email without the claim is verified; an explicit false is still refused.
+ *
+ * `entra` is the same shape: a single Entra directory authenticates its own users and issues the address, but its
+ * tokens carry no `email_verified`. An email without the claim counts only after the id_token has been pinned to the
+ * configured tenant and this client (`entraIdTokenClaims`); an explicit false is still refused. Entra's `email` claim is
+ * an attribute a directory administrator can set, so set `allowedDomains` on the provider to the domains you own.
  */
 export function emailVerified(idp: string, info: { email_verified?: unknown }): boolean {
   if (info.email_verified === true || info.email_verified === 'true') return true;
-  return idp === 'cloudflare' && info.email_verified === undefined;
+  return (idp === 'cloudflare' || idp === 'entra') && info.email_verified === undefined;
 }
 
 /** FACTORY_LOGIN_ALLOWED_ORIGINS: comma-separated `https://host` origins; anything else is dropped. */
@@ -586,11 +631,15 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl(state, req, p.id), client_id: p.clientId, code_verifier: verifier });
   if (secret) form.set('client_secret', secret);
   const tok = await fetcher(state)(ep.token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: form.toString() }).catch(() => undefined);
-  const access = tok?.ok ? ((await tok.json()) as { access_token?: string }).access_token : undefined;
+  const tokBody = tok?.ok ? ((await tok.json()) as { access_token?: string; id_token?: string }) : undefined;
+  const access = tokBody?.access_token;
   if (!access) return sendLoginPage(state, res, 401, 'The identity provider refused the sign-in.'), true;
+  // Entra: the id_token must belong to this tenant and client before its sign-in counts, and may supply the address.
+  const entra = p.id === 'entra' ? (ep.issuer ? entraIdTokenClaims(tokBody?.id_token, { issuer: ep.issuer, clientId: p.clientId }) : undefined) : undefined;
+  if (p.id === 'entra' && !entra) return sendLoginPage(state, res, 401, 'The identity provider refused the sign-in.'), true;
   const ui = await fetcher(state)(ep.userinfo, { headers: { authorization: `Bearer ${access}`, accept: 'application/json' } }).catch(() => undefined);
   const info = ui?.ok ? ((await ui.json()) as { email?: unknown; email_verified?: unknown }) : {};
-  const email = typeof info.email === 'string' ? info.email.trim().toLowerCase() : '';
+  const email = typeof info.email === 'string' ? info.email.trim().toLowerCase() : (entra?.email ?? '');
   // R13: only a verified email counts.
   if (!email || !emailVerified(p.id, info)) return sendLoginPage(state, res, 403, 'Your identity provider did not confirm a verified email.'), true;
   const domain = email.slice(email.indexOf('@') + 1);

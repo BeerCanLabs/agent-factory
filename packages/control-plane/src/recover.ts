@@ -43,11 +43,40 @@ async function ensureAdmin(stores: Stores, email: string, by: string): Promise<s
   return id;
 }
 
+export type BootstrapAdminResult = 'bootstrapped' | 'ignored' | 'unset';
+
+/** Repo path of the lockout recovery runbook (#570). An https URL may override it. */
+export const RECOVERY_RUNBOOK_PATH = 'docs/runbooks/lockout-recovery.md';
+
+const RECOVERY_RUNBOOK_URL = /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?:\/[A-Za-z0-9._~/-]*)?$/;
+
+/**
+ * The runbook a verified principal can look up (#605). `FACTORY_RECOVERY_RUNBOOK_URL` is used only when it is an
+ * https URL with no userinfo, query, or fragment. Anything else stays the repo path, so a secret never echoes.
+ */
+export function recoveryRunbookRef(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = env.FACTORY_RECOVERY_RUNBOOK_URL?.trim() ?? '';
+  if (!raw || raw.length > 512 || !RECOVERY_RUNBOOK_URL.test(raw)) return RECOVERY_RUNBOOK_PATH;
+  return raw;
+}
+
+/** Timestamp of the newest `LOCKOUT_RECOVERED*` ledger row, or null. The row's subject and key id stay off the API. */
+export function latestLockoutRecoveredAt(events: readonly { action?: string; timestamp?: string; seq?: number }[]): string | null {
+  let best: { at: string; seq: number } | null = null;
+  for (const e of events) {
+    if (typeof e.action !== 'string' || !e.action.startsWith('LOCKOUT_RECOVERED')) continue;
+    if (typeof e.timestamp !== 'string' || e.timestamp.length === 0) continue;
+    const seq = typeof e.seq === 'number' ? e.seq : 0;
+    if (!best || e.timestamp > best.at || (e.timestamp === best.at && seq > best.seq)) best = { at: e.timestamp, seq };
+  }
+  return best?.at ?? null;
+}
+
 /** FACTORY_BOOTSTRAP_ADMIN applies only while zero active human admins exist; otherwise it is ignored. */
 export async function bootstrapAdmin(
   stores: Stores & { ledger: LedgerStore },
   email: string | undefined,
-): Promise<'bootstrapped' | 'ignored' | 'unset'> {
+): Promise<BootstrapAdminResult> {
   if (!email?.trim()) return 'unset';
   if (activeHumanAdmins(stores.grants).length > 0) return 'ignored';
   const id = await ensureAdmin(stores, email, 'service:bootstrap');
