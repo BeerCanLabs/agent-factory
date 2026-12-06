@@ -201,7 +201,7 @@ describe('system definition store', () => {
     }
   });
 
-  it('an approved docs profile is a read-only egress route and a proposal is not (GAP-326)', async () => {
+  it('an approved docs profile is a read-only egress route and a proposal is not (GAP-335)', async () => {
     const dir = tmp();
     try {
       const store = await SystemsStore.open(dir, ledgerSink());
