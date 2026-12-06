@@ -5,9 +5,10 @@ import { latestLockoutRecoveredAt, recoveryRunbookRef, type BootstrapAdminResult
 
 /**
  * S6 (D16, R12): the identity providers this deployment trusts are a setup value, not code. Starter set: Google, Meta,
- * Cloudflare, plus generic OIDC. Only references to secrets are stored (`clientSecretRef`), never secret values.
+ * Cloudflare, Microsoft Entra ID, plus generic OIDC. Only references to secrets are stored (`clientSecretRef`), never
+ * secret values.
  */
-export const IDP_KINDS = ['google', 'meta', 'cloudflare', 'oidc'] as const;
+export const IDP_KINDS = ['google', 'meta', 'cloudflare', 'entra', 'oidc'] as const;
 export type IdpKind = (typeof IDP_KINDS)[number];
 
 export type IdpProvider = {
@@ -15,6 +16,12 @@ export type IdpProvider = {
   clientId: string;
   /** OIDC issuer URL (required for `oidc`), or the Cloudflare Access team domain for `cloudflare`. */
   issuer?: string;
+  /**
+   * Microsoft Entra ID only: the one directory (tenant) whose users may sign in, as its tenant id (a GUID) or a
+   * verified domain name. The multi-tenant authorities `common`, `organizations` and `consumers` are refused, because
+   * a sign-in through them proves nothing about who owns the email address.
+   */
+  tenant?: string;
   /** Name of the secret holding the client secret (e.g. a Secrets Manager id). Never the secret itself. */
   clientSecretRef?: string;
   /** Optional: only verified emails in these domains may sign in through this provider. */
@@ -24,6 +31,8 @@ export type IdpProvider = {
 export type IdpConfigDoc = { providers: IdpProvider[] };
 
 const SECRETISH = /secret|password|token|private/i;
+const ENTRA_MULTI_TENANT = new Set(['common', 'organizations', 'consumers']);
+const ENTRA_TENANT = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/i;
 
 export function validateIdpConfig(raw: unknown): { ok: true; doc: IdpConfigDoc } | { ok: false; error: string } {
   const list = (raw as { providers?: unknown })?.providers;
@@ -34,7 +43,7 @@ export function validateIdpConfig(raw: unknown): { ok: true; doc: IdpConfigDoc }
     if (!p || typeof p !== 'object') return { ok: false, error: 'each provider must be an object' };
     for (const k of Object.keys(p)) {
       if (k !== 'clientSecretRef' && SECRETISH.test(k)) return { ok: false, error: `'${k}' looks like a secret; store a clientSecretRef instead` };
-      if (!['id', 'clientId', 'issuer', 'clientSecretRef', 'allowedDomains'].includes(k)) return { ok: false, error: `unknown field '${k}'` };
+      if (!['id', 'clientId', 'issuer', 'tenant', 'clientSecretRef', 'allowedDomains'].includes(k)) return { ok: false, error: `unknown field '${k}'` };
     }
     if (!(IDP_KINDS as readonly string[]).includes(p.id as string)) return { ok: false, error: `id must be one of ${IDP_KINDS.join(', ')}` };
     if (seen.has(p.id as string)) return { ok: false, error: `duplicate provider '${p.id}'` };
@@ -42,6 +51,14 @@ export function validateIdpConfig(raw: unknown): { ok: true; doc: IdpConfigDoc }
     if (typeof p.clientId !== 'string' || !p.clientId.trim()) return { ok: false, error: `${p.id}: clientId is required` };
     if ((p.id === 'oidc' || p.id === 'cloudflare') && (typeof p.issuer !== 'string' || !/^https:\/\/[^\s/]+/.test(p.issuer))) {
       return { ok: false, error: `${p.id}: issuer must be an https URL` };
+    }
+    if (p.id === 'entra') {
+      if (typeof p.tenant !== 'string' || !p.tenant.trim()) return { ok: false, error: 'entra: tenant is required (a tenant id or a verified domain name)' };
+      if (ENTRA_MULTI_TENANT.has(p.tenant.trim().toLowerCase())) return { ok: false, error: `entra: tenant must name one directory, not '${p.tenant}'` };
+      if (!ENTRA_TENANT.test(p.tenant.trim())) return { ok: false, error: 'entra: tenant must be a tenant id (GUID) or a domain name' };
+      if (p.issuer !== undefined) return { ok: false, error: 'entra: issuer is derived from tenant; do not set it' };
+    } else if (p.tenant !== undefined) {
+      return { ok: false, error: `${p.id}: tenant applies only to entra` };
     }
     if (p.clientSecretRef !== undefined && (typeof p.clientSecretRef !== 'string' || !/^[A-Za-z0-9/_+=.@-]{1,256}$/.test(p.clientSecretRef))) {
       return { ok: false, error: `${p.id}: clientSecretRef must be a secret name` };
@@ -57,6 +74,7 @@ export function validateIdpConfig(raw: unknown): { ok: true; doc: IdpConfigDoc }
       id: p.id as IdpKind,
       clientId: (p.clientId as string).trim(),
       ...(typeof p.issuer === 'string' ? { issuer: p.issuer } : {}),
+      ...(p.id === 'entra' ? { tenant: (p.tenant as string).trim() } : {}),
       ...(typeof p.clientSecretRef === 'string' ? { clientSecretRef: p.clientSecretRef } : {}),
       ...(allowedDomains ? { allowedDomains } : {}),
     });
