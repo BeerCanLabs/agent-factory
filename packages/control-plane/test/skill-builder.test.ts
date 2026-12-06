@@ -402,7 +402,7 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
 
 const OPENAPI = 'openapi: 3.0.0\ninfo:\n  title: Rows\npaths:\n  /fold:\n    get:\n      operationId: fold\n';
 
-describe('skill-builder external discovery (GAP-326, TSK-415, #704)', { concurrency: false }, () => {
+describe('skill-builder external discovery (GAP-335, TSK-424, #704)', { concurrency: false }, () => {
   let factory: http.Server;
   let egress: http.Server;
   let dir: string;

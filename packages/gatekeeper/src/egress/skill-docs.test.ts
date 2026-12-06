@@ -1,4 +1,4 @@
-// GAP-326, TSK-415, #704: skill-docs is a read-only egress profile. Allowlisted docs are fetched; other hosts,
+// GAP-335, TSK-424, #704: skill-docs is a read-only egress profile. Allowlisted docs are fetched; other hosts,
 // private addresses, and non-doc paths are denied and ledgered before any upstream byte.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';

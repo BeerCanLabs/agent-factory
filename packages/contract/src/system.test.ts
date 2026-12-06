@@ -162,7 +162,7 @@ describe('system definition schemas', () => {
     }
   });
 
-  it('a docs profile is a public http system with no credential (GAP-326)', () => {
+  it('a docs profile is a public http system with no credential (GAP-335)', () => {
     const ok = validateSystemProposal({
       id: 'vetted-docs',
       name: 'Vetted docs',

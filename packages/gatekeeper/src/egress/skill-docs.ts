@@ -1,5 +1,5 @@
 /**
- * Read-only docs profile for skill-builder discovery (DESIGN_AUTHORITY.md §6.3.1 E1–E6, E10, §6.3.2 S1; GAP-326, TSK-415, #704).
+ * Read-only docs profile for skill-builder discovery (DESIGN_AUTHORITY.md §6.3.1 E1–E6, E10, §6.3.2 S1; GAP-335, TSK-424, #704).
  *
  * An admin allowlists a public https host by approving a system with `profile: 'docs'`. gatekeeper-egress then GETs one
  * documentation path on that host for a live `skill-builder` run. Private, loopback, and metadata addresses are refused

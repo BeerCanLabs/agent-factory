@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
-import { RunTokens } from '@beercanlabs/factory-auth';
+import { FACTORY_SCOPES, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import {
   ApiKeyStore,
@@ -236,6 +236,21 @@ describe('TSK-339: MCP OAuth 2.1 AS, RFC 9728 Discovery, Consent, Multi-Client D
     assert.equal(asMeta.revocation_endpoint, `${BASE}/revoke`);
     assert.equal(asMeta.client_id_metadata_document_supported, true);
     assert.equal(asMeta.authorization_response_iss_parameter_supported, true);
+  });
+
+  it('2b. root protected-resource document advertises the API, and an unauthenticated /api/v1 call points at it (#600)', async () => {
+    const root = await get('/.well-known/oauth-protected-resource');
+    assert.equal(root.status, 200);
+    const doc = (await root.json()) as { resource: string; authorization_servers: string[]; scopes_supported: string[] };
+    assert.equal(doc.resource, `${BASE}/api`);
+    assert.deepEqual(doc.authorization_servers, [BASE]);
+    assert.deepEqual(doc.scopes_supported, [...FACTORY_SCOPES]);
+
+    for (const path of ['/api/v1/agents', '/api/v1/topology']) {
+      const api = await get(path);
+      assert.equal(api.status, 401, path);
+      assert.equal(api.headers.get('www-authenticate'), `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"`, path);
+    }
   });
 
   it('3. DCR (POST /api/v1/auth/register) + CIMD (https:// client_id metadata fetch) both work, and invalid/http non-loopback redirect URIs are rejected', async () => {

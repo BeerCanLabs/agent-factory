@@ -25,7 +25,7 @@
  * it is not published). `propose_system` stores `status: "proposed"` and does not approve an egress route.
  * `discover_external` asks gatekeeper-egress for one GET on an admin-approved `docs` system (E1–E6). A host that is
  * not allowlisted is denied there and queued with `propose_system` semantics (`bound: false`). The snippet is
- * size-capped and framed as untrusted data (GAP-326, TSK-415, #704).
+ * size-capped and framed as untrusted data (GAP-335, TSK-424, #704).
  */
 import http from 'node:http';
 import { spawn } from 'node:child_process';
