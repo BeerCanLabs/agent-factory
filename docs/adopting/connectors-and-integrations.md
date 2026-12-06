@@ -152,7 +152,7 @@ There is also a catalog (instructions only, not a seeded HTTP system) for **Slac
 **What exists in the factory:**
 
 - The *schema* allows an `oauth-user` system against `login.microsoftonline.com` (`packages/contract/src/system.test.ts` includes a Microsoft URL as a valid proposal).
-- Identity providers the factory can *sign humans into the dashboard with* include generic OIDC (`packages/control-plane/src/idp-config.ts`, `IDP_KINDS = google | meta | cloudflare | oidc`), so Microsoft Entra *could* be configured as the operator login. That is sign-in to the factory, not Graph API access for agents.
+- Identity providers the factory can *sign humans into the dashboard with* include Microsoft Entra ID as its own kind and generic OIDC (`packages/control-plane/src/idp-config.ts`, `IDP_KINDS = google | meta | cloudflare | entra | oidc`), so Microsoft Entra can be configured as the operator login. That is sign-in to the factory, not Graph API access for agents.
 - There is **no** seeded Microsoft system, **no** Microsoft entry in `INSTRUCTION_CATALOG`, **no** app-setup provider, and **no** Microsoft Graph routes in `systems_import`.
 
 **Status: not possible yet** as a productized integration. An engineer could propose systems and register an Entra app; that is **needs the factory team**, and it is not a documented, click-through path for a church administrator. Nonprofit grants help the *org* obtain Microsoft 365; they do not connect it to the factory by themselves.

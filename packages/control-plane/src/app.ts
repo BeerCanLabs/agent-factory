@@ -149,7 +149,7 @@ import {
 export { handleMcp, handleAgentMcp, redactMcpResponse, SUPPORTED_MCP_PROTOCOL_VERSIONS } from './mcp.js';
 import { handleChannelApprovals } from './channel-approvals.js';
 import { handleBuzz } from './buzz-routes.js';
-import { handleMcpOAuthRoutes, McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
+import { handleMcpOAuthRoutes, McpOAuthStore, getOAuthIssuer, wwwAuthenticateResourceMetadata } from './mcp-oauth.js';
 import { handleAsDiscoveryRoutes } from './as-discovery.js';
 import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
 import { verifyResourceRequest } from './resource-verifier.js';
@@ -223,6 +223,14 @@ export type FactoryState = {
   writeBreakGlassSecret?: (plaintext: string) => Promise<void>;
   /** S6: trusted identity providers for this deployment (a setup value, D16). */
   idpConfig?: IdpConfigStore;
+  /**
+   * #605: startup result of `bootstrapAdmin`. Absent until startup records it; the status route reads that as `unset`.
+   */
+  bootstrapAdmin?: 'bootstrapped' | 'ignored' | 'unset';
+  /**
+   * #605: the private probe listener was configured at startup. Health reports this boolean and never the port.
+   */
+  privateHealthProbe?: boolean;
   /** S12 / D-4: server-backed browser sessions. Durable when the process opened a document backend. */
   sessions?: SessionStore;
   /** Slice 3: revoked session ids, refresh-family ids, legacy anchor ids and access-token jtis. */
@@ -1959,8 +1967,7 @@ export async function requirePrivilege(
   if (!result.ok) {
     const path = (req.url ?? '/').split('?')[0];
     if (path === '/mcp' || (path.startsWith('/mcp/') && !path.startsWith('/mcp/run'))) {
-      const issuer = getOAuthIssuer(state, req);
-      res.setHeader('www-authenticate', `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource/mcp"`);
+      res.setHeader('www-authenticate', wwwAuthenticateResourceMetadata(getOAuthIssuer(state, req), 'mcp'));
     }
     json(res, 401, { error: 'unauthorized' });
     return null;
@@ -3688,8 +3695,25 @@ function sessionReloadNeeded(req: http.IncomingMessage, path: string): boolean {
   return req.method === 'POST' && /^\/api\/v1\/principals\/[^/]+\/revoke-access$/.test(path);
 }
 
+/** RFC 9728: an unauthenticated `/api/v1/*` 401 points clients at the API protected-resource document. */
+function advertiseApiProtectedResource(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): void {
+  if (path !== '/api/v1' && !path.startsWith('/api/v1/')) return;
+  const writeHead = res.writeHead.bind(res) as (
+    statusCode: number,
+    reason?: string | http.OutgoingHttpHeaders,
+    headers?: http.OutgoingHttpHeaders,
+  ) => http.ServerResponse;
+  res.writeHead = ((statusCode: number, reason?: string | http.OutgoingHttpHeaders, headers?: http.OutgoingHttpHeaders) => {
+    if (statusCode === 401 && res.getHeader('www-authenticate') === undefined) {
+      res.setHeader('www-authenticate', wwwAuthenticateResourceMetadata(getOAuthIssuer(state, req), 'api'));
+    }
+    return typeof reason === 'string' ? writeHead(statusCode, reason, headers) : writeHead(statusCode, reason);
+  }) as typeof res.writeHead;
+}
+
 async function route(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
+  advertiseApiProtectedResource(state, req, res, path);
   // Probes stay up when the session store cannot be read. Other routes reload sessions only when they use one.
   const probe = path === '/healthz' || path === '/api/v1/health' || path === '/' || path === '/metrics';
   if (!probe && sessionReloadNeeded(req, path)) {
@@ -7046,8 +7070,24 @@ function wantsHtml(req: http.IncomingMessage): boolean {
   return String(req.headers.accept ?? '').includes('text/html');
 }
 
+/**
+ * #605 / R17: the private probe listener is configured when `FACTORY_INTERNAL_HEALTH_PORT` is a positive integer
+ * other than `PORT`. Callers pass the env; the health body never includes the port or the bind address.
+ */
+export function privateHealthProbeConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  const listen = parseInt(env.PORT || '8088', 10);
+  const probe = parseInt(env.FACTORY_INTERNAL_HEALTH_PORT ?? '', 10);
+  return Number.isInteger(probe) && probe > 0 && probe !== listen;
+}
+
 function healthBody(state: FactoryState, started: number) {
-  return { status: 'ok', version: state.version, uptime: Math.round((Date.now() - started) / 1000), timestamp: new Date().toISOString() };
+  return {
+    status: 'ok',
+    version: state.version,
+    uptime: Math.round((Date.now() - started) / 1000),
+    timestamp: new Date().toISOString(),
+    privateHealthPort: state.privateHealthProbe === true,
+  };
 }
 
 /**
