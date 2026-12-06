@@ -5,9 +5,9 @@
 import { actionFromId, attachChrome, fitCompound, viewportFrom, type DirKey, type Fit, type OverworldChrome } from './a11y.js';
 import { isAuthFailure, loadOverworldSnapshot, type OverworldClient, type OverworldSnapshot } from './client.js';
 import { closeDialog, findClickTarget, handleDialogKey, hitTestDialog, interactAtDale, openAgentDialog, openBunksDialog, openHoldDialog, type DialogAction } from './dialog.js';
-import { SCREEN } from './layout.js';
+import { RENDER_SCALE, SCREEN } from './layout.js';
 import { applySnapshot, createWorld, step, tick, walkTo, type World } from './movement.js';
-import { renderFrame } from './render.js';
+import { renderFrame, type Painter } from './render.js';
 
 export * from './client.js';
 export * from './dialog.js';
@@ -34,15 +34,35 @@ const KEYS: Record<string, [number, number]> = {
 };
 const DIRS: Record<DirKey, [number, number]> = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] };
 
+/** Paints logical 160x144 units onto a backing store `k` times larger, snapping rectangles to whole device pixels. */
+export function scaledPainter(ctx: Painter, k: number): Painter {
+  const snap = (v: number) => Math.round(v * k);
+  return {
+    get fillStyle() { return ctx.fillStyle; },
+    set fillStyle(v) { ctx.fillStyle = v; },
+    get font() { return ctx.font; },
+    set font(v: string) { ctx.font = v.replace(/(\d+(?:\.\d+)?)px/, (_m, n: string) => `${Math.round(Number.parseFloat(n) * k * 10) / 10}px`); },
+    get textAlign() { return ctx.textAlign; },
+    set textAlign(v) { ctx.textAlign = v; },
+    fillRect(x, y, w, h) {
+      const x0 = snap(x), y0 = snap(y), w0 = snap(x + w) - x0, h0 = snap(y + h) - y0;
+      if (w0 > 0 && h0 > 0) ctx.fillRect(x0, y0, w0, h0);
+    },
+    fillText(text, x, y) { ctx.fillText(text, x * k, y * k); },
+  };
+}
+
 /** Paint the compound into `canvas`. The frame is scheduled with requestAnimationFrame so the shell stays interactive. */
 export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworldOptions = {}): OverworldController {
-  const preferred = Math.max(1, Math.floor(options.scale ?? 4));
-  canvas.width = SCREEN.width;
-  canvas.height = SCREEN.height;
+  const preferred = Math.max(1, Math.floor(options.scale ?? RENDER_SCALE));
+  // The backing store holds one art pixel per device pixel at RENDER_SCALE (GAP-326), so sprites and text stay crisp.
+  canvas.width = SCREEN.width * RENDER_SCALE;
+  canvas.height = SCREEN.height * RENDER_SCALE;
   canvas.style.imageRendering = 'pixelated';
   canvas.tabIndex = 0;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('2D canvas is not available');
+  const raw = canvas.getContext('2d');
+  if (!raw) throw new Error('2D canvas is not available');
+  const ctx = scaledPainter(raw, RENDER_SCALE);
   const world = createWorld();
   if (options.initialSnapshot) applySnapshot(world, options.initialSnapshot);
   world.reducedMotion = options.reducedMotion === true;
@@ -121,6 +141,8 @@ export function mountOverworld(canvas: HTMLCanvasElement, options: MountOverworl
     const vp = viewportFrom(options.viewport, typeof window !== 'undefined' ? window : undefined);
     lastFit = vp ? fitCompound(vp, preferred) : { phone: false, cssWidth: SCREEN.width * preferred, cssHeight: SCREEN.height * preferred };
     canvas.style.width = `${lastFit.cssWidth}px`;
+    // Upscaling stays blocky; a smaller-than-native fit is smoothed so 1-art-pixel detail does not drop out.
+    canvas.style.imageRendering = lastFit.cssWidth >= canvas.width ? 'pixelated' : 'auto';
     canvas.style.height = `${lastFit.cssHeight}px`;
     publish();
   };

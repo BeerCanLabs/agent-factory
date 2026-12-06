@@ -49,7 +49,7 @@ export const OverworldLens: React.FC = () => {
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <Header onRefresh={() => {}} isRefreshing={false} activeHead="overworld" />
-      <div className="relative flex-1 min-h-0 grid place-items-center bg-[#0f380f]">
+      <div className="relative flex-1 min-h-0 grid place-items-center bg-[#101820]">
         <canvas ref={canvasRef} aria-label="Overworld" />
         {expired && (
           <div role="alertdialog" aria-label="Session expired" className="absolute inset-0 grid place-items-center bg-black/70 text-white p-6 text-center">

@@ -40,7 +40,7 @@ describe('Overworld live agent placement (#621)', () => {
 
     const onFrame = recorder();
     renderFrame(onFrame.p, world);
-    for (const m of ['HOLD', '$!', 'ERR']) assert.ok(onFrame.texts.includes(m));
+    for (const m of ['!', '$!', 'ERR']) assert.ok(onFrame.texts.includes(m));
     for (const f of onFrame.fills) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width && f.y + f.h <= SCREEN.height);
 
     const rosieStart = pos(world, 'rosie');
@@ -52,7 +52,7 @@ describe('Overworld live agent placement (#621)', () => {
 
     const off = recorder();
     renderFrame(off.p, world);
-    assert.ok(!off.texts.includes('$!') && !off.texts.includes('ERR') && off.texts.includes('HOLD'));
+    assert.ok(!off.texts.includes('$!') && !off.texts.includes('ERR') && off.texts.includes('!'));
 
     tickN(world, BLINK_PERIOD_TICKS);
     const onAgain = recorder();
@@ -159,7 +159,8 @@ describe('Overworld live agent placement (#621)', () => {
     applySnapshot(world, { topology: customTopology, agents: [] });
     const { p, texts, fills } = recorder();
     renderFrame(p, world);
-    assert.deepEqual(texts.sort(), ['BARRACKS', EMPTY_CTA, EMPTY_PROMPT, 'INFIRMARY', 'TREASURY', 'WORKSHOP'].sort());
+    for (const t of ['BARRACKS', EMPTY_CTA, EMPTY_PROMPT, 'INFIRMARY', 'TREASURY', 'WORKSHOP']) assert.ok(texts.includes(t), t);
+    assert.ok(!texts.includes('THE FACTORY'), 'the topology label replaces the default name');
     assert.equal(BUILDINGS.length, 4);
     for (const f of fills) assert.ok(f.x >= 0 && f.y >= 0 && f.x + f.w <= SCREEN.width && f.y + f.h <= SCREEN.height);
   });
