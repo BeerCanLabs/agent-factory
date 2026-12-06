@@ -1544,7 +1544,17 @@ const SpendReportQuerySchema: JsonSchemaObject = jsonSchema.object({
 
 const HealthResponseSchema: JsonSchemaObject = jsonSchema.object({
   status: jsonSchema.string({ description: 'Service health status' }),
+  privateHealthPort: jsonSchema.boolean({ description: 'Whether the private probe listener is configured. Never the port number or bind address (#605).' }),
 }, { required: ['status'] });
+
+const SetupStatusResponseSchema: JsonSchemaObject = jsonSchema.object({
+  setupComplete: jsonSchema.boolean({ description: 'Whether an identity provider is configured' }),
+  providers: jsonSchema.array(jsonSchema.string({ description: 'Configured identity provider id' })),
+  breakGlassAlert: jsonSchema.boolean({ description: 'Whether a break-glass key was used and not yet rotated' }),
+  bootstrapAdmin: jsonSchema.string({ description: 'Startup result of FACTORY_BOOTSTRAP_ADMIN', enum: ['bootstrapped', 'ignored', 'unset'] }),
+  recoveryRunbook: jsonSchema.string({ description: 'Repo path or configured https URL of the lockout recovery runbook. No secret, account, or address.' }),
+  lastLockoutRecoveredAt: { type: ['string', 'null'], description: 'Timestamp of the newest LOCKOUT_RECOVERED ledger row, or null when none exists' },
+}, { required: ['setupComplete', 'providers', 'breakGlassAlert', 'bootstrapAdmin', 'recoveryRunbook', 'lastLockoutRecoveredAt'] });
 
 const RolesQuerySchema: JsonSchemaObject = jsonSchema.object({
   held: jsonSchema.string({ description: 'Filter by held role name' }),
@@ -2013,6 +2023,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/api/v1/health",
     summary: "Health check probe",
+    description: "Health for a verified principal. privateHealthPort is true or false and never the port number or listener address (#605).",
     staff: "inspector",
     mcpExposure: "tool",
     toolset: "observe",
@@ -2060,14 +2071,14 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/api/v1/setup/status",
     summary: "Setup status and break-glass alert",
-    description: "Setup status and break-glass alert (S6)",
+    description: "Setup status, bootstrap result, recovery runbook, and last lockout recovery (S6, #605). No online recovery route.",
     staff: "bouncer",
     mcpExposure: "tool",
     toolset: "access",
     mcpToolName: "get_setup_status",
     inCoreToolset: true,
     exception: "setup-status",
-    responseSchema: SuccessResponseSchema,
+    responseSchema: SetupStatusResponseSchema,
   },
   {
     operationId: "get_idp_config",
