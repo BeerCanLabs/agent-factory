@@ -6,6 +6,7 @@ import {
   accessKindOfUrl,
   canonicalAccessResource,
   canonicalAudiences,
+  stripTrailingSlash,
   hashApiKey,
   isFactoryAccessJwt,
   sameHash,
@@ -80,7 +81,7 @@ export type McpOAuthRefreshTokenRecord = {
   familyRevoked?: boolean;
   /**
    * D-4 holder. Absent means a person (30-day sliding). `device` is the 90-day sliding lifetime.
-   * Device-flow issuance is Phase 2, so authorization-code grants stay `person` until a record says otherwise.
+   * Authorization-code grants stay `person`. The device_code grant sets `device`.
    */
   holder?: 'person' | 'device';
   /** Browser session that approved this family. Sign-out revokes every family carrying its sid. */
@@ -110,11 +111,55 @@ export class RefreshReuseError extends Error {
   }
 }
 
+/** RFC 8628 device authorization. Both codes are stored only as SHA-256 hashes. */
+export type DeviceAuthorizationRecord = {
+  deviceCodeHash: string;
+  userCodeHash: string;
+  clientId: string;
+  clientName: string;
+  scope: string;
+  /** Space-separated canonical resource URIs. Absent means mcp only. */
+  resource?: string;
+  expiresAt: string;
+  /** Minimum seconds between polls. Starts at 5 and grows by 5 on each `slow_down`. */
+  intervalSeconds: number;
+  lastPolledAt?: string;
+  status: 'pending' | 'approved' | 'denied' | 'consumed';
+  /** Principal the device may act for, set when the code is approved. */
+  principalId?: string;
+  amr?: string[];
+  sessionSid?: string;
+  /** Who approved or denied. Differs from `principalId` when an admin acts for someone else. */
+  actor?: string;
+  createdAt: string;
+};
+
 export type McpOAuthDoc = {
   clients: McpOAuthClientRecord[];
   consents: McpOAuthConsentRecord[];
   refreshTokens: McpOAuthRefreshTokenRecord[];
+  /** Absent on documents written before the device grant. */
+  deviceAuthorizations?: DeviceAuthorizationRecord[];
 };
+
+/** 8 characters, no vowels and no digits, so a person can type it without ambiguous letters (RFC 8628). */
+export const DEVICE_USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ';
+export const DEVICE_USER_CODE_PATTERN = /^[BCDFGHJKLMNPQRSTVWXZ]{8}$/;
+export const DEVICE_CODE_TTL_MS = 10 * 60 * 1000;
+export const DEVICE_POLL_INTERVAL_SECONDS = 5;
+
+export function normalizeUserCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^BCDFGHJKLMNPQRSTVWXZ]/g, '');
+}
+
+function newUserCode(): string {
+  const bytes = randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) out += DEVICE_USER_CODE_ALPHABET[bytes[i]! % DEVICE_USER_CODE_ALPHABET.length];
+  return out;
+}
+
+const PUBLIC_CLIENT_GRANTS = ['authorization_code', 'refresh_token'];
 
 export type PendingOAuthRequest = {
   clientId: string;
@@ -193,11 +238,15 @@ export class McpOAuthStore {
   private clientsById = new Map<string, McpOAuthClientRecord>();
   private consentsByPrincipal = new Map<string, Map<string, McpOAuthConsentRecord>>();
   private refreshTokensByHash = new Map<string, McpOAuthRefreshTokenRecord>();
+  private deviceByHash = new Map<string, DeviceAuthorizationRecord>();
+  /** user-code hash → device-code hash. */
+  private deviceByUser = new Map<string, string>();
 
   // In-memory short-lived state with lazy eviction
   private pendingRequests = new Map<string, PendingOAuthRequest>();
   private pendingCodes = new Map<string, PendingAuthCode>();
   private dcrRateLimits = new Map<string, number[]>();
+  private deviceAuthRateLimits = new Map<string, number[]>();
 
   private readonly now: () => Date;
 
@@ -267,9 +316,19 @@ export class McpOAuthStore {
         if (r?.tokenHash) nextRefresh.set(r.tokenHash, structuredClone(r));
       }
 
+      const nextDevice = new Map<string, DeviceAuthorizationRecord>();
+      const nextDeviceUser = new Map<string, string>();
+      for (const d of st.snapshot?.data?.deviceAuthorizations ?? []) {
+        if (!d?.deviceCodeHash || !d.userCodeHash) continue;
+        nextDevice.set(d.deviceCodeHash, structuredClone(d));
+        nextDeviceUser.set(d.userCodeHash, d.deviceCodeHash);
+      }
+
       this.clientsById = nextClients;
       this.consentsByPrincipal = nextConsents;
       this.refreshTokensByHash = nextRefresh;
+      this.deviceByHash = nextDevice;
+      this.deviceByUser = nextDeviceUser;
       // Follow the current pointer only. A version file whose pointer has not landed yet must not
       // be skipped: writing the older body at a higher version would hide the other task's update.
       this.docVersion = st.snapshot?.version ?? 0;
@@ -323,8 +382,9 @@ export class McpOAuthStore {
     consents.sort((a, b) => (a.principalId + a.clientId).localeCompare(b.principalId + b.clientId));
 
     const refreshTokens = [...this.refreshTokensByHash.values()].sort((a, b) => a.tokenHash.localeCompare(b.tokenHash));
+    const deviceAuthorizations = [...this.deviceByHash.values()].sort((a, b) => a.deviceCodeHash.localeCompare(b.deviceCodeHash));
 
-    const data: McpOAuthDoc = { clients, consents, refreshTokens };
+    const data: McpOAuthDoc = { clients, consents, refreshTokens, deviceAuthorizations };
     const version = this.docVersion + 1;
     try {
       await this.backend.write({
@@ -406,7 +466,7 @@ export class McpOAuthStore {
         clientId: input.clientId,
         clientName,
         redirectUris,
-        grantTypes: existing?.grantTypes ?? ['authorization_code', 'refresh_token'],
+        grantTypes: existing?.grantTypes ?? PUBLIC_CLIENT_GRANTS,
         responseTypes: existing?.responseTypes ?? ['code'],
         tokenEndpointAuthMethod: 'none',
         createdAt: existing?.createdAt ?? this.now().toISOString(),
@@ -439,7 +499,7 @@ export class McpOAuthStore {
           clientId: head.id,
           clientName: head.name,
           redirectUris: existing?.redirectUris?.length ? existing.redirectUris : [redirect],
-          grantTypes: existing?.grantTypes ?? ['authorization_code', 'refresh_token'],
+          grantTypes: existing?.grantTypes ?? PUBLIC_CLIENT_GRANTS,
           responseTypes: existing?.responseTypes ?? ['code'],
           tokenEndpointAuthMethod: 'none',
           createdAt: existing?.createdAt ?? this.now().toISOString(),
@@ -527,29 +587,32 @@ export class McpOAuthStore {
   }
 
   checkDcrRateLimit(ip: string): boolean {
+    return this.allowRate(this.dcrRateLimits, ip);
+  }
+
+  /** Same window as dynamic client registration: 20 requests per minute per IP. */
+  checkDeviceAuthRateLimit(ip: string): boolean {
+    return this.allowRate(this.deviceAuthRateLimits, ip);
+  }
+
+  private allowRate(bucket: Map<string, number[]>, ip: string): boolean {
     const now = Date.now();
     const windowStart = now - 60000;
-    if (this.dcrRateLimits.size > 1000) {
-      for (const [key, times] of this.dcrRateLimits.entries()) {
+    if (bucket.size > 1000) {
+      for (const [key, times] of bucket.entries()) {
         const active = times.filter((t) => t > windowStart);
-        if (active.length === 0) {
-          this.dcrRateLimits.delete(key);
-        } else {
-          this.dcrRateLimits.set(key, active);
-        }
+        if (active.length === 0) bucket.delete(key);
+        else bucket.set(key, active);
       }
     }
-    let timestamps = this.dcrRateLimits.get(ip) ?? [];
-    timestamps = timestamps.filter((t) => t > windowStart);
-    if (timestamps.length === 0) {
-      this.dcrRateLimits.delete(ip);
-    }
+    let timestamps = (bucket.get(ip) ?? []).filter((t) => t > windowStart);
+    if (timestamps.length === 0) bucket.delete(ip);
     if (timestamps.length >= 20) {
-      this.dcrRateLimits.set(ip, timestamps);
+      bucket.set(ip, timestamps);
       return false;
     }
-    timestamps.push(now);
-    this.dcrRateLimits.set(ip, timestamps);
+    timestamps = [...timestamps, now];
+    bucket.set(ip, timestamps);
     return true;
   }
 
@@ -758,6 +821,165 @@ export class McpOAuthStore {
     }
     return [...byFamily.entries()].map(([familyId, keyIds]) => ({ familyId, keyIds }));
   }
+
+  /** Drop device grants a day after they expire so the durable document stays bounded. */
+  private purgeDeviceAuthorizations(now: number): void {
+    const keepUntil = now - 24 * 60 * 60 * 1000;
+    for (const [hash, rec] of this.deviceByHash) {
+      if (Date.parse(rec.expiresAt) >= keepUntil) continue;
+      this.deviceByHash.delete(hash);
+      if (this.deviceByUser.get(rec.userCodeHash) === hash) this.deviceByUser.delete(rec.userCodeHash);
+    }
+  }
+
+  /**
+   * Mint a device grant. The plaintext codes are returned once and are not written to the document.
+   */
+  async beginDeviceAuthorization(input: {
+    clientId: string;
+    clientName: string;
+    scope: string;
+    resource?: string;
+  }): Promise<{ deviceCode: string; userCode: string; expiresIn: number; interval: number }> {
+    return this.change('device', () => {
+      const now = this.now().getTime();
+      this.purgeDeviceAuthorizations(now);
+      let deviceCode = randomBytes(32).toString('base64url');
+      let deviceCodeHash = hashApiKey(deviceCode);
+      for (let i = 0; i < 4 && this.deviceByHash.has(deviceCodeHash); i++) {
+        deviceCode = randomBytes(32).toString('base64url');
+        deviceCodeHash = hashApiKey(deviceCode);
+      }
+      let userCode = newUserCode();
+      let userCodeHash = hashApiKey(userCode);
+      for (let i = 0; i < 8 && this.deviceByUser.has(userCodeHash); i++) {
+        userCode = newUserCode();
+        userCodeHash = hashApiKey(userCode);
+      }
+      const rec: DeviceAuthorizationRecord = {
+        deviceCodeHash,
+        userCodeHash,
+        clientId: input.clientId,
+        clientName: input.clientName,
+        scope: input.scope,
+        ...(input.resource ? { resource: input.resource } : {}),
+        expiresAt: new Date(now + DEVICE_CODE_TTL_MS).toISOString(),
+        intervalSeconds: DEVICE_POLL_INTERVAL_SECONDS,
+        status: 'pending',
+        createdAt: new Date(now).toISOString(),
+      };
+      this.deviceByHash.set(deviceCodeHash, rec);
+      this.deviceByUser.set(userCodeHash, deviceCodeHash);
+      return { deviceCode, userCode, expiresIn: DEVICE_CODE_TTL_MS / 1000, interval: DEVICE_POLL_INTERVAL_SECONDS };
+    });
+  }
+
+  async describeDeviceUserCode(userCode: string): Promise<DeviceCodeView | undefined> {
+    await this.reload();
+    const rec = this.deviceRecordByUserCode(userCode);
+    return rec ? deviceCodeView(rec) : undefined;
+  }
+
+  /**
+   * Bind a pending user code to a principal, or deny it. The `/device` page calls this.
+   * A second decision on the same code is refused.
+   */
+  async decideDeviceUserCode(input: {
+    userCode: string;
+    decision: 'approve' | 'deny';
+    principalId: string;
+    amr?: string[];
+    sessionSid?: string;
+    actor?: string;
+  }): Promise<DeviceCodeDecision> {
+    return this.change(input.principalId || 'device', () => {
+      const now = this.now().getTime();
+      this.purgeDeviceAuthorizations(now);
+      if (!input.principalId.trim()) return { ok: false as const, error: 'invalid_request' as const };
+      const rec = this.deviceRecordByUserCode(input.userCode);
+      if (!rec) return { ok: false as const, error: 'invalid_code' as const };
+      if (now >= Date.parse(rec.expiresAt)) return { ok: false as const, error: 'expired_token' as const };
+      if (rec.status !== 'pending') return { ok: false as const, error: 'already_decided' as const };
+      rec.status = input.decision === 'approve' ? 'approved' : 'denied';
+      rec.actor = input.actor?.trim() || input.principalId;
+      if (input.decision === 'approve') {
+        rec.principalId = input.principalId;
+        if (input.amr && input.amr.length > 0) rec.amr = [...input.amr];
+        if (input.sessionSid) rec.sessionSid = input.sessionSid;
+      }
+      return { ok: true as const, ...deviceCodeView(rec), status: rec.status };
+    });
+  }
+
+  /**
+   * One poll of a device code. Pending polls closer than `intervalSeconds` return `slow_down`
+   * and grow the interval by 5 seconds. An approved code is consumed by the poll that issues it.
+   */
+  async pollDeviceAuthorization(deviceCodeHash: string, clientId: string): Promise<DevicePoll> {
+    return this.change('device-poll', () => {
+      const now = this.now().getTime();
+      this.purgeDeviceAuthorizations(now);
+      const rec = this.deviceByHash.get(deviceCodeHash);
+      if (!rec || rec.clientId !== clientId) return { kind: 'invalid_grant' as const };
+      if (rec.status === 'consumed') return { kind: 'invalid_grant' as const };
+      if (rec.status === 'denied') return { kind: 'access_denied' as const };
+      if (now >= Date.parse(rec.expiresAt)) return { kind: 'expired_token' as const };
+      if (rec.status === 'approved') {
+        if (!rec.principalId) return { kind: 'invalid_grant' as const };
+        rec.status = 'consumed';
+        return { kind: 'issue' as const, record: structuredClone(rec) };
+      }
+      if (rec.lastPolledAt !== undefined) {
+        const elapsed = now - Date.parse(rec.lastPolledAt);
+        if (elapsed < rec.intervalSeconds * 1000) {
+          rec.intervalSeconds += DEVICE_POLL_INTERVAL_SECONDS;
+          rec.lastPolledAt = new Date(now).toISOString();
+          return { kind: 'slow_down' as const, interval: rec.intervalSeconds };
+        }
+      }
+      rec.lastPolledAt = new Date(now).toISOString();
+      return { kind: 'authorization_pending' as const, interval: rec.intervalSeconds };
+    });
+  }
+
+  private deviceRecordByUserCode(userCode: string): DeviceAuthorizationRecord | undefined {
+    const normalized = normalizeUserCode(userCode);
+    if (!normalized) return undefined;
+    const hash = this.deviceByUser.get(hashApiKey(normalized));
+    return hash ? this.deviceByHash.get(hash) : undefined;
+  }
+}
+
+export type DeviceCodeView = {
+  clientId: string;
+  clientName: string;
+  scope: string;
+  resource?: string;
+  status: DeviceAuthorizationRecord['status'];
+  expiresAt: string;
+};
+
+export type DeviceCodeDecision =
+  | ({ ok: true } & DeviceCodeView)
+  | { ok: false; error: 'invalid_code' | 'expired_token' | 'already_decided' | 'invalid_request' };
+
+export type DevicePoll =
+  | { kind: 'invalid_grant' }
+  | { kind: 'expired_token' }
+  | { kind: 'access_denied' }
+  | { kind: 'slow_down'; interval: number }
+  | { kind: 'authorization_pending'; interval: number }
+  | { kind: 'issue'; record: DeviceAuthorizationRecord };
+
+function deviceCodeView(rec: DeviceAuthorizationRecord): DeviceCodeView {
+  return {
+    clientId: rec.clientId,
+    clientName: rec.clientName,
+    scope: rec.scope,
+    ...(rec.resource ? { resource: rec.resource } : {}),
+    status: rec.status,
+    expiresAt: rec.expiresAt,
+  };
 }
 
 export type FamilyRevocation = { familyId: string; keyIds: string[] };
@@ -809,6 +1031,26 @@ export function getOAuthIssuer(state: FactoryState, req?: http.IncomingMessage):
   return resolveAsIssuer(state, req);
 }
 
+export type ProtectedResourceKind = 'api' | 'mcp';
+
+/** RFC 9728 document. The root names the API resource; `/mcp` names the MCP resource. */
+export function protectedResourceMetadata(issuer: string, kind: ProtectedResourceKind) {
+  const base = stripTrailingSlash(issuer);
+  return {
+    resource: canonicalAccessResource(base, kind),
+    authorization_servers: [base],
+    bearer_methods_supported: ['header'],
+    scopes_supported: [...FACTORY_SCOPES],
+  };
+}
+
+/** `WWW-Authenticate` challenge. API 401s point at the root document; MCP keeps `/mcp`. */
+export function wwwAuthenticateResourceMetadata(issuer: string, kind: ProtectedResourceKind): string {
+  const base = stripTrailingSlash(issuer);
+  const path = kind === 'mcp' ? '/.well-known/oauth-protected-resource/mcp' : '/.well-known/oauth-protected-resource';
+  return `Bearer resource_metadata="${base}${path}"`;
+}
+
 export async function handleMcpOAuthRoutes(
   state: FactoryState,
   req: http.IncomingMessage,
@@ -826,13 +1068,9 @@ export async function handleMcpOAuthRoutes(
     req.method === 'GET'
   ) {
     const issuer = getOAuthIssuer(state, req);
+    const kind: ProtectedResourceKind = path === '/.well-known/oauth-protected-resource' ? 'api' : 'mcp';
     res.setHeader('cache-control', 'public, max-age=3600');
-    return json(res, 200, {
-      resource: `${issuer}/mcp`,
-      authorization_servers: [issuer],
-      bearer_methods_supported: ['header'],
-      scopes_supported: [...FACTORY_SCOPES],
-    }), true;
+    return json(res, 200, protectedResourceMetadata(issuer, kind)), true;
   }
 
   // Authorization-server metadata is served by handleAsDiscoveryRoutes (Phase 1 Slice 1)
@@ -860,7 +1098,7 @@ export async function handleMcpOAuthRoutes(
       clientId,
       clientName,
       redirectUris: uris,
-      grantTypes: ['authorization_code', 'refresh_token'],
+      grantTypes: [...PUBLIC_CLIENT_GRANTS],
       responseTypes: ['code'],
       tokenEndpointAuthMethod: 'none',
       createdAt: new Date().toISOString(),
@@ -1628,6 +1866,64 @@ export async function issueSessionBrowserAccessToken(
   return { access_token: minted.accessToken, expires_in: minted.expiresIn };
 }
 
+/**
+ * Approval API the `/device` page calls. Binds a pending user code to `principalId` and records consent.
+ * `actor` is set when an admin approves for someone else (the page's act-as case).
+ */
+export async function approveDeviceCode(
+  state: Pick<FactoryState, 'mcpOAuthStore' | 'ledger'>,
+  input: { userCode: string; principalId: string; amr?: string[]; sessionSid?: string; actor?: string },
+): Promise<DeviceCodeDecision> {
+  return decideDeviceCode(state, { ...input, decision: 'approve' });
+}
+
+/** The `/device` page calls this when the person denies the device. */
+export async function denyDeviceCode(
+  state: Pick<FactoryState, 'mcpOAuthStore' | 'ledger'>,
+  input: { userCode: string; principalId: string; actor?: string },
+): Promise<DeviceCodeDecision> {
+  return decideDeviceCode(state, { ...input, decision: 'deny' });
+}
+
+/** Read the client and scopes a user code is asking for. Hashes stay in the store. */
+export async function describeDeviceCode(
+  state: Pick<FactoryState, 'mcpOAuthStore'>,
+  userCode: string,
+): Promise<DeviceCodeView | undefined> {
+  const store = state.mcpOAuthStore;
+  if (!store) return undefined;
+  return store.describeDeviceUserCode(userCode);
+}
+
+async function decideDeviceCode(
+  state: Pick<FactoryState, 'mcpOAuthStore' | 'ledger'>,
+  input: { userCode: string; decision: 'approve' | 'deny'; principalId: string; amr?: string[]; sessionSid?: string; actor?: string },
+): Promise<DeviceCodeDecision> {
+  const store = state.mcpOAuthStore;
+  if (!store) return { ok: false, error: 'invalid_request' };
+  const decision = await store.decideDeviceUserCode(input);
+  if (!decision.ok) return decision;
+  if (input.decision === 'approve') {
+    await store.saveConsent({
+      principalId: input.principalId,
+      clientId: decision.clientId,
+      clientName: decision.clientName,
+      scope: decision.scope,
+    });
+  }
+  const actor = input.actor?.trim() || input.principalId;
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: 'control-plane',
+    type: 'action',
+    action: input.decision === 'approve' ? 'DEVICE_APPROVED' : 'DEVICE_DENIED',
+    actor,
+    subject: `client:${decision.clientId}`,
+    ...(actor !== input.principalId ? { onBehalfOf: input.principalId } : {}),
+  });
+  return decision;
+}
+
 /** Key-store anchor so the resource verifier accepts the workload JWT. The plaintext is never returned. */
 async function anchorWorkloadKey(state: FactoryState, owner: string, clientId: string): Promise<string> {
   const keys = state.keys;
@@ -1921,8 +2217,8 @@ async function handleTokenPost(
     }), true;
   }
 
-  return json(res, 400, { error: 'unsupported_grant_type', error_description: 'Grant type not supported' }), true;
-}
+    return json(res, 400, { error: 'unsupported_grant_type', error_description: 'Grant type not supported' }), true;
+  }
 
 /** RFC 7009 for a factory access JWT: one verified `jti` joins the revocation set until that token's own exp. */
 async function revokeAccessJwt(state: FactoryState, req: http.IncomingMessage, token: string): Promise<void> {

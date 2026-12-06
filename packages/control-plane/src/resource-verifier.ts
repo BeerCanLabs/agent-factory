@@ -4,7 +4,7 @@ import { apiKeyFromAuthorization, canonicalAccessResource, isFactoryAccessJwt, v
 import { AGENT_SCOPED, authorize, BREAK_GLASS_OWNER, PRIVILEGES, SKILL_SCOPED, type ApiKeyRecord, type EffectiveGrant, type Privilege } from '@beercanlabs/factory-bouncer';
 import { allowedIssuerOrigins, ensureAsKeys } from './as-discovery.js';
 import { keyAuthMethod, keyKindOf, requestAccessJwt, requestAuthMethod, requestKeyInfo } from './auth-method.js';
-import { getOAuthIssuer, mapOAuthScopeToKeyScopes } from './mcp-oauth.js';
+import { getOAuthIssuer, mapOAuthScopeToKeyScopes, wwwAuthenticateResourceMetadata } from './mcp-oauth.js';
 import { agentKindOf, effectiveGrantsForActor, json, requestApiKey, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 
 const PRIV_SET = new Set<string>(PRIVILEGES);
@@ -65,7 +65,7 @@ function reject401(
   state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, isMcp: boolean,
   error: 'invalid_key' | 'invalid_token' | 'invalid_token_audience', message: string, wwwAuth = true,
 ): false {
-  if (isMcp && wwwAuth) res.setHeader('www-authenticate', `Bearer resource_metadata="${getOAuthIssuer(state, req)}/.well-known/oauth-protected-resource/mcp"`);
+  if (isMcp && wwwAuth) res.setHeader('www-authenticate', wwwAuthenticateResourceMetadata(getOAuthIssuer(state, req), 'mcp'));
   json(res, 401, { error, message });
   return false;
 }

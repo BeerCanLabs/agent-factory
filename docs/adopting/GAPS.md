@@ -44,7 +44,7 @@ This file merges five independent reviews (core product, platform/connectors/cos
 | G-09 | Blocker (M365 orgs) | Microsoft 365 is not a productized sign-in or tool connector | GAP-P4, CHURCH-6 |
 | G-10 | Blocker (child-facing / kiosk use) | Speak-as trusts the client's assertion of who is speaking | SEC-4 |
 | G-11 | Major | Sensitive records (preschool files, recipient addresses, donor files, background checks) get no special handling | SEC-6 |
-| G-12 | Major | No invitation flow; sign-in limited to Google/Meta/Cloudflare/OIDC, set up by API; no email magic link | CORE-6, CORE-7 |
+| G-12 | Major | No invitation flow; sign-in limited to Google/Entra/Meta/Cloudflare/OIDC, set up by API; no email magic link | CORE-6, CORE-7 |
 | G-13 | Major | Platform OAuth apps (Google etc.) must be created by a technical admin; Google connect not turnkey | GAP-P9, CHURCH-11, SHP-10 |
 | G-14 | Major | Google Sheets and Excel are not first-class systems | GAP-P8, SHP-10 |
 | G-15 | Major | Factory-wide budgets alert but do not stop spending | GAP-P10 |
