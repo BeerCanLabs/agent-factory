@@ -23,7 +23,7 @@ Factory role names you will see in the dashboard: fleet-wide roles are *viewer, 
 
 Also decide:
 
-- **Which email addresses people will sign in with.** Sign-in is by Google (Gmail or Google Workspace), Meta, Cloudflare, or your organization's own single sign-on (Microsoft 365 / Entra works through "Single sign-on"). If most of your volunteers use Google, choose Google. People with Yahoo or iCloud email cannot sign in today unless they have a Google account (⛔ no email-link sign-in; [GAPS.md](GAPS.md)).
+- **Which email addresses people will sign in with.** Sign-in is by Google (Gmail or Google Workspace), Microsoft (Microsoft 365 / Entra ID, one directory), Meta, Cloudflare, or your organization's own single sign-on. If most of your volunteers use Google, choose Google. People with Yahoo or iCloud email cannot sign in today unless they have a Google account (⛔ no email-link sign-in; [GAPS.md](GAPS.md)).
 - **Who your first agent is.** Start with one, low-risk, internal job (for example "draft the weekly bulletin" or "sort bed requests into the tracking sheet"). See the playbooks for ideas.
 
 ---
