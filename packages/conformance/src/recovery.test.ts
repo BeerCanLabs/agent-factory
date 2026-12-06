@@ -1,6 +1,8 @@
 // DESIGN_AUTHORITY.md §6.13 R1: everything only the factory holds is backed up and restorable.
+// R9 and Dale's 2026-11-27 D-6 (GAP-281, #605): lockout recovery stays offline. No recovery or reseed route.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { CONTROL_PLANE_ROUTES } from '@beercanlabs/factory-control-plane/routes';
 import { read } from './support.js';
 
 describe('R1 the factory state is recoverable', () => {
@@ -21,5 +23,10 @@ describe('R1 the factory state is recoverable', () => {
     const cr = read('landing-zones/gcp/cloud_run.tf');
     assert.match(cr, /bucket\s*=\s*google_storage_bucket\.state\.name/);
     assert.match(cr, /mount_path\s*=\s*"\/data"/);
+  });
+
+  it('R9 and D-6: the route registry has no online recovery or reseed route (#605)', () => {
+    const online = CONTROL_PLANE_ROUTES.filter((r) => /recover|reseed|lockout/i.test(`${r.method} ${r.pattern} ${r.operationId}`));
+    assert.deepEqual(online.map((r) => `${r.method} ${r.pattern} ${r.operationId}`), []);
   });
 });
