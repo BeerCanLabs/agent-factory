@@ -18,6 +18,10 @@ Flow wakes `beercanlabs-coder`, `beercanlabs-pr-reviewer`, `beercanlabs-ops-lead
 run-token route `POST /api/v1/runs/:id/wake/:agent`, which is limited to its policy `wakeAgents`. Every hand-off carries
 a `message` naming the tool to call, for example "Call sdlc-review-pr with exactly these arguments". A wake without
 one does nothing: the run ends with "handled 1 turn(s)".
+A person can ask Flow for a hand-off in conversation too: the runtime gives any agent whose policy lists `wakeAgents` a
+built-in `wake_agent {agent, message}` tool (agent-factory #854). It is the same route and the same allow-list, and its
+`message` must name the tool and arguments just the same. The run result lists each attempt under `output.wakes`. For a
+PR that needs review, prefer `sdlc-on-event` with `pr-updated`, which builds the full hand-off itself.
 
 ## Failure modes seen on Nov 28
 - **RunTask overrides over 8192 bytes.** Adding a repo to the fleet config made Flow's start fail. The factory then

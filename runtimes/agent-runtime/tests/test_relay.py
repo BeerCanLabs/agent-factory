@@ -140,7 +140,12 @@ class RelayLoop(unittest.TestCase):
 
         def model(messages, tools):
             names = {t["function"]["name"] for t in (tools or []) if isinstance(t, dict) and t.get("function")}
-            self.assertIn("relay_message_to_owner", names)
+            # Only a family caller is offered the relay tool (it refuses everyone else with not_family).
+            speaker = next((m["content"] for m in messages if m.get("role") == "system"), "")
+            if "relationship=family" in speaker:
+                self.assertIn("relay_message_to_owner", names)
+            else:
+                self.assertNotIn("relay_message_to_owner", names)
             system = messages[0]["content"]
             calls["n"] += 1
             if "tell dale" in messages[-1]["content"].lower() and "tool" not in {m.get("role") for m in messages}:

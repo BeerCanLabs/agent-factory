@@ -235,6 +235,22 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     await call('PUT', '/api/v1/agents/old/settings', { soul: null });
   });
 
+  it('serves the agent’s own wakeAgents on agent-config, so the runtime can offer wake_agent, and never a global list', async () => {
+    const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
+    const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });
+    const before = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+    assert.equal(before.body.wakeAgents, undefined, 'no policy, no wake list');
+    state.policies.set('nova', { routes: ['models'], wakeAgents: ['archie', 'reviewer-x'] } as never);
+    try {
+      const got = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+      assert.deepEqual(got.body.wakeAgents, ['archie', 'reviewer-x']);
+      state.policies.set('nova', { routes: ['models'] } as never);
+      assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.wakeAgents, undefined, 'an empty list is not served');
+    } finally {
+      state.policies.archive(['nova']);
+    }
+  });
+
   it('#552: serves the owner’s standing facts with the configuration, ledgers the change by name only, and removes them on null', async () => {
     const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
     const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });

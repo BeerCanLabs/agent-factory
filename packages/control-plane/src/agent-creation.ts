@@ -99,6 +99,12 @@ export function helperTemplateId(agent: AgentRecord | undefined, agentId: string
   return HELPER_RUN_ID.exec(agentId)?.[1];
 }
 
+/** The agent's own admin-set `wakeAgents` allow-list, as POST /api/v1/runs/:id/wake/:agent reads it (never the global policy). */
+function wakeAgentsOf(state: FactoryState, agentId: string): string[] {
+  const list = state.policies.has(agentId) ? state.policies.get(agentId).wakeAgents : undefined;
+  return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string' && a.length > 0) : [];
+}
+
 /**
  * The run's own agent's configuration, for the shared runtime. Only an agent created from a configuration has one,
  * except an ephemeral helper/subagent run, which is served its helper template's configuration (prompt as soul,
@@ -128,6 +134,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
   }
   const owners = ownerContactsFor(state, run.agentId);
   const principalAliases = principalAliasesFor(state, run.agentId, run);
+  const wakeAgents = wakeAgentsOf(state, run.agentId);
   json(res, 200, {
     soul: current.agent.soul ?? '',
     memory: current.agent.memory ?? {},
@@ -138,6 +145,9 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     // #552: the owner's standing facts ride with the soul, so they never depend on what the agent's memory still holds.
     ...(Array.isArray(current.agent.facts) && current.agent.facts.length ? { facts: current.agent.facts } : {}),
     ...(Array.isArray(current.agent.roles) && current.agent.roles.length ? { roles: current.agent.roles } : {}),
+    // The agents this agent may wake on its own policy (never the global one): the runtime offers `wake_agent` only when
+    // this is non-empty, and the wake route still refuses any other target.
+    ...(wakeAgents.length ? { wakeAgents } : {}),
     owners,
     ...(Object.keys(principalAliases).length ? { principalAliases } : {}),
   });
