@@ -17,7 +17,7 @@ Anything marked **⚠ differs** below either can't be matched exactly or behaves
 | Internet egress, `none` | No route | No NAT and no edge VPC | Both need `acknowledge_no_egress = true`. Validation and CI flag it otherwise. |
 | VPC endpoints (ecr, secretsmanager, logs, bedrock-runtime, S3 gateway) | Interface and gateway endpoints in the agent subnets | **Private Google Access** on every subnet, plus a private DNS zone that maps `*.googleapis.com` to `private.googleapis.com` (199.36.153.8/30) | PSC endpoints are an option for a fixed internal IP. PGA covers Artifact Registry, Secret Manager, Logging, GCS and Vertex with one range. |
 | Service discovery (Cloud Map) | `*.factory.local` private namespace | Cloud Run `*.run.app` internal URLs (ingress `internal`) and the gatekeeper-egress VM's fixed internal IP (`egress_cidr` + 10). Service Directory isn't needed. | **⚠ differs.** Cloud Run URLs are HTTPS hostnames, not task IPs. |
-| DNS (Route 53 / Cloudflare) | Cloudflare records to the ALB, proxied | The same Cloudflare records to the LB's global IP. Cloud DNS is used only for the private `googleapis.com` zone. | GCP certificates use Certificate Manager **DNS authorization** (a CNAME), so they issue behind a proxied record. |
+| DNS (Route 53 / Cloudflare) | Cloudflare records to the ALB, proxied | `dns_provider = external` (default): the installer creates the A and cert-validation CNAME records from the `dns_records` output at the adopter's DNS host (Cloudflare, Route 53). `dns_provider = cloud_dns`: the module creates them in an existing public managed zone (`dns_managed_zone`). Private zones for `googleapis.com` and `run.app` map both to `private.googleapis.com`. | GCP certificates use Certificate Manager **DNS authorization** (a CNAME), so they issue behind a proxied record. |
 
 ## Front door
 
@@ -25,8 +25,8 @@ Anything marked **⚠ differs** below either can't be matched exactly or behaves
 |---|---|---|---|
 | Load balancer | ALB with host-header rules for `auth.` and `api.`, and a fixed-response 404 default | Global external Application LB (`EXTERNAL_MANAGED`). The URL map has one host rule for `auth.`/`api.`. The **default route aborts with 404** through fault injection. | The behavior matches: an unknown host never reaches a backend. |
 | Edge allowlist | ALB SG allows the Cloudflare ranges | Cloud Armor policy allows `ingress_cidrs` and denies everything else with 403 | `/0` is refused in both. |
-| Unknown hosts in the app | `FACTORY_ALLOWED_HOSTS` on the control plane | Same env var | This is shared control-plane code. |
-| Webhooks (`api./api/v1/hooks/*`) | Path on the api host to the control plane; Cloudflare Access bypass for signature-verified hooks | Same path on the api host to the control plane. The same Cloudflare Access app applies when the domain is on Cloudflare. | The doorman wake path is preserved. |
+| Unknown hosts in the app | `FACTORY_ALLOWED_HOSTS` on the control plane (auth, api and `extra_public_hostnames`) | Same env var and the same host list | This is shared control-plane code. |
+| Webhooks (`api./api/v1/hooks/*`) | Path on the api host to the control plane; Cloudflare Access bypass for signature-verified hooks | Same path on the api host to the control plane, which forwards to the internal-only gatekeeper-ingress at its deterministic `run.app` URL (`GATEKEEPER_INGRESS_URL`). | The doorman wake path is preserved. **⚠ differs:** the internal call only stays inside the VPC because of the private `run.app` DNS zone. Without it, `ingress = internal` would reject it. |
 | TLS | ACM | Certificate Manager map with DNS-authorized certs | The `dns_records` output lists the A and CNAME records. |
 
 ## Compute
@@ -44,7 +44,7 @@ Anything marked **⚠ differs** below either can't be matched exactly or behaves
 
 | Concern | AWS | GCP | Notes |
 |---|---|---|---|
-| Ledger and state (EFS) | EFS mounted at `/data` | GCS bucket `state`, versioned with `prevent_destroy`, mounted at `/data` through Cloud Run GCS FUSE. A separate WORM ledger bucket holds the retention copy. | **⚠ differs.** GCS FUSE has no POSIX append or locking. Single-writer behavior relies on `max_instance_count = 1` plus the ledger lease, and appends rewrite objects. **Filestore option:** a Zonal instance can be 100 GiB to 10 TiB, about $20/instance/mo + $0.12/GiB-mo + IOPS, roughly $35–60/mo at 100 GiB. Basic HDD has a **1 TiB minimum, about $164/mo**. Basic SSD has a 2.5 TiB minimum, about $768/mo. For a dev factory, use GCS. Move to Zonal Filestore over NFS (Cloud Run supports NFS mounts with Direct VPC egress) if ledger write rates need real appends. |
+| Ledger and state (EFS) | EFS mounted at `/data` | GCS bucket `state`, versioned with `prevent_destroy`, mounted at `/data` through Cloud Run GCS FUSE. A separate WORM ledger bucket holds the retention copy. | **⚠ differs.** GCS FUSE has no POSIX append or locking. Single-writer behavior relies on `max_instance_count = 1` plus the ledger lease, and appends rewrite objects. **Filestore option:** a Zonal instance can be 100 GiB to 10 TiB, about $20/instance/mo + $0.12/GiB-mo + IOPS, about $61/mo at the 100 GiB minimum, because instances under 1 TiB need custom performance with at least 2,000 IOPS ($20 + $12 + about $29). Basic HDD has a **1 TiB minimum, about $164/mo**. Basic SSD has a 2.5 TiB minimum, about $768/mo. For a dev factory, use GCS. Move to Zonal Filestore over NFS (Cloud Run supports NFS mounts with Direct VPC egress) if ledger write rates need real appends. |
 | Agent memory | S3 bucket | GCS `mind` bucket with `prevent_destroy` | |
 | Secrets | Secrets Manager, name-prefixed, read per task role | Secret Manager, name-prefixed, conditional IAM on the name (`*_API_KEY`, `*_DISCORD_BOT_TOKEN`) | Equivalent. The installer generates the platform secrets from stdin and never prints them. |
 | Workload identity | ECS task role through the container credentials endpoint (the agent IMDS is blocked) | A service account per service, per agent job and for the gatekeeper VM, through the metadata server | **⚠ differs.** The GCE/Cloud Run metadata server (169.254.169.254) is always reachable and can't be firewalled. A compromised agent can mint tokens for its own SA. Keep agent SAs minimal: their own mind prefix and own secrets only. |
@@ -55,8 +55,8 @@ Anything marked **⚠ differs** below either can't be matched exactly or behaves
 
 | Item | AWS | GCP |
 |---|---|---|
-| Egress, dual-homed | t4g.small about $12 + public IPv4 $3.65 | e2-small about $12 + static IP $3.65 |
+| Egress, dual-homed | t3.small (module default `egress_instance_type`) about $15 + public IPv4 $3.65 | e2-small about $12 + static IP $3.65 |
 | Egress, nat | NAT gateway about $33 + $0.045/GB | Cloud NAT about $1 per VM + $0.045/GB |
 | Front door | ALB about $16 + LCU | Forwarding rule about $18 + data |
 | Endpoints | Interface endpoints about $7.30 each per AZ | $0 (PGA) |
-| Ledger store | EFS, pay per GB used | GCS, about $0.02/GB (Filestore Zonal option about $35+) |
+| Ledger store | EFS, pay per GB used | GCS, about $0.02/GB (Filestore Zonal at the 100 GiB minimum is about $61) |
