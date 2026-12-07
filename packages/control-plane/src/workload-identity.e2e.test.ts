@@ -205,8 +205,11 @@ describe('workload identity token endpoint (#599)', () => {
         }).on('error', reject);
       });
       assert.equal(discovery.status, 200);
-      assert.deepEqual(discovery.body.grant_types_supported, ['authorization_code', 'refresh_token']);
-      assert.equal(discovery.body.grant_types_supported?.includes(TOKEN_EXCHANGE_GRANT), false);
+      const grants = discovery.body.grant_types_supported ?? [];
+      assert.ok(grants.includes('authorization_code'));
+      assert.ok(grants.includes('refresh_token'));
+      assert.ok(grants.includes('urn:ietf:params:oauth:grant-type:device_code'));
+      assert.equal(grants.includes(TOKEN_EXCHANGE_GRANT), false);
 
       const openapi = await new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
         http.get(
