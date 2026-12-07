@@ -39,3 +39,16 @@ describe('AWS landing zone private network', () => {
     }
   });
 });
+
+describe('egress_mode none is always flagged (CI)', () => {
+  it('no committed tfvars or answers file sets egress_mode none without acknowledge_no_egress', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const tracked = execFileSync('git', ['ls-files', '*.tfvars', '*.tfvars.json', '*.answers.json'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+    const bad = tracked.filter((f) => {
+      const t = read(f);
+      return /egress_mode"?\s*[=:]\s*"none"/.test(t) && !/acknowledge_no_egress"?\s*[=:]\s*true/.test(t);
+    });
+    for (const f of tracked.filter((f) => /egress_mode"?\s*[=:]\s*"none"/.test(read(f)))) console.warn(`::warning file=${f}::egress_mode none (no platform egress)`);
+    assert.deepEqual(bad, []);
+  });
+});

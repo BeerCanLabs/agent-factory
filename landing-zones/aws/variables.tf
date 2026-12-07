@@ -561,3 +561,15 @@ variable "garrison_hostname" {
   type    = string
   default = ""
 }
+
+variable "enable_flow_logs" {
+  type        = bool
+  default     = true
+  description = "VPC flow logs (all traffic) to CloudWatch Logs."
+}
+
+variable "enable_waf" {
+  type        = bool
+  default     = true
+  description = "AWS WAF on the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule sets."
+}

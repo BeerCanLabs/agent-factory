@@ -308,7 +308,7 @@ data "aws_iam_policy_document" "endpoint_same_account" {
 }
 
 resource "aws_vpc_endpoint" "interface" {
-  for_each            = toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs"])
+  for_each            = toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring"])
   vpc_id              = aws_vpc.factory.id
   service_name        = "com.amazonaws.${var.aws_region}.${each.key}"
   vpc_endpoint_type   = "Interface"
@@ -352,6 +352,24 @@ resource "aws_vpc_endpoint" "s3" {
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.agents.id]
   policy            = data.aws_iam_policy_document.s3_endpoint.json
+}
+
+# The private service subnets reach S3 and DynamoDB through gateway endpoints (free, no egress host needed). Their own
+# endpoint, so the agents' S3 endpoint keeps its mind-bucket-only policy.
+resource "aws_vpc_endpoint" "s3_services" {
+  vpc_id            = aws_vpc.factory.id
+  service_name      = "com.amazonaws.${var.aws_region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.service_private.id]
+  tags              = { Name = "${local.name}-s3-services" }
+}
+
+resource "aws_vpc_endpoint" "dynamodb" {
+  vpc_id            = aws_vpc.factory.id
+  service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.service_private.id]
+  tags              = { Name = "${local.name}-dynamodb" }
 }
 
 # ---- service discovery ----------------------------------------------------------------------
