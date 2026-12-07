@@ -1,0 +1,29 @@
+{
+  "name": "@beercanlabs/factory-installer",
+  "version": "0.1.0",
+  "description": "Infrastructure subcommands of the factory CLI (install, plan, upgrade, status, teardown, config, update): the adopter's own cloud credentials, Terraform run locally, a deployment config store outside git.",
+  "type": "module",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "files": [
+    "src",
+    "schema",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "main": "src/index.mjs",
+  "types": "src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "dependencies": {
+    "@beercanlabs/factory-release-feed": "0.1.0"
+  }
+}

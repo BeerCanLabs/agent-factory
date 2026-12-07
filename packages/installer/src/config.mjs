@@ -1,0 +1,130 @@
+// Deployment config store. Local by default (outside any git checkout, mode 600); optional SSM mirror.
+import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
+export const SCHEMA_VERSION = 1;
+export const HOME = process.env.FACTORY_INSTALLER_HOME || join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'beercanlabs-factory');
+export const deploymentsDir = () => join(HOME, 'deployments');
+export const recordPath = (id) => join(deploymentsDir(), `${id}.json`);
+
+export function listRecords() {
+  return existsSync(deploymentsDir()) ? readdirSync(deploymentsDir()).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)) : [];
+}
+
+export function loadRecord(id) {
+  const p = recordPath(id);
+  if (!existsSync(p)) throw new Error(`no deployment record ${id} (${p}); run install first`);
+  return migrateRecord(JSON.parse(readFileSync(p, 'utf8')));
+}
+
+/** Schema migrations, oldest first: MIGRATIONS[n] turns a schema-n record into schema n+1. `factory update` backs the
+ * store up before a release with a newer schema runs these. */
+export const MIGRATIONS = {};
+export function migrateRecord(rec) {
+  while (rec.schema_version < SCHEMA_VERSION) {
+    const m = MIGRATIONS[rec.schema_version];
+    if (!m) throw new Error(`no migration from config schema ${rec.schema_version}`);
+    rec = { ...m(rec), schema_version: rec.schema_version + 1 };
+  }
+  if (rec.schema_version > SCHEMA_VERSION) throw new Error(`record schema ${rec.schema_version} is newer than this CLI (${SCHEMA_VERSION}); run factory update`);
+  return rec;
+}
+
+export function saveRecord(rec) {
+  const errs = validate(rec);
+  if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
+  mkdirSync(deploymentsDir(), { recursive: true, mode: 0o700 });
+  chmodSync(HOME, 0o700);
+  const p = recordPath(rec.deployment_id);
+  writeFileSync(p, JSON.stringify(rec, null, 2) + '\n', { mode: 0o600 });
+  chmodSync(p, 0o600);
+  return p;
+}
+
+const SECRETISH = /(token|password|secret|private_key|api_key|client_secret)/i;
+const SAFE_SUFFIX = /(_names|_arn|_arns|_hosts|_ids)$/;
+const LOOKS_SECRET = /(-----BEGIN|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[abp]-|sk-[A-Za-z0-9]{20,})/;
+
+/** Structural validation against schema v1 plus the private-network and no-secrets rules. Returns error strings. */
+export function validate(rec) {
+  const e = [];
+  const req = (cond, msg) => { if (!cond) e.push(msg); };
+  req(rec && typeof rec === 'object', 'record must be an object');
+  if (!rec || typeof rec !== 'object') return e;
+  req(rec.schema_version === SCHEMA_VERSION, `schema_version must be ${SCHEMA_VERSION}`);
+  req(/^[a-z0-9][a-z0-9-]{1,62}$/.test(rec.deployment_id || ''), 'deployment_id must be lowercase letters, digits and dashes');
+  req(['aws', 'gcp'].includes(rec.cloud), 'cloud must be aws or gcp');
+  if (rec.cloud === 'aws') {
+    req(/^[0-9]{12}$/.test(rec.aws?.account_id || ''), 'aws.account_id must be 12 digits');
+    req(!!rec.aws?.region, 'aws.region is required');
+  }
+  const n = rec.network || {};
+  req(['dual_homed', 'nat', 'none'].includes(n.egress_mode), 'network.egress_mode must be dual_homed, nat or none');
+  if (n.egress_mode === 'none') req(n.acknowledge_no_egress === true, 'network.egress_mode=none needs network.acknowledge_no_egress=true (flagged by validation and CI)');
+  const host = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
+  req(host.test(n.auth_hostname || ''), 'network.auth_hostname must be a hostname');
+  req(host.test(n.api_hostname || ''), 'network.api_hostname must be a hostname');
+  req(Array.isArray(n.ingress_cidrs) && n.ingress_cidrs.length > 0 && n.ingress_cidrs.every((c) => /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(c) && !c.endsWith('/0')), 'network.ingress_cidrs: non-empty IPv4 CIDRs, never /0');
+  for (const k of ['extra_public_hostnames', 'control_plane_hostnames']) if (n[k] !== undefined) req(Array.isArray(n[k]) && n[k].every((h) => host.test(h)), `network.${k} must be hostnames`);
+  req(Array.isArray(rec.identity?.admin_emails) && rec.identity.admin_emails.length > 0 && rec.identity.admin_emails.every((m) => /^[^@\s]+@[^@\s]+$/.test(m)), 'identity.admin_emails: at least one email (the first admin)');
+  for (const [k, v] of Object.entries(rec.secrets || {})) req(/^arn:aws:secretsmanager:/.test(v), `secrets.${k} must be a Secrets Manager ARN, never a value`);
+  for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
+  for (const [k, a] of Object.entries(rec.images?.agents || {})) req(/@sha256:[0-9a-f]{64}$/.test(a?.image || ''), `images.agents.${k}.image must be pinned by digest`);
+  // RT1: the shared runtime is pinned by a tag naming its commit (never a digest or :latest).
+  if (rec.images?.shared_runtime_image) req(/\/factory-agent-runtime:(?!latest$)[A-Za-z0-9_.-]+$/.test(rec.images.shared_runtime_image), 'images.shared_runtime_image must be <registry>/factory-agent-runtime:<commit tag>');
+  walk(rec, '', (path, key, v) => {
+    if (typeof v === 'string' && LOOKS_SECRET.test(v)) e.push(`${path}: looks like a secret value; store a Secrets Manager ARN instead`);
+    if (key && SECRETISH.test(key) && !SAFE_SUFFIX.test(key) && !path.startsWith('secrets.') && typeof v === 'string' && v && !v.startsWith('arn:') && !/^[A-Z0-9_]+$/.test(v)) e.push(`${path}: secret-like setting must be a Secrets Manager ARN`);
+  });
+  return e;
+}
+
+function walk(o, path, fn) {
+  if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) {
+    const p = path ? `${path}.${k}` : k;
+    fn(p, Array.isArray(o) ? '' : k, v);
+    walk(v, p, fn);
+  }
+}
+
+/** Landing-zone variables for this record: pass-through tfvars first, then the record's typed fields win. */
+export function toTfvars(rec) {
+  const n = rec.network, id = rec.identity || {}, img = rec.images || {};
+  const v = { ...(rec.tfvars || {}) };
+  const set = (k, val) => { if (val !== undefined && val !== null && val !== '') v[k] = val; };
+  set('account_id', rec.aws?.account_id);
+  set('aws_region', rec.aws?.region);
+  set('environment', rec.environment || 'prod');
+  set('egress_mode', n.egress_mode);
+  set('acknowledge_no_egress', n.acknowledge_no_egress === true);
+  set('egress_instance_type', n.egress_instance_type);
+  set('ingress_cidrs', n.ingress_cidrs);
+  set('auth_hostname', n.auth_hostname);
+  set('api_hostname', n.api_hostname);
+  set('extra_public_hostnames', n.extra_public_hostnames);
+  set('control_plane_hostnames', n.control_plane_hostnames);
+  // console_hostname is not a module input: the console head is served outside the VPC (it is only an allowed login origin).
+  set('garrison_hostname', n.garrison_hostname);
+  set('admin_emails', (id.admin_emails || []).join(','));
+  set('certificate_arn', id.certificate_arn);
+  set('access_team_domain', id.access_team_domain);
+  set('access_aud', id.access_aud);
+  set('factory_public_base_url', id.public_base_url || `https://${n.api_hostname}`);
+  set('factory_login_base_url', id.login_base_url || `https://${n.auth_hostname}`);
+  set('factory_login_allowed_origins', id.login_allowed_origins || [`https://${n.auth_hostname}`, ...(n.console_hostname ? [`https://${n.console_hostname}`] : [])]);
+  for (const k of ['control_plane_image', 'gatekeeper_egress_image', 'gatekeeper_ingress_image', 'console_image', 'garrison_image', 'shared_runtime_image', 'shared_runtime_commit', 'shared_runtime_repo', 'otel_collector_image']) set(k, img[k]);
+  if (img.agents && typeof img.agents === 'object') v.agents = img.agents;
+  for (const [name, arn] of Object.entries(rec.secrets || {})) {
+    if (name === 'AGENT_SOURCE_GIT_TOKEN') v.agent_source_token_secret_arn = arn;
+    if (name === 'BUZZ_INVITE_CODE') v.buzz_invite_code_secret_arn = arn;
+  }
+  return v;
+}
+
+/** SSM layout: /factory/<id>/<section> (String, Intelligent-Tiering), never secret values. */
+export function ssmParams(rec) {
+  const out = {};
+  for (const [k, val] of Object.entries(rec)) out[`/factory/${rec.deployment_id}/${k}`] = JSON.stringify(val);
+  return out;
+}

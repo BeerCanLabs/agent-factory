@@ -1,0 +1,161 @@
+import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, chmodSync, cpSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { HOME } from './config.mjs';
+import { run, stream } from './exec.mjs';
+import { awsEnv, stateBucket } from './aws.mjs';
+
+export const MIN_TERRAFORM = '1.10.0';
+export const PINNED_TERRAFORM = '1.10.5';
+
+/** Resource types whose destroy or replace loses data. A plan touching one of these is refused. */
+export const STATEFUL_TYPES = new Set([
+  'aws_efs_file_system', 'aws_efs_access_point', 'aws_efs_mount_target',
+  'aws_s3_bucket', 'aws_s3_bucket_versioning', 'aws_s3_bucket_object_lock_configuration',
+  'aws_secretsmanager_secret', 'aws_ecr_repository', 'aws_dynamodb_table',
+  'aws_db_instance', 'aws_rds_cluster', 'aws_kms_key', 'aws_backup_vault',
+  'google_storage_bucket', 'google_secret_manager_secret', 'google_filestore_instance', 'google_sql_database_instance',
+]);
+
+/** Data-bearing types for teardown: mount targets and access points are entry points, recreated on rebuild. */
+export const DATA_TYPES = new Set([...STATEFUL_TYPES].filter((t) => t !== 'aws_efs_mount_target' && t !== 'aws_efs_access_point'));
+const KEEP_ON_TEARDOWN = /^(aws_s3_bucket|aws_efs_|aws_secretsmanager_|aws_ecr_|aws_dynamodb_|aws_kms_|aws_backup_|google_storage_|google_secret_)/;
+
+const ver = (s) => s.split('.').map(Number);
+const geq = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return true; };
+
+/** Terraform on PATH (>= 1.10), else a pinned build downloaded from releases.hashicorp.com and checked against SHA256SUMS. */
+export async function ensureTerraform({ say = console.log } = {}) {
+  for (const bin of ['terraform', join(HOME, 'bin', 'terraform')]) {
+    try {
+      const v = JSON.parse(run(bin, ['version', '-json']).out).terraform_version;
+      if (geq(v, MIN_TERRAFORM)) return bin;
+      say(`terraform ${v} at ${bin} is older than ${MIN_TERRAFORM}`);
+    } catch { /* not there */ }
+  }
+  const os = process.platform === 'win32' ? 'windows' : process.platform;
+  const arch = process.arch === 'x64' ? 'amd64' : process.arch;
+  const name = `terraform_${PINNED_TERRAFORM}_${os}_${arch}.zip`;
+  const base = `https://releases.hashicorp.com/terraform/${PINNED_TERRAFORM}`;
+  say(`installing terraform ${PINNED_TERRAFORM} into ${join(HOME, 'bin')}`);
+  const [zip, sums] = await Promise.all([fetch(`${base}/${name}`), fetch(`${base}/terraform_${PINNED_TERRAFORM}_SHA256SUMS`)]);
+  if (!zip.ok || !sums.ok) throw new Error('could not download terraform');
+  const buf = Buffer.from(await zip.arrayBuffer());
+  const want = (await sums.text()).split('\n').find((l) => l.endsWith(`  ${name}`))?.split(' ')[0];
+  if (createHash('sha256').update(buf).digest('hex') !== want) throw new Error('terraform download failed its SHA256SUMS check');
+  mkdirSync(join(HOME, 'bin'), { recursive: true });
+  const z = join(HOME, 'bin', name);
+  writeFileSync(z, buf);
+  run('unzip', ['-o', '-q', z, 'terraform', '-d', join(HOME, 'bin')]);
+  rmSync(z);
+  const bin = join(HOME, 'bin', process.platform === 'win32' ? 'terraform.exe' : 'terraform');
+  chmodSync(bin, 0o755);
+  return bin;
+}
+
+export const workDir = (id) => join(HOME, 'work', id);
+
+/** Fetch the published module (tarball URL, sha256-checked) or copy a local module dir, into a fresh work dir. */
+export async function fetchModule(rec, { moduleDir } = {}) {
+  const dir = join(workDir(rec.deployment_id), 'module');
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  if (moduleDir) {
+    cpSync(moduleDir, dir, { recursive: true, filter: (p) => !p.includes(`${'/'}.terraform`) && !p.endsWith('.tfstate') });
+    return dir;
+  }
+  const r = rec.release || {};
+  if (!r.module_url) throw new Error('release.module_url is not set (or pass --module-dir)');
+  if (!/^https:\/\//.test(r.module_url)) throw new Error('release.module_url must be https');
+  const res = await fetch(r.module_url);
+  if (!res.ok) throw new Error(`module download failed: ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const sum = createHash('sha256').update(buf).digest('hex');
+  if (r.module_sha256 && sum !== r.module_sha256) throw new Error(`module sha256 mismatch: expected ${r.module_sha256}, got ${sum}`);
+  const tgz = join(workDir(rec.deployment_id), 'module.tar.gz');
+  writeFileSync(tgz, buf);
+  const stage = join(workDir(rec.deployment_id), 'stage');
+  rmSync(stage, { recursive: true, force: true });
+  mkdirSync(stage);
+  run('tar', ['-xzf', tgz, '-C', stage]);
+  const top = readdirSync(stage).length === 1 ? join(stage, readdirSync(stage)[0]) : stage;
+  const src = join(top, r.module_path || 'landing-zones/aws');
+  if (!existsSync(join(src, 'main.tf'))) throw new Error(`no module at ${r.module_path || 'landing-zones/aws'} in the release tarball`);
+  cpSync(src, dir, { recursive: true });
+  rmSync(stage, { recursive: true, force: true });
+  return dir;
+}
+
+export function tfEnv(rec) {
+  mkdirSync(join(HOME, 'plugin-cache'), { recursive: true });
+  return { ...awsEnv(rec), TF_IN_AUTOMATION: '1', TF_PLUGIN_CACHE_DIR: join(HOME, 'plugin-cache'), TF_INPUT: '0' };
+}
+
+export function writeTfvars(dir, tfvars) {
+  const p = join(dir, 'deployment.auto.tfvars.json');
+  writeFileSync(p, JSON.stringify(tfvars, null, 2), { mode: 0o600 });
+  return p;
+}
+
+export async function init(tf, rec, dir) {
+  const code = await stream(tf, ['init', '-input=false', '-reconfigure',
+    `-backend-config=bucket=${stateBucket(rec)}`, `-backend-config=key=${rec.aws.state_key || 'agent-factory/landing-zone.tfstate'}`,
+    `-backend-config=region=${rec.aws.region}`, '-backend-config=use_lockfile=true', '-backend-config=encrypt=true'], { cwd: dir, env: tfEnv(rec) });
+  if (code !== 0) throw new Error('terraform init failed');
+}
+
+/** Pure: stateful resources a plan would delete or replace. */
+export function statefulDestroys(planJson, guard = STATEFUL_TYPES) {
+  return (planJson.resource_changes || [])
+    .filter((c) => guard.has(c.type) && (c.change?.actions || []).includes('delete'))
+    .map((c) => `${c.address} (${c.change.actions.join('/')})`);
+}
+
+export function summarize(planJson) {
+  const n = { create: 0, update: 0, delete: 0, replace: 0 };
+  for (const c of planJson.resource_changes || []) {
+    const a = c.change?.actions || [];
+    if (a.includes('delete') && a.includes('create')) n.replace++;
+    else if (a.includes('delete')) n.delete++;
+    else if (a.includes('create')) n.create++;
+    else if (a.includes('update')) n.update++;
+  }
+  return n;
+}
+
+/** terraform plan -> plan file; refuses (throws) if any stateful resource would be destroyed or replaced. */
+export async function plan(tf, rec, dir, { extra = [], lock = true, guard = STATEFUL_TYPES } = {}) {
+  const out = join(dir, 'factory.tfplan');
+  const code = await stream(tf, ['plan', '-input=false', `-lock=${lock}`, `-out=${out}`, ...extra], { cwd: dir, env: tfEnv(rec) });
+  if (code !== 0) throw new Error('terraform plan failed');
+  const json = JSON.parse(run(tf, ['show', '-json', out], { cwd: dir, env: tfEnv(rec) }).out);
+  const bad = statefulDestroys(json, guard);
+  if (bad.length) {
+    const err = new Error(`REFUSED: this plan would destroy or replace stateful resources:\n  ${bad.join('\n  ')}\nNothing was applied.`);
+    err.code = 'STATEFUL_DESTROY';
+    throw err;
+  }
+  return { file: out, summary: summarize(json), json };
+}
+
+export async function apply(tf, rec, dir, planFile) {
+  const code = await stream(tf, ['apply', '-input=false', planFile], { cwd: dir, env: tfEnv(rec) });
+  if (code !== 0) throw new Error('terraform apply failed');
+}
+
+/** Teardown: every non-stateful managed resource; stateful ones stay (and dependents of them make the plan fail). */
+export function teardownTargets(stateList) {
+  return stateList.split('\n').map((s) => s.trim()).filter(Boolean)
+    .filter((a) => !a.startsWith('data.') && !/^module\./.test(a) || /^module\.[^.]+\.(?!data\.)/.test(a))
+    .filter((a) => !KEEP_ON_TEARDOWN.test(a.replace(/^module\.[^.]+\./, '').split('.')[0]))
+    .map((a) => a.replace(/\[.*\]$/, ''))
+    .filter((a, i, all) => all.indexOf(a) === i);
+}
+
+/** Only for --destroy-data: drop prevent_destroy from the work copy so Terraform can delete stateful resources. */
+export function stripPreventDestroy(dir) {
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.tf'))) {
+    const p = join(dir, f);
+    writeFileSync(p, readFileSync(p, 'utf8').replace(/prevent_destroy\s*=\s*true/g, 'prevent_destroy = false'));
+  }
+}
