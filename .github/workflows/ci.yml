@@ -27,6 +27,27 @@ jobs:
       - run: (cd agents/staff/skill-builder && python3 -m unittest discover -s tests)
       - run: (cd runtimes/agent-runtime && python3 -m unittest discover -s tests)
 
+  da-ids:
+    # Design Authority GAP/TSK ids must be unique against main and older open PRs (#663).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: git fetch origin "${{ github.base_ref }}"
+      - run: node scripts/check-da-ids.mjs "origin/${{ github.base_ref }}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
   compose-proof:
     # Proves the paper's claims against real containers: network isolation, run tokens, gatekeeper-egress
     # metering and budget, harness, kill switch, ledger chain + WORM anchor, tamper refusal.
