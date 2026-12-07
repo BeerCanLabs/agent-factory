@@ -376,6 +376,8 @@ export const systemProposalSchema = z
     hold: systemHoldSchema.optional(),
     stripSignInLinks: z.boolean().optional(),
     maxContentChars: z.number().int().positive().optional(),
+    /** Public OpenAPI, docs, or skill-registry host. Discovery is read-only and injects no credential (E1, S1, #704). */
+    profile: z.enum(['docs']).optional(),
   })
   .strict()
   .refine(
@@ -405,6 +407,10 @@ export const systemProposalSchema = z
     (data) => !(data.oauth && data.kind !== 'http' && !isSubscription(data)),
     { message: 'OAuth providers are supported on http systems only', path: ['oauth'] },
   )
+  .refine(
+    (data) => data.profile !== 'docs' || (data.kind === 'http' && !data.credential && !data.connection && !data.oauth),
+    { message: 'a docs profile is a public http system with no credential, connection, or oauth (S1)', path: ['profile'] },
+  )
   .superRefine((data, ctx) => addIssues(subscriptionProposalIssues(data), ctx));
 
 export const systemDefinitionSchema = z
@@ -422,6 +428,8 @@ export const systemDefinitionSchema = z
     hold: systemHoldSchema.optional(),
     stripSignInLinks: z.boolean().optional(),
     maxContentChars: z.number().int().positive().optional(),
+    /** Public OpenAPI, docs, or skill-registry host. Discovery is read-only and injects no credential (E1, S1, #704). */
+    profile: z.enum(['docs']).optional(),
     version: z.number().int().positive(),
     status: z.enum(['proposed', 'approved', 'rejected']),
     proposedBy: z.string().min(1),
@@ -458,6 +466,10 @@ export const systemDefinitionSchema = z
   .refine(
     (data) => !(data.oauth && data.kind !== 'http' && !isSubscription(data)),
     { message: 'OAuth providers are supported on http systems only', path: ['oauth'] },
+  )
+  .refine(
+    (data) => data.profile !== 'docs' || (data.kind === 'http' && !data.credential && !data.connection && !data.oauth),
+    { message: 'a docs profile is a public http system with no credential, connection, or oauth (S1)', path: ['profile'] },
   )
   .superRefine((data, ctx) => addIssues(subscriptionDefinitionIssues(data), ctx));
 
