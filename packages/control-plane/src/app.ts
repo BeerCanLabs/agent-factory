@@ -113,6 +113,7 @@ import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
 import { accessForRequester, accessForRun, hasDeniedRoute } from './access-enforcement.js';
+import { handleConfigImport } from './config-import.js';
 import { accountableLeadOf, changeReason, configOf, explicitOwnerAuthField, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
 import { backfillMissingSkillPackages, effectiveAgentSkillActionHolds, handleSkills, resumeSkillChecks } from './skills.js';
 import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js';
@@ -3954,6 +3955,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   // GAP-260: the fleet's go/stop state.
   if ((path === '/api/v1/fleet/state' || path === '/api/v1/fleet/state/ops') && (await handleFleetState(state, req, res, path))) return;
   if (await handleRoleAssignments(state, req, res, path)) return;
+  if (path === '/api/v1/config/import' && (await handleConfigImport(state, req, res, path))) return;
   if (await handleConfig(state, req, res, path)) return;
   if (path.startsWith('/api/v1/skills/') && (await handleSkillTraining(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/registry/skills') || path.startsWith('/api/v1/skills') || /^\/api\/v1\/agents\/[^/]+\/skills(\/|$)/.test(path)) && (await handleSkills(state, req, res, path))) return;

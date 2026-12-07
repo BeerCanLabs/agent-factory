@@ -4961,6 +4961,28 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "import_factory_config",
+    method: "POST",
+    pattern: "/api/v1/config/import",
+    summary: "Restore agent settings from a factory export (dry run by default)",
+    description: "Re-applies the agent settings (soul, roles, memory, timezone, facts) of an export from export_factory_config. dryRun (default true) only reports per agent unchanged, would-update (with changed parts) or missing-agent and writes nothing; dryRun=false writes a new configuration version per would-update agent and skips missing agents (it never creates agents). Skills, policy and owners are not restored. A document with a secret-shaped value is refused (CL6). Admin only. Ledgered CONFIG_IMPORTED.",
+    staff: "registrar",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "import_factory_config",
+    privilege: "config.import",
+    querySchema: jsonSchema.object({
+      dryRun: jsonSchema.string({ description: "true (default) reports only; false applies", enum: ["true", "false"] }),
+    }),
+    requestBodySchema: jsonSchema.object({
+      exportedAt: jsonSchema.string({ description: "The export's timestamp" }),
+      store: jsonSchema.string({ description: "The export's store description" }),
+      agents: jsonSchema.array(jsonSchema.object({}, { additionalProperties: true }), { description: "Per-agent histories, as export_factory_config returned them" }),
+    }, { required: ["exportedAt", "store", "agents"], additionalProperties: true }),
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 400, 403],
+  },
+  {
     operationId: "list_identity_links",
     method: "GET",
     pattern: "/api/v1/identity-links",
