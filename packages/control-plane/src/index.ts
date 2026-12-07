@@ -380,7 +380,7 @@ const state: FactoryState = {
           taskMap: parseTaskMap(process.env.FACTORY_ECS_TASKS),
           subnets: (process.env.FACTORY_ECS_SUBNETS || '').split(',').filter(Boolean),
           securityGroups: (process.env.FACTORY_ECS_SECURITY_GROUPS || '').split(',').filter(Boolean),
-          assignPublicIp: process.env.FACTORY_ECS_ASSIGN_PUBLIC_IP !== 'false',
+          assignPublicIp: process.env.FACTORY_ECS_ASSIGN_PUBLIC_IP === 'true',
         })
       : process.env.FACTORY_RUNTIME === 'cloudrun'
       ? cloudRunRuntime({

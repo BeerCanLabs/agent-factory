@@ -507,3 +507,57 @@ variable "control_plane_memory" {
   default     = 2048
   description = "Memory (MiB) for the control-plane task; must be valid for control_plane_cpu on Fargate."
 }
+
+# ---- private network (installer / deployment config store) ------------------------------------------------------
+
+variable "egress_mode" {
+  type        = string
+  default     = "dual_homed"
+  description = "How platform services in the private service subnets reach the internet. dual_homed (default): the gatekeeper-egress EC2 host with eth1 + Elastic IP in an edge subnet. nat: enterprise opt-in dedicated NAT gateway. none: no route (needs acknowledge_no_egress)."
+  validation {
+    condition     = contains(["dual_homed", "nat", "none"], var.egress_mode)
+    error_message = "egress_mode must be dual_homed, nat or none."
+  }
+  validation {
+    condition     = var.egress_mode != "none" || var.acknowledge_no_egress
+    error_message = "egress_mode = none leaves providers, Discord and model APIs unreachable; set acknowledge_no_egress = true to deploy it anyway (CI flags it)."
+  }
+}
+
+variable "acknowledge_no_egress" {
+  type    = bool
+  default = false
+}
+
+variable "egress_instance_type" {
+  type        = string
+  default     = "t3.small"
+  description = "dual_homed only: the gatekeeper-egress host. Needs 3 ENIs (eth0, eth1, the task's awsvpc interface)."
+}
+
+variable "auth_hostname" {
+  type        = string
+  description = "Public sign-in host (e.g. auth.example.com). With api_hostname, the only hosts the ALB serves by default."
+}
+
+variable "api_hostname" {
+  type        = string
+  description = "Public API/MCP host (e.g. api.example.com)."
+}
+
+variable "extra_public_hostnames" {
+  type        = list(string)
+  default     = []
+  description = "Opt-in extra front-door hosts routed like auth/api. Every other host gets the ALB's fixed 404."
+}
+
+variable "enable_garrison" {
+  type        = bool
+  default     = false
+  description = "Opt-in: run Garrison and route garrison_hostname to it. Off by default."
+}
+
+variable "garrison_hostname" {
+  type    = string
+  default = ""
+}

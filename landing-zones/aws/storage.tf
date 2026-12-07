@@ -1,6 +1,9 @@
 resource "aws_s3_bucket" "mind" {
   bucket        = "agent-factory-mind-${var.environment}-${random_id.suffix.hex}"
   force_destroy = false
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "mind" {
@@ -33,6 +36,9 @@ resource "aws_s3_bucket" "ledger_worm" {
   bucket              = "agent-factory-ledger-${var.environment}-${random_id.suffix.hex}"
   object_lock_enabled = true
   force_destroy       = false
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_versioning" "ledger_worm" {
@@ -76,6 +82,9 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "ledger_worm" {
 resource "aws_s3_bucket" "config" {
   bucket        = "agent-factory-config-${var.environment}-${random_id.suffix.hex}"
   force_destroy = false
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_versioning" "config" {
@@ -122,6 +131,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "config" {
 resource "aws_s3_bucket" "skill_packages" {
   bucket        = "agent-factory-packages-${var.environment}-${random_id.suffix.hex}"
   force_destroy = false
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_versioning" "skill_packages" {
@@ -154,6 +166,9 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "skill_packages" {
 resource "aws_s3_bucket" "data_exports" {
   bucket        = "agent-factory-data-exports-${var.environment}-${random_id.suffix.hex}"
   force_destroy = false
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_s3_bucket_versioning" "data_exports" {
@@ -226,6 +241,9 @@ resource "aws_s3_bucket_policy" "data_exports" {
 resource "aws_efs_file_system" "ledger" {
   encrypted = true
   tags      = { Name = "${local.name}-ledger" }
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # §6.13 R1: everything only the factory holds (agent registrations, policies, approvals, schedules, runs) is backed up.
@@ -270,9 +288,12 @@ resource "aws_ecr_repository" "repo" {
   image_tag_mutability = "MUTABLE"
   # Platform images are rebuilt from their commit SHA, so a repository removed from this set is deleted with its
   # images instead of blocking the apply (a service rename replaces its repository, TSK-046).
-  force_delete         = true
+  force_delete = true
   image_scanning_configuration {
     scan_on_push = true
+  }
+  lifecycle {
+    prevent_destroy = true
   }
 }
 
@@ -292,5 +313,8 @@ resource "aws_ecr_repository" "dynamic_agents" {
   force_delete         = true
   image_scanning_configuration {
     scan_on_push = true
+  }
+  lifecycle {
+    prevent_destroy = true
   }
 }

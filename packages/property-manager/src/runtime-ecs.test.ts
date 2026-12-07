@@ -391,3 +391,14 @@ describe('ecsRuntime.statuses batches DescribeTasks (control-plane CPU, Nov 29)'
     assert.equal(got.has('arn:task/throttled'), false, 'a non-MISSING failure says nothing about the task');
   });
 });
+
+import { checkNoEgressSubnets } from './runtime-ecs.js';
+import { test as t2 } from 'node:test';
+import assert2 from 'node:assert/strict';
+
+t2('Property Manager refuses agent subnets with an IGW or NAT route and accepts no-egress ones', async () => {
+  const cliWith = (routes: object[]) => async () => JSON.stringify({ RouteTables: [{ VpcId: 'vpc-1', Associations: [{ SubnetId: 'subnet-a' }], Routes: routes }] });
+  await checkNoEgressSubnets(cliWith([{ GatewayId: 'local' }, { GatewayId: 'vpce-1' }]), ['subnet-a']);
+  await assert2.rejects(checkNoEgressSubnets(cliWith([{ GatewayId: 'igw-1', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /igw-1/);
+  await assert2.rejects(checkNoEgressSubnets(cliWith([{ NatGatewayId: 'nat-1' }]), ['subnet-a']), /nat-1/);
+});

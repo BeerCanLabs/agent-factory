@@ -4,7 +4,7 @@ resource "aws_lb" "factory" {
   internal                   = false
   load_balancer_type         = "application"
   security_groups            = [aws_security_group.alb.id]
-  subnets                    = aws_subnet.service[*].id
+  subnets                    = aws_subnet.edge[*].id
   drop_invalid_header_fields = true
   idle_timeout               = 300
 }
@@ -45,7 +45,7 @@ resource "aws_lb_target_group" "control" {
 }
 
 resource "aws_lb_target_group" "garrison" {
-  count       = var.garrison_image != "" ? 1 : 0
+  count       = local.garrison_enabled ? 1 : 0
   name        = "${local.name}-garrison"
   port        = 3000
   protocol    = "HTTP"
@@ -61,17 +61,38 @@ resource "aws_lb_target_group" "garrison" {
   }
 }
 
-
-
 resource "aws_lb_listener" "https" {
   load_balancer_arn = aws_lb.factory.arn
   port              = 443
   protocol          = "HTTPS"
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
   certificate_arn   = var.certificate_arn
+  # Private network: a host the deployment did not name gets a fixed 404, never a fall-through to the control plane.
   default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "not found"
+      status_code  = "404"
+    }
+  }
+}
+
+# The deployment's public front door: auth.<domain> and api.<domain> (plus any opt-in extra hosts). With a console
+# image they go to the console, which proxies /api/v1, /login, OAuth and /mcp to the control plane; without one,
+# straight to the control plane.
+resource "aws_lb_listener_rule" "front_door" {
+  for_each     = { for i, c in chunklist(local.front_door_hosts, 5) : tostring(i) => c }
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 30 + tonumber(each.key)
+  action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.control.arn
+    target_group_arn = var.console_image != "" ? aws_lb_target_group.console[0].arn : aws_lb_target_group.control.arn
+  }
+  condition {
+    host_header {
+      values = each.value
+    }
   }
 }
 
@@ -85,24 +106,6 @@ resource "aws_lb_listener" "http_redirect" {
       port        = "443"
       protocol    = "HTTPS"
       status_code = "HTTP_301"
-    }
-  }
-}
-
-# Dummy rules to keep the target group associated with the ALB so ECS doesn't fail service updates.
-# We don't use this routing anymore (Garrison proxies API requests securely instead).
-resource "aws_lb_listener_rule" "control_plane_dummy" {
-  listener_arn = aws_lb_listener.https.arn
-  priority     = 99
-
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.control.arn
-  }
-
-  condition {
-    path_pattern {
-      values = ["/dummy-unused-path-for-ecs-validation/*"]
     }
   }
 }
@@ -127,45 +130,9 @@ resource "aws_lb_target_group" "console" {
   }
 }
 
-resource "aws_lb_listener_rule" "console_route" {
-  count        = var.console_image != "" ? 1 : 0
-  listener_arn = aws_lb_listener.https.arn
-  priority     = 10
-
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.console[0].arn
-  }
-
-  condition {
-    host_header {
-      values = ["factory-dashboard.dalesackrider.com"]
-    }
-  }
-}
-
-# agent-factory #526/#559 (front-door D-7): more public hosts served by the console, which proxies /api/v1/*, /login,
-# the OAuth endpoints and /mcp to the control plane, e.g. auth.<domain>, api.<domain> and factory.<domain>. A separate
-# rule, so adding hosts never rewrites console_route. An ALB host condition takes at most 5 values.
-resource "aws_lb_listener_rule" "console_extra_hosts" {
-  count        = var.console_image != "" && length(var.console_extra_hostnames) > 0 ? 1 : 0
-  listener_arn = aws_lb_listener.https.arn
-  priority     = 12
-
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.console[0].arn
-  }
-
-  condition {
-    host_header {
-      values = var.console_extra_hostnames
-    }
-  }
-}
-
+# Opt-in (enable_garrison, off by default).
 resource "aws_lb_listener_rule" "garrison_route" {
-  count        = var.garrison_image != "" ? 1 : 0
+  count        = local.garrison_enabled ? 1 : 0
   listener_arn = aws_lb_listener.https.arn
   priority     = 20
 
@@ -176,7 +143,29 @@ resource "aws_lb_listener_rule" "garrison_route" {
 
   condition {
     host_header {
-      values = ["garrison.dalesackrider.com"]
+      values = [var.garrison_hostname]
+    }
+  }
+}
+
+# Webhooks that wake agents (signature-verified, no interactive login) reach the control plane on the api. host; it
+# forwards gatekeeper-ingress hooks internally (control-plane ingress-hooks.ts). gatekeeper-ingress and
+# gatekeeper-egress have no load-balancer route. This rule also keeps the control-plane target group attached.
+resource "aws_lb_listener_rule" "api_hooks" {
+  listener_arn = aws_lb_listener.https.arn
+  priority     = 25
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.control.arn
+  }
+  condition {
+    host_header {
+      values = [var.api_hostname]
+    }
+  }
+  condition {
+    path_pattern {
+      values = ["/api/v1/hooks/*", "/hooks/*"]
     }
   }
 }

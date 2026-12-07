@@ -1,0 +1,171 @@
+# Platform egress (private network). Agents never use this path: their subnets have no default route and they reach
+# the internet only through the gatekeeper-egress proxy on 8081. This is how the platform services in the private
+# service subnets (control plane, gatekeeper-egress, gatekeeper-ingress, console) reach providers, Discord and AWS
+# APIs that have no VPC endpoint.
+#
+#   dual_homed (default): one EC2 container instance in the ECS cluster that hosts the gatekeeper-egress task. eth0 sits
+#     in a private service subnet (it is the service subnets' default route); eth1 sits in an edge subnet with its own
+#     Elastic IP and a security group with NO inbound rules. The host forwards and source-NATs service traffic out of
+#     eth1. No NAT gateway cost. EC2 auto-recovery keeps both interfaces and the EIP on a hardware fault.
+#   nat (enterprise opt-in): a dedicated managed NAT gateway in an edge subnet; gatekeeper-egress stays on Fargate Spot.
+#   none: no default route at all. Needs acknowledge_no_egress = true and is flagged by validation and CI.
+
+data "aws_ssm_parameter" "ecs_ami" {
+  count = var.egress_mode == "dual_homed" ? 1 : 0
+  name  = "/aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id"
+}
+
+resource "aws_security_group" "egress_host" {
+  count       = var.egress_mode == "dual_homed" ? 1 : 0
+  name        = "${local.name}-egress-host"
+  description = "gatekeeper-egress host eth0: forwarded platform traffic from the private service subnets"
+  vpc_id      = aws_vpc.factory.id
+  ingress {
+    protocol        = "-1"
+    from_port       = 0
+    to_port         = 0
+    security_groups = [aws_security_group.control_plane.id, aws_security_group.gatekeeper_ingress.id, aws_security_group.gatekeeper_egress.id]
+    description     = "platform services only (never agents)"
+  }
+  egress {
+    protocol    = "-1"
+    from_port   = 0
+    to_port     = 0
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group" "egress_edge" {
+  count       = var.egress_mode == "dual_homed" ? 1 : 0
+  name        = "${local.name}-egress-edge"
+  description = "gatekeeper-egress host eth1 (public): no inbound"
+  vpc_id      = aws_vpc.factory.id
+  egress {
+    protocol    = "-1"
+    from_port   = 0
+    to_port     = 0
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_network_interface" "egress_private" {
+  count             = var.egress_mode == "dual_homed" ? 1 : 0
+  subnet_id         = aws_subnet.service[0].id
+  security_groups   = [aws_security_group.egress_host[0].id]
+  source_dest_check = false
+  tags              = { Name = "${local.name}-egress-eth0" }
+}
+
+resource "aws_network_interface" "egress_public" {
+  count             = var.egress_mode == "dual_homed" ? 1 : 0
+  subnet_id         = aws_subnet.edge[0].id
+  security_groups   = [aws_security_group.egress_edge[0].id]
+  source_dest_check = false
+  tags              = { Name = "${local.name}-egress-eth1" }
+}
+
+resource "aws_eip" "egress" {
+  count             = var.egress_mode == "dual_homed" ? 1 : 0
+  domain            = "vpc"
+  network_interface = aws_network_interface.egress_public[0].id
+  tags              = { Name = "${local.name}-egress" }
+}
+
+resource "aws_iam_role" "egress_host" {
+  count = var.egress_mode == "dual_homed" ? 1 : 0
+  name  = "${local.name}-egress-host"
+  assume_role_policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = [{ Effect = "Allow", Principal = { Service = "ec2.amazonaws.com" }, Action = "sts:AssumeRole" }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "egress_host" {
+  for_each   = var.egress_mode == "dual_homed" ? toset(["service-role/AmazonEC2ContainerServiceforEC2Role", "AmazonSSMManagedInstanceCore"]) : toset([])
+  role       = aws_iam_role.egress_host[0].name
+  policy_arn = "arn:aws:iam::aws:policy/${each.key}"
+}
+
+resource "aws_iam_instance_profile" "egress_host" {
+  count = var.egress_mode == "dual_homed" ? 1 : 0
+  name  = "${local.name}-egress-host"
+  role  = aws_iam_role.egress_host[0].name
+}
+
+resource "aws_instance" "egress_host" {
+  count                = var.egress_mode == "dual_homed" ? 1 : 0
+  ami                  = data.aws_ssm_parameter.ecs_ami[0].value
+  instance_type        = var.egress_instance_type
+  iam_instance_profile = aws_iam_instance_profile.egress_host[0].name
+  network_interface {
+    device_index         = 0
+    network_interface_id = aws_network_interface.egress_private[0].id
+  }
+  network_interface {
+    device_index         = 1
+    network_interface_id = aws_network_interface.egress_public[0].id
+  }
+  metadata_options {
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+  root_block_device {
+    encrypted   = true
+    volume_size = 30
+    volume_type = "gp3"
+  }
+  user_data = templatefile("${path.module}/egress-host.sh.tpl", {
+    cluster    = local.name
+    vpc_cidr   = aws_vpc.factory.cidr_block
+    private_gw = cidrhost(aws_subnet.service[0].cidr_block, 1)
+    public_gw  = cidrhost(aws_subnet.edge[0].cidr_block, 1)
+  })
+  user_data_replace_on_change = true
+  tags                        = { Name = "${local.name}-gatekeeper-egress-host" }
+  lifecycle {
+    ignore_changes = [ami]
+  }
+  depends_on = [aws_eip.egress]
+}
+
+resource "aws_cloudwatch_metric_alarm" "egress_host_recover" {
+  count               = var.egress_mode == "dual_homed" ? 1 : 0
+  alarm_name          = "${local.name}-egress-host-recover"
+  namespace           = "AWS/EC2"
+  metric_name         = "StatusCheckFailed_System"
+  statistic           = "Maximum"
+  period              = 60
+  evaluation_periods  = 2
+  threshold           = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  dimensions          = { InstanceId = aws_instance.egress_host[0].id }
+  alarm_actions       = ["arn:aws:automate:${var.aws_region}:ec2:recover"]
+}
+
+# The private service subnets' only default route (none when egress_mode = none).
+resource "aws_route" "service_default_dual_homed" {
+  count                  = var.egress_mode == "dual_homed" ? 1 : 0
+  route_table_id         = aws_route_table.service_private.id
+  destination_cidr_block = "0.0.0.0/0"
+  network_interface_id   = aws_network_interface.egress_private[0].id
+}
+
+resource "aws_eip" "nat" {
+  count  = var.egress_mode == "nat" ? 1 : 0
+  domain = "vpc"
+  tags   = { Name = "${local.name}-nat" }
+}
+
+resource "aws_nat_gateway" "egress" {
+  count         = var.egress_mode == "nat" ? 1 : 0
+  allocation_id = aws_eip.nat[0].id
+  subnet_id     = aws_subnet.edge[0].id
+  tags          = { Name = "${local.name}-egress-nat" }
+}
+
+resource "aws_route" "service_default_nat" {
+  count                  = var.egress_mode == "nat" ? 1 : 0
+  route_table_id         = aws_route_table.service_private.id
+  destination_cidr_block = "0.0.0.0/0"
+  nat_gateway_id         = aws_nat_gateway.egress[0].id
+}

@@ -1,5 +1,7 @@
-# Two tiers.
-#   service subnets (public): ALB, control plane, gatekeeper-egress, gatekeeper-ingress. Internet via the IGW.
+# Three tiers (private network, egress_mode in egress.tf).
+#   edge subnets (public):     the ALB and the egress point only (dual-homed gatekeeper-egress host eth1 + EIP, or NAT).
+#   service subnets (private): control plane, gatekeeper-egress tasks, gatekeeper-ingress, console. No public IPs; the
+#                              default route is the egress point, or none.
 #   agent subnets (private):  agent tasks only. NO NAT, NO IGW route. Their reachable set is the
 #                             control plane, the gatekeeper-egress, and the AWS endpoints needed to start a task
 #                             (ECR, S3 layers + mind, Secrets Manager, Logs). Only the S3 endpoint's policy is
@@ -32,18 +34,51 @@ resource "aws_subnet" "agents" {
   tags              = { Name = "${local.name}-agents-${count.index}" }
 }
 
-resource "aws_route_table" "service" {
+# Edge subnets (public): only the load balancer and the egress point (the dual-homed gatekeeper-egress host's second
+# interface, or the opt-in NAT gateway) live here. No service task ever gets an interface or a public IP in them.
+resource "aws_subnet" "edge" {
+  count                   = 2
+  vpc_id                  = aws_vpc.factory.id
+  cidr_block              = cidrsubnet(aws_vpc.factory.cidr_block, 8, 20 + count.index)
+  availability_zone       = local.azs[count.index]
+  map_public_ip_on_launch = false
+  tags                    = { Name = "${local.name}-edge-${count.index}" }
+}
+
+# The table that used to serve the service subnets (IGW default route) is now the edge table; the service subnets move
+# to service_private below, so no service has an internet route of its own.
+moved {
+  from = aws_route_table.service
+  to   = aws_route_table.edge
+}
+
+resource "aws_route_table" "edge" {
   vpc_id = aws_vpc.factory.id
   route {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.factory.id
   }
+  tags = { Name = "${local.name}-edge" }
+}
+
+resource "aws_route_table_association" "edge" {
+  count          = 2
+  subnet_id      = aws_subnet.edge[count.index].id
+  route_table_id = aws_route_table.edge.id
+}
+
+# Private service subnets. `route = []` makes Terraform authoritative: the only default route is the one egress_mode
+# declares below (dual_homed: the gatekeeper-egress host; nat: the dedicated NAT gateway; none: no route at all).
+resource "aws_route_table" "service_private" {
+  vpc_id = aws_vpc.factory.id
+  route  = []
+  tags   = { Name = "${local.name}-service-private" }
 }
 
 resource "aws_route_table_association" "service" {
   count          = 2
   subnet_id      = aws_subnet.service[count.index].id
-  route_table_id = aws_route_table.service.id
+  route_table_id = aws_route_table.service_private.id
 }
 
 # E6: `route = []` makes Terraform authoritative for this table's routes. Without it, a `route` block deleted from
@@ -185,16 +220,29 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   description                  = each.value[3]
 }
 
-# Services talk to the internet (providers, AWS APIs, callbacks, Discord).
-# Under §6.9 M5, platform services reach subscription hosts: the control plane Keymaster reaches
-# auth.x.ai and auth.openai.com for sign-in/token refresh, and the gatekeeper-egress reaches
-# api.x.ai and chatgpt.com for Responses inference and model discovery. Agent subnets and security
-# groups have no internet egress (E6).
-resource "aws_vpc_security_group_egress_rule" "service_out" {
-  for_each          = { cp = aws_security_group.control_plane.id, gw = aws_security_group.gatekeeper_egress.id, dm = aws_security_group.gatekeeper_ingress.id, alb = aws_security_group.alb.id }
-  security_group_id = each.value
-  ip_protocol       = "-1"
-  cidr_ipv4         = "0.0.0.0/0"
+# Platform egress, tightened (private network). The ALB reaches only targets inside the VPC. The control plane,
+# gatekeeper-egress and gatekeeper-ingress reach anything inside the VPC (each target's ingress names its source) and
+# the internet only on 443 (and 80 for redirects/OCSP), through the egress point egress_mode declares (egress.tf).
+# Keymaster reaches auth.x.ai / auth.openai.com, gatekeeper-egress the model and tool APIs, gatekeeper-ingress
+# Discord and Buzz. Agents have no internet egress at all (E6).
+locals {
+  service_egress = merge(
+    { alb_vpc = [aws_security_group.alb.id, "-1", null, aws_vpc.factory.cidr_block] },
+    merge([for k, sg in { cp = aws_security_group.control_plane.id, gw = aws_security_group.gatekeeper_egress.id, dm = aws_security_group.gatekeeper_ingress.id } : {
+      "${k}_vpc"             = [sg, "-1", null, aws_vpc.factory.cidr_block]
+      "${k}_https"           = [sg, "tcp", 443, "0.0.0.0/0"]
+      "${k}_http"            = [sg, "tcp", 80, "0.0.0.0/0"]
+    }]...)
+  )
+}
+
+resource "aws_vpc_security_group_egress_rule" "service" {
+  for_each          = local.service_egress
+  security_group_id = each.value[0]
+  ip_protocol       = each.value[1]
+  from_port         = each.value[2]
+  to_port           = each.value[2]
+  cidr_ipv4         = each.value[3]
 }
 
 # The agents' egress rules used to be separate resources; they are now the inline `egress` blocks on
@@ -260,7 +308,7 @@ data "aws_iam_policy_document" "endpoint_same_account" {
 }
 
 resource "aws_vpc_endpoint" "interface" {
-  for_each            = toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime"])
+  for_each            = toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs"])
   vpc_id              = aws_vpc.factory.id
   service_name        = "com.amazonaws.${var.aws_region}.${each.key}"
   vpc_endpoint_type   = "Interface"

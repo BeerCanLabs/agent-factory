@@ -84,6 +84,8 @@ export function ecsRuntime(opts: {
   subnets: string[];
   securityGroups: string[];
   assignPublicIp?: boolean;
+  /** Refuse to start agents in subnets whose route table reaches an IGW or NAT (default: on with the real AWS CLI). */
+  subnetGuard?: boolean;
   workerContainer?: string;
   cli?: EcsCli;
   /** How long RunTask is retried while a just-created task role propagates (default 90s). */
@@ -100,6 +102,12 @@ export function ecsRuntime(opts: {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? Date.now;
   const running = new Map<string, string>();
+  let subnetsChecked: Promise<void> | undefined;
+  const guardSubnets = () =>
+    (subnetsChecked ??= checkNoEgressSubnets(cli, opts.subnets).catch((err) => {
+      subnetsChecked = undefined;
+      throw err;
+    }));
 
   type DescribedTask = { taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
   const statusOf = (task: DescribedTask | undefined, handle: string): TaskStatus => {
@@ -112,6 +120,7 @@ export function ecsRuntime(opts: {
   return {
     running: (id) => running.has(id),
     async start(agent, _secrets, ctx) {
+      if (opts.subnetGuard ?? !opts.cli) await guardSubnets();
       // An agent deployed through admission (§6.8 L4) runs the task definition the deploy registered for its
       // admitted commit, never a statically mapped one.
       const deployed = Boolean(agent.deployedCommit);
@@ -125,7 +134,8 @@ export function ecsRuntime(opts: {
         awsvpcConfiguration: {
           subnets: opts.subnets,
           securityGroups: opts.securityGroups,
-          assignPublicIp: opts.assignPublicIp === false ? 'DISABLED' : 'ENABLED',
+          // Private network: agents never get a public IP unless a deployment explicitly opts in.
+          assignPublicIp: opts.assignPublicIp === true ? 'ENABLED' : 'DISABLED',
         },
       });
       const overrides = ecsOverrides(workerName, ctx.runEnv, { shim: !mapped });
@@ -241,3 +251,22 @@ export function parseTaskMap(raw: string | undefined): Record<string, string> {
   return out;
 }
 
+
+/**
+ * Private network: agent subnets must have no internet route. Refuses (throws) when any subnet's route table (its
+ * explicit association, else the VPC main table) has a route to an internet gateway or NAT gateway.
+ */
+export async function checkNoEgressSubnets(cli: EcsCli, subnets: string[]): Promise<void> {
+  if (!subnets.length) throw new Error('no agent subnets configured');
+  type Rt = { Associations?: Array<{ SubnetId?: string; Main?: boolean }>; Routes?: Array<{ GatewayId?: string; NatGatewayId?: string; DestinationCidrBlock?: string }>; VpcId?: string };
+  const explicit = JSON.parse(await cli(['ec2', 'describe-route-tables', '--filters', `Name=association.subnet-id,Values=${subnets.join(',')}`])) as { RouteTables?: Rt[] };
+  const tables = explicit.RouteTables ?? [];
+  const covered = new Set(tables.flatMap((t) => (t.Associations ?? []).map((a) => a.SubnetId).filter(Boolean)));
+  if (subnets.some((s) => !covered.has(s))) {
+    const vpc = tables[0]?.VpcId;
+    const main = JSON.parse(await cli(['ec2', 'describe-route-tables', '--filters', 'Name=association.main,Values=true', ...(vpc ? [`Name=vpc-id,Values=${vpc}`] : [])])) as { RouteTables?: Rt[] };
+    tables.push(...(main.RouteTables ?? []));
+  }
+  const bad = tables.flatMap((t) => (t.Routes ?? []).filter((r) => r.GatewayId?.startsWith('igw-') || r.NatGatewayId));
+  if (bad.length) throw new Error(`refusing to start agents: agent subnets route to ${bad.map((r) => r.GatewayId ?? r.NatGatewayId).join(', ')} (agents must be on no-egress subnets)`);
+}
