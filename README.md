@@ -154,7 +154,7 @@ runtimes/generic/                 # agent shim + exec
 
 ## License
 
-Apache-2.0 © BeerCanLabs
+Apache-2.0 © BeerCanLabs. See [LICENSE](LICENSE).
 
 ## Deployment Configuration
 
