@@ -1,7 +1,7 @@
 import type { BuildSkill, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
 import { buildAgentImage, buildSkillsImage } from './codebuild.js';
 import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
-import { deregisterAgentTaskDefinitions, registerAgentTaskDefinition } from './ecs.js';
+import { deregisterAgentTaskDefinitions, readAgentRunLogs, registerAgentTaskDefinition } from './ecs.js';
 import { deleteAgentEcrImages } from './ecr.js';
 
 export function awsDeployProvider(): DeployProvider {
@@ -38,6 +38,10 @@ export function awsDeployProvider(): DeployProvider {
       launchEnv?: Record<string, string>,
     ): Promise<void> {
       await registerAgentTaskDefinition(agentId, imageUri, secrets, identity, executionIdentity ?? identity, memoryPrefix ?? agentId, launchEnv);
+    },
+
+    readRunLogs(agentId, taskHandle, opts) {
+      return readAgentRunLogs(agentId, taskHandle, opts);
     },
 
     async purgeCompute(agentId: string): Promise<PurgeComputeResult> {

@@ -400,6 +400,16 @@ const RunRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   state: jsonSchema.string({ description: 'Run state' }),
 });
 
+const RunLogLineSchema: JsonSchemaObject = jsonSchema.object({
+  ts: jsonSchema.string({ description: 'ISO-8601 timestamp' }),
+  message: jsonSchema.string({ description: 'Line text; secrets become [REDACTED]' }),
+}, { required: ['ts', 'message'] });
+
+const RunLogsResponseSchema: JsonSchemaObject = jsonSchema.object({
+  lines: jsonSchema.array(RunLogLineSchema),
+  nextCursor: jsonSchema.string({ description: 'Next page, if any' }),
+}, { required: ['lines'] });
+
 const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Schedule identifier' }),
   agentId: jsonSchema.string({ description: 'Target agent ID' }),
@@ -1506,6 +1516,11 @@ const RunsQuerySchema: JsonSchemaObject = jsonSchema.object({
   active: jsonSchema.boolean({ description: 'Filter only active (non-terminal) runs' }),
   limit: jsonSchema.integer({ description: 'Max runs to return (1-1000)', minimum: 1, maximum: 1000 }),
   offset: jsonSchema.integer({ description: 'Pagination offset', minimum: 0 }),
+});
+
+const RunLogsQuerySchema: JsonSchemaObject = jsonSchema.object({
+  limit: jsonSchema.integer({ description: 'Max lines. Default 200, cap 1000.', minimum: 1, maximum: 1000, default: 200 }),
+  cursor: jsonSchema.string({ description: 'Page cursor' }),
 });
 
 const AuthzCheckQuerySchema: JsonSchemaObject = jsonSchema.object({
@@ -3239,6 +3254,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     inCoreToolset: true,
     privilege: "runs.read",
     responseSchema: RunRecordResponseSchema,
+  },
+  {
+    operationId: "get_run_logs",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/logs",
+    summary: "Read one run's container logs",
+    description: "Oldest-first container lines. limit defaults to 200 and caps at 1000. 501 logs_unsupported, 502 logs_unavailable (no ARN). Secrets and run tokens become [REDACTED].",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "runs",
+    mcpToolName: "get_run_logs",
+    privilege: "runs.read",
+    querySchema: RunLogsQuerySchema,
+    responseSchema: RunLogsResponseSchema,
+    statusCodes: [200, 404, 501, 502],
   },
   {
     operationId: "cancel_run",
