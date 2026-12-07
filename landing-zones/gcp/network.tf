@@ -67,6 +67,27 @@ resource "google_dns_record_set" "googleapis_cname" {
   rrdatas      = ["private.googleapis.com."]
 }
 
+# Internal Cloud Run services (control plane, gatekeeper-ingress) are called at their run.app URLs. Resolving run.app
+# to the private.googleapis.com VIP keeps those calls inside the VPC (so ingress=internal accepts them) and lets
+# agents reach the control plane through their deny-all egress firewall, which only allows 199.36.153.8/30.
+resource "google_dns_managed_zone" "run_app" {
+  name       = "${local.name}-run-app"
+  dns_name   = "run.app."
+  visibility = "private"
+  private_visibility_config {
+    networks { network_url = google_compute_network.factory.id }
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_dns_record_set" "run_app_a" {
+  managed_zone = google_dns_managed_zone.run_app.name
+  name         = "*.run.app."
+  type         = "A"
+  ttl          = 300
+  rrdatas      = ["199.36.153.8", "199.36.153.9", "199.36.153.10", "199.36.153.11"]
+}
+
 # ---- factory VPC firewall -----------------------------------------------------------------------
 resource "google_compute_firewall" "gatekeeper_egress_in" {
   name          = "${local.name}-allow-gw-8081"

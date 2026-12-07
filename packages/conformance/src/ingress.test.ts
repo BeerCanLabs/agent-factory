@@ -53,7 +53,20 @@ describe('A1 one front door (AWS landing zone)', () => {
     assert.match(um, /default_route_action \{\s*fault_injection_policy \{\s*abort \{\s*http_status = 404\s*percentage\s*= 100/);
     assert.equal((um.match(/host_rule \{/g) ?? []).length, 1);
     assert.match(um, /hosts\s*=\s*local\.lb_hosts/);
-    assert.match(lb, /lb_hosts\s*=\s*\[local\.auth_hostname, local\.api_hostname\]/);
+    assert.match(lb, /core_hosts\s*=\s*\[local\.auth_hostname, local\.api_hostname\]/);
+    assert.match(lb, /lb_hosts\s*=\s*distinct\(concat\(local\.core_hosts, var\.extra_public_hostnames\)\)/);
+    assert.match(read('landing-zones/gcp/variables.tf'), /variable "extra_public_hostnames" \{[\s\S]*?default\s*=\s*\[\]/);
+    assert.match(lb, /certificate_map_entry" "front_door" \{\s*for_each\s*=\s*local\.lb_enabled \? toset\(local\.cert_hosts\)/, 'every served host needs a cert map entry');
     assert.match(read('landing-zones/gcp/cloud_run.tf'), /name\s*=\s*"FACTORY_ALLOWED_HOSTS"/);
+  });
+
+  it('GCP keeps the webhook wake path behind api. and internal run.app calls inside the VPC', () => {
+    const cr = read('landing-zones/gcp/cloud_run.tf');
+    assert.match(cr, /name\s*=\s*"GATEKEEPER_INGRESS_URL"\s*value\s*=\s*local\.gatekeeper_ingress_url/);
+    const ing = cr.match(/resource "google_cloud_run_v2_service" "gatekeeper_ingress" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(ing, /ingress\s*=\s*"INGRESS_TRAFFIC_INTERNAL_ONLY"/);
+    const net = read('landing-zones/gcp/network.tf');
+    assert.match(net, /dns_name\s*=\s*"run\.app\."/);
+    assert.match(net, /name\s*=\s*"\*\.run\.app\."[\s\S]*?199\.36\.153\.8/);
   });
 });
