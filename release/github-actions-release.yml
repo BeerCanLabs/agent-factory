@@ -1,0 +1,41 @@
+# Copy to .github/workflows/release.yml (needs an identity with the `workflows` permission; the bot apps lack it).
+# Same steps as release/buildspec.yml, run on a version tag.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+  id-token: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_VERSION: ${{ github.ref_name }}
+      REGISTRY: ${{ vars.FACTORY_RELEASE_REGISTRY }}
+      FACTORY_RELEASE_SIGNING_KEY: ${{ secrets.FACTORY_RELEASE_SIGNING_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: docker/setup-buildx-action@v3
+      - uses: sigstore/cosign-installer@v3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with: { role-to-assume: '${{ vars.FACTORY_RELEASE_ROLE }}', aws-region: us-east-1 }
+      - run: npm ci --no-audit --no-fund
+      - run: |
+          set -euo pipefail
+          V="${RELEASE_VERSION#v}"; mkdir -p out
+          ./release/build-images.sh "$V" "$REGISTRY" out/images.json
+          for i in $(jq -r 'to_entries[] | select(.key|endswith("_image")) | .value' out/images.json); do cosign sign --yes "$i"; done
+          git archive --format=tar.gz --prefix="agent-factory-$V/" -o "out/landing-zone-aws-$V.tar.gz" HEAD landing-zones/aws
+          BASE="https://github.com/${{ github.repository }}/releases/download/v$V"
+          node scripts/release/manifest.mjs "$V" "$BASE/landing-zone-aws-$V.tar.gz" "out/landing-zone-aws-$V.tar.gz" out/images.json out/release-manifest.json
+          node scripts/release/build-cli.mjs "$V" out > out/packages.json
+          node scripts/release/sign.mjs out/release-manifest.json out/factory-*.tar.gz
+          gh release download --pattern releases.json --dir out/prev || true
+          CH=$([[ "$V" == *-* ]] && echo beta || echo stable)
+          node scripts/release/feed.mjs "$( [ -f out/prev/releases.json ] && echo out/prev/releases.json || echo - )" "$V" "$CH" "$BASE" out/packages.json out/releases.json
+          node scripts/release/sign.mjs out/releases.json
+          gh release create "v$V" --title "v$V" --notes "Factory release $V ($CH)" $([ "$CH" = beta ] && echo --prerelease) out/release-manifest.json* out/landing-zone-aws-*.tar.gz out/factory-*.tar.gz* out/releases.json* out/images.json
