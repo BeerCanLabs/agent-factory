@@ -32,6 +32,7 @@ class FakeFactory:
         self.headers_received: list[dict[str, str]] = []
         self.mailbox: list[dict] = []
         self.wake_answer = lambda agent, body: (201, {"runId": f"woken-{agent}", "agentId": agent, "state": "QUEUED"})
+        self.dm_answer = lambda body: (200, {"ok": True, "delivered": body.get("surface") or "discord"})
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -84,6 +85,8 @@ class FakeFactory:
                     return self._send(200, {"ok": True})
                 if path.startswith(f"/api/v1/runs/{RUN}/wake/") and method == "POST":
                     return self._send(*outer.wake_answer(path.rsplit("/", 1)[1], body))
+                if path == f"/api/v1/runs/{RUN}/dm" and method == "POST":
+                    return self._send(*outer.dm_answer(body or {}))
                 return self._send(404, {"error": "nope"})
 
             def do_GET(self):
@@ -1812,7 +1815,7 @@ class TestPersonalAssistantGroupPrivacy(Base):
             group_calendar_model,
         )
         self.assertEqual(code, 0)
-        self.assertEqual(seen["tool_lists"][0], ["web_search"])
+        self.assertEqual(seen["tool_lists"][0], ["web_search", "handoff_protected_to_dm"])
         self.assertEqual(len(seen["refusals"]), 2)
         for ref in seen["refusals"]:
             self.assertIn("protected_in_group", ref)
@@ -2022,4 +2025,369 @@ class TestPersonalAssistantGroupPrivacy(Base):
                 lambda m, t: bad_seen.update(tools=[x["function"]["name"] for x in (t or [])]) or {"role": "assistant", "content": "Ask in 1:1 DM."},
             )
             self.assertNotIn("calendar_list", bad_seen["tools"], f"disqualified audience should hide calendar: {bad_aud}")
+
+
+class TestPersonalAssistantDmHandoff(Base):
+    """#772 AC1–AC9: personal assistants hand a primary's group question needing protected data to their preferred DM."""
+
+    def _setup_donna_skills(self):
+        TestPersonalAssistantGroupPrivacy._setup_donna_skills(self)
+
+    def _donna_config(self, **extra):
+        return TestPersonalAssistantGroupPrivacy._donna_config(self, **extra)
+
+    def _run_with_dm(self, cfg, payloads, model, dm_answer):
+        fake = FakeFactory(cfg, payloads, model)
+        fake.dm_answer = dm_answer
+        self.fakes.append(fake)
+        code = loop.main(Factory(fake.env()))
+        return code, fake, json.loads(self.result.read_text())
+
+    def test_ac1_ac2_ac3_ac7_group_question_handoffs_to_preferred_dm_and_records_privately(self):
+        self._setup_donna_skills()
+        cfg = self._donna_config(
+            facts=[{"subject": "Primary note", "fact": "Dale always takes blood pressure check at 9am."}],
+        )
+        # Seed Dale's private conversation history so AC2 verifies direct context can access private memory too.
+        self.wake(
+            cfg,
+            [turn("Remember clinic locker code 77889", actor="user:dale", audience={"kind": "direct", "channel": "console"})],
+            lambda m, t: {"role": "assistant", "content": "Saved."},
+        )
+
+        buzz_reply = {"channel": "buzz", "channelId": "room-ops", "messageId": "a" * 64, "hop": 0}
+        group_aud = {"kind": "group", "channel": "buzz", "complete": True, "participants": [{"actor": "user:dale", "agentRoles": []}]}
+        preferred = {"surface": "discord"}
+        seen_group_tool_outs: list[str] = []
+        seen_direct_contexts: list[dict] = []
+
+        def handoff_model(messages, tools):
+            sys_content = messages[0]["content"]
+            tool_names = [t["function"]["name"] for t in (tools or [])]
+            is_group_ctx = loop.GROUP_AUDIENCE_NOTE in sys_content
+            has_tool_reply = any(m["role"] == "tool" for m in messages)
+            if is_group_ctx:
+                if not has_tool_reply:
+                    self.assertIn("handoff_protected_to_dm", tool_names)
+                    self.assertNotIn("calendar_list", tool_names)
+                    self.assertNotIn("77889", "\n".join(str(m.get("content", "")) for m in messages))
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "h1",
+                                "type": "function",
+                                "function": {"name": "handoff_protected_to_dm", "arguments": json.dumps({"question": messages[-1]["content"]})},
+                            }
+                        ],
+                    }
+                out_json = [m["content"] for m in messages if m["role"] == "tool"][-1]
+                seen_group_tool_outs.append(out_json)
+                note = json.loads(out_json)["note"]
+                return {"role": "assistant", "content": note}
+            # Separate direct 1:1 context (AC2): full private history, standing facts, protected tools, and recall_conversation.
+            seen_direct_contexts.append({"sys": sys_content, "msgs": list(messages), "tools": tool_names})
+            if not has_tool_reply:
+                self.assertIn("calendar_list", tool_names)
+                self.assertIn("recall_conversation", tool_names)
+                self.assertNotIn("handoff_protected_to_dm", tool_names)
+                self.assertIn("77889", "\n".join(str(m.get("content", "")) for m in messages))
+                self.assertIn("blood pressure", sys_content)
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "c_dm", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}}],
+                }
+            return {"role": "assistant", "content": "Tomorrow's calendar: 10am Oncology follow-up (clinic locker 77889)."}
+
+        dm_answer = lambda body: (200, {"ok": True, "delivered": preferred["surface"]})
+
+        # Run 1: preferred surface is discord (AC1-AC3).
+        code1, fake1, res1 = self._run_with_dm(
+            cfg,
+            [turn("what's on my calendar tomorrow?", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            handoff_model,
+            dm_answer,
+        )
+        self.assertEqual(code1, 0)
+        self.assertEqual(res1["output"]["dmHandoffs"], [{"ok": True, "surface": "discord", "attempts": 1}])
+        dm_posts_1 = [r for r in fake1.requests if r[1].endswith("/dm")]
+        self.assertEqual(len(dm_posts_1), 1)
+        self.assertIn("Oncology follow-up", dm_posts_1[0][2]["content"])
+        buzz_posts_1 = [r for r in fake1.requests if r[1] == "/buzz/publish"]
+        self.assertEqual(len(buzz_posts_1), 1)
+        self.assertEqual(buzz_posts_1[0][2]["content"], "I'll DM you the details on Discord.")
+        self.assertNotIn("Oncology", buzz_posts_1[0][2]["content"])
+        self.assertNotIn("Oncology", seen_group_tool_outs[0])
+
+        # Run 2: user switched preferred DM to buzz -> next handoff goes to Buzz (AC2, AC7).
+        preferred["surface"] = "buzz"
+        code2, fake2, res2 = self._run_with_dm(
+            cfg,
+            [turn("check my calendar again", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            handoff_model,
+            dm_answer,
+        )
+        self.assertEqual(code2, 0)
+        self.assertEqual(res2["output"]["dmHandoffs"], [{"ok": True, "surface": "buzz", "attempts": 1}])
+        buzz_posts_2 = [r for r in fake2.requests if r[1] == "/buzz/publish"]
+        self.assertEqual(buzz_posts_2[0][2]["content"], "I'll DM you the details on Buzz.")
+        self.assertNotIn("Oncology", buzz_posts_2[0][2]["content"])
+
+        # Run 3: new private_dm adapter (fake-sms from #783) works with zero runtime change (AC2).
+        preferred["surface"] = "fake-sms"
+        code3, fake3, res3 = self._run_with_dm(
+            cfg,
+            [turn("calendar summary?", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            handoff_model,
+            dm_answer,
+        )
+        self.assertEqual(code3, 0)
+        buzz_posts_3 = [r for r in fake3.requests if r[1] == "/buzz/publish"]
+        self.assertEqual(buzz_posts_3[0][2]["content"], "I'll DM you the details on fake-sms.")
+        self.assertNotIn("Oncology", buzz_posts_3[0][2]["content"])
+
+        # AC3: Verify SQLite recorded DM turns in Dale's private session with DM surfaces, while group session kept only short notes.
+        conn = sqlite3.connect(str(self.mind / "agent_state.db"))
+        priv_rows = conn.execute(
+            "SELECT t.role, t.content, t.surface, t.channel_id "
+            "FROM conversation_turns t JOIN conversation_sessions s ON s.id = t.session_id "
+            "WHERE s.user_id = 'user:dale' AND t.surface IN ('discord', 'buzz', 'fake-sms') ORDER BY t.id"
+        ).fetchall()
+        self.assertEqual([r[2] for r in priv_rows if r[0] == "assistant"], ["discord", "buzz", "fake-sms"])
+        for row in priv_rows:
+            if row[0] == "assistant":
+                self.assertIn("Oncology follow-up", row[1])
+                self.assertIsNone(row[3])
+        grp_rows = conn.execute(
+            "SELECT t.role, t.content, t.surface "
+            "FROM conversation_turns t JOIN conversation_sessions s ON s.id = t.session_id "
+            "WHERE s.user_id = 'group:buzz:room-ops' ORDER BY t.id"
+        ).fetchall()
+        conn.close()
+        self.assertEqual(
+            [r[1] for r in grp_rows if r[0] == "assistant"],
+            [
+                "I'll DM you the details on Discord.",
+                "I'll DM you the details on Buzz.",
+                "I'll DM you the details on fake-sms.",
+            ],
+        )
+        for r in grp_rows:
+            self.assertNotIn("Oncology", r[1])
+            self.assertNotIn("77889", r[1])
+
+    def test_ac4_ac8_dm_failure_retries_once_and_keeps_group_clean_and_private_untouched(self):
+        self._setup_donna_skills()
+        cfg = self._donna_config()
+        buzz_reply = {"channel": "buzz", "channelId": "room-fail", "messageId": "b" * 64, "hop": 0}
+        group_aud = {"kind": "group", "channel": "buzz", "complete": True, "participants": [{"actor": "user:dale", "agentRoles": []}]}
+
+        def failing_model(messages, tools):
+            is_group_ctx = loop.GROUP_AUDIENCE_NOTE in messages[0]["content"]
+            has_tool_reply = any(m["role"] == "tool" for m in messages)
+            if is_group_ctx:
+                if not has_tool_reply:
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [{"id": "hf", "type": "function", "function": {"name": "handoff_protected_to_dm", "arguments": json.dumps({"question": "tomorrow's calendar?"})}}],
+                    }
+                return {"role": "assistant", "content": json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])["note"]}
+            if not has_tool_reply:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "c_dm", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}}]}
+            return {"role": "assistant", "content": "Tomorrow: 10am Oncology follow-up."}
+
+        # Test AC4 (no_dm_surface, surface_not_linked, 502 dm_failed) and AC8 (409 conversation_not_private).
+        for status, err_code in [
+            (400, "no_dm_surface"),
+            (400, "surface_not_linked"),
+            (502, "dm_failed"),
+            (409, "conversation_not_private"),
+        ]:
+            code, fake, res = self._run_with_dm(
+                cfg,
+                [turn("calendar tomorrow?", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+                failing_model,
+                lambda body, st=status, ec=err_code: (st, {"error": ec}),
+            )
+            self.assertEqual(code, 0)
+            dm_calls = [r for r in fake.requests if r[1].endswith("/dm")]
+            self.assertEqual(len(dm_calls), 2, "must try once and retry once with handoffRetry=True")
+            self.assertNotIn("handoffRetry", dm_calls[0][2])
+            self.assertTrue(dm_calls[1][2].get("handoffRetry") is True)
+            self.assertEqual(res["output"]["dmHandoffs"], [{"ok": False, "error": err_code, "status": status, "attempts": 2}])
+            buzz_posts = [r for r in fake.requests if r[1] == "/buzz/publish"]
+            self.assertEqual(len(buzz_posts), 1)
+            self.assertEqual(buzz_posts[0][2]["content"], "I couldn't reach your DM; message me directly.")
+            self.assertNotIn("Oncology", buzz_posts[0][2]["content"])
+
+        conn = sqlite3.connect(str(self.mind / "agent_state.db"))
+        failed_priv = conn.execute("SELECT COUNT(*) FROM conversation_turns WHERE user_id = 'user:dale'").fetchone()[0]
+        conn.close()
+        self.assertEqual(failed_priv, 0, "failed DM handoff must not pollute the primary's private conversation")
+
+        # Transient error on try 1, succeeds on retry try 2 -> DM succeeds cleanly!
+        transient_attempts = {"n": 0}
+
+        def flaky_then_ok(body):
+            transient_attempts["n"] += 1
+            if transient_attempts["n"] == 1:
+                return 502, {"error": "dm_failed"}
+            return 200, {"ok": True, "delivered": "discord"}
+
+        code_ok, fake_ok, res_ok = self._run_with_dm(
+            cfg,
+            [turn("calendar?", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            failing_model,
+            flaky_then_ok,
+        )
+        self.assertEqual(code_ok, 0)
+        self.assertEqual(res_ok["output"]["dmHandoffs"], [{"ok": True, "surface": "discord", "attempts": 2}])
+        self.assertEqual([r for r in fake_ok.requests if r[1] == "/buzz/publish"][0][2]["content"], "I'll DM you the details on Discord.")
+
+    def test_ac5_ac6_non_primary_no_handoff_and_public_question_no_dm(self):
+        self._setup_donna_skills()
+        cfg = self._donna_config()
+        buzz_reply = {"channel": "buzz", "channelId": "room-pub", "messageId": "c" * 64, "hop": 0}
+        group_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:dale", "agentRoles": []}, {"actor": "user:stephanie", "agentRoles": ["Family"]}],
+        }
+
+        # AC5: non-primary in group does not get handoff_protected_to_dm, and calling it returns protected_in_group with 0 DMs.
+        non_prim_seen = {"n": 0}
+
+        def non_primary_model(messages, tools):
+            non_prim_seen["n"] += 1
+            non_prim_seen["tools"] = [t["function"]["name"] for t in (tools or [])]
+            if non_prim_seen["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "np1", "type": "function", "function": {"name": "handoff_protected_to_dm", "arguments": json.dumps({"question": "Dale's calendar"})}}]}
+            non_prim_seen["refusal"] = [m["content"] for m in messages if m["role"] == "tool"][-1]
+            return {"role": "assistant", "content": "I can't check Dale's protected calendar here."}
+
+        code_np, fake_np, res_np = self._run_with_dm(
+            cfg,
+            [turn("what is Dale's calendar?", actor="user:stephanie", reply=buzz_reply, audience=group_aud, caller={"actor": "user:stephanie", "name": "Stephanie", "relationship": "family"})],
+            non_primary_model,
+            lambda body: (200, {"ok": True, "delivered": "discord"}),
+        )
+        self.assertEqual(code_np, 0)
+        self.assertNotIn("handoff_protected_to_dm", non_prim_seen["tools"])
+        self.assertIn("protected_in_group", non_prim_seen["refusal"])
+        self.assertEqual([r for r in fake_np.requests if r[1].endswith("/dm")], [])
+        self.assertNotIn("dmHandoffs", res_np["output"])
+
+        # AC6: public question in group answers in group via web_search with 0 DMs.
+        pub_seen = {"n": 0}
+
+        def pub_model(messages, tools):
+            pub_seen["n"] += 1
+            if pub_seen["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "w1", "type": "function", "function": {"name": "web_search", "arguments": json.dumps({"q": "NYC"})}}]}
+            return {"role": "assistant", "content": "NYC weather is 52F sunny."}
+
+        code_pub, fake_pub, res_pub = self._run_with_dm(
+            cfg,
+            [turn("weather in nyc?", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            pub_model,
+            lambda body: (200, {"ok": True, "delivered": "discord"}),
+        )
+        self.assertEqual(code_pub, 0)
+        self.assertEqual([r for r in fake_pub.requests if r[1].endswith("/dm")], [])
+        self.assertEqual([r for r in fake_pub.requests if r[1] == "/buzz/publish"][0][2]["content"], "NYC weather is 52F sunny.")
+        self.assertNotIn("dmHandoffs", res_pub["output"])
+
+    def test_ac9_unprotected_or_privileged_answers_in_group_and_mixed_splits_cleanly(self):
+        self._setup_donna_skills()
+        buzz_reply = {"channel": "buzz", "channelId": "room-mix", "messageId": "d" * 64, "hop": 0}
+        fam_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:dale", "agentRoles": []}, {"actor": "user:stephanie", "agentRoles": ["Family"]}],
+        }
+        cfg = self._donna_config(
+            privacySettings={
+                "unprotectedSources": ["gmail:church@example.org"],
+                "privilegedSharing": [{"role": "Family", "categories": ["calendar"]}],
+            }
+        )
+
+        # 9a: unprotected church inbox + Family-privileged calendar answer in group with ZERO DMs.
+        allow_calls = {"n": 0}
+
+        def allowed_room_model(messages, tools):
+            allow_calls["n"] += 1
+            if allow_calls["n"] == 1:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "a1", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "church@example.org"})}},
+                        {"id": "a2", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}},
+                    ],
+                }
+            return {"role": "assistant", "content": "Church message and 10am Oncology follow-up."}
+
+        code_allow, fake_allow, _ = self._run_with_dm(
+            cfg,
+            [turn("church mail and calendar?", actor="user:dale", reply=buzz_reply, audience=fam_aud)],
+            allowed_room_model,
+            lambda body: (200, {"ok": True, "delivered": "discord"}),
+        )
+        self.assertEqual(code_allow, 0)
+        self.assertEqual([r for r in fake_allow.requests if r[1].endswith("/dm")], [])
+        self.assertIn("10am Oncology follow-up", [r for r in fake_allow.requests if r[1] == "/buzz/publish"][0][2]["content"])
+
+        # 9b: mixed request in a general group (public web_search + unprotected church inbox + withheld personal gmail).
+        gen_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:dale", "agentRoles": []}, {"actor": "user:outsider", "agentRoles": []}],
+        }
+
+        def mixed_model(messages, tools):
+            is_group_ctx = loop.GROUP_AUDIENCE_NOTE in messages[0]["content"]
+            has_tool_reply = any(m["role"] == "tool" for m in messages)
+            if is_group_ctx:
+                if not has_tool_reply:
+                    return {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {"id": "pub", "type": "function", "function": {"name": "web_search", "arguments": json.dumps({"q": "nyc"})}},
+                            {"id": "ch", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "church@example.org"})}},
+                            {"id": "dm", "type": "function", "function": {"name": "handoff_protected_to_dm", "arguments": json.dumps({"question": "check dale@gmail.com inbox"})}},
+                        ],
+                    }
+                dm_note = json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])["note"]
+                return {"role": "assistant", "content": f"NYC 52F sunny; church inbox ok. {dm_note}"}
+            if not has_tool_reply:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "priv_mail", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "dale@gmail.com"})}}],
+                }
+            return {"role": "assistant", "content": "Personal inbox: PRIVATE_TAX_RECEIPT_991."}
+
+        code_mix, fake_mix, _ = self._run_with_dm(
+            cfg,
+            [turn("nyc weather, church inbox, and my personal dale@gmail.com mail", actor="user:dale", reply=buzz_reply, audience=gen_aud)],
+            mixed_model,
+            lambda body: (200, {"ok": True, "delivered": "buzz"}),
+        )
+        self.assertEqual(code_mix, 0)
+        dm_posts = [r for r in fake_mix.requests if r[1].endswith("/dm")]
+        self.assertEqual(len(dm_posts), 1)
+        self.assertIn("PRIVATE_TAX_RECEIPT_991", dm_posts[0][2]["content"])
+        buzz_msg = [r for r in fake_mix.requests if r[1] == "/buzz/publish"][0][2]["content"]
+        self.assertIn("NYC 52F sunny", buzz_msg)
+        self.assertIn("I'll DM you the details on Buzz.", buzz_msg)
+        self.assertNotIn("PRIVATE_TAX_RECEIPT_991", buzz_msg)
+
 

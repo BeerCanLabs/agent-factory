@@ -1506,6 +1506,7 @@ const RunDmBodySchema: JsonSchemaObject = jsonSchema.object({
   content: jsonSchema.string({ description: 'DM text for the verified caller or the agent owner' }),
   surface: jsonSchema.string({ description: 'A surface that declares private_dm; omitted means the preferred DM surface' }),
   to: jsonSchema.string({ description: 'Recipient actor: only the verified caller or the agent owner' }),
+  handoffRetry: jsonSchema.boolean({ description: 'True when retrying a PA group-to-DM handoff; failures on retry record PA_DM_HANDOFF_FAILED.' }),
 }, { required: ['content'] });
 
 const RunConsoleDmBodySchema: JsonSchemaObject = jsonSchema.object({
