@@ -444,6 +444,14 @@ def _room_qualifies_for_role(role: str, payload: dict, owner_actors_lower: set[s
     return True
 
 
+def _owner_actor_set(factory: Factory) -> set[str]:
+    """Lowercased owner actors/aliases supporting both dict records and legacy string lists."""
+    raw = getattr(factory, "owners", None) or []
+    dict_owners = [o for o in raw if isinstance(o, dict)]
+    str_owners = {o.strip().lower() for o in raw if isinstance(o, str) and o.strip()}
+    return {a.lower() for a in owner_aliases(dict_owners)} | str_owners
+
+
 def _group_privacy_gate(factory: Factory, mind: Mind, payload: dict) -> dict | None:
     """Build deterministic group privacy gate for personal-assistant group turns; returns None otherwise."""
     if not isinstance(mind, PersonalAssistant) or not is_group_turn(payload):
@@ -452,7 +460,7 @@ def _group_privacy_gate(factory: Factory, mind: Mind, payload: dict) -> dict | N
     if not isinstance(settings, dict):
         settings = {"unprotected_sources": frozenset(), "privileged_sharing": ()}
     unprotected_sources = settings.get("unprotected_sources") or frozenset()
-    owner_actors_lower = {a.lower() for a in owner_aliases(getattr(factory, "owners", None) or [])}
+    owner_actors_lower = _owner_actor_set(factory)
     allowed_categories: set[str] = set()
     for role, cats in settings.get("privileged_sharing") or ():
         if _room_qualifies_for_role(role, payload, owner_actors_lower):
@@ -500,7 +508,9 @@ def _is_primary_caller(factory: Factory, payload: dict) -> bool:
         return False
     if caller.get("isOwner") is True:
         return True
-    return clean in {a.lower() for a in owner_aliases(getattr(factory, "owners", None) or [])}
+    if caller.get("isOwner") is False:
+        return False
+    return clean in _owner_actor_set(factory)
 
 
 def _dm_channel_label(surface: str) -> str:
