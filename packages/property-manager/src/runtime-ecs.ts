@@ -146,18 +146,22 @@ export function ecsRuntime(opts: {
   const delayMs = opts.assumeRoleRetryDelayMs ?? ASSUME_ROLE_RETRY_DELAY_MS;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? Date.now;
+  // task handle -> agent id. Keyed by task so two tasks of one agent (an activation check beside a busy agent's own
+  // run, #759) never overwrite or stop each other.
   const running = new Map<string, string>();
+  const runningFor = (id: string) => [...running].filter(([, a]) => a === id).map(([h]) => h);
 
   type DescribedTask = { taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
   const statusOf = (task: DescribedTask | undefined, handle: string): TaskStatus => {
     if (!task) return { state: 'unknown' };
     if (task.lastStatus !== 'STOPPED') return { state: 'running' };
-    for (const [id, arn] of running) if (arn === handle) running.delete(id);
+    running.delete(handle);
     const worker = task.containers?.find((c) => c.name === container || c.name === 'agent-container');
     return { state: 'stopped', exitCode: worker?.exitCode ?? null, reason: task.stoppedReason };
   };
   return {
-    running: (id) => running.has(id),
+    concurrentRuns: true,
+    running: (id) => runningFor(id).length > 0,
     async start(agent, _secrets, ctx) {
       // An agent deployed through admission (§6.8 L4) runs the task definition the deploy registered for its
       // admitted commit, never a statically mapped one.
@@ -219,11 +223,11 @@ export function ecsRuntime(opts: {
       const parsed = JSON.parse(out || '{}') as { tasks?: Array<{ taskArn?: string }>; failures?: Array<{ reason?: string }> };
       const arn = parsed.tasks?.[0]?.taskArn;
       if (!arn) throw new Error(`RunTask failed: ${parsed.failures?.map((f) => f.reason).join(', ') || 'no task returned'}`);
-      running.set(agent.id, arn);
+      running.set(arn, agent.id);
       return { handle: arn };
     },
     async stop(agent, handle) {
-      const arn = handle ?? running.get(agent.id);
+      const arn = handle ?? runningFor(agent.id).pop();
       if (!arn) return null;
       try {
         await cli(['ecs', 'stop-task', '--cluster', opts.cluster, '--task', arn, '--reason', 'factory scale-to-zero']);
@@ -233,7 +237,7 @@ export function ecsRuntime(opts: {
           throw err;
         }
       }
-      running.delete(agent.id);
+      running.delete(arn);
       return 0;
     },
     async status(handle): Promise<TaskStatus> {

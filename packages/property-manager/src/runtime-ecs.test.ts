@@ -449,3 +449,24 @@ describe('defaultEcsCli (#726: AWS SDK, no `aws` subprocess)', () => {
     await assert.rejects(hung(['ecs', 'describe-tasks', '--cluster', 'c', '--tasks', 'a']), /timed out/);
   });
 });
+
+describe('ecsRuntime concurrent tasks of one agent (#759)', () => {
+  it('tracks each task by handle: stopping one never forgets the other', async () => {
+    let n = 0;
+    const rt = ecsRuntime({
+      cluster: 'c',
+      taskMap: { 'echo-agent': 'factory-echo-prod' },
+      subnets: ['subnet-1'],
+      securityGroups: ['sg-1'],
+      cli: async (args) => (args[1] === 'run-task' ? JSON.stringify({ tasks: [{ taskArn: `arn:task/${++n}` }] }) : '{}'),
+    });
+    assert.equal(rt.concurrentRuns, true);
+    const first = await rt.start(echo, {}, { runId: 'r1', runEnv: {} });
+    const second = await rt.start(echo, {}, { runId: 'r2', runEnv: {} });
+    assert.notEqual(first.handle, second.handle);
+    await rt.stop(echo, second.handle);
+    assert.equal(rt.running('echo-agent'), true, 'the first task is still running');
+    await rt.stop(echo, first.handle);
+    assert.equal(rt.running('echo-agent'), false);
+  });
+});

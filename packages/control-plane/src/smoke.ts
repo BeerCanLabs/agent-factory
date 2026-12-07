@@ -33,15 +33,36 @@ function extractReplyText(result: unknown): string {
   return '';
 }
 
-async function waitForRun(state: FactoryState, runId: string, timeoutMs = Number(process.env.FACTORY_SMOKE_TIMEOUT_MS) || 120_000): Promise<Run> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
+/**
+ * Waits for a smoke run to finish. The execution timeout (`FACTORY_SMOKE_TIMEOUT_MS`, 120 s) counts from when the run
+ * starts, not from when it was queued (#759). A run still queued behind the agent's own work is waited for up to
+ * `FACTORY_SMOKE_QUEUE_TIMEOUT_MS` (15 min); then it is cancelled, so a stale check cannot run later, and the error
+ * says it never started.
+ */
+export async function waitForRun(
+  state: FactoryState,
+  runId: string,
+  timeoutMs = Number(process.env.FACTORY_SMOKE_TIMEOUT_MS) || 120_000,
+  queueTimeoutMs = Number(process.env.FACTORY_SMOKE_QUEUE_TIMEOUT_MS) || 15 * 60_000,
+): Promise<Run> {
+  const begun = Date.now();
+  let startedAt: number | undefined;
+  for (;;) {
     const cur = state.runs.get(runId);
     if (!cur) throw new Error(`smoke run ${runId} disappeared from run store`);
     if (isTerminal(cur.state)) return cur;
+    const now = Date.now();
+    if (cur.state === 'QUEUED') {
+      if (now - begun >= queueTimeoutMs) {
+        state.runs.update(runId, { state: 'CANCELLED', error: 'activation check never started: the agent stayed busy' });
+        throw new Error(`smoke run ${runId} never started: still queued behind the agent's own runs after ${queueTimeoutMs}ms (the new version was not activated)`);
+      }
+    } else {
+      startedAt ??= now;
+      if (now - startedAt >= timeoutMs) throw new Error(`smoke run ${runId} timed out after ${timeoutMs}ms`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  throw new Error(`smoke run ${runId} timed out after ${timeoutMs}ms`);
 }
 
 /** A skill smoke failure caused by the outside service behind a route (5xx, unreachable), not by the runtime. */
