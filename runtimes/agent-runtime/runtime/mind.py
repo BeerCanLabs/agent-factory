@@ -57,8 +57,13 @@ class Mind:
     """What the loop needs of memory: the history for this turn, a place to remember it, and the AM5 answers."""
 
     archetype = ""
+    data_class = "public"
+    data_category: str | None = None
     # #552: what happened to a legacy notebook on this boot (`none`, `done`, `failed` or `not_imported`), for the result.
     legacy: dict = {"status": "none"}
+
+    def classify_tool(self, name: str) -> dict | None:
+        return None
 
     def fast_path(self, who: str, text: str) -> str | None:
         return None
@@ -136,6 +141,17 @@ class PurposeBuilt(Mind):
 
 class PersonalAssistant(Mind):
     archetype = ARCHETYPE_PERSONAL_ASSISTANT
+    data_class = "protected"
+    data_category = "conversations"
+
+    def classify_tool(self, name: str) -> dict | None:
+        return {
+            "skill": "memory",
+            "tool": name,
+            "dataClass": "protected",
+            "source": "memory:conversations",
+            "category": "conversations",
+        }
 
     def __init__(self, memory_dir: Path, bounds: dict, principal_aliases: dict[str, list[str]] | None = None):
         self.memory_dir = memory_dir
