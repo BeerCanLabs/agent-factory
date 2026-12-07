@@ -495,14 +495,22 @@ async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.S
       state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, ...(run.trigger ? { trigger: run.trigger } : {}), type: 'action', action: 'DM_SENT', actor: `run:${run.agentId}:${run.runId}`, surface: adapter.id });
       return json(res, 200, { ok: true, delivered: adapter.id }), true;
     } catch (innerErr) {
-      if (innerErr instanceof DmError && isHandoffRetry) {
+      const failureAction =
+        innerErr instanceof DmError
+          ? isHandoffRetry
+            ? 'PA_DM_HANDOFF_FAILED'
+            : isScheduledRun(run)
+              ? 'SCHEDULE_DELIVERY_UNAVAILABLE'
+              : undefined
+          : undefined;
+      if (failureAction && innerErr instanceof DmError) {
         state.ledger.append({
           timestamp: new Date().toISOString(),
           agentId: run.agentId,
           runId: run.runId,
           ...(run.trigger ? { trigger: run.trigger } : {}),
           type: 'action',
-          action: 'PA_DM_HANDOFF_FAILED',
+          action: failureAction,
           actor: `run:${run.agentId}:${run.runId}`,
           surface: attemptedSurface ?? 'none',
           reason: innerErr.code,

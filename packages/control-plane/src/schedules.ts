@@ -11,10 +11,11 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import type { Role } from '@beercanlabs/factory-auth';
-import { authorize, authorizeIngress, type AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
+import { authorize, authorizeIngress, PrincipalStoreUnavailableError, type AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { DEFAULT_TIMEZONE, cronIssue, isTimeZone, scheduleSurfaceOf, type ScheduledAction, type ScheduleRequester, type ScheduleSurface } from '@beercanlabs/factory-timekeeper';
 import { actorIsAdmin, agentKindOf, effectiveGrantsForActor, json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { preferredDmForActor } from './dm-surfaces.js';
 import { createRun, isTerminal, SYSTEM, type Run } from '@beercanlabs/factory-property-manager';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 import { explicitOwnerOf, ownersOf } from './config-store.js';
@@ -341,23 +342,73 @@ export function scheduleRunOptions(
   return skip('its requester no longer holds a role on this agent');
 }
 
+type ScheduleReplyTarget =
+  | { channel: 'discord' | 'buzz'; channelId: string; threadId?: string }
+  | { channel: string; dm: true };
+
+/**
+ * Resolve where a firing schedule delivers its reply (#776 explicit surface, #779 requester's preferred DM).
+ * Returns undefined when no delivery target is available, recording SCHEDULE_DELIVERY_UNAVAILABLE for `preferred`.
+ */
+function resolveScheduleReplyTarget(
+  state: FactoryState,
+  sched: ScheduledAction,
+  who: { caller: AuthenticatedCaller },
+): ScheduleReplyTarget | undefined {
+  const surface = scheduleSurfaceOf(sched);
+  if (surface.channel === 'discord') {
+    return surface.channelId && DISCORD_SNOWFLAKE.test(surface.channelId)
+      ? { channel: 'discord', channelId: surface.channelId, ...(surface.threadId ? { threadId: surface.threadId } : {}) }
+      : undefined;
+  }
+  if (surface.channel === 'buzz') {
+    return surface.channelId && BUZZ_ROOM_ID.test(surface.channelId)
+      ? { channel: 'buzz', channelId: surface.channelId, ...(surface.threadId ? { threadId: surface.threadId } : {}) }
+      : undefined;
+  }
+
+  // surface.channel === 'preferred' (explicitly preferred, or legacy/unset surface)
+  const recordUnavailable = (reason: string): undefined => {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: sched.agentId,
+      type: 'action',
+      action: 'SCHEDULE_DELIVERY_UNAVAILABLE',
+      actor: SYSTEM.scheduler,
+      payloadSha256: scheduleLedgerHash(sched, reason),
+    });
+    return undefined;
+  };
+
+  const actor = who.caller.actor;
+  if (!actor || actor === SYSTEM.scheduler || who.caller.role === 'system') {
+    return recordUnavailable('no_requester_person');
+  }
+  try {
+    const pref = preferredDmForActor(state, actor, sched.agentId);
+    if (pref.stored) {
+      return pref.storedReachable ? { channel: pref.stored.surface, dm: true } : recordUnavailable('preferred_surface_unreachable');
+    }
+    return pref.default !== 'none' ? { channel: pref.default, dm: true } : recordUnavailable('no_dm_target');
+  } catch (err) {
+    if (err instanceof PrincipalStoreUnavailableError) {
+      return recordUnavailable('principal_store_unavailable');
+    }
+    throw err;
+  }
+}
+
 /**
  * Fires a dynamic scheduled action by resolving the requester's authority and creating a run.
- * When the schedule's surface is a valid Discord channel or Buzz room, passes turnId and replyTo along with
- * factoryTurn: true so the shared runtime can deliver the reply there and record the turn under that surface.
+ * When the schedule has an explicit channel/room or a resolved preferred DM target (#779), passes turnId and replyTo
+ * along with factoryTurn: true so the shared runtime delivers the reply there and records the turn under that surface.
  */
 export async function fireScheduledAction(state: FactoryState, sched: ScheduledAction) {
   const who = scheduleRunOptions(state, sched);
   if (!who) return undefined;
   const surface = scheduleSurfaceOf(sched);
-  // Explicit surface wins. `preferred` has no address here (#779 resolves the requester's DM); it stays a background run.
-  const replyTo =
-    surface.channel === 'discord' && surface.channelId && DISCORD_SNOWFLAKE.test(surface.channelId)
-      ? { channel: 'discord', channelId: surface.channelId, ...(surface.threadId ? { threadId: surface.threadId } : {}) }
-      : surface.channel === 'buzz' && surface.channelId && BUZZ_ROOM_ID.test(surface.channelId)
-        ? { channel: 'buzz', channelId: surface.channelId, ...(surface.threadId ? { threadId: surface.threadId } : {}) }
-        : undefined;
-  const hasDiscordChannel = replyTo !== undefined;
+  const replyTo = resolveScheduleReplyTarget(state, sched, who);
+  const hasReplyTarget = replyTo !== undefined;
   const input: Record<string, unknown> = {
     content: sched.prompt,
     message: sched.prompt,
@@ -372,7 +423,7 @@ export async function fireScheduledAction(state: FactoryState, sched: ScheduledA
     actor: SYSTEM.scheduler,
     trigger: 'schedule',
     ...who,
-    ...(hasDiscordChannel ? { factoryTurn: true } : {}),
+    ...(hasReplyTarget ? { factoryTurn: true } : {}),
     input,
   });
 }
