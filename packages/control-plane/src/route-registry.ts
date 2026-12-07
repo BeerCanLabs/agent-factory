@@ -408,6 +408,10 @@ const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   enabled: jsonSchema.boolean({ description: 'Schedule enabled status' }),
 });
 
+const ScheduleRunNowResponseSchema: JsonSchemaObject = jsonSchema.object({
+  runId: jsonSchema.string({ description: 'Run started by firing this schedule once now' }),
+}, { required: ['runId'] });
+
 const PrincipalRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   principal: jsonSchema.object({
     id: jsonSchema.string({ description: 'Principal ID' }),
@@ -3439,7 +3443,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     operationId: "run_skill_builder",
     method: "POST",
     pattern: "/api/v1/runs/:id/skill-builder",
-    summary: "Skill builder catalog, package admission, attach, and system proposal (run token)",
+    summary: "Skill builder catalog, package admission, attach, system proposal, and egress docs discovery (run token)",
     staff: "registrar",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4980,6 +4984,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "schedules.write",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "run_schedule_now",
+    method: "POST",
+    pattern: "/api/v1/schedules/:id/run",
+    summary: "Run a scheduled task immediately",
+    description: "Fires the schedule once through the timer path and returns 202 with the run id. Does not change the schedule's next timer fire. 409 when the fleet is paused, the target agent is paused, or its budget is exhausted.",
+    staff: "timekeeper",
+    mcpExposure: "tool-confirm",
+    toolset: "schedules",
+    mcpToolName: "run_schedule_now",
+    privilege: "schedules.write",
+    noRequestBody: true,
+    responseSchema: ScheduleRunNowResponseSchema,
+    statusCodes: [202, 409],
   },
   {
     operationId: "list_skills",

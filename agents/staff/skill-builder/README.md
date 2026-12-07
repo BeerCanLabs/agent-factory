@@ -2,6 +2,6 @@
 
 House staff in `agents/staff/skill-builder`. `loadCatalog` skips `agents/staff`, so this cartridge is not in the baked catalog until an operator admits it.
 
-A wake interviews for the goal, inputs, outputs, target agent, and any external host. It searches the catalog first (`POST /api/v1/runs/:id/skill-builder`). A hit is offered for attach. Otherwise it writes a `spec: 1` bundle under `$MEMORY_DIR` and retries validation at most three times before register and attach.
+A wake interviews for the goal, inputs, outputs, target agent, and any external host. It searches the catalog first (`POST /api/v1/runs/:id/skill-builder`). A hit is offered for attach. When the catalog misses and the brief names a document URL, discovery goes through `gatekeeper-egress` (`skill-docs`). An allowlisted host returns a bounded snippet; any other host is proposed and not fetched. The drafted `spec: 1` bundle is written under `$MEMORY_DIR`, vendors pure-Python deps under `vendor/`, and retries validation at most three times before register and attach.
 
-`python3 bundle.py brief.json` writes a bundle into `$MEMORY_DIR`. Tests: `python3 -m unittest discover -s tests`. Not a deploy point. An admin grants `models` and a budget (E7).
+`python3 bundle.py brief.json` writes a bundle into `$MEMORY_DIR`. Tests: `python3 -m unittest discover -s tests`. Not a deploy point. An admin grants `models`, `skill-docs`, and a budget (E7). Doc hosts are approved systems with `profile: docs`.

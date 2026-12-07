@@ -390,6 +390,7 @@ describe('Operations Contract & Schema Conformance (GAP-249, CL11, TSK-336)', ()
       'decline_skill_transfer',
       'discover_subscription_models',
       'run_skill_checks',
+      'run_schedule_now',
       'get_skill_training_recommendation',
       'accept_skill_transfer',
       'cancel_skill_transfer',
