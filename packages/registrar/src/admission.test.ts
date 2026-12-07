@@ -2,7 +2,7 @@
 // plane's admission.e2e.test.ts covers the route and is the guard for the wiring.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { admissionOf, admit, beginAdmission, pinSource, stateAfterRefusal, type AdmissionSource } from './admission.js';
+import { admissionOf, admit, beginAdmission, MAX_AGENT_BUILDS, pinSource, recordAgentBuild, stateAfterRefusal, type AdmissionSource } from './admission.js';
 
 const SHA = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -145,5 +145,22 @@ describe('admission record and where a refused agent goes back to', () => {
     assert.equal(stateAfterRefusal({ deployedCommit: SHA }, 'ERROR'), 'SLEEPING', 'a deployed agent that was in error returns to service');
     assert.equal(stateAfterRefusal({}, 'PENDING_DEPLOY'), 'ERROR');
     assert.equal(stateAfterRefusal({}, 'ERROR'), 'ERROR');
+  });
+
+  it('recordAgentBuild keeps at most 10 builds newest-first and updates an existing buildId in place (KPF F3)', () => {
+    assert.equal(MAX_AGENT_BUILDS, 10);
+    let builds = recordAgentBuild(undefined, { buildId: 'b-1', commit: SHA, startedAt: '2026-12-01T00:00:00.000Z', status: 'IN_PROGRESS', phase: 'SUBMITTED' });
+    assert.equal(builds.length, 1);
+    // Updating b-1 in place does not duplicate it.
+    builds = recordAgentBuild(builds, { buildId: 'b-1', commit: SHA, startedAt: '2026-12-01T00:00:00.000Z', endedAt: '2026-12-01T00:01:00.000Z', status: 'SUCCEEDED', phase: 'COMPLETED' });
+    assert.equal(builds.length, 1);
+    assert.equal(builds[0].status, 'SUCCEEDED');
+    assert.equal(builds[0].endedAt, '2026-12-01T00:01:00.000Z');
+    // Adding 11 more keeps the 10 newest.
+    for (let i = 2; i <= 12; i++) {
+      builds = recordAgentBuild(builds, { buildId: `b-${i}`, commit: SHA, startedAt: `2026-12-01T00:${String(i).padStart(2, '0')}:00.000Z`, status: 'SUCCEEDED' });
+    }
+    assert.equal(builds.length, 10);
+    assert.deepEqual(builds.map((b) => b.buildId), ['b-12', 'b-11', 'b-10', 'b-9', 'b-8', 'b-7', 'b-6', 'b-5', 'b-4', 'b-3']);
   });
 });

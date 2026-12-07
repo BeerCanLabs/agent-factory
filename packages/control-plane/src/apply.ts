@@ -10,9 +10,9 @@
  * records the outcome on the agent and in the ledger. The control plane is one process, so the "apply again" flags below
  * are in memory.
  */
-import { BUILTIN_AGENT_IDS, admissionOf, admit, beginAdmission, pinSource, stateAfterRefusal, interruptedAdmission, type AgentRecord, type ConfigSkill } from '@beercanlabs/factory-registrar';
+import { BUILTIN_AGENT_IDS, admissionOf, admit, beginAdmission, pinSource, recordAgentBuild, stateAfterRefusal, interruptedAdmission, type AgentRecord, type ConfigSkill } from '@beercanlabs/factory-registrar';
 import { redactSecrets } from '@beercanlabs/factory-ledger';
-import { AdmissionRefusedError, ownMindPrefix, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildSkill, type SourceRef } from '@beercanlabs/factory-property-manager';
+import { AdmissionRefusedError, ownMindPrefix, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildProgress, type BuildSkill, type SourceRef } from '@beercanlabs/factory-property-manager';
 import { type FactoryState } from './app.js';
 import { registryOf } from '@beercanlabs/factory-registrar';
 import { skillRegistry } from './skills.js';
@@ -113,13 +113,18 @@ export async function runDeploy(state: FactoryState, job: DeployJob): Promise<De
  * when it has adopted skills, that image with the skills layered on by the provider's build. There is no agent source
  * to build, so nothing else is admitted. A provider without the build refuses, so no such agent runs without its skills.
  */
-async function buildConfigured(state: FactoryState, agentId: string, skills: BuildSkill[]): Promise<string> {
+async function buildConfigured(
+  state: FactoryState,
+  agentId: string,
+  skills: BuildSkill[],
+  onBuild?: (build: BuildProgress) => void,
+): Promise<string> {
   const pin = state.sharedRuntime;
   if (!pin) throw new Error('the shared runtime is not configured (FACTORY_RUNTIME_IMAGE and FACTORY_RUNTIME_COMMIT)');
   if (skills.length === 0) return pin.image;
   const build = state.deployProvider?.buildSkillsImage;
   if (!build) throw new Error('this deployment cannot build an image with skills on the shared runtime (skills_image_not_supported)');
-  return build.call(state.deployProvider, agentId, { image: pin.image, commit: pin.commit }, skills);
+  return build.call(state.deployProvider, agentId, { image: pin.image, commit: pin.commit }, skills, onBuild ? { onBuild } : undefined);
 }
 
 async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult> {
@@ -129,8 +134,16 @@ async function deploy(state: FactoryState, job: DeployJob): Promise<DeployResult
   const dp = state.deployProvider!;
   const withSkills = skills.length > 0 ? ` with ${skills.length} skill(s)` : '';
   console.log(`[control-plane] Admission build for ${agentId} at ${commit}${withSkills}...`);
+  const onBuild = (update: BuildProgress) => {
+    const target = state.agents.get(agentId) ?? agent;
+    target.builds = recordAgentBuild(target.builds, { ...update, commit });
+    registryOf(state).save(target);
+  };
   const outcome = await admit(source, {
-    build: (src) => (agent.createdFrom === 'configuration' ? buildConfigured(state, agentId, skills) : dp.buildImage(agentId, src, skills.length ? skills : undefined)),
+    build: (src) =>
+      agent.createdFrom === 'configuration'
+        ? buildConfigured(state, agentId, skills, onBuild)
+        : dp.buildImage(agentId, src, skills.length ? skills : undefined, { onBuild }),
     isRefusal: (err): err is AdmissionRefusedError => err instanceof AdmissionRefusedError,
     redact: (message) => redactSecrets(message, state.secretValues ?? []),
   });

@@ -415,6 +415,30 @@ const RunLogsResponseSchema: JsonSchemaObject = jsonSchema.object({
   nextCursor: jsonSchema.string({ description: 'Next page, if any' }),
 }, { required: ['lines'] });
 
+const AgentBuildSummarySchema: JsonSchemaObject = jsonSchema.object({
+  buildId: jsonSchema.string({ description: 'Provider image build identifier' }),
+  commit: jsonSchema.string({ description: '40-char commit SHA built' }),
+  startedAt: jsonSchema.string({ description: 'ISO-8601 build start timestamp' }),
+  endedAt: jsonSchema.string({ description: 'ISO-8601 build completion timestamp' }),
+  status: jsonSchema.string({ description: 'Provider build status' }),
+  phase: jsonSchema.string({ description: 'Current or failed build phase' }),
+}, { required: ['buildId', 'commit', 'startedAt', 'status'] });
+
+const AgentBuildsResponseSchema: JsonSchemaObject = jsonSchema.object({
+  agentId: jsonSchema.string({ description: 'Agent identifier' }),
+  builds: jsonSchema.array(AgentBuildSummarySchema),
+}, { required: ['agentId', 'builds'] });
+
+const AgentBuildDetailResponseSchema: JsonSchemaObject = jsonSchema.object({
+  buildId: jsonSchema.string({ description: 'Provider image build identifier' }),
+  commit: jsonSchema.string({ description: '40-char commit SHA built' }),
+  startedAt: jsonSchema.string({ description: 'ISO-8601 build start timestamp' }),
+  endedAt: jsonSchema.string({ description: 'ISO-8601 build completion timestamp' }),
+  status: jsonSchema.string({ description: 'Current provider build status' }),
+  phase: jsonSchema.string({ description: 'Current or failed build phase' }),
+  lines: jsonSchema.array(RunLogLineSchema),
+}, { required: ['buildId', 'commit', 'startedAt', 'status', 'lines'] });
+
 const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Schedule identifier' }),
   agentId: jsonSchema.string({ description: 'Target agent ID' }),
@@ -4178,6 +4202,42 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: AgentDeployBodySchema,
     responseSchema: AgentRecordResponseSchema,
     statusCodes: [200, 202],
+  },
+  {
+    operationId: "list_agent_builds",
+    method: "GET",
+    pattern: "/api/v1/registry/agents/:id/builds",
+    summary: "List recent image builds for an agent",
+    description: "Returns up to the last 10 recorded image builds for the agent, newest first.",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "list_agent_builds",
+    privilege: "agents.read",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+    }, { required: ["id"] }),
+    responseSchema: AgentBuildsResponseSchema,
+    statusCodes: [200, 404],
+  },
+  {
+    operationId: "get_agent_build",
+    method: "GET",
+    pattern: "/api/v1/registry/agents/:id/builds/:buildId",
+    summary: "Inspect an agent image build status and log tail",
+    description: "Returns live provider build status and the last 200 (cap 1000) log lines oldest-first with secrets redacted. 501 builds_unsupported when the provider does not support build inspection; 502 builds_unavailable on provider error.",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "get_agent_build",
+    privilege: "agents.read",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+      buildId: jsonSchema.string({ description: "Recorded image build identifier" }),
+    }, { required: ["id", "buildId"] }),
+    querySchema: RunLogsQuerySchema,
+    responseSchema: AgentBuildDetailResponseSchema,
+    statusCodes: [200, 404, 501, 502],
   },
   {
     operationId: "post_registry_agent_model",

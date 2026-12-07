@@ -219,6 +219,8 @@ export type AgentRecord = {
   pausedForSkill?: string;
   /** Outcome of the last admission build of `commit`. */
   admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string };
+  /** Last 10 image builds started for this agent's deploys, newest first (KPF F3, #604). */
+  builds?: AgentBuildRecord[];
   /** Connections the cartridge declares (§6.11 K1): provider plus scopes. A request shown to admins, not a grant. */
   connections?: Connection[];
   /** Static credentials the cartridge declares (§6.11 K5.1): name, and source and description when given. */
@@ -236,6 +238,16 @@ export type AgentRecord = {
   skillIds?: string[];
   /** GAP-116 / AM1: the memory archetype the admitted cartridge declares, canonical (aliases resolved). Used when the agent has no factory memory setting. */
   memoryArchetype?: Archetype;
+};
+
+/** One image build started for an agent deploy (§6.8 L3/L4, KPF F3, #604). */
+export type AgentBuildRecord = {
+  buildId: string;
+  commit: string;
+  startedAt: string;
+  endedAt?: string;
+  status: string;
+  phase?: string;
 };
 
 /** One role as the cartridge declares it: for each skill (`*` is every skill), the actions it allows and denies (`*` is every action). */
