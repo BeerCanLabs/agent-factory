@@ -11,6 +11,9 @@ locals {
   # Map of static agent IDs to their Cloud Run Job names (passed to FACTORY_CLOUDRUN_JOBS)
   agent_job_map  = join(",", [for id, _ in var.agents : "${id}:${local.name}-ag-${id}"])
   secrets_prefix = "${local.name}-"
+  # Cloud Run's deterministic URL (https://<service>-<project-number>.<region>.run.app). The control plane forwards
+  # api./api/v1/hooks/* to gatekeeper-ingress by this URL; computing it avoids a cp <-> ingress dependency cycle.
+  gatekeeper_ingress_url = "https://${local.name}-dm-${data.google_project.current.number}.${var.region}.run.app"
 }
 
 # ---- control plane -----------------------------------------------------------
@@ -139,7 +142,13 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         # Control plane answers only these Host headers; anything else gets 404 (defense in depth behind the LB 404).
         name  = "FACTORY_ALLOWED_HOSTS"
-        value = join(",", compact([local.auth_hostname, local.api_hostname]))
+        value = join(",", compact(local.lb_hosts))
+      }
+      env {
+        # Webhook wake path: gatekeeper-ingress is internal only; third-party hooks arrive at api./api/v1/hooks/* and
+        # the control plane forwards them here (raw body + signature headers; gatekeeper-ingress verifies).
+        name  = "GATEKEEPER_INGRESS_URL"
+        value = local.gatekeeper_ingress_url
       }
       env {
         name  = "FACTORY_GATEKEEPER_EGRESS_URL"

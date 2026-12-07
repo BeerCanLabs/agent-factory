@@ -8,9 +8,11 @@
 # ============================================================================================
 
 locals {
-  lb_enabled      = local.images_ready && local.auth_hostname != "" && local.api_hostname != ""
-  lb_hosts        = [local.auth_hostname, local.api_hostname]
-  console_enabled = local.lb_enabled && var.console_image != "" && var.console_hostname != ""
+  lb_enabled = local.images_ready && local.auth_hostname != "" && local.api_hostname != ""
+  core_hosts = [local.auth_hostname, local.api_hostname]
+  # Opt-in extra front-door hosts routed like auth/api (same name and default as AWS); default empty.
+  lb_hosts        = distinct(concat(local.core_hosts, var.extra_public_hostnames))
+  console_enabled = local.lb_enabled && var.enable_console && var.console_image != "" && var.console_hostname != ""
   cert_hosts      = compact(concat(local.lb_hosts, [local.console_enabled ? var.console_hostname : ""]))
   # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10.
   ingress_cidr_chunks = chunklist(var.ingress_cidrs, 10)
@@ -163,7 +165,7 @@ resource "google_certificate_manager_certificate_map" "front_door" {
 }
 
 resource "google_certificate_manager_certificate_map_entry" "front_door" {
-  for_each     = local.lb_enabled ? toset(local.lb_hosts) : toset([])
+  for_each     = local.lb_enabled ? toset(local.cert_hosts) : toset([])
   name         = "${local.name}-cme-${replace(each.value, ".", "-")}"
   map          = google_certificate_manager_certificate_map.front_door[0].name
   certificates = [google_certificate_manager_certificate.front_door[0].id]

@@ -68,6 +68,18 @@ variable "console_hostname" {
   default     = ""
 }
 
+variable "enable_console" {
+  description = "Opt-in (mirrors AWS enable_garrison): serve the console head at console_hostname. Off by default; the installer turns it on when the adopter keeps a console hostname."
+  type        = bool
+  default     = false
+}
+
+variable "extra_public_hostnames" {
+  description = "Opt-in extra front-door hosts routed to the control plane like auth/api (same as AWS). Every other host gets the LB's fixed 404."
+  type        = list(string)
+  default     = []
+}
+
 variable "dns_provider" {
   description = "Who creates the DNS records: cloud_dns (this module, in dns_managed_zone) or external (the installer creates them at Cloudflare/Route 53 from the dns_records output)."
   type        = string
