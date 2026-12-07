@@ -1,0 +1,37 @@
+# Stateful resources (AWS landing zone)
+
+Infrastructure may be torn down and rebuilt; these hold agent data and are never destroyed or replaced by a deploy.
+They carry `prevent_destroy` (or live outside the module), `factory plan` fails if a plan would delete or replace one, and
+`factory teardown` keeps them unless `--destroy-data` is given with a typed confirmation (agent-factory #861).
+
+| Resource | Holds | Protection |
+| --- | --- | --- |
+| `aws_efs_file_system.ledger` (+ mount targets, access point) | the ledger: agents, conversations, schedules, grants, approvals, runs | `prevent_destroy`; daily EFS backup (35 days) |
+| `aws_s3_bucket.mind` | agent memory and personalities (mind prefixes) | `prevent_destroy`, versioned |
+| `aws_s3_bucket.ledger_worm` | Object Lock ledger checkpoints | `prevent_destroy`, Object Lock |
+| `aws_s3_bucket.config` | factory configuration documents (sessions, keys, settings) | `prevent_destroy`, versioned |
+| `aws_s3_bucket.skill_packages`, `aws_s3_bucket.data_exports` | skill packages, exports | `prevent_destroy`, versioned |
+| `aws_ecr_repository.repo`, `aws_ecr_repository.dynamic_agents` | platform and agent images | `prevent_destroy` |
+| Secrets Manager `factory/<env>/*` | provider keys, app credentials (GitHub Apps, Discord, Buzz), service keys | created outside the module; read by name only |
+| `agent-factory-tfstate-<account>` | Terraform state | outside the module; versioned |
+| Deployment-specific DynamoDB tables / buckets | e.g. add-on data | outside the module |
+
+## Before any infrastructure change
+
+1. On-demand AWS Backup of the ledger EFS into a dedicated vault (`aws backup start-backup-job`); wait for `COMPLETED`.
+2. Copy the Terraform state object(s) out of the state bucket.
+3. Record every Secrets Manager secret name and ARN (never values): `aws secretsmanager list-secrets --query 'SecretList[].[Name,ARN]'`.
+4. On-demand DynamoDB backups; `aws s3 sync` each data bucket into a dated backup bucket.
+
+## Restore
+
+- **Ledger EFS:** `aws backup start-restore-job --recovery-point-arn <rp> --metadata file-system-id=<fs>,newFileSystem=false,Encrypted=true,PerformanceMode=generalPurpose,ItemsToRestore='["/factory"]' --iam-role-arn <role>` restores into a recovery directory on the same file system; stop the control plane (desired count 0), move the restored `/factory` into place, start it, then `GET /api/v1/ledger/verify`.
+- **S3:** objects are versioned; restore a version, or `aws s3 sync s3://<backup-bucket>/<bucket> s3://<bucket>`.
+- **Terraform state:** `aws s3 cp <copy> s3://agent-factory-tfstate-<account>/agent-factory/landing-zone.tfstate` (or restore a prior object version).
+- **DynamoDB:** `aws dynamodb restore-table-from-backup --target-table-name <name>-restored --backup-arn <arn>`, then swap.
+
+## After a rebuild
+
+`factory status --deployment <id>` checks no public IPs, no IGW/NAT route on agent or service subnets, the 404 default,
+platform services running, the egress host, and that the EFS id, buckets and secret count are unchanged. Then verify the
+control plane reads the ledger (`/api/v1/ledger/verify`), one agent wakes with its memory, and Discord/Buzz reach it.
