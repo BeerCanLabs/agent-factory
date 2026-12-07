@@ -1,22 +1,66 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { DescribeTasksCommand, ECSClient, RunTaskCommand, StopTaskCommand, type RunTaskCommandInput } from '@aws-sdk/client-ecs';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX, ecsEnvEntryBytes, serializeEcsOverrides } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
 import type { Runtime, TaskStatus } from './runtime.js';
 
-const execFileAsync = promisify(execFile);
-
 export type EcsCli = (args: string[]) => Promise<string>;
 
-export function defaultEcsCli(region?: string): EcsCli {
+/** The value following `--flag` in an AWS-CLI-shaped argument list. */
+function flagValue(args: string[], flag: string): string | undefined {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+/** All values after `--flag` up to the next `--option` (the CLI's `--tasks a b c` list form). */
+function flagValues(args: string[], flag: string): string[] {
+  const i = args.indexOf(flag);
+  if (i < 0) return [];
+  const out: string[] = [];
+  for (let j = i + 1; j < args.length && !args[j].startsWith('--'); j++) out.push(args[j]);
+  return out;
+}
+
+/**
+ * #726: the production EcsCli speaks the AWS SDK, not a `aws` subprocess (about 0.5 CPU-seconds to start each one on
+ * the 0.5 vCPU control plane). The `cli`-shaped seam stays so callers and tests keep their fakes: it takes the same
+ * argument lists the CLI took and answers the same JSON (the ECS CLI and SDK share one service model, so the field
+ * names match). One client is shared by every call. Only the three ECS operations the runtime uses are served.
+ */
+export function defaultEcsCli(region?: string, client?: Pick<ECSClient, 'send'>): EcsCli {
   const resolvedRegion = region || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'us-east-1';
+  let shared: Pick<ECSClient, 'send'> | undefined = client;
   return async (args) => {
-    const { stdout } = await execFileAsync('aws', [...args, '--region', resolvedRegion, '--output', 'json'], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
-    return stdout;
+    shared ??= new ECSClient({ region: resolvedRegion });
+    const ecs = shared;
+    const [service, op] = args;
+    if (service !== 'ecs') throw new Error(`unsupported AWS call: ${service} ${op}`);
+    const cluster = flagValue(args, '--cluster');
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 30_000);
+    try {
+      let out: unknown;
+      if (op === 'run-task') {
+        const input: RunTaskCommandInput = {
+          cluster,
+          taskDefinition: flagValue(args, '--task-definition'),
+          launchType: flagValue(args, '--launch-type') as RunTaskCommandInput['launchType'],
+          networkConfiguration: JSON.parse(flagValue(args, '--network-configuration') ?? '{}'),
+          overrides: JSON.parse(flagValue(args, '--overrides') ?? '{}'),
+          startedBy: flagValue(args, '--started-by'),
+        };
+        out = await ecs.send(new RunTaskCommand(input), { abortSignal: abort.signal });
+      } else if (op === 'stop-task') {
+        out = await ecs.send(new StopTaskCommand({ cluster, task: flagValue(args, '--task'), reason: flagValue(args, '--reason') }), { abortSignal: abort.signal });
+      } else if (op === 'describe-tasks') {
+        out = await ecs.send(new DescribeTasksCommand({ cluster, tasks: flagValues(args, '--tasks') }), { abortSignal: abort.signal });
+      } else {
+        throw new Error(`unsupported AWS call: ecs ${op}`);
+      }
+      return JSON.stringify(out);
+    } finally {
+      clearTimeout(timer);
+    }
   };
 }
 

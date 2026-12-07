@@ -1,5 +1,43 @@
+import { BatchDeleteImageCommand, ECRClient, ListImagesCommand } from '@aws-sdk/client-ecr';
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * #726: the default `exec` speaks the ECR SDK, not an `aws` subprocess. It takes the argument lists the CLI took
+ * (`ecr list-images`, `ecr batch-delete-image`) and answers the CLI's JSON; errors carry the SDK error name, which the
+ * caller matches (`RepositoryNotFoundException`). The seam stays so tests keep their fakes.
+ */
+export async function sdkEcrExec(file: string, args: string[], client?: { send(command: any): Promise<any> }): Promise<{ stdout: string }> {
+  const value = (flag: string) => (args.indexOf(flag) >= 0 ? args[args.indexOf(flag) + 1] : undefined);
+  const region = value('--region') ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
+  const ecr = client ?? new ECRClient({ region });
+  const repositoryName = value('--repository-name');
+  const registryId = value('--registry-id');
+  if (file !== 'aws' || args[0] !== 'ecr') throw new Error(`unsupported call: ${file} ${args[0] ?? ''}`);
+  try {
+    if (args[1] === 'list-images') {
+      const filter = (value('--filter') ?? '').split('=')[1] as 'TAGGED' | 'UNTAGGED' | undefined;
+      const imageIds: unknown[] = [];
+      let nextToken: string | undefined;
+      do {
+        const page = await ecr.send(new ListImagesCommand({ repositoryName, ...(registryId ? { registryId } : {}), ...(filter ? { filter: { tagStatus: filter } } : {}), ...(nextToken ? { nextToken } : {}) }));
+        imageIds.push(...(page.imageIds ?? []));
+        nextToken = page.nextToken;
+      } while (nextToken);
+      return { stdout: JSON.stringify({ imageIds }) };
+    }
+    if (args[1] === 'batch-delete-image') {
+      const i = args.indexOf('--image-ids');
+      const ids: string[] = [];
+      for (let j = i + 1; i >= 0 && j < args.length && !args[j].startsWith('--'); j++) ids.push(args[j]);
+      const imageIds = ids.map((id) => ({ imageTag: id.replace(/^imageTag=/, '') }));
+      return { stdout: JSON.stringify(await ecr.send(new BatchDeleteImageCommand({ repositoryName, ...(registryId ? { registryId } : {}), imageIds }))) };
+    }
+  } catch (err: any) {
+    throw new Error(`An error occurred (${err?.name ?? 'Error'}) when calling the ecr ${args[1]} operation: ${err?.message ?? String(err)}`);
+  }
+  throw new Error(`unsupported call: ecr ${args[1] ?? ''}`);
 }
 
 /**
@@ -21,11 +59,7 @@ export async function deleteAgentEcrImages(
   if (!ecrRepoUri || !ecrRepoUri.trim()) {
     return [];
   }
-  const exec = opts?.exec ?? (async (file: string, args: string[]) => {
-    const { execFile } = await import('node:child_process');
-    const { promisify } = await import('node:util');
-    return promisify(execFile)(file, args, { encoding: 'utf8', timeout: 30_000 });
-  });
+  const exec = opts?.exec ?? sdkEcrExec;
 
   const slash = ecrRepoUri.lastIndexOf('/');
   const repositoryName = slash >= 0 ? ecrRepoUri.slice(slash + 1) : ecrRepoUri;
