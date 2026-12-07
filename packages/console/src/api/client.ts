@@ -231,6 +231,25 @@ export const factoryApi = {
     });
   },
 
+  /**
+   * Same conversation route, with a structured body (#705). The factory still stamps `caller` and strips any
+   * caller the browser sends. Do not put a token or a secret in `body`.
+   */
+  async converseTurn(id: string, body: Record<string, unknown>): Promise<{ ok?: boolean; woke?: boolean; runId?: string; turnId?: string; reply?: string; status?: string }> {
+    const copy = { ...body };
+    delete copy.caller;
+    delete copy.authorization;
+    delete copy.token;
+    return request(`/agents/${encodeURIComponent(id)}/conversation`, {
+      method: 'POST',
+      body: JSON.stringify(copy),
+    });
+  },
+
+  async getRun(runId: string): Promise<{ runId: string; agentId?: string; state: string; result?: unknown; error?: string }> {
+    return request(`/runs/${encodeURIComponent(runId)}`);
+  },
+
   /** AM5: ask the agent for your conversations (`list`) or a conversation's last turns (`turns`); the answer arrives as a reply. */
   async requestConversations(id: string, body: { op: 'list' | 'turns'; conversation?: string; limit?: number }): Promise<{ ok: boolean; turnId?: string }> {
     return request<{ ok: boolean; turnId?: string }>(`/agents/${encodeURIComponent(id)}/conversation-requests`, {
