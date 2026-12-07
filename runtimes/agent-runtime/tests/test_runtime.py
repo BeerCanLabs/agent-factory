@@ -1491,3 +1491,31 @@ class TestMemoryContinuityPrompt(Base):
         self.assertEqual(result["status"], "succeeded")
         self.assertIn("a later conversation, on any channel, starts fresh", seen["system"])
         self.assertIn("You can be reached on: console, Discord, Buzz.", seen["system"])
+
+
+class TestCrossChannelContinuity(Base):
+    """#767 (AM2, AM4): one person's turns on Discord, Buzz and the console are one conversation, each answered where it came from."""
+
+    def test_three_channels_one_session_each_turn_recorded_and_answered_on_its_own_channel(self):
+        import sqlite3
+
+        buzz_to = {"channel": "buzz", "channelId": "dm-room", "messageId": "e" * 64, "hop": 0}
+        fake = FakeFactory({**PA, "warmDownSeconds": 1}, [turn("from discord", reply={"channel": "discord", "channelId": "5550001"})], lambda m, t: {"role": "assistant", "content": "ok"})
+        fake.mailbox = [
+            {"id": "m1", "payload": {**turn("from buzz"), "turnId": "t2", "replyTo": buzz_to}},
+            {"id": "m2", "payload": {**turn("from the console"), "turnId": "t3", "replyTo": {"channel": "console"}}},
+        ]
+        self.fakes.append(fake)
+        self.assertEqual(loop.main(Factory(fake.env())), 0)
+
+        conn = sqlite3.connect(str(self.mind / "agent_state.db"))
+        sessions = {r[0] for r in conn.execute("SELECT session_id FROM conversation_turns").fetchall()}
+        self.assertEqual(len(sessions), 1, "same actor on three channels is one conversation")
+        rows = conn.execute("SELECT surface, channel_id FROM conversation_turns WHERE role = 'user' ORDER BY id").fetchall()
+        self.assertEqual([r[0] for r in rows], ["discord", "buzz", "console"], "each turn is recorded with its own channel")
+        conn.close()
+
+        self.assertEqual(len([r for r in fake.requests if r[1] == "/discord/channels/5550001/messages"]), 1)
+        self.assertEqual(len([r for r in fake.requests if r[1] == "/buzz/publish"]), 1)
+        self.assertEqual(len([r for r in fake.requests if r[1].endswith("/reply")]), 1, "the console reply goes only to the console route")
+        self.assertEqual([r for r in fake.requests if r[1] == "/buzz/publish"][0][2]["groupId"], "dm-room")
