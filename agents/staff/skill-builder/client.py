@@ -64,6 +64,9 @@ class SkillBuilderClient:
     def list_systems(self) -> dict:
         return self.call({"op": "list_systems"})
 
+    def discover_external(self, url: str) -> dict:
+        return self.call({"op": "discover_external", "url": url})
+
     def propose_system(self, domain: str) -> dict:
         return self.call({
             "op": "propose_system",

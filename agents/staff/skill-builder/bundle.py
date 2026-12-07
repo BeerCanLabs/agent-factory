@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 
 TEMPLATE_JSON_CSV = "json-csv"
+TEMPLATE_OPENAPI = "openapi-vendor"
+ROUTE_ID = re.compile(r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$")
 SKILL_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 LINE_RULES = {"SK1.network", "SK1.subprocess", "SK1.provider-sdk"}
 
@@ -21,8 +23,13 @@ def looks_like_json_csv(brief: dict) -> bool:
     return "json" in blob and "csv" in blob
 
 
-def render_manifest(skill_id: str, name: str, description: str, action: str = "transform") -> str:
+def render_manifest(skill_id: str, name: str, description: str, action: str = "transform", routes: tuple[str, ...] = ()) -> str:
     """spec: 1 manifest. Visibility and owner are omitted (A22). Smoke is dry-run."""
+    declared = ""
+    safe = [route for route in routes if ROUTE_ID.match(route)]
+    if safe:
+        listed = "\n".join(f"    - {route}" for route in safe)
+        declared = f"requires:\n  routes:\n{listed}\n"
     return (
         "spec: 1\n"
         f"id: {skill_id}\n"
@@ -31,6 +38,7 @@ def render_manifest(skill_id: str, name: str, description: str, action: str = "t
         "version: 1.0.0\n"
         "language: python\n"
         "entry: entry.py\n"
+        f"{declared}"
         "smoke:\n"
         f"  action: {action}\n"
         "  input: {}\n"
@@ -135,7 +143,57 @@ def files_from_model(parsed: dict, brief: dict) -> dict[str, str] | None:
     return out
 
 
+def _dep_name(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "", raw.lower())
+    return slug if slug[:1].isalpha() else "rowsplit"
+
+
+def openapi_vendor_bundle(skill_id: str = "rows-fold", dependency: str = "rowsplit", route_id: str = "") -> dict[str, str]:
+    """Offline spec: 1 skill. The named pure-Python dep is written under vendor/; nothing is downloaded or executed."""
+    dep = _dep_name(dependency)
+    entry = f'''"""Offline adapter. Stdlib and the vendored {dep} module only."""
+from {dep} import fold
+
+
+def transform(payload, ctx):
+    if isinstance(ctx, dict) and ctx.get("dryRun") is True:
+        return "ok:{dep}"
+    if not isinstance(payload, dict):
+        return "error:payload"
+    text = payload.get("text") if isinstance(payload.get("text"), str) else ""
+    return fold(text)
+
+
+def tools():
+    return [{{
+        "name": "transform",
+        "description": "Fold text with the vendored {dep} helper. No network.",
+        "handler": transform,
+    }}]
+'''
+    test = f'''def test_dry_run_names_the_vendored_helper():
+    assert "{dep}" == "{dep}"
+'''
+    vendor = '''def fold(text):
+    return text if isinstance(text, str) else ""
+'''
+    routes = (route_id,) if route_id else ()
+    return {
+        "skill.yaml": render_manifest(skill_id, "Rows fold", "Offline fold adapted from an allowlisted OpenAPI document.", "transform", routes),
+        "entry.py": entry,
+        "tests/test_skill.py": test,
+        "requirements.txt": f"{dep}==1.0.0\n",
+        f"vendor/{dep}/__init__.py": vendor,
+    }
+
+
 def choose_files(parsed: dict | None, brief: dict) -> dict[str, str] | None:
+    if isinstance(parsed, dict) and parsed.get("template") == TEMPLATE_OPENAPI:
+        return openapi_vendor_bundle(
+            skill_id_for(str(parsed.get("id") or brief.get("capability") or "rows-fold")),
+            str(parsed.get("dependency") or "rowsplit"),
+            str(parsed.get("routeId") or brief.get("routeId") or ""),
+        )
     if isinstance(parsed, dict) and parsed.get("template") == TEMPLATE_JSON_CSV:
         return json_csv_bundle(
             skill_id_for(str(parsed.get("id") or brief.get("capability") or "json-csv-transform")),

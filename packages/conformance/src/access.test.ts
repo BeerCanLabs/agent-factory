@@ -25,8 +25,14 @@ describe('A2 identity is verified, not asserted', () => {
 
   it('the console adds no credential of its own', () => {
     const server = read('packages/console/server.ts');
+    const bff = read('packages/console/src/bff.ts');
     assert.doesNotMatch(server, /FACTORY_TOKEN/, 'console server reads FACTORY_TOKEN');
+    assert.doesNotMatch(bff, /FACTORY_TOKEN/, 'console BFF reads FACTORY_TOKEN');
     assert.doesNotMatch(server, /\.authorization\s*=|['"]authorization['"]\s*[:\]]/i, 'console server sets an Authorization header');
+    // #597: the BFF may attach only the access token the authorization server issued to this caller.
+    const assignments = bff.match(/\.authorization\s*=/g) ?? [];
+    assert.equal(assignments.length, 1);
+    assert.match(bff, /headers\.authorization = `Bearer \$\{accessToken\}`/);
     const ecs = read('landing-zones/aws/ecs.tf');
     const consoleTask = ecs.match(/resource "aws_ecs_task_definition" "console" \{[\s\S]*?\n\}/)?.[0] ?? '';
     assert.ok(consoleTask, 'console task definition not found');

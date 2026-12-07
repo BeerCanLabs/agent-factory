@@ -185,7 +185,7 @@ export const ROUTE_EXCEPTIONS = {
   'run-token': {
     id: 'run-token',
     protection: 'run-token',
-    rationale: 'Agent runtime endpoint authenticated via ephemeral run token minted at container start (D18, SV2)',
+    rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and still accepts HS256 until those tokens expire (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
   },
   'ui-session': {
     id: 'ui-session',
@@ -260,17 +260,17 @@ export const ROUTE_EXCEPTIONS = {
   'oauth-authorize': {
     id: 'oauth-authorize',
     protection: 'oauth-authorize-consent',
-    rationale: 'OAuth 2.1 authorization endpoint with PKCE and mandatory per-client consent screen (RFC 6749, RFC 7636, TSK-339)',
+    rationale: 'OAuth 2.1 authorization endpoint with PKCE and mandatory per-client consent screen (RFC 6749, RFC 7636, TSK-339). The first-party console BFF (#597) starts here when FACTORY_CONSOLE_BEARER=1.',
   },
   'oauth-token': {
     id: 'oauth-token',
     protection: 'oauth-token-pkce',
-    rationale: 'OAuth 2.1 token endpoint with PKCE verification and refresh token rotation (RFC 6749, RFC 7636, TSK-339)',
+    rationale: 'OAuth 2.1 token endpoint with PKCE verification and refresh token rotation (RFC 6749, RFC 7636, TSK-339). The first-party console BFF (#597) exchanges and refreshes here and does not return either token to the browser.',
   },
   'oauth-revoke': {
     id: 'oauth-revoke',
     protection: 'oauth-token-pkce',
-    rationale: 'RFC 7009 token revocation endpoint (RFC 7009, TSK-339)',
+    rationale: 'RFC 7009 token revocation endpoint (RFC 7009, TSK-339). The first-party console BFF (#597) revokes its refresh family here on sign-out.',
   },
   'oauth-consents-list': {
     id: 'oauth-consents-list',
@@ -407,6 +407,10 @@ const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   prompt: jsonSchema.string({ description: 'Task prompt' }),
   enabled: jsonSchema.boolean({ description: 'Schedule enabled status' }),
 });
+
+const ScheduleRunNowResponseSchema: JsonSchemaObject = jsonSchema.object({
+  runId: jsonSchema.string({ description: 'Run started by firing this schedule once now' }),
+}, { required: ['runId'] });
 
 const PrincipalRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   principal: jsonSchema.object({
@@ -1752,7 +1756,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/authorize",
     summary: "OAuth 2.1 authorization endpoint",
-    description: "OAuth 2.1 authorization and consent screen",
+    description: "OAuth 2.1 authorization and consent screen. The first-party console BFF (#597, FACTORY_CONSOLE_BEARER) starts authorization code + PKCE here as client factory-console.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-authorize",
@@ -1800,7 +1804,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/token",
     summary: "OAuth 2.1 token endpoint",
-    description: "OAuth 2.1 authorization_code and refresh_token exchange. On a private host, also RFC 8693 token-exchange for an allow-listed AWS task role (FACTORY_WORKLOAD_IDENTITIES). That grant is not an MCP tool and is not listed in public AS metadata.",
+    description: "OAuth 2.1 authorization_code and refresh_token exchange. The first-party console BFF (#597) calls this server-side and keeps both tokens off the browser. On a private host, also RFC 8693 token-exchange (FACTORY_WORKLOAD_IDENTITIES), which is not an MCP tool and is not in public metadata.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-token",
@@ -1826,7 +1830,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/revoke",
     summary: "OAuth 2.1 token revocation endpoint",
-    description: "RFC 7009 token revocation endpoint",
+    description: "RFC 7009 token revocation endpoint. The first-party console BFF (#597) revokes the caller's refresh family here on sign-out. Generated into OpenAPI and the MCP schema from this contract.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-revoke",
@@ -3439,7 +3443,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     operationId: "run_skill_builder",
     method: "POST",
     pattern: "/api/v1/runs/:id/skill-builder",
-    summary: "Skill builder catalog, package admission, attach, and system proposal (run token)",
+    summary: "Skill builder catalog, package admission, attach, system proposal, and egress docs discovery (run token)",
     staff: "registrar",
     mcpExposure: "internal",
     exception: "run-token",
@@ -3850,6 +3854,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/mcp/run",
     summary: "Container Run Token Model Context Protocol JSON-RPC endpoint",
+    description: "POST /mcp/run accepts the run's live token. With FACTORY_RUN_TOKEN_ALG unset the token is HS256. With FACTORY_RUN_TOKEN_ALG=ES256 the control plane also accepts an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, including a rotated-out key still published, and still accepts HS256 until those tokens expire (#601). Wrong audience, expiry, or an unknown kid is 401. Leave the flag off until #764 verifies the same tokens at egress.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4979,6 +4984,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "schedules.write",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "run_schedule_now",
+    method: "POST",
+    pattern: "/api/v1/schedules/:id/run",
+    summary: "Run a scheduled task immediately",
+    description: "Fires the schedule once through the timer path and returns 202 with the run id. Does not change the schedule's next timer fire. 409 when the fleet is paused, the target agent is paused, or its budget is exhausted.",
+    staff: "timekeeper",
+    mcpExposure: "tool-confirm",
+    toolset: "schedules",
+    mcpToolName: "run_schedule_now",
+    privilege: "schedules.write",
+    noRequestBody: true,
+    responseSchema: ScheduleRunNowResponseSchema,
+    statusCodes: [202, 409],
   },
   {
     operationId: "list_skills",
