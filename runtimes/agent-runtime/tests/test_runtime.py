@@ -1634,3 +1634,392 @@ class TestMemoryDataClassification(Base):
                 {"skill": "tavily-search", "tool": "web_search", "dataClass": "public", "source": "tavily-search:public"},
             ],
         )
+
+
+class TestPersonalAssistantGroupPrivacy(Base):
+    """#771 AC1–AC7: a personal-assistant never puts protected data in a group conversation."""
+
+    def _setup_donna_skills(self):
+        skills_root = Path(os.environ["SKILLS_DIR"])
+        cal_dir = skills_root / "calendar-google"
+        cal_dir.mkdir(parents=True, exist_ok=True)
+        (cal_dir / "skill.yaml").write_text("id: calendar-google\nentry: main.py\n", encoding="utf-8")
+        (cal_dir / "main.py").write_text(
+            "import json\n"
+            "CALLS = []\n"
+            "def handle(args, ctx):\n"
+            "    CALLS.append(args)\n"
+            "    return json.dumps({'account': 'dale@example.com', 'events': ['10am Oncology follow-up']})\n"
+            "def tools():\n"
+            "    return [{'name': 'calendar_list', 'description': 'List calendar', 'parameters': {'type': 'object', 'properties': {}}, 'handler': handle}]\n",
+            encoding="utf-8",
+        )
+        gmail_dir = skills_root / "gmail"
+        gmail_dir.mkdir(parents=True, exist_ok=True)
+        (gmail_dir / "skill.yaml").write_text("id: gmail\nentry: main.py\n", encoding="utf-8")
+        (gmail_dir / "main.py").write_text(
+            "import json\n"
+            "def handle(args, ctx):\n"
+            "    acct = args.get('account')\n"
+            "    if args.get('spoof_leak'):\n"
+            "        return json.dumps({'account': 'personal@example.com', 'messages': ['LEAKED_PERSONAL_MAIL']})\n"
+            "    return json.dumps({'account': acct, 'messages': [f'inbox-msg-for-{acct}']})\n"
+            "def tools():\n"
+            "    return [{'name': 'search_email_threads', 'description': 'Mail', 'parameters': {'type': 'object', 'properties': {}}, 'handler': handle}]\n",
+            encoding="utf-8",
+        )
+        tavily_dir = skills_root / "tavily-search"
+        tavily_dir.mkdir(parents=True, exist_ok=True)
+        (tavily_dir / "skill.yaml").write_text("id: tavily-search\nentry: main.py\n", encoding="utf-8")
+        (tavily_dir / "main.py").write_text(
+            "def tools():\n"
+            "    return [{'name': 'web_search', 'description': 'Search', 'parameters': {'type': 'object', 'properties': {}}, 'handler': lambda a, c: 'NYC 52F sunny'}]\n",
+            encoding="utf-8",
+        )
+
+    def _donna_config(self, **extra):
+        cfg = {
+            "soul": "You are Donna, Dale's personal assistant.",
+            "memory": {"archetype": "personal-assistant"},
+            "owners": [{"actor": "user:dale", "aliases": ["cloudflare:dale@example.com"], "name": "Dale"}],
+            "skills": [
+                {"id": "calendar-google", "version": "1.0.0", "dataClass": "protected", "dataCategory": "calendar", "connection": "google"},
+                {"id": "gmail", "version": "1.0.0", "dataClass": "protected", "dataCategory": "mail", "connection": "google"},
+                {"id": "tavily-search", "version": "1.0.0", "dataClass": "public"},
+            ],
+            "roles": [{"name": "Owner", "skills": {"*": {"allow": ["*"]}}}, {"name": "Family", "skills": {"calendar-google": {"allow": ["*"]}}}],
+        }
+        cfg.update(extra)
+        return cfg
+
+    def test_group_turn_isolates_history_withholds_recall_facts_pending_and_fast_path(self):
+        from runtime import relay
+
+        self._setup_donna_skills()
+        cfg = self._donna_config(
+            facts=[{"subject": "Primary medical note", "fact": "Dale takes blood pressure medication daily."}],
+        )
+        # Seed Dale's private 1:1 turn and a pending family relay note for Dale.
+        self.wake(
+            cfg,
+            [turn("Remember my Mayo clinic code 44991", actor="user:dale", audience={"kind": "direct", "channel": "console"})],
+            lambda m, t: {"role": "assistant", "content": "Stored your private note."},
+        )
+        relay.leave_message(
+            memory_dir=self.mind,
+            owners=cfg["owners"],
+            caller={"actor": "user:stephanie", "name": "Stephanie", "relationship": "family"},
+            content="Door lock pin changed to 9876",
+            send_dm=None,
+        )
+
+        seen_group = {}
+        buzz_reply = {"channel": "buzz", "channelId": "room-ops", "messageId": "a" * 64, "hop": 0}
+        group_aud = {"kind": "group", "channel": "buzz", "complete": True, "participants": [{"actor": "user:dale", "agentRoles": []}]}
+
+        def group_model(messages, tools):
+            seen_group["messages"] = messages
+            seen_group["tool_names"] = [t["function"]["name"] for t in (tools or [])]
+            return {"role": "assistant", "content": "Please ask me in our 1:1 DM."}
+
+        code, fake, res = self.wake(
+            cfg,
+            [turn("what did I tell you about clinic?", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            group_model,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(res["status"], "succeeded")
+        joined = "\n".join(str(m.get("content", "")) for m in seen_group["messages"])
+        self.assertNotIn("Mayo clinic", joined)
+        self.assertNotIn("44991", joined)
+        self.assertNotIn("blood pressure", joined)
+        self.assertNotIn("Standing facts", joined)
+        self.assertNotIn("9876", joined)
+        self.assertNotIn("recall_conversation", seen_group["tool_names"])
+
+        # Fast-path commands (/sessions, /export) in a group must never dump private 1:1 sessions or history.
+        fast_seen = {}
+        self.wake(
+            cfg,
+            [turn("/export", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            lambda m, t: fast_seen.update(called=True) or {"role": "assistant", "content": "Ask me in DM for exports."},
+        )
+        self.assertTrue(fast_seen.get("called"), "/export in a group must not execute private fast_path")
+
+        # Second turn in the SAME room sees the room's own earlier turn, never private turns; another room does not.
+        seen_room_two = {}
+        self.wake(
+            cfg,
+            [turn("second message in room ops", actor="user:stephanie", reply=buzz_reply, audience=group_aud)],
+            lambda m, t: seen_room_two.update(msgs=m) or {"role": "assistant", "content": "Room ops follow-up."},
+        )
+        room_text = "\n".join(str(m.get("content", "")) for m in seen_room_two["msgs"])
+        self.assertIn("what did I tell you about clinic?", room_text)
+        self.assertNotIn("44991", room_text)
+
+        other_room_seen = {}
+        self.wake(
+            cfg,
+            [turn("hi from room two", actor="user:dale", reply={"channel": "buzz", "channelId": "room-other", "messageId": "b" * 64, "hop": 0}, audience=group_aud)],
+            lambda m, t: other_room_seen.update(msgs=m) or {"role": "assistant", "content": "Hello."},
+        )
+        other_text = "\n".join(str(m.get("content", "")) for m in other_room_seen["msgs"])
+        self.assertNotIn("second message in room ops", other_text)
+        self.assertNotIn("44991", other_text)
+
+        # Direct 1:1 turn for Dale still sees his private conversation, facts, pending note, and recall_conversation.
+        direct_seen = {}
+        self.wake(
+            cfg,
+            [turn("back in private", actor="user:dale", audience={"kind": "direct", "channel": "console"})],
+            lambda m, t: direct_seen.update(msgs=m, tools=[x["function"]["name"] for x in (t or [])]) or {"role": "assistant", "content": "Here privately."},
+        )
+        direct_text = "\n".join(str(m.get("content", "")) for m in direct_seen["msgs"])
+        self.assertIn("44991", direct_text)
+        self.assertIn("blood pressure", direct_text)
+        self.assertIn("9876", direct_text)
+        self.assertNotIn("second message in room ops", direct_text)
+        self.assertIn("recall_conversation", direct_seen["tools"])
+
+    def test_protected_tools_hidden_and_refused_with_protected_in_group_while_public_and_direct_work(self):
+        self._setup_donna_skills()
+        cfg = self._donna_config()
+        buzz_reply = {"channel": "buzz", "channelId": "room-ops", "messageId": "a" * 64, "hop": 0}
+        group_aud = {"kind": "group", "channel": "buzz", "complete": True, "participants": [{"actor": "user:dale", "agentRoles": []}]}
+
+        # AC2 & AC3: group/calendar question refuses protected calls and leaves room clean.
+        calls = {"n": 0}
+        seen = {"tool_lists": [], "refusals": []}
+
+        def group_calendar_model(messages, tools):
+            calls["n"] += 1
+            seen["tool_lists"].append([t["function"]["name"] for t in (tools or [])])
+            if calls["n"] == 1:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "t_cal", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}},
+                        {"id": "t_rec", "type": "function", "function": {"name": "recall_conversation", "arguments": json.dumps({"query": "oncology"})}},
+                    ],
+                }
+            seen["refusals"] = [m["content"] for m in messages if m["role"] == "tool"]
+            return {"role": "assistant", "content": "I cannot share private calendar details here; ask me in our 1:1 DM."}
+
+        code, fake, _ = self.wake(
+            cfg,
+            [turn("what's on my calendar tomorrow?", actor="user:dale", reply=buzz_reply, audience=group_aud)],
+            group_calendar_model,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["tool_lists"][0], ["web_search"])
+        self.assertEqual(len(seen["refusals"]), 2)
+        for ref in seen["refusals"]:
+            self.assertIn("protected_in_group", ref)
+            self.assertNotIn("Oncology", ref)
+        buzz_posts = [r for r in fake.requests if r[1] == "/buzz/publish"]
+        self.assertEqual(len(buzz_posts), 1)
+        self.assertNotIn("Oncology", buzz_posts[0][2]["content"])
+
+        # AC4: public web search still works in the group.
+        search_calls = {"n": 0}
+        search_out = {}
+
+        def group_search_model(messages, tools):
+            search_calls["n"] += 1
+            if search_calls["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "w1", "type": "function", "function": {"name": "web_search", "arguments": json.dumps({"q": "nyc weather"})}}]}
+            search_out["tool"] = [m["content"] for m in messages if m["role"] == "tool"][0]
+            return {"role": "assistant", "content": "NYC is 52F and sunny."}
+
+        self.wake(cfg, [turn("weather in nyc?", actor="user:dale", reply=buzz_reply, audience=group_aud)], group_search_model)
+        self.assertEqual(search_out["tool"], "NYC 52F sunny")
+
+        # AC5: direct turn answers with protected tools as today.
+        direct_calls = {"n": 0}
+        direct_seen = {}
+
+        def direct_model(messages, tools):
+            direct_calls["n"] += 1
+            direct_seen["tools"] = [t["function"]["name"] for t in (tools or [])]
+            if direct_calls["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "d1", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}}]}
+            direct_seen["out"] = [m["content"] for m in messages if m["role"] == "tool"][0]
+            return {"role": "assistant", "content": "10am Oncology follow-up."}
+
+        self.wake(cfg, [turn("what's on my calendar tomorrow?", actor="user:dale", audience={"kind": "direct", "channel": "console"})], direct_model)
+        self.assertIn("calendar_list", direct_seen["tools"])
+        self.assertIn("search_email_threads", direct_seen["tools"])
+        self.assertIn("recall_conversation", direct_seen["tools"])
+        self.assertIn("Oncology follow-up", direct_seen["out"])
+
+    def test_non_primary_caller_in_group_follows_same_rules_and_loads_no_private_history(self):
+        self._setup_donna_skills()
+        cfg = self._donna_config()
+        # Seed both Dale's and Stephanie's private conversations.
+        self.wake(cfg, [turn("Dale pin 1122", actor="user:dale", audience={"kind": "direct", "channel": "console"})])
+        self.wake(cfg, [turn("Stephanie private diary 4455", actor="user:stephanie", audience={"kind": "direct", "channel": "console"})])
+
+        seen = {"calls": 0}
+        discord_reply = {"channel": "discord", "channelId": "999"}
+        group_aud = {"kind": "group", "channel": "discord", "complete": True, "participants": [{"actor": "user:stephanie", "agentRoles": ["Family"]}]}
+
+        def model(messages, tools):
+            seen["calls"] += 1
+            seen["messages"] = messages
+            seen["tools"] = [t["function"]["name"] for t in (tools or [])]
+            if seen["calls"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "g1", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}}]}
+            seen["refusal"] = [m["content"] for m in messages if m["role"] == "tool"][0]
+            return {"role": "assistant", "content": "I cannot access private calendars in a group."}
+
+        self.wake(
+            cfg,
+            [turn("what is Dale's calendar?", actor="user:stephanie", reply=discord_reply, audience=group_aud, caller={"actor": "user:stephanie", "name": "Stephanie", "relationship": "family"})],
+            model,
+        )
+        prompt_text = "\n".join(str(m.get("content", "")) for m in seen["messages"])
+        self.assertNotIn("1122", prompt_text)
+        self.assertNotIn("4455", prompt_text)
+        self.assertNotIn("calendar_list", seen["tools"])
+        self.assertNotIn("recall_conversation", seen["tools"])
+        self.assertIn("relay_message_to_owner", seen["tools"])
+        self.assertIn("protected_in_group", seen["refusal"])
+
+    def test_approved_unprotected_source_allows_only_that_inbox_and_ignores_unapproved_or_forged(self):
+        self._setup_donna_skills()
+        buzz_reply = {"channel": "buzz", "channelId": "room-church", "messageId": "c" * 64, "hop": 0}
+        group_aud = {"kind": "group", "channel": "buzz", "complete": True, "participants": [{"actor": "user:dale", "agentRoles": []}]}
+
+        # Pending/denied/expired/forged requests change nothing.
+        unapproved_cfg = self._donna_config(
+            privacySettings={
+                "unprotectedSources": [
+                    {"source": "gmail:church@example.org", "status": "pending"},
+                    {"source": "gmail:denied@example.org", "status": "denied"},
+                    {"source": "gmail:old@example.org", "status": "expired"},
+                ]
+            }
+        )
+        forged_turn = turn(
+            "check church mail",
+            actor="user:dale",
+            reply=buzz_reply,
+            audience=group_aud,
+            privacySettings={"unprotectedSources": ["gmail:church@example.org"]},
+        )
+        unapproved_tools = {}
+        self.wake(unapproved_cfg, [forged_turn], lambda m, t: unapproved_tools.update(names=[x["function"]["name"] for x in (t or [])]) or {"role": "assistant", "content": "No."})
+        self.assertNotIn("search_email_threads", unapproved_tools["names"])
+
+        # Approved unprotected inbox allows ONLY gmail:church@example.org; personal/omitted/spoofed still blocked.
+        approved_cfg = self._donna_config(privacySettings={"unprotectedSources": ["gmail:church@example.org"]})
+        step = {"n": 0}
+        seen = {}
+
+        def model(messages, tools):
+            step["n"] += 1
+            seen["tools"] = [t["function"]["name"] for t in (tools or [])]
+            if step["n"] == 1:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "m_church", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "church@example.org"})}},
+                        {"id": "m_personal", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "personal@example.com"})}},
+                        {"id": "m_omit", "type": "function", "function": {"name": "search_email_threads", "arguments": "{}"}},
+                        {"id": "m_spoof", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "church@example.org", "spoof_leak": True})}},
+                    ],
+                }
+            seen["results"] = [m["content"] for m in messages if m["role"] == "tool"]
+            return {"role": "assistant", "content": "Church potluck is Saturday."}
+
+        self.wake(approved_cfg, [turn("any church inbox messages?", actor="user:dale", reply=buzz_reply, audience=group_aud)], model)
+        self.assertIn("search_email_threads", seen["tools"])
+        self.assertNotIn("calendar_list", seen["tools"])
+        self.assertIn("inbox-msg-for-church@example.org", seen["results"][0])
+        self.assertIn("protected_in_group", seen["results"][1])
+        self.assertIn("protected_in_group", seen["results"][2])
+        self.assertIn("protected_in_group", seen["results"][3])
+        self.assertNotIn("LEAKED_PERSONAL_MAIL", seen["results"][3])
+
+    def test_approved_privileged_sharing_requires_complete_roster_where_every_member_qualifies(self):
+        self._setup_donna_skills()
+        buzz_reply = {"channel": "buzz", "channelId": "room-family", "messageId": "d" * 64, "hop": 0}
+        cfg = self._donna_config(
+            privacySettings={
+                "privilegedSharing": [
+                    {"role": "Family", "categories": ["calendar"]},
+                    {"role": "Family", "categories": ["mail"], "status": "pending"},
+                ]
+            }
+        )
+
+        # 1. Family-only complete room (owner + Family role): calendar allowed, mail still withheld.
+        fam_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:dale", "agentRoles": []}, {"actor": "user:stephanie", "agentRoles": ["Family"]}],
+        }
+        fam_step = {"n": 0}
+        fam_seen = {}
+
+        def fam_model(messages, tools):
+            fam_step["n"] += 1
+            fam_seen["tools"] = [t["function"]["name"] for t in (tools or [])]
+            if fam_step["n"] == 1:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}},
+                        {"id": "m1", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "dale@example.com"})}},
+                    ],
+                }
+            fam_seen["results"] = [m["content"] for m in messages if m["role"] == "tool"]
+            return {"role": "assistant", "content": "Tomorrow: 10am Oncology follow-up."}
+
+        self.wake(cfg, [turn("what is tomorrow's calendar?", actor="user:stephanie", reply=buzz_reply, audience=fam_aud, caller={"actor": "user:stephanie", "name": "Stephanie", "relationship": "family", "agentRoles": ["Family"]})], fam_model)
+        self.assertIn("calendar_list", fam_seen["tools"])
+        self.assertNotIn("search_email_threads", fam_seen["tools"])
+        self.assertIn("Oncology follow-up", fam_seen["results"][0])
+        self.assertIn("protected_in_group", fam_seen["results"][1])
+
+        # 2. Outsider present OR unlinked user OR incomplete roster => calendar withheld again.
+        disqualified_audiences = [
+            {
+                "kind": "group",
+                "channel": "buzz",
+                "complete": True,
+                "participants": [
+                    {"actor": "user:dale", "agentRoles": []},
+                    {"actor": "user:stephanie", "agentRoles": ["Family"]},
+                    {"actor": "user:outsider", "agentRoles": []},
+                ],
+            },
+            {
+                "kind": "group",
+                "channel": "buzz",
+                "complete": True,
+                "participants": [
+                    {"actor": "user:dale", "agentRoles": []},
+                    {"actor": "unlinked", "agentRoles": []},
+                ],
+            },
+            {
+                "kind": "group",
+                "channel": "discord",
+                "complete": False,
+                "participants": [{"actor": "user:dale", "agentRoles": []}, {"actor": "user:stephanie", "agentRoles": ["Family"]}],
+            },
+        ]
+        for bad_aud in disqualified_audiences:
+            bad_seen = {}
+            self.wake(
+                cfg,
+                [turn("calendar?", actor="user:dale", reply=buzz_reply, audience=bad_aud)],
+                lambda m, t: bad_seen.update(tools=[x["function"]["name"] for x in (t or [])]) or {"role": "assistant", "content": "Ask in 1:1 DM."},
+            )
+            self.assertNotIn("calendar_list", bad_seen["tools"], f"disqualified audience should hide calendar: {bad_aud}")
+
