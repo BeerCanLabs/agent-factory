@@ -402,3 +402,22 @@ t2('Property Manager refuses agent subnets with an IGW or NAT route and accepts 
   await assert2.rejects(checkNoEgressSubnets(cliWith([{ GatewayId: 'igw-1', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /igw-1/);
   await assert2.rejects(checkNoEgressSubnets(cliWith([{ NatGatewayId: 'nat-1' }]), ['subnet-a']), /nat-1/);
 });
+
+import { assignPublicIpFromEnv } from './runtime-ecs.js';
+t2('FACTORY_ECS_ASSIGN_PUBLIC_IP: only "true" enables a public IP; unset or "false" gives boolean false and DISABLED', async () => {
+  assert2.equal(assignPublicIpFromEnv(undefined), false);
+  assert2.equal(assignPublicIpFromEnv('false'), false);
+  assert2.equal(assignPublicIpFromEnv('TRUE'), false);
+  assert2.equal(assignPublicIpFromEnv('true'), true);
+  for (const [env, want] of [[undefined, 'DISABLED'], ['false', 'DISABLED'], ['true', 'ENABLED']] as const) {
+    const calls: string[][] = [];
+    const rt = ecsRuntime({
+      cluster: 'c', taskMap: { 'echo-agent': 'fam' }, subnets: ['subnet-1'], securityGroups: ['sg-1'],
+      assignPublicIp: assignPublicIpFromEnv(env), subnetGuard: false,
+      cli: async (args) => { calls.push(args); return args[1] === 'run-task' ? JSON.stringify({ tasks: [{ taskArn: 'arn:task/x' }] }) : '{}'; },
+    });
+    await rt.start(echo, {}, { runId: 'run-1', runEnv: { FACTORY_RUN_ID: 'run-1' } });
+    const net = JSON.parse(calls.find((a) => a[1] === 'run-task')![calls.find((a) => a[1] === 'run-task')!.indexOf('--network-configuration') + 1]!);
+    assert2.equal(net.awsvpcConfiguration.assignPublicIp, want);
+  }
+});

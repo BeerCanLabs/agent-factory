@@ -538,11 +538,19 @@ variable "egress_instance_type" {
 variable "auth_hostname" {
   type        = string
   description = "Public sign-in host (e.g. auth.example.com). With api_hostname, the only hosts the ALB serves by default."
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.auth_hostname))
+    error_message = "auth_hostname must be a fully qualified lowercase hostname."
+  }
 }
 
 variable "api_hostname" {
   type        = string
   description = "Public API/MCP host (e.g. api.example.com)."
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.api_hostname))
+    error_message = "api_hostname must be a fully qualified lowercase hostname."
+  }
 }
 
 variable "extra_public_hostnames" {

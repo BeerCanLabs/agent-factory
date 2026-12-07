@@ -256,6 +256,14 @@ export function parseTaskMap(raw: string | undefined): Record<string, string> {
  * Private network: agent subnets must have no internet route. Refuses (throws) when any subnet's route table (its
  * explicit association, else the VPC main table) has a route to an internet gateway or NAT gateway.
  */
+/**
+ * Private network: the control plane passes FACTORY_ECS_ASSIGN_PUBLIC_IP through this, so only the exact string
+ * "true" asks for a public IP; unset, "false" or anything else yields the boolean false (DISABLED).
+ */
+export function assignPublicIpFromEnv(value: string | undefined): boolean {
+  return value === 'true';
+}
+
 export async function checkNoEgressSubnets(cli: EcsCli, subnets: string[]): Promise<void> {
   if (!subnets.length) throw new Error('no agent subnets configured');
   type Rt = { Associations?: Array<{ SubnetId?: string; Main?: boolean }>; Routes?: Array<{ GatewayId?: string; NatGatewayId?: string; DestinationCidrBlock?: string }>; VpcId?: string };
