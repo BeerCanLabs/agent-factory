@@ -43,8 +43,16 @@ export function loadDeployment(id, home = homedir()) {
 const SECRETY = /(token|secret|password|private_?key|api_?key|credential)/i;
 const isRef = (v) => typeof v === 'string' && /^(sm|gcpsm|arn|op|vault):\/\//.test(v);
 
+// Callers (the installer CLI or the standalone runner) name the deployment as cfg.id or cfg.deployment_id.
+export function deploymentId(cfg) {
+  const id = cfg.id ?? cfg.deployment_id;
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id ?? '')) throw new Error('deployment id (cfg.id or cfg.deployment_id) is required: lowercase letters, digits and dashes');
+  return id;
+}
+
 export function validate(cfg) {
   const errs = [];
+  try { deploymentId(cfg); } catch (e) { errs.push(e.message); }
   const g = cfg.gcp ?? {};
   if (cfg.cloud !== 'gcp') errs.push('cloud must be "gcp"');
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.project_id ?? '')) errs.push('gcp.project_id must be a valid 6-30 char project id');
@@ -171,12 +179,13 @@ export function mirrorImages(cfg) {
 }
 
 export function terraform(cfg, action, moduleDir, yes = false) {
-  const work = join(homedir(), '.config', 'beercanlabs-factory', 'work', cfg.id);
+  const id = deploymentId(cfg);
+  const work = join(homedir(), '.config', 'beercanlabs-factory', 'work', id);
   mkdirSync(work, { recursive: true, mode: 0o700 });
   const vars = join(work, 'gcp.auto.tfvars.json');
   writeFileSync(vars, JSON.stringify(toTfvars(cfg), null, 2), { mode: 0o600 });
   const tf = (args, o) => run('terraform', [`-chdir=${moduleDir}`, ...args], o);
-  tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${cfg.id}`]);
+  tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
   if (action === 'apply') {
     if (!yes) throw new Error('Re-run with --yes to apply (run plan first and review it)');
     // Bootstrap only what the image mirror needs, then mirror release digests before the full plan.
