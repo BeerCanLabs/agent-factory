@@ -124,7 +124,8 @@ export function toTfvars(cfg) {
 
 export const stateBucket = (cfg) => `factory-tfstate-${cfg.gcp.project_id}`;
 
-// Returns every planned delete/replace of a stateful resource. Non-empty means: refuse to apply.
+// Returns every planned delete or replace of a stateful resource. Terraform encodes a replace as ['delete','create']
+// or ['create','delete'], so checking for 'delete' covers both. Non-empty means: refuse to apply.
 export function statefulDestroys(planJson) {
   return (planJson.resource_changes ?? [])
     .filter((rc) => STATEFUL_TYPES.has(rc.type) && (rc.change?.actions ?? []).includes('delete'))
@@ -186,8 +187,16 @@ export function terraform(cfg, action, moduleDir, yes = false) {
   writeFileSync(vars, JSON.stringify(toTfvars(cfg), null, 2), { mode: 0o600 });
   const tf = (args, o) => run('terraform', [`-chdir=${moduleDir}`, ...args], o);
   tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
+  const planFile = join(work, 'gcp.tfplan');
+  const guardedPlan = () => {
+    tf(['plan', '-input=false', `-var-file=${vars}`, `-out=${planFile}`]);
+    const destroys = statefulDestroys(JSON.parse(tf(['show', '-json', planFile], { capture: true }).stdout));
+    if (destroys.length) throw new Error(`Plan would destroy or replace stateful resources; refusing (nothing applied):\n  ${destroys.join('\n  ')}`);
+  };
   if (action === 'apply') {
     if (!yes) throw new Error('Re-run with --yes to apply (run plan first and review it)');
+    // Guard the FULL plan before anything is applied, so a refused plan never leaves a half-applied bootstrap.
+    guardedPlan();
     // Bootstrap only what the image mirror needs, then mirror release digests before the full plan.
     const boot = join(work, 'gcp-bootstrap.tfplan');
     tf(['plan', '-input=false', `-var-file=${vars}`, '-target=google_project_service.apis', '-target=google_artifact_registry_repository.platform', `-out=${boot}`]);
@@ -196,14 +205,14 @@ export function terraform(cfg, action, moduleDir, yes = false) {
     tf(['apply', '-input=false', boot]);
     mirrorImages(cfg);
   }
-  const planFile = join(work, 'gcp.tfplan');
-  tf(['plan', '-input=false', `-var-file=${vars}`, `-out=${planFile}`]);
-  const destroys = statefulDestroys(JSON.parse(tf(['show', '-json', planFile], { capture: true }).stdout));
-  if (destroys.length) throw new Error(`Plan would destroy or replace stateful resources; refusing:\n  ${destroys.join('\n  ')}`);
+  // Re-plan after the bootstrap and image mirror (the guard runs again on the plan that is applied).
+  guardedPlan();
   console.log('Plan guard: no stateful resource is deleted or replaced.');
-  if (action !== 'apply') return;
+  if (action !== 'apply') return [];
   tf(['apply', '-input=false', planFile]);
-  tf(['output', '-json', 'dns_records']);
+  const records = JSON.parse(tf(['output', '-json', 'dns_records'], { capture: true }).stdout || '[]');
+  for (const r of records) console.log(`DNS: ${r.type} ${r.name} -> ${r.value}`);
+  return records;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
