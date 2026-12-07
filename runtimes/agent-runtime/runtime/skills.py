@@ -79,7 +79,7 @@ def _clean_source_qualifier(skill: str, raw: object) -> str | None:
 
 
 def source_id_for_tool(tool: Tool, args: dict | None = None, result_text: str | None = None) -> str:
-    """#770 AC6: tag a protected tool result with `<skill>:<connection_or_account>`."""
+    """#770 AC6 / #785 AC1: tag a protected tool result with `<skill>:<connection_or_account>`."""
     if tool.data_class == "public":
         return f"{tool.skill}:public"
     qualifier: str | None = None
@@ -89,12 +89,12 @@ def source_id_for_tool(tool: Tool, args: dict | None = None, result_text: str | 
         except ValueError:
             parsed = None
         if isinstance(parsed, dict):
-            for key in ("account", "connection", "inbox", "mailbox"):
+            for key in ("source", "account", "connection", "inbox", "mailbox"):
                 qualifier = _clean_source_qualifier(tool.skill, parsed.get(key))
                 if qualifier:
                     break
     if qualifier is None and isinstance(args, dict):
-        for key in ("account", "connection", "inbox", "mailbox"):
+        for key in ("source", "account", "connection", "inbox", "mailbox"):
             qualifier = _clean_source_qualifier(tool.skill, args.get(key))
             if qualifier:
                 break
@@ -403,19 +403,19 @@ def tool_offered_in_group(tool: Tool, gate: dict | None) -> bool:
     allowed_cats = gate.get("allowed_categories") or ()
     if tool.data_category and tool.data_category in allowed_cats:
         return True
-    unprotected = gate.get("unprotected_sources") or ()
-    if source_id_for_tool(tool, None, None) in unprotected:
+    unprotected_lower = {s.lower() for s in (gate.get("unprotected_sources") or ()) if isinstance(s, str)}
+    if source_id_for_tool(tool, None, None).lower() in unprotected_lower:
         return True
-    prefix = f"{tool.skill}:"
-    return any(isinstance(s, str) and s.startswith(prefix) for s in unprotected)
+    prefix = f"{tool.skill.lower()}:"
+    return any(s.startswith(prefix) for s in unprotected_lower)
 
 
 def _group_source_allowed(tool: Tool, args: dict | None, out: str | None, gate: dict) -> bool:
     allowed_cats = gate.get("allowed_categories") or ()
     if tool.data_category and tool.data_category in allowed_cats:
         return True
-    unprotected = gate.get("unprotected_sources") or ()
-    return source_id_for_tool(tool, args, out) in unprotected
+    unprotected_lower = {s.lower() for s in (gate.get("unprotected_sources") or ()) if isinstance(s, str)}
+    return source_id_for_tool(tool, args, out).lower() in unprotected_lower
 
 
 def run_tool(tool: Tool, raw_arguments: str, context: dict) -> str:

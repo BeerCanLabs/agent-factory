@@ -538,6 +538,9 @@ def _exec_standard_tool(
             "turnId": payload.get("turnId"),
             "roles": getattr(factory, "roles", None),
             "result_classifications": classifications,
+            "is_scheduled": is_scheduled_payload(payload),
+            "is_helper": is_helper_payload(payload),
+            "is_group": is_pa_group,
             **({"replyTo": reply_to} if isinstance(reply_to, dict) else {}),
             **({"group_privacy": gate} if gate is not None else {}),
         }
@@ -935,6 +938,7 @@ def main(factory: Factory | None = None) -> int:
     factory.memory_config = config.get("memory") if isinstance(config.get("memory"), dict) else {}
     factory.channels = config.get("channels") if isinstance(config.get("channels"), list) else []
     factory.roles = config.get("roles") if isinstance(config.get("roles"), list) else []
+    factory.skills_config = config.get("skills") if isinstance(config.get("skills"), list) else []
     factory.privacy_settings = _parse_privacy_settings(config)
     factory.principal_aliases = principal_aliases
     factory._checked_alias_speakers = set(principal_aliases.keys())

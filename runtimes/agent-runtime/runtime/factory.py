@@ -213,3 +213,14 @@ class Factory:
         """Read applied privacy settings and pending requests for this personal assistant (owner only, #784)."""
         out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/privacy-settings", timeout=30)
         return out if isinstance(out, dict) else {}
+
+    def privacy_request(self, action: str, **fields: Any) -> dict:
+        """Submit a privacy loosening request (waiting in Approvals) or immediate tightening change (owner only, #784/#785/#787)."""
+        body: dict[str, Any] = {"action": action, **{k: v for k, v in fields.items() if v is not None}}
+        out = self._call(
+            "POST",
+            f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/privacy-requests",
+            body,
+            timeout=30,
+        )
+        return out if isinstance(out, dict) else {}
