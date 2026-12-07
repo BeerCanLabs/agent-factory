@@ -1121,6 +1121,8 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       assert.equal(wake.calls[0].agentId, 'donna');
       assert.equal(wake.calls[0].msg.direct, true);
       assert.equal(wake.calls[0].msg.audienceKind, 'direct', '#769: a two-member DM is direct');
+      assert.equal(wake.calls[0].msg.audienceComplete, true, '#786: DM roster resolved from NIP-29 metadata');
+      assert.deepEqual(wake.calls[0].msg.audienceParticipants, [human.pk], '#786: 1:1 DM excludes self pubkey');
       assert.equal(wake.calls[0].msg.channelId, activeDm);
       assert.equal(wake.calls[0].msg.messageId, `dm:${dmEv.id}`);
       assert.equal(wake.calls[0].msg.threadId, undefined);
@@ -1238,6 +1240,12 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       assert.equal(wake.calls[0].agentId, 'donna');
       assert.equal(wake.calls[0].msg.direct, true);
       assert.equal(wake.calls[0].msg.audienceKind, 'group', '#769: a multi-party DM is a group');
+      assert.equal(wake.calls[0].msg.audienceComplete, true, '#786: group DM roster complete from NIP-29 metadata');
+      assert.deepEqual(
+        [...(wake.calls[0].msg.audienceParticipants as string[])].sort(),
+        [human.pk, skippy.pk].sort(),
+        '#786: group DM lists human + other participants excluding self',
+      );
 
       // Bot-to-bot hop 1 is allowed; hop 2 exceeds maxA2aHops=1 and posts stop notice
       relay.postChat(
@@ -1675,6 +1683,63 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       for (let i = 1; i < editsForOwner.length; i += 1) {
         assert.ok(editsForOwner[i].created_at > editsForOwner[i - 1].created_at, 'monotonic kind 40003 created_at');
       }
+    });
+
+    it('#786 AC2/AC6: sends fresh room and DM participant pubkeys and complete flag per turn as membership changes', async () => {
+      const r = await rig();
+      const issuer = newKey();
+      const alice = r.user;
+      const bob = newKey();
+      const carol = newKey();
+      r.linked.add(bob.pk);
+      await ready(r);
+
+      // Turn 1 before kind:39002 roster arrives -> incomplete (only sender included), fails closed.
+      r.relay.push(chat(alice, [r.echo], 'before roster'));
+      await until(() => r.wake.calls.length === 1, 'turn 1');
+      assert.equal(r.wake.calls[0].msg.audienceComplete, false);
+      assert.deepEqual(r.wake.calls[0].msg.audienceParticipants, [alice.pk]);
+
+      // Relay sends kind:39002 current room membership: alice + echo + bob (private group).
+      const t1 = nowSec();
+      const meta1 = signWith(issuer, {
+        kind: 39002,
+        created_at: t1,
+        tags: [['d', GROUP], ['p', alice.pk], ['p', r.echo.pk], ['p', bob.pk]],
+      });
+      r.relay.push(meta1);
+      await sleep(20);
+      r.relay.push(chat(alice, [r.echo], 'with complete roster'));
+      await until(() => r.wake.calls.length === 2, 'turn 2');
+      assert.equal(r.wake.calls[1].msg.audienceComplete, true);
+      assert.deepEqual(
+        [...(r.wake.calls[1].msg.audienceParticipants as string[])].sort(),
+        [alice.pk, bob.pk].sort(),
+        'excludes self agent pubkey while listing all human/other room members',
+      );
+
+      // Carol joins between turns (live kind:44100 or updated kind:39002) -> turn 3 reflects Carol immediately!
+      const joinEv = signWith(issuer, {
+        kind: BUZZ_MEMBER_ADDED_KIND,
+        created_at: t1 + 1,
+        tags: [['h', GROUP], ['p', carol.pk]],
+      });
+      r.relay.push(joinEv);
+      await sleep(20);
+      r.relay.push(chat(alice, [r.echo], 'after carol joined'));
+      await until(() => r.wake.calls.length === 3, 'turn 3');
+      assert.equal(r.wake.calls[2].msg.audienceComplete, true);
+      assert.deepEqual(
+        [...(r.wake.calls[2].msg.audienceParticipants as string[])].sort(),
+        [alice.pk, bob.pk, carol.pk].sort(),
+      );
+
+      // Open/public room metadata (`['public']`) -> audienceComplete fails closed to false.
+      r.relay.push(signWith(issuer, { kind: BUZZ_GROUP_METADATA_KIND, created_at: t1 + 2, tags: [['d', GROUP], ['public']] }));
+      await sleep(20);
+      r.relay.push(chat(alice, [r.echo], 'public open room'));
+      await until(() => r.wake.calls.length === 4, 'turn 4');
+      assert.equal(r.wake.calls[3].msg.audienceComplete, false);
     });
   });
 });

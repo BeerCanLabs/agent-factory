@@ -53,6 +53,7 @@ export const BUZZ_PROVIDER = 'buzz';
 export const BUZZ_PROFILE_KIND = 0;
 export const BUZZ_GROUP_MESSAGE_KIND = 9;
 export const BUZZ_GROUP_METADATA_KIND = 39000;
+export const BUZZ_GROUP_MEMBERS_KIND = 39002;
 export const BUZZ_MEMBER_ADDED_KIND = 44100;
 export const BUZZ_MEMBER_REMOVED_KIND = 44101;
 const AUTH_KIND = 22242;
@@ -63,6 +64,8 @@ export type BuzzPresenceStatus = 'online' | 'away' | 'offline';
 /** Discord's three states on Buzz. */
 export const buzzPresenceOf = (p: Presence): BuzzPresenceStatus => (p === 'available' ? 'online' : p === 'starting' ? 'away' : 'offline');
 const SUB_ID = 'buzz-head';
+const GROUP_ROSTER_SUB_ID = 'buzz-group-roster';
+const GROUP_NOTIF_SUB_ID = 'buzz-group-notif';
 const DM_DISC_SUB_ID = 'buzz-dm-disc';
 const DM_NOTIF_SUB_ID = 'buzz-dm-notif';
 const DM_MSG_SUB_ID = 'buzz-dm-msgs';
@@ -165,6 +168,9 @@ export type BuzzAddressed = {
   direct?: boolean;
   /** #769: the DM has exactly the agent and one other member (a room or a multi-party DM is a group). */
   oneToOne?: boolean;
+  /** #786: pubkeys in this room/DM (excluding the target agent itself) and whether membership is complete. */
+  audienceParticipants?: string[];
+  audienceComplete?: boolean;
 };
 /**
  * THE one hook for #709 (mention scoping, hop caps, cooldowns, `!stop`). It runs after verification, the closed link
@@ -255,6 +261,14 @@ const MAX_OWN_INDICATORS = 2000;
 const turnKey = (agentId: string, groupId: string) => `${agentId}:${groupId}`;
 
 type DmChannelState = { participants: Set<string>; everGroup?: boolean };
+type RoomRosterState = {
+  members: Set<string>;
+  complete: boolean;
+  publicOpen?: boolean;
+  createdAt: number;
+  eventId: string;
+  issuerPubkey?: string;
+};
 type DmMetaRecord = {
   createdAt: number;
   eventId: string;
@@ -319,6 +333,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   const editChains = new Map<string, Promise<void>>();
   const lastEditCreatedAt = new Map<string, number>();
   const replySeqByKey = new Map<string, number>();
+  const roomRosters = new Map<string, RoomRosterState>();
   let cursor = Math.floor(now() / 1000);
   const getDmCursor = (agentId: string): number => {
     let cur = dmCursors.get(agentId);
@@ -878,6 +893,20 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
   function sendSub(conn: AgentConn) {
     if (!conn.ws || !conn.open || conn.subscribed) return;
     conn.subscribed = true;
+    conn.ws.send(
+      JSON.stringify([
+        'REQ',
+        GROUP_ROSTER_SUB_ID,
+        { kinds: [BUZZ_GROUP_MEMBERS_KIND, BUZZ_GROUP_METADATA_KIND], '#d': [...groups] },
+      ]),
+    );
+    conn.ws.send(
+      JSON.stringify([
+        'REQ',
+        GROUP_NOTIF_SUB_ID,
+        { kinds: [BUZZ_MEMBER_ADDED_KIND, BUZZ_MEMBER_REMOVED_KIND], '#h': [...groups], since: cursor },
+      ]),
+    );
     conn.ws.send(JSON.stringify(['REQ', SUB_ID, { kinds: [BUZZ_GROUP_MESSAGE_KIND], '#h': [...groups], since: cursor }]));
   }
 
@@ -1015,6 +1044,81 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     if (configuredRelayPubkey && issuerPk !== configuredRelayPubkey) return false;
     if (hosted().some((h) => h.pubkey.toLowerCase() === issuerPk)) return false;
     return true;
+  }
+
+  function onGroupRosterEvent(raw: unknown) {
+    const ev = parseNostrEvent(raw);
+    if (!ev || !verifyNostrEvent(ev)) return;
+    const issuerPk = ev.pubkey.toLowerCase();
+    if (!isValidMetaIssuer(issuerPk)) return;
+
+    if (ev.kind === BUZZ_GROUP_MEMBERS_KIND) {
+      const g = ev.tags.find((t) => t[0] === 'd' && typeof t[1] === 'string')?.[1];
+      if (!g || !groups.has(g)) return;
+      const pTags = ev.tags.filter((t) => t[0] === 'p');
+      if (pTags.some((t) => typeof t[1] !== 'string' || !HEX64_ANY.test(t[1]))) return;
+      const prev = roomRosters.get(g);
+      if (prev) {
+        if (prev.issuerPubkey && prev.issuerPubkey !== issuerPk) return;
+        if (ev.created_at < prev.createdAt) return;
+        if (ev.created_at === prev.createdAt && pTags.length <= prev.members.size && ev.id >= prev.eventId) return;
+      }
+      const members = new Set(pTags.map((t) => t[1]!.toLowerCase()));
+      const publicOpen = prev?.publicOpen ?? false;
+      roomRosters.set(g, {
+        members,
+        complete: !publicOpen,
+        publicOpen,
+        createdAt: ev.created_at,
+        eventId: ev.id,
+        issuerPubkey: issuerPk,
+      });
+      return;
+    }
+
+    if (ev.kind === BUZZ_GROUP_METADATA_KIND) {
+      const g = ev.tags.find((t) => t[0] === 'd' && typeof t[1] === 'string')?.[1];
+      if (!g || !groups.has(g)) return;
+      const prev = roomRosters.get(g);
+      if (prev) {
+        if (prev.issuerPubkey && prev.issuerPubkey !== issuerPk) return;
+        if (ev.created_at < prev.createdAt) return;
+      }
+      const publicOpen =
+        ev.tags.some((t) => t[0] === 'public' || t[0] === 'open') && !ev.tags.some((t) => t[0] === 'private');
+      if (prev) {
+        prev.publicOpen = publicOpen;
+        if (publicOpen) prev.complete = false;
+        prev.createdAt = Math.max(prev.createdAt, ev.created_at);
+      } else {
+        roomRosters.set(g, {
+          members: new Set(),
+          complete: false,
+          publicOpen,
+          createdAt: ev.created_at,
+          eventId: ev.id,
+          issuerPubkey: issuerPk,
+        });
+      }
+      return;
+    }
+
+    if (ev.kind === BUZZ_MEMBER_ADDED_KIND || ev.kind === BUZZ_MEMBER_REMOVED_KIND) {
+      const g = groupOf(ev);
+      if (!g || !groups.has(g)) return;
+      const prev = roomRosters.get(g);
+      if (!prev || ev.created_at < prev.createdAt) return;
+      if (prev.issuerPubkey && prev.issuerPubkey !== issuerPk) return;
+      const pks = ev.tags
+        .filter((t) => t[0] === 'p' && typeof t[1] === 'string' && HEX64_ANY.test(t[1]))
+        .map((t) => t[1]!.toLowerCase());
+      if (pks.length === 0) return;
+      for (const pk of pks) {
+        if (ev.kind === BUZZ_MEMBER_ADDED_KIND) prev.members.add(pk);
+        else prev.members.delete(pk);
+      }
+      prev.createdAt = ev.created_at;
+    }
   }
 
   function startDmDiscovery(conn: AgentConn) {
@@ -1201,6 +1305,33 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     direct: boolean,
     oneToOne = false,
   ) {
+    const selfPk = target.pubkey.toLowerCase();
+    const senderPk = ev.pubkey.toLowerCase();
+    let audienceParticipants: string[];
+    let audienceComplete = false;
+    if (direct) {
+      const dmMeta = conns.get(target.agentId)?.dmChannels.get(groupId);
+      if (dmMeta) {
+        const s = new Set([...dmMeta.participants].map((pk) => pk.toLowerCase()));
+        s.delete(selfPk);
+        if (senderPk !== selfPk) s.add(senderPk);
+        audienceParticipants = [...s].sort();
+        audienceComplete = true;
+      } else {
+        audienceParticipants = senderPk !== selfPk ? [senderPk] : [];
+      }
+    } else {
+      const roster = roomRosters.get(groupId);
+      if (roster && roster.members.size > 0) {
+        const s = new Set(roster.members);
+        s.delete(selfPk);
+        if (senderPk !== selfPk) s.add(senderPk);
+        audienceParticipants = [...s].sort();
+        audienceComplete = roster.complete;
+      } else {
+        audienceParticipants = senderPk !== selfPk ? [senderPk] : [];
+      }
+    }
     const ctx: BuzzAddressed = {
       agentId: target.agentId,
       agentPubkey: target.pubkey,
@@ -1213,6 +1344,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       verifiedHop: resolved.observed.verifiedHop,
       ...(direct ? { direct: true } : {}),
       ...(direct && oneToOne ? { oneToOne: true } : {}),
+      audienceParticipants,
+      audienceComplete,
     };
     let decision: BuzzArbitrationDecision;
     try {
@@ -1324,6 +1457,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       direct: isDirect,
       // #769: only a DM of exactly two members is direct; the control plane fails closed to group on anything else.
       audienceKind: isDirect && ctx.oneToOne === true ? 'direct' : 'group',
+      audienceParticipants: ctx.audienceParticipants ?? [ctx.senderPubkey.toLowerCase()],
+      audienceComplete: ctx.audienceComplete === true,
       ...(isDirect && !hasExplicitThread ? {} : { threadId: ctx.threadId ?? extractThreadRoot(ctx.event) }),
       replyTo: ctx.event.id,
       hop: senderKind === 'human' ? 0 : (ctx.verifiedHop ?? 0),
@@ -1429,8 +1564,20 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         }
         return;
       case 'EVENT':
-        if (frame[1] === SUB_ID && subscriberAgentId === conn.agentId) {
-          await onEvent(frame[2]);
+        if (frame[1] === GROUP_ROSTER_SUB_ID || frame[1] === GROUP_NOTIF_SUB_ID) {
+          onGroupRosterEvent(frame[2]);
+        } else if (frame[1] === SUB_ID && subscriberAgentId === conn.agentId) {
+          const maybeKind = (frame[2] as { kind?: unknown } | undefined)?.kind;
+          if (
+            maybeKind === BUZZ_GROUP_MEMBERS_KIND ||
+            maybeKind === BUZZ_GROUP_METADATA_KIND ||
+            maybeKind === BUZZ_MEMBER_ADDED_KIND ||
+            maybeKind === BUZZ_MEMBER_REMOVED_KIND
+          ) {
+            onGroupRosterEvent(frame[2]);
+          } else {
+            await onEvent(frame[2]);
+          }
         } else if (
           frame[1] === DM_DISC_SUB_ID ||
           (typeof frame[1] === 'string' && frame[1].startsWith(DM_CHECK_PREFIX))

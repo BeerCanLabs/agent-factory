@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Partials, Events, ActivityType, ChannelType } from 'discord.js';
+import { Client, GatewayIntentBits, Partials, Events, ActivityType, ChannelType, PermissionFlagsBits } from 'discord.js';
 import type { DiscordClient, Conversation, Presence, AgentActivity } from './index.js';
 import { wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
 import {
@@ -28,6 +28,74 @@ export function discordRequester(msg: unknown): WakeRequester | undefined {
 /** A Discord DM channel (type DM). Group DMs, guild text channels and threads are not. Unknown shapes are not. */
 function isOneToOneDmChannel(channel: unknown): boolean {
   return (channel as { type?: unknown } | undefined)?.type === ChannelType.DM;
+}
+
+const LARGE_GUILD_MEMBER_LIMIT = 250;
+
+/**
+ * #786: resolve every Discord user ID who can read this channel fresh per turn.
+ * Large guilds (>250 members) and channels without complete member/permission visibility fail closed (`audienceComplete: false`).
+ */
+async function resolveDiscordAudience(
+  channel: any,
+  authorId: string,
+  botId?: string,
+): Promise<{ audienceParticipants: string[]; audienceComplete: boolean }> {
+  const participants = new Set<string>();
+  const addId = (raw: unknown) => {
+    if (typeof raw === 'string' && raw.trim() && raw !== botId) participants.add(raw.trim());
+  };
+
+  const chType = channel?.type;
+  if (chType === ChannelType.DM) {
+    addId(channel?.recipient?.id);
+    addId(authorId);
+    return { audienceParticipants: [...participants].sort(), audienceComplete: true };
+  }
+
+  if (chType === ChannelType.GroupDM) {
+    const recs = channel?.recipients;
+    const iter =
+      typeof recs?.values === 'function' ? recs.values() : Array.isArray(recs) ? recs : undefined;
+    if (iter) {
+      for (const u of iter) addId(typeof u === 'string' ? u : u?.id);
+    }
+    if (participants.size > 0) {
+      addId(authorId);
+      return { audienceParticipants: [...participants].sort(), audienceComplete: true };
+    }
+    addId(authorId);
+    return { audienceParticipants: [...participants], audienceComplete: false };
+  }
+
+  const guild = channel?.guild;
+  if (guild && typeof guild.memberCount === 'number' && guild.memberCount <= LARGE_GUILD_MEMBER_LIMIT && chType !== ChannelType.PrivateThread) {
+    if (typeof guild.members?.fetch === 'function') {
+      try {
+        await guild.members.fetch();
+      } catch {
+        addId(authorId);
+        return { audienceParticipants: [...participants], audienceComplete: false };
+      }
+    }
+    const cache = guild.members?.cache;
+    const cacheSize = typeof cache?.size === 'number' ? cache.size : 0;
+    if (cacheSize >= guild.memberCount && typeof cache?.values === 'function' && typeof channel?.permissionsFor === 'function') {
+      for (const member of cache.values()) {
+        const perms = channel.permissionsFor(member);
+        if (perms && (perms.has?.(PermissionFlagsBits.ViewChannel) || perms.has?.('ViewChannel'))) {
+          addId(member?.id ?? member?.user?.id);
+        }
+      }
+      if (participants.size > 0) {
+        addId(authorId);
+        return { audienceParticipants: [...participants].sort(), audienceComplete: true };
+      }
+    }
+  }
+
+  addId(authorId);
+  return { audienceParticipants: [...participants], audienceComplete: false };
 }
 
 interface StandbySession {
@@ -463,6 +531,11 @@ export function createDiscordClient(
       }
       // Typing and the activity lease (the standby session, if any, carries its own typing and timers)
       await startActiveTurn(message.channelId, message.channel, message.id);
+      const { audienceParticipants, audienceComplete } = await resolveDiscordAudience(
+        message.channel,
+        message.author.id,
+        client.user?.id,
+      );
 
       for (const handler of handlers) {
         handler({
@@ -473,6 +546,8 @@ export function createDiscordClient(
           direct: isDM,
           // #769: a bot DM (no guild, type DM) is strictly the user and the agent; guild channels, threads and group DMs are groups.
           audienceKind: isDM && isOneToOneDmChannel(message.channel) ? 'direct' : 'group',
+          audienceParticipants,
+          audienceComplete,
         });
       }
     }

@@ -71,6 +71,7 @@ import {
   normalizeEmail,
   parseHoldRequest,
   requiredRoleForPrivilege,
+  resolveLinkAgentMembership,
   type Approval,
   type ApprovalStore,
   type AuthenticatedCaller,
@@ -2400,40 +2401,151 @@ function rememberConsoleTurn(state: FactoryState, turnId: string, agentId: strin
 
 const GROUPED_CONVERSATIONS_KEPT = 20000;
 
+export type TurnAudienceParticipant = { actor: string; agentRoles: string[] };
+export type TurnAudience = {
+  kind: 'direct' | 'group';
+  channel: string;
+  complete: boolean;
+  participants: TurnAudienceParticipant[];
+};
+
+const MAX_AUDIENCE_PARTICIPANTS = 500;
+
+/** #786: resolve verified `{ actor, agentRoles[] }` for every external participant ID in a conversation. */
+function resolveAudienceParticipants(
+  state: FactoryState,
+  agentId: string,
+  provider: string | undefined,
+  rawIds: unknown[],
+): { participants: TurnAudienceParticipant[]; complete: boolean } {
+  const allUniqueIds = [
+    ...new Set(
+      rawIds
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.trim().length <= 128)
+        .map((x) => x.trim()),
+    ),
+  ];
+  const truncated = allUniqueIds.length > MAX_AUDIENCE_PARTICIPANTS;
+  const uniqueIds = allUniqueIds.slice(0, MAX_AUDIENCE_PARTICIPANTS);
+  if (!provider || provider === 'unknown' || !state.identityLinks) {
+    return { participants: [{ actor: 'unlinked', agentRoles: [] }], complete: false };
+  }
+  const agentRecord = findAgentRecord(state, agentId);
+  const agentKind = agentRecord ? effectiveAgentKind(agentRecord) : agentKindOf(state, agentId);
+  const owners = ownersOf(state, agentId);
+  const selfActor = `agent:${agentId.toLowerCase()}`;
+  const seenActors = new Map<string, Set<string>>();
+  let hasUnlinked = false;
+  let allResolved = !truncated;
+
+  for (const extId of uniqueIds) {
+    const link = state.identityLinks.resolveLink(provider, extId);
+    if (!link) {
+      hasUnlinked = true;
+      continue;
+    }
+    if (link.actor.toLowerCase() === selfActor) continue;
+    const grantRes = effectiveGrantsForActor(state, link.actor);
+    if (!grantRes.ok) {
+      allResolved = false;
+      if (!seenActors.has(link.actor)) seenActors.set(link.actor, new Set());
+      continue;
+    }
+    const membership = resolveLinkAgentMembership({
+      actor: link.actor,
+      agentId,
+      agentKind,
+      owners,
+      ...explicitOwnerAuthField(state, agentId, link.actor),
+      ...(state.principals ? { principals: state.principals } : {}),
+      grants: grantRes.grants,
+      linkAgentRoles: link.agentRoles,
+    });
+    const roleSet = seenActors.get(membership.actor) ?? new Set<string>();
+    for (const r of membership.agentRoles) roleSet.add(r);
+    seenActors.set(membership.actor, roleSet);
+  }
+
+  const participants: TurnAudienceParticipant[] = [...seenActors.entries()].map(([actor, roles]) => ({
+    actor,
+    agentRoles: [...roles],
+  }));
+  if (hasUnlinked) participants.push({ actor: 'unlinked', agentRoles: [] });
+  return { participants, complete: allResolved && participants.length > 0 };
+}
+
 /**
- * AM2 (#769): who else can read a turn's reply, set only by the factory. Console turns are direct. An ingress turn is direct only
- * when the ingress says its conversation is strictly the user and the agent (`audienceKind: 'direct'`); anything else, an unknown
- * signal included, is a group (fail closed). A conversation that was ever a group never returns to direct.
+ * AM2 (#769/#786): who else can read a turn's reply and their verified agent roles, set only by the factory.
+ * Console turns are direct and complete for the signed-in caller. Ingress turns are direct only when the ingress
+ * signals `audienceKind: 'direct'`; anything else fails closed to `group`, and a conversation that was ever a group
+ * never returns to direct. Participant actors and agent roles are resolved strictly from factory identity links and
+ * Bouncer/agent-role records—never from sender claims.
  */
+function callerVerifiedRoles(caller: { isOwner?: boolean; agentRoles?: readonly string[] } | undefined): string[] {
+  const roles = [...(caller?.agentRoles ?? [])];
+  if (caller?.isOwner && !roles.some((r) => r.toLowerCase() === 'owner')) {
+    roles.unshift('Owner');
+  }
+  return roles;
+}
+
 function turnAudience(
   state: FactoryState,
   agentId: string,
   replyTo: { channel: string; channelId?: string } | undefined,
   input: Record<string, unknown>,
   fallbackChannel?: string,
-): { kind: 'direct' | 'group'; channel: string } {
-  if (replyTo?.channel === 'console') return { kind: 'direct', channel: 'console' };
-  const channel = replyTo?.channel || fallbackChannel || 'unknown';
-  if (!replyTo?.channelId) return { kind: 'group', channel };
-  const key = `${agentId}|${replyTo.channel}|${replyTo.channelId}`;
-  if (!state.groupedConversations) state.groupedConversations = new Set();
-  let kind: 'direct' | 'group' = input.audienceKind === 'direct' ? 'direct' : 'group';
-  if (state.groupedConversations.has(key)) kind = 'group';
-  else if (kind === 'group') {
-    if (state.groupedConversations.size >= GROUPED_CONVERSATIONS_KEPT) {
-      const oldest = state.groupedConversations.values().next().value;
-      if (oldest !== undefined) state.groupedConversations.delete(oldest);
-    }
-    state.groupedConversations.add(key);
+  caller?: { actor?: string; isOwner?: boolean; agentRoles?: readonly string[]; provider?: string },
+  isIngress = false,
+): TurnAudience {
+  if (replyTo?.channel === 'console' && !isIngress) {
+    const actor = caller?.actor || 'unlinked';
+    const agentRoles = actor === 'unlinked' ? [] : callerVerifiedRoles(caller);
+    return { kind: 'direct', channel: 'console', complete: true, participants: [{ actor, agentRoles }] };
   }
-  return { kind, channel };
+  const channel = replyTo?.channel || fallbackChannel || 'unknown';
+  let kind: 'direct' | 'group';
+  if (!replyTo?.channelId) {
+    kind = 'group';
+  } else {
+    const key = `${agentId}|${replyTo.channel}|${replyTo.channelId}`;
+    if (!state.groupedConversations) state.groupedConversations = new Set();
+    kind = input.audienceKind === 'direct' ? 'direct' : 'group';
+    if (state.groupedConversations.has(key)) kind = 'group';
+    else if (kind === 'group') {
+      if (state.groupedConversations.size >= GROUPED_CONVERSATIONS_KEPT) {
+        const oldest = state.groupedConversations.values().next().value;
+        if (oldest !== undefined) state.groupedConversations.delete(oldest);
+      }
+      state.groupedConversations.add(key);
+    }
+  }
+  const provider =
+    replyTo?.channel && replyTo.channel !== 'unknown'
+      ? replyTo.channel
+      : (fallbackChannel && fallbackChannel !== 'unknown' ? fallbackChannel : caller?.provider);
+  if (isIngress && Array.isArray(input.audienceParticipants)) {
+    const resolved = resolveAudienceParticipants(state, agentId, provider, input.audienceParticipants);
+    return {
+      kind,
+      channel,
+      complete: input.audienceComplete === true && resolved.complete,
+      participants: resolved.participants,
+    };
+  }
+  const actor = caller?.actor || 'unlinked';
+  const agentRoles = actor === 'unlinked' ? [] : callerVerifiedRoles(caller);
+  return { kind, channel, complete: false, participants: [{ actor, agentRoles }] };
 }
 
-/** AM2 (#769): a sender never supplies the audience (or the ingress's signal for it); the factory sets it. */
+/** AM2 (#769/#786): a sender never supplies the audience, its participant/role claims, or ingress signals; the factory sets them. */
 function stripAudienceFields(copy: Record<string, unknown>): void {
   delete copy.audience;
   delete copy.audienceKind;
   delete copy.direct;
+  delete copy.audienceParticipants;
+  delete copy.audienceComplete;
+  delete copy.participants;
 }
 
 /**
@@ -4799,7 +4911,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       delete copy.turnId;
       delete copy.replyTo;
       const replyTo = isIngress ? replyAddress(true, caller, copy) : undefined;
-      const audience = isIngress ? turnAudience(state, runCreate[1], replyTo, copy, caller?.provider ?? requestedBy?.provider) : undefined;
+      const audience = isIngress ? turnAudience(state, runCreate[1], replyTo, copy, caller?.provider ?? requestedBy?.provider, caller, isIngress) : undefined;
       stripAudienceFields(copy);
       if (replyTo) Object.assign(copy, { turnId: randomUUID(), replyTo });
       if (audience) copy.audience = audience;
@@ -5141,19 +5253,28 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       copy.turnId = turnId;
       if (conversationId) copy.conversationId = conversationId;
       const replyTo = replyAddress(isIngress, caller, copy);
-      const audience = replyTo || isIngress ? turnAudience(state, agent.id, replyTo, copy, caller?.provider ?? requestedBy?.provider) : undefined;
+      const audience = replyTo || isIngress ? turnAudience(state, agent.id, replyTo, copy, caller?.provider ?? requestedBy?.provider, delivered ?? caller, isIngress) : undefined;
       stripAudienceFields(copy);
       if (replyTo) copy.replyTo = replyTo;
       if (audience) copy.audience = audience;
       payload = copy;
     } else if (payload === undefined) {
+      const emptyAudience = turnAudience(
+        state,
+        agent.id,
+        isIngress ? undefined : { channel: 'console' },
+        {},
+        caller?.provider ?? requestedBy?.provider,
+        delivered ?? caller,
+        isIngress,
+      );
       payload = {
         ...(delivered ?? caller ? { caller: { ...(delivered ?? caller)! } } : {}),
         turnId,
         ...(conversationId ? { conversationId } : {}),
         ...(isIngress
-          ? { audience: { kind: 'group', channel: caller?.provider ?? requestedBy?.provider ?? 'unknown' } }
-          : { replyTo: { channel: 'console' }, audience: { kind: 'direct', channel: 'console' } }),
+          ? { audience: emptyAudience }
+          : { replyTo: { channel: 'console' }, audience: emptyAudience }),
       };
     }
     const shaped = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as { turnId?: string; replyTo?: { channel?: string } }) : undefined;
