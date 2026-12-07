@@ -152,6 +152,7 @@ const ROUTES: RouteRow[] = [
   { method: 'PATCH', path: '/api/v1/schedules/nope', privilege: 'schedules.write', role: 'operator', firstRole: 'viewer', body: {} },
   { method: 'PUT', path: '/api/v1/schedules/nope', privilege: 'schedules.write', role: 'operator', firstRole: 'viewer', body: {} },
   { method: 'DELETE', path: '/api/v1/schedules/nope', privilege: 'schedules.write', role: 'operator', firstRole: 'viewer' },
+  { method: 'POST', path: '/api/v1/schedules/nope/run', privilege: 'schedules.write', role: 'operator', firstRole: 'viewer' },
   // approver
   { method: 'GET', path: '/api/v1/submissions', privilege: 'content.submit', role: 'viewer' },
   { method: 'GET', path: '/api/v1/submissions/nope', privilege: 'content.submit', role: 'viewer' },
