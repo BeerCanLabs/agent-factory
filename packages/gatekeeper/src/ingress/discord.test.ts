@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { Events } from 'discord.js';
+import { Events, ChannelType } from 'discord.js';
 import { createDiscordClient } from './discord.js';
 
 function createMockClient() {
@@ -66,6 +66,36 @@ describe('gatekeeper-ingress discord client', () => {
     mockClient.emit(Events.MessageCreate, userMessage);
     assert.equal(typingCalls, 1, 'immediately pulses typing');
     await discord.destroy();
+  });
+
+  it('#769: signals audienceKind direct only for a DM channel; guild, thread, group DM and unknown shapes are group', async () => {
+    const cases: Array<[string, unknown, string | null, string]> = [
+      ['dm', ChannelType.DM, null, 'direct'],
+      ['group dm', ChannelType.GroupDM, null, 'group'],
+      ['guild text', ChannelType.GuildText, 'g1', 'group'],
+      ['public thread', ChannelType.PublicThread, 'g1', 'group'],
+      ['unknown type', undefined, null, 'group'],
+    ];
+    for (const [name, type, guildId, want] of cases) {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      const seen: Array<{ audienceKind?: string }> = [];
+      discord.onMessage((m) => seen.push(m));
+      mockClient.emit(Events.MessageCreate, {
+        id: `m-${name}`,
+        channelId: '123',
+        guildId,
+        author: { id: 'u1', bot: false },
+        channel: { type, sendTyping: async () => {} },
+        mentions: { has: () => true },
+        content: 'hi',
+      });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(seen.length, 1, name);
+      assert.equal(seen[0].audienceKind, want, name);
+      await discord.destroy();
+    }
   });
 
   it('updates bot activity to Tool: <name>... and pulses typing on tool start', async () => {
