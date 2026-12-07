@@ -40,6 +40,7 @@ import {
   rolesOf,
   skillIdsOf,
   skillRoutesOf,
+  memoryArchetypeOf,
   FULL_SHA,
   gitLsRemoteResolver,
   isBuiltinCartridge,
@@ -6754,6 +6755,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       ...rolesOf(cartridge),
       ...skillRoutesOf(cartridge),
       ...skillIdsOf(cartridge),
+      ...memoryArchetypeOf(cartridge),
     };
     state.agents.set(record.id, record);
 

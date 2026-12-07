@@ -7,6 +7,7 @@
  * import the control plane; `FactoryState` is assignable to it. The HTTP handlers that call these functions stay in
  * `control-plane`, where the Bouncer's privileges and the Gatekeeper's run-token rule meet a request.
  */
+import { canonicalArchetype } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import { checkStanding, isZeroPrice, ZERO_BUDGET_LIMITS, type BudgetLimits, type SpendTracker } from '@beercanlabs/factory-budget';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
@@ -121,6 +122,25 @@ export type MailboxQueue = {
   messages: MailboxMessage[];
   waiters: Array<(msg: MailboxMessage) => void>;
 };
+
+const archetypeMissingNoted = new WeakMap<object, Set<string>>();
+
+/** GAP-116: neither the configuration nor the cartridge names an archetype. The run still starts with memory sync as before; the ledger says so once per deploy (agent and pinned commit). */
+function noteArchetypeMissing(state: PropertyManagerState, agent: AgentRecord): void {
+  let seen = archetypeMissingNoted.get(state);
+  if (!seen) archetypeMissingNoted.set(state, (seen = new Set()));
+  const key = `${agent.id}@${agent.commit ?? ''}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: agent.id,
+    type: 'action',
+    action: 'MEMORY_ARCHETYPE_MISSING',
+    actor: SYSTEM.runtime,
+    ...(agent.commit ? { commit: agent.commit } : {}),
+  });
+}
 
 export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown) {
   if (!state.mailboxes) state.mailboxes = new Map();
@@ -605,7 +625,10 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       (state.policies.has(agent.id) && state.policies.get(agent.id).models
         ? state.policies.get(agent.id).models?.[0]
         : state.defaultModel);
-    const archetype = state.configs?.current(agent.id)?.agent?.memory?.archetype;
+    // GAP-116 / AM1: the configured archetype, else the one the admitted cartridge declares, always canonical, so the shim's
+    // `purpose-built` check cannot be missed by an alias (`ephemeral`) or an agent with no factory memory setting.
+    const archetype = canonicalArchetype(state.configs?.current(agent.id)?.agent?.memory?.archetype) ?? canonicalArchetype(agent.memoryArchetype);
+    if (!archetype && !agent.ephemeral) noteArchetypeMissing(state, agent);
     // E1.4: a helper is provisioned with memory: false (no mind-bucket IAM). The shim skips mind pull/push when
     // FACTORY_MEMORY=false, so a sync AccessDenied cannot fail the worker.
     const memoryDisabled = Boolean(agent.ephemeral);
