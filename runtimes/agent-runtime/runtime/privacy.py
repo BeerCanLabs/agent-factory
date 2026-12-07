@@ -1,8 +1,10 @@
-"""Runtime built-in privacy governance tools (#784 AC8, #785 AC2-AC6).
+"""Runtime built-in privacy governance tools (#784 AC8, #785 AC2-AC6, #787 AC2/AC7).
 
-Reads privacy settings (`list_privacy_settings`) and submits source-level unprotect proposals
-(`propose_unprotect_source`) or immediate re-protection (`protect_source`). Available only when the
-verified caller on a live personal-assistant turn is an owner.
+Reads privacy settings (`list_privacy_settings`), submits source-level unprotect proposals
+(`propose_unprotect_source`) or immediate re-protection (`protect_source`), and submits
+privileged-role category sharing proposals (`propose_privileged_sharing`) or immediate
+revocations (`revoke_privileged_sharing`). Available only when the verified caller on a
+live personal-assistant turn is an owner.
 """
 from __future__ import annotations
 
@@ -15,10 +17,14 @@ from runtime.skills import DATA_CATEGORIES, Tool
 LIST_PRIVACY_TOOL_NAME = "list_privacy_settings"
 PROPOSE_UNPROTECT_TOOL_NAME = "propose_unprotect_source"
 PROTECT_SOURCE_TOOL_NAME = "protect_source"
+PROPOSE_SHARE_TOOL_NAME = "propose_privileged_sharing"
+REVOKE_SHARE_TOOL_NAME = "revoke_privileged_sharing"
 PRIVACY_TOOL_NAMES = frozenset({
     LIST_PRIVACY_TOOL_NAME,
     PROPOSE_UNPROTECT_TOOL_NAME,
     PROTECT_SOURCE_TOOL_NAME,
+    PROPOSE_SHARE_TOOL_NAME,
+    REVOKE_SHARE_TOOL_NAME,
 })
 
 _SOURCE_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/+=-]{0,199}$")
@@ -81,8 +87,14 @@ def _sync_privacy_settings_from_response(factory: Factory, resp: object) -> None
         if not isinstance(entry, dict):
             continue
         role = entry.get("role")
-        cats = frozenset(c for c in (entry.get("categories") or []) if isinstance(c, str) and c in DATA_CATEGORIES)
-        if isinstance(role, str) and role.strip() and cats:
+        if not isinstance(role, str) or not role.strip() or role.strip().lower() == "owner":
+            continue
+        cats = frozenset(
+            c.strip().lower()
+            for c in (entry.get("categories") or [])
+            if isinstance(c, str) and c.strip().lower() in DATA_CATEGORIES
+        )
+        if cats:
             sharing.append((role.strip(), cats))
     factory_ps = getattr(factory, "privacy_settings", None)
     if callable(factory_ps):
@@ -168,6 +180,77 @@ def _validate_privacy_source(
     return f"{canon_skill}:{qual}", None
 
 
+def _defined_non_owner_roles(factory: Factory) -> dict[str, str]:
+    """Map lowercased non-Owner role names defined on this agent to canonical role names."""
+    raw = getattr(factory, "roles", None)
+    if not isinstance(raw, list):
+        return {}
+    out: dict[str, str] = {}
+    for entry in raw:
+        name = entry.get("name") if isinstance(entry, dict) else (entry if isinstance(entry, str) else None)
+        if not isinstance(name, str):
+            continue
+        clean = name.strip()
+        if clean and clean.lower() != "owner":
+            out.setdefault(clean.lower(), clean)
+    return out
+
+
+def _validate_share_role(
+    factory: Factory,
+    raw_role: object,
+    *,
+    is_tighten: bool,
+    is_group: bool,
+) -> tuple[str | None, str | None]:
+    """Validate that `raw_role` names a defined non-Owner agent role (or existing grant on revoke)."""
+    if not isinstance(raw_role, str) or not raw_role.strip():
+        return None, "refused: invalid_role — Which role should receive this change? Name a defined role such as Family."
+    clean = raw_role.strip()
+    lower = clean.lower()
+    if lower == "owner":
+        return None, "refused: invalid_role — Owner already has full access; name a defined non-Owner role such as Family."
+    defined = _defined_non_owner_roles(factory)
+    if lower in defined:
+        return defined[lower], None
+    if is_tighten:
+        raw_ps = getattr(factory, "privacy_settings", None)
+        ps_dict = raw_ps if isinstance(raw_ps, dict) else {}
+        for existing_role, _cats in ps_dict.get("privileged_sharing") or ():
+            if isinstance(existing_role, str) and existing_role.strip().lower() == lower:
+                return existing_role.strip(), None
+    hint = ""
+    if not is_group and defined:
+        hint = f" Defined non-Owner roles: {', '.join(sorted(defined.values()))}."
+    return None, f"refused: unknown_agent_role ({clean!r}) — That role is not defined on this agent.{hint}"
+
+
+def _validate_share_categories(raw_categories: object, *, optional: bool) -> tuple[list[str] | None, str | None]:
+    """Validate sharing categories against `DATA_CATEGORIES` (`mail, calendar, files, health, finance, contacts, conversations`)."""
+    valid_list = ", ".join(sorted(DATA_CATEGORIES))
+    if optional and (raw_categories is None or (isinstance(raw_categories, list) and not raw_categories)):
+        return None, None
+    if isinstance(raw_categories, str):
+        items: list[object] = [part.strip() for part in raw_categories.split(",") if part.strip()]
+    elif isinstance(raw_categories, (list, tuple)):
+        items = list(raw_categories)
+    else:
+        return None, f"refused: invalid_category — Name categories from: {valid_list}."
+    if not items:
+        if optional:
+            return None, None
+        return None, f"refused: invalid_category — Name at least one category from: {valid_list}."
+    normalized: set[str] = set()
+    for item in items:
+        if not isinstance(item, str) or not item.strip():
+            return None, f"refused: invalid_category — Valid categories are: {valid_list}."
+        cat = item.strip().lower()
+        if cat not in DATA_CATEGORIES:
+            return None, f"refused: invalid_category ({item!r}) — Valid categories are: {valid_list}."
+        normalized.add(cat)
+    return sorted(normalized), None
+
+
 def _factory_error_text(err: FactoryError) -> str:
     body = err.body if isinstance(err.body, dict) else {}
     code = str(body.get("error") or f"http_{err.status}")
@@ -231,6 +314,36 @@ def privacy_tools(factory: Factory, skills_config: list[dict] | None = None) -> 
         },
         "required": ["source"],
     }
+    share_params = {
+        "type": "object",
+        "properties": {
+            "role": {
+                "type": "string",
+                "description": "Non-Owner role defined on this assistant (for example 'Family').",
+            },
+            "categories": {
+                "type": "array",
+                "items": {"type": "string", "enum": sorted(DATA_CATEGORIES)},
+                "description": "Protected data categories to share with this role: mail, calendar, files, health, finance, contacts, conversations.",
+            },
+        },
+        "required": ["role", "categories"],
+    }
+    revoke_params = {
+        "type": "object",
+        "properties": {
+            "role": {
+                "type": "string",
+                "description": "Non-Owner role whose sharing grant should be removed or narrowed (for example 'Family').",
+            },
+            "categories": {
+                "type": "array",
+                "items": {"type": "string", "enum": sorted(DATA_CATEGORIES)},
+                "description": "Optional subset of categories to stop sharing; omit to revoke all shared categories for that role.",
+            },
+        },
+        "required": ["role"],
+    }
 
     def list_handler(args: dict, context: dict) -> str:
         denied = _owner_turn_error(context)
@@ -275,6 +388,48 @@ def privacy_tools(factory: Factory, skills_config: list[dict] | None = None) -> 
         _sync_privacy_settings_from_response(factory, res)
         return f"Protected '{canon}' immediately; group conversations will withhold it."
 
+    def _submit_share_change(
+        args: dict,
+        context: dict,
+        *,
+        is_tighten: bool,
+    ) -> tuple[str | None, list[str] | None, dict | None, str | None]:
+        denied = _owner_turn_error(context)
+        if denied:
+            return None, None, None, denied
+        is_group = bool(isinstance(context, dict) and context.get("is_group"))
+        canon_role, role_err = _validate_share_role(factory, args.get("role"), is_tighten=is_tighten, is_group=is_group)
+        if role_err or not canon_role:
+            return None, None, None, role_err or "refused: invalid_role — Name a defined role."
+        canon_cats, cat_err = _validate_share_categories(args.get("categories"), optional=is_tighten)
+        if cat_err or (not is_tighten and not canon_cats):
+            return None, None, None, cat_err or "refused: invalid_category"
+        action = "revoke" if is_tighten else "share"
+        try:
+            res = factory.privacy_request(action, role=canon_role, categories=canon_cats)
+        except FactoryError as err:
+            return None, None, None, _factory_error_text(err)
+        return canon_role, canon_cats, res, None
+
+    def propose_share_handler(args: dict, context: dict) -> str:
+        canon_role, canon_cats, res, err_text = _submit_share_change(args, context, is_tighten=False)
+        if err_text or not canon_role or not canon_cats:
+            return err_text or "refused: invalid_category"
+        app_id = str((res or {}).get("approvalId") or "")
+        return (
+            f"Submitted request to share {', '.join(canon_cats)} with '{canon_role}' "
+            f"(approvalId: {app_id or 'pending'}). It is waiting for approval in Approvals; nothing has changed yet."
+        )
+
+    def revoke_share_handler(args: dict, context: dict) -> str:
+        canon_role, canon_cats, res, err_text = _submit_share_change(args, context, is_tighten=True)
+        if err_text or not canon_role:
+            return err_text or "refused: invalid_role — Name a defined role."
+        _sync_privacy_settings_from_response(factory, res)
+        if canon_cats:
+            return f"Stopped sharing {', '.join(canon_cats)} with '{canon_role}' immediately."
+        return f"Stopped sharing all protected categories with '{canon_role}' immediately."
+
     return [
         Tool(
             "runtime",
@@ -307,6 +462,29 @@ def privacy_tools(factory: Factory, skills_config: list[dict] | None = None) -> 
             ),
             source_params,
             protect_source_handler,
+            data_class="public",
+        ),
+        Tool(
+            "runtime",
+            PROPOSE_SHARE_TOOL_NAME,
+            (
+                "Submit an owner request to let a defined non-Owner role (such as 'Family') access specific protected "
+                "categories (mail, calendar, files, health, finance, contacts, conversations) in verified complete rooms. "
+                "Creates a pending request in Approvals without changing sharing until approved."
+            ),
+            share_params,
+            propose_share_handler,
+            data_class="public",
+        ),
+        Tool(
+            "runtime",
+            REVOKE_SHARE_TOOL_NAME,
+            (
+                "Immediately revoke privileged category sharing for a role (all categories, or only named categories) "
+                "so group conversations withhold those categories right away."
+            ),
+            revoke_params,
+            revoke_share_handler,
             data_class="public",
         ),
     ]
