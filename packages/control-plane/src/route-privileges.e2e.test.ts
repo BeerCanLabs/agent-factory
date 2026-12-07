@@ -88,6 +88,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/agents/castle/config/versions/1', privilege: 'config.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/runs', privilege: 'runs.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/runs/nope', privilege: 'runs.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/runs/nope/logs', privilege: 'runs.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/ledger', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/ledger/verify', privilege: 'ledger.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/auth/legacy-credentials', privilege: 'ledger.read', role: 'viewer' },
