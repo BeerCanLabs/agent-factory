@@ -163,6 +163,8 @@ export type BuzzAddressed = {
   senderKind?: A2ASenderKind;
   verifiedHop?: number;
   direct?: boolean;
+  /** #769: the DM has exactly the agent and one other member (a room or a multi-party DM is a group). */
+  oneToOne?: boolean;
 };
 /**
  * THE one hook for #709 (mention scoping, hop caps, cooldowns, `!stop`). It runs after verification, the closed link
@@ -1193,6 +1195,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       observed: { verifiedHop: number };
     },
     direct: boolean,
+    oneToOne = false,
   ) {
     const ctx: BuzzAddressed = {
       agentId: target.agentId,
@@ -1205,6 +1208,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       senderKind: resolved.senderKind,
       verifiedHop: resolved.observed.verifiedHop,
       ...(direct ? { direct: true } : {}),
+      ...(direct && oneToOne ? { oneToOne: true } : {}),
     };
     let decision: BuzzArbitrationDecision;
     try {
@@ -1292,7 +1296,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       const isOneToOneHumanDm = resolved.senderKind === 'human' && dmMeta.participants.size <= 2;
       if (!isMentioned && !isOneToOneHumanDm) return;
 
-      await dispatchTarget({ agentId: conn.agentId, pubkey: agentPk }, dmId, ev, resolved, true);
+      await dispatchTarget({ agentId: conn.agentId, pubkey: agentPk }, dmId, ev, resolved, true, dmMeta.participants.size <= 2);
     } finally {
       dmInflight.delete(dedupKey);
     }
@@ -1314,6 +1318,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       content: ctx.event.content,
       authorId: ctx.senderPubkey,
       direct: isDirect,
+      // #769: only a DM of exactly two members is direct; the control plane fails closed to group on anything else.
+      audienceKind: isDirect && ctx.oneToOne === true ? 'direct' : 'group',
       ...(isDirect && !hasExplicitThread ? {} : { threadId: ctx.threadId ?? extractThreadRoot(ctx.event) }),
       replyTo: ctx.event.id,
       hop: senderKind === 'human' ? 0 : (ctx.verifiedHop ?? 0),

@@ -1120,6 +1120,7 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       await until(() => wake.calls.length === 1, 'unmentioned 1:1 DM wakes donna');
       assert.equal(wake.calls[0].agentId, 'donna');
       assert.equal(wake.calls[0].msg.direct, true);
+      assert.equal(wake.calls[0].msg.audienceKind, 'direct', '#769: a two-member DM is direct');
       assert.equal(wake.calls[0].msg.channelId, activeDm);
       assert.equal(wake.calls[0].msg.messageId, `dm:${dmEv.id}`);
       assert.equal(wake.calls[0].msg.threadId, undefined);
@@ -1236,6 +1237,7 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       await until(() => wake.calls.length === 1, 'only donna woken on explicit mention');
       assert.equal(wake.calls[0].agentId, 'donna');
       assert.equal(wake.calls[0].msg.direct, true);
+      assert.equal(wake.calls[0].msg.audienceKind, 'group', '#769: a multi-party DM is a group');
 
       // Bot-to-bot hop 1 is allowed; hop 2 exceeds maxA2aHops=1 and posts stop notice
       relay.postChat(

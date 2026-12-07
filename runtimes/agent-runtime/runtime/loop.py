@@ -240,6 +240,9 @@ def format_facts(facts: object) -> str:
     )
 
 
+GROUP_AUDIENCE_NOTE = "This is a group conversation; other people can read your reply."
+
+
 def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | None = None, facts: object = None) -> str:
     caller = caller_of(payload)
     speaking = format_verified_caller(caller)
@@ -252,7 +255,10 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
     channel = _plain_token(caller.get("channel"), 32)
     voice_note = f"\n\n{VOICE_GUIDANCE}" if channel and channel.lower() == "voice" else ""
     facts_note = "" if is_helper_payload(payload) else format_facts(facts)
-    return f"{helper_system_soul(soul, payload)}{facts_note}{speaking}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
+    audience = payload.get("audience") if isinstance(payload.get("audience"), dict) else {}
+    # AM2 (#769): the audience is the factory's. A group turn is one other people can read; a direct turn says nothing extra.
+    group_note = f"\n\n{GROUP_AUDIENCE_NOTE}" if audience.get("kind") == "group" else ""
+    return f"{helper_system_soul(soul, payload)}{facts_note}{speaking}{group_note}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
 
 
 def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
