@@ -10,7 +10,7 @@ export type BuzzSenderLink = { linked: boolean; actor?: string };
 export type BuzzExchange = {
   /** The agent's hosted pubkey (64 hex), or undefined when it has none (a self-held agent never does). */
   pubkey(agentId: string): Promise<string | undefined>;
-  /** A BIP-340 signed event for a hosted agent. The control plane only signs NIP-42 AUTH (22242), NIP-29 chat (9) and Buzz presence (20001). */
+  /** A BIP-340 signed event for a hosted agent. The control plane only signs allowlisted Buzz event kinds (e.g. 22242, 9, 20001, 20002, 40003, 41010). */
   sign(agentId: string, event: NostrEventTemplate): Promise<NostrEvent>;
   /** Whether a sender pubkey is identity-linked (provider `buzz`). Fail closed: an error is thrown, never `linked: true`. */
   link(pubkey: string): Promise<BuzzSenderLink>;

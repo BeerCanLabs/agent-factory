@@ -180,6 +180,16 @@ class Factory:
         )
         return out if isinstance(out, dict) else {}
 
+    def send_buzz_dm(self, content: str, to: str | None = None, *, hop: int = 1) -> dict:
+        """Send a 1:1 Buzz DM to the verified caller (or the agent's owner) through gatekeeper-egress (#777)."""
+        if not self.buzz_base:
+            raise FactoryError(0, "BUZZ_BASE_URL is not set: no Buzz DM")
+        body: dict[str, Any] = {"content": content, "hop": hop}
+        if to is not None:
+            body["to"] = to
+        out = self._call("POST", f"{self.buzz_base}/dm", body, timeout=30)
+        return out if isinstance(out, dict) else {}
+
     def send_dm(self, content: str, surface: str | None = None, to: str | None = None, handoff_retry: bool = False) -> dict:
         """DM the run's verified caller (or the agent's owner) through the factory (#783). The factory picks the surface when none
         is named (the person's preferred DM), refuses any surface that does not declare `private_dm`, and records DM_SENT."""
