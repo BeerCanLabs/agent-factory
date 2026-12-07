@@ -50,7 +50,7 @@ export function validate(cfg) {
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.project_id ?? '')) errs.push('gcp.project_id must be a valid 6-30 char project id');
   if (g.create_project && !/^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$/.test(g.billing_account ?? '')) errs.push('gcp.billing_account is required to create a project');
   if (!cfg.base_domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cfg.base_domain)) errs.push('base_domain is required');
-  for (const [k, h] of Object.entries(cfg.hostnames ?? {})) {
+  for (const [k, h] of Object.entries(cfg.hostnames ?? {}).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x, i) => [`${k}[${i}]`, x]) : [[k, v]]))) {
     if (h && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) errs.push(`hostnames.${k} is not a valid hostname`);
   }
   if (cfg.dns?.provider === 'cloud_dns' && !cfg.dns.managed_zone) errs.push('dns.managed_zone is required when dns.provider is cloud_dns');

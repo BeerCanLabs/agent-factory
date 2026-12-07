@@ -36,6 +36,8 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.deepEqual(gcp.validate(c), []);
     const v = gcp.toTfvars(c);
     assert.equal(v.auth_hostname, 'login.acme.io'); assert.equal(v.console_hostname, 'garrison.acme.io'); assert.equal(v.dns_provider, 'cloud_dns'); assert.equal(v.enable_console, true); assert.deepEqual(v.extra_public_hostnames, []);
+    assert.deepEqual(gcp.validate({ ...base(), hostnames: { auth: 'auth.acme.io', extra: ['ok.acme.io'] } }), []);
+    assert.ok(gcp.validate({ ...base(), hostnames: { extra: ['bad host'] } }).some((e: string) => /hostnames\.extra\[0\]/.test(e)));
     assert.ok(gcp.validate({ ...c, dns: { provider: 'cloud_dns' } }).some((e: string) => /managed_zone/.test(e)));
   });
   it('deploys the mirrored copy of each release image by the same digest', () => {
