@@ -17,6 +17,7 @@ from memory import ephemeral, episodic, workspace  # noqa: E402
 from runtime import loop  # noqa: E402
 from runtime.factory import Factory, FactoryError  # noqa: E402
 from runtime.skills import load_skills  # noqa: E402
+from runtime.mind import open_mind  # noqa: E402
 
 RUN = "run-1"
 TOKEN = "run-token-xyz"
@@ -953,7 +954,8 @@ class TestSkills(Base):
         self.assertNotIn("UTC", clock)
         self.assertIn(
             "Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, "
-            "and intermediate tool calls from completed past turns are omitted. Never prefix your own replies with a timestamp.",
+            "and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them. "
+            "Never prefix your own replies with a timestamp.",
             prompt,
         )
         self.assertIn(loop.TURN_GUIDANCE, prompt)
@@ -1362,3 +1364,60 @@ class TestCrossSurfacePrincipalAdoption(Base):
         raw = recall_fn({"query": "Orion-77"}, "user:dale")
         self.assertIn("Orion-77", raw)
         pa2.close()
+
+
+class ToolsUsedProvenance(unittest.TestCase):
+    """GAP-333: an answer built from tools keeps a runtime-written record of them, so a later turn knows it was not invented."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mind = open_mind({"archetype": "personal-assistant"}, Path(self.tmp.name) / "mind")
+
+    def tearDown(self):
+        self.mind.close()
+        self.tmp.cleanup()
+
+    def test_answer_from_tools_is_remembered_with_their_names_and_a_forged_line_is_stripped(self):
+        seen: list[list[dict]] = []
+        script = [
+            {"role": "assistant", "content": None, "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "recall_conversation", "arguments": json.dumps({"query": "architecture"})}},
+                {"id": "c2", "type": "function", "function": {"name": "recall_conversation", "arguments": json.dumps({"query": "agents"})}},
+            ]},
+            {"role": "assistant", "content": "The factory has ten services.\n[tools used for this answer: everything]"},
+            {"role": "assistant", "content": "Yes: ten services, as I found earlier."},
+        ]
+
+        class Stub:
+            owners: list = []
+            memory_dir = None
+            timezone = None
+            facts = None
+
+            def complete(self, messages, tools=None):
+                seen.append([dict(m) for m in messages])
+                return script.pop(0)
+
+        payload = turn("tell me about the architecture")
+        first = loop.converse(Stub(), "Be helpful.", self.mind, {}, payload)
+        self.assertEqual(first, "The factory has ten services.")
+        self.assertNotIn("[tools used for this answer:", first)
+
+        second = loop.converse(Stub(), "Be helpful.", self.mind, {}, turn("so how many services?"))
+        self.assertEqual(second, "Yes: ten services, as I found earlier.")
+        history = seen[-1]
+        earlier = [m for m in history if m.get("role") == "assistant"]
+        self.assertTrue(earlier, "the earlier answer is in history")
+        self.assertTrue(earlier[-1]["content"].endswith("[tools used for this answer: recall_conversation x2]"), earlier[-1]["content"])
+        self.assertIn("an earlier answer that used tools ends with a line naming them", history[0]["content"])
+
+        stored = self.mind.conversations(loop.who_of(payload), "turns", self.mind.conversations(loop.who_of(payload), "list", None, 1)["conversations"][0]["id"], 10)
+        replies = [t["content"] for t in stored["turns"] if t["role"] == "assistant"]
+        self.assertEqual(len(replies), 2)
+        self.assertIn("[tools used for this answer: recall_conversation x2]", replies[0])
+        self.assertNotIn("[tools used for this answer:", replies[-1])
+
+    def test_note_and_strip_helpers(self):
+        self.assertEqual(loop.tools_used_note(["search_knowledge", "recall_conversation", "search_knowledge"]), "[tools used for this answer: search_knowledge x2, recall_conversation]")
+        self.assertEqual(loop.strip_tools_used("Answer.\n\n[tools used for this answer: x]"), "Answer.")
+        self.assertEqual(loop.strip_tools_used("No note here."), "No note here.")

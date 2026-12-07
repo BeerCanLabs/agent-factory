@@ -13,7 +13,7 @@ import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, Subscriptio
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
-import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
+import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, newToolResults, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
 import { readOnlyVerdict } from './read-only.js';
 import { readDocsBody, SKILL_DOCS_ROUTE_ID, type DocsRouteLike } from './skill-docs.js';
 import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, parseBillingSecret, signBillingRequest } from './aws-billing.js';
@@ -1693,6 +1693,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const readMark = replies.readMark(ctx.run.runId);
     // Judged on arrival: a read's age and whether it is still unused are as of this request, not its answer.
     const readsGround = replies.consultedBefore(ctx.run.runId, readMark);
+    // GAP-333: tools the agent ran in its own container since its last model call (skills, memory recall) never came
+    // through here as calls, so the turn summary said "called 0 tools" and the ledger had no record. Report each
+    // result once, as the request that first carries it arrives: a progress event (counted by the Discord and Buzz
+    // turn summaries) and a ledger row with the tool's name, never its arguments or result.
+    for (const ran of newToolResults(parsed.messages, ['factory_get_models', 'factory_set_models'])) {
+      if (progress) new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tool:${ran.name}`).end(ran.ok ? 200 : 500);
+      ledger(ctx, route, { type: 'action', action: ran.ok ? 'AGENT_TOOL_RESULT' : 'AGENT_TOOL_ERROR', mcpName: ran.name });
+    }
     // M2 (GAP-181): agents never choose. The factory serves the pin, the policy's first model or the default, whatever
     // model name the call carries; a differing name is recorded as `requestedModel`.
     const requestedName = typeof parsed.model === 'string' && parsed.model ? parsed.model : undefined;
