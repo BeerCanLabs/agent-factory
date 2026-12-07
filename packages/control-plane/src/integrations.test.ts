@@ -295,7 +295,12 @@ describe('SQS queue trigger', () => {
       assert.equal(caller?.provider, 'api');
       assert.match(String(turnId), /^[0-9a-f-]{36}$/);
       assert.deepEqual(replyTo, { channel: 'console' });
-      assert.deepEqual(audience, { kind: 'direct', channel: 'console' });
+      assert.deepEqual(audience, {
+        kind: 'direct',
+        channel: 'console',
+        complete: true,
+        participants: [{ actor: 'token:operator', agentRoles: [] }],
+      });
     } finally {
       await new Promise<void>((r) => srv.close(() => r()));
     }

@@ -438,6 +438,95 @@ export function callerAgentRoles(args: {
   return [...new Set(roles)];
 }
 
+export type LinkAgentMembershipResult = {
+  actor: string;
+  isOwner: boolean;
+  agentRoles: string[];
+  hasAgentMemberGrant: boolean;
+};
+
+const stripSubrolePrefix = (r: string): string =>
+  r.toLowerCase().startsWith('subrole:') ? r.slice('subrole:'.length) : r;
+
+/** Extract per-agent role labels stored directly on an IdentityLink record (never `Owner`). */
+export function linkRolesForAgent(
+  linkAgentRoles: Record<string, string[]> | undefined,
+  agentId: string,
+): string[] {
+  return linkAgentRoles &&
+    Object.prototype.hasOwnProperty.call(linkAgentRoles, agentId) &&
+    Array.isArray(linkAgentRoles[agentId])
+    ? linkAgentRoles[agentId]
+        .filter((r): r is string => typeof r === 'string' && r.trim() !== '' && r.trim().toLowerCase() !== 'owner')
+        .map((r) => r.trim())
+    : [];
+}
+
+/**
+ * #786: resolve a linked person's canonical actor, ownership, and verified `agentRoles` on a single agent.
+ * Shared by `authorizeIngress` and control-plane `turnAudience` so speaker and room-roster roles stay identical.
+ */
+export function resolveLinkAgentMembership(args: {
+  actor: string;
+  agentId: string;
+  agentKind?: 'personal' | 'team';
+  owners?: readonly string[];
+  explicitOwner?: string;
+  principals?: PrincipalStore;
+  grants?: readonly EffectiveGrant[];
+  linkAgentRoles?: Record<string, string[]>;
+}): LinkAgentMembershipResult {
+  const { actor, agentId, owners = [], explicitOwner, principals, grants, linkAgentRoles: rawLinkRoles } = args;
+  const isExplicitOwner = explicitOwnerMatches(actor, explicitOwner, principals);
+  const memberRoles = linkRolesForAgent(rawLinkRoles, agentId);
+  const agentGrants = (grants ?? []).filter(
+    (eg) => eg.grant.scope.kind === 'agent' && eg.grant.scope.id.toLowerCase() === agentId.toLowerCase(),
+  );
+  const effectiveKind =
+    args.agentKind ?? (agentGrants.some((eg) => eg.grant.role === 'accountable-lead') ? 'team' : 'personal');
+  const hasActiveGrantOwner =
+    effectiveKind === 'personal' &&
+    agentGrants.some((eg) => !eg.readOnly && eg.source === 'direct' && eg.grant.role === 'content-owner');
+  const suppressLegacyOwner = effectiveKind === 'team' || grants !== undefined;
+  const isOwner =
+    isExplicitOwner ||
+    hasActiveGrantOwner ||
+    (!suppressLegacyOwner && owners.some((o) => o.toLowerCase() === actor.toLowerCase()));
+  const grantRoleLabels = agentGrants
+    .filter(
+      (eg) =>
+        !eg.readOnly &&
+        eg.grant.role !== 'content-owner' &&
+        eg.grant.role !== 'accountable-lead' &&
+        eg.grant.role !== 'member' &&
+        eg.grant.role !== 'agent-member' &&
+        eg.grant.role !== 'owner',
+    )
+    .map((eg) => stripSubrolePrefix(eg.grant.role))
+    .filter((r) => r.trim() !== '' && r.trim().toLowerCase() !== 'owner');
+  const mergedMemberRoles = [...new Set([...memberRoles, ...grantRoleLabels])];
+  const agentRoles = callerAgentRoles({
+    team: effectiveKind === 'team',
+    isOwner,
+    base: mergedMemberRoles,
+    agentGrants,
+  });
+  const hasAgentMemberGrant =
+    mergedMemberRoles.length > 0 || agentGrants.some((eg) => !eg.readOnly && eg.grant.role !== 'content-owner');
+  let canonicalActor = actor;
+  if (actor.startsWith('cloudflare:') || actor.startsWith('oidc:')) {
+    const directUserSubjects = new Set(
+      (grants ?? [])
+        .filter((eg) => eg.source === 'direct' && isValidUserPrincipalId(eg.grant.subject))
+        .map((eg) => eg.grant.subject.toLowerCase()),
+    );
+    if (directUserSubjects.size === 1) {
+      canonicalActor = directUserSubjects.values().next().value as string;
+    }
+  }
+  return { actor: canonicalActor, isOwner, agentRoles, hasAgentMemberGrant };
+}
+
 /**
  * Perimeter ingress authorization (GAP-090, A1, A2).
  * When an interaction originates from an external surface (Discord, Slack, Teams, WebUI, CLI),
@@ -495,14 +584,7 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
 
   // E12: the roles this person holds on this agent, from their link. A person who holds one may reach this agent (and no
   // other): that is the derived role `agent-member`. `Owner` is never assigned; it comes from ownership below.
-  const linkAgentRoles =
-    link.agentRoles &&
-    Object.prototype.hasOwnProperty.call(link.agentRoles, agentId) &&
-    Array.isArray(link.agentRoles[agentId])
-      ? link.agentRoles[agentId]
-          .filter((r): r is string => typeof r === 'string' && r.trim() !== '' && r.trim().toLowerCase() !== 'owner')
-          .map((r) => r.trim())
-      : [];
+  const linkAgentRoles = linkRolesForAgent(link.agentRoles, agentId);
 
   const auth = authorize({
     principal,
@@ -528,40 +610,15 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
     };
   }
 
-  const agentGrants = (req.grants ?? []).filter(
-    (eg) => eg.grant.scope.kind === 'agent' && eg.grant.scope.id.toLowerCase() === agentId.toLowerCase(),
-  );
-  const effectiveKind =
-    req.agentKind ?? (agentGrants.some((eg) => eg.grant.role === 'accountable-lead') ? 'team' : 'personal');
-  const hasActiveGrantOwner =
-    effectiveKind === 'personal' &&
-    agentGrants.some((eg) => !eg.readOnly && eg.source === 'direct' && eg.grant.role === 'content-owner');
-  const suppressLegacyOwner = effectiveKind === 'team' || req.grants !== undefined;
-
-  const isOwner =
-    isExplicitOwner ||
-    hasActiveGrantOwner ||
-    (!suppressLegacyOwner && owners.some((o) => o.toLowerCase() === actor.toLowerCase()));
-  const stripSubrolePrefix = (r: string): string =>
-    r.toLowerCase().startsWith('subrole:') ? r.slice('subrole:'.length) : r;
-  const grantRoleLabels = agentGrants
-    .filter(
-      (eg) =>
-        !eg.readOnly &&
-        eg.grant.role !== 'content-owner' &&
-        eg.grant.role !== 'accountable-lead' &&
-        eg.grant.role !== 'member' &&
-        eg.grant.role !== 'agent-member' &&
-        eg.grant.role !== 'owner',
-    )
-    .map((eg) => stripSubrolePrefix(eg.grant.role))
-    .filter((r) => r.trim() !== '' && r.trim().toLowerCase() !== 'owner');
-  const mergedMemberRoles = [...new Set([...linkAgentRoles, ...grantRoleLabels])];
-  const effectiveAgentRoles = callerAgentRoles({
-    team: effectiveKind === 'team',
-    isOwner,
-    base: mergedMemberRoles,
-    agentGrants,
+  const membership = resolveLinkAgentMembership({
+    actor,
+    agentId,
+    agentKind: req.agentKind,
+    owners,
+    explicitOwner: req.explicitOwner,
+    principals: req.principals,
+    grants: req.grants,
+    linkAgentRoles: link.agentRoles,
   });
 
   const grantFleetRoles = (req.grants ?? [])
@@ -569,21 +626,18 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
     .map((eg) => eg.grant.role as Role);
   const allFleetRoles = [...new Set([...resolvedRoles, ...grantFleetRoles])];
 
-  const hasAgentMemberGrant =
-    mergedMemberRoles.length > 0 || agentGrants.some((eg) => !eg.readOnly && eg.grant.role !== 'content-owner');
-
   // Determine the primary role that actually satisfied the privilege
   let satisfyingRole: Role | 'agent-owner' | 'agent-member';
   if (allFleetRoles.includes('admin')) {
     satisfyingRole = 'admin';
-  } else if (isOwner) {
+  } else if (membership.isOwner) {
     satisfyingRole = 'agent-owner';
   } else {
     // Find the granted role that holds the required privilege (e.g. ['viewer', 'operator'] -> 'operator')
     // A person admitted only by an agent role or agent grant satisfied the privilege as an agent-member.
     satisfyingRole =
       allFleetRoles.find((r) => ROLE_PRIVILEGES[r]?.includes(privilege)) ??
-      (hasAgentMemberGrant ? 'agent-member' : (allFleetRoles[0] ?? 'operator'));
+      (membership.hasAgentMemberGrant ? 'agent-member' : (allFleetRoles[0] ?? 'operator'));
   }
 
   // Report faithfully: link's explicitly granted roles, or admin if derived from email, or empty array if un-roled
@@ -597,27 +651,15 @@ export function authorizeIngress(req: IngressAuthorizeRequest): IngressAuthorize
       ? [...new Set([...baseFaithfulRoles, ...grantFleetRoles])]
       : [...baseFaithfulRoles];
 
-  let callerActor = actor;
-  if (actor.startsWith('cloudflare:') || actor.startsWith('oidc:')) {
-    const directUserSubjects = new Set(
-      (req.grants ?? [])
-        .filter((eg) => eg.source === 'direct' && isValidUserPrincipalId(eg.grant.subject))
-        .map((eg) => eg.grant.subject.toLowerCase()),
-    );
-    if (directUserSubjects.size === 1) {
-      callerActor = directUserSubjects.values().next().value as string;
-    }
-  }
-
   return {
     allowed: true,
     caller: {
-      actor: callerActor,
+      actor: membership.actor,
       name: link.name,
       role: satisfyingRole,
       roles: faithfulRoles,
-      agentRoles: effectiveAgentRoles,
-      isOwner,
+      agentRoles: membership.agentRoles,
+      isOwner: membership.isOwner,
       provider: requestedBy.provider,
       id: requestedBy.id,
     },

@@ -17,6 +17,7 @@ export type {
   IdentityProvider,
   IngressAuthorizeRequest,
   IngressAuthorizeResult,
+  LinkAgentMembershipResult,
   PrincipalNameMatch,
   PrincipalNameResolution,
 } from './identity.js';
@@ -31,6 +32,7 @@ export {
   directCaller,
   explicitOwnerMatches,
   isProvider,
+  linkRolesForAgent,
   matchPrincipalsByDisplayName,
   normalizeActorToPrincipal,
   normalizeGroupMembersToPrincipals,
@@ -38,6 +40,7 @@ export {
   normalizeLegacyActor,
   normalizeOwnersToPrincipals,
   parseActor,
+  resolveLinkAgentMembership,
   sanitizeAgentRoles,
 } from './identity.js';
 export type {
