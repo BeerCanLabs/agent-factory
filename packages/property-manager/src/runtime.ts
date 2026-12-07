@@ -24,6 +24,9 @@ export type Runtime = {
   start(agent: AgentRecord, secrets: Record<string, string>, ctx: RunContext): Promise<{ handle?: string }>;
   stop(agent: AgentRecord, handle?: string): Promise<number | null>;
   running(id: string): boolean;
+  /** True when every task is its own compute (stopped by handle), so a second run of one agent can start beside a busy
+   * one. The activation check relies on it (#759); local and Docker runtimes are keyed by agent and leave it unset. */
+  concurrentRuns?: boolean;
   deliver(agent: AgentRecord, payload: unknown): Promise<void>;
   /** Present when tasks outlive the control plane, so runs can be reconciled after a restart. */
   status?(handle: string): Promise<TaskStatus>;
