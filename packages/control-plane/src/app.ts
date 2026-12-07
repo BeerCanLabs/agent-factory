@@ -2418,13 +2418,15 @@ function resolveAudienceParticipants(
   provider: string | undefined,
   rawIds: unknown[],
 ): { participants: TurnAudienceParticipant[]; complete: boolean } {
-  const uniqueIds = [
+  const allUniqueIds = [
     ...new Set(
       rawIds
         .filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.trim().length <= 128)
         .map((x) => x.trim()),
     ),
-  ].slice(0, MAX_AUDIENCE_PARTICIPANTS);
+  ];
+  const truncated = allUniqueIds.length > MAX_AUDIENCE_PARTICIPANTS;
+  const uniqueIds = allUniqueIds.slice(0, MAX_AUDIENCE_PARTICIPANTS);
   if (!provider || provider === 'unknown' || !state.identityLinks) {
     return { participants: [{ actor: 'unlinked', agentRoles: [] }], complete: false };
   }
@@ -2434,7 +2436,7 @@ function resolveAudienceParticipants(
   const selfActor = `agent:${agentId.toLowerCase()}`;
   const seenActors = new Map<string, Set<string>>();
   let hasUnlinked = false;
-  let allResolved = true;
+  let allResolved = !truncated;
 
   for (const extId of uniqueIds) {
     const link = state.identityLinks.resolveLink(provider, extId);

@@ -1080,7 +1080,10 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       const g = ev.tags.find((t) => t[0] === 'd' && typeof t[1] === 'string')?.[1];
       if (!g || !groups.has(g)) return;
       const prev = roomRosters.get(g);
-      if (prev && ev.created_at < prev.createdAt) return;
+      if (prev) {
+        if (prev.issuerPubkey && prev.issuerPubkey !== issuerPk) return;
+        if (ev.created_at < prev.createdAt) return;
+      }
       const publicOpen =
         ev.tags.some((t) => t[0] === 'public' || t[0] === 'open') && !ev.tags.some((t) => t[0] === 'private');
       if (prev) {
