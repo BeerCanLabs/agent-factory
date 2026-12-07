@@ -776,7 +776,8 @@ export async function finishRun(
       }
     }
 
-    if (agent && (state.runtime.running(agent.id) || done.taskHandle)) {
+    const hasOtherRunning = state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.runId !== runId && r.state !== 'QUEUED');
+    if (agent && (done.taskHandle || (!hasOtherRunning && state.runtime.running(agent.id)))) {
       try {
         await state.runtime.stop(agent, done.taskHandle);
       } catch (err) {

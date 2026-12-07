@@ -702,4 +702,21 @@ describe('activation check beside a busy agent (#759)', () => {
     const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
     assert.equal((smoke.body as { state: string }).state, 'QUEUED');
   });
+
+  it('does not call runtime.stop(agent, undefined) and kill the busy agent when a concurrent check fails before getting a handle', async () => {
+    const { state, stopped } = setup(true);
+    const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const ownId = (own.body as { runId: string }).runId;
+
+    const origStart = state.runtime.start;
+    state.runtime.start = async () => {
+      throw new Error('simulated RunTask failure');
+    };
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    state.runtime.start = origStart;
+
+    assert.equal((smoke.body as { state: string }).state, 'FAILED');
+    assert.deepEqual(stopped, [], 'must not stop the busy agent\'s own task when the smoke run has no handle');
+    assert.equal(state.runs.get(ownId)?.state, 'WORKING');
+  });
 });
