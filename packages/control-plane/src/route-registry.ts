@@ -3443,7 +3443,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     operationId: "run_skill_builder",
     method: "POST",
     pattern: "/api/v1/runs/:id/skill-builder",
-    summary: "Skill builder catalog, package admission, attach, and system proposal (run token)",
+    summary: "Skill builder catalog, package admission, attach, system proposal, and egress docs discovery (run token)",
     staff: "registrar",
     mcpExposure: "internal",
     exception: "run-token",

@@ -30,3 +30,4 @@ compute:
 egress:
   routes:
     - models
+    - skill-docs
