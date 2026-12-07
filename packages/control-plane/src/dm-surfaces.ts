@@ -9,15 +9,26 @@
  * first reachable surface in registry order.
  */
 import type http from 'node:http';
-import { buzzNpub, normalizeBuzzPubkey } from '@beercanlabs/factory-bouncer';
+import {
+  buzzNpub,
+  normalizeActorToPrincipal,
+  normalizeBuzzPubkey,
+  PrincipalStoreUnavailableError,
+  type PreferredDm,
+  type PrincipalRecord,
+} from '@beercanlabs/factory-bouncer';
 import { isStrictlyPrivate, type DmConversationParticipants, type DmErrorCode, type SurfaceCapabilities } from '@beercanlabs/factory-contract';
+import { payloadHash } from '@beercanlabs/factory-ledger';
 import { authenticateRun, bearerOf, json, readJson, type FactoryState } from './app.js';
 import { discordSecretNames } from './discord-app-setup.js';
 import { readSecret } from './app-setup-providers.js';
 import { consoleAliasesFor, consoleDmStoreOf, prepareOutgoingAgentText } from './console-dm.js';
-import { ownerContactsFor } from './owner-contacts.js';
+import { ownerContactsFor, resolvePrincipalRecord } from './owner-contacts.js';
+
+export { resolvePrincipalRecord };
 
 export const DM_CONTENT_MAX = 32_000;
+const SCHEDULED_TRIGGERS = new Set(['schedule', 'cron', 'queue', 'helper-run-ended']);
 
 export class DmError extends Error {
   constructor(readonly code: DmErrorCode, readonly status = 400) {
@@ -51,13 +62,22 @@ export class DmSurfaceRegistry {
   get(id: string): DmSurfaceAdapter | undefined {
     return this.adapters.get(id);
   }
-  /** Only surfaces that declare `private_dm: true` and can deliver. */
+  /** Only surfaces that declare `private_dm: true`, are non-joinable, and can deliver. */
   dmCapable(): DmSurfaceAdapter[] {
-    return [...this.adapters.values()].filter((a) => a.capabilities?.private_dm === true && typeof a.deliverDm === 'function');
+    return [...this.adapters.values()].filter(
+      (a) => a.capabilities?.private_dm === true && a.capabilities?.joinable !== true && typeof a.deliverDm === 'function',
+    );
   }
-  /** The DM-capable surfaces this person can be reached on. */
-  reachableFor(state: FactoryState, actor: string): DmSurfaceAdapter[] {
-    return this.dmCapable().filter((a) => a.reachable(state, actor));
+  /** The DM-capable, strictly private surfaces this person can be reached on. */
+  reachableFor(state: FactoryState, actor: string, agentId?: string): DmSurfaceAdapter[] {
+    return this.dmCapable().filter((a) => {
+      if (!a.reachable(state, actor)) return false;
+      if (agentId && a.conversationOf) {
+        const participants = a.conversationOf(actor, agentId, { state });
+        if (participants && !isStrictlyPrivate(participants, actor, agentId)) return false;
+      }
+      return true;
+    });
   }
 }
 
@@ -192,6 +212,72 @@ export function resolveDmRecipient(state: FactoryState, run: { agentId: string; 
 
 const refused = (res: http.ServerResponse, status: number, error: string): true => (json(res, status, { error }), true);
 
+function resolvedPreferredDm(state: FactoryState, actor: string): PreferredDm | null {
+  const rec = resolvePrincipalRecord(state, actor);
+  if (rec?.preferredDm) return rec.preferredDm;
+  const hook = state.preferredDmOf?.(actor);
+  return typeof hook === 'string' && hook.trim()
+    ? { surface: hook.trim(), setAt: '', setVia: 'override' }
+    : null;
+}
+
+export type PreferredDmSummary = {
+  actor: string;
+  stored: PreferredDm | null;
+  default: string;
+  effective: string;
+  available: string[];
+  storedReachable?: boolean;
+};
+
+/** #778: compute stored, default, effective, and currently available strictly-private DM surfaces for a person. */
+export function preferredDmForActor(state: FactoryState, actor: string, agentId?: string): PreferredDmSummary {
+  const registry = dmRegistry(state);
+  const rec = resolvePrincipalRecord(state, actor);
+  const stored = resolvedPreferredDm(state, actor);
+  const available = registry.reachableFor(state, actor, agentId).map((a) => a.id);
+  const defaultSurface = available[0] ?? 'none';
+  const effective = stored ? stored.surface : defaultSurface;
+  return {
+    actor: rec?.id ?? actor,
+    stored,
+    default: defaultSurface,
+    effective,
+    available,
+    ...(stored ? { storedReachable: available.includes(stored.surface) } : {}),
+  };
+}
+
+function isScheduledRun(run: { trigger?: string; input?: unknown; caller?: { source?: string } }): boolean {
+  if (run.trigger && SCHEDULED_TRIGGERS.has(run.trigger)) return true;
+  if (run.caller?.source === 'schedule' || run.caller?.source === 'cron') return true;
+  if (run.input && typeof run.input === 'object') {
+    const inp = run.input as { kind?: unknown; schedule?: unknown; source?: unknown };
+    if (inp.kind === 'schedule' || inp.source === 'schedule' || inp.source === 'cron' || Boolean(inp.schedule)) return true;
+  }
+  return false;
+}
+
+function isOwnerOfAgent(state: FactoryState, agentId: string, actor: string): boolean {
+  const callerAliases = consoleAliasesFor(actor, state.principals);
+  const canonCaller = state.principals ? normalizeActorToPrincipal(actor, state.principals).toLowerCase() : actor.toLowerCase();
+  return ownerContactsFor(state, agentId).some((o) => {
+    const ownerAliases = consoleAliasesFor(o.actor, state.principals);
+    if ([...ownerAliases].some((x) => callerAliases.has(x))) return true;
+    return Boolean(state.principals && normalizeActorToPrincipal(o.actor, state.principals).toLowerCase() === canonCaller);
+  });
+}
+
+function setViaForRun(run: { trigger?: string; caller?: { provider?: string }; input?: unknown }): string {
+  if (run.input && typeof run.input === 'object') {
+    const ch = (run.input as { replyTo?: { channel?: unknown } }).replyTo?.channel;
+    if (typeof ch === 'string' && ch.trim()) return ch.trim().slice(0, 64);
+  }
+  if (typeof run.caller?.provider === 'string' && run.caller.provider.trim()) return run.caller.provider.trim().slice(0, 64);
+  if (typeof run.trigger === 'string' && run.trigger.trim()) return run.trigger.trim().slice(0, 64);
+  return 'conversation';
+}
+
 export async function handleRunDm(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
   const send = path.match(/^\/api\/v1\/runs\/([^/]+)\/dm$/);
   if (send && req.method === 'POST') {
@@ -208,7 +294,113 @@ export async function handleRunDm(state: FactoryState, req: http.IncomingMessage
     await runBuzzDmTarget(state, req, res, buzzTarget[1]);
     return true;
   }
+  const pref = path.match(/^\/api\/v1\/runs\/([^/]+)\/preferred-dm$/);
+  if (pref && req.method === 'GET') {
+    await getRunPreferredDm(state, req, res, pref[1]);
+    return true;
+  }
+  if (pref && req.method === 'PUT') {
+    await setRunPreferredDm(state, req, res, pref[1]);
+    return true;
+  }
   return false;
+}
+
+async function getRunPreferredDm(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, runIdOf: string): Promise<boolean> {
+  const run = await authenticateRun(req, res, state, runIdOf);
+  if (!run) return true;
+  if (run.trigger === 'smoke' || run.parentRunId) return refused(res, 403, 'recipient_not_allowed');
+  const to = new URL(req.url ?? '', 'http://x').searchParams.get('to') ?? undefined;
+  try {
+    const actor = resolveDmRecipient(state, run, to);
+    return json(res, 200, preferredDmForActor(state, actor, run.agentId)), true;
+  } catch (err) {
+    if (err instanceof DmError) return refused(res, err.status, err.code);
+    if (err instanceof PrincipalStoreUnavailableError) return refused(res, 503, err.code);
+    throw err;
+  }
+}
+
+async function setRunPreferredDm(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, runIdOf: string): Promise<boolean> {
+  const run = await authenticateRun(req, res, state, runIdOf);
+  if (!run) return true;
+  if (run.trigger === 'smoke' || run.parentRunId) return refused(res, 403, 'recipient_not_allowed');
+  // #778 AC 9: scheduled runs, system callers, and non-owners can never change preferred DM.
+  if (isScheduledRun(run)) return refused(res, 403, 'scheduled_run_forbidden');
+  const rawCaller = run.caller?.actor?.trim();
+  if (
+    !rawCaller ||
+    rawCaller === 'system' ||
+    rawCaller === 'unlinked' ||
+    rawCaller.startsWith('service:') ||
+    rawCaller.startsWith('agent:') ||
+    rawCaller.startsWith('oidc-unverified:')
+  ) {
+    return refused(res, 403, 'caller_not_allowed');
+  }
+  if (!isOwnerOfAgent(state, run.agentId, rawCaller)) {
+    return refused(res, 403, 'owner_required');
+  }
+  if (!state.principals || ('healthy' in state.principals && !state.principals.healthy)) {
+    return refused(res, 503, 'principal_store_unavailable');
+  }
+  let principal: PrincipalRecord | undefined;
+  try {
+    principal = resolvePrincipalRecord(state, rawCaller);
+  } catch (err) {
+    if (err instanceof PrincipalStoreUnavailableError) return refused(res, 503, err.code);
+    throw err;
+  }
+  if (!principal) return refused(res, 404, 'principal_not_found');
+
+  const body = (await readJson(req)) as Record<string, unknown>;
+  // #778 AC 2: saves for the verified caller only; no person parameter is permitted.
+  if (
+    body.to !== undefined ||
+    body.actor !== undefined ||
+    body.person !== undefined ||
+    body.principalId !== undefined ||
+    body.user !== undefined
+  ) {
+    return refused(res, 400, 'person_parameter_forbidden');
+  }
+
+  const registry = dmRegistry(state);
+  const available = registry.reachableFor(state, rawCaller, run.agentId).map((a) => a.id);
+  const rawSurface = typeof body.surface === 'string' ? body.surface.trim() : '';
+  const adapter = rawSurface ? (registry.get(rawSurface) ?? registry.get(rawSurface.toLowerCase())) : undefined;
+  if (
+    !adapter ||
+    adapter.capabilities?.private_dm !== true ||
+    adapter.capabilities?.joinable === true ||
+    typeof adapter.deliverDm !== 'function'
+  ) {
+    return json(res, 400, { error: 'surface_not_private', available }), true;
+  }
+  const participants = adapter.conversationOf?.(rawCaller, run.agentId, { state });
+  if (participants && !isStrictlyPrivate(participants, rawCaller, run.agentId)) {
+    return json(res, 409, { error: 'conversation_not_private', available }), true;
+  }
+  if (!adapter.reachable(state, rawCaller)) {
+    return json(res, 400, { error: 'surface_not_linked', available }), true;
+  }
+
+  const updated = await state.principals.setPreferredDm(principal.id, { surface: adapter.id, setVia: setViaForRun(run) }, rawCaller);
+  state.ledger.append({
+    timestamp: updated.after.setAt,
+    agentId: run.agentId,
+    runId: run.runId,
+    ...(run.trigger ? { trigger: run.trigger } : {}),
+    type: 'action',
+    action: 'PREFERRED_DM_SET',
+    actor: rawCaller,
+    principalId: principal.id,
+    surface: updated.after.surface,
+    provider: updated.after.setVia,
+    payloadSha256: payloadHash({ principalId: principal.id, surface: updated.after.surface, setVia: updated.after.setVia }),
+  });
+
+  return json(res, 200, { ok: true, ...preferredDmForActor(state, rawCaller, run.agentId) }), true;
 }
 
 async function runBuzzDmTarget(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, runIdOf: string): Promise<boolean> {
@@ -239,7 +431,7 @@ async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.S
     if (!isSend) {
       const to = new URL(req.url ?? '', 'http://x').searchParams.get('to') ?? undefined;
       const actor = resolveDmRecipient(state, run, to);
-      return json(res, 200, { actor, surfaces: registry.reachableFor(state, actor).map((a) => ({ surface: a.id, private_dm: true })) }), true;
+      return json(res, 200, { actor, surfaces: registry.reachableFor(state, actor, run.agentId).map((a) => ({ surface: a.id, private_dm: true })) }), true;
     }
     const body = (await readJson(req)) as { surface?: unknown; content?: unknown; to?: unknown; handoffRetry?: unknown };
     if (typeof body.content !== 'string' || !body.content.trim() || body.content.length > DM_CONTENT_MAX) {
@@ -253,21 +445,35 @@ async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.S
       if (body.surface !== undefined && body.surface !== null && body.surface !== '') {
         if (typeof body.surface !== 'string') throw new DmError('surface_not_private');
         adapter = registry.get(body.surface);
-        // Not declared, or declared false: refused, whatever the surface is.
-        if (!adapter || adapter.capabilities?.private_dm !== true || typeof adapter.deliverDm !== 'function') throw new DmError('surface_not_private');
+        // Not declared, declared false, or joinable: refused, whatever the surface is.
+        if (
+          !adapter ||
+          adapter.capabilities?.private_dm !== true ||
+          adapter.capabilities?.joinable === true ||
+          typeof adapter.deliverDm !== 'function'
+        ) {
+          throw new DmError('surface_not_private');
+        }
         if (!adapter.reachable(state, actor)) throw new DmError('surface_not_linked');
       } else {
-        const preferred = state.preferredDmOf?.(actor);
+        const preferred = resolvedPreferredDm(state, actor)?.surface;
         if (typeof preferred === 'string' && preferred.trim()) {
           const prefId = preferred.trim();
           attemptedSurface ??= prefId;
           const pref = registry.get(prefId);
-          // #772 AC4: when a preferred surface is set, do not silently fall back to another channel if unreachable/unprivate.
-          if (!pref || pref.capabilities?.private_dm !== true || typeof pref.deliverDm !== 'function') throw new DmError('surface_not_private');
+          // #772 AC4 / #778: when a preferred surface is set, do not silently fall back to another channel if unreachable/unprivate.
+          if (
+            !pref ||
+            pref.capabilities?.private_dm !== true ||
+            pref.capabilities?.joinable === true ||
+            typeof pref.deliverDm !== 'function'
+          ) {
+            throw new DmError('surface_not_private');
+          }
           if (!pref.reachable(state, actor)) throw new DmError('surface_not_linked');
           adapter = pref;
         } else {
-          adapter = registry.reachableFor(state, actor)[0];
+          adapter = registry.reachableFor(state, actor, run.agentId)[0];
           if (!adapter) throw new DmError('no_dm_surface');
         }
       }

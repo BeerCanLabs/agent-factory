@@ -33,6 +33,22 @@ class FakeFactory:
         self.mailbox: list[dict] = []
         self.wake_answer = lambda agent, body: (201, {"runId": f"woken-{agent}", "agentId": agent, "state": "QUEUED"})
         self.dm_answer = lambda body: (200, {"ok": True, "delivered": body.get("surface") or "discord"})
+        self.dm_surfaces_answer = lambda: (200, {"surfaces": [{"surface": "discord", "private_dm": True}, {"surface": "console", "private_dm": True}]})
+        self.preferred_dm_get_answer = lambda: (
+            200,
+            {"actor": "user:dale", "stored": None, "default": "discord", "effective": "discord", "available": ["discord", "console"]},
+        )
+        self.preferred_dm_put_answer = lambda body: (
+            200,
+            {
+                "ok": True,
+                "actor": "user:dale",
+                "stored": {"surface": body.get("surface"), "setAt": "2026-12-07T00:00:00Z", "setVia": "console"},
+                "default": "discord",
+                "effective": body.get("surface"),
+                "available": ["discord", "buzz", "console"],
+            },
+        )
         self.privacy_request_answer = lambda body: (202, {"approvalId": "app-priv-1", "state": "pending", "expiresAt": "2027-01-01T00:00:00.000Z"})
         self.privacy_settings_answer = lambda: (200, {"agentId": "donna", **(self.config.get("privacySettings") or {"unprotectedSources": [], "privilegedSharing": []}), "pending": []})
         outer = self
@@ -54,7 +70,7 @@ class FakeFactory:
                 return json.loads(self.rfile.read(n)) if n else None
 
             def _route(self, method):
-                body = self._body() if method == "POST" else None
+                body = self._body() if method in ("POST", "PUT") else None
                 path = urlparse(self.path).path
                 auth = self.headers.get("authorization", "")
                 outer.requests.append((method, path, body, auth))
@@ -89,6 +105,12 @@ class FakeFactory:
                     return self._send(*outer.wake_answer(path.rsplit("/", 1)[1], body))
                 if path == f"/api/v1/runs/{RUN}/dm" and method == "POST":
                     return self._send(*outer.dm_answer(body or {}))
+                if path == f"/api/v1/runs/{RUN}/dm-surfaces" and method == "GET":
+                    return self._send(*outer.dm_surfaces_answer())
+                if path == f"/api/v1/runs/{RUN}/preferred-dm" and method == "GET":
+                    return self._send(*outer.preferred_dm_get_answer())
+                if path == f"/api/v1/runs/{RUN}/preferred-dm" and method == "PUT":
+                    return self._send(*outer.preferred_dm_put_answer(body or {}))
                 if path == f"/api/v1/runs/{RUN}/privacy-requests" and method == "POST":
                     return self._send(*outer.privacy_request_answer(body or {}))
                 if path == f"/api/v1/runs/{RUN}/privacy-settings" and method == "GET":
@@ -100,6 +122,9 @@ class FakeFactory:
 
             def do_POST(self):
                 self._route("POST")
+
+            def do_PUT(self):
+                self._route("PUT")
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -2395,6 +2420,181 @@ class TestPersonalAssistantDmHandoff(Base):
         self.assertIn("NYC 52F sunny", buzz_msg)
         self.assertIn("I'll DM you the details on Buzz.", buzz_msg)
         self.assertNotIn("PRIVATE_TAX_RECEIPT_991", buzz_msg)
+
+
+class TestPersonalAssistantPreferredDm(Base):
+    """#778 AC3, AC4, AC8, AC9: personal-assistant agents save, confirm, query, and handle new private_dm surfaces."""
+
+    def test_ac3_ac4_save_confirm_from_factory_and_query_unset_then_saved(self):
+        cfg = TestPersonalAssistantGroupPrivacy._donna_config(self)
+        stored: dict[str, dict] = {}
+        available = ["discord", "buzz", "console"]
+
+        def get_pref():
+            rec = stored.get("user:dale")
+            return (
+                200,
+                {
+                    "actor": "user:dale",
+                    "stored": rec,
+                    "default": "discord",
+                    "effective": rec["surface"] if rec else "discord",
+                    "available": available,
+                },
+            )
+
+        def put_pref(body):
+            surf = str(body.get("surface") or "").strip().lower()
+            # Pretend factory canonicalized or returned authoritative stored surface.
+            rec = {"surface": surf, "setAt": "2026-12-07T00:00:00Z", "setVia": "console"}
+            stored["user:dale"] = rec
+            return (200, {"ok": True, "actor": "user:dale", "stored": rec, "default": "discord", "effective": surf, "available": available})
+
+        # 1. AC4 when unset -> says "you haven't picked one" and the factory default
+        def query_unset_model(messages, tools):
+            names = [t["function"]["name"] for t in (tools or [])]
+            self.assertIn("get_preferred_dm", names)
+            self.assertIn("set_preferred_dm", names)
+            if not any(m["role"] == "tool" for m in messages):
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "q1", "type": "function", "function": {"name": "get_preferred_dm", "arguments": "{}"}}]}
+            tool_out = json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])
+            self.assertIsNone(tool_out["stored"])
+            self.assertIn("you haven't picked one", tool_out["summary"])
+            return {"role": "assistant", "content": tool_out["summary"]}
+
+        fake_q1 = FakeFactory(cfg, [turn("where do you DM me?", actor="user:dale")], query_unset_model)
+        fake_q1.preferred_dm_get_answer = get_pref
+        fake_q1.preferred_dm_put_answer = put_pref
+        self.fakes.append(fake_q1)
+        self.assertEqual(loop.main(Factory(fake_q1.env())), 0)
+        reply_q1 = [r for r in fake_q1.requests if r[1].endswith("/reply")][0][2]["content"]
+        self.assertIn("you haven't picked one", reply_q1)
+        self.assertIn("discord", reply_q1.lower())
+
+        # 2. AC3 "DM me on Buzz" -> saves without a person argument, reads back factory confirmation (not guessed)
+        def set_buzz_model(messages, tools):
+            set_tool = [t["function"] for t in (tools or []) if t["function"]["name"] == "set_preferred_dm"][0]
+            self.assertEqual(list(set_tool["parameters"]["properties"].keys()), ["surface"])
+            if not any(m["role"] == "tool" for m in messages):
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "s1", "type": "function", "function": {"name": "set_preferred_dm", "arguments": json.dumps({"surface": "buzz"})}}]}
+            tool_out = json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])
+            self.assertTrue(tool_out["ok"])
+            self.assertEqual(tool_out["surface"], "buzz")
+            return {"role": "assistant", "content": tool_out["summary"]}
+
+        fake_s = FakeFactory(cfg, [turn("DM me on Buzz", actor="user:dale")], set_buzz_model)
+        fake_s.preferred_dm_get_answer = get_pref
+        fake_s.preferred_dm_put_answer = put_pref
+        self.fakes.append(fake_s)
+        self.assertEqual(loop.main(Factory(fake_s.env())), 0)
+        self.assertEqual(stored["user:dale"]["surface"], "buzz")
+        reply_s = [r for r in fake_s.requests if r[1].endswith("/reply")][0][2]["content"]
+        self.assertIn("Saved:", reply_s)
+        self.assertIn("Buzz", reply_s)
+
+        # 3. AC4 once saved -> reads back stored `buzz`
+        def query_set_model(messages, tools):
+            if not any(m["role"] == "tool" for m in messages):
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "q2", "type": "function", "function": {"name": "get_preferred_dm", "arguments": "{}"}}]}
+            tool_out = json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])
+            self.assertEqual(tool_out["stored"]["surface"], "buzz")
+            return {"role": "assistant", "content": tool_out["summary"]}
+
+        fake_q2 = FakeFactory(cfg, [turn("where do you DM me?", actor="user:dale")], query_set_model)
+        fake_q2.preferred_dm_get_answer = get_pref
+        fake_q2.preferred_dm_put_answer = put_pref
+        self.fakes.append(fake_q2)
+        self.assertEqual(loop.main(Factory(fake_q2.env())), 0)
+        reply_q2 = [r for r in fake_q2.requests if r[1].endswith("/reply")][0][2]["content"]
+        self.assertIn("Buzz", reply_q2)
+
+    def test_ac8_new_fake_sms_surface_usable_and_refused_surface_lists_dm_surfaces(self):
+        cfg = TestPersonalAssistantGroupPrivacy._donna_config(self)
+        available = ["discord", "console", "fake-sms"]
+        saved: list[str] = []
+
+        def put_pref(body):
+            surf = str(body.get("surface") or "").strip().lower()
+            if surf not in available:
+                # Explicitly omit `available` in error body on purpose so runtime reads #783 /dm-surfaces fallback.
+                return (400, {"error": "surface_not_private"})
+            saved.append(surf)
+            rec = {"surface": surf, "setAt": "2026-12-07T00:00:00Z", "setVia": "console"}
+            return (200, {"ok": True, "actor": "user:dale", "stored": rec, "default": "discord", "effective": surf, "available": available})
+
+        # Unprivate surface (`matrix`): nothing saved, lists available DM surfaces from #783 including `fake-sms`
+        def ask_matrix(messages, tools):
+            if not any(m["role"] == "tool" for m in messages):
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "m1", "type": "function", "function": {"name": "set_preferred_dm", "arguments": json.dumps({"surface": "matrix"})}}]}
+            tool_out = json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])
+            self.assertFalse(tool_out["ok"])
+            self.assertEqual(tool_out["error"], "surface_not_private")
+            self.assertEqual(tool_out["available"], ["discord", "console", "fake-sms"])
+            return {"role": "assistant", "content": tool_out["message"]}
+
+        fake_bad = FakeFactory(cfg, [turn("DM me on matrix", actor="user:dale")], ask_matrix)
+        fake_bad.dm_surfaces_answer = lambda: (
+            200,
+            {
+                "surfaces": [
+                    {"surface": "discord", "private_dm": True},
+                    {"surface": "console", "private_dm": True},
+                    {"surface": "fake-sms", "private_dm": True},
+                ]
+            },
+        )
+        fake_bad.preferred_dm_put_answer = put_pref
+        self.fakes.append(fake_bad)
+        self.assertEqual(loop.main(Factory(fake_bad.env())), 0)
+        self.assertEqual(saved, [])
+        self.assertTrue(any(r[1].endswith("/dm-surfaces") for r in fake_bad.requests))
+        bad_reply = [r for r in fake_bad.requests if r[1].endswith("/reply")][0][2]["content"]
+        self.assertIn("fake-sms", bad_reply)
+
+        # User picks newly declared `fake-sms` -> saves cleanly with zero changes to runtime code
+        def pick_sms(messages, tools):
+            if not any(m["role"] == "tool" for m in messages):
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "m2", "type": "function", "function": {"name": "set_preferred_dm", "arguments": json.dumps({"surface": "fake-sms"})}}]}
+            tool_out = json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])
+            return {"role": "assistant", "content": tool_out["summary"]}
+
+        fake_sms = FakeFactory(cfg, [turn("DM me on fake-sms", actor="user:dale")], pick_sms)
+        fake_sms.preferred_dm_put_answer = put_pref
+        self.fakes.append(fake_sms)
+        self.assertEqual(loop.main(Factory(fake_sms.env())), 0)
+        self.assertEqual(saved, ["fake-sms"])
+        self.assertIn("fake-sms", [r for r in fake_sms.requests if r[1].endswith("/reply")][0][2]["content"])
+
+    def test_ac9_non_owner_system_scheduled_and_purpose_built_cannot_set_preferred_dm(self):
+        cfg = TestPersonalAssistantGroupPrivacy._donna_config(self)
+
+        # Non-owner, system, and scheduled turns do NOT offer `set_preferred_dm`, and forced calls refuse locally without PUTting.
+        for label, payload in [
+            ("non-owner", turn("DM me on buzz", actor="user:alice")),
+            ("system", {"message": "change pref", "caller": {"actor": "system"}, "turnId": "t1", "replyTo": {"channel": "console"}}),
+            ("scheduled", {"source": "schedule", "message": "cron tick", "caller": {"actor": "user:dale", "source": "schedule"}}),
+        ]:
+            seen_tools: list[str] = []
+
+            def forced_model(messages, tools):
+                seen_tools[:] = [t["function"]["name"] for t in (tools or [])]
+                if not any(m["role"] == "tool" for m in messages):
+                    return {"role": "assistant", "content": "", "tool_calls": [{"id": "f1", "type": "function", "function": {"name": "set_preferred_dm", "arguments": json.dumps({"surface": "buzz"})}}]}
+                tool_out = json.loads([m["content"] for m in messages if m["role"] == "tool"][-1])
+                self.assertFalse(tool_out["ok"], label)
+                return {"role": "assistant", "content": "Refused."}
+
+            code, fake, _ = self.wake(cfg, [payload], forced_model)
+            self.assertEqual(code, 0, label)
+            self.assertNotIn("set_preferred_dm", seen_tools, label)
+            self.assertEqual([r for r in fake.requests if r[1].endswith("/preferred-dm") and r[0] == "PUT"], [], label)
+
+        # Purpose-built agents never get preferred_dm tools at all.
+        pb_cfg = {"soul": "Purpose built.", "memory": {"archetype": "purpose-built"}, "owners": ["user:dale"], "skills": []}
+        pb_seen: list[str] = []
+        self.wake(pb_cfg, [turn("hi", actor="user:dale")], lambda m, t: pb_seen.extend(x["function"]["name"] for x in (t or [])) or {"role": "assistant", "content": "ok"})
+        self.assertNotIn("set_preferred_dm", pb_seen)
+        self.assertNotIn("get_preferred_dm", pb_seen)
 
 
 class TestPrivacySettingsListTool(unittest.TestCase):

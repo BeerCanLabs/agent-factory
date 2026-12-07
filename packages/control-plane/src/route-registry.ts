@@ -1514,6 +1514,10 @@ const RunConsoleDmBodySchema: JsonSchemaObject = jsonSchema.object({
   to: jsonSchema.string({ description: 'Recipient actor: only the verified caller or the agent owner' }),
 }, { required: ['content'] });
 
+const RunPreferredDmBodySchema: JsonSchemaObject = jsonSchema.object({
+  surface: jsonSchema.string({ description: 'A reachable strictly-1:1 private DM surface id' }),
+}, { required: ['surface'] });
+
 const RunRoleRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
   roles: jsonSchema.array(jsonSchema.string(), { description: 'Roles requested by run' }),
 }, { required: ['roles'] });
@@ -3590,6 +3594,28 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     exception: "run-token",
     responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "run_get_preferred_dm",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/preferred-dm",
+    summary: "Read the person's preferred DM channel, factory default, and available DM surfaces (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "run_set_preferred_dm",
+    method: "PUT",
+    pattern: "/api/v1/runs/:id/preferred-dm",
+    summary: "Save the verified owner caller's preferred private DM surface on their principal record (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunPreferredDmBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
   },
   {
     operationId: "run_get_agent_config",

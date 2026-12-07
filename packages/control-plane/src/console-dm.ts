@@ -181,8 +181,9 @@ export function consoleDmStoreOf(state: FactoryState): ConsoleDmStore {
 /** Expand a principal/email actor across canonical principal aliases, Cloudflare email aliases, and OIDC email aliases. */
 export function consoleAliasesFor(actor: string, principals?: FactoryState['principals']): Set<string> {
   const out = new Set(aliasesFor(actor, principals));
-  if (actor.startsWith('oidc:') && principals) {
-    const rec = principals.findByEmail(actor.slice('oidc:'.length));
+  if (principals && (actor.startsWith('oidc:') || (actor.startsWith('user:') && actor.includes('@') && !principals.get(actor)))) {
+    const email = actor.startsWith('oidc:') ? actor.slice('oidc:'.length) : actor.slice('user:'.length);
+    const rec = principals.findByEmail(email);
     if (rec) {
       for (const a of aliasesFor(rec.id, principals)) out.add(a);
     }

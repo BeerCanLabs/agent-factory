@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from memory import ARCHETYPE_PERSONAL_ASSISTANT, episodic
+from runtime.dm_preference import GET_PREFERRED_DM_TOOL_NAME, SET_PREFERRED_DM_TOOL_NAME, preferred_dm_tools
 from runtime.factory import Factory, FactoryError
 from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_turn, is_scheduled_payload, open_mind
 from runtime.privacy import PRIVACY_TOOL_NAMES, is_owner_caller, privacy_tools
@@ -255,6 +256,17 @@ PA_GROUP_PRIMARY_HANDOFF_NOTE = (
     "any public or room-allowed part in the group, and include the short DM status note returned by "
     "handoff_protected_to_dm. Do not call handoff_protected_to_dm for parts already allowed in this room."
 )
+PA_PREFERRED_DM_QUERY_NOTE = (
+    "DM preference rules: when asked in a 1:1 conversation where you DM the user, call get_preferred_dm() "
+    "and report the saved channel, or say \"you haven't picked one\" and share the default."
+)
+PA_PREFERRED_DM_OWNER_NOTE = (
+    "DM preference rules: never store the owner's DM channel preference only in your memory notes. In a 1:1 conversation "
+    "with the owner, when they tell you which DM channel to use, call set_preferred_dm(surface) and reply using the exact "
+    "saved surface returned by the tool (e.g. \"Saved: I'll DM you on <channel>.\"). If set_preferred_dm refuses a surface, "
+    "tell them nothing was saved and list the available surfaces returned. When asked where you DM them, call "
+    "get_preferred_dm() and report the saved channel, or say \"you haven't picked one\" and share the default."
+)
 HANDOFF_TOOL_NAME = "handoff_protected_to_dm"
 DM_FAILURE_NOTE = "I couldn't reach your DM; message me directly."
 HANDOFF_TOOL_SPEC = {
@@ -314,6 +326,7 @@ def system_prompt(
     allow_group_facts: bool = False,
     group_exception_note: str = "",
     primary_group_handoff: bool = False,
+    primary_1on1_dm_pref: bool = False,
 ) -> str:
     caller = caller_of(payload)
     speaking = format_verified_caller(caller)
@@ -347,7 +360,10 @@ def system_prompt(
     else:
         group_note = ""
     memory_line = memory_note(memory, channels)
-    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
+    pa_pref_note = ""
+    if pa_archetype and not group_turn and not is_helper_payload(payload) and not is_scheduled_payload(payload) and payload.get("factoryKind") != "smoke":
+        pa_pref_note = f"\n\n{PA_PREFERRED_DM_OWNER_NOTE if primary_1on1_dm_pref else PA_PREFERRED_DM_QUERY_NOTE}"
+    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{pa_pref_note}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
 
 
 _APPROVED_STATUSES = frozenset({"approved", "applied"})
@@ -428,6 +444,14 @@ def _room_qualifies_for_role(role: str, payload: dict, owner_actors_lower: set[s
     return True
 
 
+def _owner_actor_set(factory: Factory) -> set[str]:
+    """Lowercased owner actors/aliases supporting both dict records and legacy string lists."""
+    raw = getattr(factory, "owners", None) or []
+    dict_owners = [o for o in raw if isinstance(o, dict)]
+    str_owners = {o.strip().lower() for o in raw if isinstance(o, str) and o.strip()}
+    return {a.lower() for a in owner_aliases(dict_owners)} | str_owners
+
+
 def _group_privacy_gate(factory: Factory, mind: Mind, payload: dict) -> dict | None:
     """Build deterministic group privacy gate for personal-assistant group turns; returns None otherwise."""
     if not isinstance(mind, PersonalAssistant) or not is_group_turn(payload):
@@ -436,7 +460,7 @@ def _group_privacy_gate(factory: Factory, mind: Mind, payload: dict) -> dict | N
     if not isinstance(settings, dict):
         settings = {"unprotected_sources": frozenset(), "privileged_sharing": ()}
     unprotected_sources = settings.get("unprotected_sources") or frozenset()
-    owner_actors_lower = {a.lower() for a in owner_aliases(getattr(factory, "owners", None) or [])}
+    owner_actors_lower = _owner_actor_set(factory)
     allowed_categories: set[str] = set()
     for role, cats in settings.get("privileged_sharing") or ():
         if _room_qualifies_for_role(role, payload, owner_actors_lower):
@@ -484,7 +508,9 @@ def _is_primary_caller(factory: Factory, payload: dict) -> bool:
         return False
     if caller.get("isOwner") is True:
         return True
-    return clean in {a.lower() for a in owner_aliases(getattr(factory, "owners", None) or [])}
+    if caller.get("isOwner") is False:
+        return False
+    return clean in _owner_actor_set(factory)
 
 
 def _dm_channel_label(surface: str) -> str:
@@ -538,6 +564,10 @@ def _exec_standard_tool(
             "turnId": payload.get("turnId"),
             "roles": getattr(factory, "roles", None),
             "result_classifications": classifications,
+            "scheduled": is_scheduled_payload(payload),
+            "helper": is_helper_payload(payload),
+            "smoke": payload.get("factoryKind") == "smoke",
+            "isPrimaryCaller": _is_primary_caller(factory, payload),
             "is_scheduled": is_scheduled_payload(payload),
             "is_helper": is_helper_payload(payload),
             "is_group": is_pa_group,
@@ -724,11 +754,14 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         allow_group_facts=allow_group_facts,
         group_exception_note=" ".join(exc_parts),
         primary_group_handoff=handoff_ok,
+        primary_1on1_dm_pref=bool(isinstance(mind, PersonalAssistant) and not is_pa_group and _is_primary_caller(factory, payload)),
     ) + (f"\n\n{banner}" if banner else "")
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
     # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
     # model reach for it as a generic "send a message" tool and fail with not_family (the Dec 7 Flow dispatch run).
     relay_ok = caller_of(payload).get("relationship") == "family"
+    pref_get_ok = not is_pa_group and not is_helper_payload(payload) and payload.get("factoryKind") != "smoke"
+    pref_set_ok = pref_get_ok and not is_scheduled_payload(payload) and _is_primary_caller(factory, payload)
     owner_ok = (
         isinstance(mind, PersonalAssistant)
         and not is_scheduled_payload(payload)
@@ -740,6 +773,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         t.spec()
         for t in tools.values()
         if (relay_ok or t.name != RELAY_TOOL_SPEC["name"])
+        and (pref_get_ok or t.name != GET_PREFERRED_DM_TOOL_NAME)
+        and (pref_set_ok or t.name != SET_PREFERRED_DM_TOOL_NAME)
         and (owner_ok or t.name not in PRIVACY_TOOL_NAMES)
         and (not is_pa_group or tool_offered_in_group(t, gate))
     ]
@@ -944,6 +979,7 @@ def main(factory: Factory | None = None) -> int:
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
+    relayed += preferred_dm_tools(factory, mind.archetype)
     if isinstance(mind, PersonalAssistant):
         relayed += privacy_tools(factory)
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed} | {HANDOFF_TOOL_NAME}

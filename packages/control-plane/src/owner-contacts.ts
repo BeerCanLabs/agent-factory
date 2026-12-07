@@ -5,16 +5,57 @@
  * (for example a family message relay) through gatekeeper-egress, without listing
  * every identity link.
  */
-import type { IdentityLink, PrincipalStore } from '@beercanlabs/factory-bouncer';
+import {
+  normalizeActorToPrincipal,
+  PrincipalStoreUnavailableError,
+  type IdentityLink,
+  type PrincipalRecord,
+  type PrincipalStore,
+} from '@beercanlabs/factory-bouncer';
 import { effectiveAgentKind } from '@beercanlabs/factory-registrar';
 import type { FactoryState } from './app.js';
 import { explicitOwnerOf, ownersOf } from './config-store.js';
+
+/** Resolve a verified human/email actor to a canonical `PrincipalRecord` (#778). */
+export function resolvePrincipalRecord(
+  state: FactoryState,
+  actor: string,
+  opts: { requireHealthy?: boolean } = {},
+): PrincipalRecord | undefined {
+  if (!state.principals) return undefined;
+  if (opts.requireHealthy !== false && 'healthy' in state.principals && !state.principals.healthy) {
+    throw new PrincipalStoreUnavailableError();
+  }
+  const clean = actor.trim();
+  if (
+    !clean ||
+    clean === 'system' ||
+    clean === 'unlinked' ||
+    clean.startsWith('oidc-unverified:') ||
+    clean.startsWith('service:') ||
+    clean.startsWith('agent:')
+  ) {
+    return undefined;
+  }
+  const direct = state.principals.get(clean);
+  if (direct) return direct;
+  const canonical = normalizeActorToPrincipal(clean, state.principals);
+  const byCanonical = state.principals.get(canonical);
+  if (byCanonical) return byCanonical;
+  if (clean.includes('@')) {
+    const email = clean.includes(':') ? clean.slice(clean.indexOf(':') + 1) : clean;
+    const byEmail = state.principals.findByEmail(email);
+    if (byEmail) return byEmail;
+  }
+  return undefined;
+}
 
 export type OwnerContact = {
   actor: string;
   name?: string;
   aliases: string[];
   discordUserIds: string[];
+  preferredDm?: string;
 };
 
 const DISCORD_ID = /^\d{15,32}$/;
@@ -204,7 +245,9 @@ export function ownerContactsFor(state: FactoryState, agentId: string): OwnerCon
       ),
     ];
     const name = nameFor(actor, aliases, links, state.principals);
-    contacts.push({ actor, ...(name ? { name } : {}), aliases, discordUserIds });
+    const rec = resolvePrincipalRecord(state, actor, { requireHealthy: false });
+    const preferredDm = rec?.preferredDm?.surface ?? state.preferredDmOf?.(actor);
+    contacts.push({ actor, ...(name ? { name } : {}), aliases, discordUserIds, ...(preferredDm ? { preferredDm } : {}) });
   }
   return contacts;
 }
