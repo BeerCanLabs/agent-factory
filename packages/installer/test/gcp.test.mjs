@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 const home = mkdtempSync(join(tmpdir(), 'fi-gcp-'));
 process.env.FACTORY_INSTALLER_HOME = join(home, 'config');
 const savedPath = process.env.PATH;
-const { toProviderConfig, desiredFromOutput, verifyGcp, loadProvider, GCP_MODULE_PATH } = await import('../src/gcp.mjs');
+const { toProviderConfig, desiredFromOutput, verifyGcp, loadProvider, gcpTerraform, GCP_MODULE_PATH } = await import('../src/gcp.mjs');
 const { validate } = await import('../src/config.mjs');
 const moduleDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', GCP_MODULE_PATH);
 const sink = () => { const s = new PassThrough(); s.text = ''; s.on('data', (d) => (s.text += d)); return s; };
@@ -97,5 +97,45 @@ test('install --answers for GCP saves the record 0600 with renamed endpoints bef
     assert.deepEqual([saved.network.auth_hostname, saved.network.api_hostname, saved.network.console_hostname], ['auth.acme.test', 'factoryapi.acme.test', 'garrison.acme.test']);
     assert.equal(saved.release.module_path, 'landing-zones/gcp');
     assert.equal(saved.identity.certificate_arn, undefined);
+  } finally { process.env.PATH = savedPath; }
+});
+
+test('toProviderConfig reads only the current image keys (control_plane_image, …)', () => {
+  const cfg = toProviderConfig(rec());
+  assert.equal(cfg.release.images.control_plane, digest('cp'));
+  const leftover = toProviderConfig({ ...rec(), images: { control_plane: digest('old-key'), control_plane_image: digest('cp') } });
+  assert.equal(leftover.release.images.control_plane, digest('cp'));
+  const missing = toProviderConfig({ ...rec(), images: { control_plane: digest('old-key') } });
+  assert.equal(missing.release.images.control_plane, undefined);
+});
+
+function stubProvider(body) {
+  const dir = mkdtempSync(join(tmpdir(), 'prov-'));
+  mkdirSync(join(dir, 'installer'));
+  writeFileSync(join(dir, 'installer', 'provider.mjs'), body);
+  return dir;
+}
+
+test('gcpTerraform refuses a non-array apply result rather than treating it as no records', async () => {
+  const r = rec();
+  const planDir = stubProvider(`export function validate() { return []; } export function preflight() {} export function terraform() { return undefined; }`);
+  assert.deepEqual(await gcpTerraform(r, planDir, { action: 'plan' }), []);
+  const badDir = stubProvider(`export function validate() { return []; } export function preflight() {} export function terraform() { return 'not-an-array'; }`);
+  await assert.rejects(gcpTerraform(r, badDir, { action: 'apply', yes: true }), /did not return the dns_records list/);
+  const okDir = stubProvider(`export function validate() { return []; } export function preflight() {} export function terraform() { return [{ name: 'a.example.com', type: 'A', value: '1.1.1.1' }]; }`);
+  assert.equal((await gcpTerraform(r, okDir, { action: 'apply', yes: true })).length, 1);
+});
+
+test('factory plan on a GCP record does not leave plan-only set for a later command in the same process', async () => {
+  process.env.PATH = '/nonexistent';
+  try {
+    const { run } = await import('../src/index.mjs');
+    mkdirSync(join(home, 'config', 'deployments'), { recursive: true });
+    writeFileSync(join(home, 'config', 'deployments', 'acme-gcp.json'), JSON.stringify(rec()));
+    await assert.rejects(run(['plan', '--deployment', 'acme-gcp', '--yes'], { stdout: sink(), stdin: { isTTY: false } }), /gcloud: not installed/);
+    // A subsequent install in this process must still be willing to apply (it will fail at gcloud, not "plan only").
+    const out = sink();
+    await assert.rejects(run(['install', '--deployment', 'acme-gcp', '--yes'], { stdout: out, stdin: { isTTY: false } }), /gcloud: not installed/);
+    assert.doesNotMatch(out.text, /plan only: nothing applied/);
   } finally { process.env.PATH = savedPath; }
 });
