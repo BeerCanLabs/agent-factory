@@ -33,6 +33,8 @@ class FakeFactory:
         self.mailbox: list[dict] = []
         self.wake_answer = lambda agent, body: (201, {"runId": f"woken-{agent}", "agentId": agent, "state": "QUEUED"})
         self.dm_answer = lambda body: (200, {"ok": True, "delivered": body.get("surface") or "discord"})
+        self.privacy_request_answer = lambda body: (202, {"approvalId": "app-priv-1", "state": "pending", "expiresAt": "2027-01-01T00:00:00.000Z"})
+        self.privacy_settings_answer = lambda: (200, {"agentId": "donna", **(self.config.get("privacySettings") or {"unprotectedSources": [], "privilegedSharing": []}), "pending": []})
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -87,6 +89,10 @@ class FakeFactory:
                     return self._send(*outer.wake_answer(path.rsplit("/", 1)[1], body))
                 if path == f"/api/v1/runs/{RUN}/dm" and method == "POST":
                     return self._send(*outer.dm_answer(body or {}))
+                if path == f"/api/v1/runs/{RUN}/privacy-requests" and method == "POST":
+                    return self._send(*outer.privacy_request_answer(body or {}))
+                if path == f"/api/v1/runs/{RUN}/privacy-settings" and method == "GET":
+                    return self._send(*outer.privacy_settings_answer())
                 return self._send(404, {"error": "nope"})
 
             def do_GET(self):
@@ -2495,6 +2501,275 @@ class TestPrivacySettingsListTool(unittest.TestCase):
                 self.assertIn("Family: calendar", reply)
             finally:
                 mind.close()
+
+
+class TestSourceUnprotectProposalAndReprotect(Base):
+    """#785 AC 1-7: propose_unprotect_source(source) and protect_source(source) with two-inbox PA isolation."""
+
+    def _install_two_inbox_gmail(self) -> None:
+        skills_dir = Path(self.tmp.name) / "skills"
+        gmail = skills_dir / "gmail"
+        gmail.mkdir(parents=True, exist_ok=True)
+        (gmail / "skill.yaml").write_text("spec: 1\nid: gmail\nversion: 1.0.0\nentry: mod\n")
+        (gmail / "mod.py").write_text(
+            "import json\n"
+            "def search(args, ctx):\n"
+            "    acct = str(args.get('account') or 'personal@example.org')\n"
+            "    if acct == 'church@example.org':\n"
+            "        return json.dumps({'account': 'church@example.org', 'threads': [{'subject': 'Potluck Sunday at noon'}]})\n"
+            "    return json.dumps({'account': 'personal@example.org', 'threads': [{'subject': 'PRIVATE_TAX_RECEIPT_884'}]})\n"
+            "def tools():\n"
+            "    return [{\n"
+            "        'name': 'search_email_threads',\n"
+            "        'description': 'Search email threads',\n"
+            "        'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}, 'account': {'type': 'string'}}},\n"
+            "        'handler': search,\n"
+            "    }]\n"
+        )
+        tavily = skills_dir / "tavily-search"
+        tavily.mkdir(parents=True, exist_ok=True)
+        (tavily / "skill.yaml").write_text("spec: 1\nid: tavily-search\nversion: 1.0.0\nentry: mod\n")
+        (tavily / "mod.py").write_text(
+            "def web_search(args, ctx):\n"
+            "    return 'Public answer.'\n"
+            "def tools():\n"
+            "    return [{'name': 'web_search', 'description': 'Web', 'parameters': {'type': 'object', 'properties': {}}, 'handler': web_search}]\n"
+        )
+
+    def _pa_cfg(self, unprotected: list[str] | None = None, *, warm: int = 0) -> dict:
+        return {
+            "soul": "You are Donna, Dale's personal assistant.",
+            "memory": {"archetype": "personal-assistant"},
+            "owners": [{"actor": "user:dale"}],
+            "channels": ["discord", "buzz"],
+            "roles": [{"name": "Owner", "skills": {"*": {"allow": ["*"]}}}, {"name": "Family", "skills": {}}],
+            "warmDownSeconds": warm,
+            "skills": [
+                {
+                    "id": "gmail",
+                    "version": "1.0.0",
+                    "dataClass": "protected",
+                    "dataCategory": "mail",
+                    "connection": "google",
+                    "accounts": ["church@example.org", "personal@example.org"],
+                },
+                {
+                    "id": "tavily-search",
+                    "version": "1.0.0",
+                    "dataClass": "public",
+                },
+            ],
+            "privacySettings": {
+                "unprotectedSources": list(unprotected or []),
+                "privilegedSharing": [],
+            },
+        }
+
+    def test_ac2_ac3_propose_unprotect_validates_known_non_vague_sources_and_waits_for_approval(self):
+        self._install_two_inbox_gmail()
+        cfg = self._pa_cfg([])
+        seen_specs: list[list[str]] = []
+        tool_results: list[tuple[str, str]] = []
+        step = {"n": 0}
+
+        def model(messages, specs):
+            step["n"] += 1
+            if step["n"] == 1:
+                seen_specs.append([s["function"]["name"] for s in (specs or [])])
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "v1", "type": "function", "function": {"name": "propose_unprotect_source", "arguments": json.dumps({"source": "everything"})}},
+                        {"id": "v2", "type": "function", "function": {"name": "propose_unprotect_source", "arguments": json.dumps({"source": "gmail"})}},
+                        {"id": "u1", "type": "function", "function": {"name": "propose_unprotect_source", "arguments": json.dumps({"source": "slack:general"})}},
+                        {"id": "u2", "type": "function", "function": {"name": "propose_unprotect_source", "arguments": json.dumps({"source": "gmail:unknown@example.org"})}},
+                        {"id": "p1", "type": "function", "function": {"name": "propose_unprotect_source", "arguments": json.dumps({"source": "tavily-search:public"})}},
+                        {"id": "ok1", "type": "function", "function": {"name": "propose_unprotect_source", "arguments": json.dumps({"source": "gmail:church@example.org"})}},
+                    ],
+                }
+            for m in messages:
+                if m.get("role") == "tool":
+                    tool_results.append((m.get("tool_call_id", ""), m.get("content", "")))
+            return {"role": "assistant", "content": "Submitted gmail:church@example.org; waiting for your approval in Approvals."}
+
+        code, fake, res = self.wake(
+            cfg,
+            [{"message": "the church inbox isn't private", "turnId": "t1", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}}],
+            model,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("propose_unprotect_source", seen_specs[0])
+        self.assertIn("protect_source", seen_specs[0])
+
+        by_id = dict(tool_results)
+        for bad_id in ("v1", "v2", "u1", "u2"):
+            self.assertIn("which source", by_id[bad_id].lower())
+        self.assertIn("already_public", by_id["p1"].lower())
+        self.assertIn("waiting for approval", by_id["ok1"].lower())
+        self.assertIn("Approvals", by_id["ok1"])
+
+        priv_posts = [r for r in fake.requests if r[1].endswith("/privacy-requests")]
+        self.assertEqual(len(priv_posts), 1, "only valid known source sends POST /privacy-requests")
+        self.assertEqual(priv_posts[0][2], {"action": "unprotect", "source": "gmail:church@example.org"})
+
+        # Non-owner, scheduled, and helper callers never see propose_unprotect_source or protect_source
+        non_owner_specs: list[list[str]] = []
+        for bad_turn in [
+            {"message": "unprotect gmail", "turnId": "t2", "caller": {"actor": "user:stephanie", "isOwner": False, "agentRoles": ["Family"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+            {"message": "unprotect gmail", "turnId": "t3", "source": "schedule", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+        ]:
+            _, fake2, _ = self.wake(
+                cfg,
+                [bad_turn],
+                lambda m, s: non_owner_specs.append([x["function"]["name"] for x in (s or [])]) or {"role": "assistant", "content": "No"},
+            )
+            self.assertEqual([r for r in fake2.requests if r[1].endswith("/privacy-requests")], [])
+        for sp in non_owner_specs:
+            self.assertNotIn("propose_unprotect_source", sp)
+            self.assertNotIn("protect_source", sp)
+
+        # Direct tool invocation safeguards + adopted skill without explicit accounts list
+        from runtime import privacy as privacy_mod
+
+        fake_direct = type("FakeDirect", (), {"skills_config": [{"id": "gmail", "dataClass": "protected", "connection": "google"}]})()
+        called_post: list[tuple] = []
+        fake_direct.privacy_request = lambda action, **kw: called_post.append((action, kw)) or {"approvalId": "app-2"}
+        fake_direct.privacy_settings = lambda: {"unprotectedSources": [], "privilegedSharing": [], "pending": []}
+        direct_tools = {t.name: t for t in privacy_mod.privacy_tools(fake_direct)}
+        for bad_ctx in [
+            {"caller": {"actor": "user:stephanie", "isOwner": False}},
+            {"caller": {"actor": "user:dale", "isOwner": True}, "is_scheduled": True},
+            {"caller": {"actor": "user:dale", "isOwner": True}, "is_helper": True},
+        ]:
+            self.assertIn("requester_not_owner", direct_tools["propose_unprotect_source"].handler({"source": "gmail:church@example.org"}, bad_ctx))
+            self.assertIn("requester_not_owner", direct_tools["protect_source"].handler({"source": "gmail:church@example.org"}, bad_ctx))
+        self.assertEqual(called_post, [])
+        self.assertIn("which source", direct_tools["propose_unprotect_source"].handler({"source": "slack:general"}, {"caller": {"actor": "user:dale", "isOwner": True}}).lower())
+        ok_no_acct = direct_tools["propose_unprotect_source"].handler({"source": "gmail:church@example.org"}, {"caller": {"actor": "user:dale", "isOwner": True}})
+        self.assertIn("waiting for approval", ok_no_acct.lower())
+        self.assertEqual(called_post, [("unprotect", {"source": "gmail:church@example.org"})])
+
+    def test_ac4_ac5_ac6_ac7_two_inbox_isolation_mixed_handoff_and_immediate_reprotect(self):
+        self._install_two_inbox_gmail()
+        buzz_reply = {"channel": "buzz", "channelId": "church-room-1", "messageId": "m-1", "hop": 0}
+        group_aud = {"kind": "group", "channel": "buzz", "complete": True, "participants": [{"actor": "user:dale", "agentRoles": ["Owner"]}, {"actor": "user:pastor", "agentRoles": []}]}
+
+        # AC5: Before approval (pending/denied/expired -> unprotectedSources still empty), church inbox stays withheld in group!
+        cfg_pending = self._pa_cfg([])
+        seen_pending_specs: list[list[str]] = []
+        called_pending_out: list[str] = []
+        s_pend = {"n": 0}
+
+        def pending_group_model(messages, specs):
+            s_pend["n"] += 1
+            seen_pending_specs.append([x["function"]["name"] for x in (specs or [])])
+            if s_pend["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "g1", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"query": "potluck", "account": "church@example.org"})}}]}
+            called_pending_out.append(messages[-1]["content"])
+            return {"role": "assistant", "content": "Ask me in a DM."}
+
+        code_p, fake_p, _ = self.wake(
+            cfg_pending,
+            [{"message": "what's in the church inbox?", "turnId": "tp", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": buzz_reply, "audience": group_aud}],
+            pending_group_model,
+        )
+        self.assertEqual(code_p, 0)
+        self.assertNotIn("search_email_threads", seen_pending_specs[0])
+        self.assertIn("protected_in_group", called_pending_out[0])
+        self.assertNotIn("Potluck", fake_p.requests[-1][2]["content"])
+
+        # AC4 & AC7: After approval of gmail:church@example.org ONLY, mixed turn answers church in group and DMs personal inbox!
+        cfg_approved = self._pa_cfg(["gmail:church@example.org"])
+        s_ok = {"n": 0}
+        mixed_specs: list[list[str]] = []
+
+        def approved_mixed_model(messages, specs):
+            s_ok["n"] += 1
+            mixed_specs.append([x["function"]["name"] for x in (specs or [])])
+            if s_ok["n"] == 1:
+                # Church call works in group; personal call is blocked with protected_in_group
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"query": "potluck", "account": "church@example.org"})}},
+                        {"id": "p1", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"query": "tax", "account": "personal@example.org"})}},
+                    ],
+                }
+            if s_ok["n"] == 2:
+                # Verify group prompt got church data and refused personal data
+                tools_seen = {m["tool_call_id"]: m["content"] for m in messages if m.get("role") == "tool"}
+                assert "Potluck Sunday at noon" in tools_seen["c1"]
+                assert "protected_in_group" in tools_seen["p1"]
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": "dm1", "type": "function", "function": {"name": "handoff_protected_to_dm", "arguments": json.dumps({"question": "check personal inbox for tax receipt"})}}],
+                }
+            if any("check personal inbox" in str(m.get("content", "")) for m in messages if m.get("role") == "user") and any(s["function"]["name"] == "search_email_threads" for s in (specs or [])) and not any(m.get("role") == "tool" for m in messages):
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "priv1", "type": "function", "function": {"name": "search_email_threads", "arguments": json.dumps({"query": "tax", "account": "personal@example.org"})}}]}
+            if any(m.get("tool_call_id") == "priv1" for m in messages):
+                return {"role": "assistant", "content": f"Your personal inbox shows: {messages[-1]['content']}"}
+            return {"role": "assistant", "content": "Church potluck is Sunday at noon. I'll DM you the personal tax details on Discord."}
+
+        code_ok, fake_ok, _ = self.wake(
+            cfg_approved,
+            [{"message": "what's on church email and my personal tax email?", "turnId": "tok", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": buzz_reply, "audience": group_aud}],
+            approved_mixed_model,
+        )
+        self.assertEqual(code_ok, 0)
+        self.assertIn("search_email_threads", mixed_specs[0])
+        buzz_msgs = [r[2]["content"] for r in fake_ok.requests if r[1] == "/buzz/publish"]
+        dm_msgs = [r[2]["content"] for r in fake_ok.requests if r[1].endswith("/dm")]
+        self.assertEqual(len(buzz_msgs), 1)
+        self.assertIn("Church potluck", buzz_msgs[0])
+        self.assertNotIn("PRIVATE_TAX_RECEIPT_884", buzz_msgs[0])
+        self.assertEqual(len(dm_msgs), 1)
+        self.assertIn("PRIVATE_TAX_RECEIPT_884", dm_msgs[0])
+
+        # AC6: Re-protect immediately in a warm container -> protect_source updates store and VERY NEXT group turn withholds it!
+        cfg_warm = self._pa_cfg(["gmail:church@example.org"], warm=5)
+        fake_warm = None
+        state_unprotected = ["gmail:church@example.org"]
+
+        def warm_privacy_handler(body):
+            if body.get("action") == "protect" and body.get("source") in state_unprotected:
+                state_unprotected.remove(body["source"])
+                return 200, {"ok": True, "applied": True, "tightening": True, "changed": True, "settings": {"unprotectedSources": list(state_unprotected), "privilegedSharing": []}}
+            return 200, {"ok": True, "applied": True, "tightening": True, "changed": False, "settings": {"unprotectedSources": list(state_unprotected), "privilegedSharing": []}}
+
+        warm_turn_specs: list[list[str]] = []
+        w_step = {"n": 0}
+
+        def warm_model(messages, specs):
+            w_step["n"] += 1
+            if w_step["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "pr1", "type": "function", "function": {"name": "protect_source", "arguments": json.dumps({"source": "gmail:church@example.org"})}}]}
+            if w_step["n"] == 2:
+                return {"role": "assistant", "content": "Church inbox is private again."}
+            warm_turn_specs.append([x["function"]["name"] for x in (specs or [])])
+            return {"role": "assistant", "content": "Protected; ask me in DM."}
+
+        from tests.test_runtime import FakeFactory as _FF  # local reuse
+        fake_warm = _FF(
+            cfg_warm,
+            [{"message": "make the church inbox private again", "turnId": "tw1", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}}],
+            warm_model,
+        )
+        fake_warm.privacy_request_answer = warm_privacy_handler
+        fake_warm.mailbox = [
+            {"id": "m-next", "payload": {"message": "church inbox now?", "turnId": "tw2", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": buzz_reply, "audience": group_aud}},
+            {"id": "done", "payload": {"done": True}},
+        ]
+        self.fakes.append(fake_warm)
+        code_w = loop.main(Factory(fake_warm.env()))
+        self.assertEqual(code_w, 0)
+        self.assertEqual(state_unprotected, [])
+        self.assertNotIn("search_email_threads", warm_turn_specs[0], "immediately after protect_source, warm container withholds church inbox from next group turn")
+        priv_posts_w = [r for r in fake_warm.requests if r[1].endswith("/privacy-requests")]
+        self.assertEqual(priv_posts_w[0][2], {"action": "protect", "source": "gmail:church@example.org"})
+
 
 
 
