@@ -35,6 +35,8 @@ import type {
   SubscriptionDiscoveryMeta,
   SubscriptionDiscoveredModel,
   SubscriptionSpendReport,
+  UnreadDmsSummary,
+  ConsoleReplyItem,
 } from './types.js';
 
 
@@ -271,9 +273,14 @@ export const factoryApi = {
     });
   },
 
-  /** AM2: the agent's replies to your console turns, after sequence number `after`. Only yours. */
-  async replies(id: string, after = 0): Promise<{ replies: Array<{ seq: number; turnId: string; runId: string; content: string; footnote?: string; at: string }> }> {
+  /** AM2: the agent's replies to your console turns and unprompted console DMs, after sequence number `after`. Only yours. */
+  async replies(id: string, after = 0): Promise<{ replies: ConsoleReplyItem[]; conversationId?: string }> {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
+  },
+
+  /** #781 / #782: unread unprompted console DMs waiting for the signed-in caller across all agents. */
+  async unread(): Promise<UnreadDmsSummary> {
+    return request<UnreadDmsSummary>('/me/unread');
   },
 
   async wakeAgent(id: string, payload: Record<string, any> = {}): Promise<{ runId: string }> {
