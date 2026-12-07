@@ -81,6 +81,18 @@ Agents call models at `${FACTORY_MODEL_BASE_URL}/chat/completions` (OpenAI Chat 
 1. Set `model_catalog` to the models this factory offers (default: seven open-weight Bedrock models, each also offered as a cheaper `-flex` entry; see `variables.tf`). Enable model access for them in the Bedrock console.
 2. `PUT /api/v1/agents/<id>/policy {"routes":["models"], "models":["minimax-m2.5"], "budgetUsd":{"perDay":5}}`.
 
+## Who may reach the load balancer (`ingress_mode`)
+
+This is a deployment choice with no default. Set `ingress_mode` in your tfvars or install answers (`network.ingress_sources.mode`):
+
+| Mode | Load balancer admits | Tradeoff |
+|---|---|---|
+| `cloudflare` | Only Cloudflare's published IPv4 ranges, listed in `ingress_cidrs` | Nobody can bypass Cloudflare's WAF and rate limits by calling the origin directly. Needs the zone proxied through Cloudflare, and the list has to be refreshed when Cloudflare changes its ranges. |
+| `cidrs` | Only the ranges you list in `ingress_cidrs` (your own proxy, VPN or office) | You own the allowlist. |
+| `open` | Any source (`0.0.0.0/0` and `::/0`; `ingress_cidrs` must be empty) | Works with any DNS provider and no proxy. The origin is reachable from the whole internet; the Host allowlist, the fixed 404 and sign-in still apply, but there is no CDN or WAF in front. |
+
+A `/0` is never accepted in `ingress_cidrs`; `open` is the only way to allow any source.
+
 ## Front-door lockout
 
 When sign-in is locked and the control plane is still running, an operator with this AWS account follows [docs/runbooks/lockout-recovery.md](../../docs/runbooks/lockout-recovery.md). That procedure restores an admin grant with a one-off task of the control-plane image. It does not read Secrets Manager values and it does not add a recovery key.

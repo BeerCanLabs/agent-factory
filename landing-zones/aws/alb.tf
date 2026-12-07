@@ -9,15 +9,32 @@ resource "aws_lb" "factory" {
   idle_timeout               = 300
 }
 
-# §6.12 A1: only the identity-aware proxy reaches the load balancer (443, and 80 which only redirects).
+# §6.12 A1: the load balancer accepts only the sources chosen by var.ingress_mode (443, and 80 which only redirects).
+# cloudflare and cidrs admit var.ingress_cidrs; open admits any source. ::/0 is inert while the load balancer is IPv4 only.
+locals {
+  alb_sources_v4 = var.ingress_mode == "open" ? ["0.0.0.0/0"] : var.ingress_cidrs
+  alb_sources_v6 = var.ingress_mode == "open" ? ["::/0"] : []
+  alb_source_tag = var.ingress_mode == "cidrs" ? "allowed source" : var.ingress_mode == "open" ? "any source" : "identity-aware proxy"
+}
+
 resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy" {
-  for_each          = { for p in setproduct([443, 80], var.ingress_cidrs) : "${p[0]} ${p[1]}" => p }
+  for_each          = { for p in setproduct([443, 80], local.alb_sources_v4) : "${p[0]} ${p[1]}" => p }
   security_group_id = aws_security_group.alb.id
   ip_protocol       = "tcp"
   from_port         = each.value[0]
   to_port           = each.value[0]
   cidr_ipv4         = each.value[1]
-  description       = "identity-aware proxy"
+  description       = local.alb_source_tag
+}
+
+resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy_v6" {
+  for_each          = { for p in setproduct([443, 80], local.alb_sources_v6) : "${p[0]} ${p[1]}" => p }
+  security_group_id = aws_security_group.alb.id
+  ip_protocol       = "tcp"
+  from_port         = each.value[0]
+  to_port           = each.value[0]
+  cidr_ipv6         = each.value[1]
+  description       = local.alb_source_tag
 }
 
 resource "aws_lb_target_group" "control" {
