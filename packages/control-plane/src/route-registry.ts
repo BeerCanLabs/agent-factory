@@ -1508,6 +1508,11 @@ const RunDmBodySchema: JsonSchemaObject = jsonSchema.object({
   to: jsonSchema.string({ description: 'Recipient actor: only the verified caller or the agent owner' }),
 }, { required: ['content'] });
 
+const RunConsoleDmBodySchema: JsonSchemaObject = jsonSchema.object({
+  content: jsonSchema.string({ description: 'Unprompted console DM text for the verified caller or the agent owner' }),
+  to: jsonSchema.string({ description: 'Recipient actor: only the verified caller or the agent owner' }),
+}, { required: ['content'] });
+
 const RunRoleRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
   roles: jsonSchema.array(jsonSchema.string(), { description: 'Roles requested by run' }),
 }, { required: ['roles'] });
@@ -2154,6 +2159,17 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     staff: "bouncer",
     mcpExposure: "console-or-cli-only",
     exception: "topology-read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_my_unread_dms",
+    method: "GET",
+    pattern: "/api/v1/me/unread",
+    summary: "Unread console DM counts for the current reader",
+    description: "Returns the caller's unread console DM total and per-agent counts (#781).",
+    staff: "property-manager",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.read",
     responseSchema: SuccessResponseSchema,
   },
   {
@@ -3532,6 +3548,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     exception: "run-token",
     requestBodySchema: RunDmBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "run_post_console_dm",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/console-dm",
+    summary: "Send an unprompted DM to the caller or owner's console conversation (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunConsoleDmBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },

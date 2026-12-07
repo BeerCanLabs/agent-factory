@@ -1,0 +1,281 @@
+/**
+ * #781 (AM2, AM5, §6.3.2 S1, §6.10 E3, GAP-345): durable unprompted DMs from an agent run to a user's console conversation.
+ *
+ *   POST /api/v1/runs/:id/console-dm   { content, to? }  (that run's token) store unread DM, ledger CONSOLE_DM_SENT (no content)
+ *   GET  /api/v1/me/unread                                (caller's token)   { total, byAgent } for the reader only
+ *
+ * DMs survive control-plane restarts on disk (`console-dms.json`), stay unread until the reader opens that agent's
+ * conversation (`GET /api/v1/agents/:id/replies`), and are retained for at least 30 days after being read.
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import type http from 'node:http';
+import { redactSecrets } from '@beercanlabs/factory-ledger';
+import { SYSTEM } from '@beercanlabs/factory-property-manager';
+import { authenticateRun, json, readJson, requirePrivilege, resultFootnote, type FactoryState } from './app.js';
+import { DmError, resolveDmRecipient } from './dm-surfaces.js';
+import { aliasesFor } from './owner-contacts.js';
+import { sanitizeOutputWithProvenance } from './provenance.js';
+
+export const CONSOLE_DM_MAX = 32_000;
+export const CONSOLE_DM_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type ConsoleDmRecord = {
+  agentId: string;
+  actor: string;
+  runId: string;
+  content: string;
+  footnote?: string;
+  at: string;
+  seq: number;
+  kind: 'dm';
+  unread: boolean;
+  readAt?: string;
+};
+
+let consoleSeq = 0;
+let tmpSeq = 0;
+
+/** Monotonic sequence shared across console replies and console DMs, surviving restarts via loaded floor + wall clock. */
+export function nextConsoleSeq(min = 0): number {
+  consoleSeq = Math.max(Date.now() * 1000, consoleSeq + 1, min);
+  return consoleSeq;
+}
+
+export function bumpConsoleSeq(seq: number): void {
+  if (Number.isFinite(seq) && seq > consoleSeq) consoleSeq = seq;
+}
+
+export class ConsoleDmStore {
+  private readonly filePath?: string;
+  private readonly now: () => number;
+  private readonly retentionMs: number;
+  private items: ConsoleDmRecord[] = [];
+
+  constructor(filePath?: string, opts?: { now?: () => number; retentionMs?: number }) {
+    this.filePath = filePath;
+    this.now = opts?.now ?? (() => Date.now());
+    this.retentionMs = opts?.retentionMs ?? CONSOLE_DM_RETENTION_MS;
+    if (this.filePath && existsSync(this.filePath)) {
+      this.load();
+    }
+  }
+
+  private load(): void {
+    const raw = readFileSync(this.filePath!, 'utf8');
+    const parsed = JSON.parse(raw) as { dms?: unknown };
+    const list = Array.isArray(parsed?.dms) ? parsed.dms : [];
+    const loaded: ConsoleDmRecord[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      if (
+        typeof r.agentId === 'string' &&
+        typeof r.actor === 'string' &&
+        typeof r.runId === 'string' &&
+        typeof r.content === 'string' &&
+        typeof r.at === 'string' &&
+        typeof r.seq === 'number' &&
+        Number.isFinite(r.seq)
+      ) {
+        bumpConsoleSeq(r.seq);
+        loaded.push({
+          agentId: r.agentId,
+          actor: r.actor,
+          runId: r.runId,
+          content: r.content,
+          ...(typeof r.footnote === 'string' ? { footnote: r.footnote } : {}),
+          at: r.at,
+          seq: r.seq,
+          kind: 'dm',
+          unread: Boolean(r.unread),
+          ...(typeof r.readAt === 'string' ? { readAt: r.readAt } : {}),
+        });
+      }
+    }
+    this.items = loaded;
+    if (this.pruneExpired()) this.persist();
+  }
+
+  private pruneExpired(): boolean {
+    const cutoff = this.now() - this.retentionMs;
+    const before = this.items.length;
+    this.items = this.items.filter((r) => {
+      if (r.unread) return true;
+      const stamp = Date.parse(r.readAt ?? r.at);
+      return Number.isNaN(stamp) || stamp >= cutoff;
+    });
+    return this.items.length !== before;
+  }
+
+  private persist(): void {
+    if (!this.filePath) return;
+    mkdirSync(dirname(this.filePath), { recursive: true });
+    const tmp = `${this.filePath}.tmp-${process.pid}-${++tmpSeq}`;
+    writeFileSync(tmp, JSON.stringify({ version: 1, dms: this.items }, null, 2), 'utf8');
+    renameSync(tmp, this.filePath);
+  }
+
+  append(entry: { agentId: string; actor: string; runId: string; content: string; footnote?: string; at?: string }): ConsoleDmRecord {
+    this.pruneExpired();
+    const record: ConsoleDmRecord = {
+      agentId: entry.agentId,
+      actor: entry.actor,
+      runId: entry.runId,
+      content: entry.content,
+      ...(entry.footnote ? { footnote: entry.footnote } : {}),
+      at: entry.at ?? new Date(this.now()).toISOString(),
+      seq: nextConsoleSeq(),
+      kind: 'dm',
+      unread: true,
+    };
+    this.items.push(record);
+    this.persist();
+    return { ...record };
+  }
+
+  unreadFor(aliases: ReadonlySet<string>): { total: number; byAgent: Record<string, number> } {
+    const byAgent: Record<string, number> = {};
+    let total = 0;
+    for (const r of this.items) {
+      if (!r.unread || !aliases.has(r.actor)) continue;
+      byAgent[r.agentId] = (byAgent[r.agentId] ?? 0) + 1;
+      total += 1;
+    }
+    return { total, byAgent };
+  }
+
+  readForAgent(agentId: string, aliases: ReadonlySet<string>, after = 0): ConsoleDmRecord[] {
+    const matched = this.items
+      .filter((r) => r.agentId === agentId && aliases.has(r.actor) && r.seq > after)
+      .sort((a, b) => a.seq - b.seq);
+    let dirty = this.pruneExpired();
+    const readAt = new Date(this.now()).toISOString();
+    for (const r of matched) {
+      if (r.unread) {
+        r.unread = false;
+        r.readAt = readAt;
+        dirty = true;
+      }
+    }
+    if (dirty) this.persist();
+    return matched.map((r) => ({ ...r }));
+  }
+
+  purgeAgent(agentId: string): void {
+    const before = this.items.length;
+    this.items = this.items.filter((r) => r.agentId !== agentId);
+    if (this.items.length !== before) this.persist();
+  }
+
+  snapshot(): ConsoleDmRecord[] {
+    return this.items.map((r) => ({ ...r }));
+  }
+}
+
+export function consoleDmStoreOf(state: FactoryState): ConsoleDmStore {
+  return (state.consoleDms ??= new ConsoleDmStore());
+}
+
+/** Expand a principal/email actor across canonical principal aliases, Cloudflare email aliases, and OIDC email aliases. */
+export function consoleAliasesFor(actor: string, principals?: FactoryState['principals']): Set<string> {
+  const out = new Set(aliasesFor(actor, principals));
+  if (actor.startsWith('oidc:') && principals) {
+    const rec = principals.findByEmail(actor.slice('oidc:'.length));
+    if (rec) {
+      for (const a of aliasesFor(rec.id, principals)) out.add(a);
+    }
+  }
+  for (const a of [...out]) {
+    if (a.startsWith('cloudflare:')) out.add(`oidc:${a.slice('cloudflare:'.length)}`);
+  }
+  return out;
+}
+
+/** Shared AP1/AP3 outgoing safety check: secret redaction, provenance sanitization, UNVERIFIED_ACTION_CLAIM ledgering, and AP3 footnote. */
+export function prepareOutgoingAgentText(
+  state: FactoryState,
+  run: { agentId: string; runId: string },
+  rawContent: string,
+): { content: string; footnote?: '[no tools called]' | '[no model or tools used]' } {
+  const runRows = state.ledger.query({ agent: run.agentId }).filter((r) => r.runId === run.runId);
+  const { sanitized, unverifiedClaims } = sanitizeOutputWithProvenance(redactSecrets(rawContent, state.secretValues), runRows);
+  if (unverifiedClaims.length > 0) {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: run.agentId,
+      runId: run.runId,
+      type: 'action',
+      action: 'UNVERIFIED_ACTION_CLAIM',
+      actor: SYSTEM.policy,
+      claims: unverifiedClaims,
+    });
+  }
+  const content = typeof sanitized === 'string' ? sanitized : JSON.stringify(sanitized);
+  const footnote = resultFootnote(content, runRows);
+  return { content, ...(footnote ? { footnote } : {}) };
+}
+
+export async function handleConsoleDm(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
+  if (path === '/api/v1/me/unread' && req.method === 'GET') {
+    const principal = await requirePrivilege(req, res, state, 'agents.read');
+    if (!principal) return true;
+    const effectivePerson = principal.onBehalfOf ?? principal.actor;
+    const aliases = consoleAliasesFor(effectivePerson, state.principals);
+    json(res, 200, consoleDmStoreOf(state).unreadFor(aliases));
+    return true;
+  }
+
+  const send = path.match(/^\/api\/v1\/runs\/([^/]+)\/console-dm$/);
+  if (!send || req.method !== 'POST') return false;
+
+  const run = await authenticateRun(req, res, state, send[1]);
+  if (!run) return true;
+  if (run.trigger === 'smoke' || run.parentRunId) {
+    json(res, 403, { error: 'recipient_not_allowed' });
+    return true;
+  }
+
+  const body = (await readJson(req)) as { content?: unknown; to?: unknown };
+  if (typeof body.content !== 'string' || !body.content.trim() || body.content.length > CONSOLE_DM_MAX) {
+    json(res, 400, { error: `content must be a non-empty string of at most ${CONSOLE_DM_MAX} characters` });
+    return true;
+  }
+
+  let actor: string;
+  try {
+    actor = resolveDmRecipient(state, run, body.to);
+  } catch (err) {
+    if (err instanceof DmError) {
+      json(res, err.status, { error: err.code });
+      return true;
+    }
+    throw err;
+  }
+
+  const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
+  const stored = consoleDmStoreOf(state).append({
+    agentId: run.agentId,
+    actor,
+    runId: run.runId,
+    content,
+    ...(footnote ? { footnote } : {}),
+  });
+
+  state.ledger.append({
+    timestamp: stored.at,
+    agentId: run.agentId,
+    runId: run.runId,
+    ...(run.trigger ? { trigger: run.trigger } : {}),
+    type: 'action',
+    action: 'CONSOLE_DM_SENT',
+    actor: `run:${run.agentId}:${run.runId}`,
+    surface: 'console',
+    replySha256: createHash('sha256').update(content.trim()).digest('hex'),
+    ...(footnote ? { footnote } : {}),
+  });
+
+  json(res, 200, { ok: true, delivered: 'console', seq: stored.seq });
+  return true;
+}

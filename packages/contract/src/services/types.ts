@@ -115,6 +115,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/agent-builds.ts',
       'packages/control-plane/src/agent-identity.ts',
       'packages/control-plane/src/smoke.ts',
+      'packages/control-plane/src/console-dm.ts',
     ],
   },
   auditor: {

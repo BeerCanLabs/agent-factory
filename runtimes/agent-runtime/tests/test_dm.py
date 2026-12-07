@@ -25,8 +25,12 @@ class _Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get("content-length") or 0)
         body = json.loads(self.rfile.read(size) or b"{}")
         self.seen.append(("POST", self.path, self.headers.get("authorization"), body))
+        if body.get("to") == "token:mallory":
+            return self._answer(403, {"error": "recipient_not_allowed"})
         if body.get("surface") == "nope":
             return self._answer(400, {"error": "surface_not_private"})
+        if self.path.endswith("/console-dm"):
+            return self._answer(200, {"ok": True, "delivered": "console", "seq": 1001})
         self._answer(200, {"ok": True, "delivered": body.get("surface") or "discord"})
 
     def do_GET(self):
@@ -66,6 +70,32 @@ class SendDm(unittest.TestCase):
 
     def test_dm_surfaces_lists_what_the_factory_offers(self):
         self.assertEqual(self.factory.dm_surfaces(), ["discord", "fake-sms"])
+
+
+class SendConsoleDm(unittest.TestCase):
+    def setUp(self):
+        _Handler.seen = []
+        self.server = HTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.factory = Factory({"FACTORY_URL": f"http://127.0.0.1:{self.server.server_port}", "FACTORY_RUN_ID": "run 1", "FACTORY_RUN_TOKEN": "tok"})
+
+    def tearDown(self):
+        self.server.shutdown()
+
+    def test_send_console_dm_posts_to_console_dm_route_with_run_token(self):
+        out = self.factory.send_console_dm("hello in console")
+        self.assertEqual(out, {"ok": True, "delivered": "console", "seq": 1001})
+        method, path, auth, body = _Handler.seen[0]
+        self.assertEqual((method, path, auth), ("POST", "/api/v1/runs/run%201/console-dm", "Bearer tok"))
+        self.assertEqual(body, {"content": "hello in console"})
+
+    def test_send_console_dm_forwards_to_and_raises_on_refusal(self):
+        self.factory.send_console_dm("hi owner", to="token:alice")
+        self.assertEqual(_Handler.seen[0][3], {"content": "hi owner", "to": "token:alice"})
+        with self.assertRaises(FactoryError) as caught:
+            self.factory.send_console_dm("no", to="token:mallory")
+        self.assertEqual(caught.exception.status, 403)
+        self.assertEqual(caught.exception.body, {"error": "recipient_not_allowed"})
 
 
 if __name__ == "__main__":

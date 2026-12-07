@@ -167,6 +167,19 @@ class Factory:
         body = self._call("POST", f"{self.discord_base}/channels/{channel_id}/messages", {"content": content[:1900]}, timeout=30)
         return {"channelId": channel_id, "messageId": str((body or {}).get("id") or "")}
 
+    def send_console_dm(self, content: str, to: str | None = None) -> dict:
+        """Send an unprompted DM to the verified caller (or the agent's owner) in their console conversation (#781)."""
+        body: dict[str, Any] = {"content": content}
+        if to:
+            body["to"] = to
+        out = self._call(
+            "POST",
+            f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/console-dm",
+            body,
+            timeout=60,
+        )
+        return out if isinstance(out, dict) else {}
+
     def send_dm(self, content: str, surface: str | None = None, to: str | None = None) -> dict:
         """DM the run's verified caller (or the agent's owner) through the factory (#783). The factory picks the surface when none
         is named (the person's preferred DM), refuses any surface that does not declare `private_dm`, and records DM_SENT."""
