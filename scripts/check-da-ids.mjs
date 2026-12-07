@@ -9,7 +9,10 @@
  * Between two open PRs claiming one id, the PR with the lower number keeps it (it reserved first); only the later
  * PR fails, so a pair of PRs cannot deadlock each other.
  *
- * Usage (CI): PR_NUMBER=<n> GH_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/check-da-ids.mjs [baseRef=origin/main]
+ * Runs as part of `npm run validate` (so CI's existing validate step enforces it). Environment:
+ *   PR_NUMBER (or GITHUB_REF=refs/pull/<n>/merge) identifies this PR; GH_TOKEN lets `gh` read the other open PRs.
+ *   Without a token the other-PR comparison is skipped with a warning; the main and in-PR checks still run.
+ * Usage: node scripts/check-da-ids.mjs [baseRef=origin/main]
  */
 
 import { execFileSync } from "node:child_process";
@@ -73,10 +76,21 @@ function sh(cmd, args) {
 
 function main() {
   const baseRef = process.argv[2] ?? "origin/main";
-  const self = process.env.PR_NUMBER ? Number(process.env.PR_NUMBER) : undefined;
+  const refPr = /^refs\/pull\/(\d+)\//.exec(process.env.GITHUB_REF ?? "");
+  const self = process.env.PR_NUMBER ? Number(process.env.PR_NUMBER) : refPr ? Number(refPr[1]) : undefined;
   const repo = process.env.GITHUB_REPOSITORY ?? "BeerCanLabs/agent-factory";
 
-  const diff = sh("git", ["diff", `${baseRef}...HEAD`, "--", DA_PATH]);
+  if (process.env.GITHUB_ACTIONS) {
+    // CI checks out a shallow merge commit; fetch main so there is something to compare against.
+    try {
+      sh("git", ["fetch", "--no-tags", "--depth=1", "origin", `${baseRef.replace(/^origin\//, "")}:refs/remotes/${baseRef}`]);
+    } catch (e) {
+      console.warn(`check-da-ids: could not fetch ${baseRef}, skipping: ${e.message.split("\n")[0]}`);
+      return 0;
+    }
+  }
+  // Two-dot diff: rows only on this side are `+`, so rows main gained since this branch forked never count as added.
+  const diff = sh("git", ["diff", baseRef, "HEAD", "--", DA_PATH]);
   const added = addedIds(diff);
   if (added.length === 0) {
     console.log("check-da-ids: no GAP/TSK rows added; nothing to check.");
@@ -85,7 +99,12 @@ function main() {
   const mainIds = rowIds(sh("git", ["show", `${baseRef}:${DA_PATH}`]));
 
   const others = [];
-  const list = JSON.parse(sh("gh", ["pr", "list", "-R", repo, "--state", "open", "--limit", "200", "--json", "number"]));
+  let list = [];
+  try {
+    list = JSON.parse(sh("gh", ["pr", "list", "-R", repo, "--state", "open", "--limit", "200", "--json", "number"]));
+  } catch (e) {
+    console.warn(`check-da-ids: cannot list open pull requests (no gh access?), checking main only: ${e.message.split("\n")[0]}`);
+  }
   for (const { number } of list) {
     if (number === self) continue;
     if (self !== undefined && number > self) continue;
