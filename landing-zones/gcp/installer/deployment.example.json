@@ -1,0 +1,29 @@
+{
+  "cloud": "gcp",
+  "environment": "dev",
+  "gcp": {
+    "project_id": "<new-or-existing-project-id>",
+    "create_project": true,
+    "billing_account": "<XXXXXX-XXXXXX-XXXXXX>",
+    "region": "us-central1",
+    "zone_suffix": "a"
+  },
+  "base_domain": "example.com",
+  "egress_mode": "dual_homed",
+  "acknowledge_no_egress": false,
+  "ingress_cidrs": ["<identity-aware proxy edge CIDRs, e.g. Cloudflare IPv4 ranges>"],
+  "hostnames": { "auth": "auth.example.com", "api": "api.example.com", "console": "factory.example.com" },
+  "dns": { "provider": "cloud_dns", "managed_zone": "<cloud-dns-zone-name>", "token_ref": "" },
+  "admin_emails": ["admin@example.com"],
+  "oidc": { "issuer": "https://auth.example.com", "audience": "" },
+  "release": {
+    "version": "vX.Y.Z",
+    "images": {
+      "control_plane": "<published-registry>/control-plane@sha256:<digest>",
+      "gatekeeper_ingress": "<published-registry>/gatekeeper-ingress@sha256:<digest>",
+      "gatekeeper_egress": "<published-registry>/gatekeeper-egress@sha256:<digest>",
+      "console": ""
+    }
+  },
+  "secrets": { "discord_bot_token": "sm://factory-dev-DISCORD_BOT_TOKEN" }
+}

@@ -190,6 +190,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/aws/s3-reader.ts',
       'packages/control-plane/src/gcp/skill-checker.ts',
       'packages/control-plane/src/config-store.ts',
+      'packages/control-plane/src/config-import.ts',
       'packages/control-plane/src/agent-settings.ts',
       'packages/control-plane/src/topology.ts',
       'packages/control-plane/src/agent-memory.ts',
@@ -280,6 +281,7 @@ export const PLATFORM_TOOL_PACKAGES: Record<string, PlatformRole> = {
   conformance: 'conformance-suite',
   console: 'operator-ui',
   overworld: 'operator-ui',
+  'release-feed': 'operator-ui',
 };
 
 /**
