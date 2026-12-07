@@ -240,6 +240,7 @@ def format_facts(facts: object) -> str:
     )
 
 
+GROUP_AUDIENCE_NOTE = "This is a group conversation; other people can read your reply."
 CHANNEL_NAMES = {"discord": "Discord", "buzz": "Buzz"}
 CONTINUITY_PURPOSE_BUILT = "I keep this conversation only while this session is running; a later conversation, on any channel, starts fresh."
 CONTINUITY_PER_PERSON = "I keep your conversations by person, so you can continue them on {channels}."
@@ -279,8 +280,11 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
     channel = _plain_token(caller.get("channel"), 32)
     voice_note = f"\n\n{VOICE_GUIDANCE}" if channel and channel.lower() == "voice" else ""
     facts_note = "" if is_helper_payload(payload) else format_facts(facts)
+    audience = payload.get("audience") if isinstance(payload.get("audience"), dict) else {}
+    # AM2 (#769): the audience is the factory's. A group turn is one other people can read; a direct turn says nothing extra.
+    group_note = f"\n\n{GROUP_AUDIENCE_NOTE}" if audience.get("kind") == "group" else ""
     memory_line = memory_note(memory, channels)
-    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
+    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
 
 
 def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
@@ -351,7 +355,14 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                     log_tool_error(f"memory/{name}", f"{type(err).__name__}: {err}")
                     out = f"error: {err}"
             elif name in tools:
-                out = run_tool(tools[name], fn.get("arguments") or "", {"caller": caller_of(payload), "turnId": payload.get("turnId"), "roles": getattr(factory, "roles", None)})
+                reply_to = payload.get("replyTo")
+                tool_ctx = {
+                    "caller": caller_of(payload),
+                    "turnId": payload.get("turnId"),
+                    "roles": getattr(factory, "roles", None),
+                    **({"replyTo": reply_to} if isinstance(reply_to, dict) else {}),
+                }
+                out = run_tool(tools[name], fn.get("arguments") or "", tool_ctx)
             else:
                 log_tool_error(name[:64] or "(unnamed)", "the model called a tool that is not loaded")
                 out = f"error: no tool named {name}"
