@@ -1,4 +1,5 @@
 // Deployment config store. Local by default (outside any git checkout, mode 600); optional SSM mirror.
+import { normalizeIngress, validateIngress } from './ingress.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -65,7 +66,7 @@ export function validate(rec) {
   const host = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
   req(host.test(n.auth_hostname || ''), 'network.auth_hostname must be a hostname');
   req(host.test(n.api_hostname || ''), 'network.api_hostname must be a hostname');
-  req(Array.isArray(n.ingress_cidrs) && n.ingress_cidrs.length > 0 && n.ingress_cidrs.every((c) => /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(c) && !c.endsWith('/0')), 'network.ingress_cidrs: non-empty IPv4 CIDRs, never /0');
+  for (const e of validateIngress(normalizeIngress(n))) req(false, e);
   for (const k of ['extra_public_hostnames', 'control_plane_hostnames']) if (n[k] !== undefined) req(Array.isArray(n[k]) && n[k].every((h) => host.test(h)), `network.${k} must be hostnames`);
   req(Array.isArray(rec.identity?.admin_emails) && rec.identity.admin_emails.length > 0 && rec.identity.admin_emails.every((m) => /^[^@\s]+@[^@\s]+$/.test(m)), 'identity.admin_emails: at least one email (the first admin)');
   if (rec.cloud === 'gcp') {
@@ -106,7 +107,9 @@ export function toTfvars(rec) {
   set('egress_mode', n.egress_mode);
   set('acknowledge_no_egress', n.acknowledge_no_egress === true);
   set('egress_instance_type', n.egress_instance_type);
-  set('ingress_cidrs', n.ingress_cidrs);
+  const ing = normalizeIngress(n);
+  set('ingress_mode', ing.mode);
+  set('ingress_cidrs', ing.mode === 'open' ? [] : ing.cidrs);
   set('auth_hostname', n.auth_hostname);
   set('api_hostname', n.api_hostname);
   set('extra_public_hostnames', n.extra_public_hostnames);

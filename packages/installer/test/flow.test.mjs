@@ -39,7 +39,7 @@ test('answers-file mode refuses an endpoint outside any controlled zone', async 
 test('interactive prompts: base domain -> proposals -> rename -> confirm', async () => {
   const stdin = new PassThrough();
   stdin.isTTY = true;
-  const answers = ['tty-prod', 'aws', '123456789012', 'us-east-1', 'acme', 'example.org', 'garrison', '', 'factoryapi.example.org', '', 'yes', 'dual_homed', '173.245.48.0/20', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
+  const answers = ['tty-prod', 'aws', '123456789012', 'us-east-1', 'acme', 'example.org', 'garrison', '', 'factoryapi.example.org', '', 'yes', 'dual_homed', 'cidrs', '173.245.48.0/20', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
   const out = sink();
   const feed = setInterval(() => { if (answers.length) stdin.write(`${answers.shift()}\n`); }, 15);
   try {

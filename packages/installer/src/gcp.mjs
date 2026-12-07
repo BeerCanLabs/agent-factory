@@ -6,6 +6,7 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run as exec } from './exec.mjs';
+import { normalizeIngress } from './ingress.mjs';
 
 export const GCP_MODULE_PATH = 'landing-zones/gcp';
 
@@ -14,6 +15,7 @@ const IMAGE_KEYS = { control_plane: 'control_plane_image', gatekeeper_ingress: '
 /** Shared deployment record -> the GCP provider's config. No secret values: secrets stay references. */
 export function toProviderConfig(rec) {
   const n = rec.network || {}, g = rec.gcp || {}, id = rec.identity || {}, img = rec.images || {};
+  const ingress = normalizeIngress(n) || { mode: 'cidrs', cidrs: [] };
   const images = {};
   for (const [k, v] of Object.entries(IMAGE_KEYS)) if (img[v] || img[k]) images[k] = img[v] || img[k];
   return {
@@ -37,7 +39,8 @@ export function toProviderConfig(rec) {
       : { provider: 'external' },
     egress_mode: n.egress_mode || 'dual_homed',
     acknowledge_no_egress: n.acknowledge_no_egress === true,
-    ingress_cidrs: n.ingress_cidrs || [],
+    ingress_mode: ingress.mode,
+    ingress_cidrs: ingress.mode === 'open' ? [] : ingress.cidrs,
     admin_emails: id.admin_emails || [],
     oidc: { issuer: id.oidc_issuer || `https://${n.auth_hostname}`, audience: id.oidc_audience || '' },
     release: { version: rec.release?.version || 'mirror', images },

@@ -10,6 +10,7 @@ import { ensureTerraform, fetchModule, writeTfvars, init, plan, apply, teardownT
 import { verify } from './verify.mjs';
 import { GCP_MODULE_PATH, gcpTerraform, gcloudConnected, desiredFromOutput, verifyGcp } from './gcp.mjs';
 import { proposeEndpoints, renameEndpoints, validateEndpoints, confirmScreen, zoneFor } from './endpoints.mjs';
+import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngress, validateIngress } from './ingress.mjs';
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
@@ -20,7 +21,7 @@ import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update']);
 
 export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on this machine):
-  factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
+  factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--refresh-ingress] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
   factory plan     --deployment <id> [--module-dir <dir>] [--no-lock]   fails if a stateful resource would be destroyed/replaced
   factory upgrade  --deployment <id> --release <manifest.json|https URL> [--yes]
   factory status   --deployment <id>                                    private-network conformance + data-intact checks
@@ -34,10 +35,10 @@ const OPTS = {
   deployment: { type: 'string' }, answers: { type: 'string' }, yes: { type: 'boolean' }, 'plan-only': { type: 'boolean' },
   'images-from-running': { type: 'boolean' }, 'from-running': { type: 'boolean' }, 'module-dir': { type: 'string' },
   'sync-ssm': { type: 'boolean' }, 'no-lock': { type: 'boolean' }, release: { type: 'string' }, 'destroy-data': { type: 'boolean' },
-  check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+  'refresh-ingress': { type: 'boolean' }, check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
 };
 
-export async function run(argv, { stdout = process.stdout, stderr = process.stderr, version = '0.0.0', stdin = process.stdin } = {}) {
+export async function run(argv, { stdout = process.stdout, stderr = process.stderr, version = '0.0.0', stdin = process.stdin, fetchImpl = globalThis.fetch, resolveNs } = {}) {
   const say = (t) => stdout.write(`${t}\n`);
   const [cmd, ...rest] = argv;
   const { values: o, positionals: pos } = parseArgs({ args: rest, options: OPTS, allowPositionals: true, strict: true });
@@ -105,12 +106,48 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (n.egress_mode === 'none' && n.acknowledge_no_egress !== true) {
       n.acknowledge_no_egress = /^yes$/i.test(await ask('egress none: providers, Discord and model APIs become unreachable. Type yes to acknowledge', 'no'));
     }
-    if (!n.ingress_cidrs) n.ingress_cidrs = (await ask('Ingress CIDRs allowed to reach the load balancer (your proxy\'s ranges, space separated)')).split(/[\s,]+/).filter(Boolean);
+    await chooseIngress(rec);
     rec.identity ??= {};
     if (!rec.identity.admin_emails) rec.identity.admin_emails = (await ask('First admin email(s)')).split(/[\s,]+/).filter(Boolean);
     // GCP issues Google-managed certificates (Certificate Manager DNS authorization) in the module itself.
     if (rec.cloud !== 'gcp') rec.identity.certificate_arn ??= await ask('ACM certificate ARN covering the hostnames');
     return rec;
+  }
+
+  /** Detect the DNS provider once (NS records); later steps reuse it. */
+  async function ensureDnsProvider(rec) {
+    rec.dns ??= {};
+    if (rec.dns.provider && rec.dns.provider !== 'auto') return rec.dns.provider;
+    const d = await detectProvider(rec.network.base_domain, resolveNs);
+    rec.dns.provider = d.provider;
+    say(`DNS for ${rec.network.base_domain}: ${d.provider}${d.nameservers.length ? ` (${d.nameservers.join(', ')})` : ''}`);
+    return d.provider;
+  }
+
+  /** Who may reach the load balancer: cloudflare | cidrs | open. Default cloudflare when DNS is Cloudflare, else open. */
+  async function chooseIngress(rec) {
+    const n = rec.network;
+    const provider = await ensureDnsProvider(rec);
+    let ing = normalizeIngress(n);
+    if (!ing) {
+      const def = defaultIngressMode(provider);
+      if (interactive) say(`\n${INGRESS_TRADEOFF}`);
+      const mode = (await ask('Ingress mode: cloudflare | cidrs | open', def)).toLowerCase();
+      ing = { mode, cidrs: [] };
+      if (!interactive) say(`ingress: mode ${mode} (default for DNS provider ${provider}; set network.ingress_sources to choose)`);
+    }
+    if (ing.mode === 'cloudflare' && (!ing.cidrs.length || o['refresh-ingress'])) {
+      const r = await cloudflareRanges(fetchImpl);
+      ing.cidrs = r.cidrs;
+      say(`ingress: ${r.cidrs.length} Cloudflare IPv4 ranges from ${r.source}, pinned in the record`);
+    }
+    if (ing.mode === 'cidrs' && !ing.cidrs.length) ing.cidrs = (await ask('CIDRs allowed to reach the load balancer (IPv4, space separated)')).split(/[\s,]+/).filter(Boolean);
+    if (ing.mode === 'open') ing.cidrs = [];
+    const errs = validateIngress(ing);
+    if (errs.length) throw new Error(errs.join('\n'));
+    if (ing.mode === 'open') say('ingress: OPEN. Any source can reach the load balancer; there is no CDN or WAF in front of the origin.');
+    n.ingress_sources = ing;
+    delete n.ingress_cidrs;
   }
 
   /** Propose api./auth./<head>. under the base domain, let the adopter rename any of them, validate, confirm. */
@@ -148,11 +185,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   /** DNS provider (detected from NS) and its admin credential (keychain / cloud secret store; only a reference kept). */
   async function dnsClient(rec) {
     rec.dns ??= {};
-    if (!rec.dns.provider || rec.dns.provider === 'auto') {
-      const d = await detectProvider(rec.network.base_domain);
-      rec.dns.provider = d.provider;
-      say(`DNS for ${rec.network.base_domain}: ${d.provider}${d.nameservers.length ? ` (${d.nameservers.join(', ')})` : ''}`);
-    }
+    await ensureDnsProvider(rec);
     const zones = [rec.network.base_domain, ...(rec.dns.zones || [])];
     const zoneOf = (h) => zoneFor(h, zones);
     if (rec.dns.provider === 'cloudflare') {
