@@ -122,6 +122,7 @@ import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
+import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
 import { handleIdentityLinks, type IdentityLinkStore } from './identity-links.js';
@@ -339,6 +340,10 @@ export type FactoryState = {
   singleFlightReleaseMs?: number;
   /** Discord API origin for bot setup (E5.2). Defaults to discord.com; tests point it at a fake. */
   discordApiBase?: string;
+  /** #783: surfaces that can DM a person, by capability. */
+  dmSurfaces?: import('./dm-surfaces.js').DmSurfaceRegistry;
+  /** #778 plugs the person's preferred DM surface in here; unset means the first reachable surface. */
+  preferredDmOf?: (actor: string) => string | undefined;
   schedules?: ScheduleStore;
   /** GAP-088: which person a Discord user is, set by an admin. Absent: nobody is linked. */
   identityLinks?: IdentityLinkStore;
@@ -3655,7 +3660,7 @@ export function bearerOf(req: http.IncomingMessage): string | undefined {
 }
 
 /** Authenticate a run token for exactly this run while it is still live. */
-async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
+export async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
   const isResultPost = (req.url?.includes('/result') || false) && req.method === 'POST';
   const verdict = await verifyRun({
     tokens: state.runTokens,
@@ -3958,6 +3963,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path.startsWith('/api/v1/skills/') && (await handleSkillTraining(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/registry/skills') || path.startsWith('/api/v1/skills') || /^\/api\/v1\/agents\/[^/]+\/skills(\/|$)/.test(path)) && (await handleSkills(state, req, res, path))) return;
   if (await handleRunProgress(state, req, res, path)) return;
+  if (await handleRunDm(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
