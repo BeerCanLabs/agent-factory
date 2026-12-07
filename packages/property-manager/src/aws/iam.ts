@@ -1,5 +1,5 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
+import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import { AWS_SDK_TIMEOUT_MS, sendWithSdkTimeout } from "./sdk-timeout.js";
 import {
   IAMClient,
   CreateRoleCommand,
@@ -89,12 +89,22 @@ export type MindProbe = {
   prefixHasObjects(bucket: string, prefix: string): Promise<boolean>;
 };
 
-const execFileAsync = promisify(execFile);
+let defaultProbeEcs: ECSClient | undefined;
+let defaultProbeS3: S3Client | undefined;
 
-export const awsMindProbe = (ecs: ECSClient = new ECSClient({})): MindProbe => ({
+export const awsMindProbe = (
+  ecs?: Pick<ECSClient, 'send'>,
+  s3?: Pick<S3Client, 'send'>,
+  timeoutMs = AWS_SDK_TIMEOUT_MS,
+): MindProbe => ({
   async liveMindPrefix(agentId) {
+    const ecsClient = ecs ?? (defaultProbeEcs ??= new ECSClient({}));
     try {
-      const r = await ecs.send(new DescribeTaskDefinitionCommand({ taskDefinition: `agent-${agentId}` }));
+      const r = await sendWithSdkTimeout(
+        'DescribeTaskDefinition',
+        (abortSignal) => ecsClient.send(new DescribeTaskDefinitionCommand({ taskDefinition: `agent-${agentId}` }), { abortSignal }),
+        timeoutMs,
+      );
       const env = (r.taskDefinition?.containerDefinitions ?? []).flatMap((c) => c.environment ?? []);
       const prefix = env.find((e) => e.name === "MEMORY_PREFIX")?.value;
       return { found: true, ...(prefix ? { prefix } : {}) };
@@ -104,12 +114,14 @@ export const awsMindProbe = (ecs: ECSClient = new ECSClient({})): MindProbe => (
     }
   },
   async prefixHasObjects(bucket, prefix) {
-    const { stdout } = await execFileAsync(
-      "aws",
-      ["s3api", "list-objects-v2", "--bucket", bucket, "--prefix", `${checkMindPrefix(prefix)}/`, "--max-keys", "1", "--query", "KeyCount", "--output", "text"],
-      { encoding: "utf8", timeout: 30_000 },
+    // #726: one SDK call (was an `aws s3api list-objects-v2 --max-keys 1` subprocess).
+    const s3Client = s3 ?? (defaultProbeS3 ??= new S3Client({}));
+    const page = await sendWithSdkTimeout(
+      'ListObjectsV2',
+      (abortSignal) => s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `${checkMindPrefix(prefix)}/`, MaxKeys: 1 }), { abortSignal }),
+      timeoutMs,
     );
-    return Number(stdout.trim()) > 0;
+    return (page.KeyCount ?? 0) > 0;
   },
 });
 

@@ -345,10 +345,10 @@ export class GcsCheckpointSink implements CheckpointSink {
   }
 }
 
-export function checkpointSinkFromEnv(env: NodeJS.ProcessEnv = process.env, s3Reader?: S3ObjectReader): CheckpointSink | undefined {
+export function checkpointSinkFromEnv(env: NodeJS.ProcessEnv = process.env, s3Reader?: S3ObjectReader, cli?: AwsCli): CheckpointSink | undefined {
   const uri = env.FACTORY_LEDGER_WORM_URI;
   if (!uri) return undefined;
-  if (uri.startsWith('s3://')) return new S3CheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'), undefined, s3Reader);
+  if (uri.startsWith('s3://')) return new S3CheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'), cli, s3Reader);
   if (uri.startsWith('gcs://') || uri.startsWith('gs://')) return new GcsCheckpointSink(uri, Number(env.FACTORY_LEDGER_RETENTION_DAYS || '365'));
   if (uri.startsWith('file://')) return new FileCheckpointSink(uri.slice('file://'.length));
   throw new Error(`FACTORY_LEDGER_WORM_URI must be s3://, gcs://, gs:// or file://, got ${uri}`);
