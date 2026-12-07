@@ -796,3 +796,23 @@ export interface SubscriptionSpendReport {
     }
   >;
 }
+
+/** #781 / #782: unread console DM totals for the signed-in caller (`GET /api/v1/me/unread`). */
+export interface UnreadDmsSummary {
+  total: number;
+  byAgent: Record<string, number>;
+}
+
+/** #781 / #782: a reply or unprompted DM in `GET /api/v1/agents/:id/replies`. */
+export interface ConsoleReplyItem {
+  seq: number;
+  turnId?: string;
+  runId: string;
+  content: string;
+  footnote?: string;
+  at: string;
+  kind?: 'reply' | 'dm';
+  unprompted?: boolean;
+  unread?: boolean;
+  conversationId?: string;
+}
