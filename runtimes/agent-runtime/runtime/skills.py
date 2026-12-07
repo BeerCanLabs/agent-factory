@@ -218,7 +218,7 @@ def _reported_error(out: str) -> str | None:
 
 
 # Ask/call another factory agent. A child speaker must not trigger these, even if the model names a different speaker.
-_AGENT_TO_AGENT_TOOLS = frozenset({"ask_agent", "call_agent"})
+_AGENT_TO_AGENT_TOOLS = frozenset({"ask_agent", "call_agent", "wake_agent"})
 
 
 def _child_speaker(context: dict) -> bool:
@@ -290,7 +290,7 @@ def skill_action_refusal(roles: object, caller: object, skill: str, action: str)
 
 def run_tool(tool: Tool, raw_arguments: str, context: dict) -> str:
     label = f"{tool.skill}/{tool.name}"
-    # Built-in runtime tools (relay_message_to_owner) are not adopted skills. A role cannot name "runtime"
+    # Built-in runtime tools (relay_message_to_owner, wake_agent) are not adopted skills. A role cannot name "runtime"
     # (the settings route rejects it), so the skill gate must not apply to them.
     if not context.get("smoke") and tool.skill != "runtime":
         refused = skill_action_refusal(context.get("roles"), context.get("caller"), tool.skill, tool.name)
