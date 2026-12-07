@@ -1,4 +1,4 @@
-import type { AgentRecord } from './catalog.js';
+import type { AgentBuildRecord, AgentRecord } from './catalog.js';
 import { FULL_SHA, checkRepoUrl } from './source.js';
 
 /**
@@ -96,6 +96,27 @@ export function admissionOf(outcome: AdmissionOutcome, now: Date = new Date()): 
   const at = now.toISOString();
   if (outcome.status === 'admitted') return { commit: outcome.commit, status: 'admitted', at };
   return { commit: outcome.commit, status: 'refused', reason: outcome.reason, phase: outcome.phase, message: outcome.message, at };
+}
+
+export const MAX_AGENT_BUILDS = 10;
+
+/**
+ * Updates an existing build record in place or prepends a new build (newest first), keeping at most `limit` (10)
+ * builds per agent (KPF F3, #604). Returns a new array.
+ */
+export function recordAgentBuild(
+  existing: readonly AgentBuildRecord[] | undefined,
+  build: AgentBuildRecord,
+  limit = MAX_AGENT_BUILDS,
+): AgentBuildRecord[] {
+  const list = existing ? existing.map((b) => ({ ...b })) : [];
+  const idx = list.findIndex((b) => b.buildId === build.buildId);
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], ...build };
+  } else {
+    list.unshift({ ...build });
+  }
+  return list.slice(0, Math.max(1, limit));
 }
 
 /**
