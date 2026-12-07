@@ -191,6 +191,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/aws/sdk-cli.ts',
       'packages/control-plane/src/gcp/skill-checker.ts',
       'packages/control-plane/src/config-store.ts',
+      'packages/control-plane/src/config-import.ts',
       'packages/control-plane/src/agent-settings.ts',
       'packages/control-plane/src/topology.ts',
       'packages/control-plane/src/agent-memory.ts',
