@@ -62,8 +62,30 @@ variable "api_hostname" {
   default     = ""
 }
 
-variable "console_domain" {
-  description = "Deprecated on the factory LB: the console runs outside the factory VPC as a client of auth./api. Kept for the console service's own config."
+variable "console_hostname" {
+  description = "Console head hostname (installer proposes factory.<base_domain>, or garrison.<base_domain> for the 3D head). The console runs outside the factory VPC (no VPC access) as a client of auth./api.; empty = no console route."
+  type        = string
+  default     = ""
+}
+
+variable "dns_provider" {
+  description = "Who creates the DNS records: cloud_dns (this module, in dns_managed_zone) or external (the installer creates them at Cloudflare/Route 53 from the dns_records output)."
+  type        = string
+  default     = "external"
+  validation {
+    condition     = contains(["cloud_dns", "external"], var.dns_provider)
+    error_message = "dns_provider must be cloud_dns or external."
+  }
+}
+
+variable "dns_managed_zone" {
+  description = "Existing Cloud DNS public managed zone name that serves base_domain (required when dns_provider = cloud_dns)."
+  type        = string
+  default     = ""
+}
+
+variable "dns_project_id" {
+  description = "Project holding dns_managed_zone (default: project_id)."
   type        = string
   default     = ""
 }

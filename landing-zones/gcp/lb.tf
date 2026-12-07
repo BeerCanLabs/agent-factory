@@ -8,8 +8,10 @@
 # ============================================================================================
 
 locals {
-  lb_enabled = local.images_ready && local.auth_hostname != "" && local.api_hostname != ""
-  lb_hosts   = [local.auth_hostname, local.api_hostname]
+  lb_enabled      = local.images_ready && local.auth_hostname != "" && local.api_hostname != ""
+  lb_hosts        = [local.auth_hostname, local.api_hostname]
+  console_enabled = local.lb_enabled && var.console_image != "" && var.console_hostname != ""
+  cert_hosts      = compact(concat(local.lb_hosts, [local.console_enabled ? var.console_hostname : ""]))
   # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10.
   ingress_cidr_chunks = chunklist(var.ingress_cidrs, 10)
 }
@@ -73,7 +75,29 @@ resource "google_compute_backend_service" "control_plane" {
   }
 }
 
-# Only auth.<domain> and api.<domain> reach the control plane. Every other Host header (including the
+resource "google_compute_region_network_endpoint_group" "console" {
+  count                 = local.console_enabled ? 1 : 0
+  name                  = "${local.name}-console-neg"
+  network_endpoint_type = "SERVERLESS"
+  region                = var.region
+  cloud_run {
+    service = google_cloud_run_v2_service.console[0].name
+  }
+}
+
+resource "google_compute_backend_service" "console" {
+  count                 = local.console_enabled ? 1 : 0
+  name                  = "${local.name}-console-backend"
+  protocol              = "HTTP"
+  load_balancing_scheme = "EXTERNAL_MANAGED"
+  security_policy       = google_compute_security_policy.front_door.id
+  backend {
+    group = google_compute_region_network_endpoint_group.console[0].id
+  }
+}
+
+# Only auth.<domain> and api.<domain> reach the control plane (the console head, when enabled, is a
+# separate Cloud Run service with no VPC access that calls auth./api. like any other client). Every other Host header (including the
 # bare LB IP) is answered at the edge with a fixed 404 and never reaches a backend.
 resource "google_compute_url_map" "front_door" {
   count           = local.lb_enabled ? 1 : 0
@@ -98,12 +122,28 @@ resource "google_compute_url_map" "front_door" {
     name            = "control-plane"
     default_service = google_compute_backend_service.control_plane[0].id
   }
+
+  dynamic "host_rule" {
+    for_each = local.console_enabled ? [1] : []
+    content {
+      hosts        = [var.console_hostname]
+      path_matcher = "console"
+    }
+  }
+
+  dynamic "path_matcher" {
+    for_each = local.console_enabled ? [1] : []
+    content {
+      name            = "console"
+      default_service = google_compute_backend_service.console[0].id
+    }
+  }
 }
 
 # Certificate Manager with DNS authorization: issues behind a proxied DNS edge (Cloudflare) because
 # validation is a CNAME, not an HTTP probe to the LB IP.
 resource "google_certificate_manager_dns_authorization" "front_door" {
-  for_each = local.lb_enabled ? toset(local.lb_hosts) : toset([])
+  for_each = local.lb_enabled ? toset(local.cert_hosts) : toset([])
   name     = "${local.name}-dnsauth-${replace(each.value, ".", "-")}"
   domain   = each.value
 }
@@ -112,8 +152,8 @@ resource "google_certificate_manager_certificate" "front_door" {
   count = local.lb_enabled ? 1 : 0
   name  = "${local.name}-front-door-cert"
   managed {
-    domains            = local.lb_hosts
-    dns_authorizations = [for h in local.lb_hosts : google_certificate_manager_dns_authorization.front_door[h].id]
+    domains            = local.cert_hosts
+    dns_authorizations = [for h in local.cert_hosts : google_certificate_manager_dns_authorization.front_door[h].id]
   }
 }
 
@@ -154,11 +194,38 @@ output "load_balancer_ip" {
 output "dns_records" {
   description = "Records the operator adds at their DNS provider (A to the LB, CNAMEs for certificate DNS authorization)."
   value = local.lb_enabled ? concat(
-    [for h in local.lb_hosts : { name = h, type = "A", value = google_compute_global_address.front_door[0].address }],
-    [for h in local.lb_hosts : {
+    [for h in local.cert_hosts : { name = h, type = "A", value = google_compute_global_address.front_door[0].address }],
+    [for h in local.cert_hosts : {
       name  = trimsuffix(google_certificate_manager_dns_authorization.front_door[h].dns_resource_record[0].name, ".")
       type  = google_certificate_manager_dns_authorization.front_door[h].dns_resource_record[0].type
       value = trimsuffix(google_certificate_manager_dns_authorization.front_door[h].dns_resource_record[0].data, ".")
     }]
   ) : []
+}
+
+# dns_provider = cloud_dns: create the A and certificate-authorization records here (idempotent; shown in plan).
+resource "google_dns_record_set" "front_door_a" {
+  for_each     = local.lb_enabled && var.dns_provider == "cloud_dns" ? toset(local.cert_hosts) : toset([])
+  project      = var.dns_project_id != "" ? var.dns_project_id : var.project_id
+  managed_zone = var.dns_managed_zone
+  name         = "${each.value}."
+  type         = "A"
+  ttl          = 300
+  rrdatas      = [google_compute_global_address.front_door[0].address]
+}
+
+resource "google_dns_record_set" "front_door_cert_auth" {
+  for_each     = local.lb_enabled && var.dns_provider == "cloud_dns" ? toset(local.cert_hosts) : toset([])
+  project      = var.dns_project_id != "" ? var.dns_project_id : var.project_id
+  managed_zone = var.dns_managed_zone
+  name         = google_certificate_manager_dns_authorization.front_door[each.value].dns_resource_record[0].name
+  type         = google_certificate_manager_dns_authorization.front_door[each.value].dns_resource_record[0].type
+  ttl          = 300
+  rrdatas      = [google_certificate_manager_dns_authorization.front_door[each.value].dns_resource_record[0].data]
+  lifecycle {
+    precondition {
+      condition     = var.dns_managed_zone != ""
+      error_message = "dns_provider = cloud_dns requires dns_managed_zone."
+    }
+  }
 }
