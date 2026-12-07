@@ -306,14 +306,14 @@ describe('a scheduled run carries its requester’s authority, never more (E12, 
       state.runs.update((out.body as { runId: string }).runId, { state: 'DONE' });
     });
 
-    it('fireScheduledAction without valid discord channelId omits replyTo and turnId', async () => {
+    it('fireScheduledAction with unset surface resolves requester default DM, while invalid discord channelId omits replyTo and turnId', async () => {
       const sNoChannel = sched({ requestedBy: { kind: 'identity', provider: 'discord', id: '201' } });
       const outNoChannel = await fireScheduledAction(state, sNoChannel);
       assert.ok(outNoChannel);
       const run1 = state.runs.get((outNoChannel.body as { runId: string }).runId)!;
       const inp1 = run1.input as Record<string, unknown>;
-      assert.equal(inp1.replyTo, undefined);
-      assert.equal(inp1.turnId, undefined);
+      assert.deepEqual(inp1.replyTo, { channel: 'console', dm: true });
+      assert.equal(typeof inp1.turnId, 'string');
       assert.equal(inp1.source, 'schedule');
       state.runs.update(run1.runId, { state: 'DONE' });
 
@@ -340,19 +340,24 @@ describe('a scheduled run carries its requester’s authority, never more (E12, 
       state.runs.update(run.runId, { state: 'DONE' });
     });
 
-    it('#776: an explicit Buzz surface wins over a stale legacy channelId; preferred and invalid Buzz room ids get no address', async () => {
+    it('#776/#779: an explicit Buzz surface wins over stale channelId; preferred resolves requester DM; invalid Buzz room gets no address', async () => {
       const both = await fireScheduledAction(state, sched({ channelId: '1490373419240521769', surface: { channel: 'buzz', channelId: 'ops-room' }, requestedBy: { kind: 'identity', provider: 'discord', id: '201' } }));
       const bothRun = state.runs.get((both!.body as { runId: string }).runId)!;
       assert.deepEqual((bothRun.input as Record<string, unknown>).replyTo, { channel: 'buzz', channelId: 'ops-room' });
       state.runs.update(bothRun.runId, { state: 'DONE' });
-      for (const surface of [{ channel: 'preferred' }, { channel: 'buzz', channelId: 'bad room!' }] as const) {
-        const out = await fireScheduledAction(state, sched({ surface, requestedBy: { kind: 'identity', provider: 'discord', id: '201' } }));
-        const run = state.runs.get((out!.body as { runId: string }).runId)!;
-        const inp = run.input as Record<string, unknown>;
-        assert.equal(inp.replyTo, undefined);
-        assert.equal(inp.turnId, undefined);
-        state.runs.update(run.runId, { state: 'DONE' });
-      }
+      const prefOut = await fireScheduledAction(state, sched({ surface: { channel: 'preferred' }, requestedBy: { kind: 'identity', provider: 'discord', id: '201' } }));
+      const prefRun = state.runs.get((prefOut!.body as { runId: string }).runId)!;
+      const prefInp = prefRun.input as Record<string, unknown>;
+      assert.deepEqual(prefInp.replyTo, { channel: 'console', dm: true });
+      assert.equal(typeof prefInp.turnId, 'string');
+      state.runs.update(prefRun.runId, { state: 'DONE' });
+
+      const badOut = await fireScheduledAction(state, sched({ surface: { channel: 'buzz', channelId: 'bad room!' }, requestedBy: { kind: 'identity', provider: 'discord', id: '201' } }));
+      const badRun = state.runs.get((badOut!.body as { runId: string }).runId)!;
+      const badInp = badRun.input as Record<string, unknown>;
+      assert.equal(badInp.replyTo, undefined);
+      assert.equal(badInp.turnId, undefined);
+      state.runs.update(badRun.runId, { state: 'DONE' });
     });
 
     it('warm container idle in mailbox yields immediately to queued run', async () => {

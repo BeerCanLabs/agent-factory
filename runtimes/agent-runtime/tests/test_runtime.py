@@ -588,6 +588,64 @@ class TestLoop(Base):
         )
         conn.close()
 
+    def test_scheduled_preferred_dm_delivers_via_send_dm_and_suppresses_no_reply(self):
+        """#779: scheduled run with replyTo {channel, dm: True} delivers via POST /runs/:id/dm, never to a group, and suppresses NO_REPLY."""
+        code_dm, fake_dm, res_dm = self.wake(
+            PA,
+            [
+                turn(
+                    "Morning briefing",
+                    source="schedule",
+                    scheduleId="sched-pref",
+                    scheduleName="Morning briefing",
+                    reply={"channel": "buzz", "dm": True},
+                )
+            ],
+            lambda m, t: {"role": "assistant", "content": "Good morning Dale."},
+        )
+        self.assertEqual(code_dm, 0)
+        self.assertEqual(res_dm["status"], "succeeded")
+        dm_reqs = [r for r in fake_dm.requests if r[1].endswith("/dm")]
+        self.assertEqual(len(dm_reqs), 1)
+        self.assertEqual(dm_reqs[0][2], {"content": "Good morning Dale.", "surface": "buzz"})
+        self.assertEqual([r for r in fake_dm.requests if r[1] == "/buzz/publish" or "/discord/channels/" in r[1]], [])
+
+        code_dm_silent, fake_dm_silent, res_dm_silent = self.wake(
+            PA,
+            [
+                turn(
+                    "Quiet check",
+                    source="schedule",
+                    scheduleId="sched-pref",
+                    scheduleName="Quiet check",
+                    reply={"channel": "discord", "dm": True},
+                )
+            ],
+            lambda m, t: {"role": "assistant", "content": "NO_REPLY"},
+        )
+        self.assertEqual(code_dm_silent, 0)
+        self.assertTrue(res_dm_silent["output"].get("silent"))
+        self.assertEqual([r for r in fake_dm_silent.requests if r[1].endswith("/dm")], [])
+
+        # If DM delivery fails (e.g. surface_not_linked), run still succeeds without posting to any group
+        fake_dm_fail = FakeFactory(
+            PA,
+            [
+                turn(
+                    "Morning briefing",
+                    source="schedule",
+                    scheduleId="sched-pref",
+                    scheduleName="Morning briefing",
+                    reply={"channel": "discord", "dm": True},
+                )
+            ],
+            lambda m, t: {"role": "assistant", "content": "Could not reach DM"},
+        )
+        fake_dm_fail.dm_answer = lambda body: (400, {"error": "surface_not_linked"})
+        self.fakes.append(fake_dm_fail)
+        self.assertEqual(loop.main(Factory(fake_dm_fail.env())), 0)
+        self.assertEqual([r for r in fake_dm_fail.requests if r[1] == "/buzz/publish" or "/discord/channels/" in r[1]], [])
+
 
 class TestSkills(Base):
     def write_skill(self, sid="notes", body=None, entry="notes/tools.py"):

@@ -856,10 +856,19 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
 
 
 def deliver(factory: Factory, payload: dict, reply: str) -> bool:
-    """Reply on the channel the turn came from; silent/no-reply turns suppress channel delivery (#345)."""
+    """Reply on the channel the turn came from (or preferred DM for scheduled runs, #779); silent turns suppress delivery (#345)."""
     if episodic.is_silent_reply(reply):
         return False
     to = payload.get("replyTo") if isinstance(payload.get("replyTo"), dict) else {}
+    if to.get("dm") is True:
+        dm_surface = to.get("channel") if isinstance(to.get("channel"), str) and to.get("channel").strip() else None
+        try:
+            factory.send_dm(reply, surface=dm_surface)
+            return True
+        except Exception as err:
+            reason = str(err.status) if isinstance(err, FactoryError) else type(err).__name__
+            log_tool_error("runtime/schedule_dm", f"reported: {reason}")
+            return False
     if to.get("channel") == "console" and payload.get("turnId"):
         factory.reply_console(str(payload["turnId"]), reply)
         return True
