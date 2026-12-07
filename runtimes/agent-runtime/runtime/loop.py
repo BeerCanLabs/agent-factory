@@ -15,11 +15,11 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 
-from memory import episodic
+from memory import ARCHETYPE_PERSONAL_ASSISTANT, episodic
 from runtime.factory import Factory, FactoryError
-from runtime.mind import Mind, canonical_archetype, is_scheduled_payload, open_mind
-from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, pending_note, relay_tools
-from runtime.skills import Tool, load_skills, log_tool_error, run_tool
+from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_turn, is_scheduled_payload, open_mind
+from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases, pending_note, relay_tools
+from runtime.skills import DATA_CATEGORIES, Tool, load_skills, log_tool_error, protected_group_refusal, run_tool, tool_offered_in_group
 from runtime.wake import wake_agents_of, wake_tools
 
 MAX_ROUNDS = 6
@@ -241,6 +241,12 @@ def format_facts(facts: object) -> str:
 
 
 GROUP_AUDIENCE_NOTE = "This is a group conversation; other people can read your reply."
+PA_GROUP_PRIVACY_NOTE = (
+    "Never put the primary person's protected data (mail, calendar, files, health, finances, contacts, "
+    "or private conversations) into a group reply. Protected tools and private conversation history are "
+    "withheld for this room. If someone asks for withheld protected information, say briefly that it stays "
+    "private and ask them to message you in your 1:1 DM."
+)
 CHANNEL_NAMES = {"discord": "Discord", "buzz": "Buzz"}
 CONTINUITY_PURPOSE_BUILT = "I keep this conversation only while this session is running; a later conversation, on any channel, starts fresh."
 CONTINUITY_PER_PERSON = "I keep your conversations by person, so you can continue them on {channels}."
@@ -268,7 +274,17 @@ def memory_note(memory: object, channels: object = None) -> str:
     return ""
 
 
-def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | None = None, facts: object = None, memory: object = None, channels: object = None) -> str:
+def system_prompt(
+    soul: str,
+    payload: dict,
+    pending: str = "",
+    tz_name: str | None = None,
+    facts: object = None,
+    memory: object = None,
+    channels: object = None,
+    allow_group_facts: bool = False,
+    group_exception_note: str = "",
+) -> str:
     caller = caller_of(payload)
     speaking = format_verified_caller(caller)
     scheduled_note = ""
@@ -279,12 +295,124 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
     history_note = " Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them. Never prefix your own replies with a timestamp."
     channel = _plain_token(caller.get("channel"), 32)
     voice_note = f"\n\n{VOICE_GUIDANCE}" if channel and channel.lower() == "voice" else ""
-    facts_note = "" if is_helper_payload(payload) else format_facts(facts)
-    audience = payload.get("audience") if isinstance(payload.get("audience"), dict) else {}
-    # AM2 (#769): the audience is the factory's. A group turn is one other people can read; a direct turn says nothing extra.
-    group_note = f"\n\n{GROUP_AUDIENCE_NOTE}" if audience.get("kind") == "group" else ""
+    group_turn = is_group_turn(payload)
+    pa_archetype = False
+    if isinstance(memory, dict):
+        try:
+            pa_archetype = canonical_archetype(str(memory.get("archetype", ""))) == ARCHETYPE_PERSONAL_ASSISTANT
+        except Exception:
+            pa_archetype = False
+    facts_blocked = is_helper_payload(payload) or (group_turn and pa_archetype and not allow_group_facts)
+    facts_note = "" if facts_blocked else format_facts(facts)
+    # AM2 (#769/#771): the audience is the factory's. A group turn is one other people can read; a PA group turn adds the privacy rule.
+    if group_turn:
+        group_parts = [GROUP_AUDIENCE_NOTE]
+        if pa_archetype:
+            group_parts.append(PA_GROUP_PRIVACY_NOTE)
+            if group_exception_note:
+                group_parts.append(group_exception_note)
+        group_note = "\n\n" + " ".join(group_parts)
+    else:
+        group_note = ""
     memory_line = memory_note(memory, channels)
     return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
+
+
+_APPROVED_STATUSES = frozenset({"approved", "applied"})
+
+
+def _parse_privacy_settings(config: object) -> dict:
+    """#771 AC7: extract applied/approved unprotectedSources and privilegedSharing only from factory config."""
+    if not isinstance(config, dict):
+        return {"unprotected_sources": frozenset(), "privileged_sharing": ()}
+    raw = config.get("privacySettings")
+    if not isinstance(raw, dict):
+        raw = config.get("privacy") if isinstance(config.get("privacy"), dict) else {}
+    raw_sources = raw.get("unprotectedSources") if isinstance(raw.get("unprotectedSources"), list) else config.get("unprotectedSources")
+    unprotected: set[str] = set()
+    if isinstance(raw_sources, list):
+        for item in raw_sources:
+            if isinstance(item, str) and item.strip():
+                unprotected.add(item.strip())
+            elif isinstance(item, dict):
+                status = item.get("status")
+                if status is not None and str(status).strip().lower() not in _APPROVED_STATUSES:
+                    continue
+                src = item.get("source") or item.get("id")
+                if isinstance(src, str) and src.strip():
+                    unprotected.add(src.strip())
+    raw_sharing = raw.get("privilegedSharing") if isinstance(raw.get("privilegedSharing"), list) else config.get("privilegedSharing")
+    sharing: list[tuple[str, frozenset[str]]] = []
+    if isinstance(raw_sharing, list):
+        for item in raw_sharing:
+            if not isinstance(item, dict):
+                continue
+            status = item.get("status")
+            if status is not None and str(status).strip().lower() not in _APPROVED_STATUSES:
+                continue
+            role = item.get("role")
+            cats_raw = item.get("categories")
+            if not isinstance(role, str) or not role.strip() or not isinstance(cats_raw, list):
+                continue
+            cats = frozenset(c for c in cats_raw if isinstance(c, str) and c in DATA_CATEGORIES)
+            if cats:
+                sharing.append((role.strip(), cats))
+    return {"unprotected_sources": frozenset(unprotected), "privileged_sharing": tuple(sharing)}
+
+
+def _room_qualifies_for_role(role: str, payload: dict, owner_actors_lower: set[str]) -> bool:
+    """#771 AC7: a category grant applies only when audience.complete is True and every human participant is owner or holds role."""
+    aud = payload.get("audience") if isinstance(payload, dict) else None
+    if not isinstance(aud, dict) or aud.get("complete") is not True:
+        return False
+    participants = aud.get("participants")
+    if not isinstance(participants, list) or not participants:
+        return False
+    non_agent_actors: set[str] = set()
+    for part in participants:
+        if not isinstance(part, dict):
+            return False
+        if part.get("isAgent") is True or part.get("role") == "agent":
+            continue
+        actor = part.get("actor")
+        if not isinstance(actor, str) or not actor.strip() or actor.strip().lower() == "unlinked":
+            return False
+        actor_lower = actor.strip().lower()
+        non_agent_actors.add(actor_lower)
+        roles = part.get("agentRoles") if isinstance(part.get("agentRoles"), list) else []
+        if actor_lower not in owner_actors_lower and role not in roles:
+            return False
+    if not non_agent_actors:
+        return False
+    caller = caller_of(payload)
+    c_actor = caller.get("actor")
+    if not isinstance(c_actor, str) or not c_actor.strip() or c_actor.strip().lower() == "unlinked":
+        return False
+    c_lower = c_actor.strip().lower()
+    if c_lower not in non_agent_actors:
+        c_roles = caller.get("agentRoles") if isinstance(caller.get("agentRoles"), list) else []
+        if c_lower not in owner_actors_lower and role not in c_roles:
+            return False
+    return True
+
+
+def _group_privacy_gate(factory: Factory, mind: Mind, payload: dict) -> dict | None:
+    """Build deterministic group privacy gate for personal-assistant group turns; returns None otherwise."""
+    if not isinstance(mind, PersonalAssistant) or not is_group_turn(payload):
+        return None
+    settings = getattr(factory, "privacy_settings", None)
+    if not isinstance(settings, dict):
+        settings = {"unprotected_sources": frozenset(), "privileged_sharing": ()}
+    unprotected_sources = settings.get("unprotected_sources") or frozenset()
+    owner_actors_lower = {a.lower() for a in owner_aliases(getattr(factory, "owners", None) or [])}
+    allowed_categories: set[str] = set()
+    for role, cats in settings.get("privileged_sharing") or ():
+        if _room_qualifies_for_role(role, payload, owner_actors_lower):
+            allowed_categories.update(cats)
+    return {
+        "unprotected_sources": frozenset(unprotected_sources),
+        "allowed_categories": frozenset(allowed_categories),
+    }
 
 
 def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
@@ -319,20 +447,52 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     user_text = text_of(payload)
     owners = getattr(factory, "owners", None) or []
     memory_dir = getattr(factory, "memory_dir", None)
-    pending = pending_note(who, memory_dir, owners) if memory_dir else ""
-    fast = None if is_scheduled_payload(payload) else mind.fast_path(who, user_text)
+    gate = _group_privacy_gate(factory, mind, payload)
+    is_pa_group = gate is not None
+    # #771 AC1/AC6: never surface owner pending relay notes or private fast_path sessions/exports in a group room.
+    pending = "" if is_pa_group else (pending_note(who, memory_dir, owners) if memory_dir else "")
+    fast = None if (is_scheduled_payload(payload) or is_pa_group) else mind.fast_path(who, user_text)
     if fast is not None:
         return fast
     history, banner = mind.history(who, payload)
     tz_name = getattr(factory, "timezone", None)
-    system = system_prompt(soul, payload, pending, tz_name if isinstance(tz_name, str) else None, getattr(factory, "facts", None), getattr(factory, "memory_config", None), getattr(factory, "channels", None)) + (f"\n\n{banner}" if banner else "")
+    allow_group_facts = bool(
+        is_pa_group
+        and (
+            "conversations" in gate["allowed_categories"]
+            or "memory:conversations" in gate["unprotected_sources"]
+            or "memory:facts" in gate["unprotected_sources"]
+        )
+    )
+    exc_parts: list[str] = []
+    if is_pa_group:
+        if gate["unprotected_sources"]:
+            exc_parts.append(f"Owner-approved unprotected sources allowed here: {', '.join(sorted(gate['unprotected_sources']))}.")
+        if gate["allowed_categories"]:
+            exc_parts.append(f"Owner-approved categories allowed for all verified participants in this room: {', '.join(sorted(gate['allowed_categories']))}.")
+    system = system_prompt(
+        soul,
+        payload,
+        pending,
+        tz_name if isinstance(tz_name, str) else None,
+        getattr(factory, "facts", None),
+        getattr(factory, "memory_config", None),
+        getattr(factory, "channels", None),
+        allow_group_facts=allow_group_facts,
+        group_exception_note=" ".join(exc_parts),
+    ) + (f"\n\n{banner}" if banner else "")
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
     # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
     # model reach for it as a generic "send a message" tool and fail with not_family (the Dec 7 Flow dispatch run).
     relay_ok = caller_of(payload).get("relationship") == "family"
-    specs = [t.spec() for t in tools.values() if relay_ok or t.name != RELAY_TOOL_SPEC["name"]]
-    for spec, _ in mind.tools():
-        specs.append(spec)
+    specs = [
+        t.spec()
+        for t in tools.values()
+        if (relay_ok or t.name != RELAY_TOOL_SPEC["name"]) and (not is_pa_group or tool_offered_in_group(t, gate))
+    ]
+    if not is_pa_group:
+        for spec, _ in mind.tools():
+            specs.append(spec)
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
     reply = ""
     used: list[str] = []
@@ -347,17 +507,20 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         for call in calls:
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))
-            if name in memory_tools or name in tools:
-                used.append(name)
             if name in memory_tools:
-                try:
-                    out = str(memory_tools[name](json.loads(fn.get("arguments") or "{}"), who))
-                    tag = mind.classify_tool(name)
-                    if tag:
-                        classifications.append(tag)
-                except Exception as err:
-                    log_tool_error(f"memory/{name}", f"{type(err).__name__}: {err}")
-                    out = f"error: {err}"
+                if is_pa_group:
+                    log_tool_error(f"memory/{name}", "reported: protected_in_group")
+                    out = protected_group_refusal("Private conversation recall cannot be used in a group conversation.")
+                else:
+                    used.append(name)
+                    try:
+                        out = str(memory_tools[name](json.loads(fn.get("arguments") or "{}"), who))
+                        tag = mind.classify_tool(name)
+                        if tag:
+                            classifications.append(tag)
+                    except Exception as err:
+                        log_tool_error(f"memory/{name}", f"{type(err).__name__}: {err}")
+                        out = f"error: {err}"
             elif name in tools:
                 reply_to = payload.get("replyTo")
                 tool_ctx = {
@@ -366,8 +529,11 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                     "roles": getattr(factory, "roles", None),
                     "result_classifications": classifications,
                     **({"replyTo": reply_to} if isinstance(reply_to, dict) else {}),
+                    **({"group_privacy": gate} if gate is not None else {}),
                 }
                 out = run_tool(tools[name], fn.get("arguments") or "", tool_ctx)
+                if '"protected_in_group"' not in out:
+                    used.append(name)
             else:
                 log_tool_error(name[:64] or "(unnamed)", "the model called a tool that is not loaded")
                 out = f"error: no tool named {name}"
@@ -503,6 +669,7 @@ def main(factory: Factory | None = None) -> int:
     factory.memory_config = config.get("memory") if isinstance(config.get("memory"), dict) else {}
     factory.channels = config.get("channels") if isinstance(config.get("channels"), list) else []
     factory.roles = config.get("roles") if isinstance(config.get("roles"), list) else []
+    factory.privacy_settings = _parse_privacy_settings(config)
     factory.principal_aliases = principal_aliases
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)

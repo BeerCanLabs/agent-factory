@@ -390,6 +390,34 @@ def skill_action_refusal(roles: object, caller: object, skill: str, action: str)
     return "error: access denied: this caller's role does not allow this action"
 
 
+def protected_group_refusal(detail: str | None = None) -> str:
+    """#771 AC2: deterministic refusal payload when a protected tool/source is called on a group turn."""
+    msg = detail or "Protected data cannot be accessed or shared in a group conversation; answer in a 1:1 DM instead."
+    return json.dumps({"ok": False, "error": "protected_in_group", "message": msg})
+
+
+def tool_offered_in_group(tool: Tool, gate: dict | None) -> bool:
+    """#771 AC2/AC7: whether `tool` may be offered to the model on a personal-assistant group turn."""
+    if not isinstance(gate, dict) or tool.data_class != "protected":
+        return True
+    allowed_cats = gate.get("allowed_categories") or ()
+    if tool.data_category and tool.data_category in allowed_cats:
+        return True
+    unprotected = gate.get("unprotected_sources") or ()
+    if source_id_for_tool(tool, None, None) in unprotected:
+        return True
+    prefix = f"{tool.skill}:"
+    return any(isinstance(s, str) and s.startswith(prefix) for s in unprotected)
+
+
+def _group_source_allowed(tool: Tool, args: dict | None, out: str | None, gate: dict) -> bool:
+    allowed_cats = gate.get("allowed_categories") or ()
+    if tool.data_category and tool.data_category in allowed_cats:
+        return True
+    unprotected = gate.get("unprotected_sources") or ()
+    return source_id_for_tool(tool, args, out) in unprotected
+
+
 def run_tool(tool: Tool, raw_arguments: str, context: dict) -> str:
     label = f"{tool.skill}/{tool.name}"
     # Built-in runtime tools (relay_message_to_owner, wake_agent) are not adopted skills. A role cannot name "runtime"
@@ -413,10 +441,27 @@ def run_tool(tool: Tool, raw_arguments: str, context: dict) -> str:
         if not isinstance(args, dict):
             log_tool_error(label, "arguments must be an object")
             return "error: arguments must be an object"
+    except Exception as err:
+        log_tool_error(label, f"{type(err).__name__}: {err}{_where(err)}")
+        return f"error: {err}"[:2000]
+
+    group_gate = context.get("group_privacy") if isinstance(context, dict) else None
+    if not context.get("smoke") and isinstance(group_gate, dict) and tool.data_class == "protected":
+        if not _group_source_allowed(tool, args, None, group_gate):
+            log_tool_error(label, "reported: protected_in_group")
+            return protected_group_refusal()
+
+    try:
         out = str(tool.handler(args, context))[:MAX_RESULT_CHARS]
     except Exception as err:
         log_tool_error(label, f"{type(err).__name__}: {err}{_where(err)}")
         return f"error: {err}"[:2000]
+
+    if not context.get("smoke") and isinstance(group_gate, dict) and tool.data_class == "protected":
+        if not _group_source_allowed(tool, args, out, group_gate):
+            log_tool_error(label, "reported: protected_in_group")
+            return protected_group_refusal()
+
     if isinstance(context, dict) and isinstance(context.get("result_classifications"), list):
         context["result_classifications"].append(classify_tool_result(tool, args, out))
     reported = _reported_error(out)
