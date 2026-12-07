@@ -56,7 +56,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     case 'install': return install();
     case 'plan': {
       const rec = loadRecord(needId());
-      if (rec.cloud === 'gcp') { o['plan-only'] = true; return gcpDeploy(rec); }
+      if (rec.cloud === 'gcp') return gcpDeploy(rec, { planOnly: true });
       await prepare(rec); return 0;
     }
     case 'upgrade': return upgrade();
@@ -260,7 +260,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say(`connected to GCP as ${c.account} (project ${rec.gcp?.project_id})`);
   }
 
-  async function gcpDeploy(rec, { create = false } = {}) {
+  async function gcpDeploy(rec, { create = false, planOnly = false } = {}) {
     const errs = validate(rec);
     if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
     await connectGcp(rec);
@@ -271,7 +271,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
     // Plan first, always: the provider refuses any plan that deletes or replaces a stateful resource.
     await gcpTerraform(rec, dir, { action: 'plan' });
-    if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
+    if (planOnly) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     const records = await gcpTerraform(rec, dir, { action: 'apply', yes: true });
     const desired = desiredFromOutput(records, rec.dns?.provider);
@@ -311,7 +311,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   }
 
   async function deploy(rec, { create } = {}) {
-    if (rec.cloud === 'gcp') return gcpDeploy(rec, { create });
+    if (rec.cloud === 'gcp') return gcpDeploy(rec, { create, planOnly: o['plan-only'] });
     const { tf, dir, p, dns } = await prepare(rec, { create });
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }

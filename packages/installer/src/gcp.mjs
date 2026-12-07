@@ -17,7 +17,7 @@ export function toProviderConfig(rec) {
   const n = rec.network || {}, g = rec.gcp || {}, id = rec.identity || {}, img = rec.images || {};
   const ingress = normalizeIngress(n) || { mode: 'cidrs', cidrs: [] };
   const images = {};
-  for (const [k, v] of Object.entries(IMAGE_KEYS)) if (img[v] || img[k]) images[k] = img[v] || img[k];
+  for (const [k, v] of Object.entries(IMAGE_KEYS)) if (img[v]) images[k] = img[v];
   return {
     id: rec.deployment_id,
     cloud: 'gcp',
@@ -78,7 +78,9 @@ export async function gcpTerraform(rec, moduleDir, { action, yes }) {
   if (errs.length) throw new Error(`GCP deployment record invalid:\n  ${errs.join('\n  ')}`);
   p.preflight(cfg);
   const records = p.terraform(cfg, action, moduleDir, yes);
-  return action === 'apply' && Array.isArray(records) ? records : [];
+  if (action !== 'apply') return [];
+  if (!Array.isArray(records)) throw new Error('GCP apply did not return the dns_records list from the module');
+  return records;
 }
 
 /** Read-only post-install checks of the private-network design, as the adopter (gcloud). */
