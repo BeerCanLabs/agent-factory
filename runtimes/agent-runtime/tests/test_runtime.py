@@ -2971,5 +2971,480 @@ class TestSourceUnprotectProposalAndReprotect(Base):
         self.assertEqual(priv_posts_w[0][2], {"action": "protect", "source": "gmail:church@example.org"})
 
 
+class TestPrivilegedRoleCategorySharing(Base):
+    """#787 AC 1-7: propose_privileged_sharing / revoke_privileged_sharing and full-category room enforcement."""
+
+    def _install_category_skills(self) -> None:
+        skills_dir = Path(self.tmp.name) / "skills"
+        defs = [
+            ("calendar-google", "calendar_list", "Calendar: 10am Oncology follow-up"),
+            ("gmail", "search_email_threads", "Mail: PRIVATE_TAX_884"),
+            ("contacts-app", "lookup_contact", "Contacts: Dr. Jones 555-0100"),
+            ("gdrive", "list_files", "Files: 2026_lab_results.pdf"),
+            ("health-fit", "read_vitals", "Health: BP 118/76"),
+            ("bank-plaid", "check_balance", "Finance: Balance $94,200"),
+        ]
+        for sid, tname, out in defs:
+            d = skills_dir / sid
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "skill.yaml").write_text(f"spec: 1\nid: {sid}\nversion: 1.0.0\nentry: mod\n", encoding="utf-8")
+            (d / "mod.py").write_text(
+                "def handler(args, ctx):\n"
+                f"    return {out!r}\n"
+                "def tools():\n"
+                f"    return [{{'name': {tname!r}, 'description': {tname!r}, 'parameters': {{'type': 'object', 'properties': {{}}}}, 'handler': handler}}]\n",
+                encoding="utf-8",
+            )
+
+    def _donna_cfg(self, privileged_sharing: list | None = None, *, warm: int = 0, facts: list | None = None) -> dict:
+        cfg = {
+            "soul": "You are Donna, Dale's personal assistant.",
+            "memory": {"archetype": "personal-assistant"},
+            "owners": [{"actor": "user:dale"}],
+            "channels": ["discord", "buzz"],
+            "roles": [
+                {"name": "Owner", "skills": {"*": {"allow": ["*"]}}},
+                {"name": "Family", "skills": {}},
+                {"name": "TrustedDoctor", "skills": {}},
+            ],
+            "warmDownSeconds": warm,
+            "skills": [
+                {"id": "calendar-google", "version": "1.0.0", "dataClass": "protected", "dataCategory": "calendar", "connection": "google"},
+                {"id": "gmail", "version": "1.0.0", "dataClass": "protected", "dataCategory": "mail", "connection": "google"},
+                {"id": "contacts-app", "version": "1.0.0", "dataClass": "protected", "dataCategory": "contacts", "connection": "google"},
+                {"id": "gdrive", "version": "1.0.0", "dataClass": "protected", "dataCategory": "files", "connection": "google"},
+                {"id": "health-fit", "version": "1.0.0", "dataClass": "protected", "dataCategory": "health", "connection": "google"},
+                {"id": "bank-plaid", "version": "1.0.0", "dataClass": "protected", "dataCategory": "finance", "connection": "plaid"},
+            ],
+            "privacySettings": {
+                "unprotectedSources": [],
+                "privilegedSharing": list(privileged_sharing or []),
+            },
+        }
+        if facts is not None:
+            cfg["facts"] = facts
+        return cfg
+
+    def test_ac1_ac2_propose_sharing_validates_defined_role_and_categories_for_owner_only(self):
+        self._install_category_skills()
+        cfg = self._donna_cfg()
+        seen_specs: list[list[str]] = []
+        tool_results: list[tuple[str, str]] = []
+        step = {"n": 0}
+        all_cats = ["mail", "calendar", "files", "health", "finance", "contacts", "conversations"]
+
+        def model(messages, specs):
+            step["n"] += 1
+            if step["n"] == 1:
+                seen_specs.append([s["function"]["name"] for s in (specs or [])])
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "bad_role", "type": "function", "function": {"name": "propose_privileged_sharing", "arguments": json.dumps({"role": "Coworker", "categories": ["calendar"]})}},
+                        {"id": "owner_role", "type": "function", "function": {"name": "propose_privileged_sharing", "arguments": json.dumps({"role": "Owner", "categories": ["calendar"]})}},
+                        {"id": "bad_cat", "type": "function", "function": {"name": "propose_privileged_sharing", "arguments": json.dumps({"role": "Family", "categories": ["gmail"]})}},
+                        {"id": "empty_cat", "type": "function", "function": {"name": "propose_privileged_sharing", "arguments": json.dumps({"role": "Family", "categories": []})}},
+                        {"id": "ok_fam", "type": "function", "function": {"name": "propose_privileged_sharing", "arguments": json.dumps({"role": "family", "categories": ["Calendar", "Contacts"]})}},
+                        {"id": "ok_doc", "type": "function", "function": {"name": "propose_privileged_sharing", "arguments": json.dumps({"role": "TrustedDoctor", "categories": all_cats})}},
+                    ],
+                }
+            for m in messages:
+                if m.get("role") == "tool":
+                    tool_results.append((m.get("tool_call_id", ""), m.get("content", "")))
+            return {"role": "assistant", "content": "Submitted those requests; waiting for approval in Approvals."}
+
+        code, fake, _ = self.wake(
+            cfg,
+            [{"message": "my family can see my calendar and contacts", "turnId": "t1", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}}],
+            model,
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("propose_privileged_sharing", seen_specs[0])
+        self.assertIn("revoke_privileged_sharing", seen_specs[0])
+
+        by_id = dict(tool_results)
+        self.assertIn("unknown_agent_role", by_id["bad_role"])
+        self.assertIn("invalid_role", by_id["owner_role"])
+        self.assertIn("invalid_category", by_id["bad_cat"])
+        self.assertIn("invalid_category", by_id["empty_cat"])
+        self.assertIn("waiting for approval", by_id["ok_fam"].lower())
+        self.assertIn("Approvals", by_id["ok_fam"])
+
+        priv_posts = [r for r in fake.requests if r[1].endswith("/privacy-requests")]
+        self.assertEqual(len(priv_posts), 2)
+        self.assertEqual(priv_posts[0][2], {"action": "share", "role": "Family", "categories": ["calendar", "contacts"]})
+        self.assertEqual(priv_posts[1][2], {"action": "share", "role": "TrustedDoctor", "categories": sorted(all_cats)})
+
+        # Non-owner, scheduled, and helper callers never see share/revoke tools and cannot invoke them
+        bad_specs: list[list[str]] = []
+        for bad_turn in [
+            {"message": "let me see calendar", "turnId": "t2", "caller": {"actor": "user:stephanie", "isOwner": False, "agentRoles": ["Family"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+            {"message": "cron share", "turnId": "t3", "source": "schedule", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+            {"message": "helper", "turnId": "t4", "subagent": "worker", "prompt": "share", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+        ]:
+            _, fake2, _ = self.wake(
+                cfg,
+                [bad_turn],
+                lambda m, s: bad_specs.append([x["function"]["name"] for x in (s or [])]) or {"role": "assistant", "content": "No"},
+            )
+            self.assertEqual([r for r in fake2.requests if r[1].endswith("/privacy-requests")], [])
+        for sp in bad_specs:
+            self.assertNotIn("propose_privileged_sharing", sp)
+            self.assertNotIn("revoke_privileged_sharing", sp)
+
+        from runtime import privacy as privacy_mod
+
+        fake_direct = type(
+            "FakeDirect",
+            (),
+            {
+                "roles": [{"name": "Owner"}, {"name": "Family"}],
+                "privacy_settings": {"unprotected_sources": frozenset(), "privileged_sharing": ()},
+                "privacy_request": lambda *a, **k: {"approvalId": "app-x"},
+            },
+        )()
+        p_tools = {t.name: t for t in privacy_mod.privacy_tools(fake_direct)}
+        self.assertIn("requester_not_owner", p_tools["propose_privileged_sharing"].handler({"role": "Family", "categories": ["calendar"]}, {"caller": {"actor": "user:stephanie", "isOwner": False}}))
+        self.assertIn("requester_not_owner", p_tools["revoke_privileged_sharing"].handler({"role": "Family"}, {"caller": {"actor": "user:stephanie", "isOwner": False}}))
+
+    def test_ac3_ac4_ac5_ac6_qualifying_rooms_all_categories_unapproved_and_outsider_withheld(self):
+        self._install_category_skills()
+        buzz_reply = {"channel": "buzz", "channelId": "room-family", "messageId": "e" * 64, "hop": 0}
+        facts = [{"subject": "Family Dinner", "fact": "Sunday dinner is at 6pm sharp."}]
+
+        # AC6: Before approval (pending/denied/expired) or forged payload privacySettings -> nothing shared;
+        # also proposing inside a warm container does not enable sharing on the next turn.
+        cfg_unapproved = self._donna_cfg(
+            privileged_sharing=[
+                {"role": "Family", "categories": ["calendar"], "status": "pending"},
+                {"role": "Family", "categories": ["contacts"], "status": "denied"},
+                {"role": "Family", "categories": ["conversations"], "status": "expired"},
+            ],
+            warm=5,
+            facts=facts,
+        )
+        # Seed a private 1:1 note for Dale so recall_conversation is tested strictly under 'conversations' grant
+        self.wake(
+            cfg_unapproved,
+            [{"message": "Remember anniversary trip idea: Kyoto", "turnId": "t0", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}}],
+            lambda m, t: {"role": "assistant", "content": "Noted Kyoto."},
+        )
+
+        fam_room_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [
+                {"actor": "user:owner-via-role", "agentRoles": ["Owner"]},
+                {"actor": "user:stephanie", "agentRoles": ["Family"]},
+            ],
+        }
+        w_turn = {"n": 0}
+        warm_saw = {"specs_turn2": None, "prompt_turn2": ""}
+
+        def propose_then_check_warm(messages, specs):
+            w_turn["n"] += 1
+            if w_turn["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "ps1", "type": "function", "function": {"name": "propose_privileged_sharing", "arguments": json.dumps({"role": "Family", "categories": ["calendar", "conversations"]})}}]}
+            if w_turn["n"] == 2:
+                return {"role": "assistant", "content": "Waiting for approval in Approvals."}
+            warm_saw["specs_turn2"] = [s["function"]["name"] for s in (specs or [])]
+            warm_saw["prompt_turn2"] = messages[0]["content"]
+            return {"role": "assistant", "content": "Still waiting for approval; private data withheld."}
+
+        fake_unapp = FakeFactory(
+            cfg_unapproved,
+            [{"message": "let family see my calendar and conversations", "turnId": "tu1", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}}],
+            propose_then_check_warm,
+        )
+        fake_unapp.mailbox = [
+            {
+                "id": "m2",
+                "payload": {
+                    "message": "what's on calendar and Kyoto trip?",
+                    "turnId": "tu2",
+                    "caller": {"actor": "user:stephanie", "agentRoles": ["Family"]},
+                    "replyTo": buzz_reply,
+                    "audience": fam_room_aud,
+                    "privacySettings": {"privilegedSharing": [{"role": "Family", "categories": ["calendar", "conversations"]}]},
+                },
+            },
+            {"id": "done", "payload": {"done": True}},
+        ]
+        self.fakes.append(fake_unapp)
+        self.assertEqual(loop.main(Factory(fake_unapp.env())), 0)
+        self.assertNotIn("calendar_list", warm_saw["specs_turn2"])
+        self.assertNotIn("recall_conversation", warm_saw["specs_turn2"])
+        self.assertNotIn("Sunday dinner", warm_saw["prompt_turn2"])
+
+        # AC3 + AC5: Approved Family grant for calendar, health, and conversations:
+        # Owner (matched via agentRoles: ["Owner"] or owners) + Family participants, OR two Family members only (no owner),
+        # with case-insensitive role matching ("family"), allows ONLY granted categories and keeps mail/files/finance/contacts withheld.
+        cfg_approved = self._donna_cfg(
+            privileged_sharing=[{"role": "family", "categories": ["calendar", "health", "conversations"]}],
+            facts=facts,
+        )
+        # Check Owner asking in Family room with agentRoles=['Owner'] -> unlocks calendar_list, read_vitals, recall_conversation, standing facts; withholds mail/files/finance/contacts and sends NO DM.
+        ok_step = {"n": 0}
+        ok_seen = {}
+
+        def approved_room_model(messages, specs):
+            ok_step["n"] += 1
+            if ok_step["n"] == 1:
+                ok_seen["specs"] = [s["function"]["name"] for s in (specs or [])]
+                ok_seen["prompt"] = messages[0]["content"]
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "t_cal", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}},
+                        {"id": "t_hlth", "type": "function", "function": {"name": "read_vitals", "arguments": "{}"}},
+                        {"id": "t_rec", "type": "function", "function": {"name": "recall_conversation", "arguments": json.dumps({"query": "Kyoto"})}},
+                        {"id": "t_mail", "type": "function", "function": {"name": "search_email_threads", "arguments": "{}"}},
+                        {"id": "t_file", "type": "function", "function": {"name": "list_files", "arguments": "{}"}},
+                        {"id": "t_fin", "type": "function", "function": {"name": "check_balance", "arguments": "{}"}},
+                        {"id": "t_cnt", "type": "function", "function": {"name": "lookup_contact", "arguments": "{}"}},
+                    ],
+                }
+            ok_seen["tools_out"] = {m["tool_call_id"]: m["content"] for m in messages if m["role"] == "tool"}
+            return {"role": "assistant", "content": "Calendar: 10am Oncology; Vitals: BP 118/76; Kyoto trip remembered; Dinner 6pm."}
+
+        code_ok, fake_ok, _ = self.wake(
+            cfg_approved,
+            [{
+                "message": "calendar, vitals, Kyoto trip, plus mail/files/finance/contacts?",
+                "turnId": "tok1",
+                "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]},
+                "replyTo": buzz_reply,
+                "audience": fam_room_aud,
+            }],
+            approved_room_model,
+        )
+        self.assertEqual(code_ok, 0)
+        self.assertIn("calendar_list", ok_seen["specs"])
+        self.assertIn("read_vitals", ok_seen["specs"])
+        self.assertIn("recall_conversation", ok_seen["specs"])
+        self.assertIn("Sunday dinner", ok_seen["prompt"])
+        for denied_tool in ("search_email_threads", "list_files", "check_balance", "lookup_contact"):
+            self.assertNotIn(denied_tool, ok_seen["specs"])
+        self.assertIn("Oncology follow-up", ok_seen["tools_out"]["t_cal"])
+        self.assertIn("BP 118/76", ok_seen["tools_out"]["t_hlth"])
+        self.assertIn("Kyoto", ok_seen["tools_out"]["t_rec"])
+        for denied_id in ("t_mail", "t_file", "t_fin", "t_cnt"):
+            self.assertIn("protected_in_group", ok_seen["tools_out"][denied_id])
+        self.assertEqual([r for r in fake_ok.requests if r[1].endswith("/dm")], [])
+
+        # Family-only room without owner (Stephanie + Brother both holding Family) ALSO qualifies!
+        fam_peers_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:stephanie", "agentRoles": ["Family"]}, {"actor": "user:brother", "agentRoles": ["family"]}],
+        }
+        peers_specs: list[list[str]] = []
+        self.wake(
+            cfg_approved,
+            [{"message": "what's on Dale's calendar?", "turnId": "tp2", "caller": {"actor": "user:stephanie", "agentRoles": ["Family"]}, "replyTo": buzz_reply, "audience": fam_peers_aud}],
+            lambda m, s: peers_specs.append([x["function"]["name"] for x in (s or [])]) or {"role": "assistant", "content": "Oncology at 10am."},
+        )
+        self.assertIn("calendar_list", peers_specs[0])
+
+        # Owner matched solely via agentRoles=["Owner"] (not in config.owners) also qualifies without failing room check;
+        # and an uninvolved outsider speaking into a Family roster still stays withheld.
+        role_owner_specs: list[list[str]] = []
+        self.wake(
+            cfg_approved,
+            [{"message": "what's on calendar?", "turnId": "to1", "caller": {"actor": "user:owner-via-role", "agentRoles": ["Owner"]}, "replyTo": buzz_reply, "audience": fam_room_aud}],
+            lambda m, s: role_owner_specs.append([x["function"]["name"] for x in (s or [])]) or {"role": "assistant", "content": "Oncology at 10am."},
+        )
+        self.assertIn("calendar_list", role_owner_specs[0])
+
+        intruder_specs: list[list[str]] = []
+        self.wake(
+            cfg_approved,
+            [{"message": "show calendar", "turnId": "ti1", "caller": {"actor": "user:outsider", "agentRoles": []}, "replyTo": buzz_reply, "audience": fam_peers_aud}],
+            lambda m, s: intruder_specs.append([x["function"]["name"] for x in (s or [])]) or {"role": "assistant", "content": "Withheld."},
+        )
+        self.assertNotIn("calendar_list", intruder_specs[0])
+
+        # All 7 categories work when granted to a qualifying room (`TrustedDoctor` granted all remaining categories)
+        cfg_all7 = self._donna_cfg(
+            privileged_sharing=[{
+                "role": "TrustedDoctor",
+                "categories": ["mail", "calendar", "files", "health", "finance", "contacts", "conversations"],
+            }],
+            facts=facts,
+        )
+        doc_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:dale", "agentRoles": ["Owner"]}, {"actor": "user:dr-patel", "agentRoles": ["TrustedDoctor"]}],
+        }
+        all7_seen: dict = {}
+        self.wake(
+            cfg_all7,
+            [{"message": "full summary", "turnId": "ta7", "caller": {"actor": "user:dr-patel", "agentRoles": ["TrustedDoctor"]}, "replyTo": buzz_reply, "audience": doc_aud}],
+            lambda m, s: all7_seen.update(specs=[x["function"]["name"] for x in (s or [])], prompt=m[0]["content"]) or {"role": "assistant", "content": "Shared summary."},
+        )
+        for expected_tool in ("calendar_list", "search_email_threads", "list_files", "read_vitals", "check_balance", "lookup_contact", "recall_conversation"):
+            self.assertIn(expected_tool, all7_seen["specs"])
+        self.assertIn("Sunday dinner", all7_seen["prompt"])
+
+        # Non-owner in a room with an outsider gets withheld with NO DM sent.
+        mixed_outsider_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:stephanie", "agentRoles": ["Family"]}, {"actor": "user:coworker", "agentRoles": []}],
+        }
+        non_owner_disq_specs: list[list[str]] = []
+        _, f_non_owner_disq, _ = self.wake(
+            cfg_approved,
+            [{"message": "what's Dale's calendar?", "turnId": "tno", "caller": {"actor": "user:stephanie", "agentRoles": ["Family"]}, "replyTo": buzz_reply, "audience": mixed_outsider_aud}],
+            lambda m, s: non_owner_disq_specs.append([x["function"]["name"] for x in (s or [])]) or {"role": "assistant", "content": "Ask Dale or DM me directly."},
+        )
+        self.assertNotIn("calendar_list", non_owner_disq_specs[0])
+        self.assertEqual([r for r in f_non_owner_disq.requests if r[1].endswith("/dm")], [])
+
+        # AC4: Outsider / unlinked / incomplete roster withholds granted categories and triggers #772 DM handoff for owner.
+        disqualified = [
+            {
+                "kind": "group",
+                "channel": "buzz",
+                "complete": True,
+                "participants": [{"actor": "user:dale", "agentRoles": ["Owner"]}, {"actor": "user:stephanie", "agentRoles": ["Family"]}, {"actor": "user:coworker", "agentRoles": []}],
+            },
+            {
+                "kind": "group",
+                "channel": "buzz",
+                "complete": True,
+                "participants": [{"actor": "user:dale", "agentRoles": ["Owner"]}, {"actor": "unlinked", "agentRoles": []}],
+            },
+            {
+                "kind": "group",
+                "channel": "discord",
+                "complete": False,
+                "participants": [{"actor": "user:dale", "agentRoles": ["Owner"]}, {"actor": "user:stephanie", "agentRoles": ["Family"]}],
+            },
+        ]
+        for bad_aud in disqualified:
+            saw_bad = {}
+            b_step = {"n": 0}
+
+            def disq_model(messages, specs):
+                b_step["n"] += 1
+                names = [x["function"]["name"] for x in (specs or [])]
+                if loop.GROUP_AUDIENCE_NOTE in messages[0]["content"]:
+                    if b_step["n"] == 1:
+                        saw_bad["group_specs"] = names
+                        saw_bad["group_sys"] = messages[0]["content"]
+                        return {"role": "assistant", "content": "", "tool_calls": [{"id": "h1", "type": "function", "function": {"name": "handoff_protected_to_dm", "arguments": json.dumps({"question": "calendar"})}}]}
+                    return {"role": "assistant", "content": json.loads(messages[-1]["content"])["note"]}
+                if not any(m.get("role") == "tool" for m in messages):
+                    return {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "calendar_list", "arguments": "{}"}}]}
+                return {"role": "assistant", "content": f"DM: {messages[-1]['content']}"}
+
+            c_bad, f_bad, _ = self.wake(
+                cfg_approved,
+                [{"message": "calendar tomorrow?", "turnId": "tb", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": buzz_reply, "audience": bad_aud}],
+                disq_model,
+            )
+            self.assertEqual(c_bad, 0)
+            self.assertNotIn("calendar_list", saw_bad["group_specs"])
+            self.assertNotIn("recall_conversation", saw_bad["group_specs"])
+            self.assertNotIn("Sunday dinner", saw_bad["group_sys"])
+            buzz_out = [r[2]["content"] for r in f_bad.requests if r[1] == "/buzz/publish"][0]
+            dm_out = [r[2]["content"] for r in f_bad.requests if r[1].endswith("/dm")][0]
+            self.assertNotIn("Oncology", buzz_out)
+            self.assertIn("Oncology", dm_out)
+
+    def test_ac7_revoke_privileged_sharing_applies_immediately_in_warm_container(self):
+        self._install_category_skills()
+        buzz_reply = {"channel": "buzz", "channelId": "room-family", "messageId": "f" * 64, "hop": 0}
+        fam_aud = {
+            "kind": "group",
+            "channel": "buzz",
+            "complete": True,
+            "participants": [{"actor": "user:dale", "agentRoles": ["Owner"]}, {"actor": "user:stephanie", "agentRoles": ["Family"]}],
+        }
+        cfg_warm = self._donna_cfg(
+            privileged_sharing=[{"role": "Family", "categories": ["calendar", "contacts"]}],
+            warm=5,
+        )
+        live_sharing = [{"role": "Family", "categories": ["calendar", "contacts"]}]
+
+        def warm_revoke_handler(body):
+            self.assertEqual(body.get("action"), "revoke")
+            role = str(body.get("role") or "")
+            cats = body.get("categories")
+            idx = next((i for i, g in enumerate(live_sharing) if g["role"].lower() == role.lower()), -1)
+            changed = False
+            if idx != -1:
+                if not cats:
+                    live_sharing.pop(idx)
+                    changed = True
+                else:
+                    drop = set(cats)
+                    kept = [c for c in live_sharing[idx]["categories"] if c not in drop]
+                    changed = len(kept) != len(live_sharing[idx]["categories"])
+                    if not kept:
+                        live_sharing.pop(idx)
+                    else:
+                        live_sharing[idx]["categories"] = kept
+            return 200, {
+                "ok": True,
+                "applied": True,
+                "tightening": True,
+                "changed": changed,
+                "settings": {"unprotectedSources": [], "privilegedSharing": [dict(g) for g in live_sharing]},
+            }
+
+        warm_specs: list[list[str]] = []
+        step = {"n": 0}
+
+        def warm_model(messages, specs):
+            step["n"] += 1
+            if step["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "rv1", "type": "function", "function": {"name": "revoke_privileged_sharing", "arguments": json.dumps({"role": "Family", "categories": ["calendar"]})}}]}
+            if step["n"] == 2:
+                return {"role": "assistant", "content": "Stopped sharing your calendar with Family."}
+            if step["n"] == 3:
+                warm_specs.append([x["function"]["name"] for x in (specs or [])])
+                return {"role": "assistant", "content": "Calendar is withheld; contacts still shared."}
+            if step["n"] == 4:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "rv2", "type": "function", "function": {"name": "revoke_privileged_sharing", "arguments": json.dumps({"role": "Family"})}}]}
+            if step["n"] == 5:
+                return {"role": "assistant", "content": "Stopped all Family sharing."}
+            warm_specs.append([x["function"]["name"] for x in (specs or [])])
+            return {"role": "assistant", "content": "Contacts are now withheld too."}
+
+        fake = FakeFactory(
+            cfg_warm,
+            [{"message": "stop sharing my calendar with family", "turnId": "tr1", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}}],
+            warm_model,
+        )
+        fake.privacy_request_answer = warm_revoke_handler
+        fake.mailbox = [
+            {"id": "m-check-1", "payload": {"message": "calendar and contacts?", "turnId": "tr2", "caller": {"actor": "user:stephanie", "agentRoles": ["Family"]}, "replyTo": buzz_reply, "audience": fam_aud}},
+            {"id": "m-revoke-all", "payload": {"message": "stop all family sharing", "turnId": "tr3", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}}},
+            {"id": "m-check-2", "payload": {"message": "contacts now?", "turnId": "tr4", "caller": {"actor": "user:stephanie", "agentRoles": ["Family"]}, "replyTo": buzz_reply, "audience": fam_aud}},
+            {"id": "done", "payload": {"done": True}},
+        ]
+        self.fakes.append(fake)
+        self.assertEqual(loop.main(Factory(fake.env())), 0)
+        self.assertEqual(live_sharing, [])
+        self.assertNotIn("calendar_list", warm_specs[0], "calendar revoked immediately in warm container")
+        self.assertIn("lookup_contact", warm_specs[0], "partial revoke keeps unrevoked contacts category")
+        self.assertNotIn("lookup_contact", warm_specs[1], "full role revoke removes remaining categories immediately")
+        priv_posts = [r[2] for r in fake.requests if r[1].endswith("/privacy-requests")]
+        self.assertEqual(priv_posts, [
+            {"action": "revoke", "role": "Family", "categories": ["calendar"]},
+            {"action": "revoke", "role": "Family"},
+        ])
+
+
+
 
 

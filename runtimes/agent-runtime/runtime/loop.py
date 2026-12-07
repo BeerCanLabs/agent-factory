@@ -400,16 +400,23 @@ def _parse_privacy_settings(config: object) -> dict:
                 continue
             role = item.get("role")
             cats_raw = item.get("categories")
-            if not isinstance(role, str) or not role.strip() or not isinstance(cats_raw, list):
+            if not isinstance(role, str) or not role.strip() or role.strip().lower() == "owner" or not isinstance(cats_raw, list):
                 continue
-            cats = frozenset(c for c in cats_raw if isinstance(c, str) and c in DATA_CATEGORIES)
+            cats = frozenset(
+                c.strip().lower()
+                for c in cats_raw
+                if isinstance(c, str) and c.strip().lower() in DATA_CATEGORIES
+            )
             if cats:
                 sharing.append((role.strip(), cats))
     return {"unprotected_sources": frozenset(unprotected), "privileged_sharing": tuple(sharing)}
 
 
 def _room_qualifies_for_role(role: str, payload: dict, owner_actors_lower: set[str]) -> bool:
-    """#771 AC7: a category grant applies only when audience.complete is True and every human participant is owner or holds role."""
+    """#771 AC7 / #787 AC3-AC4: a category grant applies only when audience.complete is True and every human participant is owner or holds role."""
+    role_lower = role.strip().lower() if isinstance(role, str) else ""
+    if not role_lower or role_lower == "owner":
+        return False
     aud = payload.get("audience") if isinstance(payload, dict) else None
     if not isinstance(aud, dict) or aud.get("complete") is not True:
         return False
@@ -427,8 +434,12 @@ def _room_qualifies_for_role(role: str, payload: dict, owner_actors_lower: set[s
             return False
         actor_lower = actor.strip().lower()
         non_agent_actors.add(actor_lower)
-        roles = part.get("agentRoles") if isinstance(part.get("agentRoles"), list) else []
-        if actor_lower not in owner_actors_lower and role not in roles:
+        roles_lower = {
+            r.strip().lower()
+            for r in (part.get("agentRoles") or [])
+            if isinstance(r, str) and r.strip()
+        }
+        if actor_lower not in owner_actors_lower and "owner" not in roles_lower and role_lower not in roles_lower:
             return False
     if not non_agent_actors:
         return False
@@ -438,10 +449,37 @@ def _room_qualifies_for_role(role: str, payload: dict, owner_actors_lower: set[s
         return False
     c_lower = c_actor.strip().lower()
     if c_lower not in non_agent_actors:
-        c_roles = caller.get("agentRoles") if isinstance(caller.get("agentRoles"), list) else []
-        if c_lower not in owner_actors_lower and role not in c_roles:
+        c_roles_lower = {
+            r.strip().lower()
+            for r in (caller.get("agentRoles") or [])
+            if isinstance(r, str) and r.strip()
+        }
+        if (
+            caller.get("isOwner") is not True
+            and c_lower not in owner_actors_lower
+            and "owner" not in c_roles_lower
+            and role_lower not in c_roles_lower
+        ):
             return False
     return True
+
+
+def _unprotected_sources_lower(gate: dict | None) -> set[str]:
+    if not isinstance(gate, dict):
+        return set()
+    return {
+        s.strip().lower()
+        for s in (gate.get("unprotected_sources") or ())
+        if isinstance(s, str) and s.strip()
+    }
+
+
+def _group_conversations_allowed(gate: dict | None) -> bool:
+    """True when owner explicitly granted `conversations` to all room roles or unprotected `memory:conversations`."""
+    if not isinstance(gate, dict):
+        return False
+    allowed = gate.get("allowed_categories") or ()
+    return "conversations" in allowed or "memory:conversations" in _unprotected_sources_lower(gate)
 
 
 def _owner_actor_set(factory: Factory) -> set[str]:
@@ -538,7 +576,7 @@ def _exec_standard_tool(
     """Execute one memory or skill tool with group-privacy and error-logging checks."""
     is_pa_group = gate is not None
     if name in memory_tools:
-        if is_pa_group:
+        if is_pa_group and not _group_conversations_allowed(gate):
             log_tool_error(f"memory/{name}", "reported: protected_in_group")
             detail = (
                 "Private conversation recall cannot be used in a group conversation. "
@@ -729,12 +767,12 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         return fast
     history, banner = mind.history(who, payload)
     tz_name = getattr(factory, "timezone", None)
+    allow_group_conversations = is_pa_group and _group_conversations_allowed(gate)
     allow_group_facts = bool(
         is_pa_group
         and (
-            "conversations" in gate["allowed_categories"]
-            or "memory:conversations" in gate["unprotected_sources"]
-            or "memory:facts" in gate["unprotected_sources"]
+            allow_group_conversations
+            or "memory:facts" in _unprotected_sources_lower(gate)
         )
     )
     exc_parts: list[str] = []
@@ -778,10 +816,10 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         and (owner_ok or t.name not in PRIVACY_TOOL_NAMES)
         and (not is_pa_group or tool_offered_in_group(t, gate))
     ]
-    if not is_pa_group:
+    if not is_pa_group or allow_group_conversations:
         for spec, _ in mind.tools():
             specs.append(spec)
-    elif handoff_ok:
+    if is_pa_group and handoff_ok:
         specs.append({"type": "function", "function": HANDOFF_TOOL_SPEC})
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
     reply = ""
