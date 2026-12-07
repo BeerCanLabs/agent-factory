@@ -391,3 +391,49 @@ describe('ecsRuntime.statuses batches DescribeTasks (control-plane CPU, Nov 29)'
     assert.equal(got.has('arn:task/throttled'), false, 'a non-MISSING failure says nothing about the task');
   });
 });
+
+import { checkEgressSubnets } from './runtime-ecs.js';
+
+describe('checkEgressSubnets', () => {
+  it('allows subnets in same VPC without IGW/NAT routes', async () => {
+    const fakeCli = async (args: string[]) => {
+      if (args[0] === 'ec2' && args[1] === 'describe-subnets') {
+        return JSON.stringify({ Subnets: [{ SubnetId: 'subnet-1', VpcId: 'vpc-123' }] });
+      }
+      if (args[0] === 'ec2' && args[1] === 'describe-route-tables') {
+        return JSON.stringify({ RouteTables: [] });
+      }
+      return '{}';
+    };
+    await checkEgressSubnets(['subnet-1'], fakeCli);
+  });
+
+  it('rejects subnets from different VPCs', async () => {
+    const fakeCli = async (args: string[]) => {
+      if (args[0] === 'ec2' && args[1] === 'describe-subnets') {
+        return JSON.stringify({ Subnets: [
+          { SubnetId: 'subnet-a', VpcId: 'vpc-111' },
+          { SubnetId: 'subnet-b', VpcId: 'vpc-222' }
+        ]});
+      }
+      return '{}';
+    };
+    await assert.rejects(checkEgressSubnets(['subnet-a', 'subnet-b'], fakeCli), /multiple VPCs/);
+  });
+
+  it('rejects subnets with IGW route', async () => {
+    const fakeCli = async (args: string[]) => {
+      if (args[0] === 'ec2' && args[1] === 'describe-subnets') {
+        return JSON.stringify({ Subnets: [{ SubnetId: 'subnet-igw', VpcId: 'vpc-333' }] });
+      }
+      if (args[0] === 'ec2' && args[1] === 'describe-route-tables') {
+        return JSON.stringify({ RouteTables: [{
+          Associations: [{ SubnetId: 'subnet-igw' }],
+          Routes: [{ DestinationCidrBlock: '0.0.0.0/0', GatewayId: 'igw-abc' }]
+        }]});
+      }
+      return '{}';
+    };
+    await assert.rejects(checkEgressSubnets(['subnet-igw'], fakeCli), /egress routes to IGW/);
+  });
+});

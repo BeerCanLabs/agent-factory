@@ -121,6 +121,7 @@ export function ecsRuntime(opts: {
       // The container name follows where the task definition came from: landing-zone mapped tasks use the
       // configured worker container; task definitions the factory registers (aws/ecs.ts) use 'agent-container'.
       const workerName = mapped ? container : 'agent-container';
+      await checkEgressSubnets(opts.subnets, cli);
       const net = JSON.stringify({
         awsvpcConfiguration: {
           subnets: opts.subnets,
@@ -241,3 +242,39 @@ export function parseTaskMap(raw: string | undefined): Record<string, string> {
   return out;
 }
 
+
+/**
+ * Validates that all provided subnets belong to the same VPC. Throws an error if they span multiple VPCs.
+ * Uses the supplied CLI (or the default ECS CLI) to query subnet details via AWS EC2.
+ */
+export async function checkEgressSubnets(subnets: string[], cli?: EcsCli): Promise<void> {
+  if (subnets.length === 0) return;
+  const exec = cli ?? defaultEcsCli(process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION);
+  // Verify all subnets belong to the same VPC.
+  const subnetArgs = ['ec2', 'describe-subnets', '--subnet-ids', ...subnets, '--output', 'json'];
+  const subnetOut = await exec(subnetArgs);
+  const subnetParsed = JSON.parse(subnetOut || '{}') as { Subnets?: Array<{ SubnetId?: string; VpcId?: string }> };
+  const vpcIds = new Set<string>();
+  for (const s of subnetParsed.Subnets ?? []) {
+    if (s.VpcId) vpcIds.add(s.VpcId);
+  }
+  if (vpcIds.size > 1) {
+    throw new Error(`subnets belong to multiple VPCs: ${Array.from(vpcIds).join(', ')}`);
+  }
+  // Ensure none of the subnets have a route to an Internet Gateway or NAT.
+  const routeArgs = ['ec2', 'describe-route-tables', '--filters', `Name=association.subnet-id,Values=${subnets.join(',')}`, '--output', 'json'];
+  const routeOut = await exec(routeArgs);
+  const routeParsed = JSON.parse(routeOut || '{}') as { RouteTables?: Array<{ Associations?: Array<{ SubnetId?: string }>; Routes?: Array<{ DestinationCidrBlock?: string; GatewayId?: string; NatGatewayId?: string }> }> };
+  const problematic: string[] = [];
+  for (const rt of routeParsed.RouteTables ?? []) {
+    for (const r of rt.Routes ?? []) {
+      if (r.DestinationCidrBlock === '0.0.0.0/0' && (r.GatewayId?.startsWith('igw-') || r.NatGatewayId)) {
+        const assoc = rt.Associations?.find(a => a.SubnetId && subnets.includes(a.SubnetId));
+        if (assoc?.SubnetId) problematic.push(assoc.SubnetId);
+      }
+    }
+  }
+  if (problematic.length) {
+    throw new Error(`subnets have egress routes to IGW or NAT: ${problematic.join(', ')}`);
+  }
+}
