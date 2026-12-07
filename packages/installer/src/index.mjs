@@ -1,0 +1,364 @@
+// `factory` infrastructure subcommands: install, plan, upgrade, status, teardown, config (--deployment), images, update.
+// They use the adopter's own cloud credentials and run Terraform locally. Agent management stays on the factory's
+// api/MCP neck (the rest of the `factory` CLI).
+import { readFileSync, existsSync } from 'node:fs';
+import { createInterface } from 'node:readline/promises';
+import { parseArgs } from 'node:util';
+import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords } from './config.mjs';
+import { whoami, ensureStateBucket, imagesFromRunning, syncToSsm, loadFromSsm, aws, awsEnv } from './aws.mjs';
+import { ensureTerraform, fetchModule, writeTfvars, init, plan, apply, teardownTargets, stripPreventDestroy, tfEnv, DATA_TYPES } from './terraform.mjs';
+import { verify } from './verify.mjs';
+import { proposeEndpoints, renameEndpoints, validateEndpoints, confirmScreen, zoneFor } from './endpoints.mjs';
+import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
+import { storeSecret, readSecret } from './keychain.mjs';
+import { checkForUpdate, installUpdate, rollback } from './update.mjs';
+import { run as exec, stream } from './exec.mjs';
+import { verifyMinisign } from '@beercanlabs/factory-release-feed';
+import { RELEASE_PUBLIC_KEYS } from './update.mjs';
+
+export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update']);
+
+export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on this machine):
+  factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
+  factory plan     --deployment <id> [--module-dir <dir>] [--no-lock]   fails if a stateful resource would be destroyed/replaced
+  factory upgrade  --deployment <id> --release <manifest.json|https URL> [--yes]
+  factory status   --deployment <id>                                    private-network conformance + data-intact checks
+  factory teardown --deployment <id> [--yes] [--destroy-data]           keeps EFS, secrets, ECR, buckets, tfstate unless --destroy-data
+  factory config show|validate|set <key.path> <json|string>|sync-ssm|pull-ssm --deployment <id>
+  factory images   --deployment <id> --from-running                     pin what runs today, by digest
+  factory update   [--check] [--rollback] [--channel stable|beta]       self-update (never redeploys infrastructure)
+`;
+
+const OPTS = {
+  deployment: { type: 'string' }, answers: { type: 'string' }, yes: { type: 'boolean' }, 'plan-only': { type: 'boolean' },
+  'images-from-running': { type: 'boolean' }, 'from-running': { type: 'boolean' }, 'module-dir': { type: 'string' },
+  'sync-ssm': { type: 'boolean' }, 'no-lock': { type: 'boolean' }, release: { type: 'string' }, 'destroy-data': { type: 'boolean' },
+  check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+};
+
+export async function run(argv, { stdout = process.stdout, stderr = process.stderr, version = '0.0.0', stdin = process.stdin } = {}) {
+  const say = (t) => stdout.write(`${t}\n`);
+  const [cmd, ...rest] = argv;
+  const { values: o, positionals: pos } = parseArgs({ args: rest, options: OPTS, allowPositionals: true, strict: true });
+  if (o.help) { say(USAGE); return 0; }
+  const interactive = !o.yes && stdin.isTTY;
+  const ask = async (q, def) => {
+    if (!interactive) { if (def !== undefined) return def; throw new Error(`missing answer: ${q} (pass --answers or run interactively)`); }
+    const rl = createInterface({ input: stdin, output: stdout });
+    try { const a = (await rl.question(`${q}${def !== undefined && def !== '' ? ` [${def}]` : ''}: `)).trim(); return a || def; } finally { rl.close(); }
+  };
+  const confirm = async (q) => o.yes || (interactive && /^y(es)?$/i.test(await ask(`${q} (yes/no)`, 'no')));
+  const needId = () => { if (!o.deployment) throw new Error('--deployment <id> is required'); return o.deployment; };
+
+  switch (cmd) {
+    case 'install': return install();
+    case 'plan': { const rec = loadRecord(needId()); await prepare(rec); return 0; }
+    case 'upgrade': return upgrade();
+    case 'status': return status();
+    case 'teardown': return teardown();
+    case 'images': {
+      const rec = loadRecord(needId());
+      if (!o['from-running']) throw new Error('usage: factory images --deployment <id> --from-running');
+      whoami(rec);
+      rec.images = { ...(rec.images || {}), ...imagesFromRunning(rec) };
+      say(`pinned ${Object.keys(rec.images).length} images by digest in ${saveRecord(rec)}`);
+      return 0;
+    }
+    case 'config': return config();
+    case 'update': return update();
+    default: say(USAGE); return 1;
+  }
+
+  async function collect() {
+    let rec = {};
+    if (o.answers) rec = JSON.parse(readFileSync(o.answers, 'utf8'));
+    else if (o.deployment && existsSync(recordPath(o.deployment))) rec = loadRecord(o.deployment);
+    rec.schema_version ??= SCHEMA_VERSION;
+    rec.deployment_id ??= o.deployment || (await ask('Deployment id (e.g. acme-prod)'));
+    rec.cloud ??= await ask('Cloud (aws|gcp)', 'aws');
+    rec.environment ??= 'prod';
+    if (rec.cloud === 'gcp') {
+      rec.gcp ??= {};
+      rec.gcp.project_id ??= await ask('GCP project id');
+      rec.gcp.region ??= await ask('GCP region', 'us-central1');
+      const t = exec('gcloud', ['auth', 'application-default', 'print-access-token'], { allowFail: true });
+      if (t.code !== 0) {
+        if (!interactive) throw new Error('no gcloud credentials: run `gcloud auth application-default login`');
+        await stream('gcloud', ['auth', 'application-default', 'login']);
+      }
+      throw new Error('GCP: credentials and the deployment record are collected; the GCP landing-zone apply is not in this installer yet (landing-zones/gcp).');
+    }
+    rec.aws ??= {};
+    rec.aws.account_id ??= await ask('AWS account id (12 digits)');
+    rec.aws.region ??= await ask('AWS region', 'us-east-1');
+    rec.aws.profile ??= await ask('Local AWS profile (from aws login / aws configure sso)', process.env.AWS_PROFILE || 'default');
+    rec.network ??= {};
+    const n = rec.network;
+    n.base_domain ??= await ask('Base domain (e.g. example.com)');
+    n.console_head ??= await ask('Console head: factory (web) or garrison (3D)', 'factory');
+    await chooseEndpoints(rec);
+    n.egress_mode ??= await ask('Egress mode: dual_homed (default: gatekeeper-egress EC2 host + Elastic IP) | nat (enterprise: dedicated NAT gateway) | none', 'dual_homed');
+    if (n.egress_mode === 'none' && n.acknowledge_no_egress !== true) {
+      n.acknowledge_no_egress = /^yes$/i.test(await ask('egress none: providers, Discord and model APIs become unreachable. Type yes to acknowledge', 'no'));
+    }
+    if (!n.ingress_cidrs) n.ingress_cidrs = (await ask('Ingress CIDRs allowed to reach the load balancer (your proxy\'s ranges, space separated)')).split(/[\s,]+/).filter(Boolean);
+    rec.identity ??= {};
+    if (!rec.identity.admin_emails) rec.identity.admin_emails = (await ask('First admin email(s)')).split(/[\s,]+/).filter(Boolean);
+    rec.identity.certificate_arn ??= await ask('ACM certificate ARN covering the hostnames');
+    return rec;
+  }
+
+  /** Propose api./auth./<head>. under the base domain, let the adopter rename any of them, validate, confirm. */
+  async function chooseEndpoints(rec) {
+    const n = rec.network;
+    rec.dns ??= {};
+    const proposed = proposeEndpoints(n.base_domain, n.console_head || 'factory');
+    let ep = renameEndpoints(proposed, { api: n.api_hostname, auth: n.auth_hostname, console: n.console_hostname });
+    for (;;) {
+      if (interactive) {
+        say(`\nProposed endpoints (press Enter to keep, or type a full hostname):`);
+        ep = renameEndpoints(ep, {
+          auth: await ask('  sign-in', ep.auth),
+          api: await ask('  api/mcp', ep.api),
+          console: await ask('  console', ep.console),
+        });
+      }
+      const outside = Object.values(ep).filter((h) => !zoneFor(h, [n.base_domain, ...(rec.dns.zones || [])]));
+      if (outside.length && interactive) {
+        const z = await ask(`  ${outside.join(', ')} is outside ${n.base_domain}. Zone(s) your DNS provider also controls (space separated, empty to rename)`, '');
+        rec.dns.zones = [...new Set([...(rec.dns.zones || []), ...z.split(/[\s,]+/).filter(Boolean)])];
+      }
+      const errs = validateEndpoints(ep, { base: n.base_domain, zones: rec.dns.zones || [] });
+      if (!errs.length) break;
+      if (!interactive) throw new Error(`endpoint names invalid:\n  ${errs.join('\n  ')}`);
+      say(errs.map((e) => `  ! ${e}`).join('\n'));
+    }
+    n.auth_hostname = ep.auth;
+    n.api_hostname = ep.api;
+    n.console_hostname = ep.console;
+    say(confirmScreen(ep, { base: n.base_domain, provider: rec.dns.provider, egress: n.egress_mode }));
+    if (interactive && !(await confirm('Use these endpoints?'))) return chooseEndpoints(rec);
+  }
+
+  /** DNS provider (detected from NS) and its admin credential (keychain / cloud secret store; only a reference kept). */
+  async function dnsClient(rec) {
+    rec.dns ??= {};
+    if (!rec.dns.provider || rec.dns.provider === 'auto') {
+      const d = await detectProvider(rec.network.base_domain);
+      rec.dns.provider = d.provider;
+      say(`DNS for ${rec.network.base_domain}: ${d.provider}${d.nameservers.length ? ` (${d.nameservers.join(', ')})` : ''}`);
+    }
+    const zones = [rec.network.base_domain, ...(rec.dns.zones || [])];
+    const zoneOf = (h) => zoneFor(h, zones);
+    if (rec.dns.provider === 'cloudflare') {
+      let token = readSecret(rec, rec.dns.credential_ref);
+      if (!token) {
+        token = process.env.FACTORY_DNS_TOKEN || (interactive ? await ask('Cloudflare API token (Zone:DNS:Edit on these zones; stored in your keychain, never in the config file)') : '');
+        if (!token) throw new Error('Cloudflare DNS needs a zone-scoped API token: set FACTORY_DNS_TOKEN or run interactively');
+        rec.dns.credential_ref = storeSecret(rec, `${rec.deployment_id}-cloudflare-dns`, token);
+        saveRecord(rec);
+      }
+      return { client: cloudflare(token), zoneOf };
+    }
+    if (rec.dns.provider === 'route53') return { client: route53(rec), zoneOf };
+    if (rec.dns.provider === 'clouddns') return { client: clouddns(rec.gcp?.project_id), zoneOf };
+    if (rec.dns.provider === 'manual') return undefined;
+    throw new Error(`DNS provider for ${rec.network.base_domain} is ${rec.dns.provider}; set dns.provider to cloudflare, route53, clouddns or manual`);
+  }
+
+  /** ACM certificate for the endpoints, validated through DNS. Returns validation records (pending or not). */
+  async function ensureCertificate(rec, dns, { write }) {
+    const n = rec.network;
+    if (!rec.identity.certificate_arn) {
+      if (!write) { say('  certificate: would request an ACM certificate for ' + [n.auth_hostname, n.api_hostname].join(', ')); return []; }
+      rec.identity.certificate_arn = aws(rec, ['acm', 'request-certificate', '--domain-name', n.auth_hostname, '--subject-alternative-names', n.api_hostname, '--validation-method', 'DNS', '--idempotency-token', rec.deployment_id.replace(/-/g, '').slice(0, 32)]).CertificateArn;
+      saveRecord(rec);
+    }
+    let opts = [];
+    for (let i = 0; i < 20; i++) {
+      const c = aws(rec, ['acm', 'describe-certificate', '--certificate-arn', rec.identity.certificate_arn]).Certificate;
+      if (c.Status === 'ISSUED') return [];
+      opts = (c.DomainValidationOptions || []).filter((o) => o.ResourceRecord);
+      if (opts.length === (c.DomainValidationOptions || []).length && opts.length) break;
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    const validation = opts.map((o) => ({ name: o.ResourceRecord.Name, value: o.ResourceRecord.Value }));
+    if (dns && validation.length) {
+      const ch = await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired: desiredRecords({ provider: rec.dns.provider, endpoints: {}, validation }), apply: write });
+      say(formatChanges(ch));
+      if (write) { say('waiting for the certificate to validate...'); exec('aws', ['acm', 'wait', 'certificate-validated', '--certificate-arn', rec.identity.certificate_arn], { env: awsEnv(rec) }); }
+    } else if (validation.length) say(validation.map((v) => `  add CNAME ${v.name} -> ${v.value}`).join('\n'));
+    return validation;
+  }
+
+  function lbTarget(rec) {
+    try {
+      const lb = aws(rec, ['elbv2', 'describe-load-balancers', '--names', `factory-${rec.environment || 'prod'}`]).LoadBalancers[0];
+      return { lbDns: lb.DNSName, lbZoneId: lb.CanonicalHostedZoneId };
+    } catch { return {}; }
+  }
+
+  async function endpointDns(rec, dns, { write }) {
+    const { lbDns, lbZoneId } = lbTarget(rec);
+    if (!lbDns) { say(`  DNS: ${rec.network.auth_hostname}, ${rec.network.api_hostname} -> the load balancer this apply creates`); return; }
+    const desired = desiredRecords({ provider: rec.dns.provider, endpoints: { auth: rec.network.auth_hostname, api: rec.network.api_hostname }, lbDns, lbZoneId });
+    if (!dns) { say(desired.map((d) => `  set ${d.type} ${d.name} -> ${d.content}`).join('\n')); return; }
+    say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: write })));
+  }
+
+  function connect(rec) {
+    try { const id = whoami(rec); say(`connected as ${id.Arn} (account ${id.Account})`); return; }
+    catch (e) {
+      if (!interactive) throw e;
+      say(`${e.message}\nopening sign-in: aws login --profile ${rec.aws.profile}`);
+    }
+    const r = exec('aws', ['login', '--profile', rec.aws.profile], { env: awsEnv(rec), allowFail: true });
+    if (r.code !== 0) exec('aws', ['sso', 'login', '--profile', rec.aws.profile], { env: awsEnv(rec) });
+    const id = whoami(rec);
+    say(`connected as ${id.Arn} (account ${id.Account})`);
+  }
+
+  async function prepare(rec, { create = false } = {}) {
+    const errs = validate(rec);
+    if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
+    connect(rec);
+    const dns = await dnsClient(rec);
+    await ensureCertificate(rec, dns, { write: create && !o['plan-only'] });
+    const tf = await ensureTerraform({ say });
+    if (create) ensureStateBucket(rec);
+    const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
+    writeTfvars(dir, toTfvars(rec));
+    await init(tf, rec, dir);
+    const p = await plan(tf, rec, dir, { lock: !o['no-lock'] });
+    say(`\nplan: ${p.summary.create} to create, ${p.summary.update} to update, ${p.summary.replace} to replace, ${p.summary.delete} to destroy; no stateful resource is destroyed or replaced.`);
+    await endpointDns(rec, dns, { write: false });
+    return { tf, dir, p, dns };
+  }
+
+  async function deploy(rec, { create } = {}) {
+    const { tf, dir, p, dns } = await prepare(rec, { create });
+    if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
+    if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
+    await apply(tf, rec, dir, p.file);
+    await endpointDns(rec, dns, { write: true });
+    say('waiting for platform services to become stable...');
+    const cluster = `factory-${rec.environment || 'prod'}`;
+    exec('aws', ['ecs', 'wait', 'services-stable', '--cluster', cluster, '--services', 'control-plane', 'gatekeeper-egress', 'gatekeeper-ingress'], { env: awsEnv(rec), allowFail: true });
+    return report(rec);
+  }
+
+  function report(rec) {
+    const results = verify(rec);
+    for (const r of results) say(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
+    say(`\nsign in:  https://${rec.network.auth_hostname}\napi/mcp:  https://${rec.network.api_hostname}  (/api/v1, /mcp)\nfirst admin: ${rec.identity.admin_emails.join(', ')} — sign in, then deploy agents from the console or \`factory\`.`);
+    return results.every((r) => r.ok) ? 0 : 2;
+  }
+
+  async function install() {
+    const rec = await collect();
+    say(`deployment record: ${saveRecord(rec)} (mode 600, outside git; secrets only as ARNs)`);
+    if (o['images-from-running']) { connect(rec); rec.images = { ...(rec.images || {}), ...imagesFromRunning(rec) }; saveRecord(rec); }
+    if (o['sync-ssm']) { connect(rec); syncToSsm(rec, ssmParams(rec)); say(`mirrored to SSM /factory/${rec.deployment_id}/`); }
+    return deploy(rec, { create: true });
+  }
+
+  async function upgrade() {
+    const rec = loadRecord(needId());
+    if (!o.release) throw new Error('--release <manifest> is required');
+    const body = /^https:\/\//.test(o.release) ? Buffer.from(await (await fetch(o.release)).arrayBuffer()) : readFileSync(o.release);
+    const sig = /^https:\/\//.test(o.release) ? Buffer.from(await (await fetch(`${o.release}.minisig`)).arrayBuffer()).toString() : (existsSync(`${o.release}.minisig`) ? readFileSync(`${o.release}.minisig`, 'utf8') : '');
+    if (!RELEASE_PUBLIC_KEYS.length || !sig) throw new Error('release manifest must be signed by an embedded release key');
+    verifyMinisign(body, sig, RELEASE_PUBLIC_KEYS);
+    const m = JSON.parse(body.toString('utf8'));
+    rec.release = { version: m.version, module_url: m.module_url, module_sha256: m.module_sha256, module_path: m.module_path || 'landing-zones/aws' };
+    rec.images = { ...(rec.images || {}), ...m.images };
+    saveRecord(rec);
+    say(`upgrading ${rec.deployment_id} to factory release ${m.version}`);
+    return deploy(rec);
+  }
+
+  async function status() {
+    const rec = loadRecord(needId());
+    connect(rec);
+    return report(rec);
+  }
+
+  async function teardown() {
+    const rec = loadRecord(needId());
+    connect(rec);
+    const tf = await ensureTerraform({ say });
+    const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
+    writeTfvars(dir, toTfvars(rec));
+    await init(tf, rec, dir);
+    if (o['destroy-data']) {
+      say(`--destroy-data deletes ${rec.deployment_id}'s ledger (EFS), buckets and ECR images. Agent conversations, memory and personalities are lost.`);
+      if (!stdin.isTTY) throw new Error('--destroy-data needs a typed confirmation at a terminal');
+      const typed = await ask(`Type "destroy ${rec.deployment_id} data" to confirm`, '');
+      if (typed !== `destroy ${rec.deployment_id} data`) { say('confirmation did not match; nothing destroyed.'); return 1; }
+      stripPreventDestroy(dir);
+      return (await stream(tf, ['destroy', '-input=false'], { cwd: dir, env: tfEnv(rec) })) === 0 ? 0 : 1;
+    }
+    const targets = teardownTargets(exec(tf, ['state', 'list'], { cwd: dir, env: tfEnv(rec) }).out);
+    say('teardown keeps the ledger EFS, S3 buckets, ECR repositories and images, Secrets Manager secrets, data tables and the state bucket.');
+    const p = await plan(tf, rec, dir, { guard: DATA_TYPES, extra: ['-destroy', ...targets.map((t) => `-target=${t}`)] }).catch((e) => {
+      if (e.code === 'STATEFUL_DESTROY') throw e;
+      throw new Error(`${e.message} (a stateful resource depends on a target; nothing destroyed)`);
+    });
+    if (!(await confirm(`Destroy ${p.summary.delete} non-stateful resources?`))) { say('nothing destroyed.'); return 1; }
+    await apply(tf, rec, dir, p.file);
+    say('torn down; data kept. `factory install --deployment ' + rec.deployment_id + '` rebuilds on the same data.');
+    return 0;
+  }
+
+  async function config() {
+    const [sub, key, ...val] = pos;
+    const rec = sub === 'pull-ssm' ? null : loadRecord(needId());
+    switch (sub) {
+      case 'show': say(JSON.stringify(rec, null, 2)); return 0;
+      case 'validate': { const e = validate(rec); say(e.length ? e.join('\n') : 'valid'); return e.length ? 1 : 0; }
+      case 'set': {
+        if (!key || !val.length) throw new Error('usage: factory config set <key.path> <value> --deployment <id>');
+        let v = val.join(' ');
+        try { v = JSON.parse(v); } catch { /* plain string */ }
+        const parts = key.split('.');
+        let cur = rec;
+        for (const k of parts.slice(0, -1)) cur = cur[k] ??= {};
+        cur[parts.at(-1)] = v;
+        say(`saved ${saveRecord(rec)}; run \`factory plan --deployment ${rec.deployment_id}\` to see the effect`);
+        return 0;
+      }
+      case 'sync-ssm': connect(rec); syncToSsm(rec, ssmParams(rec)); say(`mirrored to SSM /factory/${rec.deployment_id}/`); return 0;
+      case 'pull-ssm': {
+        const id = needId();
+        const seed = { deployment_id: id, aws: { account_id: key, region: val[0] || 'us-east-1', profile: process.env.AWS_PROFILE } };
+        if (!/^[0-9]{12}$/.test(key || '')) throw new Error('usage: factory config pull-ssm <account-id> [region] --deployment <id>');
+        const r = loadFromSsm(seed, id);
+        r.aws = { ...r.aws, profile: seed.aws.profile || r.aws?.profile };
+        say(`saved ${saveRecord(r)}`);
+        return 0;
+      }
+      default: throw new Error('usage: factory config show|validate|set|sync-ssm|pull-ssm --deployment <id>');
+    }
+  }
+
+  async function update() {
+    if (o.rollback) { say(`rolled back to ${rollback()}`); return 0; }
+    if (o.check) {
+      const r = await checkForUpdate({ current: version, force: true, channel: o.channel });
+      say(r ? `factory ${r.version} is available (${r.channel}); run \`factory update\`` : `factory ${version} is up to date`);
+      return 0;
+    }
+    const r = await installUpdate({ current: version, channel: o.channel, say });
+    say(r.updated ? `updated ${r.from} -> ${r.version} (previous kept: \`factory update --rollback\`). Infrastructure was not touched.` : `factory ${version} is up to date`);
+    return 0;
+  }
+}
+
+/** Launch-time notice (at most one network check per 24h, silent on any failure). */
+export async function updateNotice(version, write = (t) => process.stderr.write(t)) {
+  if (process.env.FACTORY_NO_UPDATE_CHECK || process.env.CI) return;
+  const r = await checkForUpdate({ current: version });
+  if (r) write(`factory ${r.version} is available — run \`factory update\`\n`);
+}
+
+export { listRecords };

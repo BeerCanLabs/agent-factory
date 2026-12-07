@@ -26,6 +26,8 @@ const USAGE = `factory ${version}
   factory whoami                  show who you are signed in as
   factory config get              show the settings
   factory config set <key> <value>  keys: address, auth (auto|cloudflare-access|oidc), theme, manager
+  factory install | plan | upgrade | status | teardown | images | update | config ... --deployment <id>
+                                  deploy and run your own factory (factory install --help)
   factory skill pack <dir>        package a skill directory into a conforming .tar.gz
   factory skill register <dir|package.tar.gz>  pack and register a skill package with the factory
   factory skill adopt <agent> <skill> <version> [--redeploy true|false] [--reason <text>]
@@ -152,6 +154,14 @@ async function runOneCommand(argv: string[], store: CredentialStore, actAs: stri
   return out.ok ? 0 : 1;
 }
 
+const INFRA = new Set(['install', 'plan', 'upgrade', 'teardown', 'images', 'update']);
+export function isInfraCommand(argv: string[]): boolean {
+  const [cmd] = argv;
+  if (!cmd) return false;
+  if (INFRA.has(cmd)) return true;
+  return (cmd === 'status' || cmd === 'config') && argv.some((a) => a === '--deployment' || a.startsWith('--deployment='));
+}
+
 export async function main(argv: string[], opts: MainOptions = {}): Promise<number> {
   const streams = {
     stdout: opts.streams?.stdout ?? process.stdout,
@@ -168,6 +178,16 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     argv = [...argv.slice(0, asAt), ...argv.slice(asAt + 2)];
   }
   const [cmd, arg] = argv;
+  // Infrastructure subcommands (the adopter's own cloud credentials, Terraform runs locally). `status` and `config`
+  // go there only with --deployment; without it they keep their meaning on the factory's api/MCP neck.
+  if (isInfraCommand(argv)) {
+    const infra = await import('@beercanlabs/factory-installer');
+    return infra.run(argv, { stdout: streams.stdout, stderr: streams.stderr, version });
+  }
+  if (!opts.streams && process.stdout.isTTY && cmd !== 'update') {
+    const infra = await import('@beercanlabs/factory-installer');
+    await Promise.race([infra.updateNotice(version), new Promise((r) => setTimeout(r, 1500).unref())]);
+  }
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { await writeAll(streams.stdout, USAGE); return 0; }
   if (cmd === '--version' || cmd === '-v') { await writeAll(streams.stdout, `${version}\n`); return 0; }
 

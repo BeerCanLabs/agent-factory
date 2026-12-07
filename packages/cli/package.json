@@ -2,7 +2,7 @@
   "name": "@beercanlabs/factory-cli",
   "version": "0.1.0",
   "private": true,
-  "description": "Factory CLI: a terminal client for a factory instance. Talk to the Factory Manager, or connect to an agent (DESIGN_AUTHORITY.md §6.17).",
+  "description": "Factory CLI: a terminal client for a factory instance. Talk to the Factory Manager, or connect to an agent (DESIGN_AUTHORITY.md \u00a76.17).",
   "type": "module",
   "bin": {
     "factory": "dist/main.js"
@@ -16,7 +16,9 @@
   "dependencies": {
     "@beercanlabs/factory-auth": "0.1.0",
     "@beercanlabs/factory-bouncer": "0.1.0",
-    "@beercanlabs/factory-contract": "0.1.0"
+    "@beercanlabs/factory-contract": "0.1.0",
+    "@beercanlabs/factory-installer": "0.1.0",
+    "@beercanlabs/factory-release-feed": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
