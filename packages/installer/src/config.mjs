@@ -68,7 +68,14 @@ export function validate(rec) {
   req(Array.isArray(n.ingress_cidrs) && n.ingress_cidrs.length > 0 && n.ingress_cidrs.every((c) => /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(c) && !c.endsWith('/0')), 'network.ingress_cidrs: non-empty IPv4 CIDRs, never /0');
   for (const k of ['extra_public_hostnames', 'control_plane_hostnames']) if (n[k] !== undefined) req(Array.isArray(n[k]) && n[k].every((h) => host.test(h)), `network.${k} must be hostnames`);
   req(Array.isArray(rec.identity?.admin_emails) && rec.identity.admin_emails.length > 0 && rec.identity.admin_emails.every((m) => /^[^@\s]+@[^@\s]+$/.test(m)), 'identity.admin_emails: at least one email (the first admin)');
-  for (const [k, v] of Object.entries(rec.secrets || {})) req(/^arn:aws:secretsmanager:/.test(v), `secrets.${k} must be a Secrets Manager ARN, never a value`);
+  if (rec.cloud === 'gcp') {
+    req(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(rec.gcp?.project_id || ''), 'gcp.project_id must be a valid 6-30 character project id');
+    if (rec.dns?.provider === 'clouddns') req(!!rec.dns.managed_zone, 'dns.managed_zone (an existing Cloud DNS public zone) is required when dns.provider is clouddns');
+  }
+  for (const [k, v] of Object.entries(rec.secrets || {})) {
+    if (rec.cloud === 'gcp') req(/^(sm|gcpsm):\/\/|^projects\/[^/]+\/secrets\//.test(v), `secrets.${k} must be a Secret Manager reference (sm://name or projects/<p>/secrets/<name>), never a value`);
+    else req(/^arn:aws:secretsmanager:/.test(v), `secrets.${k} must be a Secrets Manager ARN, never a value`);
+  }
   for (const [k, v] of Object.entries(rec.images || {})) if (typeof v === 'string' && !['shared_runtime_commit', 'shared_runtime_repo', 'shared_runtime_image'].includes(k) && v) req(/@sha256:[0-9a-f]{64}$/.test(v), `images.${k} must be pinned by digest (repo@sha256:...)`);
   for (const [k, a] of Object.entries(rec.images?.agents || {})) req(/@sha256:[0-9a-f]{64}$/.test(a?.image || ''), `images.agents.${k}.image must be pinned by digest`);
   // RT1: the shared runtime is pinned by a tag naming its commit (never a digest or :latest).
