@@ -18,8 +18,9 @@ from pathlib import Path
 from memory import episodic
 from runtime.factory import Factory, FactoryError
 from runtime.mind import Mind, is_scheduled_payload, open_mind
-from runtime.relay import mark_unseen_delivered, pending_note, relay_tools
+from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, pending_note, relay_tools
 from runtime.skills import Tool, load_skills, log_tool_error, run_tool
+from runtime.wake import wake_agents_of, wake_tools
 
 MAX_ROUNDS = 6
 MAX_USER_CHARS = 20000
@@ -294,7 +295,10 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     tz_name = getattr(factory, "timezone", None)
     system = system_prompt(soul, payload, pending, tz_name if isinstance(tz_name, str) else None, getattr(factory, "facts", None)) + (f"\n\n{banner}" if banner else "")
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
-    specs = [t.spec() for t in tools.values()]
+    # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
+    # model reach for it as a generic "send a message" tool and fail with not_family (the Dec 7 Flow dispatch run).
+    relay_ok = caller_of(payload).get("relationship") == "family"
+    specs = [t.spec() for t in tools.values() if relay_ok or t.name != RELAY_TOOL_SPEC["name"]]
     for spec, _ in mind.tools():
         specs.append(spec)
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
@@ -455,6 +459,7 @@ def main(factory: Factory | None = None) -> int:
     factory.principal_aliases = principal_aliases
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
+    relayed += wake_tools(factory, wake_agents_of(config))
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed}
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved)
     tools = {t.name: t for t in [*loaded, *relayed]}
@@ -513,6 +518,9 @@ def main(factory: Factory | None = None) -> int:
         "archetype": mind.archetype,
         "processed_at": datetime.now(timezone.utc).isoformat(),
     }
+    wakes = getattr(factory, "wakes", None)
+    if isinstance(wakes, list) and wakes:
+        output["wakes"] = wakes[:50]  # every hand-off this run tried, started or refused, is in the result
     legacy = getattr(mind, "legacy", None)
     if isinstance(legacy, dict) and legacy.get("status") not in (None, "none"):
         output["legacyMemory"] = legacy  # #552: an import, or a failure to import, is in the run's result, never silent

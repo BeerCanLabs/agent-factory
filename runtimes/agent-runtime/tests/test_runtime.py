@@ -31,6 +31,7 @@ class FakeFactory:
         self.requests: list[tuple[str, str, dict | None, str]] = []
         self.headers_received: list[dict[str, str]] = []
         self.mailbox: list[dict] = []
+        self.wake_answer = lambda agent, body: (201, {"runId": f"woken-{agent}", "agentId": agent, "state": "QUEUED"})
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -81,6 +82,8 @@ class FakeFactory:
                     return self._send(200, {"ok": True, "message": None})
                 if path == f"/api/v1/runs/{RUN}/heartbeat":
                     return self._send(200, {"ok": True})
+                if path.startswith(f"/api/v1/runs/{RUN}/wake/") and method == "POST":
+                    return self._send(*outer.wake_answer(path.rsplit("/", 1)[1], body))
                 return self._send(404, {"error": "nope"})
 
             def do_GET(self):

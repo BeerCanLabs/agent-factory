@@ -118,6 +118,42 @@ describe('a message always reaches an agent (GAP-176, §6.15)', () => {
     }
   });
 
+  it('a turn is never parked in a webhook or agent-wake run of a shared-runtime agent with no warm-down (it reads no mailbox)', async () => {
+    for (const trigger of ['webhook', 'agent'] as const) {
+      const { state } = setup();
+      Object.assign(state.agents.get('rosie')!, { createdFrom: 'configuration', warmDownSeconds: 0 });
+      const live = state.runs.create({ agentId: 'rosie', state: 'WORKING', actor: `${trigger}:rosie`, trigger } as never);
+      const srv = await listen(state);
+      try {
+        const res = await converse(srv.port, { input: { content: 'dispatch the review' } });
+        assert.equal(res.status, 202);
+        assert.notEqual(res.body.runId, live.runId, `the turn is not parked in the live ${trigger} run`);
+        assert.equal(state.mailboxes?.get('rosie')?.messages.length ?? 0, 0, 'nothing parked in a mailbox no one reads');
+        const own = state.runs.get(res.body.runId!);
+        assert.equal(own?.trigger, 'conversation');
+        assert.deepEqual(message(own?.input), { content: 'dispatch the review' }, 'its own run carries the message');
+      } finally {
+        await srv.close();
+      }
+    }
+  });
+
+  it('a warm agent still takes a turn in a live webhook run, and so does an agent not created from a configuration', async () => {
+    for (const extra of [{ createdFrom: 'configuration', warmDownSeconds: 300 }, { warmDownSeconds: 0 }]) {
+      const { state } = setup();
+      Object.assign(state.agents.get('rosie')!, extra);
+      const live = state.runs.create({ agentId: 'rosie', state: 'WORKING', actor: 'webhook:rosie', trigger: 'webhook' } as never);
+      const srv = await listen(state);
+      try {
+        const res = await converse(srv.port, { input: { content: 'hello' } });
+        assert.equal(res.body.runId, live.runId, JSON.stringify(extra));
+        assert.equal(state.mailboxes?.get('rosie')?.messages.length, 1);
+      } finally {
+        await srv.close();
+      }
+    }
+  });
+
   it('a wake refusal is returned and starts nothing', async () => {
     const { state, runtime } = setup();
     Object.assign(state.agents.get('rosie')!, { requires: ['ROSIE_HA_TOKEN'], ungated: ['ROSIE_HA_TOKEN'] });
