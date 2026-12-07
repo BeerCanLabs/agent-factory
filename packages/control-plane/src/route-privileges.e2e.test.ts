@@ -874,6 +874,8 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'GET', path: '/api/v1/runs/nope/dm-surfaces' },
       { method: 'GET', path: '/api/v1/runs/nope/buzz-dm-target' },
       { method: 'POST', path: '/api/v1/runs/nope/role-requests', body: {} },
+      { method: 'POST', path: '/api/v1/runs/nope/privacy-requests', body: {} },
+      { method: 'GET', path: '/api/v1/runs/nope/privacy-settings' },
       { method: 'POST', path: '/api/v1/runs/nope/builder', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/skill-builder', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/events' },

@@ -175,6 +175,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     ...(channels.length ? { channels } : {}),
     owners,
     ...(Object.keys(principalAliases).length ? { principalAliases } : {}),
+    ...(state.privacySettings ? { privacySettings: state.privacySettings.get(run.agentId) } : { privacySettings: { unprotectedSources: [], privilegedSharing: [] } }),
   });
 }
 

@@ -114,6 +114,14 @@ import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type Su
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
+import {
+  applyApprovedPrivacyChange,
+  handlePrivacyRoutes,
+  isPrivacyChange,
+  ledgerPrivacyRejection,
+  sweepExpiredPrivacyChanges,
+  type PrivacySettingsStore,
+} from './privacy-settings.js';
 import { accessForRequester, accessForRun, hasDeniedRoute } from './access-enforcement.js';
 import { handleConfigImport } from './config-import.js';
 import { accountableLeadOf, changeReason, configOf, explicitOwnerAuthField, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
@@ -404,6 +412,8 @@ export type FactoryState = {
   consoleReplies?: ConsoleReply[];
   /** AM2 (#781): durable unprompted DMs sent to a user's console conversation. */
   consoleDms?: ConsoleDmStore;
+  /** #784 (AM2, E9): durable per-agent privacy-settings record (`unprotectedSources` and `privilegedSharing`), outside notebooks. */
+  privacySettings?: PrivacySettingsStore;
   /** Standing grants that let a client open conversations as an enrolled person. */
   speakAs?: SpeakAsGrantStore;
   /** Live connected-call (and errand) conversations opened under a speak-as grant, by conversation id. */
@@ -3614,6 +3624,7 @@ export async function decideApproval(
     const reqRole = agentKindOf(state, pending.agentId) === 'team' ? 'accountable-lead' : 'content-owner';
     return { status: 403, body: { error: 'forbidden', required: 'agent-owner', requiredRole: reqRole } };
   }
+  sweepExpiredPrivacyChanges(state);
   // GAP-259: a decision hold is decided only by one of its approvers, by their single linked, non-bot GitHub login, which
   // is recorded with the decision; one that needs a cap is never approved without one.
   let githubLogin: string | undefined;
@@ -3658,11 +3669,16 @@ export async function decideApproval(
   }
   if (decided.kind === 'change') {
     // The decision is ledgered above before anything is applied. The agent is not told and carries nothing.
-    if (decision !== 'approve') return { status: 200, body: decided };
+    if (decision !== 'approve') {
+      ledgerPrivacyRejection(state, decided, actor);
+      return { status: 200, body: decided };
+    }
     // Used up whether or not applying succeeds: an approval the agent was told the id of is never left spendable.
     let applied: { status: number; body: Record<string, unknown> };
     try {
-      applied = applyApprovedChange(state, decided, actor);
+      applied = isPrivacyChange(decided.change)
+        ? applyApprovedPrivacyChange(state, decided, actor)
+        : applyApprovedChange(state, decided, actor);
     } finally {
       state.approvals.consumeChange(decided.approvalId);
     }
@@ -4077,6 +4093,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleRunProgress(state, req, res, path)) return;
   if (await handleConsoleDm(state, req, res, path)) return;
   if (await handleRunDm(state, req, res, path)) return;
+  if (await handlePrivacyRoutes(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
@@ -6342,6 +6359,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path === '/api/v1/approvals' && req.method === 'GET') {
     const reader = await requirePrivilege(req, res, state, 'approvals.read');
     if (!reader) return;
+    sweepExpiredPrivacyChanges(state);
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const st = url.searchParams.get('state') as 'pending' | null;
     const kind = url.searchParams.get('kind');
@@ -7227,6 +7245,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       state.consoleReplies = state.consoleReplies.filter((r) => r.agentId !== agentId);
     }
     state.consoleDms?.purgeAgent(agentId);
+    state.privacySettings?.purgeAgent(agentId);
     registryOf(state).remove(agentId);
     state.ledger.append({
       timestamp: new Date().toISOString(),

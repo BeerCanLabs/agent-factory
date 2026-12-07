@@ -1518,6 +1518,13 @@ const RunRoleRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
   roles: jsonSchema.array(jsonSchema.string(), { description: 'Roles requested by run' }),
 }, { required: ['roles'] });
 
+const RunPrivacyRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
+  action: jsonSchema.string({ enum: ['unprotect', 'protect', 'share', 'revoke'], description: 'Privacy settings change action' }),
+  source: jsonSchema.string({ description: 'Specific skill/account source for unprotect or protect' }),
+  role: jsonSchema.string({ description: 'Agent role name for share or revoke' }),
+  categories: jsonSchema.array(jsonSchema.string(), { description: 'Protected data categories (mail, calendar, files, health, finance, contacts, conversations)' }),
+}, { required: ['action'] });
+
 const LedgerEventBodySchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent associated with ledger event' }),
   type: jsonSchema.string({ description: 'Event category type' }),
@@ -3603,6 +3610,29 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     exception: "run-token",
     requestBodySchema: RunRoleRequestsBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "run_post_privacy_request",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/privacy-requests",
+    summary: "Propose a privacy loosening change (30-day approval) or apply immediate tightening (run token, owner only)",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunPrivacyRequestsBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 202],
+  },
+  {
+    operationId: "run_get_privacy_settings",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/privacy-settings",
+    summary: "Read applied and pending privacy settings for this agent (run token, owner only)",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "run-token",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },

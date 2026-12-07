@@ -208,3 +208,8 @@ class Factory:
         suffix = f"?to={urllib.parse.quote(to, safe='')}" if to else ""
         out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/dm-surfaces{suffix}", timeout=30)
         return [str(s.get("surface")) for s in (out or {}).get("surfaces", []) if isinstance(s, dict)]
+
+    def privacy_settings(self) -> dict:
+        """Read applied privacy settings and pending requests for this personal assistant (owner only, #784)."""
+        out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/privacy-settings", timeout=30)
+        return out if isinstance(out, dict) else {}
