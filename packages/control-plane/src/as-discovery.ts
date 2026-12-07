@@ -65,17 +65,21 @@ export function resolveAsIssuer(
   return 'http://localhost';
 }
 
+/** RFC 8628 device authorization grant. Advertised on the AS metadata and accepted at `/token`. */
+export const DEVICE_AUTHORIZATION_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
+
 export function buildAsMetadata(issuer: string): Record<string, unknown> {
   const iss = stripTrailingSlash(issuer);
   return {
     issuer: iss,
     authorization_endpoint: `${iss}/authorize`,
+    device_authorization_endpoint: `${iss}/device_authorization`,
     token_endpoint: `${iss}/token`,
     registration_endpoint: `${iss}/api/v1/auth/register`,
     revocation_endpoint: `${iss}/revoke`,
     jwks_uri: `${iss}/jwks`,
     response_types_supported: ['code'],
-    grant_types_supported: ['authorization_code', 'refresh_token'],
+    grant_types_supported: ['authorization_code', 'refresh_token', DEVICE_AUTHORIZATION_GRANT],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none'],
     client_id_metadata_document_supported: true,
