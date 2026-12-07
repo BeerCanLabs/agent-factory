@@ -21,6 +21,7 @@ import { sdkAwsCli } from './aws/sdk-cli.js';
 import { sdkS3Reader } from './aws/s3-reader.js';
 import { DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
+import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { activeRun, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
@@ -308,6 +309,7 @@ const state: FactoryState = {
   webhookDeliveries: new DeliveryLog(join(DATA_DIR, 'webhook-deliveries')),
   helperWakes: new HelperWakeLog(join(DATA_DIR, 'helper-wakes.json')),
   consoleDms: new ConsoleDmStore(join(DATA_DIR, 'console-dms.json')),
+  privacySettings: new PrivacySettingsStore(join(DATA_DIR, 'privacy-settings.json')),
   spendAccounts: new SpendAccountStore(join(DATA_DIR, 'spend-accounts.json')),
   ...(Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) > 0 ? { spendUpdateStepUsd: Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) } : {}),
   identityLinks: new IdentityLinkStore(join(DATA_DIR, 'identity-links')),

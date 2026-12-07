@@ -63,6 +63,20 @@ describe('toLedgerEvent', () => {
     }
   });
 
+  it('keeps boolean tightening on PRIVACY_CHANGE_APPLIED while dropping non-booleans and message content (#784)', () => {
+    const ok = toLedgerEvent({
+      agentId: 'donna',
+      type: 'action',
+      action: 'PRIVACY_CHANGE_APPLIED',
+      actor: 'user:dale',
+      tightening: true,
+      content: 'owner chat message body that must not enter the ledger',
+    });
+    assert.equal(ok.tightening, true);
+    assert.equal(JSON.stringify(ok).includes('owner chat message'), false);
+    assert.equal(toLedgerEvent({ agentId: 'donna', type: 'action', tightening: 'yes' }).tightening, undefined);
+  });
+
   it('drops prompt/content and stores a payload hash', () => {
     const event = toLedgerEvent({
       agentId: 'echo',

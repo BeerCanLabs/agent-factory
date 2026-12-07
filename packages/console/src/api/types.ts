@@ -114,6 +114,11 @@ export interface DecisionHold {
  * or a decision hold (GAP-259). `capUsd` is set once a decision hold was approved with a cap; `cap_usd` is the
  * same amount on a hold read, or null while it is still pending.
  */
+export type ChangeRequestCopy =
+  | { type: 'role-assignment'; provider: string; identity: string; roles: string[] }
+  | { type: 'privacy-unprotect'; source: string }
+  | { type: 'privacy-share'; role: string; categories: string[] };
+
 export interface ApprovalItem {
   approvalId: string;
   agentId: string;
@@ -121,14 +126,16 @@ export interface ApprovalItem {
   route: string;
   tool: string;
   argsSha256: string;
-  state: 'pending' | 'approved' | 'rejected' | 'consumed';
+  state: 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
   requestedAt: string;
+  expiresAt?: string;
   kind?: 'held' | 'decision' | 'change';
   /** `decision`: what the agent asked, as `GET /api/v1/approvals` returns it. */
   hold?: DecisionHold;
   capUsd?: number;
   cap_usd?: number | null;
   request?: HeldRequestCopy;
+  change?: ChangeRequestCopy;
   decidedBy?: string;
   decidedAt?: string;
   notes?: string;

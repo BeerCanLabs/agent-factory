@@ -17,6 +17,7 @@ import { normalizeActorToPrincipal, type Approval, type DecisionHold } from '@be
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 import { isTerminal } from '@beercanlabs/factory-property-manager';
 import { bearerOf, json, readJson, requirePrivilege, visibleApprovals, type FactoryState } from './app.js';
+import { sweepExpiredPrivacyChanges } from './privacy-settings.js';
 
 /** The agent's own key: identifier characters plus what a GitHub reference needs (`plan-budget:owner/repo#12@sha`). */
 export const REQUEST_KEY = /^[A-Za-z0-9][A-Za-z0-9._:/#@+-]{0,199}$/;
@@ -207,6 +208,7 @@ export async function handleDecisionHolds(state: FactoryState, req: http.Incomin
   if (one && req.method === 'GET') {
     const reader = await requirePrivilege(req, res, state, 'approvals.read');
     if (!reader) return true;
+    sweepExpiredPrivacyChanges(state);
     const a = state.approvals.get(decodeURIComponent(one[1]));
     if (!a) return json(res, 404, { error: 'not_found' }), true;
     return json(res, 200, visibleApprovals(state, reader, [a])[0]), true;

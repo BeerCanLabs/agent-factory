@@ -2391,3 +2391,110 @@ class TestPersonalAssistantDmHandoff(Base):
         self.assertNotIn("PRIVATE_TAX_RECEIPT_991", buzz_msg)
 
 
+class TestPrivacySettingsListTool(unittest.TestCase):
+    """#784 AC8: list_privacy_settings fetches GET /runs/:id/privacy-settings and renders plain words for owners only."""
+
+    def test_ac8_owner_lists_applied_and_pending_settings_and_non_owner_is_withheld_or_refused(self):
+        from runtime import privacy as privacy_mod
+
+        fake = type("FakeFactory", (), {})()
+        fake.privacy_settings = lambda: {
+            "agentId": "donna",
+            "unprotectedSources": ["gmail:church@example.org"],
+            "privilegedSharing": [{"role": "Family", "categories": ["calendar", "contacts"]}],
+            "pending": [
+                {
+                    "approvalId": "app-1",
+                    "change": {"type": "privacy-unprotect", "source": "gmail:pta@example.org"},
+                    "expiresAt": "2027-01-01T00:00:00.000Z",
+                }
+            ],
+        }
+        tools = privacy_mod.privacy_tools(fake)
+        tool = next((t for t in tools if t.name == "list_privacy_settings"), None)
+        self.assertIsNotNone(tool)
+        # Non-owner caller rejected cleanly
+        refused = tool.handler({}, {"caller": {"actor": "user:stephanie", "isOwner": False, "agentRoles": ["Family"]}})
+        self.assertIn("only the agent owner", refused.lower())
+        # Owner caller gets plain-word summary covering unprotected sources, privileged sharing, and pending approvals
+        rendered = tool.handler({}, {"caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}})
+        self.assertIn("gmail:church@example.org", rendered)
+        self.assertIn("Family", rendered)
+        self.assertIn("calendar, contacts", rendered)
+        self.assertIn("gmail:pta@example.org", rendered)
+        self.assertIn("Approvals", rendered)
+
+        # Empty defaults render clear plain words too
+        fake.privacy_settings = lambda: {"agentId": "donna", "unprotectedSources": [], "privilegedSharing": [], "pending": []}
+        empty_rendered = tool.handler({}, {"caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}})
+        self.assertIn("none", empty_rendered.lower())
+
+        # End-to-end loop.converse check: offered to owner (not non-owner or scheduled runs), calls factory.privacy_settings()
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = Path(tmp) / "mem"
+            mem.mkdir()
+            mind = loop.PersonalAssistant(mem, {"max_messages": 20, "max_chars": 8000, "retention_days": 30})
+            try:
+                fake.facts = None
+                fake.memory_config = {"archetype": "personal-assistant"}
+                fake.channels = ["console"]
+                fake.timezone = "UTC"
+                fake.owners = ["user:dale"]
+                fake.roles = [{"name": "Owner"}, {"name": "Family"}]
+                fake.privacy_settings = lambda: {
+                    "agentId": "donna",
+                    "unprotectedSources": ["gmail:church@example.org"],
+                    "privilegedSharing": [{"role": "Family", "categories": ["calendar"]}],
+                    "pending": [],
+                }
+                all_tools = {t.name: t for t in tools}
+
+                saw_non_owner_specs: list[list[str]] = []
+                def non_owner_model(messages, spec_list):
+                    saw_non_owner_specs.append([s["function"]["name"] for s in (spec_list or [])])
+                    return {"role": "assistant", "content": "Hello"}
+
+                fake.complete = non_owner_model
+                loop.converse(
+                    fake,
+                    "Personal assistant",
+                    mind,
+                    all_tools,
+                    {"text": "show privacy settings", "turnId": "t1", "caller": {"actor": "user:stephanie", "isOwner": False, "agentRoles": ["Family"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+                )
+                self.assertNotIn("list_privacy_settings", saw_non_owner_specs[0])
+
+                loop.converse(
+                    fake,
+                    "Personal assistant",
+                    mind,
+                    all_tools,
+                    {"text": "cron privacy settings", "turnId": "t1b", "source": "schedule", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+                )
+                self.assertNotIn("list_privacy_settings", saw_non_owner_specs[1])
+
+                owner_steps = {"n": 0}
+                saw_owner_specs: list[list[str]] = []
+                def owner_model(messages, spec_list):
+                    owner_steps["n"] += 1
+                    saw_owner_specs.append([s["function"]["name"] for s in (spec_list or [])])
+                    if owner_steps["n"] == 1:
+                        return {"role": "assistant", "content": "", "tool_calls": [{"id": "p1", "type": "function", "function": {"name": "list_privacy_settings", "arguments": "{}"}}]}
+                    return {"role": "assistant", "content": f"Settings: {messages[-1]['content']}"}
+
+                fake.complete = owner_model
+                reply = loop.converse(
+                    fake,
+                    "Personal assistant",
+                    mind,
+                    all_tools,
+                    {"text": "what are my privacy settings?", "turnId": "t2", "caller": {"actor": "user:dale", "isOwner": True, "agentRoles": ["Owner"]}, "replyTo": {"channel": "console"}, "audience": {"kind": "direct", "channel": "console"}},
+                )
+                self.assertIn("list_privacy_settings", saw_owner_specs[0])
+                self.assertIn("gmail:church@example.org", reply)
+                self.assertIn("Family: calendar", reply)
+            finally:
+                mind.close()
+
+
+
