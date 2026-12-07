@@ -390,6 +390,8 @@ export type FactoryState = {
   mailboxes?: Map<string, MailboxQueue>;
   /** AM2: console turns awaiting a reply, by turn id: which agent was asked and who asked. */
   consoleTurns?: Map<string, ConsoleTurn>;
+  /** AM2 (#769): conversations that were ever a group (key agent|channel|channelId), so a direct DM that gained a third person stays a group. */
+  groupedConversations?: Set<string>;
   /** AM2: replies to console turns, kept briefly for the person who asked (never for anyone else). */
   consoleReplies?: ConsoleReply[];
   /** Standing grants that let a client open conversations as an enrolled person. */
@@ -2385,6 +2387,44 @@ function rememberConsoleTurn(state: FactoryState, turnId: string, agentId: strin
   const now = Date.now();
   for (const [id, t] of state.consoleTurns) if (now - t.at > CONSOLE_TURN_TTL_MS || state.consoleTurns.size >= CONSOLE_TURNS_KEPT) state.consoleTurns.delete(id);
   state.consoleTurns.set(turnId, { agentId, actor, at: now, ...(extra?.via ? { via: extra.via } : {}), ...(extra?.conversationId ? { conversationId: extra.conversationId } : {}) });
+}
+
+const GROUPED_CONVERSATIONS_KEPT = 20000;
+
+/**
+ * AM2 (#769): who else can read a turn's reply, set only by the factory. Console turns are direct. An ingress turn is direct only
+ * when the ingress says its conversation is strictly the user and the agent (`audienceKind: 'direct'`); anything else, an unknown
+ * signal included, is a group (fail closed). A conversation that was ever a group never returns to direct.
+ */
+function turnAudience(
+  state: FactoryState,
+  agentId: string,
+  replyTo: { channel: string; channelId?: string } | undefined,
+  input: Record<string, unknown>,
+  fallbackChannel?: string,
+): { kind: 'direct' | 'group'; channel: string } {
+  if (replyTo?.channel === 'console') return { kind: 'direct', channel: 'console' };
+  const channel = replyTo?.channel || fallbackChannel || 'unknown';
+  if (!replyTo?.channelId) return { kind: 'group', channel };
+  const key = `${agentId}|${replyTo.channel}|${replyTo.channelId}`;
+  if (!state.groupedConversations) state.groupedConversations = new Set();
+  let kind: 'direct' | 'group' = input.audienceKind === 'direct' ? 'direct' : 'group';
+  if (state.groupedConversations.has(key)) kind = 'group';
+  else if (kind === 'group') {
+    if (state.groupedConversations.size >= GROUPED_CONVERSATIONS_KEPT) {
+      const oldest = state.groupedConversations.values().next().value;
+      if (oldest !== undefined) state.groupedConversations.delete(oldest);
+    }
+    state.groupedConversations.add(key);
+  }
+  return { kind, channel };
+}
+
+/** AM2 (#769): a sender never supplies the audience (or the ingress's signal for it); the factory sets it. */
+function stripAudienceFields(copy: Record<string, unknown>): void {
+  delete copy.audience;
+  delete copy.audienceKind;
+  delete copy.direct;
 }
 
 /**
@@ -4753,7 +4793,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       delete copy.turnId;
       delete copy.replyTo;
       const replyTo = isIngress ? replyAddress(true, caller, copy) : undefined;
+      const audience = isIngress ? turnAudience(state, runCreate[1], replyTo, copy, caller?.provider ?? requestedBy?.provider) : undefined;
+      stripAudienceFields(copy);
       if (replyTo) Object.assign(copy, { turnId: randomUUID(), replyTo });
+      if (audience) copy.audience = audience;
       input = copy;
     }
     const isMcpCall = Boolean(mcpContextStorage.getStore()?.via);
@@ -5092,10 +5135,20 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       copy.turnId = turnId;
       if (conversationId) copy.conversationId = conversationId;
       const replyTo = replyAddress(isIngress, caller, copy);
+      const audience = replyTo || isIngress ? turnAudience(state, agent.id, replyTo, copy, caller?.provider ?? requestedBy?.provider) : undefined;
+      stripAudienceFields(copy);
       if (replyTo) copy.replyTo = replyTo;
+      if (audience) copy.audience = audience;
       payload = copy;
     } else if (payload === undefined) {
-      payload = { ...(delivered ?? caller ? { caller: { ...(delivered ?? caller)! } } : {}), turnId, ...(conversationId ? { conversationId } : {}), ...(isIngress ? {} : { replyTo: { channel: 'console' } }) };
+      payload = {
+        ...(delivered ?? caller ? { caller: { ...(delivered ?? caller)! } } : {}),
+        turnId,
+        ...(conversationId ? { conversationId } : {}),
+        ...(isIngress
+          ? { audience: { kind: 'group', channel: caller?.provider ?? requestedBy?.provider ?? 'unknown' } }
+          : { replyTo: { channel: 'console' }, audience: { kind: 'direct', channel: 'console' } }),
+      };
     }
     const shaped = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as { turnId?: string; replyTo?: { channel?: string } }) : undefined;
     const replyTo = shaped?.replyTo;

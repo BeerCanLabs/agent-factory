@@ -163,6 +163,8 @@ export type BuzzAddressed = {
   senderKind?: A2ASenderKind;
   verifiedHop?: number;
   direct?: boolean;
+  /** #769: the DM has exactly the agent and one other member (a room or a multi-party DM is a group). */
+  oneToOne?: boolean;
 };
 /**
  * THE one hook for #709 (mention scoping, hop caps, cooldowns, `!stop`). It runs after verification, the closed link
@@ -252,13 +254,14 @@ type ActiveTurnSession = {
 const MAX_OWN_INDICATORS = 2000;
 const turnKey = (agentId: string, groupId: string) => `${agentId}:${groupId}`;
 
-type DmChannelState = { participants: Set<string> };
+type DmChannelState = { participants: Set<string>; everGroup?: boolean };
 type DmMetaRecord = {
   createdAt: number;
   eventId: string;
   issuerPubkey: string;
   inactive: boolean;
   participants: Set<string>;
+  everGroup?: boolean;
 };
 type AgentState = { pubkey?: string; checkedAt: number; presence: Presence; name?: string; about?: string };
 type AgentConn = {
@@ -1079,12 +1082,14 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       }
     }
 
+    const everGroup = (prev?.everGroup ?? false) || (!nextInactive && participants.size > 2);
     conn.dmMetaRecords.set(dmId, {
       createdAt: ev.created_at,
       eventId: ev.id,
       issuerPubkey: issuerPk,
       inactive: nextInactive,
       participants: nextInactive ? new Set() : participants,
+      everGroup,
     });
 
     if (nextInactive) {
@@ -1093,7 +1098,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
     }
 
     const isNew = !conn.dmChannels.has(dmId);
-    conn.dmChannels.set(dmId, { participants });
+    conn.dmChannels.set(dmId, { participants, everGroup });
     if (conn.dmDiscEose && isNew) {
       conn.pendingDmReplaySince = Math.min(conn.pendingDmReplaySince ?? Infinity, Math.max(0, ev.created_at - 5));
       scheduleDmSub(conn);
@@ -1124,6 +1129,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
         issuerPubkey: issuerPk,
         inactive: true,
         participants: new Set(),
+        everGroup: prev.everGroup,
       });
       if (conn.dmChannels.delete(chId)) scheduleDmSub(conn);
       return;
@@ -1193,6 +1199,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       observed: { verifiedHop: number };
     },
     direct: boolean,
+    oneToOne = false,
   ) {
     const ctx: BuzzAddressed = {
       agentId: target.agentId,
@@ -1205,6 +1212,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       senderKind: resolved.senderKind,
       verifiedHop: resolved.observed.verifiedHop,
       ...(direct ? { direct: true } : {}),
+      ...(direct && oneToOne ? { oneToOne: true } : {}),
     };
     let decision: BuzzArbitrationDecision;
     try {
@@ -1292,7 +1300,7 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       const isOneToOneHumanDm = resolved.senderKind === 'human' && dmMeta.participants.size <= 2;
       if (!isMentioned && !isOneToOneHumanDm) return;
 
-      await dispatchTarget({ agentId: conn.agentId, pubkey: agentPk }, dmId, ev, resolved, true);
+      await dispatchTarget({ agentId: conn.agentId, pubkey: agentPk }, dmId, ev, resolved, true, dmMeta.participants.size === 2 && !dmMeta.everGroup);
     } finally {
       dmInflight.delete(dedupKey);
     }
@@ -1314,6 +1322,8 @@ export function createBuzzHead(opts: BuzzHeadOptions): BuzzHead {
       content: ctx.event.content,
       authorId: ctx.senderPubkey,
       direct: isDirect,
+      // #769: only a DM of exactly two members is direct; the control plane fails closed to group on anything else.
+      audienceKind: isDirect && ctx.oneToOne === true ? 'direct' : 'group',
       ...(isDirect && !hasExplicitThread ? {} : { threadId: ctx.threadId ?? extractThreadRoot(ctx.event) }),
       replyTo: ctx.event.id,
       hop: senderKind === 'human' ? 0 : (ctx.verifiedHop ?? 0),

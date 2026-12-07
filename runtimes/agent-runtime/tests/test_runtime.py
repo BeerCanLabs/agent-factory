@@ -943,6 +943,16 @@ class TestSkills(Base):
         self.assertEqual(result["status"], "succeeded")
         self.assertIn("Top secret volume archival project 99", tool_call_seen.get("tool_result", ""))
 
+    def test_group_audience_is_told_to_the_model_and_direct_says_nothing(self):
+        """#769 AC4: a group turn tells the model other people can read the reply; a direct turn says nothing extra."""
+        note = "This is a group conversation; other people can read your reply."
+        group = loop.system_prompt("Be helpful.", turn("hi", audience={"kind": "group", "channel": "discord"}))
+        direct = loop.system_prompt("Be helpful.", turn("hi", audience={"kind": "direct", "channel": "console"}))
+        absent = loop.system_prompt("Be helpful.", turn("hi"))
+        self.assertIn(note, group)
+        self.assertNotIn("group conversation", direct)
+        self.assertNotIn("group conversation", absent)
+
     def test_whiteboard_temporal_grounding_and_history_guidance(self):
         """Verify historical user whiteboard turns have UTC timestamps while assistant turns and raw storage stay unprefixed."""
         prompt = loop.system_prompt("Be helpful.", turn("hello"))

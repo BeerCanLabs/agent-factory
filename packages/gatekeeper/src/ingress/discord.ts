@@ -1,4 +1,4 @@
-import { Client, GatewayIntentBits, Partials, Events, ActivityType } from 'discord.js';
+import { Client, GatewayIntentBits, Partials, Events, ActivityType, ChannelType } from 'discord.js';
 import type { DiscordClient, Conversation, Presence, AgentActivity } from './index.js';
 import { wakeRefusedText, unauthorizedCallerText, wakeRequester, type WakeRequester } from './wake.js';
 import {
@@ -23,6 +23,11 @@ export const DISCORD_PROVIDER = 'discord';
 
 export function discordRequester(msg: unknown): WakeRequester | undefined {
   return wakeRequester(DISCORD_PROVIDER, (msg as { authorId?: unknown } | undefined)?.authorId);
+}
+
+/** A Discord DM channel (type DM). Group DMs, guild text channels and threads are not. Unknown shapes are not. */
+function isOneToOneDmChannel(channel: unknown): boolean {
+  return (channel as { type?: unknown } | undefined)?.type === ChannelType.DM;
 }
 
 interface StandbySession {
@@ -465,6 +470,9 @@ export function createDiscordClient(
           messageId: message.id,
           content: message.content,
           authorId: message.author.id,
+          direct: isDM,
+          // #769: a bot DM (no guild, type DM) is strictly the user and the agent; guild channels, threads and group DMs are groups.
+          audienceKind: isDM && isOneToOneDmChannel(message.channel) ? 'direct' : 'group',
         });
       }
     }

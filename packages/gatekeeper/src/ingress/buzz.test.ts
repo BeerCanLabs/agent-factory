@@ -1120,6 +1120,7 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       await until(() => wake.calls.length === 1, 'unmentioned 1:1 DM wakes donna');
       assert.equal(wake.calls[0].agentId, 'donna');
       assert.equal(wake.calls[0].msg.direct, true);
+      assert.equal(wake.calls[0].msg.audienceKind, 'direct', '#769: a two-member DM is direct');
       assert.equal(wake.calls[0].msg.channelId, activeDm);
       assert.equal(wake.calls[0].msg.messageId, `dm:${dmEv.id}`);
       assert.equal(wake.calls[0].msg.threadId, undefined);
@@ -1236,6 +1237,7 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       await until(() => wake.calls.length === 1, 'only donna woken on explicit mention');
       assert.equal(wake.calls[0].agentId, 'donna');
       assert.equal(wake.calls[0].msg.direct, true);
+      assert.equal(wake.calls[0].msg.audienceKind, 'group', '#769: a multi-party DM is a group');
 
       // Bot-to-bot hop 1 is allowed; hop 2 exceeds maxA2aHops=1 and posts stop notice
       relay.postChat(
@@ -1259,6 +1261,46 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
         'hop cap stop notice posted in group DM',
       );
       assert.equal(wake.calls.length, 2);
+    });
+
+    it('#769: once a Buzz DM sees >2 participants, it stays audienceKind group even after the third member leaves', async () => {
+      const relay = await dmRelayHarness();
+      const donna = newKey();
+      const skippy = newKey();
+      const human = newKey();
+      const dmId = '99999999-9999-4999-8999-999999999999';
+      const exchange = fakeExchange({ donna }, new Set([donna.pk, human.pk]));
+      const wake = fakeWake();
+      const t0 = nowSec();
+      relay.addMeta(dmId, [human, donna], [], t0);
+
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange,
+        wake,
+        backoff: { initialMs: 10, maxMs: 40 },
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', presence: 'available' }]);
+      await until(
+        () => [...relay.sockSubs.values()].some((subs) => subs.has('buzz-dm-msgs')),
+        'subscribed to DM channel',
+      );
+
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', dmId]], content: 'first', created_at: t0 }));
+      await until(() => wake.calls.length === 1, 'first 1:1 DM message delivered');
+      assert.equal(wake.calls[0].msg.audienceKind, 'direct');
+
+      // Third member joins then leaves before the next turn arrives
+      relay.addMeta(dmId, [human, donna, skippy], [], t0 + 1);
+      relay.addMeta(dmId, [human, donna], [], t0 + 2);
+      await sleep(50);
+
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', dmId]], content: 'after third member left', created_at: t0 + 3 }));
+      await until(() => wake.calls.length === 2, 'subsequent DM message delivered');
+      assert.equal(wake.calls[1].msg.audienceKind, 'group');
     });
 
     it('rejects forged/non-private DM metadata, enforces created_at monotonicity & issuer pinning, counts uppercase p tags, and drops non-participant senders', async () => {

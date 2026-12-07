@@ -18,6 +18,8 @@ export type Conversation = {
   authorId: string;
   /** Written in a direct message to the bot (not a server channel). Absent: not known to be. */
   direct?: boolean;
+  /** #769: the ingress's signal of who else can read a reply. `direct` only for a strictly 1:1 conversation nobody can join; the factory decides the audience from it (anything else is a group). */
+  audienceKind?: 'direct' | 'group';
 };
 
 export type AgentActivity = {
