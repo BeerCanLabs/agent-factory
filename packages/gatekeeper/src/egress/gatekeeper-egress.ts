@@ -13,8 +13,9 @@ import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, Subscriptio
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
-import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
+import { GROUNDING_RETRY_NOTICE, NO_TOOLS_FOOTNOTE, ReplyBook, footnoteDiscordBody, isDiscordReply, isDiscordRoute, isReadMethod, mcpResultOk, newToolResults, replySha256, toolNamesOf, toolResultsInTurn, withGroundingNote } from './grounding.js';
 import { readOnlyVerdict } from './read-only.js';
+import { readDocsBody, SKILL_DOCS_ROUTE_ID, type DocsRouteLike } from './skill-docs.js';
 import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, parseBillingSecret, signBillingRequest } from './aws-billing.js';
 import { gcpBillingActionOf, gcpTokenCache, isGcpSaJwt, mintGcpAccessToken, parseServiceAccount } from './gcp-billing.js';
 import { ProgressCall, ProgressEmitter, type ProgressEvent, type ProgressOptions } from '@beercanlabs/factory-inspector';
@@ -63,6 +64,11 @@ export type Route = {
    * is refused with 403 `read_only_route` before any credential is injected (see read-only.ts).
    */
   readOnly?: boolean;
+  /**
+   * Skill-docs profile (#704): an admin-allowlisted public docs or skill-registry host. Discovery GETs are read-only,
+   * path-bounded, and carry no credential (S1). Set together with `readOnly` by the systems store.
+   */
+  profile?: 'docs';
 };
 
 export type ConnectionTokenResult =
@@ -251,6 +257,8 @@ export type GatekeeperEgressOptions = {
   serviceToken?: string;
   /** Tests: replace the vendor fetch. Production uses discoverVendorModels' own fetch. */
   discoverFetch?: typeof fetch;
+  /** Tests: replace the skill-docs GET. Production resolves DNS and uses global fetch. */
+  docsFetch?: typeof fetch;
   /** Tests: replace runtime model fetch. Production uses global fetch. */
   modelFetch?: typeof fetch;
   /** Tests: replace wall-clock `Date.now` for subscription window/cap/throttle checks. */
@@ -1685,6 +1693,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const readMark = replies.readMark(ctx.run.runId);
     // Judged on arrival: a read's age and whether it is still unused are as of this request, not its answer.
     const readsGround = replies.consultedBefore(ctx.run.runId, readMark);
+    // GAP-333: tools the agent ran in its own container since its last model call (skills, memory recall) never came
+    // through here as calls, so the turn summary said "called 0 tools" and the ledger had no record. Report each
+    // result once, as the request that first carries it arrives: a progress event (counted by the Discord and Buzz
+    // turn summaries) and a ledger row with the tool's name, never its arguments or result.
+    for (const ran of newToolResults(parsed.messages, ['factory_get_models', 'factory_set_models'])) {
+      if (progress) new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tool:${ran.name}`).end(ran.ok ? 200 : 500);
+      ledger(ctx, route, { type: 'action', action: ran.ok ? 'AGENT_TOOL_RESULT' : 'AGENT_TOOL_ERROR', mcpName: ran.name });
+    }
     // M2 (GAP-181): agents never choose. The factory serves the pin, the policy's first model or the default, whatever
     // model name the call carries; a differing name is recorded as `requestedModel`.
     const requestedName = typeof parsed.model === 'string' && parsed.model ? parsed.model : undefined;
@@ -2621,6 +2637,49 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           host: parsed.hostname,
         }).catch(() => {});
         return;
+      }
+
+      if (url.split('?')[0] === `/${SKILL_DOCS_ROUTE_ID}`) {
+        const claims = await opts.runTokens.verify(presentedToken(req));
+        if (!claims) return send(res, 401, { error: 'invalid_run_token' });
+        const ctx = await context(claims.runId);
+        if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return send(res, 401, { error: 'run_not_live' });
+        const stub: Route = { id: SKILL_DOCS_ROUTE_ID, kind: 'http', readOnly: true, profile: 'docs' };
+        if (ctx.run.agentId !== 'skill-builder') return deny(res, ctx, stub, 403, 'route_not_allowed', { route: SKILL_DOCS_ROUTE_ID });
+        if ((req.method ?? 'GET').toUpperCase() !== 'GET') return deny(res, ctx, stub, 403, 'read_only_route');
+        if (ctx.agentState === 'ISOLATED') return deny(res, ctx, stub, 403, 'isolated');
+        if (ctx.agentState === 'PAUSED') return deny(res, ctx, stub, 503, 'paused');
+        if (ctx.run.state === 'BLOCKED_UNHEALTHY') return deny(res, ctx, stub, 503, 'unhealthy');
+        if (!ctx.policy.routes.includes(SKILL_DOCS_ROUTE_ID)) return deny(res, ctx, stub, 403, 'route_not_allowed', { route: SKILL_DOCS_ROUTE_ID });
+        if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) await ensureRoutes();
+        const requested = new URL(url, 'http://gatekeeper-egress.internal').searchParams.get('url') ?? '';
+        const outcome = await readDocsBody(requested, routes.values() as Iterable<DocsRouteLike>, opts.docsFetch ?? fetch, {
+          resolveDns: !opts.docsFetch,
+        });
+        if (!outcome.ok) {
+          await ledger(ctx, stub, {
+            type: 'action',
+            action: `EGRESS_DENIED_${outcome.error.toUpperCase()}`,
+            ...(outcome.host ? { host: outcome.host } : {}),
+            ...(outcome.reason ? { reason: outcome.reason } : {}),
+          });
+          markOutcome(res, 'denied');
+          return send(res, outcome.status, {
+            error: outcome.error,
+            ...(outcome.host ? { host: outcome.host } : {}),
+            ...(outcome.reason ? { reason: outcome.reason } : {}),
+          });
+        }
+        await ledger(ctx, stub, { type: 'action', action: 'EGRESS', host: outcome.host, routeId: outcome.routeId, bytes: outcome.bytes });
+        return send(res, 200, {
+          ok: true,
+          host: outcome.host,
+          routeId: outcome.routeId,
+          contentType: outcome.contentType,
+          truncated: outcome.truncated,
+          bytes: outcome.bytes,
+          text: outcome.text,
+        });
       }
 
       const m = url.match(/^\/([A-Za-z0-9_.-]+)(\/.*)?$/);

@@ -18,8 +18,9 @@ from pathlib import Path
 from memory import episodic
 from runtime.factory import Factory, FactoryError
 from runtime.mind import Mind, is_scheduled_payload, open_mind
-from runtime.relay import mark_unseen_delivered, pending_note, relay_tools
+from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, pending_note, relay_tools
 from runtime.skills import Tool, load_skills, log_tool_error, run_tool
+from runtime.wake import wake_agents_of, wake_tools
 
 MAX_ROUNDS = 6
 MAX_USER_CHARS = 20000
@@ -35,8 +36,33 @@ TURN_GUIDANCE = (
     "about earlier replies or conversations unless the person explicitly asks you to correct or "
     "revisit them. Never volunteer lines such as \"I owe you a correction\" or \"from my last "
     "message.\" Never claim you checked, did, tried, retried, or used a tool unless that tool "
-    "actually ran in this turn. Call the tool first, then report only the result."
+    "actually ran in this turn. Call the tool first, then report only the result. An earlier answer "
+    "of yours that ends with a \"[tools used for this answer: ...]\" line was built from those "
+    "tools' real results (the runtime adds that line after the fact; never write it yourself): if "
+    "asked where it came from, name those tools, and never say you made it up."
 )
+
+# GAP-333: the runtime's record, kept with the answer in memory, of the tools that answer used. Past turns' tool calls
+# are not replayed into history, so without it a follow-up turn sees only the answer, and the model, told that answers
+# without tools are footnoted, decided its own knowledge-base answers were invented.
+TOOLS_USED_PREFIX = "[tools used for this answer:"
+_TOOLS_USED_LINE = re.compile(r"^[ \t]*\[tools used for this answer:[^\]\n]*\][ \t]*$\n?", re.MULTILINE)
+
+
+def tools_used_note(used: list[str]) -> str:
+    """`[tools used for this answer: search_knowledge x2, recall_conversation]`, in the order the tools first ran."""
+    counts: dict[str, int] = {}
+    for name in used:
+        counts[name] = counts.get(name, 0) + 1
+    parts = [f"{name} x{n}" if n > 1 else name for name, n in counts.items()]
+    return f"{TOOLS_USED_PREFIX} {', '.join(parts)}]"
+
+
+def strip_tools_used(text: str) -> str:
+    """Only the runtime writes the tools-used line: one the model wrote (copying history) is removed before delivery."""
+    if TOOLS_USED_PREFIX not in text:
+        return text
+    return _TOOLS_USED_LINE.sub("", text).rstrip()
 
 # Injected when the verified caller is on a voice channel.
 VOICE_GUIDANCE = (
@@ -222,7 +248,7 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
         scheduled_note = "\n\nThis is a scheduled background check. If nothing needs to be reported or said, respond with NO_REPLY."
     pending_note_text = f"\n\n{pending}" if pending else ""
     now = clock_line(tz_name)
-    history_note = " Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, and intermediate tool calls from completed past turns are omitted. Never prefix your own replies with a timestamp."
+    history_note = " Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them. Never prefix your own replies with a timestamp."
     channel = _plain_token(caller.get("channel"), 32)
     voice_note = f"\n\n{VOICE_GUIDANCE}" if channel and channel.lower() == "voice" else ""
     facts_note = "" if is_helper_payload(payload) else format_facts(facts)
@@ -269,11 +295,15 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     tz_name = getattr(factory, "timezone", None)
     system = system_prompt(soul, payload, pending, tz_name if isinstance(tz_name, str) else None, getattr(factory, "facts", None)) + (f"\n\n{banner}" if banner else "")
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
-    specs = [t.spec() for t in tools.values()]
+    # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
+    # model reach for it as a generic "send a message" tool and fail with not_family (the Dec 7 Flow dispatch run).
+    relay_ok = caller_of(payload).get("relationship") == "family"
+    specs = [t.spec() for t in tools.values() if relay_ok or t.name != RELAY_TOOL_SPEC["name"]]
     for spec, _ in mind.tools():
         specs.append(spec)
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
     reply = ""
+    used: list[str] = []
     for _ in range(MAX_ROUNDS):
         answer = factory.complete(messages, specs or None)
         calls = answer.get("tool_calls") or []
@@ -284,6 +314,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         for call in calls:
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))
+            if name in memory_tools or name in tools:
+                used.append(name)
             if name in memory_tools:
                 try:
                     out = str(memory_tools[name](json.loads(fn.get("arguments") or "{}"), who))
@@ -298,7 +330,11 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
     else:
         reply = "I could not finish that within the steps I am allowed."
-    mind.remember(who, payload, user_text, reply, surface=(payload.get("replyTo") or {}).get("channel", "factory"), channel_id=(payload.get("replyTo") or {}).get("channelId"))
+    reply = strip_tools_used(reply)
+    remembered = reply
+    if used and reply.strip() and not episodic.is_silent_reply(reply):
+        remembered = f"{reply}\n\n{tools_used_note(used)}"
+    mind.remember(who, payload, user_text, remembered, surface=(payload.get("replyTo") or {}).get("channel", "factory"), channel_id=(payload.get("replyTo") or {}).get("channelId"))
     if pending and reply and not episodic.is_silent_reply(reply) and memory_dir:
         mark_unseen_delivered(who, memory_dir, owners)
     return reply
@@ -423,6 +459,7 @@ def main(factory: Factory | None = None) -> int:
     factory.principal_aliases = principal_aliases
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
+    relayed += wake_tools(factory, wake_agents_of(config))
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed}
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved)
     tools = {t.name: t for t in [*loaded, *relayed]}
@@ -481,6 +518,9 @@ def main(factory: Factory | None = None) -> int:
         "archetype": mind.archetype,
         "processed_at": datetime.now(timezone.utc).isoformat(),
     }
+    wakes = getattr(factory, "wakes", None)
+    if isinstance(wakes, list) and wakes:
+        output["wakes"] = wakes[:50]  # every hand-off this run tried, started or refused, is in the result
     legacy = getattr(mind, "legacy", None)
     if isinstance(legacy, dict) and legacy.get("status") not in (None, "none"):
         output["legacyMemory"] = legacy  # #552: an import, or a failure to import, is in the run's result, never silent

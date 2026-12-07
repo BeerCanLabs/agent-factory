@@ -21,23 +21,7 @@ const REQUESTER_DISALLOWED_CHARS = /[\s\u0000-\u001F\u007F]/;
 const SDLC_PLAN_LABEL = 'sdlc:plan';
 const SDLC_APPROVAL_CMD = /^\s*\/(approve|reject)\b/i;
 
-/**
- * Shared wake-path contract stub matching #619 (PR #650).
- * When #619 lands on main, replace these types and `createGithubIssuesWakePathStub`
- * with imports from `./wake.js` (`WakeRequester`, `WakePath`, `createWakePath`).
- */
-export type WakeRequester = { provider: string; id: string };
-
-export type WakePath = {
-  wake(agentId: string, msg: unknown, requester?: WakeRequester): Promise<WakeOrHandoffResult>;
-  handoff(agentId: string, msg: unknown, requester?: WakeRequester): Promise<WakeOrHandoffResult>;
-  deliver(
-    agentId: string,
-    msg: unknown,
-    requester: WakeRequester | undefined,
-    state: { asleep: boolean },
-  ): Promise<WakeOrHandoffResult>;
-};
+import { createWakePath, type WakeRequester, type WakePath } from './wake.js';
 
 /**
  * Build the verified GitHub requester attested by the webhook signature (`payload.sender.login`).
@@ -54,49 +38,13 @@ export function githubRequester(login: unknown): WakeRequester | undefined {
   return { provider: GITHUB_PROVIDER, id: trimmed.toLowerCase() };
 }
 
-/** Stub of #619's `createWakePath` targeting the existing control-plane `/wake` and `/conversation` routes. */
+/** Use the shared WakePath implementation for GitHub Issues. */
 export function createGithubIssuesWakePathStub(opts: {
   factoryUrl: string;
   token?: string;
   fetch?: typeof fetch;
 }): WakePath {
-  const base = opts.factoryUrl.replace(/\/$/, '');
-  const doFetch = opts.fetch ?? fetch;
-  const encodeBody = (msg: unknown, requester?: WakeRequester) =>
-    JSON.stringify({
-      input: msg,
-      ...(requester ? { requestedBy: { provider: requester.provider, id: requester.id } } : {}),
-    });
-  const post = (agentId: string, route: 'wake' | 'conversation', body: string) =>
-    doFetch(`${base}/api/v1/agents/${encodeURIComponent(agentId)}/${route}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
-      },
-      body,
-    });
-  const path: WakePath = {
-    async wake(agentId, msg, requester) {
-      const res = await post(agentId, 'wake', encodeBody(msg, requester));
-      if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
-      const body = (await res.json().catch(() => ({}))) as { runId?: unknown };
-      return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
-    },
-    async handoff(agentId, msg, requester) {
-      const res = await post(agentId, 'conversation', encodeBody(msg ?? {}, requester));
-      if (res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { runId?: unknown; woke?: unknown };
-        return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
-      }
-      const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
-      if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError) throw failure;
-      console.error(`[gatekeeper-ingress:github-issues] handoff ${agentId} ${res.status}`);
-    },
-    deliver: (agentId, msg, requester, state) =>
-      state.asleep ? path.wake(agentId, msg, requester) : path.handoff(agentId, msg, requester),
-  };
-  return path;
+  return createWakePath({ factoryUrl: opts.factoryUrl, token: opts.token, fetch: opts.fetch });
 }
 
 export type GithubSignatureCheck = { ok: true } | { ok: false; reason: string };

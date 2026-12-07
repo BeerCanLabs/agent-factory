@@ -185,7 +185,7 @@ export const ROUTE_EXCEPTIONS = {
   'run-token': {
     id: 'run-token',
     protection: 'run-token',
-    rationale: 'Agent runtime endpoint authenticated via ephemeral run token minted at container start (D18, SV2)',
+    rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and still accepts HS256 until those tokens expire (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
   },
   'ui-session': {
     id: 'ui-session',
@@ -302,6 +302,12 @@ export const ROUTE_EXCEPTIONS = {
     rationale: 'An admin toggles firstParty or blocked on an existing OAuth client without altering redirectUris (D-2, #653). API keys cannot.',
     retiringStory: 'S4',
   },
+  'oauth-client-admin-delete': {
+    id: 'oauth-client-admin-delete',
+    protection: 'transitional',
+    rationale: 'An admin deletes a registered OAuth client and the consents and refresh families it was issued (D-2, #595). Session-cookie only; API keys cannot. A head seeded from FACTORY_FACTORY_ORIGIN is refused.',
+    retiringStory: 'S4',
+  },
   'account-sessions-list': {
     id: 'account-sessions-list',
     protection: 'transitional',
@@ -401,6 +407,10 @@ const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   prompt: jsonSchema.string({ description: 'Task prompt' }),
   enabled: jsonSchema.boolean({ description: 'Schedule enabled status' }),
 });
+
+const ScheduleRunNowResponseSchema: JsonSchemaObject = jsonSchema.object({
+  runId: jsonSchema.string({ description: 'Run started by firing this schedule once now' }),
+}, { required: ['runId'] });
 
 const PrincipalRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   principal: jsonSchema.object({
@@ -1900,6 +1910,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     staff: "bouncer",
     mcpExposure: "internal",
     exception: "oauth-client-admin-patch",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "delete_oauth_client",
+    method: "DELETE",
+    pattern: "/api/v1/oauth/clients",
+    summary: "Delete a registered OAuth client",
+    description: "Admin only. Removes the client, its consents, and its refresh families. Outstanding access tokens fail the next revocation-set check. A head seeded from FACTORY_FACTORY_ORIGIN returns 409 first_party_seeded. Session-cookie only (D-2, #595).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "oauth-client-admin-delete",
+    querySchema: jsonSchema.object({
+      clientId: jsonSchema.string({ description: "Registered OAuth client id" }),
+    }, { required: ["clientId"] }),
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },
@@ -3418,7 +3443,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     operationId: "run_skill_builder",
     method: "POST",
     pattern: "/api/v1/runs/:id/skill-builder",
-    summary: "Skill builder catalog, package admission, attach, and system proposal (run token)",
+    summary: "Skill builder catalog, package admission, attach, system proposal, and egress docs discovery (run token)",
     staff: "registrar",
     mcpExposure: "internal",
     exception: "run-token",
@@ -3829,6 +3854,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/mcp/run",
     summary: "Container Run Token Model Context Protocol JSON-RPC endpoint",
+    description: "POST /mcp/run accepts the run's live token. With FACTORY_RUN_TOKEN_ALG unset the token is HS256. With FACTORY_RUN_TOKEN_ALG=ES256 the control plane also accepts an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, including a rotated-out key still published, and still accepts HS256 until those tokens expire (#601). Wrong audience, expiry, or an unknown kid is 401. Leave the flag off until #764 verifies the same tokens at egress.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4958,6 +4984,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "schedules.write",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "run_schedule_now",
+    method: "POST",
+    pattern: "/api/v1/schedules/:id/run",
+    summary: "Run a scheduled task immediately",
+    description: "Fires the schedule once through the timer path and returns 202 with the run id. Does not change the schedule's next timer fire. 409 when the fleet is paused, the target agent is paused, or its budget is exhausted.",
+    staff: "timekeeper",
+    mcpExposure: "tool-confirm",
+    toolset: "schedules",
+    mcpToolName: "run_schedule_now",
+    privilege: "schedules.write",
+    noRequestBody: true,
+    responseSchema: ScheduleRunNowResponseSchema,
+    statusCodes: [202, 409],
   },
   {
     operationId: "list_skills",

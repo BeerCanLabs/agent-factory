@@ -25,6 +25,8 @@ export const CONSOLE_OAUTH_SCOPE = [
 
 const SESSION_MAX_AGE = 7 * 24 * 60 * 60;
 const PKCE_MAX_AGE = 10 * 60;
+/** Upper bound on live BFF sessions held in this process; the oldest is dropped (that caller signs in again). */
+export const BFF_MAX_SESSIONS = 10_000;
 
 export function consoleBearerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.FACTORY_CONSOLE_BEARER === '1';
@@ -213,6 +215,11 @@ export class BffSessions {
 
   save(grant: { accessToken: string; refreshToken: string; expiresIn: number }, now: number): string {
     const id = newOpaqueId();
+    while (this.sessions.size >= BFF_MAX_SESSIONS) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest === undefined) break;
+      this.sessions.delete(oldest);
+    }
     this.sessions.set(id, {
       accessToken: grant.accessToken,
       refreshToken: grant.refreshToken,

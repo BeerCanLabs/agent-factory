@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   ACCESS_REFRESH_SKEW_MS,
   BffSessions,
+  BFF_MAX_SESSIONS,
   CONSOLE_CLIENT_ID,
   attachCallerAccessToken,
   authorizationCodeFields,
@@ -30,6 +31,17 @@ describe('#597 console BFF token handling', () => {
     assert.equal(shouldRefreshAccess(now + ACCESS_REFRESH_SKEW_MS - 1, now), true);
     assert.equal(shouldRefreshAccess(now + ACCESS_REFRESH_SKEW_MS + 1, now), false);
     assert.equal(shouldRefreshAccess(now - 1, now), true);
+  });
+
+  it('bounds live sessions and drops the oldest first', () => {
+    const store = new BffSessions();
+    const first = store.save({ accessToken: 'a-0', refreshToken: 'r-0', expiresIn: 300 }, 0);
+    let last = first;
+    for (let i = 1; i <= BFF_MAX_SESSIONS; i += 1) {
+      last = store.save({ accessToken: `a-${i}`, refreshToken: `r-${i}`, expiresIn: 300 }, 0);
+    }
+    assert.equal(store.accessToken(first), undefined);
+    assert.equal(store.accessToken(last), `a-${BFF_MAX_SESSIONS}`);
   });
 
   it('refreshes once for concurrent callers and drops the session on invalid_grant', async () => {
