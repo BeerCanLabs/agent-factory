@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Plus, Puzzle, RefreshCw } from 'lucide-react';
+import { Hammer, Plus, Puzzle, RefreshCw } from 'lucide-react';
 import type { SkillSummary, SkillVersion } from '../api/types.js';
 import { ApiError, factoryApi } from '../api/client.js';
 import { usePermissions } from '../auth/usePermissions.js';
@@ -18,6 +18,7 @@ import {
   type VisibilityFilter,
 } from './skills/skills-model.js';
 import { btnQuiet, card, input } from './skills/ui.js';
+import { BuildSkillSession } from './skills/BuildSkillPanel.js';
 
 /**
  * The skill registry and catalog (DESIGN_AUTHORITY.md §6.14 SK1 to SK7). Every signed-in user sees the catalog and can
@@ -48,6 +49,7 @@ export const SkillsView: React.FC = () => {
   const [filter, setFilter] = useState<VisibilityFilter>('all');
   const [query, setQuery] = useState('');
   const [registering, setRegistering] = useState(false);
+  const [building, setBuilding] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -229,6 +231,16 @@ export const SkillsView: React.FC = () => {
             className={btnQuiet}
             onClick={() => {
               setNotice(null);
+              setBuilding(true);
+            }}
+          >
+            <Hammer className="w-3.5 h-3.5" />
+            Build a skill
+          </button>
+          <button
+            className={btnQuiet}
+            onClick={() => {
+              setNotice(null);
               setRegistering((r) => !r);
             }}
           >
@@ -248,6 +260,7 @@ export const SkillsView: React.FC = () => {
       {error && <div className="text-xs text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg px-3 py-2">{error}</div>}
 
       {registering && <RegisterForm onRegistered={onRegistered} onClose={() => setRegistering(false)} />}
+      {building && <BuildSkillSession onClose={() => setBuilding(false)} />}
 
       {skills && skills.length > 0 && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

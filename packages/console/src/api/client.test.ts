@@ -3,6 +3,23 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { factoryApi, signOut } from './client.js';
 
+it('#705 build-skill conversation and run status use the caller session routes', async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ ok: true, runId: 'run-1', state: 'WORKING' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  await factoryApi.converseTurn('skill-builder', { content: 'Goal: echo', message: 'Goal: echo', handoff: 'build-skill', caller: 'forged', token: 'nope' });
+  await factoryApi.getRun('run-1');
+  assert.equal(calls[0].url, '/api/v1/agents/skill-builder/conversation');
+  assert.equal(calls[0].init?.method, 'POST');
+  const body = JSON.parse(String(calls[0].init?.body));
+  assert.equal(body.handoff, 'build-skill');
+  assert.equal(body.caller, undefined);
+  assert.equal(body.token, undefined);
+  assert.equal(calls[1].url, '/api/v1/runs/run-1');
+});
+
 it('#519 adoption request and approval send redeploy, defaulting to true', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
