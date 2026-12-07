@@ -45,6 +45,62 @@ export function toolResultsInTurn(messages: ReadonlyArray<{ role: string }>): bo
   return messages.slice(lastUser + 1).some((m) => m.role === 'tool');
 }
 
+/** Tool names as they are reported (progress route ids, ledger `mcpName`): identifier characters only, never free text. */
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,120}$/;
+
+/** A tool result that says it failed: the runtime's own `error: ...` text, or a JSON body with a top-level `error`. */
+function toolResultFailed(content: unknown): boolean {
+  if (typeof content !== 'string') return false;
+  const text = content.trim();
+  if (/^error\b/i.test(text)) return true;
+  if (!text.startsWith('{')) return false;
+  try {
+    const v = JSON.parse(text) as { error?: unknown };
+    return Boolean(v && typeof v === 'object' && !Array.isArray(v) && v.error);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * GAP-333: the tools an agent ran in its own container (an adopted skill, memory recall) since its last model call.
+ * Those runs never pass through the gatekeeper-egress as calls of their own, so the turn summary said "called 0 tools"
+ * and the ledger had no record of them. The model request is where they show: the tool results after the last
+ * assistant message that asked for tools, within this turn. Each result is reported once, by the request that first
+ * carries it (a later round puts a newer assistant message after it). Names come from the assistant's own tool call,
+ * identifier characters only; anything else is reported as `tool`. Self-reported, like every tool message (AP3.2).
+ */
+export function newToolResults(messages: unknown, skip: readonly string[] = []): Array<{ name: string; ok: boolean }> {
+  if (!Array.isArray(messages)) return [];
+  type Msg = { role?: unknown; tool_call_id?: unknown; name?: unknown; content?: unknown; tool_calls?: unknown };
+  const list = messages as Msg[];
+  let lastUser = -1;
+  list.forEach((m, i) => {
+    if (m && m.role === 'user') lastUser = i;
+  });
+  let ask = -1;
+  for (let i = list.length - 1; i > lastUser; i--) {
+    const m = list[i];
+    if (m && m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
+      ask = i;
+      break;
+    }
+  }
+  if (ask < 0) return [];
+  const names = new Map<string, string>();
+  for (const tc of list[ask].tool_calls as Array<{ id?: unknown; function?: { name?: unknown } }>) {
+    if (tc && typeof tc.id === 'string' && typeof tc.function?.name === 'string') names.set(tc.id, tc.function.name);
+  }
+  const out: Array<{ name: string; ok: boolean }> = [];
+  for (const m of list.slice(ask + 1)) {
+    if (!m || m.role !== 'tool') continue;
+    const raw = (typeof m.tool_call_id === 'string' ? names.get(m.tool_call_id) : undefined) ?? (typeof m.name === 'string' ? m.name : undefined);
+    if (raw !== undefined && skip.includes(raw)) continue;
+    out.push({ name: raw !== undefined && TOOL_NAME.test(raw) ? raw : 'tool', ok: !toolResultFailed(m.content) });
+  }
+  return out;
+}
+
 /** The request with the standing note after its leading system messages (AP3.1). */
 export function withGroundingNote(body: Record<string, unknown>): Record<string, unknown> {
   const messages = Array.isArray(body.messages) ? [...(body.messages as Array<{ role?: unknown; content?: unknown }>)] : [];
