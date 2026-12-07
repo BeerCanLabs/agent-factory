@@ -3711,8 +3711,42 @@ function advertiseApiProtectedResource(state: FactoryState, req: http.IncomingMe
   }) as typeof res.writeHead;
 }
 
+/**
+ * GAP-327 / TSK-416: CORS for browser heads on the factory's own hosts (FACTORY_LOGIN_ALLOWED_ORIGINS, e.g.
+ * https://factory.dalesackrider.com) calling the neck (api.) with a Bearer token. Credentials are never allowed
+ * cross-origin, so the session cookie stays on its own host; factory-dashboard is never a CORS origin.
+ */
+export function corsAllowedOrigin(state: FactoryState, req: http.IncomingMessage): string | undefined {
+  const origin = req.headers.origin;
+  if (typeof origin !== 'string' || !origin.startsWith('https://') || /factory-dashboard/i.test(origin)) return undefined;
+  return (state.loginAllowedOrigins ?? []).includes(origin) ? origin : undefined;
+}
+
+export const CORS_ALLOW_METHODS = 'GET, POST, PUT, PATCH, DELETE';
+export const CORS_ALLOW_HEADERS = 'authorization, content-type, accept';
+
+/** Adds CORS headers for an allowed origin and answers its preflight. Returns true when the request is finished. */
+export function applyCors(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): boolean {
+  if (!path.startsWith('/api/v1/')) return false;
+  const preflight = req.method === 'OPTIONS' && typeof req.headers['access-control-request-method'] === 'string';
+  const origin = corsAllowedOrigin(state, req);
+  if (!origin) return false;
+  res.setHeader('access-control-allow-origin', origin);
+  res.setHeader('vary', 'Origin');
+  if (!preflight) return false;
+  res.writeHead(204, {
+    'access-control-allow-methods': CORS_ALLOW_METHODS,
+    'access-control-allow-headers': CORS_ALLOW_HEADERS,
+    'access-control-max-age': '600',
+    'cache-control': 'no-store',
+  });
+  res.end();
+  return true;
+}
+
 async function route(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
+  if (applyCors(state, req, res, path)) return;
   advertiseApiProtectedResource(state, req, res, path);
   // Probes stay up when the session store cannot be read. Other routes reload sessions only when they use one.
   const probe = path === '/healthz' || path === '/api/v1/health' || path === '/' || path === '/metrics';

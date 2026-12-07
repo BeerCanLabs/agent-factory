@@ -448,4 +448,134 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
     });
     assert.equal(newPutNoUris.status, 400);
   });
+
+  it('#595: an admin delete removes the client, its consents and refresh families, and the access token fails the revocation set', async () => {
+    const adminCookie = cookieFor('stephanie@example.com');
+    const redirect = 'http://127.0.0.1:9201/callback';
+    const clientId = await register('Delete Me', redirect);
+    const auth = await authorize({ cookie: adminCookie, clientId, redirect, scope: 'mcp' });
+    const nonce = auth.html.match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1] ?? '';
+    const csrf = auth.html.match(/name="csrf_token"\s+value="([^"]+)"/)?.[1] ?? '';
+    const approve = await postForm('/authorize', { consent_nonce: nonce, decision: 'approve', csrf_token: csrf }, { cookie: adminCookie, origin: BASE });
+    const tokens = await exchange(clientId, redirect, approve.headers.get('location') ?? '', verifierOf(auth.html));
+    assert.equal((await toolNames(tokens.access_token!)).includes('list_agents'), true);
+    const before = (await (await get('/api/v1/account/refresh-families', { cookie: adminCookie })).json()) as {
+      refreshFamilies: { familyId: string; clientId: string }[];
+    };
+    const familyId = before.refreshFamilies.find((row) => row.clientId === clientId)?.familyId;
+    assert.ok(familyId);
+
+    const deleted = await request(`/api/v1/oauth/clients?clientId=${encodeURIComponent(clientId)}`, {
+      method: 'DELETE',
+      headers: { cookie: adminCookie, origin: BASE },
+    });
+    assert.equal(deleted.status, 200, await deleted.clone().text());
+    assert.deepEqual(await deleted.json(), { deleted: true });
+    assert.equal(state.mcpOAuthStore!.getClient(clientId), undefined);
+    const consents = (await (await get('/api/v1/oauth/consents', { cookie: adminCookie })).json()) as { consents: { clientId: string }[] };
+    assert.equal(consents.consents.some((row) => row.clientId === clientId), false);
+    const families = (await (await get('/api/v1/account/refresh-families', { cookie: adminCookie })).json()) as {
+      refreshFamilies: { clientId: string }[];
+    };
+    assert.equal(families.refreshFamilies.some((row) => row.clientId === clientId), false);
+    assert.equal(state.revocations!.has(familyId), true, 'the refresh family is in the revocation set');
+    const after = await request('/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tokens.access_token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    assert.equal(after.status, 401);
+    const refresh = await postForm('/token', { grant_type: 'refresh_token', refresh_token: tokens.refresh_token! });
+    assert.equal(refresh.status, 400);
+    const ledgerRow = state.ledger.query().find((row) => row.action === `OAUTH_CLIENT_DELETED:${clientId}`);
+    assert.ok(ledgerRow);
+    assert.equal(JSON.stringify(ledgerRow).includes(tokens.refresh_token!), false);
+    assert.equal(JSON.stringify(ledgerRow).includes(tokens.access_token!), false);
+
+    const again = await register('Delete Me', redirect);
+    assert.notEqual(again, clientId, 'DCR re-registration is a new client id');
+    const consent = await authorize({ cookie: adminCookie, clientId: again, redirect, scope: 'mcp' });
+    assert.equal(consent.status, 200, 'the new client shows the consent screen');
+    assert.match(consent.html, /Authorize MCP Client/);
+  });
+
+  it('#595: a deleted CIMD client registers again and the user sees the consent screen', async () => {
+    const adminCookie = cookieFor('stephanie@example.com');
+    const cimdUrl = 'https://cimd-delete.example.com/oauth/client-metadata.json';
+    const redirect = 'https://cimd-delete.example.com/oauth/callback';
+    state.oauthFetch = (async () => new Response(JSON.stringify({
+      client_id: cimdUrl,
+      client_name: 'CIMD Again',
+      redirect_uris: [redirect],
+    }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+    try {
+      const first = await authorize({ cookie: adminCookie, clientId: cimdUrl, redirect, scope: 'mcp' });
+      assert.equal(first.status, 200);
+      const createdAt = state.mcpOAuthStore!.getClient(cimdUrl)?.createdAt;
+      assert.ok(createdAt);
+      const nonce = first.html.match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1] ?? '';
+      const csrf = first.html.match(/name="csrf_token"\s+value="([^"]+)"/)?.[1] ?? '';
+      const approve = await postForm('/authorize', { consent_nonce: nonce, decision: 'approve', csrf_token: csrf }, { cookie: adminCookie, origin: BASE });
+      assert.equal(approve.status, 302);
+      const deleted = await request(`/api/v1/oauth/clients?clientId=${encodeURIComponent(cimdUrl)}`, {
+        method: 'DELETE',
+        headers: { cookie: adminCookie, origin: BASE },
+      });
+      assert.equal(deleted.status, 200, await deleted.clone().text());
+      assert.equal(state.mcpOAuthStore!.getClient(cimdUrl), undefined);
+      const second = await authorize({ cookie: adminCookie, clientId: cimdUrl, redirect, scope: 'mcp' });
+      assert.equal(second.status, 200, 're-registration shows the consent screen again');
+      assert.match(second.html, /Authorize MCP Client/);
+      const next = state.mcpOAuthStore!.getClient(cimdUrl);
+      assert.equal(next?.isCimd, true);
+      assert.equal(next?.firstParty, false);
+      assert.notEqual(next?.createdAt, createdAt);
+    } finally {
+      delete state.oauthFetch;
+    }
+  });
+
+  it('#595: seeded first-party heads are 409, unknown ids are 404, and non-admins are 403', async () => {
+    const adminCookie = cookieFor('stephanie@example.com');
+    const viewerCookie = cookieFor('ada@example.com');
+    await state.mcpOAuthStore!.ensureFirstPartyHeads('https://factory.example');
+    const seeded = await request('/api/v1/oauth/clients?clientId=factory-console', {
+      method: 'DELETE',
+      headers: { cookie: adminCookie, origin: BASE },
+    });
+    assert.equal(seeded.status, 409, await seeded.clone().text());
+    assert.equal(((await seeded.json()) as { error: string }).error, 'first_party_seeded');
+    assert.equal(state.mcpOAuthStore!.getClient('factory-console')?.seededFromOrigin, true);
+
+    const missing = await request('/api/v1/oauth/clients?clientId=missing-client', {
+      method: 'DELETE',
+      headers: { cookie: adminCookie, origin: BASE },
+    });
+    assert.equal(missing.status, 404);
+
+    const redirect = 'http://127.0.0.1:9202/callback';
+    const clientId = await register('Keep For Viewer', redirect);
+    const forbidden = await request(`/api/v1/oauth/clients?clientId=${encodeURIComponent(clientId)}`, {
+      method: 'DELETE',
+      headers: { cookie: viewerCookie, origin: BASE },
+    });
+    assert.equal(forbidden.status, 403);
+    const anon = await request(`/api/v1/oauth/clients?clientId=${encodeURIComponent(clientId)}`, { method: 'DELETE' });
+    assert.equal(anon.status, 401);
+    assert.ok(state.mcpOAuthStore!.getClient(clientId));
+
+    const specRes = await get('/api/v1/openapi.json', { cookie: adminCookie });
+    assert.equal(specRes.status, 200);
+    const spec = (await specRes.json()) as {
+      paths: Record<string, { delete?: { operationId?: string; 'x-mcp-exposure'?: string; 'x-route-exception'?: string; parameters?: { name: string; in: string; required?: boolean }[] } }>;
+    };
+    const op = spec.paths['/api/v1/oauth/clients']?.delete;
+    assert.equal(op?.operationId, 'delete_oauth_client');
+    assert.equal(op?.['x-mcp-exposure'], 'internal');
+    assert.equal(op?.['x-route-exception'], 'oauth-client-admin-delete');
+    assert.equal(op?.parameters?.some((p) => p.name === 'clientId' && p.in === 'query' && p.required === true), true);
+    const catalogRes = await get('/api/v1/mcp/schema.json', { cookie: adminCookie });
+    const catalog = (await catalogRes.json()) as { tools: { name: string }[] };
+    assert.equal(catalog.tools.some((tool) => tool.name === 'delete_oauth_client' || tool.name === 'list_oauth_clients'), false);
+  });
 });
