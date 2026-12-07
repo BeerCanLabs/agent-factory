@@ -355,7 +355,14 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                     log_tool_error(f"memory/{name}", f"{type(err).__name__}: {err}")
                     out = f"error: {err}"
             elif name in tools:
-                out = run_tool(tools[name], fn.get("arguments") or "", {"caller": caller_of(payload), "turnId": payload.get("turnId"), "roles": getattr(factory, "roles", None)})
+                reply_to = payload.get("replyTo")
+                tool_ctx = {
+                    "caller": caller_of(payload),
+                    "turnId": payload.get("turnId"),
+                    "roles": getattr(factory, "roles", None),
+                    **({"replyTo": reply_to} if isinstance(reply_to, dict) else {}),
+                }
+                out = run_tool(tools[name], fn.get("arguments") or "", tool_ctx)
             else:
                 log_tool_error(name[:64] or "(unnamed)", "the model called a tool that is not loaded")
                 out = f"error: no tool named {name}"
