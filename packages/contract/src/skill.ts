@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { connectionSchema, credentialSource, secretName } from './schema.js';
+import { canonicalArchetype, connectionSchema, credentialSource, secretName } from './schema.js';
 
 /**
  * `skill.yaml`: what a skill is and what it needs (DESIGN_AUTHORITY.md §6.14 SK1, SK2).
@@ -40,6 +40,14 @@ export const skillRequiresSchema = z
 
 export const SKILL_VISIBILITIES = ['public', 'private'] as const;
 export type SkillVisibility = (typeof SKILL_VISIBILITIES)[number];
+
+/** #770 (AM2, E9): whether a skill's results carry personal-assistant protected data or public data. */
+export const SKILL_DATA_CLASSES = ['protected', 'public'] as const;
+export type SkillDataClass = (typeof SKILL_DATA_CLASSES)[number];
+
+/** #770 / #784 / #787: standard privacy categories for personal-assistant protected data. */
+export const SKILL_DATA_CATEGORIES = ['mail', 'calendar', 'files', 'health', 'finance', 'contacts', 'conversations'] as const;
+export type SkillDataCategory = (typeof SKILL_DATA_CATEGORIES)[number];
 
 /** An agent id, as a skill's `owner` names it: lowercase letters, digits, `-` and `_`. */
 export const SKILL_OWNER = /^[a-z0-9][a-z0-9_-]*$/;
@@ -88,6 +96,8 @@ export const skillManifestSchema = z
       .refine((e) => !e.startsWith('/') && !e.split(/[\\/]/).includes('..'), 'entry must be a module or a path inside the skill'),
     visibility: z.enum(SKILL_VISIBILITIES).default('public'),
     owner: z.string().max(64).regex(SKILL_OWNER, 'owner must be an agent id (lowercase letters, digits, - and _)').optional(),
+    dataClass: z.enum(SKILL_DATA_CLASSES).optional(),
+    dataCategory: z.enum(SKILL_DATA_CATEGORIES).optional(),
     requires: skillRequiresSchema.default({}),
     actions: z.array(skillActionSchema).default([]),
     smoke: skillSmokeSchema.optional(),
@@ -98,6 +108,21 @@ export type SkillManifest = z.infer<typeof skillManifestSchema>;
 export type SkillAction = z.infer<typeof skillActionSchema>;
 export type SkillRequires = z.infer<typeof skillRequiresSchema>;
 export type SkillCredential = z.infer<typeof skillCredentialSchema>;
+
+/**
+ * #770 AC2: a skill that omits `dataClass` defaults to `protected` when adopted by a `personal-assistant` agent
+ * (or when the archetype is unknown). A declared `dataCategory` is always `protected`.
+ */
+export function effectiveSkillDataClass(
+  manifest?: Pick<SkillManifest, 'dataClass' | 'dataCategory'> | null,
+  archetype?: unknown,
+): SkillDataClass {
+  if (manifest?.dataCategory !== undefined) return 'protected';
+  if (manifest?.dataClass === 'public') return 'public';
+  if (manifest?.dataClass === 'protected') return 'protected';
+  if (archetype === undefined || archetype === null) return 'protected';
+  return canonicalArchetype(archetype) === 'personal-assistant' ? 'protected' : 'public';
+}
 
 export type SkillIssue = { path: string; message: string };
 export type SkillValidation = { ok: true; manifest: SkillManifest } | { ok: false; issues: SkillIssue[] };
@@ -183,6 +208,9 @@ export function skillDesignIssues(manifest: SkillManifest, opts: SkillDesignOpti
   }
   if (manifest.visibility === 'public' && manifest.owner) {
     issues.push({ path: 'owner', message: `a public skill has no owner; "${manifest.owner}" is named, so declare visibility: private or drop owner (SK1)` });
+  }
+  if (manifest.dataClass === 'public' && manifest.dataCategory !== undefined) {
+    issues.push({ path: 'dataCategory', message: `a public skill cannot declare a protected dataCategory ("${manifest.dataCategory}") (AM2, #770)` });
   }
 
   const routes = new Set(manifest.requires.routes);

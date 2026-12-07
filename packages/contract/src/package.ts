@@ -676,7 +676,7 @@ export async function validateSkillPackage(buffer: Buffer): Promise<ValidatedSki
     } else {
       const designIssues = skillDesignIssues(manifestChecked.manifest);
       const pkgDesignIssues = designIssues.filter(
-        (i) => i.path.startsWith('smoke') || i.path === 'actions' || i.path.startsWith('actions.')
+        (i) => i.path.startsWith('smoke') || i.path === 'actions' || i.path.startsWith('actions.') || i.path === 'dataClass' || i.path === 'dataCategory'
       );
       for (const issue of pkgDesignIssues) {
         pushIssue(issues, `${issue.path}: ${issue.message}`);
