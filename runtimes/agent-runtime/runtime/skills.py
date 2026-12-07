@@ -18,18 +18,102 @@ import sys
 import traceback
 from pathlib import Path
 
+from memory import ARCHETYPE_PERSONAL_ASSISTANT, canonical_archetype
+
 ENTRY = re.compile(r"^entry:\s*([^\s#]+)", re.MULTILINE)
 SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+DATA_CLASSES = frozenset({"protected", "public"})
+DATA_CATEGORIES = frozenset({"mail", "calendar", "files", "health", "finance", "contacts", "conversations"})
 MAX_ARGUMENT_CHARS = 20000
 MAX_RESULT_CHARS = 20000
 
 
 class Tool:
-    def __init__(self, skill: str, name: str, description: str, parameters: dict, handler):
+    def __init__(
+        self,
+        skill: str,
+        name: str,
+        description: str,
+        parameters: dict,
+        handler,
+        data_class: str = "protected",
+        data_category: str | None = None,
+        connection: str | None = None,
+    ):
         self.skill, self.name, self.description, self.parameters, self.handler = skill, name, description, parameters, handler
+        self.data_class = data_class if data_class in DATA_CLASSES else "protected"
+        self.data_category = data_category if data_category in DATA_CATEGORIES else None
+        self.connection = connection.strip() if isinstance(connection, str) and connection.strip() else None
 
     def spec(self) -> dict:
         return {"type": "function", "function": {"name": self.name, "description": self.description, "parameters": self.parameters}}
+
+
+def _resolve_factory_classification(item: dict, archetype: str | None) -> tuple[str, str | None, str | None]:
+    """#770 AC2/AC5: tool data classification comes only from the factory item, defaulting safely to protected on PA."""
+    raw_category = item.get("dataCategory")
+    data_category = raw_category if isinstance(raw_category, str) and raw_category in DATA_CATEGORIES else None
+    raw_class = item.get("dataClass")
+    if data_category is not None:
+        data_class = "protected"
+    elif isinstance(raw_class, str) and raw_class in DATA_CLASSES:
+        data_class = raw_class
+    else:
+        canon = canonical_archetype(archetype) if isinstance(archetype, str) and archetype else None
+        data_class = "protected" if (canon is None or canon == ARCHETYPE_PERSONAL_ASSISTANT) else "public"
+    raw_conn = item.get("connection") or item.get("account")
+    connection = " ".join(raw_conn.split())[:128] if isinstance(raw_conn, str) and raw_conn.strip() else None
+    return data_class, data_category, connection
+
+
+def _clean_source_qualifier(skill: str, raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    text = " ".join(raw.split()).strip()
+    if not text:
+        return None
+    prefix = f"{skill}:"
+    if text.startswith(prefix):
+        text = text[len(prefix) :].strip()
+    return text[:128] if text else None
+
+
+def source_id_for_tool(tool: Tool, args: dict | None = None, result_text: str | None = None) -> str:
+    """#770 AC6: tag a protected tool result with `<skill>:<connection_or_account>`."""
+    if tool.data_class == "public":
+        return f"{tool.skill}:public"
+    qualifier: str | None = None
+    if isinstance(result_text, str) and result_text.lstrip().startswith("{"):
+        try:
+            parsed = json.loads(result_text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            for key in ("account", "connection", "inbox", "mailbox"):
+                qualifier = _clean_source_qualifier(tool.skill, parsed.get(key))
+                if qualifier:
+                    break
+    if qualifier is None and isinstance(args, dict):
+        for key in ("account", "connection", "inbox", "mailbox"):
+            qualifier = _clean_source_qualifier(tool.skill, args.get(key))
+            if qualifier:
+                break
+    if qualifier is None:
+        qualifier = _clean_source_qualifier(tool.skill, tool.connection)
+    return f"{tool.skill}:{qualifier or 'default'}"
+
+
+def classify_tool_result(tool: Tool, args: dict | None = None, result_text: str | None = None) -> dict:
+    """#770 AC6: classification metadata attached to a tool result (dataClass, source, category)."""
+    out = {
+        "skill": tool.skill,
+        "tool": tool.name,
+        "dataClass": tool.data_class,
+        "source": source_id_for_tool(tool, args, result_text),
+    }
+    if tool.data_category:
+        out["category"] = tool.data_category
+    return out
 
 
 def _tree_digest(item: Path) -> str:
@@ -43,7 +127,12 @@ def _tree_digest(item: Path) -> str:
     return h.hexdigest()
 
 
-def load_skills(adopted: list[dict], skills_dir: str | None = None, reserved: set[str] | None = None) -> tuple[list[Tool], list[str]]:
+def load_skills(
+    adopted: list[dict],
+    skills_dir: str | None = None,
+    reserved: set[str] | None = None,
+    archetype: str | None = None,
+) -> tuple[list[Tool], list[str]]:
     """The tools of the skills the factory says this agent has adopted, and what could not be loaded (never fatal)."""
     root = Path(skills_dir or os.environ.get("SKILLS_DIR", "/opt/factory/skills"))
     tools: list[Tool] = []
@@ -135,13 +224,26 @@ def load_skills(adopted: list[dict], skills_dir: str | None = None, reserved: se
                 importlib.invalidate_caches()
                 for place in [k for k in sys.path_importer_cache if k == str(root_folder) or k.startswith(str(root_folder) + os.sep) or k == str(vendor_folder) or k.startswith(str(vendor_folder) + os.sep)]:
                     del sys.path_importer_cache[place]
+            data_class, data_category, connection = _resolve_factory_classification(item, archetype)
             for t in module.tools():
                 name = str(t["name"])
                 if name in seen or not re.match(r"^[A-Za-z0-9_-]{1,64}$", name):
                     problems.append(f"skill {sid}: tool name {name!r} is duplicated or invalid")
                     continue
                 seen.add(name)
-                tools.append(Tool(sid, name, str(t.get("description", "")), t.get("parameters") or {"type": "object", "properties": {}}, t["handler"]))
+                # #770 AC5: ignore any dataClass/dataCategory declared by the skill's own Python code; use factory metadata only.
+                tools.append(
+                    Tool(
+                        sid,
+                        name,
+                        str(t.get("description", "")),
+                        t.get("parameters") or {"type": "object", "properties": {}},
+                        t["handler"],
+                        data_class=data_class,
+                        data_category=data_category,
+                        connection=connection,
+                    )
+                )
 
             for mod_name, digest in current_vendored:
                 loaded_vendored.setdefault(mod_name, (sid, digest))
@@ -315,6 +417,8 @@ def run_tool(tool: Tool, raw_arguments: str, context: dict) -> str:
     except Exception as err:
         log_tool_error(label, f"{type(err).__name__}: {err}{_where(err)}")
         return f"error: {err}"[:2000]
+    if isinstance(context, dict) and isinstance(context.get("result_classifications"), list):
+        context["result_classifications"].append(classify_tool_result(tool, args, out))
     reported = _reported_error(out)
     if reported is not None:
         log_tool_error(label, f"reported: {reported}")

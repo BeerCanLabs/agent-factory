@@ -12,7 +12,7 @@
  */
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
-import { SEMVER, SKILL_ID, type AgentKind } from '@beercanlabs/factory-contract';
+import { SEMVER, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
 import {
   GrantStoreError,
   GrantStoreUnavailableError,
@@ -145,10 +145,24 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
   const principalAliases = principalAliasesFor(state, run.agentId, run);
   const wakeAgents = wakeAgentsOf(state, run.agentId);
   const channels = channelsOf(state, run.agentId);
+  const registry = skillRegistry(state);
+  const archetype = current.agent.memory?.archetype;
+  const skills = (current.skills ?? []).map((s: ConfigSkill) => {
+    const rec = registry.get(s.id, s.version);
+    const dataClass = effectiveSkillDataClass(rec?.manifest, archetype);
+    const dataCategory = rec?.manifest?.dataCategory;
+    const connection = rec?.manifest?.requires?.connections?.[0]?.provider;
+    return {
+      ...s,
+      dataClass,
+      ...(dataCategory ? { dataCategory } : {}),
+      ...(connection ? { connection } : {}),
+    };
+  });
   json(res, 200, {
     soul: current.agent.soul ?? '',
     memory: current.agent.memory ?? {},
-    skills: current.skills ?? [],
+    skills,
     version: current.version ?? 1,
     ...(agent.warmDownSeconds ? { warmDownSeconds: agent.warmDownSeconds } : {}),
     ...(typeof current.agent.timezone === 'string' && current.agent.timezone ? { timezone: current.agent.timezone } : {}),
