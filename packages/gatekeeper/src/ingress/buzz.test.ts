@@ -1263,6 +1263,46 @@ describe('Buzz head (TSK-387)', { concurrency: false }, () => {
       assert.equal(wake.calls.length, 2);
     });
 
+    it('#769: once a Buzz DM sees >2 participants, it stays audienceKind group even after the third member leaves', async () => {
+      const relay = await dmRelayHarness();
+      const donna = newKey();
+      const skippy = newKey();
+      const human = newKey();
+      const dmId = '99999999-9999-4999-8999-999999999999';
+      const exchange = fakeExchange({ donna }, new Set([donna.pk, human.pk]));
+      const wake = fakeWake();
+      const t0 = nowSec();
+      relay.addMeta(dmId, [human, donna], [], t0);
+
+      const head = createBuzzHead({
+        relayUrl: relay.url,
+        groups: [GROUP],
+        exchange,
+        wake,
+        backoff: { initialMs: 10, maxMs: 40 },
+        log: () => {},
+      });
+      cleanups.push(() => head.stop());
+      await head.reconcile([{ agentId: 'donna', name: 'Donna', presence: 'available' }]);
+      await until(
+        () => [...relay.sockSubs.values()].some((subs) => subs.has('buzz-dm-msgs')),
+        'subscribed to DM channel',
+      );
+
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', dmId]], content: 'first', created_at: t0 }));
+      await until(() => wake.calls.length === 1, 'first 1:1 DM message delivered');
+      assert.equal(wake.calls[0].msg.audienceKind, 'direct');
+
+      // Third member joins then leaves before the next turn arrives
+      relay.addMeta(dmId, [human, donna, skippy], [], t0 + 1);
+      relay.addMeta(dmId, [human, donna], [], t0 + 2);
+      await sleep(50);
+
+      relay.postChat(signWith(human, { kind: 9, tags: [['h', dmId]], content: 'after third member left', created_at: t0 + 3 }));
+      await until(() => wake.calls.length === 2, 'subsequent DM message delivered');
+      assert.equal(wake.calls[1].msg.audienceKind, 'group');
+    });
+
     it('rejects forged/non-private DM metadata, enforces created_at monotonicity & issuer pinning, counts uppercase p tags, and drops non-participant senders', async () => {
       const donna = newKey();
       const skippy = newKey();

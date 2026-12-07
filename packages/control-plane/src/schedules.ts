@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto';
 import type { Role } from '@beercanlabs/factory-auth';
 import { authorize, authorizeIngress, type AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import { payloadHash } from '@beercanlabs/factory-ledger';
-import { DEFAULT_TIMEZONE, cronIssue, isTimeZone, type ScheduledAction, type ScheduleRequester } from '@beercanlabs/factory-timekeeper';
+import { DEFAULT_TIMEZONE, cronIssue, isTimeZone, scheduleSurfaceOf, type ScheduledAction, type ScheduleRequester, type ScheduleSurface } from '@beercanlabs/factory-timekeeper';
 import { actorIsAdmin, agentKindOf, effectiveGrantsForActor, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { createRun, isTerminal, SYSTEM, type Run } from '@beercanlabs/factory-property-manager';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
@@ -343,21 +343,29 @@ export function scheduleRunOptions(
 
 /**
  * Fires a dynamic scheduled action by resolving the requester's authority and creating a run.
- * When a valid Discord snowflake channelId is present, passes turnId and replyTo along with factoryTurn: true
- * so the shared runtime can deliver the reply to Discord and record the turn under the Discord surface.
+ * When the schedule's surface is a valid Discord channel or Buzz room, passes turnId and replyTo along with
+ * factoryTurn: true so the shared runtime can deliver the reply there and record the turn under that surface.
  */
 export async function fireScheduledAction(state: FactoryState, sched: ScheduledAction) {
   const who = scheduleRunOptions(state, sched);
   if (!who) return undefined;
-  const hasDiscordChannel = typeof sched.channelId === 'string' && /^\d{1,32}$/.test(sched.channelId);
+  const surface = scheduleSurfaceOf(sched);
+  // Explicit surface wins. `preferred` has no address here (#779 resolves the requester's DM); it stays a background run.
+  const replyTo =
+    surface.channel === 'discord' && surface.channelId && DISCORD_SNOWFLAKE.test(surface.channelId)
+      ? { channel: 'discord', channelId: surface.channelId, ...(surface.threadId ? { threadId: surface.threadId } : {}) }
+      : surface.channel === 'buzz' && surface.channelId && BUZZ_ROOM_ID.test(surface.channelId)
+        ? { channel: 'buzz', channelId: surface.channelId, ...(surface.threadId ? { threadId: surface.threadId } : {}) }
+        : undefined;
+  const hasDiscordChannel = replyTo !== undefined;
   const input: Record<string, unknown> = {
     content: sched.prompt,
     message: sched.prompt,
-    ...(sched.channelId ? { channelId: sched.channelId } : {}),
+    ...(surface.channelId ? { channelId: surface.channelId } : {}),
     scheduleId: sched.id,
     scheduleName: sched.name,
     source: 'schedule',
-    ...(hasDiscordChannel ? { turnId: randomUUID(), replyTo: { channel: 'discord', channelId: sched.channelId } } : {}),
+    ...(replyTo ? { turnId: randomUUID(), replyTo } : {}),
   };
   console.log(`[scheduler] Firing dynamic schedule "${sched.name}" (${sched.id}) for agent ${sched.agentId}`);
   return await createRun(state, sched.agentId, {
@@ -367,6 +375,35 @@ export async function fireScheduledAction(state: FactoryState, sched: ScheduledA
     ...(hasDiscordChannel ? { factoryTurn: true } : {}),
     input,
   });
+}
+
+const DISCORD_SNOWFLAKE = /^\d{1,32}$/;
+/** A Buzz room (NIP-29 group) id, the same shape the Buzz routes accept. */
+const BUZZ_ROOM_ID = /^[\w.'-]{1,128}$/;
+
+/**
+ * Reads a `surface` request field (#776). Returns the surface, or a field name for a 400. Discord needs a snowflake
+ * channel id, Buzz a room id, `preferred` neither; `threadId` is optional and checked against the same shape.
+ */
+export function readSurface(raw: unknown): ScheduleSurface | { invalid: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { invalid: 'surface' };
+  const o = raw as Record<string, unknown>;
+  const { channel, channelId, threadId } = o;
+  if (channel !== 'discord' && channel !== 'buzz' && channel !== 'preferred') return { invalid: 'surface.channel' };
+  if (threadId !== undefined && threadId !== null && (typeof threadId !== 'string' || !(channel === 'discord' ? DISCORD_SNOWFLAKE : BUZZ_ROOM_ID).test(threadId))) {
+    return { invalid: 'surface.threadId' };
+  }
+  const thread = typeof threadId === 'string' ? { threadId } : {};
+  if (channel === 'preferred') {
+    return channelId === undefined || channelId === null ? { channel } : { invalid: 'surface.channelId' };
+  }
+  const ok = typeof channelId === 'string' && (channel === 'discord' ? DISCORD_SNOWFLAKE : BUZZ_ROOM_ID).test(channelId);
+  return ok ? { channel, channelId, ...thread } : { invalid: 'surface.channelId' };
+}
+
+/** The legacy `channelId` mirror: only a Discord surface has one. */
+function discordChannelOf(surface: ScheduleSurface): string | undefined {
+  return surface.channel === 'discord' ? surface.channelId : undefined;
 }
 
 const optionalString = (v: unknown): v is string | undefined | null => v === undefined || v === null || typeof v === 'string';
@@ -465,7 +502,8 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
   if (req.method === 'GET') {
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const agentId = caller.kind === 'run' ? caller.agentId : url.searchParams.get('agent') || undefined;
-    json(res, 200, { schedules: store?.list(agentId ? { agentId } : undefined) ?? [] });
+    const listed = store?.list(agentId ? { agentId } : undefined) ?? [];
+    json(res, 200, { schedules: listed.map((x) => ({ ...x, surface: scheduleSurfaceOf(x) })) });
     return true;
   }
 
@@ -514,6 +552,15 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
       json(res, 400, { error: 'invalid_timezone', timezone });
       return true;
     }
+    let explicitSurface: ScheduleSurface | undefined;
+    if (body.surface !== undefined && body.surface !== null) {
+      const read = readSurface(body.surface);
+      if ('invalid' in read) {
+        json(res, 400, { error: 'invalid_field', field: read.invalid });
+        return true;
+      }
+      explicitSurface = read;
+    }
     // Only an operator may choose the id: a run must never be able to overwrite another agent's schedule by id.
     let id = `sched-${randomUUID()}`;
     const existing = caller.kind === 'principal' && body.id ? store?.get(body.id as string) : undefined;
@@ -550,7 +597,10 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
         requestedBy = existing ? existing.requestedBy : { kind: 'principal', actor: caller.actor };
       }
     }
-    const channelId = (body.channelId as string | undefined) || (body.channel_id as string | undefined) || undefined;
+    // An explicit surface wins; a bare legacy channelId reads as Discord; neither means the requester's preferred DM.
+    const legacyChannel = (body.channelId as string | undefined) || (body.channel_id as string | undefined) || undefined;
+    const surface: ScheduleSurface = explicitSurface ?? (legacyChannel ? { channel: 'discord', channelId: legacyChannel } : { channel: 'preferred' });
+    const channelId = discordChannelOf(surface);
     const schedule: ScheduledAction = {
       id,
       agentId,
@@ -558,6 +608,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
       cron: body.cron.trim().split(/\s+/).join(' '),
       timezone,
       ...(channelId ? { channelId } : {}),
+      surface,
       prompt: body.prompt,
       enabled: body.enabled !== false,
       createdAt: existing ? existing.createdAt : new Date().toISOString(),
@@ -647,6 +698,15 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
       json(res, 400, { error: 'invalid_field', field: 'channelId' });
       return true;
     }
+    let patchSurface: ScheduleSurface | undefined;
+    if (body.surface !== undefined) {
+      const read = readSurface(body.surface);
+      if ('invalid' in read) {
+        json(res, 400, { error: 'invalid_field', field: read.invalid });
+        return true;
+      }
+      patchSurface = read;
+    }
     if (body.enabled !== undefined && typeof body.enabled !== 'boolean') {
       json(res, 400, { error: 'invalid_field', field: 'enabled' });
       return true;
@@ -662,7 +722,15 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
       json(res, 503, { error: 'schedules_unavailable' });
       return true;
     }
-    const channelId = rawChannel !== undefined ? ((rawChannel as string) || undefined) : existing.channelId;
+    // An explicit surface wins over the legacy channelId; clearing the legacy channelId reads as `preferred`.
+    const surface: ScheduleSurface =
+      patchSurface ??
+      (rawChannel !== undefined
+        ? rawChannel
+          ? { channel: 'discord', channelId: rawChannel as string }
+          : { channel: 'preferred' }
+        : scheduleSurfaceOf(existing));
+    const channelId = discordChannelOf(surface);
     const updated: ScheduledAction = {
       ...existing,
       name: body.name !== undefined ? (body.name as string) : existing.name,
@@ -671,6 +739,7 @@ export async function handleSchedules(state: FactoryState, req: http.IncomingMes
       prompt: body.prompt !== undefined ? (body.prompt as string) : existing.prompt,
       enabled: body.enabled !== undefined ? (body.enabled as boolean) : existing.enabled,
       requestedBy: caller.kind === 'principal' && body.requestedBy !== undefined ? readRequester(body.requestedBy) : existing.requestedBy,
+      surface,
       ...(channelId ? { channelId } : {}),
     };
     if (!channelId) {

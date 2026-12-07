@@ -408,6 +408,26 @@ describe('the requesting user on the run (TSK-106)', { concurrency: false }, () 
     assert.deepEqual(await turn('group'), { kind: 'group', channel: 'buzz' }, 'a third member joined');
     assert.deepEqual(await turn('direct'), { kind: 'group', channel: 'buzz' }, 'the third member left; still a group');
     assert.deepEqual(await turn('direct', 'dm-2'), { kind: 'direct', channel: 'buzz' }, 'another DM is unaffected');
+  });
+
+  it('#769 an ingress turn with no reply address (unknown channel or missing channelId) still gets audience.kind group', async () => {
+    state.identityLinks!.link('slack', 'U99', 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    const slackTurn = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+      input: { content: 'hi', audienceKind: 'direct', direct: true },
+      requestedBy: { provider: 'slack', id: 'U99' },
+    });
+    assert.equal(slackTurn.status, 202, JSON.stringify(slackTurn.body));
+    assert.deepEqual(delivered(slackTurn).audience, { kind: 'group', channel: 'slack' });
+
+    state.identityLinks!.link('discord', '123456789', 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    const noChannelWake = await wake(INGRESS, {
+      input: { messageId: 'm-769-noch', content: 'hi', audienceKind: 'direct' },
+      requestedBy: discord('123456789'),
+    });
+    assert.equal(noChannelWake.status, 202, JSON.stringify(noChannelWake.body));
+    assert.deepEqual((state.runs.get(noChannelWake.body.runId)?.input as any).audience, { kind: 'group', channel: 'discord' });
+  });
+
   it('AM2/AM4 one person on Discord, Buzz and the console speaks as the same actor, each turn answered on its own channel (#767)', async () => {
     const pubkey = 'd'.repeat(64);
     state.identityLinks!.link('discord', '77', 'token:dale', 'admin', { name: 'Dale', roles: ['admin'] });
