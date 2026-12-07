@@ -28,12 +28,20 @@ describe('A1 one front door (AWS landing zone)', () => {
     assert.doesNotMatch(network, /^\s*\w+\s*=\s*\[aws_security_group\.alb\.id,/m, 'network.tf opens a port on the load balancer');
   });
 
-  it('ingress_cidrs is required and refuses /0 in both AWS and GCP landing zones', () => {
+  it('ingress_mode is an explicit choice and ingress_cidrs refuses /0 in both AWS and GCP landing zones', () => {
     for (const path of ['landing-zones/aws/variables.tf', 'landing-zones/gcp/variables.tf']) {
-      const v = read(path).match(/variable "ingress_cidrs" \{[\s\S]*?\n\}/)?.[0] ?? '';
+      const text = read(path);
+      const v = text.match(/variable "ingress_cidrs" \{[\s\S]*?\n\}/)?.[0] ?? '';
       assert.ok(v, `${path}: variable ingress_cidrs is not declared`);
-      assert.doesNotMatch(v, /\bdefault\b/, `${path}: ingress_cidrs must have no default`);
       assert.match(v, /\/0\$/, `${path}: ingress_cidrs validation must refuse /0`);
+      const mode = text.match(/variable "ingress_mode" \{[\s\S]*?\n\}/)?.[0];
+      if (mode) {
+        assert.doesNotMatch(mode, /\bdefault\b/, `${path}: ingress_mode is a deployment choice and has no default`);
+        assert.match(mode, /"cloudflare", "cidrs", "open"/, `${path}: ingress_mode must be cloudflare, cidrs or open`);
+        assert.match(v, /var\.ingress_mode == "open"/, `${path}: ingress_cidrs must be empty in open mode and non-empty otherwise`);
+      } else {
+        assert.doesNotMatch(v, /\bdefault\b/, `${path}: ingress_cidrs must have no default`);
+      }
     }
   });
 

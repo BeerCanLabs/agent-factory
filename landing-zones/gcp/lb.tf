@@ -2,9 +2,9 @@
 # Front Door Load Balancer & Cloud Armor — Agent Factory GCP Landing Zone (DESIGN_AUTHORITY §6.12 A1)
 # Equivalent to landing-zones/aws/alb.tf.
 #
-# Only the identity-aware proxy (var.ingress_cidrs, e.g. Cloudflare Access edge IPs) may reach
-# the platform's external load balancer, and Cloud Run services accept only internal + Cloud Load
-# Balancing traffic (INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER).
+# Only the sources chosen by var.ingress_mode may reach the platform's external load balancer:
+# cloudflare / cidrs admit var.ingress_cidrs (e.g. Cloudflare's published ranges), open admits any source.
+# Cloud Run services accept only internal + Cloud Load Balancing traffic (INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER).
 # ============================================================================================
 
 locals {
@@ -14,13 +14,15 @@ locals {
   lb_hosts        = distinct(concat(local.core_hosts, var.extra_public_hostnames))
   console_enabled = local.lb_enabled && var.enable_console && var.console_image != "" && var.console_hostname != ""
   cert_hosts      = compact(concat(local.lb_hosts, [local.console_enabled ? var.console_hostname : ""]))
-  # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10.
-  ingress_cidr_chunks = chunklist(var.ingress_cidrs, 10)
+  # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10. In open mode one
+  # rule admits every source ("*" matches IPv4 and IPv6).
+  ingress_cidr_chunks = var.ingress_mode == "open" ? [["*"]] : chunklist(var.ingress_cidrs, 10)
+  ingress_allow_text  = var.ingress_mode == "cidrs" ? "allowed sources" : var.ingress_mode == "open" ? "any source" : "identity-aware proxy CIDRs"
 }
 
 resource "google_compute_security_policy" "front_door" {
   name        = "${local.name}-front-door-armor"
-  description = "A1: allow only the identity-aware proxy edge (var.ingress_cidrs) to reach the factory load balancer"
+  description = "A1: allow only the sources chosen by var.ingress_mode (cloudflare, cidrs or open) to reach the factory load balancer"
 
   dynamic "rule" {
     for_each = { for idx, chunk in local.ingress_cidr_chunks : idx => chunk }
@@ -33,7 +35,7 @@ resource "google_compute_security_policy" "front_door" {
           src_ip_ranges = rule.value
         }
       }
-      description = "Allow identity-aware proxy CIDRs (chunk ${rule.key})"
+      description = "Allow ${local.ingress_allow_text} (chunk ${rule.key})"
     }
   }
 
@@ -46,7 +48,7 @@ resource "google_compute_security_policy" "front_door" {
         src_ip_ranges = ["*"]
       }
     }
-    description = "Default deny all direct internet traffic bypassing the identity-aware proxy"
+    description = "Default deny every source not allowed by ingress_mode"
   }
 }
 
