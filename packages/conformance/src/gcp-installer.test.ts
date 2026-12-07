@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error untyped ESM helper shipped with the GCP landing zone
@@ -65,5 +65,14 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.throws(() => gcp.loadDeployment('t', home), /chmod 600/);
     chmodSync(p, 0o600);
     assert.equal(gcp.loadDeployment('t', home).cloud, 'gcp');
+  });
+
+  it('apply guards the full plan before the bootstrap applies anything, and returns the DNS records', () => {
+    const src = readFileSync(new URL('../../../landing-zones/gcp/installer/provider.mjs', import.meta.url), 'utf8');
+    const fn = src.slice(src.indexOf('export function terraform('));
+    const firstGuard = fn.indexOf('guardedPlan();');
+    const bootApply = fn.indexOf("tf(['apply', '-input=false', boot]);");
+    assert.ok(firstGuard > 0 && bootApply > 0 && firstGuard < bootApply, 'full-plan guard must run before the bootstrap apply');
+    assert.match(fn, /return records;/);
   });
 });
