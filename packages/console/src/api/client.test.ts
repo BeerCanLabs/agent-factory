@@ -1,7 +1,24 @@
 // S9 fix: the people, grants and keys calls hit /api/v1/<route>, not /api/v1/api/v1/<route> (404 not_found in prod).
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { factoryApi, signOut } from './client.js';
+import { factoryApi, signInRedirect, signOut } from './client.js';
+
+it('#705 build-skill conversation and run status use the caller session routes', async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ ok: true, runId: 'run-1', state: 'WORKING' }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  await factoryApi.converseTurn('skill-builder', { content: 'Goal: echo', message: 'Goal: echo', handoff: 'build-skill', caller: 'forged', token: 'nope' });
+  await factoryApi.getRun('run-1');
+  assert.equal(calls[0].url, '/api/v1/agents/skill-builder/conversation');
+  assert.equal(calls[0].init?.method, 'POST');
+  const body = JSON.parse(String(calls[0].init?.body));
+  assert.equal(body.handoff, 'build-skill');
+  assert.equal(body.caller, undefined);
+  assert.equal(body.token, undefined);
+  assert.equal(calls[1].url, '/api/v1/runs/run-1');
+});
 
 it('#519 adoption request and approval send redeploy, defaulting to true', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
@@ -51,6 +68,29 @@ it('Sign out posts /api/v1/auth/logout with the session cookie, then lands on /l
   globalThis.fetch = (async () => { throw new Error('offline'); }) as typeof fetch;
   await signOut((u) => went.push(u));
   assert.deepEqual(went, ['/login', '/login']);
+});
+
+it('#597 a 401 carrying x-factory-sign-in navigates to that same-origin path', async () => {
+  const assigned: string[] = [];
+  const previous = globalThis.window;
+  Object.assign(globalThis, { window: { location: { assign: (url: string) => assigned.push(url) } } });
+  try {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'invalid_grant' }), {
+      status: 401,
+      headers: { 'content-type': 'application/json', 'x-factory-sign-in': '/oauth/start?return_to=%2Fagents' },
+    })) as typeof fetch;
+    await assert.rejects(() => factoryApi.listPrincipals());
+    assert.deepEqual(assigned, ['/oauth/start?return_to=%2Fagents']);
+    assert.equal(signInRedirect(401, 'https://evil.example/steal'), undefined);
+    assert.equal(signInRedirect(401, '//evil.example'), undefined);
+    assert.equal(signInRedirect(200, '/oauth/start'), undefined);
+  } finally {
+    if (previous === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      globalThis.window = previous;
+    }
+  }
 });
 
 it('#434: Add person posts the display name and email to /api/v1/principals', async () => {
