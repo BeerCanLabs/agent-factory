@@ -7,6 +7,7 @@ import {
   DeleteRolePolicyCommand,
   DetachRolePolicyCommand,
   GetRoleCommand,
+  GetRolePolicyCommand,
   ListAttachedRolePoliciesCommand,
   ListRolePoliciesCommand,
   ListRolesCommand,
@@ -16,6 +17,7 @@ import {
 import { DescribeTaskDefinitionCommand, ECSClient } from "@aws-sdk/client-ecs";
 import { agentContainerSecrets } from "./gatekeeper-held.js";
 import { checkMindPrefix, MindPrefixRefusedError } from "../mind-prefix.js";
+import { IdentityStatusUnavailableError, type AgentIdentityStatus } from "../runtime.js";
 
 export { checkMindPrefix };
 
@@ -222,6 +224,165 @@ export async function reconcileAgentTaskRole(
   }
   const revoked = await revokeDirectModelAccess(client, role);
   return { role, outcome, revoked, ...(detail ? { detail } : {}) };
+}
+
+function canonicalPolicy(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalPolicy).join(",")}]`;
+  if (value && typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${canonicalPolicy(obj[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function parseIamPolicyDocument(raw: string | undefined): unknown {
+  if (!raw) return undefined;
+  try {
+    const trimmed = raw.trim();
+    const decoded = trimmed.startsWith("{") ? trimmed : decodeURIComponent(trimmed);
+    return JSON.parse(decoded);
+  } catch {
+    return undefined;
+  }
+}
+
+async function listAllInlinePolicies(client: Pick<IAMClient, "send">, roleName: string): Promise<string[]> {
+  const names: string[] = [];
+  let marker: string | undefined;
+  do {
+    const page = await client.send(new ListRolePoliciesCommand({ RoleName: roleName, Marker: marker }));
+    names.push(...(page.PolicyNames ?? []));
+    marker = page.IsTruncated ? page.Marker : undefined;
+  } while (marker);
+  return names;
+}
+
+async function listAllAttachedPolicies(client: Pick<IAMClient, "send">, roleName: string): Promise<string[]> {
+  const names: string[] = [];
+  let marker: string | undefined;
+  do {
+    const page = await client.send(new ListAttachedRolePoliciesCommand({ RoleName: roleName, Marker: marker }));
+    for (const p of page.AttachedPolicies ?? []) {
+      if (p.PolicyName) names.push(p.PolicyName);
+    }
+    marker = page.IsTruncated ? page.Marker : undefined;
+  } while (marker);
+  return names;
+}
+
+/**
+ * KPF F6 (#607): inspects `AgentTaskRole-<agentId>` (existence, permissions boundary, canonical inline
+ * `MindPersistenceAccess` match, direct model grants, and unexpected policies). Throws `IdentityStatusUnavailableError`
+ * on IAM or config errors so AWS ARNs never leave this boundary.
+ */
+export async function readAgentTaskRole(
+  agentId: string,
+  opts: { memoryPrefix?: string; memory?: boolean; client?: Pick<IAMClient, "send"> } = {},
+): Promise<AgentIdentityStatus> {
+  const client = opts.client ?? new IAMClient({});
+  const roleName = `${TASK_ROLE_PREFIX}${agentId}`;
+  let expectedBoundary: string | undefined;
+  try {
+    expectedBoundary = agentRoleBoundaryArn();
+  } catch {
+    throw new IdentityStatusUnavailableError();
+  }
+
+  let roleArn = roleName;
+  let actualBoundary: string | undefined;
+  try {
+    const res = await client.send(new GetRoleCommand({ RoleName: roleName }));
+    roleArn = res.Role?.Arn || roleName;
+    actualBoundary = res.Role?.PermissionsBoundary?.PermissionsBoundaryArn;
+  } catch (err: any) {
+    if (isNoSuchEntity(err)) {
+      return { identity: roleName, exists: false, boundaryAttached: false, expectedPolicyMatches: false };
+    }
+    throw new IdentityStatusUnavailableError();
+  }
+
+  const boundaryAttached = expectedBoundary ? actualBoundary === expectedBoundary : Boolean(actualBoundary);
+
+  let inlineNames: string[];
+  let attachedNames: string[];
+  try {
+    inlineNames = await listAllInlinePolicies(client, roleName);
+    attachedNames = await listAllAttachedPolicies(client, roleName);
+  } catch (err: any) {
+    if (isNoSuchEntity(err)) {
+      return { identity: roleName, exists: false, boundaryAttached: false, expectedPolicyMatches: false };
+    }
+    throw new IdentityStatusUnavailableError();
+  }
+
+  const directModelPolicies = [
+    ...inlineNames.filter((n) => DIRECT_MODEL_INLINE_POLICIES.includes(n)),
+    ...attachedNames.filter((n) => DIRECT_MODEL_MANAGED_POLICIES.includes(n)),
+  ];
+  const unexpectedInline = inlineNames.filter(
+    (n) => !DIRECT_MODEL_INLINE_POLICIES.includes(n) && (opts.memory === false || n !== MIND_POLICY),
+  );
+  const unexpectedAttached = attachedNames.filter((n) => !DIRECT_MODEL_MANAGED_POLICIES.includes(n));
+  const unexpectedPolicies = [...unexpectedInline, ...unexpectedAttached];
+
+  const driftDetails: string[] = [];
+  if (!boundaryAttached) {
+    driftDetails.push(expectedBoundary && actualBoundary ? "permissions boundary mismatch" : "missing permissions boundary");
+  }
+  if (directModelPolicies.length > 0) {
+    driftDetails.push(`direct model policies: ${directModelPolicies.join(", ")}`);
+  }
+  if (unexpectedPolicies.length > 0) {
+    driftDetails.push(`unexpected policies: ${unexpectedPolicies.join(", ")}`);
+  }
+
+  let mindMatches = false;
+  if (opts.memory === false) {
+    mindMatches = !inlineNames.includes(MIND_POLICY);
+    if (!mindMatches) driftDetails.push(`unexpected ${MIND_POLICY} policy on helper role`);
+  } else {
+    let expectedDoc: unknown;
+    try {
+      const prefix = checkMindPrefix(opts.memoryPrefix ?? agentId);
+      expectedDoc = JSON.parse(mindPolicyDocument(mindBucketName(), prefix));
+    } catch (err) {
+      if (err instanceof MindPrefixRefusedError) {
+        expectedDoc = null;
+        driftDetails.push("invalid mind prefix");
+      } else {
+        throw new IdentityStatusUnavailableError();
+      }
+    }
+
+    if (expectedDoc !== null) {
+      if (!inlineNames.includes(MIND_POLICY)) {
+        driftDetails.push(`missing ${MIND_POLICY} policy`);
+      } else {
+        try {
+          const policyRes = await client.send(new GetRolePolicyCommand({ RoleName: roleName, PolicyName: MIND_POLICY }));
+          const actualDoc = parseIamPolicyDocument(policyRes.PolicyDocument);
+          mindMatches = actualDoc !== undefined && canonicalPolicy(actualDoc) === canonicalPolicy(expectedDoc);
+          if (!mindMatches) driftDetails.push(`${MIND_POLICY} policy drifted`);
+        } catch (err: any) {
+          if (isNoSuchEntity(err)) {
+            driftDetails.push(`missing ${MIND_POLICY} policy`);
+          } else {
+            throw new IdentityStatusUnavailableError();
+          }
+        }
+      }
+    }
+  }
+
+  const expectedPolicyMatches = directModelPolicies.length === 0 && unexpectedPolicies.length === 0 && mindMatches;
+  return {
+    identity: roleArn,
+    exists: true,
+    boundaryAttached,
+    expectedPolicyMatches,
+    ...(directModelPolicies.length > 0 ? { directModelPolicies } : {}),
+    ...(driftDetails.length > 0 ? { detail: driftDetails.join("; ") } : {}),
+  };
 }
 
 export async function listAgentTaskRoleIds(): Promise<string[]> {

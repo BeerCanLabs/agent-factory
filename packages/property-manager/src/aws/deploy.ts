@@ -1,6 +1,6 @@
 import type { BuildOptions, BuildSkill, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
 import { buildAgentImage, buildSkillsImage, readAgentBuild } from './codebuild.js';
-import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
+import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, readAgentTaskRole, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
 import { deregisterAgentTaskDefinitions, readAgentRunLogs, registerAgentTaskDefinition } from './ecs.js';
 import { deleteAgentEcrImages } from './ecr.js';
 
@@ -19,6 +19,7 @@ export function awsDeployProvider(): DeployProvider {
       return { identity: taskRoleArn, executionIdentity: executionRoleArn };
     },
 
+    readIdentity: (agentId: string, opts?: { memoryPrefix?: string }) => readAgentTaskRole(agentId, opts),
     reconcileIdentity: (agentId: string, opts: { memoryPrefix?: string; narrow?: boolean }) => reconcileAgentTaskRole(agentId, opts),
     listIdentities: listAgentTaskRoleIds,
     retireIdentity: retireAgentTaskRole,

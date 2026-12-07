@@ -502,10 +502,10 @@ resource "aws_iam_role_policy" "control_plane_paas" {
         Resource = "*"
       },
       {
-        # agent-factory #561: was iam:GetRole on "*".
+        # agent-factory #561: was iam:GetRole on "*"; KPF F6 (#607) adds iam:GetRolePolicy to verify inline MindPersistenceAccess.
         Sid      = "ReadAgentRoles"
         Effect   = "Allow"
-        Action   = ["iam:GetRole"]
+        Action   = ["iam:GetRole", "iam:GetRolePolicy"]
         Resource = local.agent_role_arns
       },
       {
