@@ -10,13 +10,11 @@
  */
 import type http from 'node:http';
 import { isStrictlyPrivate, type DmConversationParticipants, type DmErrorCode, type SurfaceCapabilities } from '@beercanlabs/factory-contract';
-import { redactSecrets } from '@beercanlabs/factory-ledger';
-import { SYSTEM } from '@beercanlabs/factory-property-manager';
 import { authenticateRun, json, readJson, type FactoryState } from './app.js';
 import { discordSecretNames } from './discord-app-setup.js';
 import { readSecret } from './app-setup-providers.js';
+import { consoleDmStoreOf, prepareOutgoingAgentText } from './console-dm.js';
 import { aliasesFor, ownerContactsFor } from './owner-contacts.js';
-import { sanitizeOutputWithProvenance } from './provenance.js';
 
 export const DM_CONTENT_MAX = 32_000;
 
@@ -32,7 +30,12 @@ export type DmSurfaceAdapter = {
   /** Is this person reachable here (a linked identity, or always for the console)? */
   reachable(state: FactoryState, actor: string): boolean;
   /** Required when `private_dm` is true. Throws DmError on a refusal. */
-  deliverDm?(actor: string, agentId: string, content: string, ctx: { state: FactoryState; runId: string }): Promise<Record<string, unknown> | void>;
+  deliverDm?(
+    actor: string,
+    agentId: string,
+    content: string,
+    ctx: { state: FactoryState; runId: string; footnote?: '[no tools called]' | '[no model or tools used]' },
+  ): Promise<Record<string, unknown> | void>;
   /** Optional: who is, and ever was, in the one-to-one conversation. Anyone else refuses the DM (`conversation_not_private`). */
   conversationOf?(actor: string, agentId: string, ctx: { state: FactoryState }): DmConversationParticipants | undefined;
 };
@@ -93,8 +96,21 @@ export const discordDmAdapter: DmSurfaceAdapter = {
   },
 };
 
+/** Console: always strictly 1:1 with the signed-in reader. Declared in #781. */
+export const consoleDmAdapter: DmSurfaceAdapter = {
+  id: 'console',
+  capabilities: { private_dm: true },
+  reachable: (_state, actor) =>
+    typeof actor === 'string' && actor.trim().length > 0 && actor !== 'system' && !actor.startsWith('oidc-unverified:') && !actor.startsWith('service:'),
+  conversationOf: (actor, agentId) => ({ current: [actor, agentId], everJoined: [actor, agentId] }),
+  async deliverDm(actor, agentId, content, { state, runId, footnote }) {
+    consoleDmStoreOf(state).append({ agentId, actor, runId, content, ...(footnote ? { footnote } : {}) });
+    return {};
+  },
+};
+
 export function dmRegistry(state: FactoryState): DmSurfaceRegistry {
-  return (state.dmSurfaces ??= new DmSurfaceRegistry().register(discordDmAdapter));
+  return (state.dmSurfaces ??= new DmSurfaceRegistry().register(discordDmAdapter).register(consoleDmAdapter));
 }
 
 /** The run's verified caller, else the agent's owner: the only people a run may DM. */
@@ -106,7 +122,7 @@ function allowedRecipients(state: FactoryState, run: { agentId: string; caller?:
   return out;
 }
 
-function resolveRecipient(state: FactoryState, run: { agentId: string; caller?: { actor?: string } }, to: unknown): string {
+export function resolveDmRecipient(state: FactoryState, run: { agentId: string; caller?: { actor?: string } }, to: unknown): string {
   const allowed = allowedRecipients(state, run);
   if (to === undefined || to === null || to === '') {
     const first = allowed[0];
@@ -145,14 +161,14 @@ async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.S
   try {
     if (!isSend) {
       const to = new URL(req.url ?? '', 'http://x').searchParams.get('to') ?? undefined;
-      const actor = resolveRecipient(state, run, to);
+      const actor = resolveDmRecipient(state, run, to);
       return json(res, 200, { actor, surfaces: registry.reachableFor(state, actor).map((a) => ({ surface: a.id, private_dm: true })) }), true;
     }
     const body = (await readJson(req)) as { surface?: unknown; content?: unknown; to?: unknown };
     if (typeof body.content !== 'string' || !body.content.trim() || body.content.length > DM_CONTENT_MAX) {
       return refused(res, 400, `content must be a non-empty string of at most ${DM_CONTENT_MAX} characters`);
     }
-    const actor = resolveRecipient(state, run, body.to);
+    const actor = resolveDmRecipient(state, run, body.to);
     let adapter: DmSurfaceAdapter | undefined;
     if (body.surface !== undefined && body.surface !== null && body.surface !== '') {
       if (typeof body.surface !== 'string') throw new DmError('surface_not_private');
@@ -168,13 +184,8 @@ async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.S
     }
     const participants = adapter.conversationOf?.(actor, run.agentId, { state });
     if (participants && !isStrictlyPrivate(participants, actor, run.agentId)) throw new DmError('conversation_not_private', 409);
-    const runRows = state.ledger.query({ agent: run.agentId }).filter((r) => r.runId === run.runId);
-    const { sanitized, unverifiedClaims } = sanitizeOutputWithProvenance(redactSecrets(body.content, state.secretValues), runRows);
-    if (unverifiedClaims.length > 0) {
-      state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, type: 'action', action: 'UNVERIFIED_ACTION_CLAIM', actor: SYSTEM.policy, claims: unverifiedClaims });
-    }
-    const content = typeof sanitized === 'string' ? sanitized : JSON.stringify(sanitized);
-    await adapter.deliverDm!(actor, run.agentId, content, { state, runId: run.runId });
+    const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
+    await adapter.deliverDm!(actor, run.agentId, content, { state, runId: run.runId, ...(footnote ? { footnote } : {}) });
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, ...(run.trigger ? { trigger: run.trigger } : {}), type: 'action', action: 'DM_SENT', actor: `run:${run.agentId}:${run.runId}`, surface: adapter.id });
     return json(res, 200, { ok: true, delivered: adapter.id }), true;
   } catch (err) {

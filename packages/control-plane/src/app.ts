@@ -121,6 +121,7 @@ import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js
 import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleRunProgress } from './progress-routes.js';
+import { consoleAliasesFor, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
@@ -192,9 +193,6 @@ const CONSOLE_REPLIES_KEPT = 500;
 const CONSOLE_REPLY_MAX = 32_000;
 const CONSOLE_REPLIES_PER_PERSON = 50;
 const CONSOLE_TURNS_KEPT = 5_000;
-let consoleReplySeq = 0;
-/** Reply sequence numbers grow across control-plane restarts (time-based), so a console's cursor never skips new replies. */
-const nextReplySeq = (): number => (consoleReplySeq = Math.max(Date.now() * 1000, consoleReplySeq + 1));
 
 export type FactoryState = {
 
@@ -402,6 +400,8 @@ export type FactoryState = {
   groupedConversations?: Set<string>;
   /** AM2: replies to console turns, kept briefly for the person who asked (never for anyone else). */
   consoleReplies?: ConsoleReply[];
+  /** AM2 (#781): durable unprompted DMs sent to a user's console conversation. */
+  consoleDms?: ConsoleDmStore;
   /** Standing grants that let a client open conversations as an enrolled person. */
   speakAs?: SpeakAsGrantStore;
   /** Live connected-call (and errand) conversations opened under a speak-as grant, by conversation id. */
@@ -2462,7 +2462,7 @@ function replyAddress(
  * AP3.4: the footnote a text result needs. The gatekeeper-egress records a hash of every final model answer
  * (`MODEL_REPLY`, or `UNGROUNDED_REPLY` when tools were offered and none called); the result is matched by hash.
  */
-function resultFootnote(output: string, runRows: ReadonlyArray<Record<string, unknown>>): string | undefined {
+export function resultFootnote(output: string, runRows: ReadonlyArray<Record<string, unknown>>): '[no tools called]' | '[no model or tools used]' | undefined {
   const text = output.trim();
   // A machine-read result (JSON) is never altered.
   if (/^[[{]/.test(text)) {
@@ -3962,6 +3962,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path.startsWith('/api/v1/skills/') && (await handleSkillTraining(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/registry/skills') || path.startsWith('/api/v1/skills') || /^\/api\/v1\/agents\/[^/]+\/skills(\/|$)/.test(path)) && (await handleSkills(state, req, res, path))) return;
   if (await handleRunProgress(state, req, res, path)) return;
+  if (await handleConsoleDm(state, req, res, path)) return;
   if (await handleRunDm(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
@@ -4538,15 +4539,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       }
       // One answer per turn: a run cannot flood the person (or push out other people's replies).
       state.consoleTurns!.delete(body.turnId as string);
-      const runRows = state.ledger.query({ agent: run.agentId }).filter((r) => r.runId === run.runId);
-      // AP1: the same provenance check as a result: a reply may not claim actions the run never took.
-      const { sanitized, unverifiedClaims } = sanitizeOutputWithProvenance(redactSecrets(body.content, state.secretValues), runRows);
-      if (unverifiedClaims.length > 0) {
-        state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, type: 'action', action: 'UNVERIFIED_ACTION_CLAIM', actor: SYSTEM.policy, claims: unverifiedClaims });
-      }
-      const content = typeof sanitized === 'string' ? sanitized : JSON.stringify(sanitized);
-      const footnote = resultFootnote(content, runRows);
-      const reply: ConsoleReply = { seq: nextReplySeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };
+      // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
+      const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
+      const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };
       if (!state.consoleReplies) state.consoleReplies = [];
       state.consoleReplies.push(reply);
       const theirs = state.consoleReplies.filter((r) => r.actor === reply.actor);
@@ -5275,17 +5270,33 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const principal = await requirePrivilege(req, res, state, 'agents.converse', { agentId: repliesMatch[1] });
     if (!principal) return;
     const effectivePerson = principal.onBehalfOf ?? principal.actor;
+    const aliases = consoleAliasesFor(effectivePerson, state.principals);
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const after = Number(url.searchParams.get('after') ?? 0) || 0;
     const conversationId = url.searchParams.get('conversationId') ?? undefined;
     const replies = (state.consoleReplies ?? [])
       .filter((r) => r.agentId === repliesMatch[1] && r.seq > after)
       .filter((r) => {
-        if (conversationId) return r.conversationId === conversationId && (r.via === principal.actor || r.actor === effectivePerson);
-        return r.actor === effectivePerson || r.via === principal.actor;
+        if (conversationId) return r.conversationId === conversationId && (r.via === principal.actor || aliases.has(r.actor));
+        return aliases.has(r.actor) || r.via === principal.actor;
       })
       .map(({ seq, turnId, runId, content, footnote, at, conversationId: cid }) => ({ seq, turnId, runId, content, ...(footnote ? { footnote } : {}), at, ...(cid ? { conversationId: cid } : {}) }));
-    json(res, 200, { replies, ...(conversationId ? { conversationId } : {}) });
+    const dms = conversationId
+      ? []
+      : consoleDmStoreOf(state)
+          .readForAgent(repliesMatch[1], aliases, after)
+          .map(({ seq, runId, content, footnote, at }) => ({
+            seq,
+            runId,
+            content,
+            ...(footnote ? { footnote } : {}),
+            at,
+            kind: 'dm' as const,
+            unprompted: true as const,
+            unread: false as const,
+          }));
+    const merged = [...replies, ...dms].sort((a, b) => a.seq - b.seq);
+    json(res, 200, { replies: merged, ...(conversationId ? { conversationId } : {}) });
     return;
   }
 
@@ -7092,6 +7103,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     if (state.consoleReplies) {
       state.consoleReplies = state.consoleReplies.filter((r) => r.agentId !== agentId);
     }
+    state.consoleDms?.purgeAgent(agentId);
     registryOf(state).remove(agentId);
     state.ledger.append({
       timestamp: new Date().toISOString(),
