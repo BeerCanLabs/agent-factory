@@ -257,7 +257,8 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   name            = "gatekeeper-egress"
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.gatekeeper_egress[0].arn
-  desired_count   = var.gatekeeper_egress_count
+  desired_count   = var.gatekeeper_egress_count  deployment_minimum_healthy_percent = 0
+  deployment_maximum_percent         = 100
   capacity_provider_strategy {
     capacity_provider = "FARGATE_SPOT"
     weight            = 1

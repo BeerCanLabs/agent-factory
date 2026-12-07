@@ -241,3 +241,22 @@ export function parseTaskMap(raw: string | undefined): Record<string, string> {
   return out;
 }
 
+
+/**
+ * Validates that all provided subnets belong to the same VPC. Throws an error if they span multiple VPCs.
+ * Uses the supplied CLI (or the default ECS CLI) to query subnet details via AWS EC2.
+ */
+export async function checkNoEgressSubnets(subnets: string[], cli?: EcsCli): Promise<void> {
+  if (subnets.length === 0) return;
+  const exec = cli ?? defaultEcsCli(process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION);
+  const args = ['ec2', 'describe-subnets', '--subnet-ids', ...subnets, '--output', 'json'];
+  const out = await exec(args);
+  const parsed = JSON.parse(out || '{}') as { Subnets?: Array<{ SubnetId?: string; VpcId?: string }> };
+  const vpcIds = new Set<string>();
+  for (const s of parsed.Subnets ?? []) {
+    if (s.VpcId) vpcIds.add(s.VpcId);
+  }
+  if (vpcIds.size > 1) {
+    throw new Error(`subnets belong to multiple VPCs: ${Array.from(vpcIds).join(', ')}`);
+  }
+}
