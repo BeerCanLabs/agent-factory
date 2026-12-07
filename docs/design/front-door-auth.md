@@ -55,7 +55,7 @@ In order, first match wins:
 | 2 | Any other `Authorization` value | `state.auth.verify()` = `authFromEnv()`: static `FACTORY_TOKEN` admin bearer and/or external OIDC JWT (`FACTORY_OIDC_ISSUER/AUDIENCE`) | **No.** A static admin bearer and a second IdP path that bypass the login page. |
 | 3 | `factory_session` HttpOnly cookie (12 h, in-memory, SameSite=Lax, same-origin check on writes) | `verifySession()` in `login.ts` | **Yes** — this *is* the front door. |
 | 4 | `Cf-Access-Jwt-Assertion` header / `CF_Authorization` cookie | `state.access.verify()` (`access.ts`) | **No.** Cloudflare Access login page, not the factory's. |
-| 5 | Run token (HS256 `factory-run+jwt`, 6 h) on `skills.register` and the 22 `run-token` routes | `RunTokens.verify()` + run must still be live | No (machine-internal; see §5.6). |
+| 5 | Run token (`factory-run+jwt`, 6 h) on `skills.register` and the `run-token` routes. Default HS256. `FACTORY_RUN_TOKEN_ALG=ES256` (off unless set, #601) is an AS-signed JWT verified via JWKS | `RunTokens.verify()` + run must still be live | No (machine-internal; see §5.6). |
 
 ### 2.2 Route groups
 
@@ -204,7 +204,7 @@ Third-party or additional consoles may still be hosted on any origin (`mygarriso
 | Access token | JWT, `typ: at+jwt` (RFC 9068), ES256/EdDSA, `kid` in JWKS | **10 min** (D-3) | Client | Sent as `Authorization: Bearer` to `/api/v1/*` and `/mcp`. |
 | Refresh token | Opaque, hashed at rest, rotating, family id | 30 d sliding for people; 90 d sliding for approved devices (D-4) | Client (browser apps: in memory or via BFF; devices: secure storage) | Reuse of an old generation revokes the whole family (built). |
 | Device code / user code | Opaque | 10 min | Device / human | RFC 8628. |
-| Run token | JWT signed by the same AS key set, `aud: agent-factory:run` | life of run, ≤ 6 h | Agent container | Replaces the separate HS256 secret (§5.6). |
+| Run token | JWT signed by the same AS key set when `FACTORY_RUN_TOKEN_ALG=ES256`, `aud: agent-factory:run`, `sub` = run id. Default remains HS256 until that flag is set | life of run, ≤ 6 h | Agent container | Replaces the separate HS256 secret (§5.6). Flag stays off until #764. |
 
 **Access-token claims** (answering "carries all role-based information"):
 
@@ -337,6 +337,15 @@ See §4.6.
 Stay as the agent container's credential (they're scoped to one live run and checked against run state), but are
 signed by the AS key set and verified via JWKS — one issuer, one key rotation story. They are only reachable on the
 private network (the run endpoints are not served through the public hostnames — decision D-7 confirms).
+
+E4a (#601) lands the control-plane half behind `FACTORY_RUN_TOKEN_ALG`, which defaults unset (HS256 over
+`FACTORY_RUN_TOKEN_KEY`, same claims as today). Set it to `ES256` and a new run's token is signed with the active AS
+key: `kid`, `iss` (`FACTORY_AS_ISSUER`, else the login or public base, else `agent-factory`), `aud: agent-factory:run`,
+`sub` = run id, `agent` = agent id (the live-run check still binds the token to that agent), `typ: factory-run+jwt`,
+and the current 6-hour expiry. The control plane verifies it against the public JWKS, including a rotated-out key that
+is still published, then applies the existing live-run check. A wrong audience, an expired token, or an unknown `kid`
+is 401. HS256 tokens minted before the switch stay accepted until they expire. Do not turn the flag on until E4b
+(#764): gatekeeper-egress still verifies only HS256.
 
 ### 5.7 Webhooks
 GitHub and agent webhooks keep HMAC-SHA256 (senders can't do OAuth). They are machine-to-machine signatures, not a
@@ -485,7 +494,7 @@ days.
 15. **Workload-identity token exchange for gatekeeper ingress/egress, ingest and probes; remove `FACTORY_TOKEN`.**
 16. **Stop issuing non-expiring person `fk_` keys** — `POST /api/v1/keys` → device flow; admin override during migration.
 17. **Remove Cloudflare Access JWT and external OIDC bearer from `identify()`.**
-18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.**
+18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.** Control-plane mint and verify is #601 (`FACTORY_RUN_TOKEN_ALG`, default off). Egress verify is #764 and must land before the flag is turned on.
 19. **Turnstile on `/login` and `/device` with server-side Siteverify.**
 20. **Cloudflare: one rate-limit rule on auth endpoints** *(live config — needs Dale's yes).*
 21. **Cloudflare: BIC off for factory hosts, delete `/mcp` BIC rule `807657c1…`** *(live config — needs Dale's yes).*
