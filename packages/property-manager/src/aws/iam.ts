@@ -1,4 +1,5 @@
 import { ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
+import { AWS_SDK_TIMEOUT_MS, sendWithSdkTimeout } from "./sdk-timeout.js";
 import {
   IAMClient,
   CreateRoleCommand,
@@ -86,10 +87,22 @@ export type MindProbe = {
   prefixHasObjects(bucket: string, prefix: string): Promise<boolean>;
 };
 
-export const awsMindProbe = (ecs: ECSClient = new ECSClient({}), s3: Pick<S3Client, 'send'> = new S3Client({})): MindProbe => ({
+let defaultProbeEcs: ECSClient | undefined;
+let defaultProbeS3: S3Client | undefined;
+
+export const awsMindProbe = (
+  ecs?: Pick<ECSClient, 'send'>,
+  s3?: Pick<S3Client, 'send'>,
+  timeoutMs = AWS_SDK_TIMEOUT_MS,
+): MindProbe => ({
   async liveMindPrefix(agentId) {
+    const ecsClient = ecs ?? (defaultProbeEcs ??= new ECSClient({}));
     try {
-      const r = await ecs.send(new DescribeTaskDefinitionCommand({ taskDefinition: `agent-${agentId}` }));
+      const r = await sendWithSdkTimeout(
+        'DescribeTaskDefinition',
+        (abortSignal) => ecsClient.send(new DescribeTaskDefinitionCommand({ taskDefinition: `agent-${agentId}` }), { abortSignal }),
+        timeoutMs,
+      );
       const env = (r.taskDefinition?.containerDefinitions ?? []).flatMap((c) => c.environment ?? []);
       const prefix = env.find((e) => e.name === "MEMORY_PREFIX")?.value;
       return { found: true, ...(prefix ? { prefix } : {}) };
@@ -100,7 +113,12 @@ export const awsMindProbe = (ecs: ECSClient = new ECSClient({}), s3: Pick<S3Clie
   },
   async prefixHasObjects(bucket, prefix) {
     // #726: one SDK call (was an `aws s3api list-objects-v2 --max-keys 1` subprocess).
-    const page = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `${checkMindPrefix(prefix)}/`, MaxKeys: 1 }));
+    const s3Client = s3 ?? (defaultProbeS3 ??= new S3Client({}));
+    const page = await sendWithSdkTimeout(
+      'ListObjectsV2',
+      (abortSignal) => s3Client.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: `${checkMindPrefix(prefix)}/`, MaxKeys: 1 }), { abortSignal }),
+      timeoutMs,
+    );
     return (page.KeyCount ?? 0) > 0;
   },
 });

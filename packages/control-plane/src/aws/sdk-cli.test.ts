@@ -1,8 +1,14 @@
 import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { docBackendFromUri, PrincipalStore, type PrincipalsDoc } from '@beercanlabs/factory-bouncer';
+import { busSinkFromEnv } from '@beercanlabs/factory-inspector';
+import { checkpointSinkFromEnv } from '@beercanlabs/factory-ledger';
+import { pollQueueOnce } from '@beercanlabs/factory-property-manager';
+import { configBackendFromEnv, configHash, skillPackageStoreFromUri, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { sdkAwsCli, type SdkClient } from './sdk-cli.js';
 
 type Sent = { name: string; input: any };
@@ -124,6 +130,11 @@ describe('sdkAwsCli (#726: the kernel AWS seam over the SDK, no `aws` subprocess
     assert.equal(readFileSync(join(dest, 'bob', 'current.json'), 'utf8'), 'body of cfg/bob/current.json');
     assert.deepEqual(readdirSync(dest).sort(), ['ada', 'bob']);
     assert.equal(sent.filter((s) => s.name === 'GetObjectCommand').length, 3, 'directory placeholder keys are not fetched');
+
+    // A source URI without a trailing slash still lists `cfg/`, never matching `cfg-other/`.
+    const noSlash = fake(() => ({ Contents: [], IsTruncated: false }));
+    await sdkAwsCli({ s3: noSlash.client })(['s3', 'sync', 's3://bkt/cfg', join(dir, 'empty')]);
+    assert.equal(noSlash.sent[0].input.Prefix, 'cfg/');
   });
 
   it('s3 sync never writes outside the destination', async () => {
@@ -163,10 +174,143 @@ describe('sdkAwsCli (#726: the kernel AWS seam over the SDK, no `aws` subprocess
     assert.deepEqual(sent[0].input, { Entries: entries });
   });
 
-  it('serves nothing else: unknown calls fail instead of starting a process', async () => {
+  it('serves nothing else: unknown calls and unsupported flags fail instead of starting a process', async () => {
     const cli = sdkAwsCli({ s3: fake(() => ({})).client });
     await assert.rejects(cli(['ec2', 'describe-instances']), /unsupported AWS call: ec2/);
     await assert.rejects(cli(['s3api', 'put-bucket-policy']), /unsupported AWS call: s3api put-bucket-policy/);
     await assert.rejects(cli(['s3', 'cp', 'a', 'b']), /unsupported AWS call: s3 cp/);
+    await assert.rejects(cli(['s3', 'sync', 's3://bkt/cfg/', join(dir, 't'), '--exclude', '*']), /unsupported AWS call: s3 sync --exclude/);
+    await assert.rejects(cli(['s3', 'rm', 's3://bkt/cfg/', '--recursive', '--exclude', '*']), /unsupported AWS call: s3 rm --exclude/);
+  });
+
+  it('s3api get-object enforces timeout across body stream read and leaves no file', async () => {
+    const out = join(dir, 'stalled.json');
+    let aborted = false;
+    const stalled: SdkClient = {
+      async send(_cmd, opts) {
+        opts?.abortSignal?.addEventListener('abort', () => {
+          aborted = true;
+        });
+        return { Body: { transformToByteArray: () => new Promise(() => {}) } };
+      },
+    };
+    await assert.rejects(sdkAwsCli({ s3: stalled, timeoutMs: 20 })(['s3api', 'get-object', '--bucket', 'b', '--key', 'k', out]), /TimeoutError.*GetObject.*timed out/);
+    assert.equal(aborted, true);
+    assert.equal(existsSync(out), false);
+  });
+
+  it('wires kernel config, document, package, checkpoint, event bus, and queue seams with zero aws CLI spawns', async () => {
+    const s3Objects = new Map<string, { body: Buffer; contentType?: string }>();
+    const errorWithStatus = (name: string, message: string, httpStatusCode: number) =>
+      Object.assign(new Error(message), { name, $metadata: { httpStatusCode } });
+    const s3Client: SdkClient = {
+      async send(cmd, opts) {
+        assert.ok(opts?.abortSignal);
+        const name = cmd.constructor.name;
+        const input = cmd.input;
+        if (name === 'PutObjectCommand') {
+          const full = `${input.Bucket}/${input.Key}`;
+          if (input.IfNoneMatch === '*' && s3Objects.has(full)) {
+            throw errorWithStatus('PreconditionFailed', 'At least one of the pre-conditions you specified did not hold', 412);
+          }
+          s3Objects.set(full, { body: Buffer.from(input.Body), contentType: input.ContentType });
+          return { ETag: '"ok"' };
+        }
+        if (name === 'GetObjectCommand') {
+          const item = s3Objects.get(`${input.Bucket}/${input.Key}`);
+          if (!item) throw errorWithStatus('NoSuchKey', 'The specified key does not exist.', 404);
+          return { Body: { transformToByteArray: async () => new Uint8Array(item.body) }, ContentLength: item.body.length };
+        }
+        if (name === 'HeadObjectCommand') {
+          const item = s3Objects.get(`${input.Bucket}/${input.Key}`);
+          if (!item) throw errorWithStatus('NotFound', 'Not Found', 404);
+          return { ContentLength: item.body.length, LastModified: new Date('2026-01-01T00:00:00Z') };
+        }
+        if (name === 'DeleteObjectCommand') {
+          s3Objects.delete(`${input.Bucket}/${input.Key}`);
+          return {};
+        }
+        if (name === 'DeleteObjectsCommand') {
+          for (const o of input.Delete.Objects) s3Objects.delete(`${input.Bucket}/${o.Key}`);
+          return {};
+        }
+        if (name === 'ListObjectsV2Command') {
+          const prefix = `${input.Bucket}/${input.Prefix ?? ''}`;
+          const Contents = [...s3Objects.keys()]
+            .filter((k) => k.startsWith(prefix))
+            .sort()
+            .map((k) => ({ Key: k.slice(input.Bucket.length + 1) }));
+          return { Contents, IsTruncated: false };
+        }
+        throw new Error(`unexpected S3 command: ${name}`);
+      },
+    };
+    const sqsDeleted: string[] = [];
+    const sqsClient: SdkClient = {
+      async send(cmd, opts) {
+        assert.ok(opts?.abortSignal);
+        if (cmd.constructor.name === 'ReceiveMessageCommand') {
+          return { Messages: [{ MessageId: 'm1', ReceiptHandle: 'rh-1', Body: '{"hello":1}' }] };
+        }
+        if (cmd.constructor.name === 'DeleteMessageCommand') {
+          sqsDeleted.push(cmd.input.ReceiptHandle);
+          return {};
+        }
+        throw new Error(`unexpected SQS command: ${cmd.constructor.name}`);
+      },
+    };
+    const publishedEvents: any[] = [];
+    const eventsClient: SdkClient = {
+      async send(cmd, opts) {
+        assert.ok(opts?.abortSignal);
+        publishedEvents.push(...cmd.input.Entries);
+        return { FailedEntryCount: 0, Entries: [{ EventId: 'ev-1' }] };
+      },
+    };
+
+    const cli = sdkAwsCli({ s3: s3Client, sqs: sqsClient, events: eventsClient });
+
+    // 1. Config store write -> loadAll (s3 sync) -> remove (s3 rm --recursive)
+    const cfgBackend = configBackendFromEnv('s3://bkt/cfg', join(dir, 'unused-cfg'), cli);
+    const content = { agentId: 'ada', source: {}, skills: [], policy: null };
+    await cfgBackend.write({ ...content, version: 1, updatedAt: '2026-01-01T00:00:00Z', updatedBy: 'admin', reason: 'init', hash: configHash(content) });
+    const cfgStore = await VersionedConfigStore.open(cfgBackend);
+    assert.equal(cfgStore.current('ada')?.version, 1);
+    await cfgBackend.remove('ada', { removedBy: 'admin', reason: 'cleanup' });
+    assert.deepEqual(await cfgBackend.loadAll(), []);
+
+    // 2. Document store (principals) write -> reload
+    const docBackend = docBackendFromUri<PrincipalsDoc>('s3://bkt/auth/principals', join(dir, 'unused-p'), cli);
+    const principals = await PrincipalStore.open(docBackend);
+    await principals.create({ displayName: 'Ada', emails: ['ada@example.com'], by: 'admin' });
+    const reloaded = await PrincipalStore.open(docBackendFromUri<PrincipalsDoc>('s3://bkt/auth/principals', join(dir, 'unused-p2'), cli));
+    assert.equal(reloaded.findByEmail('ada@example.com')?.displayName, 'Ada');
+
+    // 3. Skill package store put (incl. 404 check -> put -> getRecord -> get -> delete)
+    const pkgStore = skillPackageStoreFromUri('s3://bkt/skills', { awsCli: cli });
+    const payload = Buffer.from('skill-tarball');
+    const sha256 = createHash('sha256').update(payload).digest('hex');
+    assert.equal(await pkgStore.get(sha256), null);
+    await pkgStore.put(sha256, payload);
+    assert.equal((await pkgStore.getRecord(sha256))?.size, payload.length);
+    assert.deepEqual(await pkgStore.get(sha256), payload);
+    assert.equal(await pkgStore.delete(sha256), true);
+
+    // 4. Ledger checkpoint sink write (Object Lock) -> list
+    const ckpt = checkpointSinkFromEnv({ FACTORY_LEDGER_WORM_URI: 's3://bkt/ledger' }, undefined, cli)!;
+    await ckpt.write({ fromSeq: 1, toSeq: 2, prevHash: 'a'.repeat(64), hash: 'b'.repeat(64), rows: [] });
+    assert.deepEqual((await ckpt.list()).map((r) => [r.toSeq, r.hash]), [[2, 'b'.repeat(64)]]);
+
+    // 5. EventBridge sink
+    const bus = busSinkFromEnv({ FACTORY_EVENT_BUS: 'eventbridge:factory-bus' }, cli)!;
+    await bus.send([{ kind: 'run', timestamp: '2026-01-01T00:00:00Z', agentId: 'ada', runId: 'r1', state: 'DONE', trigger: 'api', actor: 'admin' }]);
+    assert.equal(publishedEvents.length, 1);
+
+    // 6. SQS queue poller
+    const runs: unknown[] = [];
+    const count = await pollQueueOnce(async (_agentId, opts) => (runs.push(opts.input), { status: 202 }), 'ada', 'https://q', cli);
+    assert.equal(count, 1);
+    assert.deepEqual(runs, [{ hello: 1 }]);
+    assert.deepEqual(sqsDeleted, ['rh-1']);
   });
 });

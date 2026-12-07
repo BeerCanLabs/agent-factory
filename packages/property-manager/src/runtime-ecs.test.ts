@@ -436,9 +436,16 @@ describe('defaultEcsCli (#726: AWS SDK, no `aws` subprocess)', () => {
     await assert.rejects(cli(['ecs', 'run-task', '--cluster', 'c']), /unable to assume the role/);
   });
 
-  it('refuses calls it does not serve instead of spawning anything', async () => {
+  it('refuses calls it does not serve instead of spawning anything, and times out hung ECS calls', async () => {
     const { cli } = sdk(() => ({}));
     await assert.rejects(cli(['ecs', 'list-tasks']), /unsupported AWS call/);
     await assert.rejects(cli(['s3', 'ls']), /unsupported AWS call/);
+
+    const { sent, cli: minimalCli } = sdk(() => ({}));
+    await minimalCli(['ecs', 'stop-task', '--cluster', 'c', '--task', 'arn:task/1']);
+    assert.deepEqual(sent[0].input, { cluster: 'c', task: 'arn:task/1' });
+
+    const hung = defaultEcsCli('us-east-1', { send: () => new Promise(() => {}) } as any, 10);
+    await assert.rejects(hung(['ecs', 'describe-tasks', '--cluster', 'c', '--tasks', 'a']), /timed out/);
   });
 });

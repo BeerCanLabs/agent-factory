@@ -62,11 +62,33 @@ function s3Uri(uri: string): { bucket: string; prefix: string } {
 }
 
 function cliError(op: string, err: unknown): Error {
-  const e = err as { name?: string; message?: string; $metadata?: { httpStatusCode?: number } };
+  const e = err as { name?: string; Code?: string; message?: string; $metadata?: { httpStatusCode?: number } };
+  const code = e?.name ?? e?.Code ?? 'Error';
   const status = e?.$metadata?.httpStatusCode;
-  const out = new Error(`An error occurred (${e?.name ?? 'Error'}) when calling the ${op} operation: ${e?.message ?? String(err)}${status ? ` (HTTP ${status})` : ''}`);
+  const out = new Error(`An error occurred (${code}) when calling the ${op} operation: ${e?.message ?? String(err)}${status ? ` (HTTP ${status})` : ''}`);
   (out as { cause?: unknown }).cause = err;
   return out;
+}
+
+/** Parse `--flag val` and boolean flags from `s3 sync` / `s3 rm`, rejecting unsupported options rather than ignoring them. */
+function parseS3Args(op: 'sync' | 'rm', args: string[], allowedBoolFlags: ReadonlySet<string>): { positionals: string[]; flags: Set<string> } {
+  const positionals: string[] = [];
+  const flags = new Set<string>();
+  for (let i = 2; i < args.length; i++) {
+    const a = args[i];
+    if (a === '--region') {
+      if (i + 1 >= args.length) throw new Error('missing --region');
+      i++;
+      continue;
+    }
+    if (a.startsWith('--')) {
+      if (!allowedBoolFlags.has(a)) throw new Error(`unsupported AWS call: s3 ${op} ${a}`);
+      flags.add(a);
+      continue;
+    }
+    positionals.push(a);
+  }
+  return { positionals, flags };
 }
 
 export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
@@ -79,16 +101,40 @@ export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
   const sqs = () => (sqsc ??= new SQSClient({ region, maxAttempts: 3 }));
   const events = () => (evc ??= new EventBridgeClient({ region, maxAttempts: 3 }));
 
-  async function send(client: SdkClient, op: string, command: unknown, extraMs = 0): Promise<any> {
+  async function withTimeout<T>(op: string, extraMs: number, fn: (abortSignal: AbortSignal) => Promise<T>): Promise<T> {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), timeoutMs + extraMs);
-    try {
-      return await client.send(command, { abortSignal: abort.signal });
-    } catch (err) {
-      throw cliError(op, err);
-    } finally {
-      clearTimeout(timer);
-    }
+    const limit = timeoutMs + extraMs;
+    return await new Promise<T>((resolvePromise, rejectPromise) => {
+      const timer = setTimeout(() => {
+        const timeoutErr = Object.assign(new Error(`${op} timed out after ${limit}ms`), { name: 'TimeoutError' });
+        abort.abort(timeoutErr);
+        rejectPromise(cliError(op, timeoutErr));
+      }, limit);
+      fn(abort.signal).then(
+        (value) => {
+          clearTimeout(timer);
+          resolvePromise(value);
+        },
+        (err) => {
+          clearTimeout(timer);
+          rejectPromise(cliError(op, err));
+        },
+      );
+    });
+  }
+
+  async function send(client: SdkClient, op: string, command: unknown, extraMs = 0): Promise<any> {
+    return withTimeout(op, extraMs, (abortSignal) => client.send(command, { abortSignal }));
+  }
+
+  async function getObjectBytes(bucket: string, key: string): Promise<{ meta: Record<string, unknown>; bytes: Uint8Array }> {
+    return withTimeout('GetObject', 0, async (abortSignal) => {
+      const res = await s3().send(new GetObjectCommand({ Bucket: bucket, Key: key }), { abortSignal });
+      if (!res.Body) throw new Error(`s3://${bucket}/${key}: empty response`);
+      const bytes: Uint8Array = await res.Body.transformToByteArray();
+      const { Body: _body, ...meta } = res;
+      return { meta, bytes };
+    });
   }
 
   async function listAll(bucket: string, prefix: string): Promise<string[]> {
@@ -105,6 +151,11 @@ export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
   async function s3api(op: string, args: string[]): Promise<string> {
     switch (op) {
       case 'put-object': {
+        const retainRaw = flag(args, '--object-lock-retain-until-date');
+        const retainDate = retainRaw !== undefined ? new Date(retainRaw) : undefined;
+        if (retainDate && Number.isNaN(retainDate.getTime())) {
+          throw new Error(`invalid --object-lock-retain-until-date: ${retainRaw}`);
+        }
         const out = await send(
           s3(),
           'PutObject',
@@ -116,7 +167,7 @@ export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
             ...(flag(args, '--checksum-algorithm') ? { ChecksumAlgorithm: flag(args, '--checksum-algorithm') as 'SHA256' } : {}),
             ...(flag(args, '--if-none-match') ? { IfNoneMatch: flag(args, '--if-none-match') } : {}),
             ...(flag(args, '--object-lock-mode') ? { ObjectLockMode: flag(args, '--object-lock-mode') as 'COMPLIANCE' } : {}),
-            ...(flag(args, '--object-lock-retain-until-date') ? { ObjectLockRetainUntilDate: new Date(flag(args, '--object-lock-retain-until-date')!) } : {}),
+            ...(retainDate ? { ObjectLockRetainUntilDate: retainDate } : {}),
           }),
         );
         return JSON.stringify(out);
@@ -125,12 +176,9 @@ export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
         // The CLI's trailing positional is the output file; it is written only when the object was read.
         const outFile = args[args.length - 1];
         if (args.length % 2 === 0 || outFile.startsWith('--')) throw new Error('get-object needs an output file');
-        const res = await send(s3(), 'GetObject', new GetObjectCommand({ Bucket: need(args, '--bucket'), Key: need(args, '--key') }));
-        if (!res.Body) throw new Error(`s3://${need(args, '--bucket')}/${need(args, '--key')}: empty response`);
-        const bytes: Uint8Array = await res.Body.transformToByteArray();
+        const { meta, bytes } = await getObjectBytes(need(args, '--bucket'), need(args, '--key'));
         mkdirSync(dirname(outFile), { recursive: true });
         writeFileSync(outFile, bytes);
-        const { Body: _body, ...meta } = res;
         return JSON.stringify(meta);
       }
       case 'head-object':
@@ -159,21 +207,25 @@ export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
 
   /** `s3 sync s3://bucket/prefix <dir>`: download every object under the prefix, in parallel, keeping relative paths. */
   async function s3Sync(args: string[]): Promise<string> {
-    const [src, dest] = [args[2], args[3]];
-    if (!src?.startsWith('s3://') || !dest || dest.startsWith('s3://')) throw new Error('unsupported AWS call: s3 sync (only s3:// to a local directory)');
+    const { positionals } = parseS3Args('sync', args, new Set(['--only-show-errors', '--no-progress']));
+    const [src, dest] = positionals;
+    if (positionals.length !== 2 || !src?.startsWith('s3://') || !dest || dest.startsWith('s3://')) {
+      throw new Error('unsupported AWS call: s3 sync (only s3:// to a local directory)');
+    }
     const { bucket, prefix } = s3Uri(src);
+    const syncPrefix = prefix && !prefix.endsWith('/') ? `${prefix}/` : prefix;
     const root = resolve(dest);
-    const keys = (await listAll(bucket, prefix)).filter((k) => !k.endsWith('/'));
+    const keys = (await listAll(bucket, syncPrefix)).filter((k) => !k.endsWith('/'));
     let next = 0;
     const worker = async () => {
       while (next < keys.length) {
         const key = keys[next++];
-        const target = resolve(join(root, key.slice(prefix.length)));
-        if (target !== root && !target.startsWith(root + sep)) throw new Error(`refusing to write outside ${root}: ${key}`);
-        const res = await send(s3(), 'GetObject', new GetObjectCommand({ Bucket: bucket, Key: key }));
-        if (!res.Body) throw new Error(`s3://${bucket}/${key}: empty response`);
+        const rel = key.slice(syncPrefix.length);
+        const target = resolve(join(root, rel));
+        if (!rel || !target.startsWith(root + sep)) throw new Error(`refusing to write outside ${root}: ${key}`);
+        const { bytes } = await getObjectBytes(bucket, key);
         mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, await res.Body.transformToByteArray());
+        writeFileSync(target, bytes);
       }
     };
     await Promise.all(Array.from({ length: Math.min(SYNC_CONCURRENCY, keys.length) }, worker));
@@ -182,8 +234,9 @@ export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
 
   /** `s3 rm s3://bucket/prefix --recursive`: delete every object (a delete marker on a versioned bucket). */
   async function s3Rm(args: string[]): Promise<string> {
-    if (!args.includes('--recursive')) throw new Error('unsupported AWS call: s3 rm without --recursive');
-    const { bucket, prefix } = s3Uri(args[2] ?? '');
+    const { positionals, flags } = parseS3Args('rm', args, new Set(['--recursive', '--only-show-errors', '--no-progress']));
+    if (!flags.has('--recursive')) throw new Error('unsupported AWS call: s3 rm without --recursive');
+    const { bucket, prefix } = s3Uri(positionals[0] ?? '');
     const keys = await listAll(bucket, prefix);
     for (let i = 0; i < keys.length; i += DELETE_BATCH) {
       const out = await send(
@@ -203,13 +256,18 @@ export function sdkAwsCli(opts: SdkAwsCliOptions = {}): AwsCli {
     if (service === 's3' && op === 'sync') return s3Sync(args);
     if (service === 's3' && op === 'rm') return s3Rm(args);
     if (service === 'sqs' && op === 'receive-message') {
-      const waitSeconds = Number(flag(args, '--wait-time-seconds') ?? 0);
+      const waitRaw = flag(args, '--wait-time-seconds');
+      const waitSeconds = waitRaw !== undefined ? Number(waitRaw) : 0;
+      if (!Number.isFinite(waitSeconds) || waitSeconds < 0) throw new Error(`invalid --wait-time-seconds: ${waitRaw}`);
+      const maxRaw = flag(args, '--max-number-of-messages');
+      const maxMessages = maxRaw !== undefined ? Number(maxRaw) : undefined;
+      if (maxMessages !== undefined && (!Number.isFinite(maxMessages) || maxMessages < 1)) throw new Error(`invalid --max-number-of-messages: ${maxRaw}`);
       const out = await send(
         sqs(),
         'ReceiveMessage',
         new ReceiveMessageCommand({
           QueueUrl: need(args, '--queue-url'),
-          ...(flag(args, '--max-number-of-messages') ? { MaxNumberOfMessages: Number(flag(args, '--max-number-of-messages')) } : {}),
+          ...(maxMessages !== undefined ? { MaxNumberOfMessages: maxMessages } : {}),
           ...(waitSeconds ? { WaitTimeSeconds: waitSeconds } : {}),
         }),
         waitSeconds * 1000,
