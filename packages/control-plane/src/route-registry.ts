@@ -1436,6 +1436,12 @@ const RunReplyBodySchema: JsonSchemaObject = jsonSchema.object({
   turnId: jsonSchema.string({ description: 'Associated turn ID' }),
 }, { required: ['content'] });
 
+const RunDmBodySchema: JsonSchemaObject = jsonSchema.object({
+  content: jsonSchema.string({ description: 'DM text for the verified caller or the agent owner' }),
+  surface: jsonSchema.string({ description: 'A surface that declares private_dm; omitted means the preferred DM surface' }),
+  to: jsonSchema.string({ description: 'Recipient actor: only the verified caller or the agent owner' }),
+}, { required: ['content'] });
+
 const RunRoleRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
   roles: jsonSchema.array(jsonSchema.string(), { description: 'Roles requested by run' }),
 }, { required: ['roles'] });
@@ -3404,6 +3410,28 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: RunReplyBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "run_post_dm",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/dm",
+    summary: "Send a private DM through a surface that declares private_dm (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunDmBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "run_get_dm_surfaces",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/dm-surfaces",
+    summary: "List the surfaces a person can be DMed on (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
   },
   {
     operationId: "run_get_agent_config",

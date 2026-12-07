@@ -128,3 +128,4 @@ export * from './operations.js';
 export * from './topology.js';
 export * from './ecs-env-budget.js';
 export * from './buzz-a2a.js';
+export * from './surface-capabilities.js';

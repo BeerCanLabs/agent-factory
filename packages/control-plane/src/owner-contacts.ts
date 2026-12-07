@@ -19,7 +19,7 @@ export type OwnerContact = {
 
 const DISCORD_ID = /^\d{15,32}$/;
 
-function aliasesFor(actor: string, principals?: PrincipalStore): string[] {
+export function aliasesFor(actor: string, principals?: PrincipalStore): string[] {
   const out = new Set<string>([actor]);
   const rec = principals?.get(actor);
   if (rec) {
