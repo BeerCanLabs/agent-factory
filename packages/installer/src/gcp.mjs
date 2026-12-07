@@ -74,10 +74,8 @@ export async function gcpTerraform(rec, moduleDir, { action, yes }) {
   const errs = p.validate(cfg);
   if (errs.length) throw new Error(`GCP deployment record invalid:\n  ${errs.join('\n  ')}`);
   p.preflight(cfg);
-  p.terraform(cfg, action, moduleDir, yes);
-  if (action !== 'apply') return [];
-  const out = exec('terraform', [`-chdir=${moduleDir}`, 'output', '-json', 'dns_records'], { allowFail: true });
-  try { return JSON.parse(out.out || '[]'); } catch { return []; }
+  const records = p.terraform(cfg, action, moduleDir, yes);
+  return action === 'apply' && Array.isArray(records) ? records : [];
 }
 
 /** Read-only post-install checks of the private-network design, as the adopter (gcloud). */
