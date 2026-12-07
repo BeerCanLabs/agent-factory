@@ -8,6 +8,7 @@ import * as gcp from '../../../landing-zones/gcp/installer/provider.mjs';
 
 const D = 'sha256:' + 'a'.repeat(64);
 const base = () => ({
+  id: 'acme-dev',
   cloud: 'gcp', environment: 'dev', base_domain: 'factory.example.com',
   gcp: { project_id: 'acme-factory-dev', region: 'us-central1' },
   ingress_cidrs: ['173.245.48.0/20'],
@@ -37,6 +38,10 @@ describe('GCP installer provider: deployment record rules', () => {
     const v = gcp.toTfvars(c);
     assert.equal(v.auth_hostname, 'login.acme.io'); assert.equal(v.console_hostname, 'garrison.acme.io'); assert.equal(v.dns_provider, 'cloud_dns'); assert.equal(v.enable_console, true); assert.deepEqual(v.extra_public_hostnames, []);
     assert.deepEqual(gcp.validate({ ...base(), hostnames: { auth: 'auth.acme.io', extra: ['ok.acme.io'] } }), []);
+    assert.deepEqual(gcp.validate({ ...base(), hostnames: { auth: 'a.acme.io', api: 'x.y.acme.io' } }), [], 'single-character labels are valid');
+    const { id, ...noId } = base();
+    assert.ok(gcp.validate(noId).some((e: string) => /deployment id/.test(e)), 'the deployment id is required when called as a library');
+    assert.equal(gcp.deploymentId({ ...noId, deployment_id: 'acme-gcp' }), 'acme-gcp');
     assert.ok(gcp.validate({ ...base(), hostnames: { extra: ['bad host'] } }).some((e: string) => /hostnames\.extra\[0\]/.test(e)));
     assert.ok(gcp.validate({ ...c, dns: { provider: 'cloud_dns' } }).some((e: string) => /managed_zone/.test(e)));
   });
