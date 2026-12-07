@@ -3575,6 +3575,16 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "run_get_buzz_dm_target",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/buzz-dm-target",
+    summary: "Resolve a run's verified caller or owner's linked Buzz pubkey (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "run_get_agent_config",
     method: "GET",
     pattern: "/api/v1/runs/:id/agent-config",

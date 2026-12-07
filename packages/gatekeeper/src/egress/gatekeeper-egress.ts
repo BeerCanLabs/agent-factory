@@ -209,6 +209,12 @@ export type ControlClient = {
   getRunModels?(req: { runId: string; runToken: string }): Promise<RunModelsInfo | undefined>;
   /** Run models switch (§6.9 M2, GAP-210, TSK-287). */
   setRunModels?(req: { runId: string; runToken: string; currentModel?: string; primaryModel?: string; secondaryModel?: string }): Promise<RunModelsInfo | undefined>;
+  /** #777: resolve an authorized run's target Buzz identity (caller or agent owner; never by arbitrary pubkey). */
+  buzzDmTarget?(req: {
+    runId: string;
+    runToken: string;
+    to?: string;
+  }): Promise<{ ok: true; actor: string; pubkey: string; npub: string } | { ok: false; status: number; error: string }>;
 };
 
 
@@ -636,6 +642,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const credCache = new Map<string, string>();
   /** Keymaster access tokens by agent × connection, until 60s before expiry. */
   const connCache = new Map<string, { token: string; expiresAtMs: number }>();
+  /** #777: resolved 1:1 Buzz DM channels cached by `(wsUrl, agentId, recipientPubkey)`. */
+  const buzzDmChannels = new Map<string, string>();
   const secretValues = new Set<string>();
   const billingSessions = billingSessionCache({
     now: opts.now,
@@ -2801,6 +2809,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           buzzExchange: opts.buzzExchange,
           maxA2aHops: opts.maxA2aHops,
           allowHttpSystems: opts.allowHttpSystems === true,
+          runToken: presentedToken(req),
+          control: opts.control,
+          dmChannels: buzzDmChannels,
+          secretValues,
           deny,
           ledger,
           send,

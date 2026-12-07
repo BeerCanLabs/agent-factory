@@ -187,6 +187,31 @@ const control: ControlClient = {
       return undefined;
     }
   },
+  async buzzDmTarget(req: { runId: string; runToken: string; to?: string }) {
+    try {
+      const qs = req.to ? `?to=${encodeURIComponent(req.to)}` : '';
+      const res = await fetch(`${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/buzz-dm-target${qs}`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${req.runToken}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (res.ok && typeof body.actor === 'string' && typeof body.pubkey === 'string' && typeof body.npub === 'string') {
+        return { ok: true as const, actor: body.actor, pubkey: body.pubkey, npub: body.npub };
+      }
+      return {
+        ok: false as const,
+        status: res.status,
+        error: typeof body.error === 'string' ? body.error : `control_plane_${res.status}`,
+      };
+    } catch (err) {
+      return {
+        ok: false as const,
+        status: 502,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
   async ledger(event) {
     try {
       const res = await call('POST', '/api/v1/ledger', event);
