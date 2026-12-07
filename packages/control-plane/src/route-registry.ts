@@ -439,6 +439,26 @@ const AgentBuildDetailResponseSchema: JsonSchemaObject = jsonSchema.object({
   lines: jsonSchema.array(RunLogLineSchema),
 }, { required: ['buildId', 'commit', 'startedAt', 'status', 'lines'] });
 
+const AgentIdentityStatusResponseSchema: JsonSchemaObject = jsonSchema.object({
+  identity: jsonSchema.string({ description: 'Cloud IAM role ARN or identity identifier' }),
+  exists: jsonSchema.boolean({ description: 'Whether the identity currently exists in the cloud provider' }),
+  boundaryAttached: jsonSchema.boolean({ description: 'Whether the expected permissions boundary is attached' }),
+  expectedPolicyMatches: jsonSchema.boolean({ description: 'Whether live inline/managed policies match the least-privilege factory policy' }),
+  directModelPolicies: jsonSchema.array(jsonSchema.string({ description: 'Direct model policy names still present' })),
+  detail: jsonSchema.string({ description: 'Human-readable drift details, if any' }),
+}, { required: ['identity', 'exists', 'boundaryAttached', 'expectedPolicyMatches'] });
+
+const AgentIdentityReconcileBodySchema: JsonSchemaObject = jsonSchema.object({
+  narrow: jsonSchema.boolean({ description: 'Narrow mind access to match the active task definition (default true)' }),
+});
+
+const AgentIdentityReconcileResponseSchema: JsonSchemaObject = jsonSchema.object({
+  role: jsonSchema.string({ description: 'Reconciled role or identity identifier' }),
+  outcome: jsonSchema.string({ enum: ['updated', 'no-role', 'mismatch', 'not-narrowed'], description: 'Reconciliation outcome' }),
+  revoked: jsonSchema.array(jsonSchema.string({ description: 'Revoked direct model policy names' })),
+  detail: jsonSchema.string({ description: 'Additional reconciliation note, if any' }),
+}, { required: ['outcome', 'revoked'] });
+
 const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Schedule identifier' }),
   agentId: jsonSchema.string({ description: 'Target agent ID' }),
@@ -4210,6 +4230,41 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     querySchema: RunLogsQuerySchema,
     responseSchema: AgentBuildDetailResponseSchema,
     statusCodes: [200, 404, 501, 502],
+  },
+  {
+    operationId: "get_agent_identity",
+    method: "GET",
+    pattern: "/api/v1/registry/agents/:id/identity",
+    summary: "Inspect an agent's cloud IAM identity",
+    description: "Returns provider-neutral identity existence, boundary attachment, and expected least-privilege policy match for the agent. Returns 501 when unsupported by the deploy provider.",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "get_agent_identity",
+    privilege: "agents.read",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+    }, { required: ["id"] }),
+    responseSchema: AgentIdentityStatusResponseSchema,
+    statusCodes: [200, 404, 501, 502],
+  },
+  {
+    operationId: "reconcile_agent_identity",
+    method: "POST",
+    pattern: "/api/v1/registry/agents/:id/identity/reconcile",
+    summary: "Reconcile an agent's cloud IAM identity drift",
+    description: "Reconciles the agent's cloud IAM role: revokes direct model grants, ensures the permissions boundary, narrows mind access when matched, and ledgers AGENT_IDENTITY_RECONCILED. Returns 501 when unsupported by the deploy provider.",
+    staff: "property-manager",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "reconcile_agent_identity",
+    privilege: "registry.deploy",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+    }, { required: ["id"] }),
+    requestBodySchema: AgentIdentityReconcileBodySchema,
+    responseSchema: AgentIdentityReconcileResponseSchema,
+    statusCodes: [200, 400, 404, 501, 502],
   },
   {
     operationId: "post_registry_agent_model",

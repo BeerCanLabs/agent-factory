@@ -120,6 +120,7 @@ import { backfillMissingSkillPackages, effectiveAgentSkillActionHolds, handleSki
 import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js';
 import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
+import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
@@ -6851,6 +6852,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
   }
 
   if (await handleAgentBuilds(state, req, res, path)) return;
+  if (await handleAgentIdentity(state, req, res, path)) return;
 
   const regAgentMatch = path.match(/^\/api\/v1\/registry\/agents\/([^/]+)$/);
   if (regAgentMatch && req.method === 'GET') {

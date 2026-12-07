@@ -231,6 +231,24 @@ export class BuildStatusUnavailableError extends Error {
   }
 }
 
+/** KPF F6 (#607): provider-neutral status of an agent's cloud IAM identity. */
+export type AgentIdentityStatus = {
+  identity: string;
+  exists: boolean;
+  boundaryAttached: boolean;
+  expectedPolicyMatches: boolean;
+  directModelPolicies?: string[];
+  detail?: string;
+};
+
+/** KPF F6 (#607): cloud identity inspection failed. Fixed code so an ARN never leaves this process. */
+export class IdentityStatusUnavailableError extends Error {
+  constructor() {
+    super('identity_unavailable');
+    this.name = 'IdentityStatusUnavailableError';
+  }
+}
+
 /**
  * Provider-specific infrastructure provisioning for the /deploy lifecycle.
  * The kernel dispatches through this interface; implementations live in
@@ -256,6 +274,8 @@ export type DeployProvider = {
   buildSkillsImage?(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[], opts?: BuildOptions): Promise<string>;
   /** Provision IAM / roles / service accounts for the agent. GAP-263: it reaches only `memoryPrefix`, which it must own. */
   provisionIdentity(agentId: string, secrets: string[], opts?: { memoryPrefix?: string }): Promise<{ identity: string; executionIdentity?: string }>;
+  /** KPF F6 (#607): optional cloud identity inspection. Absent means 501. Throws IdentityStatusUnavailableError on provider failure. */
+  readIdentity?(agentId: string, opts?: { memoryPrefix?: string }): Promise<AgentIdentityStatus>;
   /** GAP-263 start-up migration (identity-migration.ts). Optional: a provider without these has nothing to migrate. */
   reconcileIdentity?(
     agentId: string,
