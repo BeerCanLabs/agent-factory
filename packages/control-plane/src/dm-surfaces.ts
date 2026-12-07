@@ -164,30 +164,64 @@ async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.S
       const actor = resolveDmRecipient(state, run, to);
       return json(res, 200, { actor, surfaces: registry.reachableFor(state, actor).map((a) => ({ surface: a.id, private_dm: true })) }), true;
     }
-    const body = (await readJson(req)) as { surface?: unknown; content?: unknown; to?: unknown };
+    const body = (await readJson(req)) as { surface?: unknown; content?: unknown; to?: unknown; handoffRetry?: unknown };
     if (typeof body.content !== 'string' || !body.content.trim() || body.content.length > DM_CONTENT_MAX) {
       return refused(res, 400, `content must be a non-empty string of at most ${DM_CONTENT_MAX} characters`);
     }
-    const actor = resolveDmRecipient(state, run, body.to);
-    let adapter: DmSurfaceAdapter | undefined;
-    if (body.surface !== undefined && body.surface !== null && body.surface !== '') {
-      if (typeof body.surface !== 'string') throw new DmError('surface_not_private');
-      adapter = registry.get(body.surface);
-      // Not declared, or declared false: refused, whatever the surface is.
-      if (!adapter || adapter.capabilities?.private_dm !== true || typeof adapter.deliverDm !== 'function') throw new DmError('surface_not_private');
-      if (!adapter.reachable(state, actor)) throw new DmError('surface_not_linked');
-    } else {
-      const reachable = registry.reachableFor(state, actor);
-      const preferred = state.preferredDmOf?.(actor);
-      adapter = reachable.find((a) => a.id === preferred) ?? reachable[0];
-      if (!adapter) throw new DmError('no_dm_surface');
+    const isHandoffRetry = body.handoffRetry === true;
+    let attemptedSurface = typeof body.surface === 'string' && body.surface.trim() ? body.surface.trim() : undefined;
+    try {
+      const actor = resolveDmRecipient(state, run, body.to);
+      let adapter: DmSurfaceAdapter | undefined;
+      if (body.surface !== undefined && body.surface !== null && body.surface !== '') {
+        if (typeof body.surface !== 'string') throw new DmError('surface_not_private');
+        adapter = registry.get(body.surface);
+        // Not declared, or declared false: refused, whatever the surface is.
+        if (!adapter || adapter.capabilities?.private_dm !== true || typeof adapter.deliverDm !== 'function') throw new DmError('surface_not_private');
+        if (!adapter.reachable(state, actor)) throw new DmError('surface_not_linked');
+      } else {
+        const preferred = state.preferredDmOf?.(actor);
+        if (typeof preferred === 'string' && preferred.trim()) {
+          const prefId = preferred.trim();
+          attemptedSurface ??= prefId;
+          const pref = registry.get(prefId);
+          // #772 AC4: when a preferred surface is set, do not silently fall back to another channel if unreachable/unprivate.
+          if (!pref || pref.capabilities?.private_dm !== true || typeof pref.deliverDm !== 'function') throw new DmError('surface_not_private');
+          if (!pref.reachable(state, actor)) throw new DmError('surface_not_linked');
+          adapter = pref;
+        } else {
+          adapter = registry.reachableFor(state, actor)[0];
+          if (!adapter) throw new DmError('no_dm_surface');
+        }
+      }
+      attemptedSurface = adapter.id;
+      const participants = adapter.conversationOf?.(actor, run.agentId, { state });
+      if (participants && !isStrictlyPrivate(participants, actor, run.agentId)) throw new DmError('conversation_not_private', 409);
+      const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
+      try {
+        await adapter.deliverDm!(actor, run.agentId, content, { state, runId: run.runId, ...(footnote ? { footnote } : {}) });
+      } catch (deliverErr) {
+        if (deliverErr instanceof DmError) throw deliverErr;
+        throw new DmError('dm_failed', 502);
+      }
+      state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, ...(run.trigger ? { trigger: run.trigger } : {}), type: 'action', action: 'DM_SENT', actor: `run:${run.agentId}:${run.runId}`, surface: adapter.id });
+      return json(res, 200, { ok: true, delivered: adapter.id }), true;
+    } catch (innerErr) {
+      if (innerErr instanceof DmError && isHandoffRetry) {
+        state.ledger.append({
+          timestamp: new Date().toISOString(),
+          agentId: run.agentId,
+          runId: run.runId,
+          ...(run.trigger ? { trigger: run.trigger } : {}),
+          type: 'action',
+          action: 'PA_DM_HANDOFF_FAILED',
+          actor: `run:${run.agentId}:${run.runId}`,
+          surface: attemptedSurface ?? 'none',
+          reason: innerErr.code,
+        });
+      }
+      throw innerErr;
     }
-    const participants = adapter.conversationOf?.(actor, run.agentId, { state });
-    if (participants && !isStrictlyPrivate(participants, actor, run.agentId)) throw new DmError('conversation_not_private', 409);
-    const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
-    await adapter.deliverDm!(actor, run.agentId, content, { state, runId: run.runId, ...(footnote ? { footnote } : {}) });
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, ...(run.trigger ? { trigger: run.trigger } : {}), type: 'action', action: 'DM_SENT', actor: `run:${run.agentId}:${run.runId}`, surface: adapter.id });
-    return json(res, 200, { ok: true, delivered: adapter.id }), true;
   } catch (err) {
     if (err instanceof DmError) return refused(res, err.status, err.code);
     throw err;

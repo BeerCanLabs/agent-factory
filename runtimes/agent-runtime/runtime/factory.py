@@ -180,7 +180,7 @@ class Factory:
         )
         return out if isinstance(out, dict) else {}
 
-    def send_dm(self, content: str, surface: str | None = None, to: str | None = None) -> dict:
+    def send_dm(self, content: str, surface: str | None = None, to: str | None = None, handoff_retry: bool = False) -> dict:
         """DM the run's verified caller (or the agent's owner) through the factory (#783). The factory picks the surface when none
         is named (the person's preferred DM), refuses any surface that does not declare `private_dm`, and records DM_SENT."""
         body: dict[str, Any] = {"content": content}
@@ -188,6 +188,8 @@ class Factory:
             body["surface"] = surface
         if to:
             body["to"] = to
+        if handoff_retry:
+            body["handoffRetry"] = True
         out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/dm", body, timeout=60)
         return out if isinstance(out, dict) else {}
 

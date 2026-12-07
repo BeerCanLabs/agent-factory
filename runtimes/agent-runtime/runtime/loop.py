@@ -247,6 +247,34 @@ PA_GROUP_PRIVACY_NOTE = (
     "withheld for this room. If someone asks for withheld protected information, say briefly that it stays "
     "private and ask them to message you in your 1:1 DM."
 )
+PA_GROUP_PRIMARY_HANDOFF_NOTE = (
+    "Because you are speaking with your primary person, if their request needs any withheld protected data or "
+    "private memory (and is not already covered by an owner-approved room exception above), call "
+    "handoff_protected_to_dm with the private question (or only the withheld part of a mixed request), answer "
+    "any public or room-allowed part in the group, and include the short DM status note returned by "
+    "handoff_protected_to_dm. Do not call handoff_protected_to_dm for parts already allowed in this room."
+)
+HANDOFF_TOOL_NAME = "handoff_protected_to_dm"
+DM_FAILURE_NOTE = "I couldn't reach your DM; message me directly."
+HANDOFF_TOOL_SPEC = {
+    "name": HANDOFF_TOOL_NAME,
+    "description": (
+        "Answer a personal request that requires protected data (mail, calendar, files, health, finances, "
+        "contacts, standing facts, or private conversations) privately via the primary person's preferred DM "
+        "channel. Call this only for the withheld private portion; it runs in a direct 1:1 context, sends the "
+        "full answer by DM, and returns only a short group-safe status note."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": "The withheld private question or sub-request to answer via DM.",
+            },
+        },
+        "required": ["question"],
+    },
+}
 CHANNEL_NAMES = {"discord": "Discord", "buzz": "Buzz"}
 CONTINUITY_PURPOSE_BUILT = "I keep this conversation only while this session is running; a later conversation, on any channel, starts fresh."
 CONTINUITY_PER_PERSON = "I keep your conversations by person, so you can continue them on {channels}."
@@ -284,6 +312,7 @@ def system_prompt(
     channels: object = None,
     allow_group_facts: bool = False,
     group_exception_note: str = "",
+    primary_group_handoff: bool = False,
 ) -> str:
     caller = caller_of(payload)
     speaking = format_verified_caller(caller)
@@ -304,13 +333,15 @@ def system_prompt(
             pa_archetype = False
     facts_blocked = is_helper_payload(payload) or (group_turn and pa_archetype and not allow_group_facts)
     facts_note = "" if facts_blocked else format_facts(facts)
-    # AM2 (#769/#771): the audience is the factory's. A group turn is one other people can read; a PA group turn adds the privacy rule.
+    # AM2 (#769/#771/#772): the audience is the factory's. A group turn is one other people can read; a PA group turn adds privacy and primary DM handoff rules.
     if group_turn:
         group_parts = [GROUP_AUDIENCE_NOTE]
         if pa_archetype:
             group_parts.append(PA_GROUP_PRIVACY_NOTE)
             if group_exception_note:
                 group_parts.append(group_exception_note)
+            if primary_group_handoff:
+                group_parts.append(PA_GROUP_PRIMARY_HANDOFF_NOTE)
         group_note = "\n\n" + " ".join(group_parts)
     else:
         group_note = ""
@@ -441,6 +472,208 @@ def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
         mind.adopt_aliases(who, aliases)
 
 
+def _is_primary_caller(factory: Factory, payload: dict) -> bool:
+    """True only when the verified caller on this turn is the agent's owner/primary person."""
+    caller = caller_of(payload)
+    actor = caller.get("actor")
+    if not isinstance(actor, str):
+        return False
+    clean = actor.strip().lower()
+    if not clean or clean in ("system", "unlinked"):
+        return False
+    if caller.get("isOwner") is True:
+        return True
+    return clean in {a.lower() for a in owner_aliases(getattr(factory, "owners", None) or [])}
+
+
+def _dm_channel_label(surface: str) -> str:
+    clean = surface.strip()
+    if not clean:
+        return "your DM"
+    return CHANNEL_NAMES.get(clean.lower(), clean)
+
+
+def _exec_standard_tool(
+    factory: Factory,
+    payload: dict,
+    mind: Mind,
+    tools: dict[str, Tool],
+    memory_tools: dict,
+    name: str,
+    raw_args: str,
+    who: str,
+    gate: dict | None,
+    classifications: list[dict],
+    used: list[str],
+    *,
+    handoff_ok: bool = False,
+) -> str:
+    """Execute one memory or skill tool with group-privacy and error-logging checks."""
+    is_pa_group = gate is not None
+    if name in memory_tools:
+        if is_pa_group:
+            log_tool_error(f"memory/{name}", "reported: protected_in_group")
+            detail = (
+                "Private conversation recall cannot be used in a group conversation. "
+                "Call handoff_protected_to_dm to answer this privately via DM."
+                if handoff_ok
+                else "Private conversation recall cannot be used in a group conversation."
+            )
+            return protected_group_refusal(detail)
+        used.append(name)
+        try:
+            out = str(memory_tools[name](json.loads(raw_args or "{}"), who))
+            tag = mind.classify_tool(name)
+            if tag:
+                classifications.append(tag)
+            return out
+        except Exception as err:
+            log_tool_error(f"memory/{name}", f"{type(err).__name__}: {err}")
+            return f"error: {err}"
+    if name in tools:
+        reply_to = payload.get("replyTo")
+        tool_ctx = {
+            "caller": caller_of(payload),
+            "turnId": payload.get("turnId"),
+            "roles": getattr(factory, "roles", None),
+            "result_classifications": classifications,
+            **({"replyTo": reply_to} if isinstance(reply_to, dict) else {}),
+            **({"group_privacy": gate} if gate is not None else {}),
+        }
+        out = run_tool(tools[name], raw_args or "", tool_ctx)
+        if '"protected_in_group"' in out:
+            if handoff_ok:
+                return protected_group_refusal(
+                    "Protected data cannot be shared in a group conversation. "
+                    "Call handoff_protected_to_dm to answer this privately via DM."
+                )
+        else:
+            used.append(name)
+        return out
+    log_tool_error(name[:64] or "(unnamed)", "the model called a tool that is not loaded")
+    return f"error: no tool named {name}"
+
+
+def _answer_privately(
+    factory: Factory,
+    soul: str,
+    mind: Mind,
+    tools: dict[str, Tool],
+    payload: dict,
+    question: str,
+) -> tuple[dict, str, list[str], list[dict]]:
+    """Evaluate a withheld question in a separate 1:1 direct context for the primary caller (#772 AC2)."""
+    who = who_of(payload)
+    direct_payload: dict = {
+        "caller": {**caller_of(payload), "channel": "dm"},
+        "audience": {"kind": "direct", "channel": "dm"},
+        "message": question,
+        **({"turnId": payload["turnId"]} if payload.get("turnId") is not None else {}),
+    }
+    history, banner = mind.history(who, direct_payload)
+    tz_name = getattr(factory, "timezone", None)
+    priv_system = system_prompt(
+        soul,
+        direct_payload,
+        "",
+        tz_name if isinstance(tz_name, str) else None,
+        getattr(factory, "facts", None),
+        getattr(factory, "memory_config", None),
+        getattr(factory, "channels", None),
+    ) + (f"\n\n{banner}" if banner else "")
+    priv_messages: list[dict] = [{"role": "system", "content": priv_system}, *history, {"role": "user", "content": question}]
+    relay_ok = caller_of(direct_payload).get("relationship") == "family"
+    priv_specs = [t.spec() for t in tools.values() if relay_ok or t.name != RELAY_TOOL_SPEC["name"]]
+    for spec, _ in mind.tools():
+        priv_specs.append(spec)
+    memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
+    priv_reply = ""
+    priv_used: list[str] = []
+    priv_classifications: list[dict] = []
+    for _ in range(MAX_ROUNDS):
+        answer = factory.complete(priv_messages, priv_specs or None)
+        calls = answer.get("tool_calls") or []
+        if not calls:
+            priv_reply = str(answer.get("content") or "")
+            break
+        priv_messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
+        for call in calls:
+            fn = call.get("function") or {}
+            out = _exec_standard_tool(
+                factory,
+                direct_payload,
+                mind,
+                tools,
+                memory_tools,
+                str(fn.get("name", "")),
+                fn.get("arguments") or "",
+                who,
+                None,
+                priv_classifications,
+                priv_used,
+            )
+            priv_messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
+    else:
+        priv_reply = "I could not finish that within the steps I am allowed."
+    dm_reply = strip_tools_used(priv_reply).strip()
+    if not dm_reply or episodic.is_silent_reply(dm_reply):
+        dm_reply = "I checked your request, but there was nothing to report."
+    return direct_payload, dm_reply[:32000], priv_used, priv_classifications
+
+
+def _handoff_protected_to_dm(
+    factory: Factory,
+    soul: str,
+    mind: Mind,
+    tools: dict[str, Tool],
+    payload: dict,
+    question: str,
+    classifications: list[dict],
+) -> tuple[str, dict]:
+    """Answer privately, send via Factory.send_dm (retrying once on failure), and record privately on success (#772)."""
+    who = who_of(payload)
+    direct_payload, dm_reply, priv_used, priv_classes = _answer_privately(factory, soul, mind, tools, payload, question)
+    classifications.extend(priv_classes)
+    delivered: dict | None = None
+    last_err: Exception | None = None
+    attempts = 0
+    for attempt in range(2):
+        attempts = attempt + 1
+        try:
+            delivered = factory.send_dm(dm_reply, handoff_retry=(attempt > 0))
+            last_err = None
+            break
+        except Exception as err:
+            last_err = err
+    if last_err is None and isinstance(delivered, dict):
+        surface = str(delivered.get("delivered") or "dm").strip() or "dm"
+        label = _dm_channel_label(surface)
+        dm_remembered = f"{dm_reply}\n\n{tools_used_note(priv_used)}" if priv_used else dm_reply
+        mind.remember(who, direct_payload, question, dm_remembered, surface=surface, channel_id=None)
+        note = f"I'll DM you the details on {label}."
+        entry = {"ok": True, "surface": surface, "attempts": attempts, "_note": note, "_label": label}
+        return json.dumps({"ok": True, "surface": surface, "note": note}), entry
+
+    err_code = "dm_failed"
+    status_code = None
+    if isinstance(last_err, FactoryError):
+        status_code = last_err.status
+        if isinstance(last_err.body, dict) and isinstance(last_err.body.get("error"), str):
+            err_code = last_err.body["error"]
+        else:
+            err_code = f"http_{last_err.status}"
+    elif last_err is not None:
+        err_code = type(last_err).__name__
+    log_tool_error(f"runtime/{HANDOFF_TOOL_NAME}", f"reported: {err_code}")
+    entry = {
+        "ok": False,
+        "error": str(err_code)[:64],
+        **({"status": status_code} if status_code is not None else {}),
+        "attempts": attempts,
+    }
+    return json.dumps({"ok": False, "error": entry["error"], "note": DM_FAILURE_NOTE}), entry
+
+
 def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payload: dict) -> str:
     who = who_of(payload)
     _adopt_aliases_for(factory, mind, who)
@@ -449,6 +682,12 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     memory_dir = getattr(factory, "memory_dir", None)
     gate = _group_privacy_gate(factory, mind, payload)
     is_pa_group = gate is not None
+    handoff_ok = (
+        is_pa_group
+        and _is_primary_caller(factory, payload)
+        and not is_helper_payload(payload)
+        and payload.get("factoryKind") != "smoke"
+    )
     # #771 AC1/AC6: never surface owner pending relay notes or private fast_path sessions/exports in a group room.
     pending = "" if is_pa_group else (pending_note(who, memory_dir, owners) if memory_dir else "")
     fast = None if (is_scheduled_payload(payload) or is_pa_group) else mind.fast_path(who, user_text)
@@ -480,6 +719,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         getattr(factory, "channels", None),
         allow_group_facts=allow_group_facts,
         group_exception_note=" ".join(exc_parts),
+        primary_group_handoff=handoff_ok,
     ) + (f"\n\n{banner}" if banner else "")
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
     # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
@@ -493,10 +733,13 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     if not is_pa_group:
         for spec, _ in mind.tools():
             specs.append(spec)
+    elif handoff_ok:
+        specs.append({"type": "function", "function": HANDOFF_TOOL_SPEC})
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
     reply = ""
     used: list[str] = []
     classifications: list[dict] = []
+    turn_handoffs: list[dict] = []
     for _ in range(MAX_ROUNDS):
         answer = factory.complete(messages, specs or None)
         calls = answer.get("tool_calls") or []
@@ -507,41 +750,54 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         for call in calls:
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))
-            if name in memory_tools:
-                if is_pa_group:
-                    log_tool_error(f"memory/{name}", "reported: protected_in_group")
-                    out = protected_group_refusal("Private conversation recall cannot be used in a group conversation.")
+            raw_args = fn.get("arguments") or ""
+            if name == HANDOFF_TOOL_NAME:
+                if not handoff_ok:
+                    log_tool_error(f"runtime/{HANDOFF_TOOL_NAME}", "reported: protected_in_group")
+                    out = protected_group_refusal("Private DM handoff is only available for the agent's primary person.")
                 else:
-                    used.append(name)
                     try:
-                        out = str(memory_tools[name](json.loads(fn.get("arguments") or "{}"), who))
-                        tag = mind.classify_tool(name)
-                        if tag:
-                            classifications.append(tag)
+                        parsed = json.loads(raw_args) if raw_args else {}
                     except Exception as err:
-                        log_tool_error(f"memory/{name}", f"{type(err).__name__}: {err}")
-                        out = f"error: {err}"
-            elif name in tools:
-                reply_to = payload.get("replyTo")
-                tool_ctx = {
-                    "caller": caller_of(payload),
-                    "turnId": payload.get("turnId"),
-                    "roles": getattr(factory, "roles", None),
-                    "result_classifications": classifications,
-                    **({"replyTo": reply_to} if isinstance(reply_to, dict) else {}),
-                    **({"group_privacy": gate} if gate is not None else {}),
-                }
-                out = run_tool(tools[name], fn.get("arguments") or "", tool_ctx)
-                if '"protected_in_group"' not in out:
-                    used.append(name)
+                        log_tool_error(f"runtime/{HANDOFF_TOOL_NAME}", f"{type(err).__name__}: {err}")
+                        parsed = None
+                    if not isinstance(parsed, dict):
+                        out = "error: arguments must be an object"
+                    else:
+                        q_raw = parsed.get("question")
+                        question = q_raw.strip()[:MAX_USER_CHARS] if isinstance(q_raw, str) and q_raw.strip() else user_text
+                        out, entry = _handoff_protected_to_dm(factory, soul, mind, tools, payload, question, classifications)
+                        turn_handoffs.append(entry)
+                        if not isinstance(getattr(factory, "dm_handoffs", None), list):
+                            factory.dm_handoffs = []
+                        factory.dm_handoffs.append({k: v for k, v in entry.items() if not k.startswith("_")})
             else:
-                log_tool_error(name[:64] or "(unnamed)", "the model called a tool that is not loaded")
-                out = f"error: no tool named {name}"
+                out = _exec_standard_tool(
+                    factory,
+                    payload,
+                    mind,
+                    tools,
+                    memory_tools,
+                    name,
+                    raw_args,
+                    who,
+                    gate,
+                    classifications,
+                    used,
+                    handoff_ok=handoff_ok,
+                )
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
     else:
         reply = "I could not finish that within the steps I am allowed."
     factory.last_classifications = classifications
     reply = strip_tools_used(reply)
+    if any(not h.get("ok") for h in turn_handoffs):
+        if not used and not any(h.get("ok") for h in turn_handoffs):
+            reply = DM_FAILURE_NOTE
+        elif DM_FAILURE_NOTE not in reply:
+            reply = f"{reply}\n\n{DM_FAILURE_NOTE}".strip()
+    elif turn_handoffs and not used and not reply.strip():
+        reply = turn_handoffs[-1].get("_note") or ""
     remembered = reply
     if used and reply.strip() and not episodic.is_silent_reply(reply):
         remembered = f"{reply}\n\n{tools_used_note(used)}"
@@ -674,7 +930,7 @@ def main(factory: Factory | None = None) -> int:
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
-    reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed}
+    reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed} | {HANDOFF_TOOL_NAME}
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved, archetype=mind.archetype)
     tools = {t.name: t for t in [*loaded, *relayed]}
     for p in problems:
@@ -735,6 +991,9 @@ def main(factory: Factory | None = None) -> int:
     wakes = getattr(factory, "wakes", None)
     if isinstance(wakes, list) and wakes:
         output["wakes"] = wakes[:50]  # every hand-off this run tried, started or refused, is in the result
+    dm_handoffs = getattr(factory, "dm_handoffs", None)
+    if isinstance(dm_handoffs, list) and dm_handoffs:
+        output["dmHandoffs"] = dm_handoffs[:50]  # #772 AC4: every DM handoff attempt (never DM content) is reported in the run result
     legacy = getattr(mind, "legacy", None)
     if isinstance(legacy, dict) and legacy.get("status") not in (None, "none"):
         output["legacyMemory"] = legacy  # #552: an import, or a failure to import, is in the run's result, never silent

@@ -62,6 +62,10 @@ class SendDm(unittest.TestCase):
         self.factory.send_dm("hello")
         self.assertEqual(_Handler.seen[0][3], {"content": "hello"})
 
+    def test_handoff_retry_marks_the_request_for_audit(self):
+        self.factory.send_dm("hello", handoff_retry=True)
+        self.assertEqual(_Handler.seen[0][3], {"content": "hello", "handoffRetry": True})
+
     def test_a_refusal_is_a_factory_error_with_the_reason(self):
         with self.assertRaises(FactoryError) as caught:
             self.factory.send_dm("hello", surface="nope")

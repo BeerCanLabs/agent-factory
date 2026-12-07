@@ -245,4 +245,61 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
     assert.ok(!JSON.stringify(discordCalls.slice(before)).includes('super-secret-value-123'));
     assert.equal((await dm({ surface: 'discord', content: '   ' })).status, 400);
   });
+
+  it('#772 AC4/AC8: unreachable preferredDmOf fails rather than falling back, and failed handoffRetry records PA_DM_HANDOFF_FAILED with no content', async () => {
+    const beforeFailures = state.ledger.query({ agent: 'ada' }).filter((x) => x.action === 'PA_DM_HANDOFF_FAILED').length;
+
+    // 1. Unreachable preferred surface (e.g. discord unlinked while fake-sms is reachable) must refuse surface_not_linked and log PA_DM_HANDOFF_FAILED on retry.
+    state.identityLinks!.unlink('discord', OPERATOR_DISCORD);
+    state.preferredDmOf = () => 'discord';
+    try {
+      const first = await dm({ content: 'secret calendar details for retry 1' });
+      assert.equal(first.status, 400);
+      assert.equal(first.body.error, 'surface_not_linked');
+      assert.equal(
+        state.ledger.query({ agent: 'ada' }).filter((x) => x.action === 'PA_DM_HANDOFF_FAILED').length,
+        beforeFailures,
+        'first attempt does not record PA_DM_HANDOFF_FAILED yet',
+      );
+      const retry = await dm({ content: 'secret calendar details for retry 2', handoffRetry: true });
+      assert.equal(retry.status, 400);
+      assert.equal(retry.body.error, 'surface_not_linked');
+    } finally {
+      state.preferredDmOf = undefined;
+      state.identityLinks!.link('discord', OPERATOR_DISCORD, 'token:operator', 'admin', { name: 'Operator' });
+    }
+
+    // 2. Non-private shared room on retry (AC8) -> 409 conversation_not_private + PA_DM_HANDOFF_FAILED.
+    const nonPrivateRetry = await dm({ surface: 'shared-room', content: 'private details not for shared room', handoffRetry: true });
+    assert.equal(nonPrivateRetry.status, 409);
+    assert.equal(nonPrivateRetry.body.error, 'conversation_not_private');
+
+    // 3. Adapter delivery throws -> 502 dm_failed + PA_DM_HANDOFF_FAILED.
+    state.dmSurfaces!.register({
+      id: 'flaky-dm',
+      capabilities: { private_dm: true },
+      reachable: () => true,
+      deliverDm: async () => {
+        throw new Error('upstream down');
+      },
+    });
+    const deliveryErrRetry = await dm({ surface: 'flaky-dm', content: 'do not log me anywhere', handoffRetry: true });
+    assert.equal(deliveryErrRetry.status, 502);
+    assert.equal(deliveryErrRetry.body.error, 'dm_failed');
+
+    const failureRows = state.ledger.query({ agent: 'ada' }).filter((x) => x.action === 'PA_DM_HANDOFF_FAILED');
+    assert.equal(failureRows.length, beforeFailures + 3);
+    assert.deepEqual(
+      failureRows.slice(beforeFailures).map((r) => ({ surface: r.surface, reason: r.reason })),
+      [
+        { surface: 'discord', reason: 'surface_not_linked' },
+        { surface: 'shared-room', reason: 'conversation_not_private' },
+        { surface: 'flaky-dm', reason: 'dm_failed' },
+      ],
+    );
+    const dumped = JSON.stringify(failureRows);
+    assert.ok(!dumped.includes('secret calendar details'));
+    assert.ok(!dumped.includes('private details'));
+    assert.ok(!dumped.includes('do not log me'));
+  });
 });
