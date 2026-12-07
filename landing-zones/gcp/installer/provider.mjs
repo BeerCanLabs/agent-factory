@@ -50,6 +50,10 @@ export function validate(cfg) {
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.project_id ?? '')) errs.push('gcp.project_id must be a valid 6-30 char project id');
   if (g.create_project && !/^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$/.test(g.billing_account ?? '')) errs.push('gcp.billing_account is required to create a project');
   if (!cfg.base_domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cfg.base_domain)) errs.push('base_domain is required');
+  for (const [k, h] of Object.entries(cfg.hostnames ?? {})) {
+    if (h && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) errs.push(`hostnames.${k} is not a valid hostname`);
+  }
+  if (cfg.dns?.provider === 'cloud_dns' && !cfg.dns.managed_zone) errs.push('dns.managed_zone is required when dns.provider is cloud_dns');
   const mode = cfg.egress_mode ?? 'dual_homed';
   if (!EGRESS_MODES.includes(mode)) errs.push(`egress_mode must be one of ${EGRESS_MODES.join(', ')}`);
   if (mode === 'none' && cfg.acknowledge_no_egress !== true) errs.push('egress_mode "none" requires acknowledge_no_egress: true (agents and gatekeeper-egress get no internet)');
@@ -88,6 +92,15 @@ export function toTfvars(cfg) {
     zone_suffix: g.zone_suffix ?? 'a',
     environment: cfg.environment ?? 'dev',
     base_domain: cfg.base_domain,
+    // Hostnames come only from the config store (installer proposes auth./api./factory.<base>; adopter may rename).
+    auth_hostname: cfg.hostnames?.auth ?? '',
+    api_hostname: cfg.hostnames?.api ?? '',
+    console_hostname: cfg.hostnames?.console ?? '',
+    enable_console: Boolean(cfg.hostnames?.console),
+    extra_public_hostnames: cfg.hostnames?.extra ?? [],
+    dns_provider: cfg.dns?.provider === 'cloud_dns' ? 'cloud_dns' : 'external',
+    dns_managed_zone: cfg.dns?.managed_zone ?? '',
+    dns_project_id: cfg.dns?.project_id ?? '',
     egress_mode: cfg.egress_mode ?? 'dual_homed',
     acknowledge_no_egress: cfg.acknowledge_no_egress === true,
     ingress_cidrs: cfg.ingress_cidrs,

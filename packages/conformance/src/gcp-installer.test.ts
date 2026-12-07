@@ -31,6 +31,13 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.ok(gcp.validate({ ...base(), secrets: { discord_bot_token: 'abc123' } }).some((e: string) => /secret value/.test(e)));
     assert.deepEqual(gcp.validate({ ...base(), secrets: { discord_bot_token: 'sm://x' } }), []);
   });
+  it('hostnames and DNS mode come only from the config record', () => {
+    const c = { ...base(), hostnames: { auth: 'login.acme.io', api: 'api.acme.io', console: 'garrison.acme.io' }, dns: { provider: 'cloud_dns', managed_zone: 'acme-io' } };
+    assert.deepEqual(gcp.validate(c), []);
+    const v = gcp.toTfvars(c);
+    assert.equal(v.auth_hostname, 'login.acme.io'); assert.equal(v.console_hostname, 'garrison.acme.io'); assert.equal(v.dns_provider, 'cloud_dns'); assert.equal(v.enable_console, true); assert.deepEqual(v.extra_public_hostnames, []);
+    assert.ok(gcp.validate({ ...c, dns: { provider: 'cloud_dns' } }).some((e: string) => /managed_zone/.test(e)));
+  });
   it('deploys the mirrored copy of each release image by the same digest', () => {
     assert.equal(gcp.toTfvars(base()).control_plane_image, `us-central1-docker.pkg.dev/acme-factory-dev/factory-dev-platform/control-plane@${D}`);
   });
