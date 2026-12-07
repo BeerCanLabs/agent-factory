@@ -280,6 +280,7 @@ export const PLATFORM_TOOL_PACKAGES: Record<string, PlatformRole> = {
   conformance: 'conformance-suite',
   console: 'operator-ui',
   overworld: 'operator-ui',
+  'release-feed': 'operator-ui',
 };
 
 /**

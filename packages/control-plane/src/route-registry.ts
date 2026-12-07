@@ -265,7 +265,12 @@ export const ROUTE_EXCEPTIONS = {
   'oauth-token': {
     id: 'oauth-token',
     protection: 'oauth-token-pkce',
-    rationale: 'OAuth 2.1 token endpoint with PKCE verification and refresh token rotation (RFC 6749, RFC 7636, TSK-339). The first-party console BFF (#597) exchanges and refreshes here and does not return either token to the browser.',
+    rationale: 'OAuth 2.1 token endpoint with PKCE verification, refresh token rotation, and the RFC 8628 device_code grant (RFC 6749, RFC 7636, TSK-339). The first-party console BFF (#597) exchanges and refreshes here and does not return either token to the browser.',
+  },
+  'oauth-device-authorization': {
+    id: 'oauth-device-authorization',
+    protection: 'oauth-token-pkce',
+    rationale: 'RFC 8628 device authorization for a registered public client. Unauthenticated like the token endpoint, rate-limited per IP, and device and user codes are stored only as hashes (D-4).',
   },
   'oauth-revoke': {
     id: 'oauth-revoke',
@@ -399,6 +404,16 @@ const RunRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Target agent ID' }),
   state: jsonSchema.string({ description: 'Run state' }),
 });
+
+const RunLogLineSchema: JsonSchemaObject = jsonSchema.object({
+  ts: jsonSchema.string({ description: 'ISO-8601 timestamp' }),
+  message: jsonSchema.string({ description: 'Line text; secrets become [REDACTED]' }),
+}, { required: ['ts', 'message'] });
+
+const RunLogsResponseSchema: JsonSchemaObject = jsonSchema.object({
+  lines: jsonSchema.array(RunLogLineSchema),
+  nextCursor: jsonSchema.string({ description: 'Next page, if any' }),
+}, { required: ['lines'] });
 
 const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Schedule identifier' }),
@@ -1399,8 +1414,8 @@ const OAuthConsentDecisionBodySchema: JsonSchemaObject = jsonSchema.object({
 
 const OAuthTokenBodySchema: JsonSchemaObject = jsonSchema.object({
   grant_type: jsonSchema.string({
-    description: 'OAuth grant type. token-exchange is accepted only from a private host and is omitted from public AS metadata.',
-    enum: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:token-exchange'],
+    description: 'device_code is RFC 8628. token-exchange is private-host only.',
+    enum: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:device_code', 'urn:ietf:params:oauth:grant-type:token-exchange'],
   }),
   code: jsonSchema.string({ description: 'Authorization code (for authorization_code grant)' }),
   client_id: jsonSchema.string({ description: 'OAuth client identifier' }),
@@ -1415,7 +1430,14 @@ const OAuthTokenBodySchema: JsonSchemaObject = jsonSchema.object({
     enum: ['urn:beercanlabs:params:aws:sts-get-caller-identity'],
   }),
   resource: jsonSchema.string({ description: 'RFC 8707 resource. Required for token-exchange; a canonical api or mcp audience.' }),
+  device_code: jsonSchema.string({ description: 'RFC 8628 device code (for the device_code grant)' }),
 }, { required: ['grant_type'] });
+
+const DeviceAuthorizationBodySchema: JsonSchemaObject = jsonSchema.object({
+  client_id: jsonSchema.string({ description: 'Registered public OAuth client identifier' }),
+  scope: jsonSchema.string({ description: 'Space-delimited OAuth scopes' }),
+  resource: jsonSchema.string({ description: 'RFC 8707 resource indicator (factory api or mcp audience)' }),
+}, { required: ['client_id'] });
 
 const OAuthRevokeBodySchema: JsonSchemaObject = jsonSchema.object({
   token: jsonSchema.string({ description: 'Token to revoke (access token or refresh token)' }),
@@ -1500,6 +1522,11 @@ const RunsQuerySchema: JsonSchemaObject = jsonSchema.object({
   active: jsonSchema.boolean({ description: 'Filter only active (non-terminal) runs' }),
   limit: jsonSchema.integer({ description: 'Max runs to return (1-1000)', minimum: 1, maximum: 1000 }),
   offset: jsonSchema.integer({ description: 'Pagination offset', minimum: 0 }),
+});
+
+const RunLogsQuerySchema: JsonSchemaObject = jsonSchema.object({
+  limit: jsonSchema.integer({ description: 'Max lines. Default 200, cap 1000.', minimum: 1, maximum: 1000, default: 200 }),
+  cursor: jsonSchema.string({ description: 'Page cursor' }),
 });
 
 const AuthzCheckQuerySchema: JsonSchemaObject = jsonSchema.object({
@@ -1804,7 +1831,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/token",
     summary: "OAuth 2.1 token endpoint",
-    description: "OAuth 2.1 authorization_code and refresh_token exchange. The first-party console BFF (#597) calls this server-side and keeps both tokens off the browser. On a private host, also RFC 8693 token-exchange (FACTORY_WORKLOAD_IDENTITIES), which is not an MCP tool and is not in public metadata.",
+    description: "OAuth 2.1 authorization_code, refresh_token, and RFC 8628 device_code exchange. The first-party console BFF (#597) calls this server-side and keeps both tokens off the browser. On a private host, also RFC 8693 token-exchange (FACTORY_WORKLOAD_IDENTITIES), which is not an MCP tool and is not in public metadata.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-token",
@@ -1817,11 +1844,37 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/auth/oauth/token",
     summary: "OAuth 2.1 token endpoint (API alias)",
-    description: "OAuth 2.1 token endpoint alias, including private-network workload-identity token-exchange. Not an MCP tool.",
+    description: "Alias: RFC 8628 device_code and private-host token-exchange. Not an MCP tool.",
     staff: "gatekeeper",
     mcpExposure: "internal",
     exception: "oauth-token",
     requestBodySchema: OAuthTokenBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "start_device_authorization",
+    method: "POST",
+    pattern: "/device_authorization",
+    summary: "Start a device authorization grant",
+    description: "RFC 8628 device authorization. Returns a device code and an 8-character user code. Codes are stored only as hashes.",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    exception: "oauth-device-authorization",
+    requestBodySchema: DeviceAuthorizationBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "start_device_authorization_api",
+    method: "POST",
+    pattern: "/api/v1/auth/oauth/device_authorization",
+    summary: "Start a device authorization grant (API alias)",
+    description: "RFC 8628 device authorization alias of POST /device_authorization",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    exception: "oauth-device-authorization",
+    requestBodySchema: DeviceAuthorizationBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },
@@ -3233,6 +3286,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     inCoreToolset: true,
     privilege: "runs.read",
     responseSchema: RunRecordResponseSchema,
+  },
+  {
+    operationId: "get_run_logs",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/logs",
+    summary: "Read one run's container logs",
+    description: "Oldest-first container lines. limit defaults to 200 and caps at 1000. 501 logs_unsupported, 502 logs_unavailable (no ARN). Secrets and run tokens become [REDACTED].",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "runs",
+    mcpToolName: "get_run_logs",
+    privilege: "runs.read",
+    querySchema: RunLogsQuerySchema,
+    responseSchema: RunLogsResponseSchema,
+    statusCodes: [200, 404, 501, 502],
   },
   {
     operationId: "cancel_run",

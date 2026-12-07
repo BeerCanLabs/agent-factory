@@ -1,0 +1,12 @@
+{
+  "name": "@beercanlabs/factory-release-feed",
+  "version": "0.1.0",
+  "description": "Signed release feed for the factory CLI and any future windowed app: feed format, channel/compatibility selection, and minisign (Ed25519) signature verification. Zero dependencies.",
+  "type": "module",
+  "main": "src/index.mjs",
+  "types": "src/index.d.ts",
+  "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.mjs" } },
+  "files": ["src"],
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}

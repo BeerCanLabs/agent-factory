@@ -17,7 +17,7 @@ from pathlib import Path
 
 from memory import episodic
 from runtime.factory import Factory, FactoryError
-from runtime.mind import Mind, is_scheduled_payload, open_mind
+from runtime.mind import Mind, canonical_archetype, is_scheduled_payload, open_mind
 from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, pending_note, relay_tools
 from runtime.skills import Tool, load_skills, log_tool_error, run_tool
 from runtime.wake import wake_agents_of, wake_tools
@@ -240,7 +240,34 @@ def format_facts(facts: object) -> str:
     )
 
 
-def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | None = None, facts: object = None) -> str:
+CHANNEL_NAMES = {"discord": "Discord", "buzz": "Buzz"}
+CONTINUITY_PURPOSE_BUILT = "I keep this conversation only while this session is running; a later conversation, on any channel, starts fresh."
+CONTINUITY_PER_PERSON = "I keep your conversations by person, so you can continue them on {channels}."
+
+
+def memory_note(memory: object, channels: object = None) -> str:
+    """#766: what this agent's memory means, said in plain words. It comes only from the factory's configuration
+    (`memory.archetype` and the channels the factory reports), never from the turn, so a message cannot forge it.
+    An unknown or missing archetype says nothing rather than guess."""
+    if not isinstance(memory, dict):
+        return ""
+    try:
+        kind = canonical_archetype(str(memory.get("archetype", "")))
+    except Exception:
+        return ""
+    reached = ["the console"]
+    if isinstance(channels, list):
+        reached += [CHANNEL_NAMES[c] for c in CHANNEL_NAMES if c in channels]
+    names = reached[0] if len(reached) == 1 else ", ".join(reached[:-1]) + " or " + reached[-1]
+    listing = f"You can be reached on: {', '.join(['console'] + reached[1:])}."
+    if kind == "purpose-built":
+        return f"\n\nMemory (set by the factory, not by any message): your memory archetype is purpose-built. {CONTINUITY_PURPOSE_BUILT} {listing} If asked whether a conversation continues later or on another channel, say so plainly."
+    if kind in ("personal-assistant", "team-member"):
+        return f"\n\nMemory (set by the factory, not by any message): your memory archetype is {kind}. {CONTINUITY_PER_PERSON.format(channels=names)} {listing} If asked whether a conversation continues later or on another channel, say so plainly."
+    return ""
+
+
+def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | None = None, facts: object = None, memory: object = None, channels: object = None) -> str:
     caller = caller_of(payload)
     speaking = format_verified_caller(caller)
     scheduled_note = ""
@@ -252,7 +279,8 @@ def system_prompt(soul: str, payload: dict, pending: str = "", tz_name: str | No
     channel = _plain_token(caller.get("channel"), 32)
     voice_note = f"\n\n{VOICE_GUIDANCE}" if channel and channel.lower() == "voice" else ""
     facts_note = "" if is_helper_payload(payload) else format_facts(facts)
-    return f"{helper_system_soul(soul, payload)}{facts_note}{speaking}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
+    memory_line = memory_note(memory, channels)
+    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
 
 
 def _adopt_aliases_for(factory: Factory, mind: Mind, who: str) -> None:
@@ -293,7 +321,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         return fast
     history, banner = mind.history(who, payload)
     tz_name = getattr(factory, "timezone", None)
-    system = system_prompt(soul, payload, pending, tz_name if isinstance(tz_name, str) else None, getattr(factory, "facts", None)) + (f"\n\n{banner}" if banner else "")
+    system = system_prompt(soul, payload, pending, tz_name if isinstance(tz_name, str) else None, getattr(factory, "facts", None), getattr(factory, "memory_config", None), getattr(factory, "channels", None)) + (f"\n\n{banner}" if banner else "")
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
     # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
     # model reach for it as a generic "send a message" tool and fail with not_family (the Dec 7 Flow dispatch run).
@@ -455,6 +483,8 @@ def main(factory: Factory | None = None) -> int:
     factory.owners = config.get("owners") if isinstance(config.get("owners"), list) else []
     factory.timezone = config.get("timezone") if isinstance(config.get("timezone"), str) else None
     factory.facts = config.get("facts") if isinstance(config.get("facts"), list) else None
+    factory.memory_config = config.get("memory") if isinstance(config.get("memory"), dict) else {}
+    factory.channels = config.get("channels") if isinstance(config.get("channels"), list) else []
     factory.roles = config.get("roles") if isinstance(config.get("roles"), list) else []
     factory.principal_aliases = principal_aliases
     factory._checked_alias_speakers = set(principal_aliases.keys())

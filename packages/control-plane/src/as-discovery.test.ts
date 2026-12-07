@@ -6,6 +6,7 @@ import { loadAsKeySet } from '@beercanlabs/factory-auth';
 import {
   EPHEMERAL_AS_KEY_WARNING,
   allowedIssuerOrigins,
+  DEVICE_AUTHORIZATION_GRANT,
   buildAsMetadata,
   logAsKeyStartupNotice,
   resolveAsIssuer,
@@ -44,7 +45,9 @@ describe('resolveAsIssuer and AS metadata (front-door Phase 1 Slice 1)', () => {
     assert.equal(meta.issuer, 'https://auth.example.com');
     assert.equal(meta.jwks_uri, 'https://auth.example.com/jwks');
     assert.equal(meta.authorization_endpoint, 'https://auth.example.com/authorize');
+    assert.equal(meta.device_authorization_endpoint, 'https://auth.example.com/device_authorization');
     assert.equal(meta.token_endpoint, 'https://auth.example.com/token');
+    assert.deepEqual(meta.grant_types_supported, ['authorization_code', 'refresh_token', DEVICE_AUTHORIZATION_GRANT]);
     assert.deepEqual(meta.id_token_signing_alg_values_supported, ['ES256']);
     assert.deepEqual(meta.subject_types_supported, ['public']);
     assert.deepEqual(meta.code_challenge_methods_supported, ['S256']);
