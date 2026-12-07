@@ -39,8 +39,37 @@ class _Handler(BaseHTTPRequestHandler):
             return self._answer(200, {"ok": True, "delivered": "buzz", "channelId": "dm-chan-1", "eventId": "e" * 64, "created": True})
         self._answer(200, {"ok": True, "delivered": body.get("surface") or "discord"})
 
+    def do_PUT(self):
+        size = int(self.headers.get("content-length") or 0)
+        body = json.loads(self.rfile.read(size) or b"{}")
+        self.seen.append(("PUT", self.path, self.headers.get("authorization"), body))
+        if body.get("surface") == "matrix":
+            return self._answer(400, {"error": "surface_not_private", "available": ["discord", "console", "fake-sms"]})
+        self._answer(
+            200,
+            {
+                "ok": True,
+                "actor": "user:dale",
+                "stored": {"surface": body.get("surface"), "setAt": "2026-12-07T00:00:00Z", "setVia": "console"},
+                "default": "discord",
+                "effective": body.get("surface"),
+                "available": ["discord", "buzz", "console", "fake-sms"],
+            },
+        )
+
     def do_GET(self):
         self.seen.append(("GET", self.path, self.headers.get("authorization"), None))
+        if "/preferred-dm" in self.path:
+            return self._answer(
+                200,
+                {
+                    "actor": "user:dale",
+                    "stored": None,
+                    "default": "discord",
+                    "effective": "discord",
+                    "available": ["discord", "console"],
+                },
+            )
         self._answer(200, {"surfaces": [{"surface": "discord", "private_dm": True}, {"surface": "fake-sms", "private_dm": True}]})
 
     def log_message(self, *args):
@@ -156,6 +185,33 @@ class SendBuzzDm(unittest.TestCase):
         with self.assertRaises(FactoryError) as caught:
             bare.send_buzz_dm("hello")
         self.assertEqual(caught.exception.status, 0)
+
+
+class PreferredDm(unittest.TestCase):
+    def setUp(self):
+        _Handler.seen = []
+        self.server = HTTPServer(("127.0.0.1", 0), _Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.factory = Factory({"FACTORY_URL": f"http://127.0.0.1:{self.server.server_port}", "FACTORY_RUN_ID": "run 1", "FACTORY_RUN_TOKEN": "tok"})
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def test_get_and_set_preferred_dm_routes(self):
+        got = self.factory.get_preferred_dm()
+        self.assertEqual(got["default"], "discord")
+        self.assertIsNone(got["stored"])
+        self.assertEqual(_Handler.seen[0][:3], ("GET", "/api/v1/runs/run%201/preferred-dm", "Bearer tok"))
+
+        saved = self.factory.set_preferred_dm("fake-sms")
+        self.assertEqual(saved["stored"]["surface"], "fake-sms")
+        self.assertEqual(_Handler.seen[1], ("PUT", "/api/v1/runs/run%201/preferred-dm", "Bearer tok", {"surface": "fake-sms"}))
+
+        with self.assertRaises(FactoryError) as caught:
+            self.factory.set_preferred_dm("matrix")
+        self.assertEqual(caught.exception.status, 400)
+        self.assertEqual(caught.exception.body["error"], "surface_not_private")
 
 
 if __name__ == "__main__":

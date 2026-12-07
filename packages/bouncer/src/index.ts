@@ -49,6 +49,7 @@ export type {
   CreatePrincipalInput,
   GcsDocBackendOptions,
   IdpBinding,
+  PreferredDm,
   PrincipalRecord,
   PrincipalsDoc,
   RecordSignInInput,
