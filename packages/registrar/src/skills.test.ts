@@ -535,5 +535,15 @@ describe('who may adopt what (SK1, SK3)', () => {
         false,
       );
     });
+
+    it('surfaces declared dataClass and dataCategory on SkillSummary (#770)', () => {
+      const r = new SkillRegistry();
+      r.save(record('1.0.0', { id: 'gmail', manifest: { ...record('1.0.0').manifest, id: 'gmail', dataClass: 'protected', dataCategory: 'mail' } }));
+      r.save(record('1.0.0', { id: 'tavily-search', manifest: { ...record('1.0.0').manifest, id: 'tavily-search', dataClass: 'public' } }));
+      assert.equal(summarizeSkill(r, 'gmail')?.dataClass, 'protected');
+      assert.equal(summarizeSkill(r, 'gmail')?.dataCategory, 'mail');
+      assert.equal(summarizeSkill(r, 'tavily-search')?.dataClass, 'public');
+      assert.equal(summarizeSkill(r, 'tavily-search')?.dataCategory, undefined);
+    });
   });
 });
