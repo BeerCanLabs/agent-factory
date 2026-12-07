@@ -763,6 +763,30 @@ class TestSkills(Base):
         self.wake(PA, [turn("do it")], model)
         self.assertEqual(seen["tool"], "error: no tool named rm_rf")
 
+    def test_skill_tool_receives_factory_reply_to_in_context(self):
+        body = (
+            "import json\n"
+            "def tools():\n"
+            "    return [{'name': 'echo_surface', 'description': 'echo', 'parameters': {},\n"
+            "             'handler': lambda args, ctx: json.dumps(ctx.get('replyTo'))}]\n"
+        )
+        self.write_skill(sid="surface-skill", body=body)
+        cfg = {**PA, "skills": [{"id": "surface-skill", "version": "1.0.0"}]}
+        seen = {}
+        calls = {"n": 0}
+
+        def model(messages, tools):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "echo_surface", "arguments": "{}"}}]}
+            seen["tool"] = json.loads([m for m in messages if m["role"] == "tool"][0]["content"])
+            return {"role": "assistant", "content": "done"}
+
+        buzz_reply = {"channel": "buzz", "channelId": "ops", "threadId": "thr-1"}
+        code, _, _ = self.wake(cfg, [turn("bind here", reply=buzz_reply)], model)
+        self.assertEqual(code, 0)
+        self.assertEqual(seen["tool"], buzz_reply)
+
     def test_smoke_turn_hello_world_makes_model_call_and_opens_no_notebook(self):
         # With TeamMember archetype, no project notebook is created
         cfg_tm = {"soul": "Pip", "memory": {"archetype": "team-member"}, "skills": [], "warmDownSeconds": 60}
