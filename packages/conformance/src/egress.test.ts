@@ -99,11 +99,29 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
       }
     }
   });
-  it('Cloud NAT covers only the services subnetwork, never the agents subnetwork (GCP)', () => {
+  it('GCP: no Cloud NAT except an egress_mode = "nat" NAT scoped to the gatekeeper-egress subnet only', () => {
     const gcpNet = read('landing-zones/gcp/network.tf');
-    assert.match(gcpNet, /source_subnetwork_ip_ranges_to_nat\s*=\s*"LIST_OF_SUBNETWORKS"/);
-    assert.match(gcpNet, /name\s*=\s*google_compute_subnetwork\.services\.id/);
-    assert.doesNotMatch(gcpNet, /name\s*=\s*google_compute_subnetwork\.agents\.id/);
+    const nats = gcpNet.match(/resource "google_compute_router_nat" "\w+" \{[\s\S]*?\n\}/g) ?? [];
+    assert.equal(nats.length, 1, 'exactly one Cloud NAT resource');
+    assert.match(nats[0], /count\s*=\s*var\.egress_mode == "nat"/);
+    assert.match(nats[0], /source_subnetwork_ip_ranges_to_nat\s*=\s*"LIST_OF_SUBNETWORKS"/);
+    assert.match(nats[0], /name\s*=\s*google_compute_subnetwork\.egress\.id/);
+    assert.doesNotMatch(nats[0], /google_compute_subnetwork\.(agents|services)\.id/);
+  });
+  it('GCP: agents are denied all egress except Private Google Access and gatekeeper-egress', () => {
+    const gcpNet = read('landing-zones/gcp/network.tf');
+    assert.match(gcpNet, /target_tags\s*=\s*\["factory-agent"\]\s*destination_ranges\s*=\s*\["0\.0\.0\.0\/0"\]\s*deny \{ protocol = "all" \}/);
+    assert.match(read('landing-zones/gcp/cloud_run.tf'), /subnetwork = google_compute_subnetwork\.agents\.id\s*tags\s*=\s*\["factory-agent"\]/);
+  });
+  it('GCP: gatekeeper-egress is dual-homed by default (edge VPC NIC), and egress_mode none needs an acknowledgement', () => {
+    const vars = read('landing-zones/gcp/variables.tf');
+    assert.match(vars, /variable "egress_mode" \{[\s\S]*?default\s*=\s*"dual_homed"/);
+    const eg = read('landing-zones/gcp/egress.tf');
+    assert.match(eg, /subnetwork = google_compute_subnetwork\.edge\[0\]\.id/);
+    assert.match(eg, /var\.egress_mode != "none" \|\| var\.acknowledge_no_egress/);
+    // Only the edge NIC may carry an access_config (external IP).
+    assert.equal((eg.match(/access_config/g) ?? []).length, 1);
+    assert.doesNotMatch(read('landing-zones/gcp/cloud_run.tf'), /resource "google_cloud_run_v2_service" "gatekeeper_egress"/);
   });
 });
 

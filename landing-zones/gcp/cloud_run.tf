@@ -11,6 +11,9 @@ locals {
   # Map of static agent IDs to their Cloud Run Job names (passed to FACTORY_CLOUDRUN_JOBS)
   agent_job_map  = join(",", [for id, _ in var.agents : "${id}:${local.name}-ag-${id}"])
   secrets_prefix = "${local.name}-"
+  # Cloud Run's deterministic URL (https://<service>-<project-number>.<region>.run.app). The control plane forwards
+  # api./api/v1/hooks/* to gatekeeper-ingress by this URL; computing it avoids a cp <-> ingress dependency cycle.
+  gatekeeper_ingress_url = "https://${local.name}-dm-${data.google_project.current.number}.${var.region}.run.app"
 }
 
 # ---- control plane -----------------------------------------------------------
@@ -19,7 +22,7 @@ resource "google_cloud_run_v2_service" "control_plane" {
   name     = "${local.name}-cp"
   location = var.region
   # A1: only the Cloud Armor-protected Load Balancer and internal VPC services may reach the control plane
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_AND_CLOUD_LOAD_BALANCING"
+  ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
 
   template {
     service_account       = google_service_account.control_plane.email
@@ -134,11 +137,22 @@ resource "google_cloud_run_v2_service" "control_plane" {
       }
       env {
         name  = "FACTORY_PUBLIC_BASE_URL"
-        value = var.factory_domain != "" ? "https://${var.factory_domain}" : ""
+        value = local.api_hostname != "" ? "https://${local.api_hostname}" : ""
+      }
+      env {
+        # Control plane answers only these Host headers; anything else gets 404 (defense in depth behind the LB 404).
+        name  = "FACTORY_ALLOWED_HOSTS"
+        value = join(",", compact(local.lb_hosts))
+      }
+      env {
+        # Webhook wake path: gatekeeper-ingress is internal only; third-party hooks arrive at api./api/v1/hooks/* and
+        # the control plane forwards them here (raw body + signature headers; gatekeeper-ingress verifies).
+        name  = "GATEKEEPER_INGRESS_URL"
+        value = local.gatekeeper_ingress_url
       }
       env {
         name  = "FACTORY_GATEKEEPER_EGRESS_URL"
-        value = google_cloud_run_v2_service.gatekeeper_egress[0].uri
+        value = local.gw_url
       }
       env {
         name  = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS"
@@ -331,7 +345,7 @@ resource "google_cloud_run_v2_service" "console" {
   count    = local.images_ready && var.console_image != "" ? 1 : 0
   name     = "${local.name}-console"
   location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_AND_CLOUD_LOAD_BALANCING"
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
 
   template {
     service_account = google_service_account.console.email
@@ -376,123 +390,6 @@ resource "google_cloud_run_v2_service_iam_member" "console_public_lb" {
   member   = "allUsers"
 }
 
-# ---- gatekeeper-egress -------------------------------------------------------
-resource "google_cloud_run_v2_service" "gatekeeper_egress" {
-  count    = local.images_ready ? 1 : 0
-  name     = "${local.name}-gw"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
-
-  template {
-    service_account = google_service_account.gatekeeper_egress.email
-
-    scaling {
-      min_instance_count = 1
-      max_instance_count = 5
-    }
-
-    vpc_access {
-      network_interfaces {
-        network    = google_compute_network.factory.id
-        subnetwork = google_compute_subnetwork.services.id
-      }
-      egress = "ALL_TRAFFIC"
-    }
-
-    containers {
-      image = var.gatekeeper_egress_image
-
-      ports {
-        container_port = 8081
-      }
-
-      resources {
-        limits = {
-          cpu    = "1000m"
-          memory = "512Mi"
-        }
-      }
-
-      env {
-        name  = "PORT"
-        value = "8081"
-      }
-      env {
-        name  = "FACTORY_GCP_PROJECT"
-        value = var.project_id
-      }
-      env {
-        name  = "FACTORY_GCP_REGION"
-        value = var.region
-      }
-      env {
-        name  = "FACTORY_SECRETS_GCP_PROJECT"
-        value = var.project_id
-      }
-      env {
-        name  = "FACTORY_SECRETS_GCP_PREFIX"
-        value = local.secrets_prefix
-      }
-      env {
-        name  = "FACTORY_GATEKEEPER_EGRESS_ROUTES"
-        value = var.gatekeeper_egress_routes
-      }
-      env {
-        name  = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS"
-        value = join(",", var.provider_secret_names)
-      }
-      env {
-        name  = "FACTORY_MODEL_CATALOG"
-        value = var.model_catalog
-      }
-      env {
-        name  = "FACTORY_DEFAULT_MODEL"
-        value = var.default_model
-      }
-      env {
-        name  = "FACTORY_PRICES"
-        value = var.gatekeeper_egress_prices
-      }
-      env {
-        name  = "FACTORY_TRACE_PROMPTS"
-        value = var.trace_prompts ? "on" : "off"
-      }
-      env {
-        name  = "FACTORY_TRACE_DIR"
-        value = "/tmp/traces"
-      }
-
-      env {
-        name = "FACTORY_GATEKEEPER_EGRESS_TOKEN"
-        value_source {
-          secret_key_ref {
-            secret  = "${local.secrets_prefix}FACTORY_GATEKEEPER_EGRESS_TOKEN"
-            version = "latest"
-          }
-        }
-      }
-      env {
-        name = "FACTORY_RUN_TOKEN_KEY"
-        value_source {
-          secret_key_ref {
-            secret  = "${local.secrets_prefix}FACTORY_RUN_TOKEN_KEY"
-            version = "latest"
-          }
-        }
-      }
-    }
-  }
-}
-
-resource "google_cloud_run_v2_service_iam_member" "gatekeeper_egress_internal" {
-  count    = local.images_ready ? 1 : 0
-  project  = var.project_id
-  location = var.region
-  name     = google_cloud_run_v2_service.gatekeeper_egress[0].name
-  role     = "roles/run.invoker"
-  member   = "allUsers"
-}
-
 # ---- gatekeeper-ingress ------------------------------------------------------
 resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
   count    = local.images_ready ? 1 : 0
@@ -513,7 +410,7 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
         network    = google_compute_network.factory.id
         subnetwork = google_compute_subnetwork.services.id
       }
-      egress = "ALL_TRAFFIC"
+      egress = "PRIVATE_RANGES_ONLY"
     }
 
     containers {
@@ -590,6 +487,7 @@ resource "google_cloud_run_v2_job" "agents" {
         network_interfaces {
           network    = google_compute_network.factory.id
           subnetwork = google_compute_subnetwork.agents.id
+          tags       = ["factory-agent"]
         }
         egress = "ALL_TRAFFIC"
       }
@@ -658,10 +556,6 @@ output "console_url" {
   description = "Console Cloud Run service URL"
 }
 
-output "gatekeeper_egress_url" {
-  value       = local.images_ready ? google_cloud_run_v2_service.gatekeeper_egress[0].uri : ""
-  description = "gatekeeper-egress Cloud Run service URL"
-}
 
 output "gatekeeper_ingress_url" {
   value       = local.images_ready ? google_cloud_run_v2_service.gatekeeper_ingress[0].uri : ""
