@@ -183,6 +183,20 @@ export type PurgeComputeResult = {
   deletedImageTags: string[];
 };
 
+/** One container log line. `ts` is ISO-8601. `message` is the line as the provider returned it, before redaction. */
+export type RunLogLine = { ts: string; message: string };
+
+/** A page of container logs, oldest first. `nextCursor` is set only when another page remains. */
+export type RunLogPage = { lines: RunLogLine[]; nextCursor?: string };
+
+/** GAP-320: cloud log read failed. The message is a fixed code so an ARN never leaves this process. */
+export class RunLogsUnavailableError extends Error {
+  constructor() {
+    super('logs_unavailable');
+    this.name = 'RunLogsUnavailableError';
+  }
+}
+
 /**
  * Provider-specific infrastructure provisioning for the /deploy lifecycle.
  * The kernel dispatches through this interface; implementations live in
@@ -226,4 +240,6 @@ export type DeployProvider = {
   provisionHelperCompute?(computeId: string, imageUri: string): Promise<void>;
   /** TSK-341 (GAP-250): teardown cloud resources (IAM roles, ECS task definitions, ECR image tags) on agent purge. */
   purgeCompute?(agentId: string): Promise<PurgeComputeResult>;
+  /** GAP-320: optional log read. Absent means 501. Throws RunLogsUnavailableError on a denied read. Lines are oldest first. */
+  readRunLogs?(agentId: string, taskHandle: string, opts: { cursor?: string; limit: number }): Promise<RunLogPage>;
 };

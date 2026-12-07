@@ -117,6 +117,7 @@ The control plane is the only ingress point to the factory kernel. Routes expect
 | POST | `/api/v1/agents/:id/runs` (alias `/wake`) | operator | start a run: **202** + run; body `{input?, callbackUrl?}`; 412 on missing secrets; 409 if paused/isolated |
 | POST | `/api/v1/agents/:id/pause\|resume\|isolate` | operator | kill-switch |
 | GET | `/api/v1/runs`, `/api/v1/runs/:runId` | viewer | run status |
+| GET | `/api/v1/runs/:runId/logs` | viewer | container log lines for one run (`limit` default 200, cap 1000, `cursor`). 404 `no_logs` when the run never started. 501 `logs_unsupported` when the provider cannot read logs. 502 `logs_unavailable` when the cloud read is denied, with no ARN in the body. MCP `get_run_logs`. |
 | POST | `/api/v1/runs/:runId/cancel` | operator | stop a run |
 | GET | `/api/v1/runs/:runId/input` | run token | agent fetches its input |
 | GET | `/api/v1/runs/:runId/agent-config` | run token | the run's own configuration (soul, memory, skills). A helper/subagent run (`<template>.helper.<hash>`) is served its helper template's configuration. |

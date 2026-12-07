@@ -431,6 +431,25 @@ export function json(res: http.ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
+/** GAP-320: limit defaults to 200 and caps at 1000. */
+export function runLogLimit(raw: string | null): number {
+  if (raw === null || raw.trim() === '') return 200;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) return 200;
+  return Math.min(n, 1000);
+}
+
+/** CL6: replace a bound secret or run token (length >= 8) with [REDACTED]. */
+export function redactRunLog(message: string, secrets: Iterable<string>): string {
+  const list = [...secrets].filter((s) => typeof s === 'string' && s.length >= 8).sort((a, b) => b.length - a.length);
+  let out = message;
+  for (const secret of list) {
+    if (!out.includes(secret)) continue;
+    out = out.split(secret).join('[REDACTED]');
+  }
+  return out;
+}
+
 /** Agent-visible speak-as caller: the enrolled person, with no onBehalfOf or key roles. */
 export function leanDeliveredCaller(caller: AuthenticatedCaller | undefined): { actor: string; verified: true; channel: string; via: string; assurance: string; mode: 'call' | 'errand'; name?: string; relationship?: 'owner' | 'family' | 'child'; isOwner?: boolean; agentRoles?: string[] } | undefined {
   if (!caller?.verified || !caller.via || !caller.channel || !caller.assurance || (caller.mode !== 'call' && caller.mode !== 'errand')) return undefined;
@@ -4879,6 +4898,46 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
     const run = state.runs.get(runGet[1]);
     json(res, run ? 200 : 404, run ?? { error: 'not_found' });
+    return;
+  }
+
+  const runLogs = path.match(/^\/api\/v1\/runs\/([^/]+)\/logs$/);
+  if (runLogs && req.method === 'GET') {
+    // Same runs.read gate as get_run, before the lookup, so an unsigned caller gets 401.
+    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const run = state.runs.get(runLogs[1]);
+    if (!run) {
+      json(res, 404, { error: 'not_found' });
+      return;
+    }
+    if (!run.taskHandle) {
+      json(res, 404, { error: 'no_logs' });
+      return;
+    }
+    const reader = state.deployProvider?.readRunLogs;
+    if (!reader) {
+      json(res, 501, { error: 'logs_unsupported' });
+      return;
+    }
+    const url = new URL(req.url ?? '/', 'http://factory.local');
+    const limit = runLogLimit(url.searchParams.get('limit'));
+    const cursor = url.searchParams.get('cursor') || undefined;
+    try {
+      const page = await reader.call(state.deployProvider!, run.agentId, run.taskHandle, { limit, ...(cursor ? { cursor } : {}) });
+      const indexed = (page.lines ?? []).map((line, index) => ({
+        index,
+        ts: typeof line.ts === 'string' ? line.ts : '',
+        message: redactRunLog(typeof line.message === 'string' ? line.message : '', state.secretValues),
+      }));
+      indexed.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.index - b.index));
+      json(res, 200, {
+        lines: indexed.map(({ ts, message }) => ({ ts, message })),
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      });
+    } catch {
+      // Do not copy the provider error: it names ARNs.
+      json(res, 502, { error: 'logs_unavailable' });
+    }
     return;
   }
 
