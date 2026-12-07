@@ -149,6 +149,33 @@ describe('ApprovalStore configuration changes (CF4)', () => {
     assert.equal(same.created, false);
     assert.equal(same.approval.approvalId, first.approval.approvalId);
   });
+
+  it('#784: stores privacy-unprotect and privacy-share change requests and sweeps expired requests cleanly', async () => {
+    const s = new ApprovalStore();
+    const unprotect = s.requestChange({
+      runId: 'r1',
+      agentId: 'donna',
+      change: { type: 'privacy-unprotect', source: 'gmail:church@example.org' } as never,
+      ttlMs: 30 * 24 * 60 * 60 * 1000,
+    }) as { approval: { approvalId: string; kind?: string; expiresAt?: string; change?: unknown }; created: boolean };
+    assert.equal(unprotect.created, true);
+    assert.equal(unprotect.approval.kind, 'change');
+    const thirtyDaysMs = Date.parse(unprotect.approval.expiresAt!) - Date.now();
+    assert.ok(thirtyDaysMs > 29 * 24 * 60 * 60 * 1000 && thirtyDaysMs <= 30 * 24 * 60 * 60 * 1000);
+
+    const share = s.requestChange({
+      runId: 'r2',
+      agentId: 'donna',
+      change: { type: 'privacy-share', role: 'Family', categories: ['calendar', 'contacts'] } as never,
+      ttlMs: 1,
+    }) as { approval: { approvalId: string } };
+    await new Promise((r) => setTimeout(r, 15));
+    const expired = (s as unknown as { expirePendingChanges: () => Array<{ approvalId: string; state: string }> }).expirePendingChanges();
+    assert.deepEqual(expired.map((a) => a.approvalId), [share.approval.approvalId]);
+    assert.equal(s.get(share.approval.approvalId)!.state, 'expired');
+    // Sweeping a second time does not re-emit the already expired item.
+    assert.deepEqual((s as unknown as { expirePendingChanges: () => unknown[] }).expirePendingChanges(), []);
+  });
 });
 
 describe('GAP-259 decision holds', () => {

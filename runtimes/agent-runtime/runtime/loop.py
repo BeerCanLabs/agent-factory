@@ -19,6 +19,7 @@ from memory import ARCHETYPE_PERSONAL_ASSISTANT, episodic
 from runtime.dm_preference import GET_PREFERRED_DM_TOOL_NAME, SET_PREFERRED_DM_TOOL_NAME, preferred_dm_tools
 from runtime.factory import Factory, FactoryError
 from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_turn, is_scheduled_payload, open_mind
+from runtime.privacy import PRIVACY_TOOL_NAMES, is_owner_caller, privacy_tools
 from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases, pending_note, relay_tools
 from runtime.skills import DATA_CATEGORIES, Tool, load_skills, log_tool_error, protected_group_refusal, run_tool, tool_offered_in_group
 from runtime.wake import wake_agents_of, wake_tools
@@ -748,12 +749,20 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     relay_ok = caller_of(payload).get("relationship") == "family"
     pref_get_ok = not is_pa_group and not is_helper_payload(payload) and payload.get("factoryKind") != "smoke"
     pref_set_ok = pref_get_ok and not is_scheduled_payload(payload) and _is_primary_caller(factory, payload)
+    owner_ok = (
+        isinstance(mind, PersonalAssistant)
+        and not is_scheduled_payload(payload)
+        and not is_helper_payload(payload)
+        and payload.get("factoryKind") != "smoke"
+        and is_owner_caller({"caller": caller_of(payload)})
+    )
     specs = [
         t.spec()
         for t in tools.values()
         if (relay_ok or t.name != RELAY_TOOL_SPEC["name"])
         and (pref_get_ok or t.name != GET_PREFERRED_DM_TOOL_NAME)
         and (pref_set_ok or t.name != SET_PREFERRED_DM_TOOL_NAME)
+        and (owner_ok or t.name not in PRIVACY_TOOL_NAMES)
         and (not is_pa_group or tool_offered_in_group(t, gate))
     ]
     if not is_pa_group:
@@ -957,6 +966,8 @@ def main(factory: Factory | None = None) -> int:
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
     relayed += preferred_dm_tools(factory, mind.archetype)
+    if isinstance(mind, PersonalAssistant):
+        relayed += privacy_tools(factory)
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed} | {HANDOFF_TOOL_NAME}
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved, archetype=mind.archetype)
     tools = {t.name: t for t in [*loaded, *relayed]}

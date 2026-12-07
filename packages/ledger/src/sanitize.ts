@@ -15,6 +15,8 @@ export type LedgerEvent = {
   surface?: string;
   /** #772: short refusal/error identifier on a handoff failure (never free text or content). */
   reason?: string;
+  /** #784: true when a privacy change tightened protection/sharing immediately without approval. */
+  tightening?: boolean;
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
@@ -149,6 +151,7 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'trigger',
   'surface',
   'reason',
+  'tightening',
   'model',
   'inputTokens',
   'outputTokens',
@@ -345,6 +348,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (ident(raw.trigger)) event.trigger = raw.trigger;
   if (ident(raw.surface)) event.surface = raw.surface;
   if (typeof raw.reason === 'string' && !raw.reason.startsWith('fk_') && /^[a-z0-9_]{1,64}$/.test(raw.reason)) event.reason = raw.reason;
+  if (typeof raw.tightening === 'boolean') event.tightening = raw.tightening;
   if (ident(raw.parentRunId)) event.parentRunId = raw.parentRunId;
   if (ident(raw.parentAgentId)) event.parentAgentId = raw.parentAgentId;
   // Only well-formed values: these fields must never become a channel for arbitrary text.
