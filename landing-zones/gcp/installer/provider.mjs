@@ -1,0 +1,236 @@
+#!/usr/bin/env node
+// GCP provider for the factory installer. Runs LOCALLY on the adopter's machine, as the adopter
+// (gcloud user credentials / ADC). Reads the deployment record from the local config store
+// (~/.config/beercanlabs-factory/deployments/<id>.json, mode 600, secrets only as references),
+// never from git. The installer CLI calls these exports; `node provider.mjs` is a standalone fallback.
+//
+//   node provider.mjs plan  --deployment dalesackrider-gcp-dev [--module <dir>]
+//   node provider.mjs apply --deployment dalesackrider-gcp-dev [--module <dir>] [--yes]
+import { spawnSync } from 'node:child_process';
+import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+
+export const EGRESS_MODES = ['dual_homed', 'nat', 'none'];
+export const GENERATED_SECRETS = [
+  'FACTORY_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_GATEKEEPER_EGRESS_TOKEN',
+  'FACTORY_RUN_TOKEN_KEY', 'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
+];
+export const PLATFORM_IMAGES = ['control_plane', 'gatekeeper_ingress', 'gatekeeper_egress', 'console'];
+export const REQUIRED_APIS = [
+  'cloudresourcemanager.googleapis.com', 'serviceusage.googleapis.com', 'cloudbilling.googleapis.com',
+  'compute.googleapis.com', 'run.googleapis.com', 'artifactregistry.googleapis.com', 'secretmanager.googleapis.com',
+  'storage.googleapis.com', 'iam.googleapis.com', 'dns.googleapis.com', 'certificatemanager.googleapis.com',
+];
+// Resource types whose deletion or replacement loses agent data or identity. A plan touching them fails.
+export const STATEFUL_TYPES = new Set([
+  'google_storage_bucket', 'google_artifact_registry_repository', 'google_secret_manager_secret',
+  'google_filestore_instance', 'google_sql_database_instance', 'google_firestore_database',
+  'google_bigquery_dataset', 'google_compute_disk', 'google_kms_crypto_key', 'google_pubsub_topic',
+]);
+
+export const configPath = (id, home = homedir()) => join(home, '.config', 'beercanlabs-factory', 'deployments', `${id}.json`);
+
+export function loadDeployment(id, home = homedir()) {
+  const p = configPath(id, home);
+  const mode = statSync(p).mode & 0o777;
+  if (mode & 0o077) throw new Error(`${p} must be chmod 600 (is ${mode.toString(8)})`);
+  return JSON.parse(readFileSync(p, 'utf8'));
+}
+
+const SECRETY = /(token|secret|password|private_?key|api_?key|credential)/i;
+const isRef = (v) => typeof v === 'string' && /^(sm|gcpsm|arn|op|vault):\/\//.test(v);
+
+// Callers (the installer CLI or the standalone runner) name the deployment as cfg.id or cfg.deployment_id.
+export function deploymentId(cfg) {
+  const id = cfg.id ?? cfg.deployment_id;
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id ?? '')) throw new Error('deployment id (cfg.id or cfg.deployment_id) is required: lowercase letters, digits and dashes');
+  return id;
+}
+
+export function validate(cfg) {
+  const errs = [];
+  try { deploymentId(cfg); } catch (e) { errs.push(e.message); }
+  const g = cfg.gcp ?? {};
+  if (cfg.cloud !== 'gcp') errs.push('cloud must be "gcp"');
+  if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.project_id ?? '')) errs.push('gcp.project_id must be a valid 6-30 char project id');
+  if (g.create_project && !/^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$/.test(g.billing_account ?? '')) errs.push('gcp.billing_account is required to create a project');
+  if (!cfg.base_domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cfg.base_domain)) errs.push('base_domain is required');
+  for (const [k, h] of Object.entries(cfg.hostnames ?? {}).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x, i) => [`${k}[${i}]`, x]) : [[k, v]]))) {
+    if (h && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(h)) errs.push(`hostnames.${k} is not a valid hostname`);
+  }
+  if (cfg.dns?.provider === 'cloud_dns' && !cfg.dns.managed_zone) errs.push('dns.managed_zone is required when dns.provider is cloud_dns');
+  const mode = cfg.egress_mode ?? 'dual_homed';
+  if (!EGRESS_MODES.includes(mode)) errs.push(`egress_mode must be one of ${EGRESS_MODES.join(', ')}`);
+  if (mode === 'none' && cfg.acknowledge_no_egress !== true) errs.push('egress_mode "none" requires acknowledge_no_egress: true (agents and gatekeeper-egress get no internet)');
+  const cidrs = cfg.ingress_cidrs ?? [];
+  if (!cidrs.length || cidrs.some((c) => /\/0$/.test(c))) errs.push('ingress_cidrs must be non-empty and may not contain /0');
+  for (const n of PLATFORM_IMAGES.filter((n) => n !== 'console')) {
+    if (!/@sha256:[0-9a-f]{64}$/.test(cfg.release?.images?.[n] ?? '')) errs.push(`release.images.${n} must be pinned by digest`);
+  }
+  (function walk(o, path) {
+    for (const [k, v] of Object.entries(o ?? {})) {
+      if (v && typeof v === 'object') walk(v, `${path}${k}.`);
+      else if (SECRETY.test(k) && v !== '' && typeof v === 'string' && !isRef(v)) errs.push(`${path}${k} looks like a secret value; store a reference (sm://...) instead`);
+    }
+  })(cfg, '');
+  return errs;
+}
+
+export function registry(cfg) {
+  const env = cfg.environment ?? 'dev';
+  return `${cfg.gcp.region ?? 'us-central1'}-docker.pkg.dev/${cfg.gcp.project_id}/factory-${env}-platform`;
+}
+
+// Image refs Terraform deploys: the mirrored copy in the deployment's own Artifact Registry, same digest.
+export function mirroredImage(cfg, name) {
+  const src = cfg.release?.images?.[name];
+  if (!src) return '';
+  const digest = src.slice(src.indexOf('@'));
+  return `${registry(cfg)}/${name.replace(/_/g, '-')}${digest}`;
+}
+
+export function toTfvars(cfg) {
+  const g = cfg.gcp;
+  return {
+    project_id: g.project_id,
+    region: g.region ?? 'us-central1',
+    zone_suffix: g.zone_suffix ?? 'a',
+    environment: cfg.environment ?? 'dev',
+    base_domain: cfg.base_domain,
+    // Hostnames come only from the config store (installer proposes auth./api./factory.<base>; adopter may rename).
+    auth_hostname: cfg.hostnames?.auth ?? '',
+    api_hostname: cfg.hostnames?.api ?? '',
+    console_hostname: cfg.hostnames?.console ?? '',
+    enable_console: Boolean(cfg.hostnames?.console),
+    extra_public_hostnames: cfg.hostnames?.extra ?? [],
+    dns_provider: cfg.dns?.provider === 'cloud_dns' ? 'cloud_dns' : 'external',
+    dns_managed_zone: cfg.dns?.managed_zone ?? '',
+    dns_project_id: cfg.dns?.project_id ?? '',
+    egress_mode: cfg.egress_mode ?? 'dual_homed',
+    acknowledge_no_egress: cfg.acknowledge_no_egress === true,
+    ingress_cidrs: cfg.ingress_cidrs,
+    admin_emails: (cfg.admin_emails ?? []).join(','),
+    oidc_issuer: cfg.oidc?.issuer ?? `https://auth.${cfg.base_domain}`,
+    oidc_audience: cfg.oidc?.audience ?? '',
+    control_plane_image: mirroredImage(cfg, 'control_plane'),
+    gatekeeper_ingress_image: mirroredImage(cfg, 'gatekeeper_ingress'),
+    gatekeeper_egress_image: mirroredImage(cfg, 'gatekeeper_egress'),
+    console_image: mirroredImage(cfg, 'console'),
+  };
+}
+
+export const stateBucket = (cfg) => `factory-tfstate-${cfg.gcp.project_id}`;
+
+// Returns every planned delete or replace of a stateful resource. Terraform encodes a replace as ['delete','create']
+// or ['create','delete'], so checking for 'delete' covers both. Non-empty means: refuse to apply.
+export function statefulDestroys(planJson) {
+  return (planJson.resource_changes ?? [])
+    .filter((rc) => STATEFUL_TYPES.has(rc.type) && (rc.change?.actions ?? []).includes('delete'))
+    .map((rc) => `${rc.address} (${rc.change.actions.join('+')})`);
+}
+
+// ---- standalone runner -----------------------------------------------------------------------
+function run(cmd, args, opts = {}) {
+  const r = spawnSync(cmd, args, { stdio: opts.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8', input: opts.input, cwd: opts.cwd });
+  if (r.status !== 0 && !opts.allowFail) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} … failed (exit ${r.status})`);
+  return r;
+}
+const ok = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
+
+export function preflight(cfg) {
+  for (const bin of ['gcloud', 'terraform', 'crane']) if (!ok('which', [bin])) throw new Error(`${bin} not found on PATH (brew install --cask google-cloud-sdk; brew install terraform crane)`);
+  const acct = run('gcloud', ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'], { capture: true }).stdout.trim();
+  if (!acct) throw new Error('No active gcloud account: run `gcloud auth login` and `gcloud auth application-default login`');
+  if (!ok('gcloud', ['auth', 'application-default', 'print-access-token'])) throw new Error('No ADC: run `gcloud auth application-default login`');
+  const p = cfg.gcp.project_id;
+  if (!ok('gcloud', ['projects', 'describe', p])) {
+    if (!cfg.gcp.create_project) throw new Error(`Project ${p} not found and gcp.create_project is false`);
+    run('gcloud', ['projects', 'create', p, `--name=${cfg.gcp.project_name ?? 'Agent Factory'}`]);
+    run('gcloud', ['billing', 'projects', 'link', p, `--billing-account=${cfg.gcp.billing_account}`]);
+  }
+  run('gcloud', ['services', 'enable', ...REQUIRED_APIS, `--project=${p}`]);
+  const b = stateBucket(cfg);
+  if (!ok('gcloud', ['storage', 'buckets', 'describe', `gs://${b}`, `--project=${p}`])) {
+    run('gcloud', ['storage', 'buckets', 'create', `gs://${b}`, `--project=${p}`, `--location=${cfg.gcp.region ?? 'us-central1'}`, '--uniform-bucket-level-access', '--public-access-prevention']);
+    run('gcloud', ['storage', 'buckets', 'update', `gs://${b}`, '--versioning']);
+  }
+  // Generated platform secrets: created once, value never printed or written to disk.
+  const prefix = `factory-${cfg.environment ?? 'dev'}-`;
+  for (const s of GENERATED_SECRETS) {
+    const id = prefix + s;
+    if (ok('gcloud', ['secrets', 'describe', id, `--project=${p}`])) continue;
+    run('gcloud', ['secrets', 'create', id, `--project=${p}`, '--replication-policy=automatic']);
+    run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: randomBytes(32).toString('base64url') });
+  }
+}
+
+export function mirrorImages(cfg) {
+  // The platform repo itself is Terraform-owned (google_artifact_registry_repository.platform).
+  const region = cfg.gcp.region ?? 'us-central1';
+  run('gcloud', ['auth', 'configure-docker', `${region}-docker.pkg.dev`, '--quiet']);
+  for (const n of PLATFORM_IMAGES) {
+    const src = cfg.release?.images?.[n];
+    if (!src) continue;
+    const dst = `${registry(cfg)}/${n.replace(/_/g, '-')}:${cfg.release.version ?? 'mirror'}-${src.slice(-12)}`;
+    run('crane', ['copy', src, dst]);
+  }
+}
+
+export function terraform(cfg, action, moduleDir, yes = false) {
+  const id = deploymentId(cfg);
+  const work = join(homedir(), '.config', 'beercanlabs-factory', 'work', id);
+  mkdirSync(work, { recursive: true, mode: 0o700 });
+  const vars = join(work, 'gcp.auto.tfvars.json');
+  writeFileSync(vars, JSON.stringify(toTfvars(cfg), null, 2), { mode: 0o600 });
+  const tf = (args, o) => run('terraform', [`-chdir=${moduleDir}`, ...args], o);
+  tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
+  const planFile = join(work, 'gcp.tfplan');
+  const guardedPlan = () => {
+    tf(['plan', '-input=false', `-var-file=${vars}`, `-out=${planFile}`]);
+    const destroys = statefulDestroys(JSON.parse(tf(['show', '-json', planFile], { capture: true }).stdout));
+    if (destroys.length) throw new Error(`Plan would destroy or replace stateful resources; refusing (nothing applied):\n  ${destroys.join('\n  ')}`);
+  };
+  if (action === 'apply') {
+    if (!yes) throw new Error('Re-run with --yes to apply (run plan first and review it)');
+    // Guard the FULL plan before anything is applied, so a refused plan never leaves a half-applied bootstrap.
+    guardedPlan();
+    // Bootstrap only what the image mirror needs, then mirror release digests before the full plan.
+    const boot = join(work, 'gcp-bootstrap.tfplan');
+    tf(['plan', '-input=false', `-var-file=${vars}`, '-target=google_project_service.apis', '-target=google_artifact_registry_repository.platform', `-out=${boot}`]);
+    const bd = statefulDestroys(JSON.parse(tf(['show', '-json', boot], { capture: true }).stdout));
+    if (bd.length) throw new Error(`Bootstrap plan would destroy stateful resources; refusing:\n  ${bd.join('\n  ')}`);
+    tf(['apply', '-input=false', boot]);
+    mirrorImages(cfg);
+  }
+  // Re-plan after the bootstrap and image mirror (the guard runs again on the plan that is applied).
+  guardedPlan();
+  console.log('Plan guard: no stateful resource is deleted or replaced.');
+  if (action !== 'apply') return [];
+  tf(['apply', '-input=false', planFile]);
+  const records = JSON.parse(tf(['output', '-json', 'dns_records'], { capture: true }).stdout || '[]');
+  for (const r of records) console.log(`DNS: ${r.type} ${r.name} -> ${r.value}`);
+  return records;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const argv = process.argv.slice(2);
+  const action = argv[0];
+  const arg = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
+  const id = arg('--deployment');
+  const moduleDir = arg('--module') ?? join(dirname(fileURLToPath(import.meta.url)), '..');
+  try {
+    if (!['plan', 'apply', 'validate'].includes(action) || !id) throw new Error('usage: provider.mjs <validate|plan|apply> --deployment <id> [--module <dir>] [--yes]');
+    const cfg = { id, ...loadDeployment(id) };
+    const errs = validate(cfg);
+    if (errs.length) throw new Error(`Invalid deployment ${id}:\n  ${errs.join('\n  ')}`);
+    if (action === 'validate') { console.log(`${id}: valid`); process.exit(0); }
+    preflight(cfg);
+    terraform(cfg, action, moduleDir, argv.includes('--yes'));
+  } catch (e) {
+    console.error(String(e.message ?? e));
+    process.exit(1);
+  }
+}
