@@ -2259,7 +2259,11 @@ async function handOff(
     payload = own;
   }
   const active = state.runs.list({ agentId: agent.id, active: true });
-  const isBackgroundRun = (t?: string) => t === 'schedule' || t === 'cron' || t === 'smoke';
+  // A shared-runtime agent (created from a configuration) with no warm-down reads its input once and finishes: it never polls
+  // `/mailbox`, whatever started it. A webhook or agent-wake run is that kind of run (Flow's GitHub events and hand-offs), so a
+  // person's turn parked in one is silently dropped (Flow, Dec 7). Like a scheduled run, it never takes an interactive turn.
+  const singleShotRuntime = agent.createdFrom === 'configuration' && !(agent.warmDownSeconds && agent.warmDownSeconds > 0);
+  const isBackgroundRun = (t?: string) => t === 'schedule' || t === 'cron' || t === 'smoke' || (singleShotRuntime && (t === 'webhook' || t === 'agent'));
   // #345: background single-turn runs (`schedule`, `cron`, `smoke`) never poll `/mailbox`; never hand interactive turns into them.
   const conversationalActive = active.filter((r) => !isBackgroundRun(r.trigger));
   const payloadTurnId =

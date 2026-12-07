@@ -11,6 +11,30 @@ import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { skillRegistry } from './skills.js';
 
 const SKILL_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const HANDOFF_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/;
+const HANDOFF_AGENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/**
+ * Structured handoff from a finished skill-builder attach to personal-trainer (#705).
+ * The trainer's wake contract is `message` of `skill <id>` (agents/staff/personal-trainer).
+ * That id is the same one training ops already require. Version and target agent scope the
+ * run; they are not a scoring input. Keep this in lockstep with console `trainerTurn`.
+ */
+export function benchmarkHandoff(body: unknown):
+  | { ok: true; skillId: string; version: string; targetAgent: string; message: string }
+  | { ok: false; error: 'training_handoff_invalid'; message: string } {
+  const row = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+  const skillId = typeof row.skillId === 'string' ? row.skillId.trim() : '';
+  const version = typeof row.version === 'string' ? row.version.trim() : '';
+  const targetAgent = typeof row.targetAgent === 'string' ? row.targetAgent.trim() : '';
+  if (!SKILL_ID.test(skillId) || !HANDOFF_VERSION.test(version) || !HANDOFF_AGENT.test(targetAgent)) {
+    return { ok: false, error: 'training_handoff_invalid', message: 'skillId, version, and targetAgent are required' };
+  }
+  if ('authorization' in row || 'token' in row || 'secret' in row) {
+    return { ok: false, error: 'training_handoff_invalid', message: 'a training handoff carries no credential' };
+  }
+  return { ok: true, skillId, version, targetAgent, message: `skill ${skillId}` };
+}
 const TRAINING = /^\/api\/v1\/skills\/([^/]+)\/training$/;
 const CAP = /^\/api\/v1\/skills\/([^/]+)\/training-account$/;
 const BASELINE = /^\/api\/v1\/skills\/([^/]+)\/training-baseline$/;
