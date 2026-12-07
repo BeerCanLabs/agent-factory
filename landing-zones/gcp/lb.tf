@@ -4,12 +4,12 @@
 #
 # Only the identity-aware proxy (var.ingress_cidrs, e.g. Cloudflare Access edge IPs) may reach
 # the platform's external load balancer, and Cloud Run services accept only internal + Cloud Load
-# Balancing traffic (INGRESS_TRAFFIC_INTERNAL_AND_CLOUD_LOAD_BALANCING).
+# Balancing traffic (INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER).
 # ============================================================================================
 
 locals {
-  lb_enabled      = local.images_ready && var.factory_domain != ""
-  console_enabled = local.lb_enabled && var.console_image != "" && var.console_domain != ""
+  lb_enabled = local.images_ready && local.auth_hostname != "" && local.api_hostname != ""
+  lb_hosts   = [local.auth_hostname, local.api_hostname]
   # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10.
   ingress_cidr_chunks = chunklist(var.ingress_cidrs, 10)
 }
@@ -73,35 +73,24 @@ resource "google_compute_backend_service" "control_plane" {
   }
 }
 
-resource "google_compute_region_network_endpoint_group" "console" {
-  count                 = local.console_enabled ? 1 : 0
-  name                  = "${local.name}-console-neg"
-  network_endpoint_type = "SERVERLESS"
-  region                = var.region
-  cloud_run {
-    service = google_cloud_run_v2_service.console[0].name
-  }
-}
-
-resource "google_compute_backend_service" "console" {
-  count                 = local.console_enabled ? 1 : 0
-  name                  = "${local.name}-console-backend"
-  protocol              = "HTTP"
-  load_balancing_scheme = "EXTERNAL_MANAGED"
-  security_policy       = google_compute_security_policy.front_door.id
-
-  backend {
-    group = google_compute_region_network_endpoint_group.console[0].id
-  }
-}
-
+# Only auth.<domain> and api.<domain> reach the control plane. Every other Host header (including the
+# bare LB IP) is answered at the edge with a fixed 404 and never reaches a backend.
 resource "google_compute_url_map" "front_door" {
   count           = local.lb_enabled ? 1 : 0
   name            = "${local.name}-front-door-urlmap"
   default_service = google_compute_backend_service.control_plane[0].id
 
+  default_route_action {
+    fault_injection_policy {
+      abort {
+        http_status = 404
+        percentage  = 100
+      }
+    }
+  }
+
   host_rule {
-    hosts        = [var.factory_domain]
+    hosts        = local.lb_hosts
     path_matcher = "control-plane"
   }
 
@@ -109,38 +98,43 @@ resource "google_compute_url_map" "front_door" {
     name            = "control-plane"
     default_service = google_compute_backend_service.control_plane[0].id
   }
+}
 
-  dynamic "host_rule" {
-    for_each = local.console_enabled ? [1] : []
-    content {
-      hosts        = [var.console_domain]
-      path_matcher = "console"
-    }
-  }
+# Certificate Manager with DNS authorization: issues behind a proxied DNS edge (Cloudflare) because
+# validation is a CNAME, not an HTTP probe to the LB IP.
+resource "google_certificate_manager_dns_authorization" "front_door" {
+  for_each = local.lb_enabled ? toset(local.lb_hosts) : toset([])
+  name     = "${local.name}-dnsauth-${replace(each.value, ".", "-")}"
+  domain   = each.value
+}
 
-  dynamic "path_matcher" {
-    for_each = local.console_enabled ? [1] : []
-    content {
-      name            = "console"
-      default_service = google_compute_backend_service.console[0].id
-    }
+resource "google_certificate_manager_certificate" "front_door" {
+  count = local.lb_enabled ? 1 : 0
+  name  = "${local.name}-front-door-cert"
+  managed {
+    domains            = local.lb_hosts
+    dns_authorizations = [for h in local.lb_hosts : google_certificate_manager_dns_authorization.front_door[h].id]
   }
 }
 
-resource "google_compute_managed_ssl_certificate" "front_door" {
+resource "google_certificate_manager_certificate_map" "front_door" {
   count = local.lb_enabled ? 1 : 0
-  name  = "${local.name}-front-door-cert"
+  name  = "${local.name}-front-door-certmap"
+}
 
-  managed {
-    domains = compact([var.factory_domain, local.console_enabled ? var.console_domain : ""])
-  }
+resource "google_certificate_manager_certificate_map_entry" "front_door" {
+  for_each     = local.lb_enabled ? toset(local.lb_hosts) : toset([])
+  name         = "${local.name}-cme-${replace(each.value, ".", "-")}"
+  map          = google_certificate_manager_certificate_map.front_door[0].name
+  certificates = [google_certificate_manager_certificate.front_door[0].id]
+  hostname     = each.value
 }
 
 resource "google_compute_target_https_proxy" "front_door" {
-  count            = local.lb_enabled ? 1 : 0
-  name             = "${local.name}-front-door-https-proxy"
-  url_map          = google_compute_url_map.front_door[0].id
-  ssl_certificates = [google_compute_managed_ssl_certificate.front_door[0].id]
+  count           = local.lb_enabled ? 1 : 0
+  name            = "${local.name}-front-door-https-proxy"
+  url_map         = google_compute_url_map.front_door[0].id
+  certificate_map = "//certificatemanager.googleapis.com/${google_certificate_manager_certificate_map.front_door[0].id}"
 }
 
 resource "google_compute_global_forwarding_rule" "https" {
@@ -155,4 +149,16 @@ resource "google_compute_global_forwarding_rule" "https" {
 output "load_balancer_ip" {
   value       = local.lb_enabled ? google_compute_global_address.front_door[0].address : ""
   description = "Global External Application Load Balancer IPv4 address (point DNS A records here)"
+}
+
+output "dns_records" {
+  description = "Records the operator adds at their DNS provider (A to the LB, CNAMEs for certificate DNS authorization)."
+  value = local.lb_enabled ? concat(
+    [for h in local.lb_hosts : { name = h, type = "A", value = google_compute_global_address.front_door[0].address }],
+    [for h in local.lb_hosts : {
+      name  = trimsuffix(google_certificate_manager_dns_authorization.front_door[h].dns_resource_record[0].name, ".")
+      type  = google_certificate_manager_dns_authorization.front_door[h].dns_resource_record[0].type
+      value = trimsuffix(google_certificate_manager_dns_authorization.front_door[h].dns_resource_record[0].data, ".")
+    }]
+  ) : []
 }

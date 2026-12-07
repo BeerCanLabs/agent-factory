@@ -44,16 +44,81 @@ variable "ingress_cidrs" {
   }
 }
 
-variable "factory_domain" {
-  description = "Public hostname routed to the control plane (e.g. gcp-factory.beercanlabs.com)."
+variable "base_domain" {
+  description = "Deployment base domain. The LB answers only auth.<base_domain> and api.<base_domain>; every other Host gets 404."
+  type        = string
+  default     = ""
+}
+
+variable "auth_hostname" {
+  description = "Override for the auth hostname (default auth.<base_domain>)."
+  type        = string
+  default     = ""
+}
+
+variable "api_hostname" {
+  description = "Override for the api hostname (default api.<base_domain>)."
   type        = string
   default     = ""
 }
 
 variable "console_domain" {
-  description = "Public hostname routed to the operator console (e.g. gcp-dashboard.beercanlabs.com)."
+  description = "Deprecated on the factory LB: the console runs outside the factory VPC as a client of auth./api. Kept for the console service's own config."
   type        = string
   default     = ""
+}
+
+variable "egress_mode" {
+  description = "Internet egress for gatekeeper-egress: dual_homed (default, edge-VPC NIC + static IP), nat (enterprise, Cloud NAT on the egress subnet only), none (requires acknowledge_no_egress)."
+  type        = string
+  default     = "dual_homed"
+  validation {
+    condition     = contains(["dual_homed", "nat", "none"], var.egress_mode)
+    error_message = "egress_mode must be dual_homed, nat or none."
+  }
+}
+
+variable "acknowledge_no_egress" {
+  description = "Must be true when egress_mode = none."
+  type        = bool
+  default     = false
+}
+
+variable "vpc_supernet" {
+  description = "Range covering every factory VPC subnet (used for the gatekeeper-egress return route)."
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "services_cidr" {
+  type    = string
+  default = "10.0.1.0/24"
+}
+
+variable "agents_cidr" {
+  type    = string
+  default = "10.0.2.0/24"
+}
+
+variable "egress_cidr" {
+  type    = string
+  default = "10.0.3.0/28"
+}
+
+variable "edge_cidr" {
+  description = "Edge VPC subnet for the dual-homed gatekeeper-egress NIC (separate VPC; may overlap nothing in the factory VPC)."
+  type        = string
+  default     = "10.255.0.0/28"
+}
+
+variable "zone_suffix" {
+  type    = string
+  default = "a"
+}
+
+variable "gatekeeper_egress_machine_type" {
+  type    = string
+  default = "e2-small"
 }
 
 variable "access_team_domain" {

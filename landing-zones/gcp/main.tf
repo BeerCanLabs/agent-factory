@@ -31,13 +31,17 @@ resource "google_project_service" "apis" {
     "bigquery.googleapis.com",
     "pubsub.googleapis.com",
     "aiplatform.googleapis.com",
+    "dns.googleapis.com",
+    "certificatemanager.googleapis.com",
   ])
   service            = each.value
   disable_on_destroy = false
 }
 
 locals {
-  name = "factory-${var.environment}"
+  name          = "factory-${var.environment}"
+  auth_hostname = var.auth_hostname != "" ? var.auth_hostname : (var.base_domain != "" ? "auth.${var.base_domain}" : "")
+  api_hostname  = var.api_hostname != "" ? var.api_hostname : (var.base_domain != "" ? "api.${var.base_domain}" : "")
 }
 
 # Inspector event bus topic (pubsub:<topic> in FACTORY_EVENT_BUS)

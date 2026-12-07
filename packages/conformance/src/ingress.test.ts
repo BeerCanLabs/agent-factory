@@ -45,4 +45,15 @@ describe('A1 one front door (AWS landing zone)', () => {
     assert.match(lb, /chunklist\(var\.ingress_cidrs/);
     assert.match(lb, /action\s*=\s*"deny\(403\)"/);
   });
+
+  it('the GCP load balancer answers only auth. and api. hosts and returns 404 for every other host', () => {
+    const lb = read('landing-zones/gcp/lb.tf');
+    const um = lb.match(/resource "google_compute_url_map" "front_door" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.ok(um, 'url map not found');
+    assert.match(um, /default_route_action \{\s*fault_injection_policy \{\s*abort \{\s*http_status = 404\s*percentage\s*= 100/);
+    assert.equal((um.match(/host_rule \{/g) ?? []).length, 1);
+    assert.match(um, /hosts\s*=\s*local\.lb_hosts/);
+    assert.match(lb, /lb_hosts\s*=\s*\[local\.auth_hostname, local\.api_hostname\]/);
+    assert.match(read('landing-zones/gcp/cloud_run.tf'), /name\s*=\s*"FACTORY_ALLOWED_HOSTS"/);
+  });
 });

@@ -20,3 +20,20 @@ output "artifact_registry_repo" {
   value       = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.dynamic_agents.repository_id}"
   description = "Artifact Registry repo URI for dynamic agent images"
 }
+
+# Platform images (control-plane, gatekeeper-ingress/egress, console, agent runtime) mirrored by the
+# installer from the published release by DIGEST, so GCP runs byte-identical images to AWS.
+resource "google_artifact_registry_repository" "platform" {
+  location      = var.region
+  repository_id = "${local.name}-platform"
+  description   = "Agent Factory platform images mirrored from the published release (by digest)"
+  format        = "DOCKER"
+  docker_config {
+    immutable_tags = true
+  }
+}
+
+output "platform_registry" {
+  value       = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.platform.repository_id}"
+  description = "Where the installer mirrors release image digests before apply"
+}
