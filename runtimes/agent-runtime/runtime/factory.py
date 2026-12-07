@@ -208,3 +208,19 @@ class Factory:
         suffix = f"?to={urllib.parse.quote(to, safe='')}" if to else ""
         out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/dm-surfaces{suffix}", timeout=30)
         return [str(s.get("surface")) for s in (out or {}).get("surfaces", []) if isinstance(s, dict)]
+
+    def get_preferred_dm(self, to: str | None = None) -> dict:
+        """Read the person's saved preferred DM surface, factory default, and available DM options (#778)."""
+        suffix = f"?to={urllib.parse.quote(to, safe='')}" if to else ""
+        out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/preferred-dm{suffix}", timeout=30)
+        return out if isinstance(out, dict) else {}
+
+    def set_preferred_dm(self, surface: str) -> dict:
+        """Save the verified caller's preferred private DM surface on their principal record (#778)."""
+        out = self._call(
+            "PUT",
+            f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/preferred-dm",
+            {"surface": surface},
+            timeout=30,
+        )
+        return out if isinstance(out, dict) else {}

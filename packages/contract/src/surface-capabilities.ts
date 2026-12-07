@@ -6,6 +6,8 @@
  */
 export type SurfaceCapabilities = {
   private_dm: boolean;
+  /** #778 AC 10: true if third parties can join the conversation on this surface (never valid for 1:1 DMs). */
+  joinable?: boolean;
 };
 
 /** The refusal codes of a DM delivery. */
