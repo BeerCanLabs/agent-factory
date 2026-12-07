@@ -336,6 +336,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
     reply = ""
     used: list[str] = []
+    classifications: list[dict] = []
     for _ in range(MAX_ROUNDS):
         answer = factory.complete(messages, specs or None)
         calls = answer.get("tool_calls") or []
@@ -351,6 +352,9 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             if name in memory_tools:
                 try:
                     out = str(memory_tools[name](json.loads(fn.get("arguments") or "{}"), who))
+                    tag = mind.classify_tool(name)
+                    if tag:
+                        classifications.append(tag)
                 except Exception as err:
                     log_tool_error(f"memory/{name}", f"{type(err).__name__}: {err}")
                     out = f"error: {err}"
@@ -360,6 +364,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                     "caller": caller_of(payload),
                     "turnId": payload.get("turnId"),
                     "roles": getattr(factory, "roles", None),
+                    "result_classifications": classifications,
                     **({"replyTo": reply_to} if isinstance(reply_to, dict) else {}),
                 }
                 out = run_tool(tools[name], fn.get("arguments") or "", tool_ctx)
@@ -369,6 +374,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
     else:
         reply = "I could not finish that within the steps I am allowed."
+    factory.last_classifications = classifications
     reply = strip_tools_used(reply)
     remembered = reply
     if used and reply.strip() and not episodic.is_silent_reply(reply):
@@ -502,7 +508,7 @@ def main(factory: Factory | None = None) -> int:
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
     reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed}
-    loaded, problems = load_skills(config.get("skills") or [], reserved=reserved)
+    loaded, problems = load_skills(config.get("skills") or [], reserved=reserved, archetype=mind.archetype)
     tools = {t.name: t for t in [*loaded, *relayed]}
     for p in problems:
         print(f"[runtime] {p}", file=sys.stderr)

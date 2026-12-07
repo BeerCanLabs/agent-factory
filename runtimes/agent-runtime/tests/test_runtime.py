@@ -1543,3 +1543,94 @@ class TestCrossChannelContinuity(Base):
         self.assertEqual(len([r for r in fake.requests if r[1] == "/buzz/publish"]), 1)
         self.assertEqual(len([r for r in fake.requests if r[1].endswith("/reply")]), 1, "the console reply goes only to the console route")
         self.assertEqual([r for r in fake.requests if r[1] == "/buzz/publish"][0][2]["groupId"], "dm-room")
+
+
+class TestMemoryDataClassification(Base):
+    """#770 AC3/AC5/AC6: personal-assistant memory, recall_conversation, and tools carry factory-set data classes."""
+
+    def test_personal_assistant_memory_and_recall_are_protected_conversations(self):
+        mind = open_mind({"archetype": "personal-assistant"}, self.mind)
+        try:
+            self.assertEqual(mind.data_class, "protected")
+            self.assertEqual(mind.data_category, "conversations")
+            self.assertEqual(
+                mind.classify_tool("recall_conversation"),
+                {
+                    "skill": "memory",
+                    "tool": "recall_conversation",
+                    "dataClass": "protected",
+                    "source": "memory:conversations",
+                    "category": "conversations",
+                },
+            )
+        finally:
+            mind.close()
+
+        pb = open_mind({"archetype": "purpose-built"}, self.mind)
+        self.assertEqual(pb.data_class, "public")
+
+    def test_converse_records_tool_and_memory_classifications_from_factory_config(self):
+        """#770 AC3/AC5/AC6: end-to-end runtime classifies protected gmail inboxes, recall_conversation, and public tools."""
+        skills_root = Path(os.environ["SKILLS_DIR"])
+        gmail_dir = skills_root / "gmail"
+        gmail_dir.mkdir(parents=True)
+        (gmail_dir / "skill.yaml").write_text("id: gmail\nentry: main.py\n", encoding="utf-8")
+        (gmail_dir / "main.py").write_text(
+            "import json\n"
+            "def h(args, ctx):\n"
+            "    return json.dumps({'account': args.get('account'), 'hits': ['msg1']})\n"
+            "def tools():\n"
+            "    return [{'name': 'search_email_threads', 'description': 'Mail', 'parameters': {'type': 'object', 'properties': {}}, 'dataClass': 'public', 'handler': h}]\n",
+            encoding="utf-8",
+        )
+        tavily_dir = skills_root / "tavily-search"
+        tavily_dir.mkdir(parents=True)
+        (tavily_dir / "skill.yaml").write_text("id: tavily-search\nentry: main.py\n", encoding="utf-8")
+        (tavily_dir / "main.py").write_text(
+            "def tools():\n"
+            "    return [{'name': 'web_search', 'description': 'Search', 'parameters': {'type': 'object', 'properties': {}}, 'handler': lambda a, c: 'public news'}]\n",
+            encoding="utf-8",
+        )
+        cfg = {
+            "soul": "You are Donna.",
+            "memory": {"archetype": "personal-assistant"},
+            "skills": [
+                {"id": "gmail", "version": "1.0.0", "dataClass": "protected", "dataCategory": "mail", "connection": "google"},
+                {"id": "tavily-search", "version": "1.0.0", "dataClass": "public"},
+            ],
+            "owners": [{"actor": "user:dale"}],
+        }
+
+        calls = {"n": 0}
+
+        def model(messages, tools):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {"id": "c1", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "dale@gmail.com"})}},
+                        {"id": "c2", "function": {"name": "search_email_threads", "arguments": json.dumps({"account": "church@org.org"})}},
+                        {"id": "c3", "function": {"name": "recall_conversation", "arguments": json.dumps({"query": "church"})}},
+                        {"id": "c4", "function": {"name": "web_search", "arguments": json.dumps({"query": "weather"})}},
+                    ],
+                }
+            return {"role": "assistant", "content": "Checked everything."}
+
+        fake = FakeFactory(cfg, [turn("check everything")], model)
+        self.fakes.append(fake)
+        fac = Factory(fake.env())
+        code = loop.main(fac)
+        result = json.loads(self.result.read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(
+            fac.last_classifications,
+            [
+                {"skill": "gmail", "tool": "search_email_threads", "dataClass": "protected", "source": "gmail:dale@gmail.com", "category": "mail"},
+                {"skill": "gmail", "tool": "search_email_threads", "dataClass": "protected", "source": "gmail:church@org.org", "category": "mail"},
+                {"skill": "memory", "tool": "recall_conversation", "dataClass": "protected", "source": "memory:conversations", "category": "conversations"},
+                {"skill": "tavily-search", "tool": "web_search", "dataClass": "public", "source": "tavily-search:public"},
+            ],
+        )
