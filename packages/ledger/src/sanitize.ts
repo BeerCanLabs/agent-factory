@@ -13,6 +13,8 @@ export type LedgerEvent = {
   trigger?: string;
   /** #783: the surface a DM went through (an identifier, never content). */
   surface?: string;
+  /** #772: short refusal/error identifier on a handoff failure (never free text or content). */
+  reason?: string;
   model?: string;
   inputTokens?: number;
   outputTokens?: number;
@@ -146,6 +148,7 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'runId',
   'trigger',
   'surface',
+  'reason',
   'model',
   'inputTokens',
   'outputTokens',
@@ -341,6 +344,7 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   const ident = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(v);
   if (ident(raw.trigger)) event.trigger = raw.trigger;
   if (ident(raw.surface)) event.surface = raw.surface;
+  if (typeof raw.reason === 'string' && !raw.reason.startsWith('fk_') && /^[a-z0-9_]{1,64}$/.test(raw.reason)) event.reason = raw.reason;
   if (ident(raw.parentRunId)) event.parentRunId = raw.parentRunId;
   if (ident(raw.parentAgentId)) event.parentAgentId = raw.parentAgentId;
   // Only well-formed values: these fields must never become a channel for arbitrary text.

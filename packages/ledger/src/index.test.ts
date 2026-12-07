@@ -46,6 +46,23 @@ describe('toLedgerEvent', () => {
     }
   });
 
+  it('keeps well-formed reason on PA_DM_HANDOFF_FAILED and drops free text or secrets (#772)', () => {
+    const ok = toLedgerEvent({
+      agentId: 'donna',
+      type: 'action',
+      action: 'PA_DM_HANDOFF_FAILED',
+      surface: 'discord',
+      reason: 'surface_not_linked',
+      content: 'secret calendar entry must be dropped',
+    });
+    assert.equal(ok.surface, 'discord');
+    assert.equal(ok.reason, 'surface_not_linked');
+    assert.equal(JSON.stringify(ok).includes('secret calendar entry'), false);
+    for (const bad of ['free text with spaces', 'sk-secret-token', 'fk_live_1234', 'HAS_CAPS', 42, 'x'.repeat(80)]) {
+      assert.equal(toLedgerEvent({ agentId: 'd', type: 'action', reason: bad }).reason, undefined, String(bad));
+    }
+  });
+
   it('drops prompt/content and stores a payload hash', () => {
     const event = toLedgerEvent({
       agentId: 'echo',
