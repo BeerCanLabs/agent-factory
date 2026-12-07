@@ -512,7 +512,10 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
   }
 
   const hasQueued = state.runs.list({ agentId, active: true }).some((r) => r.state === 'QUEUED');
-  const busy = Boolean(activeRun(state, agentId)) || isFinishing(state, agentId) || hasQueued;
+  // #759: an activation check is not ordinary queued work. On a runtime where every task is its own compute it starts
+  // at once beside a busy agent's own run, instead of waiting behind that agent's queue until its 120 s timeout.
+  const smokeBesideBusy = isSmoke && state.runtime.concurrentRuns === true;
+  const busy = !smokeBesideBusy && (Boolean(activeRun(state, agentId)) || isFinishing(state, agentId) || hasQueued);
   const run = state.runs.create({
     agentId,
     state: 'QUEUED',
@@ -743,13 +746,16 @@ export async function finishRun(
       state.metrics?.runSeconds.record((Date.parse(done.updatedAt) - Date.parse(done.startedAt)) / 1000, { agent: done.agentId, state: terminal });
     }
 
-    if (state.idleTimers) {
+    // #759: an activation check that ends beside the agent's own run must not touch that run's idle timer or mailbox.
+    const besideOwnRun =
+      cur.trigger === 'smoke' && state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.runId !== runId && r.trigger !== 'smoke');
+    if (state.idleTimers && !besideOwnRun) {
       const timer = state.idleTimers.get(done.agentId);
       if (timer) clearTimeout(timer);
       state.idleTimers.delete(done.agentId);
     }
 
-    const queue = state.mailboxes?.get(done.agentId);
+    const queue = besideOwnRun ? undefined : state.mailboxes?.get(done.agentId);
     if (queue) {
       while (queue.waiters.length > 0) {
         const w = queue.waiters.shift();

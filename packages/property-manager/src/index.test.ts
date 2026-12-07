@@ -630,3 +630,76 @@ describe('GAP-288 reconcileRuns asks for task status together, a few at a time',
     assert.equal(state.runs.get(ids[1])!.state, 'WORKING', 'a status call that failed says nothing about the task (#336)');
   });
 });
+
+describe('activation check beside a busy agent (#759)', () => {
+  function setup(concurrentRuns: boolean) {
+    const agent: AgentRecord = {
+      id: 'busy',
+      name: 'Busy',
+      role: 'agent',
+      state: 'IDLE',
+      provider: 'cloud',
+      artifact: '',
+      requires: [],
+      triggers: [],
+      memoryPrefix: 'busy',
+      dir: '/tmp',
+    };
+    const started: string[] = [];
+    const stopped: Array<string | undefined> = [];
+    const state: PropertyManagerState = {
+      agents: new Map([['busy', agent]]),
+      ledger: new MemoryLedger(),
+      providers: [envProvider({})],
+      runtime: {
+        ...(concurrentRuns ? { concurrentRuns: true } : {}),
+        async start(_agent, _secrets, ctx) {
+          started.push(ctx.runId);
+          return { handle: `h-${ctx.runId}` };
+        },
+        async stop(_agent, handle) {
+          stopped.push(handle);
+          return 0;
+        },
+        running: () => true,
+      },
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens('pm-smoke-queue-test-key-0123456789abcdef'),
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: { get: () => ({ routes: [], models: [] }), has: () => true },
+      spend: new SpendTracker(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      secretValues: new Set(),
+    };
+    return { state, started, stopped };
+  }
+
+  it('starts the activation check at once, ahead of the agent\'s queue, when every task is its own compute', async () => {
+    const { state, started } = setup(true);
+    const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const ownId = (own.body as { runId: string }).runId;
+    const queued = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    assert.equal((queued.body as { state: string }).state, 'QUEUED');
+
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    const smokeRun = smoke.body as { runId: string; state: string };
+    assert.notEqual(smokeRun.state, 'QUEUED', 'the check does not wait behind the busy agent');
+    assert.ok(started.includes(smokeRun.runId));
+    assert.equal(state.runs.get((queued.body as { runId: string }).runId)?.state, 'QUEUED', 'the agent\'s own queue is untouched');
+
+    // Finishing the check stops only its own task and leaves the agent's run and idle timer alone.
+    state.idleTimers.set('busy', setTimeout(() => {}, 60_000));
+    await finishRun(state, smokeRun.runId, 'DONE', { actor: 'run:busy' });
+    assert.ok(state.idleTimers.has('busy'), 'the agent\'s own idle timer survives');
+    clearTimeout(state.idleTimers.get('busy'));
+    assert.equal(state.runs.get(ownId)?.state, 'WORKING', 'the agent\'s own run is still running');
+  });
+
+  it('still queues the activation check on a runtime keyed by agent (local, Docker)', async () => {
+    const { state } = setup(false);
+    await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    assert.equal((smoke.body as { state: string }).state, 'QUEUED');
+  });
+});
