@@ -137,6 +137,17 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
     const owner = await dm({ surface: 'discord', content: 'for the owner', to: 'token:alice' });
     assert.equal(owner.status, 200, JSON.stringify(owner.body));
     assert.equal(discordCalls.at(-2)!.body.recipient_id, ALICE_DISCORD);
+
+    // #777: Buzz is registered between Discord and Console, and refuses pubkey `to` targets.
+    const buzzHex = '7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e';
+    const beforeBuzz = (await surfaces()).body.surfaces.map((s: any) => s.surface);
+    assert.deepEqual(beforeBuzz, ['discord', 'console']);
+    state.identityLinks!.link('buzz', buzzHex, 'token:operator', 'admin', { name: 'Operator' });
+    const withBuzz = (await surfaces()).body.surfaces.map((s: any) => s.surface);
+    assert.deepEqual(withBuzz, ['discord', 'buzz', 'console']);
+    assert.equal((await api(`/api/v1/runs/${runId}/buzz-dm-target?to=${buzzHex}`, 'GET', token)).status, 403);
+    assert.equal((await dm({ surface: 'buzz', content: 'no', to: buzzHex })).status, 403);
+    state.identityLinks!.unlink('buzz', buzzHex);
   });
 
   it('AC2 the preferred DM (#778 hook) wins when it is reachable', async () => {

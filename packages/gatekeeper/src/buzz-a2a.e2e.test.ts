@@ -9,7 +9,8 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
-import { WebSocketServer, type WebSocket as WS } from 'ws';
+import { WebSocket, WebSocketServer, type WebSocket as WS } from 'ws';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { RunTokens, bearerAuth, type Principal } from '@beercanlabs/factory-auth';
@@ -21,8 +22,11 @@ import { parseA2ATag } from '@beercanlabs/factory-contract';
 import { createBuzzExchangeClient, type NostrEvent } from './buzz-exchange.js';
 import {
   BUZZ_GROUP_MESSAGE_KIND,
+  BUZZ_GROUP_METADATA_KIND,
+  BUZZ_MEMBER_ADDED_KIND,
   BUZZ_PRESENCE_KIND,
   createBuzzHead,
+  nostrEventId,
   verifyNostrEvent,
 } from './ingress/buzz.js';
 import { createWakePath } from './ingress/wake.js';
@@ -825,5 +829,324 @@ describe('Multi-fleet Buzz A2A End-to-End (#710 / TSK-390)', { concurrency: fals
       assert.ok(!combinedAudit.includes(secretOrPrompt), `audit leak detected (${secretOrPrompt.slice(0, 12)}...)`);
     }
     assert.ok(!/nsec1[02-9ac-hj-np-z]{20,}/i.test(combinedAudit), 'no nsec1 value may appear in ledger or logs');
+  });
+
+  it('#777 AC2/AC3: agent creates DM via 41010, ingress discovers it automatically, human reply wakes as audienceKind direct, and agent replies in same DM', async () => {
+    const buzzCli = await loadBuzzAgentHelpers();
+    const relaySk = schnorr.utils.randomSecretKey();
+    const relayPk = bytesToHex(schnorr.getPublicKey(relaySk));
+    const signRelay = (tpl: Omit<NostrEvent, 'id' | 'sig' | 'pubkey'>): NostrEvent => {
+      const base = { ...tpl, pubkey: relayPk };
+      const id = nostrEventId(base);
+      return { ...base, id, sig: bytesToHex(schnorr.sign(Buffer.from(id, 'hex'), relaySk)) };
+    };
+
+    const subs = new Map<WS, Map<string, Record<string, unknown>>>();
+    const storedMeta = new Map<string, NostrEvent>();
+    const dmChannels = new Map<string, string>();
+    const dmChats: NostrEvent[] = [];
+    let dmMsgSubReady = false;
+    let dmSeq = 0;
+
+    const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise<void>((r) => wss.on('listening', r));
+    const relayPort = (wss.address() as { port: number }).port;
+    const relayOrigin = `http://127.0.0.1:${relayPort}`;
+    const relayWsUrl = `ws://127.0.0.1:${relayPort}/`;
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve) => {
+          for (const c of wss.clients) c.terminate();
+          wss.close(() => resolve());
+        }),
+    );
+
+    const matchesFilter = (ev: NostrEvent, f: Record<string, unknown>): boolean => {
+      if (Array.isArray(f.kinds) && !f.kinds.includes(ev.kind)) return false;
+      for (const key of Object.keys(f)) {
+        if (!key.startsWith('#')) continue;
+        const tag = key.slice(1);
+        const wanted = f[key];
+        if (Array.isArray(wanted)) {
+          const vals = ev.tags.filter((t) => t[0] === tag && typeof t[1] === 'string').map((t) => t[1].toLowerCase());
+          if (!wanted.some((w) => vals.includes(String(w).toLowerCase()))) return false;
+        }
+      }
+      return true;
+    };
+
+    const fanOut = (ev: NostrEvent) => {
+      for (const [peer, peerSubs] of subs) {
+        if (peer.readyState !== 1) continue;
+        for (const [subId, f] of peerSubs) {
+          if (matchesFilter(ev, f)) peer.send(JSON.stringify(['EVENT', subId, ev]));
+        }
+      }
+    };
+
+    wss.on('connection', (sock) => {
+      const authed = new Set<string>();
+      subs.set(sock, new Map());
+      sock.on('close', () => subs.delete(sock));
+      sock.send(JSON.stringify(['AUTH', 'dm-e2e-chal']));
+      sock.on('message', (d) => {
+        const frame = JSON.parse(d.toString('utf8')) as unknown[];
+        if (frame[0] === 'AUTH') {
+          const ev = frame[1] as NostrEvent;
+          const ok = ev?.kind === 22242 && verifyNostrEvent(ev) && ev.tags.some((t) => t[0] === 'challenge' && t[1] === 'dm-e2e-chal');
+          if (ok) authed.add(ev.pubkey);
+          sock.send(JSON.stringify(['OK', ev?.id ?? '', ok, ok ? '' : 'bad auth']));
+          return;
+        }
+        if (frame[0] === 'REQ') {
+          const subId = String(frame[1] ?? '');
+          const filter = (frame[2] ?? {}) as Record<string, unknown>;
+          if (authed.size === 0) {
+            sock.send(JSON.stringify(['CLOSED', subId, 'auth-required']));
+            return;
+          }
+          subs.get(sock)?.set(subId, filter);
+          if (subId === 'buzz-dm-msgs' && Array.isArray(filter['#h']) && filter['#h'].includes('dm-auto-1')) {
+            dmMsgSubReady = true;
+          }
+          for (const ev of storedMeta.values()) {
+            if (matchesFilter(ev, filter)) sock.send(JSON.stringify(['EVENT', subId, ev]));
+          }
+          sock.send(JSON.stringify(['EOSE', subId]));
+          return;
+        }
+        if (frame[0] === 'CLOSE') {
+          subs.get(sock)?.delete(String(frame[1] ?? ''));
+          return;
+        }
+        if (frame[0] === 'EVENT') {
+          const ev = frame[1] as NostrEvent;
+          if (!authed.has(ev.pubkey) || !verifyNostrEvent(ev)) {
+            sock.send(JSON.stringify(['OK', ev?.id ?? '', false, 'auth-required']));
+            return;
+          }
+          if (ev.kind === 41010) {
+            const peerPk = ev.tags.find((t) => t[0] === 'p')?.[1] ?? '';
+            const pairKey = [ev.pubkey, peerPk].sort().join(':');
+            let channelId = dmChannels.get(pairKey);
+            const created = !channelId;
+            if (!channelId) {
+              channelId = `dm-auto-${++dmSeq}`;
+              dmChannels.set(pairKey, channelId);
+              const now = Math.floor(Date.now() / 1000);
+              const metaEv = signRelay({
+                kind: BUZZ_GROUP_METADATA_KIND,
+                created_at: now,
+                tags: [
+                  ['d', channelId],
+                  ['t', 'dm'],
+                  ['private'],
+                  ['p', ev.pubkey],
+                  ['p', peerPk],
+                ],
+                content: '',
+              });
+              const notifEv = signRelay({
+                kind: BUZZ_MEMBER_ADDED_KIND,
+                created_at: now,
+                tags: [
+                  ['h', channelId],
+                  ['p', ev.pubkey],
+                ],
+                content: '',
+              });
+              storedMeta.set(metaEv.id, metaEv);
+              fanOut(notifEv);
+              fanOut(metaEv);
+            }
+            sock.send(JSON.stringify(['OK', ev.id, true, `response:${JSON.stringify({ channel_id: channelId, created })}`]));
+            return;
+          }
+          if (ev.kind === BUZZ_GROUP_MESSAGE_KIND) {
+            dmChats.push(ev);
+            sock.send(JSON.stringify(['OK', ev.id, true, '']));
+            fanOut(ev);
+            return;
+          }
+          sock.send(JSON.stringify(['OK', ev.id, true, '']));
+        }
+      });
+    });
+
+    const secretMap = new Map<string, string>();
+    const secretStore: SecretProvider = {
+      name: 'dm-mem',
+      get: async (k) => secretMap.get(k),
+      put: async (k, v) => void secretMap.set(k, v),
+      has: async (k) => secretMap.has(k),
+    };
+    const ledger = new MemoryLedger();
+    const signer = new BuzzSigner({ providers: [secretStore], ledger });
+    const dale = buzzCli.generateIdentity();
+    const hosted = await signer.provisionHosted({ actor: 'admin', roles: ['gatekeeper-egress'] }, 'echo-dm');
+    const runTokens = new RunTokens(RUN_TOKEN_KEY);
+
+    const run1Id = 'run-echo-dm-initial';
+    const run1Token = await runTokens.mint({ runId: run1Id, agentId: 'echo-dm' });
+    const runs = new Map<string, RunContext>([
+      [
+        run1Id,
+        {
+          run: { runId: run1Id, agentId: 'echo-dm', state: 'RUNNING', live: true },
+          agentState: 'RUNNING',
+          policySet: true,
+          policy: { routes: ['buzz'] } as Policy,
+          spend: { run: 0, day: 0, month: 0 },
+        },
+      ],
+    ]);
+
+    const wakes: Array<{ agentId: string; runId: string; runToken: string; input: Record<string, unknown> }> = [];
+    const exchange: BuzzExchange = {
+      async pubkey(agentId) {
+        return agentId === 'echo-dm' ? hosted.pubkey : undefined;
+      },
+      async sign(agentId, tpl) {
+        if (agentId !== 'echo-dm') throw new Error('unknown agent');
+        return await signer.signNostrEvent({ actor: 'egress', roles: ['gatekeeper-egress'] }, agentId, tpl);
+      },
+      async link(pk) {
+        return normalizeBuzzPubkey(pk) === dale.pubkey ? { linked: true, actor: 'user:alice' } : { linked: false };
+      },
+    };
+
+    const egressServer = createGatekeeperEgress({
+      routes: [{ id: 'buzz', kind: 'buzz', upstream: relayOrigin }],
+      prices: {},
+      runTokens,
+      allowHttpSystems: true,
+      buzzExchange: exchange,
+      control: {
+        async runContext(id) {
+          return runs.get(id) ?? null;
+        },
+        async requestApproval() {
+          throw new Error('unexpected approval');
+        },
+        async consumeApproval() {
+          return false;
+        },
+        async buzzDmTarget({ runId }) {
+          if (!runs.has(runId)) return { ok: false, status: 403, error: 'recipient_not_allowed' };
+          return { ok: true, actor: 'user:alice', pubkey: dale.pubkey, npub: dale.npub };
+        },
+        async ledger(ev) {
+          ledger.append({ timestamp: new Date().toISOString(), agentId: String(ev.agentId ?? 'echo-dm'), ...ev });
+        },
+      },
+    });
+    await new Promise<void>((r) => egressServer.listen(0, '127.0.0.1', r));
+    cleanups.push(() => new Promise<void>((r) => egressServer.close(() => r())));
+    const egressPort = (egressServer.address() as { port: number }).port;
+
+    const wakePath: WakePath = {
+      async wake() {},
+      async handoff() {},
+      async deliver(agentId, msg) {
+        const m = msg as Record<string, unknown>;
+        const rId = `run-${agentId}-${wakes.length + 2}`;
+        const rTok = await runTokens.mint({ runId: rId, agentId });
+        runs.set(rId, {
+          run: { runId: rId, agentId, state: 'RUNNING', live: true },
+          agentState: 'RUNNING',
+          policySet: true,
+          policy: { routes: ['buzz'] } as Policy,
+          spend: { run: 0, day: 0, month: 0 },
+        });
+        wakes.push({
+          agentId,
+          runId: rId,
+          runToken: rTok,
+          input: {
+            ...m,
+            replyTo: { channel: 'buzz', channelId: m.channelId, messageId: m.messageId },
+            audience: { kind: m.audienceKind, channel: 'buzz', complete: true },
+          },
+        });
+      },
+    };
+
+    const head = createBuzzHead({
+      relayUrl: relayWsUrl,
+      groups: ['room-ops'],
+      relayPubkey: relayPk,
+      exchange,
+      wake: wakePath,
+    });
+    cleanups.push(() => head.stop());
+    await head.reconcile([{ agentId: 'echo-dm', name: 'Echo DM', presence: 'available' }]);
+    await waitFor(() => head.status().buzz === 'awake', 'buzz head awake');
+
+    // Agent sends first DM (no prior DM room exists) -> 41010 creates dm-auto-1 + delivers kind:9
+    const dmRes = await fetch(`http://127.0.0.1:${egressPort}/buzz/dm`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${run1Token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content: 'Hi Alice, proactive Buzz DM with no setup!' }),
+    });
+    const dmRaw = await dmRes.text();
+    assert.equal(dmRes.status, 200, dmRaw);
+    const dmBody = JSON.parse(dmRaw) as { channelId: string; created: boolean };
+    assert.equal(dmBody.channelId, 'dm-auto-1');
+    assert.equal(dmBody.created, true);
+
+    await waitFor(() => dmMsgSubReady, 'gatekeeper-ingress auto-discovered dm-auto-1 and subscribed');
+
+    // Human answers inside dm-auto-1 (no @mention needed in 1:1 DM)
+    const humanReply = await new Promise<NostrEvent>((resolve, reject) => {
+      const ws = new WebSocket(relayWsUrl);
+      const timer = setTimeout(() => reject(new Error('human reply timeout')), 3000);
+      const sk = Buffer.from(dale.secretHex, 'hex');
+      let authedDone = false;
+      const msgTpl = { kind: 9, created_at: Math.floor(Date.now() / 1000), tags: [['h', 'dm-auto-1']], content: 'Thanks Echo, replying right here!' };
+      const msgEv: NostrEvent = {
+        ...msgTpl,
+        pubkey: dale.pubkey,
+        id: nostrEventId({ ...msgTpl, pubkey: dale.pubkey }),
+        sig: '',
+      };
+      msgEv.sig = bytesToHex(schnorr.sign(Buffer.from(msgEv.id, 'hex'), sk));
+      ws.on('message', (raw) => {
+        const f = JSON.parse(raw.toString()) as unknown[];
+        if (f[0] === 'AUTH' && typeof f[1] === 'string') {
+          const aTpl = { kind: 22242, created_at: Math.floor(Date.now() / 1000), tags: [['relay', relayWsUrl], ['challenge', f[1]]], content: '' };
+          const aEv: NostrEvent = { ...aTpl, pubkey: dale.pubkey, id: nostrEventId({ ...aTpl, pubkey: dale.pubkey }), sig: '' };
+          aEv.sig = bytesToHex(schnorr.sign(Buffer.from(aEv.id, 'hex'), sk));
+          ws.send(JSON.stringify(['AUTH', aEv]));
+        } else if (f[0] === 'OK' && !authedDone) {
+          authedDone = true;
+          ws.send(JSON.stringify(['EVENT', msgEv]));
+        } else if (f[0] === 'OK' && f[1] === msgEv.id) {
+          clearTimeout(timer);
+          ws.close();
+          resolve(msgEv);
+        }
+      });
+    });
+
+    await waitFor(() => wakes.length === 1, 'ingress wakes agent on human DM reply');
+    assert.equal(wakes[0].input.direct, true);
+    assert.equal((wakes[0].input.audience as any)?.kind, 'direct');
+    assert.equal(wakes[0].input.channelId, 'dm-auto-1');
+
+    // Agent replies in the exact same DM channel
+    const replyRes = await fetch(`http://127.0.0.1:${egressPort}/buzz/publish`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${wakes[0].runToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        groupId: (wakes[0].input.replyTo as any).channelId,
+        replyTo: humanReply.id,
+        content: 'Received your direct DM reply!',
+      }),
+    });
+    assert.equal(replyRes.status, 200, await replyRes.text());
+    const channelMsgs = dmChats.filter((e) => e.tags.some((t) => t[0] === 'h' && t[1] === 'dm-auto-1'));
+    assert.ok(channelMsgs.some((e) => e.pubkey === hosted.pubkey && e.content === 'Hi Alice, proactive Buzz DM with no setup!'));
+    assert.ok(channelMsgs.some((e) => e.pubkey === dale.pubkey && e.content === 'Thanks Echo, replying right here!'));
+    assert.ok(channelMsgs.some((e) => e.pubkey === hosted.pubkey && e.content === 'Received your direct DM reply!'));
   });
 });

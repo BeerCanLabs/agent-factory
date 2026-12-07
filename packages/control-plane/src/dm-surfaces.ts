@@ -9,12 +9,13 @@
  * first reachable surface in registry order.
  */
 import type http from 'node:http';
+import { buzzNpub, normalizeBuzzPubkey } from '@beercanlabs/factory-bouncer';
 import { isStrictlyPrivate, type DmConversationParticipants, type DmErrorCode, type SurfaceCapabilities } from '@beercanlabs/factory-contract';
-import { authenticateRun, json, readJson, type FactoryState } from './app.js';
+import { authenticateRun, bearerOf, json, readJson, type FactoryState } from './app.js';
 import { discordSecretNames } from './discord-app-setup.js';
 import { readSecret } from './app-setup-providers.js';
-import { consoleDmStoreOf, prepareOutgoingAgentText } from './console-dm.js';
-import { aliasesFor, ownerContactsFor } from './owner-contacts.js';
+import { consoleAliasesFor, consoleDmStoreOf, prepareOutgoingAgentText } from './console-dm.js';
+import { ownerContactsFor } from './owner-contacts.js';
 
 export const DM_CONTENT_MAX = 32_000;
 
@@ -34,7 +35,7 @@ export type DmSurfaceAdapter = {
     actor: string,
     agentId: string,
     content: string,
-    ctx: { state: FactoryState; runId: string; footnote?: '[no tools called]' | '[no model or tools used]' },
+    ctx: { state: FactoryState; runId: string; runToken?: string; footnote?: '[no tools called]' | '[no model or tools used]' },
   ): Promise<Record<string, unknown> | void>;
   /** Optional: who is, and ever was, in the one-to-one conversation. Anyone else refuses the DM (`conversation_not_private`). */
   conversationOf?(actor: string, agentId: string, ctx: { state: FactoryState }): DmConversationParticipants | undefined;
@@ -63,8 +64,29 @@ export class DmSurfaceRegistry {
 const DISCORD_ID = /^\d{15,32}$/;
 
 function discordUserIdsOf(state: FactoryState, actor: string): string[] {
-  const aliases = new Set(aliasesFor(actor, state.principals));
+  const aliases = consoleAliasesFor(actor, state.principals);
   return (state.identityLinks?.list() ?? []).filter((l) => l.provider === 'discord' && aliases.has(l.actor) && DISCORD_ID.test(l.id)).map((l) => l.id);
+}
+
+/** Normalized 64-char hex Buzz pubkeys linked to `actor` across canonical and email aliases. */
+export function buzzPubkeysOf(state: FactoryState, actor: string): string[] {
+  const aliases = consoleAliasesFor(actor, state.principals);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const l of state.identityLinks?.list() ?? []) {
+    if (l.provider !== 'buzz' || !aliases.has(l.actor)) continue;
+    const hex = normalizeBuzzPubkey(l.id);
+    if (hex && !seen.has(hex)) {
+      seen.add(hex);
+      out.push(hex);
+    }
+  }
+  return out;
+}
+
+function buzzRouteIdOf(state: FactoryState): string {
+  const active = state.systems?.activeRoutes?.().find?.((r) => r.kind === 'buzz')?.id;
+  return active || 'buzz';
 }
 
 /** Discord: a DM channel is always the person and the bot. Declared in #783. */
@@ -96,6 +118,38 @@ export const discordDmAdapter: DmSurfaceAdapter = {
   },
 };
 
+/** Buzz: strictly 1:1 DM channels resolved or created automatically over gatekeeper-egress. Declared in #777. */
+export const buzzDmAdapter: DmSurfaceAdapter = {
+  id: 'buzz',
+  capabilities: { private_dm: true },
+  reachable: (state, actor) => buzzPubkeysOf(state, actor).length > 0,
+  async deliverDm(actor, agentId, content, { state, runId, runToken }) {
+    if (!buzzPubkeysOf(state, actor).length) throw new DmError('surface_not_linked');
+    const base = state.gatekeeperEgressUrl?.replace(/\/$/, '');
+    if (!base) throw new DmError('dm_failed', 502);
+    const token = runToken ?? (state.runTokens ? await state.runTokens.mint({ runId, agentId }) : undefined);
+    if (!token) throw new DmError('dm_failed', 502);
+    let response: Response;
+    try {
+      response = await fetch(`${base}/${encodeURIComponent(buzzRouteIdOf(state))}/dm`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, to: actor }),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new DmError('dm_failed', 502);
+    }
+    const errBody = (await response.json().catch(() => ({}))) as { error?: unknown };
+    if (!response.ok) {
+      if (response.status === 400 && errBody.error === 'buzz_not_linked') throw new DmError('surface_not_linked', 400);
+      if (response.status === 403 && errBody.error === 'recipient_not_allowed') throw new DmError('recipient_not_allowed', 403);
+      throw new DmError('dm_failed', 502);
+    }
+    return {};
+  },
+};
+
 /** Console: always strictly 1:1 with the signed-in reader. Declared in #781. */
 export const consoleDmAdapter: DmSurfaceAdapter = {
   id: 'console',
@@ -110,15 +164,15 @@ export const consoleDmAdapter: DmSurfaceAdapter = {
 };
 
 export function dmRegistry(state: FactoryState): DmSurfaceRegistry {
-  return (state.dmSurfaces ??= new DmSurfaceRegistry().register(discordDmAdapter).register(consoleDmAdapter));
+  return (state.dmSurfaces ??= new DmSurfaceRegistry().register(discordDmAdapter).register(buzzDmAdapter).register(consoleDmAdapter));
 }
 
 /** The run's verified caller, else the agent's owner: the only people a run may DM. */
 function allowedRecipients(state: FactoryState, run: { agentId: string; caller?: { actor?: string } }): { actor: string; aliases: Set<string> }[] {
   const out: { actor: string; aliases: Set<string> }[] = [];
   const caller = run.caller?.actor;
-  if (caller && caller !== 'system') out.push({ actor: caller, aliases: new Set(aliasesFor(caller, state.principals)) });
-  for (const c of ownerContactsFor(state, run.agentId)) out.push({ actor: c.actor, aliases: new Set(c.aliases) });
+  if (caller && caller !== 'system') out.push({ actor: caller, aliases: consoleAliasesFor(caller, state.principals) });
+  for (const c of ownerContactsFor(state, run.agentId)) out.push({ actor: c.actor, aliases: consoleAliasesFor(c.actor, state.principals) });
   return out;
 }
 
@@ -129,8 +183,8 @@ export function resolveDmRecipient(state: FactoryState, run: { agentId: string; 
     if (!first) throw new DmError('recipient_not_allowed', 403);
     return first.actor;
   }
-  if (typeof to !== 'string') throw new DmError('recipient_not_allowed', 403);
-  const wanted = new Set(aliasesFor(to, state.principals));
+  if (typeof to !== 'string' || normalizeBuzzPubkey(to)) throw new DmError('recipient_not_allowed', 403);
+  const wanted = consoleAliasesFor(to, state.principals);
   const hit = allowed.find((a) => a.actor === to || [...a.aliases].some((x) => wanted.has(x)));
   if (!hit) throw new DmError('recipient_not_allowed', 403);
   return hit.actor;
@@ -149,7 +203,30 @@ export async function handleRunDm(state: FactoryState, req: http.IncomingMessage
     await runDm(state, req, res, list[1], false);
     return true;
   }
+  const buzzTarget = path.match(/^\/api\/v1\/runs\/([^/]+)\/buzz-dm-target$/);
+  if (buzzTarget && req.method === 'GET') {
+    await runBuzzDmTarget(state, req, res, buzzTarget[1]);
+    return true;
+  }
   return false;
+}
+
+async function runBuzzDmTarget(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, runIdOf: string): Promise<boolean> {
+  const run = await authenticateRun(req, res, state, runIdOf);
+  if (!run) return true;
+  if (run.trigger === 'smoke' || run.parentRunId) return refused(res, 403, 'recipient_not_allowed');
+  const rawTo = new URL(req.url ?? '', 'http://x').searchParams.get('to');
+  const to = typeof rawTo === 'string' && rawTo.trim() ? rawTo.trim() : undefined;
+  if (to && normalizeBuzzPubkey(to)) return refused(res, 403, 'recipient_not_allowed');
+  try {
+    const actor = resolveDmRecipient(state, run, to);
+    const pubkey = buzzPubkeysOf(state, actor)[0];
+    if (!pubkey) return refused(res, 400, 'buzz_not_linked');
+    return json(res, 200, { actor, pubkey, npub: buzzNpub(pubkey) }), true;
+  } catch (err) {
+    if (err instanceof DmError) return refused(res, err.status, err.code);
+    throw err;
+  }
 }
 
 async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, runIdOf: string, isSend: boolean): Promise<boolean> {
@@ -199,7 +276,12 @@ async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.S
       if (participants && !isStrictlyPrivate(participants, actor, run.agentId)) throw new DmError('conversation_not_private', 409);
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
       try {
-        await adapter.deliverDm!(actor, run.agentId, content, { state, runId: run.runId, ...(footnote ? { footnote } : {}) });
+        await adapter.deliverDm!(actor, run.agentId, content, {
+          state,
+          runId: run.runId,
+          runToken: bearerOf(req),
+          ...(footnote ? { footnote } : {}),
+        });
       } catch (deliverErr) {
         if (deliverErr instanceof DmError) throw deliverErr;
         throw new DmError('dm_failed', 502);
