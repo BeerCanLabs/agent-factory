@@ -16,23 +16,7 @@ const MAX_DEDUPE_ENTRIES = 2000;
 const SLACK_POST_MESSAGE_TIMEOUT_MS = 5_000;
 const SLACK_POST_MESSAGE_URL = 'https://slack.com/api/chat.postMessage';
 
-/**
- * Shared wake-path contract stub matching #619 (PR #650).
- * When #619 lands on main, replace these types and `createSlackWakePathStub`
- * with imports from `./wake.js` (`WakeRequester`, `WakePath`, `createWakePath`).
- */
-export type WakeRequester = { provider: string; id: string };
-
-export type WakePath = {
-  wake(agentId: string, msg: unknown, requester?: WakeRequester): Promise<WakeOrHandoffResult>;
-  handoff(agentId: string, msg: unknown, requester?: WakeRequester): Promise<WakeOrHandoffResult>;
-  deliver(
-    agentId: string,
-    msg: unknown,
-    requester: WakeRequester | undefined,
-    state: { asleep: boolean },
-  ): Promise<WakeOrHandoffResult>;
-};
+import { createWakePath, type WakeRequester, type WakePath } from './wake.js';
 
 /** Build the verified Slack requester attested by the head. Never read from message text. */
 export function slackRequester(userId: unknown): WakeRequester | undefined {
@@ -43,49 +27,13 @@ export function slackRequester(userId: unknown): WakeRequester | undefined {
   return { provider: SLACK_PROVIDER, id: userId };
 }
 
-/** Stub of #619's `createWakePath` targeting the existing control-plane `/wake` and `/conversation` routes. */
+/** Use the shared WakePath implementation for Slack. */
 export function createSlackWakePathStub(opts: {
   factoryUrl: string;
   token?: string;
   fetch?: typeof fetch;
 }): WakePath {
-  const base = opts.factoryUrl.replace(/\/$/, '');
-  const doFetch = opts.fetch ?? fetch;
-  const encodeBody = (msg: unknown, requester?: WakeRequester) =>
-    JSON.stringify({
-      input: msg,
-      ...(requester ? { requestedBy: { provider: requester.provider, id: requester.id } } : {}),
-    });
-  const post = (agentId: string, route: 'wake' | 'conversation', body: string) =>
-    doFetch(`${base}/api/v1/agents/${encodeURIComponent(agentId)}/${route}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
-      },
-      body,
-    });
-  const path: WakePath = {
-    async wake(agentId, msg, requester) {
-      const res = await post(agentId, 'wake', encodeBody(msg, requester));
-      if (!res.ok) throw wakeFailure(res.status, await res.text().catch(() => ''));
-      const body = (await res.json().catch(() => ({}))) as { runId?: unknown };
-      return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: true } : undefined;
-    },
-    async handoff(agentId, msg, requester) {
-      const res = await post(agentId, 'conversation', encodeBody(msg ?? {}, requester));
-      if (res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { runId?: unknown; woke?: unknown };
-        return typeof body.runId === 'string' && body.runId ? { runId: body.runId, woke: body.woke === true } : undefined;
-      }
-      const failure = wakeFailure(res.status, await res.text().catch(() => ''), 'handoff');
-      if (failure instanceof WakeRefusedError || failure instanceof UnauthorizedCallerError) throw failure;
-      console.error(`[gatekeeper-ingress:slack] handoff ${agentId} ${res.status}`);
-    },
-    deliver: (agentId, msg, requester, state) =>
-      state.asleep ? path.wake(agentId, msg, requester) : path.handoff(agentId, msg, requester),
-  };
-  return path;
+  return createWakePath({ factoryUrl: opts.factoryUrl, token: opts.token, fetch: opts.fetch });
 }
 
 export type SlackSignatureCheck = { ok: true } | { ok: false; reason: string };

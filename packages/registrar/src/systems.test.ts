@@ -201,6 +201,31 @@ describe('system definition store', () => {
     }
   });
 
+  it('an approved docs profile is a read-only egress route and a proposal is not (GAP-335)', async () => {
+    const dir = tmp();
+    try {
+      const store = await SystemsStore.open(dir, ledgerSink());
+      const docs = validateSystemProposal({
+        id: 'vetted-docs',
+        name: 'Vetted docs',
+        kind: 'http',
+        upstream: 'https://docs.vetted.example',
+        profile: 'docs',
+      });
+      assert.equal(docs.ok, true);
+      if (!docs.ok) return;
+      await store.propose(docs.proposal, 'user:admin');
+      assert.equal(store.activeRoutes().some((route) => route.id === 'vetted-docs'), false);
+      await store.approve('vetted-docs', 1, 'user:admin', 'allowlist');
+      const route = store.activeRoutes().find((item) => item.id === 'vetted-docs');
+      assert.equal(route?.profile, 'docs');
+      assert.equal(route?.readOnly, true);
+      assert.equal(route?.credential, undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('TSK-388 proposes, approves, and serves kind: buzz systems in activeRoutes()', async () => {
     const dir = tmp();
     try {

@@ -14,6 +14,7 @@ import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { loadSkills } from './skills.js';
+import { benchmarkHandoff } from './skill-training.js';
 
 const ADMIN = 'admin-training-token';
 const VIEWER = 'viewer-training-token';
@@ -149,3 +150,34 @@ describe('skill training account', { concurrency: false }, () => {
     assert.equal(actions.some((a) => String(a).includes('long note')), false);
   });
 });
+
+describe('#705 personal-trainer handoff', () => {
+  it('accepts the skill id, version, and target agent the trainer already wakes with', () => {
+    const out = benchmarkHandoff({
+      content: 'skill json-csv-transform',
+      message: 'skill json-csv-transform',
+      skillId: 'json-csv-transform',
+      version: '1.0.0',
+      targetAgent: 'echo',
+      handoff: 'benchmark',
+    });
+    assert.equal(out.ok, true);
+    if (!out.ok) return;
+    assert.equal(out.message, 'skill json-csv-transform');
+    assert.equal(out.skillId, 'json-csv-transform');
+    assert.equal(out.version, '1.0.0');
+    assert.equal(out.targetAgent, 'echo');
+    assert.equal(SKILL_ID_COMPATIBLE(out.skillId), true);
+  });
+
+  it('refuses a skill id, version, agent, or credential the training route would not take', () => {
+    assert.equal(benchmarkHandoff({ skillId: 'Echo Skill', version: '1.0.0', targetAgent: 'echo' }).ok, false);
+    assert.equal(benchmarkHandoff({ skillId: 'echo', version: 'latest', targetAgent: 'echo' }).ok, false);
+    assert.equal(benchmarkHandoff({ skillId: 'echo', version: '1.0.0', targetAgent: '../echo' }).ok, false);
+    assert.equal(benchmarkHandoff({ skillId: 'echo', version: '1.0.0', targetAgent: 'echo', token: 'secret' }).ok, false);
+  });
+});
+
+function SKILL_ID_COMPATIBLE(id: string): boolean {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
+}
