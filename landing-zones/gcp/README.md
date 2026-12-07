@@ -136,3 +136,25 @@ curl -X POST https://your-cp-url/api/v1/registry/agents \
 curl -X POST https://your-cp-url/api/v1/registry/agents/<agentId>/deploy \
   -H "Authorization: Bearer $FACTORY_TOKEN"
 ```
+
+## Installing from your own machine (private-network design)
+
+The installer GCP provider (`installer/provider.mjs`) runs locally as you. It reads the deployment record from
+`~/.config/beercanlabs-factory/deployments/<id>.json`. That file is chmod 600 and kept outside git. It holds no
+secret values, only `sm://` references. Start from `installer/deployment.example.json`.
+
+```sh
+gcloud auth login && gcloud auth application-default login     # once
+node landing-zones/gcp/installer/provider.mjs validate --deployment <id>
+node landing-zones/gcp/installer/provider.mjs plan     --deployment <id>   # fails if any stateful resource would be deleted/replaced
+node landing-zones/gcp/installer/provider.mjs apply    --deployment <id> --yes
+```
+
+The provider does the following:
+- creates the project and links billing (when `create_project` is set),
+- enables APIs and creates the versioned state bucket,
+- generates the six platform secrets into Secret Manager without displaying them,
+- mirrors release images into the `platform` Artifact Registry repo **by digest**,
+- then plans and applies.
+
+`terraform output dns_records` lists the A and CNAME records to add. `egress_mode` is `dual_homed` (the default), `nat`, or `none`. `none` requires `acknowledge_no_egress: true`.

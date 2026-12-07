@@ -8,7 +8,9 @@ import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars,
 import { whoami, ensureStateBucket, imagesFromRunning, syncToSsm, loadFromSsm, aws, awsEnv } from './aws.mjs';
 import { ensureTerraform, fetchModule, writeTfvars, init, plan, apply, teardownTargets, stripPreventDestroy, tfEnv, DATA_TYPES } from './terraform.mjs';
 import { verify } from './verify.mjs';
+import { GCP_MODULE_PATH, gcpTerraform, gcloudConnected, desiredFromOutput, verifyGcp } from './gcp.mjs';
 import { proposeEndpoints, renameEndpoints, validateEndpoints, confirmScreen, zoneFor } from './endpoints.mjs';
+import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngress, validateIngress } from './ingress.mjs';
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
@@ -19,7 +21,7 @@ import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update']);
 
 export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on this machine):
-  factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
+  factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--refresh-ingress] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
   factory plan     --deployment <id> [--module-dir <dir>] [--no-lock]   fails if a stateful resource would be destroyed/replaced
   factory upgrade  --deployment <id> --release <manifest.json|https URL> [--yes]
   factory status   --deployment <id>                                    private-network conformance + data-intact checks
@@ -33,10 +35,10 @@ const OPTS = {
   deployment: { type: 'string' }, answers: { type: 'string' }, yes: { type: 'boolean' }, 'plan-only': { type: 'boolean' },
   'images-from-running': { type: 'boolean' }, 'from-running': { type: 'boolean' }, 'module-dir': { type: 'string' },
   'sync-ssm': { type: 'boolean' }, 'no-lock': { type: 'boolean' }, release: { type: 'string' }, 'destroy-data': { type: 'boolean' },
-  check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+  'refresh-ingress': { type: 'boolean' }, check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
 };
 
-export async function run(argv, { stdout = process.stdout, stderr = process.stderr, version = '0.0.0', stdin = process.stdin } = {}) {
+export async function run(argv, { stdout = process.stdout, stderr = process.stderr, version = '0.0.0', stdin = process.stdin, fetchImpl = globalThis.fetch, resolveNs } = {}) {
   const say = (t) => stdout.write(`${t}\n`);
   const [cmd, ...rest] = argv;
   const { values: o, positionals: pos } = parseArgs({ args: rest, options: OPTS, allowPositionals: true, strict: true });
@@ -52,7 +54,11 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
 
   switch (cmd) {
     case 'install': return install();
-    case 'plan': { const rec = loadRecord(needId()); await prepare(rec); return 0; }
+    case 'plan': {
+      const rec = loadRecord(needId());
+      if (rec.cloud === 'gcp') return gcpDeploy(rec, { planOnly: true });
+      await prepare(rec); return 0;
+    }
     case 'upgrade': return upgrade();
     case 'status': return status();
     case 'teardown': return teardown();
@@ -81,31 +87,67 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       rec.gcp ??= {};
       rec.gcp.project_id ??= await ask('GCP project id');
       rec.gcp.region ??= await ask('GCP region', 'us-central1');
-      const t = exec('gcloud', ['auth', 'application-default', 'print-access-token'], { allowFail: true });
-      if (t.code !== 0) {
-        if (!interactive) throw new Error('no gcloud credentials: run `gcloud auth application-default login`');
-        await stream('gcloud', ['auth', 'application-default', 'login']);
-      }
-      throw new Error('GCP: credentials and the deployment record are collected; the GCP landing-zone apply is not in this installer yet (landing-zones/gcp).');
+      rec.release ??= {};
+      rec.release.module_path ??= GCP_MODULE_PATH;
+    } else {
+      rec.aws ??= {};
+      rec.aws.account_id ??= await ask('AWS account id (12 digits)');
+      rec.aws.region ??= await ask('AWS region', 'us-east-1');
+      rec.aws.profile ??= await ask('Local AWS profile (from aws login / aws configure sso)', process.env.AWS_PROFILE || 'default');
     }
-    rec.aws ??= {};
-    rec.aws.account_id ??= await ask('AWS account id (12 digits)');
-    rec.aws.region ??= await ask('AWS region', 'us-east-1');
-    rec.aws.profile ??= await ask('Local AWS profile (from aws login / aws configure sso)', process.env.AWS_PROFILE || 'default');
     rec.network ??= {};
     const n = rec.network;
     n.base_domain ??= await ask('Base domain (e.g. example.com)');
     n.console_head ??= await ask('Console head: factory (web) or garrison (3D)', 'factory');
     await chooseEndpoints(rec);
-    n.egress_mode ??= await ask('Egress mode: dual_homed (default: gatekeeper-egress EC2 host + Elastic IP) | nat (enterprise: dedicated NAT gateway) | none', 'dual_homed');
+    n.egress_mode ??= await ask(rec.cloud === 'gcp'
+      ? 'Egress mode: dual_homed (default: gatekeeper-egress VM, second NIC in an edge VPC + static IP) | nat (enterprise: Cloud NAT on the gatekeeper subnet only) | none'
+      : 'Egress mode: dual_homed (default: gatekeeper-egress EC2 host + Elastic IP) | nat (enterprise: dedicated NAT gateway) | none', 'dual_homed');
     if (n.egress_mode === 'none' && n.acknowledge_no_egress !== true) {
       n.acknowledge_no_egress = /^yes$/i.test(await ask('egress none: providers, Discord and model APIs become unreachable. Type yes to acknowledge', 'no'));
     }
-    if (!n.ingress_cidrs) n.ingress_cidrs = (await ask('Ingress CIDRs allowed to reach the load balancer (your proxy\'s ranges, space separated)')).split(/[\s,]+/).filter(Boolean);
+    await chooseIngress(rec);
     rec.identity ??= {};
     if (!rec.identity.admin_emails) rec.identity.admin_emails = (await ask('First admin email(s)')).split(/[\s,]+/).filter(Boolean);
-    rec.identity.certificate_arn ??= await ask('ACM certificate ARN covering the hostnames');
+    // GCP issues Google-managed certificates (Certificate Manager DNS authorization) in the module itself.
+    if (rec.cloud !== 'gcp') rec.identity.certificate_arn ??= await ask('ACM certificate ARN covering the hostnames');
     return rec;
+  }
+
+  /** Detect the DNS provider once (NS records); later steps reuse it. */
+  async function ensureDnsProvider(rec) {
+    rec.dns ??= {};
+    if (rec.dns.provider && rec.dns.provider !== 'auto') return rec.dns.provider;
+    const d = await detectProvider(rec.network.base_domain, resolveNs);
+    rec.dns.provider = d.provider;
+    say(`DNS for ${rec.network.base_domain}: ${d.provider}${d.nameservers.length ? ` (${d.nameservers.join(', ')})` : ''}`);
+    return d.provider;
+  }
+
+  /** Who may reach the load balancer: cloudflare | cidrs | open. Default cloudflare when DNS is Cloudflare, else open. */
+  async function chooseIngress(rec) {
+    const n = rec.network;
+    const provider = await ensureDnsProvider(rec);
+    let ing = normalizeIngress(n);
+    if (!ing) {
+      const def = defaultIngressMode(provider);
+      if (interactive) say(`\n${INGRESS_TRADEOFF}`);
+      const mode = (await ask('Ingress mode: cloudflare | cidrs | open', def)).toLowerCase();
+      ing = { mode, cidrs: [] };
+      if (!interactive) say(`ingress: mode ${mode} (default for DNS provider ${provider}; set network.ingress_sources to choose)`);
+    }
+    if (ing.mode === 'cloudflare' && (!ing.cidrs.length || o['refresh-ingress'])) {
+      const r = await cloudflareRanges(fetchImpl);
+      ing.cidrs = r.cidrs;
+      say(`ingress: ${r.cidrs.length} Cloudflare IPv4 ranges from ${r.source}, pinned in the record`);
+    }
+    if (ing.mode === 'cidrs' && !ing.cidrs.length) ing.cidrs = (await ask('CIDRs allowed to reach the load balancer (IPv4, space separated)')).split(/[\s,]+/).filter(Boolean);
+    if (ing.mode === 'open') ing.cidrs = [];
+    const errs = validateIngress(ing);
+    if (errs.length) throw new Error(errs.join('\n'));
+    if (ing.mode === 'open') say('ingress: OPEN. Any source can reach the load balancer; there is no CDN or WAF in front of the origin.');
+    n.ingress_sources = ing;
+    delete n.ingress_cidrs;
   }
 
   /** Propose api./auth./<head>. under the base domain, let the adopter rename any of them, validate, confirm. */
@@ -143,11 +185,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   /** DNS provider (detected from NS) and its admin credential (keychain / cloud secret store; only a reference kept). */
   async function dnsClient(rec) {
     rec.dns ??= {};
-    if (!rec.dns.provider || rec.dns.provider === 'auto') {
-      const d = await detectProvider(rec.network.base_domain);
-      rec.dns.provider = d.provider;
-      say(`DNS for ${rec.network.base_domain}: ${d.provider}${d.nameservers.length ? ` (${d.nameservers.join(', ')})` : ''}`);
-    }
+    await ensureDnsProvider(rec);
     const zones = [rec.network.base_domain, ...(rec.dns.zones || [])];
     const zoneOf = (h) => zoneFor(h, zones);
     if (rec.dns.provider === 'cloudflare') {
@@ -206,6 +244,43 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: write })));
   }
 
+  /** The adopter's own gcloud user + ADC; opens the browser sign-in when missing (interactive only). */
+  async function connectGcp(rec) {
+    let c = gcloudConnected();
+    if (!c.account) {
+      if (!interactive) throw new Error('no active gcloud account: run `gcloud auth login`');
+      await stream('gcloud', ['auth', 'login']);
+    }
+    if (!c.adc) {
+      if (!interactive) throw new Error('no gcloud application-default credentials: run `gcloud auth application-default login`');
+      await stream('gcloud', ['auth', 'application-default', 'login']);
+    }
+    c = gcloudConnected();
+    if (!c.account || !c.adc) throw new Error('gcloud sign-in did not complete');
+    say(`connected to GCP as ${c.account} (project ${rec.gcp?.project_id})`);
+  }
+
+  async function gcpDeploy(rec, { create = false, planOnly = false } = {}) {
+    const errs = validate(rec);
+    if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
+    await connectGcp(rec);
+    const dns = rec.dns?.provider === 'clouddns' ? undefined : await dnsClient(rec);
+    await ensureTerraform({ say });
+    rec.release ??= {};
+    rec.release.module_path ??= GCP_MODULE_PATH;
+    const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
+    // Plan first, always: the provider refuses any plan that deletes or replaces a stateful resource.
+    await gcpTerraform(rec, dir, { action: 'plan' });
+    if (planOnly) { say('plan only: nothing applied.'); return 0; }
+    if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
+    const records = await gcpTerraform(rec, dir, { action: 'apply', yes: true });
+    const desired = desiredFromOutput(records, rec.dns?.provider);
+    if (rec.dns?.provider === 'clouddns') say('DNS: records created in Cloud DNS by the module.');
+    else if (dns && desired.length) say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: true })));
+    else say(desired.map((d) => `  add ${d.type} ${d.name} -> ${d.content}${d.proxied ? ' (proxied)' : ''}`).join('\n'));
+    return report(rec);
+  }
+
   function connect(rec) {
     try { const id = whoami(rec); say(`connected as ${id.Arn} (account ${id.Account})`); return; }
     catch (e) {
@@ -236,6 +311,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   }
 
   async function deploy(rec, { create } = {}) {
+    if (rec.cloud === 'gcp') return gcpDeploy(rec, { create, planOnly: o['plan-only'] });
     const { tf, dir, p, dns } = await prepare(rec, { create });
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
@@ -248,7 +324,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   }
 
   function report(rec) {
-    const results = verify(rec);
+    const results = rec.cloud === 'gcp' ? verifyGcp(rec) : verify(rec);
     for (const r of results) say(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
     say(`\nsign in:  https://${rec.network.auth_hostname}\napi/mcp:  https://${rec.network.api_hostname}  (/api/v1, /mcp)\nfirst admin: ${rec.identity.admin_emails.join(', ')} — sign in, then deploy agents from the console or \`factory\`.`);
     return results.every((r) => r.ok) ? 0 : 2;
@@ -270,7 +346,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (!RELEASE_PUBLIC_KEYS.length || !sig) throw new Error('release manifest must be signed by an embedded release key');
     verifyMinisign(body, sig, RELEASE_PUBLIC_KEYS);
     const m = JSON.parse(body.toString('utf8'));
-    rec.release = { version: m.version, module_url: m.module_url, module_sha256: m.module_sha256, module_path: m.module_path || 'landing-zones/aws' };
+    rec.release = { version: m.version, module_url: m.module_url, module_sha256: m.module_sha256, module_path: m.module_paths?.[rec.cloud] || m.module_path || (rec.cloud === 'gcp' ? GCP_MODULE_PATH : 'landing-zones/aws') };
     rec.images = { ...(rec.images || {}), ...m.images };
     saveRecord(rec);
     say(`upgrading ${rec.deployment_id} to factory release ${m.version}`);
@@ -279,12 +355,14 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
 
   async function status() {
     const rec = loadRecord(needId());
+    if (rec.cloud === 'gcp') { await connectGcp(rec); return report(rec); }
     connect(rec);
     return report(rec);
   }
 
   async function teardown() {
     const rec = loadRecord(needId());
+    if (rec.cloud === 'gcp') throw new Error('teardown for GCP deployments is not in the installer yet; nothing was changed (data-keeping teardown is AWS-only for now)');
     connect(rec);
     const tf = await ensureTerraform({ say });
     const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
