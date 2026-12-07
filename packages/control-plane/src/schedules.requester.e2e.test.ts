@@ -327,6 +327,34 @@ describe('a scheduled run carries its requester’s authority, never more (E12, 
       state.runs.update(run2.runId, { state: 'DONE' });
     });
 
+    it('#776 AC5: a Buzz surface fires with turnId and replyTo to the room (thread kept)', async () => {
+      const s = sched({ surface: { channel: 'buzz', channelId: 'ops-room', threadId: 'thread-1' }, requestedBy: { kind: 'identity', provider: 'discord', id: '201' } });
+      const out = await fireScheduledAction(state, s);
+      assert.ok(out);
+      assert.equal(out.status, 202);
+      const run = state.runs.get((out.body as { runId: string }).runId)!;
+      const inp = run.input as Record<string, unknown>;
+      assert.equal(typeof inp.turnId, 'string');
+      assert.deepEqual(inp.replyTo, { channel: 'buzz', channelId: 'ops-room', threadId: 'thread-1' });
+      assert.equal(inp.channelId, 'ops-room');
+      state.runs.update(run.runId, { state: 'DONE' });
+    });
+
+    it('#776: an explicit Buzz surface wins over a stale legacy channelId; preferred and invalid Buzz room ids get no address', async () => {
+      const both = await fireScheduledAction(state, sched({ channelId: '1490373419240521769', surface: { channel: 'buzz', channelId: 'ops-room' }, requestedBy: { kind: 'identity', provider: 'discord', id: '201' } }));
+      const bothRun = state.runs.get((both!.body as { runId: string }).runId)!;
+      assert.deepEqual((bothRun.input as Record<string, unknown>).replyTo, { channel: 'buzz', channelId: 'ops-room' });
+      state.runs.update(bothRun.runId, { state: 'DONE' });
+      for (const surface of [{ channel: 'preferred' }, { channel: 'buzz', channelId: 'bad room!' }] as const) {
+        const out = await fireScheduledAction(state, sched({ surface, requestedBy: { kind: 'identity', provider: 'discord', id: '201' } }));
+        const run = state.runs.get((out!.body as { runId: string }).runId)!;
+        const inp = run.input as Record<string, unknown>;
+        assert.equal(inp.replyTo, undefined);
+        assert.equal(inp.turnId, undefined);
+        state.runs.update(run.runId, { state: 'DONE' });
+      }
+    });
+
     it('warm container idle in mailbox yields immediately to queued run', async () => {
       // Ensure donna has no stale active runs
       for (const r of state.runs.list({ agentId: 'donna', active: true })) {

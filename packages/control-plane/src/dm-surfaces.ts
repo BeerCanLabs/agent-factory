@@ -80,8 +80,8 @@ export const discordDmAdapter: DmSurfaceAdapter = {
       const opened = await fetch(`${base}/users/@me/channels`, { method: 'POST', headers, body: JSON.stringify({ recipient_id: userId }) });
       if (!opened.ok) throw new DmError('dm_failed', 502);
       const channel = (await opened.json()) as { id?: string; type?: number };
-      // type 1 is a one-to-one DM; anything else (a group DM) is joinable and never a DM.
-      if (channel.type !== undefined && channel.type !== 1) throw new DmError('conversation_not_private', 409);
+      // type 1 is a one-to-one DM; anything else (including missing type or a group DM) is refused.
+      if (channel.type !== 1) throw new DmError('conversation_not_private', 409);
       if (!channel.id || !/^\d+$/.test(channel.id)) throw new DmError('dm_failed', 502);
       const sent = await fetch(`${base}/channels/${channel.id}/messages`, { method: 'POST', headers, body: JSON.stringify({ content: content.slice(0, 1900) }) });
       if (!sent.ok) throw new DmError('dm_failed', 502);

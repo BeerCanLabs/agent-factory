@@ -45,6 +45,9 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
   const dm = (body: unknown, t = token) => api(`/api/v1/runs/${runId}/dm`, 'POST', t, body);
   const surfaces = (q = '') => api(`/api/v1/runs/${runId}/dm-surfaces${q}`, 'GET', token);
 
+  let nextDiscordChannelType: number | undefined = 1;
+  let forceMissingDiscordChannelType = false;
+
   before(async () => {
     discordApi = http.createServer((req, res) => {
       let raw = '';
@@ -52,7 +55,8 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
       req.on('end', () => {
         discordCalls.push({ url: req.url ?? '', auth: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined });
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify(req.url === '/users/@me/channels' ? { id: '777000111222333', type: 1 } : { id: '1' }));
+        const dmOpenPayload = forceMissingDiscordChannelType ? { id: '777000111222333' } : { id: '777000111222333', type: nextDiscordChannelType };
+        res.end(JSON.stringify(req.url === '/users/@me/channels' ? dmOpenPayload : { id: '1' }));
       });
     });
     const discordPort = await listen(discordApi);
@@ -214,6 +218,24 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
     assert.equal(r.status, 409);
     assert.equal(r.body.error, 'conversation_not_private');
     assert.ok(!smsSent.some((m) => m.content === 'leak2'));
+  });
+
+  it('AC8 a Discord channel that is not explicitly type 1 (e.g. group DM or missing type) is refused', async () => {
+    const before = discordCalls.length;
+    nextDiscordChannelType = 3;
+    try {
+      const groupDm = await dm({ surface: 'discord', content: 'should not send' });
+      assert.equal(groupDm.status, 409);
+      assert.equal(groupDm.body.error, 'conversation_not_private');
+      forceMissingDiscordChannelType = true;
+      const missingType = await dm({ surface: 'discord', content: 'should not send' });
+      assert.equal(missingType.status, 409);
+      assert.equal(missingType.body.error, 'conversation_not_private');
+      assert.ok(!discordCalls.slice(before).some((c) => c.url.includes('/messages')));
+    } finally {
+      nextDiscordChannelType = 1;
+      forceMissingDiscordChannelType = false;
+    }
   });
 
   it('secrets are redacted from the DM and content is validated', async () => {
