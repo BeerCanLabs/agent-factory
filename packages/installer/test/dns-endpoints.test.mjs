@@ -51,6 +51,22 @@ test('DNS sync: create, update, then a re-run makes no changes', async () => {
   assert.equal(diffRecords([{ name: 'a', type: 'CNAME', content: 'x', proxied: false }], [{ name: 'a', type: 'CNAME', content: 'x', proxied: true }])[0].action, 'update');
 });
 
+test('CNAME and A/ALIAS are the same address record; a TXT at the same name is not', () => {
+  // Cloudflare CNAME -> Route 53 ALIAS/A is an update of that hostname, not a second record.
+  const cnameToA = diffRecords([{ name: 'api.example.com', type: 'A', content: '1.2.3.4' }], [{ id: 'r1', name: 'api.example.com', type: 'CNAME', content: 'old.elb.amazonaws.com' }]);
+  assert.deepEqual(cnameToA.map((c) => `${c.action} ${c.type}`), ['update A']);
+  assert.equal(cnameToA[0].id, 'r1');
+  const aliasToCname = diffRecords([{ name: 'api.example.com', type: 'CNAME', content: 'lb.example.net', proxied: true }], [{ id: 'r2', name: 'api.example.com', type: 'ALIAS', content: 'dualstack.lb.example.net' }]);
+  assert.equal(aliasToCname[0].action, 'update');
+  // A TXT (or any non-address type) at the same name is a different record: create, do not rewrite the TXT.
+  const txt = [{ id: 't1', name: 'api.example.com', type: 'TXT', content: 'v=spf1' }];
+  const created = diffRecords([{ name: 'api.example.com', type: 'CNAME', content: 'lb.example.net' }], txt);
+  assert.deepEqual(created.map((c) => `${c.action} ${c.type}`), ['create CNAME']);
+  assert.equal(diffRecords([{ name: 'api.example.com', type: 'TXT', content: 'v=spf1' }], txt).length, 0);
+  // Same type, same content, no change, including when proxied is omitted on the desired record.
+  assert.deepEqual(diffRecords([{ name: 'a', type: 'CNAME', content: 'x' }], [{ name: 'a', type: 'CNAME', content: 'x', proxied: true }]), []);
+});
+
 test('Cloudflare permission errors are reported plainly, and the token never appears in errors', async () => {
   const fetchImpl = async () => ({ ok: false, status: 403, json: async () => ({ success: false, errors: [{ message: 'Authentication error' }] }) });
   const cf = cloudflare('secret-token-value', { fetchImpl });
