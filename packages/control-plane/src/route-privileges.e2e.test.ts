@@ -220,6 +220,7 @@ const ROUTES: RouteRow[] = [
   { method: 'PUT', path: '/api/v1/policies/budget', privilege: 'policy.budget.set', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/spend/budgets', privilege: 'spend.budget.set', role: 'admin', body: { totalMonthUsd: 300 } },
   { method: 'GET', path: '/api/v1/config/export', privilege: 'config.export', role: 'admin' },
+  { method: 'POST', path: '/api/v1/config/import', privilege: 'config.import', role: 'admin', body: { exportedAt: '2026-01-01T00:00:00.000Z', store: 'x', agents: [] } },
   { method: 'GET', path: '/api/v1/identity-links', privilege: 'identity.links.read', role: 'admin' },
   { method: 'PUT', path: '/api/v1/identity-links/discord/1', privilege: 'identity.links.set', role: 'admin', body: { actor: 'token:x' } },
   { method: 'PUT', path: '/api/v1/identity-links/slack/U1', privilege: 'identity.links.set', role: 'admin', body: { principalName: 'Dale' } },

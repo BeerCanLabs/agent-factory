@@ -67,6 +67,7 @@ const CENSUS: Record<string, Role> = {
   'policy.budget.read': 'admin',
   'config.export': 'admin',
   'config.export.agent': 'admin',
+  'config.import': 'admin',
   'agents.owners.set': 'admin',
   'identity.links.read': 'admin',
   'identity.links.set': 'admin',
