@@ -56,8 +56,19 @@ export class ApiError extends Error {
 }
 
 /**
+ * Where a 401 from the console BFF (#597) says to start sign-in again.
+ * Only a same-origin path is accepted. Anything else is ignored.
+ */
+export function signInRedirect(status: number, header: string | null): string | undefined {
+  if (status !== 401 || !header || !header.startsWith('/') || header.startsWith('//')) return undefined;
+  return header;
+}
+
+/**
  * Sign out (#427): end the factory session (the server clears the HttpOnly cookie and ledgers SIGN_OUT), then go to
- * /login. Navigates even if the call fails, so the button never strands anyone on a page.
+ * /login. When `FACTORY_CONSOLE_BEARER=1`, the console server revokes the refresh family at `/revoke` before that
+ * returns; the browser still never sees an access or refresh token. Navigates even if the call fails, so the button
+ * never strands anyone on a page.
  */
 export async function signOut(go: (url: string) => void = (u) => window.location.assign(u)): Promise<void> {
   try {
@@ -82,6 +93,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     ...options,
     headers,
   });
+  const signIn = signInRedirect(res.status, res.headers.get('x-factory-sign-in'));
+  if (signIn && typeof window !== 'undefined') window.location.assign(signIn);
   // D-5: reload whoami when grants moved (JWT hint) or a call was refused, including a session cookie that carries no grants_v.
   if (
     typeof window !== 'undefined' &&

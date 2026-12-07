@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { hostAllowlist } from './host-allowlist.js';
+import { forwardIngressHook } from './ingress-hooks.js';
 import { handleAuthMigration } from './auth-migration.js';
 import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
 import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
@@ -3699,8 +3701,21 @@ export function attachAuthRequestLog(
   });
 }
 
+let hostAllowed: ((host: string | undefined) => boolean) | undefined;
+let hostAllowedFor: string | undefined;
+
 export async function dispatchControlPlaneHttp(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  // Private network: reject a Host this deployment did not name (FACTORY_ALLOWED_HOSTS) before any routing.
+  if (hostAllowedFor !== process.env.FACTORY_ALLOWED_HOSTS || !hostAllowed) {
+    hostAllowedFor = process.env.FACTORY_ALLOWED_HOSTS;
+    hostAllowed = hostAllowlist(hostAllowedFor);
+  }
+  if (!hostAllowed(req.headers.host)) {
+    json(res, 404, { error: 'not found' });
+    return;
+  }
   try {
+    if (await forwardIngressHook(state.gatekeeperIngressUrl, req, res)) return;
     await route(state, req, res);
   } catch (err) {
     const status = (err as { status?: number }).status ?? 400;

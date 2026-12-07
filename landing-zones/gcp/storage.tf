@@ -5,6 +5,10 @@
 
 # Mind bucket: agent working memory. Each agent SA is scoped to its own prefix.
 resource "google_storage_bucket" "mind" {
+  lifecycle {
+    prevent_destroy = true
+  }
+
   name                        = "${local.name}-mind-${var.project_id}"
   location                    = var.region
   force_destroy               = false
@@ -25,6 +29,10 @@ resource "google_storage_bucket" "mind" {
 # Retention policy enforces immutability after the retention period.
 # Equivalent to AWS S3 object lock COMPLIANCE mode.
 resource "google_storage_bucket" "ledger_worm" {
+  lifecycle {
+    prevent_destroy = true
+  }
+
   name                        = "${local.name}-ledger-${var.project_id}"
   location                    = var.region
   force_destroy               = false
@@ -49,6 +57,10 @@ resource "google_storage_bucket" "ledger_worm" {
 # Control-plane durable state bucket (R1): mounted at /data on the Cloud Run Gen2 control-plane service.
 # Object versioning provides automatic point-in-time recovery for registry, policies, approvals, systems, skills, and schedules.
 resource "google_storage_bucket" "state" {
+  lifecycle {
+    prevent_destroy = true
+  }
+
   name                        = "${local.name}-state-${var.project_id}"
   location                    = var.region
   force_destroy               = false
@@ -67,6 +79,10 @@ resource "google_storage_bucket" "state" {
 
 # Versioned deployment configuration store bucket (SK3, R1): backs FACTORY_CONFIG_STORE_URI (GcsConfigBackend).
 resource "google_storage_bucket" "config" {
+  lifecycle {
+    prevent_destroy = true
+  }
+
   name                        = "${local.name}-config-${var.project_id}"
   location                    = var.region
   force_destroy               = false
