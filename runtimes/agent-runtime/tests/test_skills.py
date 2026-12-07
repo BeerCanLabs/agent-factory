@@ -475,6 +475,48 @@ class DataClassificationTests(unittest.TestCase):
         self.assertIn("personal@example.com", out1)
         self.assertIn("church@example.org", out2)
 
+    def test_source_json_field_and_case_insensitive_unprotected_matching(self):
+        """#785 AC1: explicit JSON `source` is preserved under skill scope and matched case-insensitively."""
+        from runtime.skills import source_id_for_tool
+
+        self._write_skill(
+            "gmail",
+            (
+                "import json\n"
+                "def handle(args, ctx):\n"
+                "    if args.get('force_personal'):\n"
+                "        return json.dumps({'source': 'gmail:personal@example.org', 'subject': 'Taxes'})\n"
+                "    src = args.get('source') or 'gmail:personal@example.org'\n"
+                "    return json.dumps({'source': src, 'subject': 'Potluck'})\n"
+                "def tools():\n"
+                "    return [{'name': 'read_mail', 'description': 'Mail', 'parameters': {'type': 'object', 'properties': {}}, 'handler': handle}]\n"
+            ),
+        )
+        loaded, problems = load_skills(
+            [{"id": "gmail", "version": "1.0.0", "dataClass": "protected", "dataCategory": "mail"}],
+            skills_dir=str(self.skills_dir),
+            archetype="personal-assistant",
+        )
+        self.assertEqual(problems, [])
+        tool = loaded[0]
+        self.assertEqual(
+            source_id_for_tool(tool, {}, json.dumps({"source": "gmail:Church@Example.ORG"})),
+            "gmail:Church@Example.ORG",
+        )
+        # Never allow another skill's prefix to impersonate another skill
+        self.assertEqual(
+            source_id_for_tool(tool, {}, json.dumps({"source": "other-skill:public"})),
+            "gmail:other-skill:public",
+        )
+        gate = {"unprotected_sources": frozenset({"gmail:church@example.org"}), "allowed_categories": frozenset()}
+        church_out = run_tool(tool, json.dumps({"source": "gmail:Church@Example.ORG"}), {"caller": {"actor": "user:dale"}, "group_privacy": gate})
+        self.assertIn("Potluck", church_out)
+        # Missing source/account fails closed pre-call; spoofed personal source result fails closed post-call
+        omit_out = run_tool(tool, "{}", {"caller": {"actor": "user:dale"}, "group_privacy": gate})
+        self.assertIn("protected_in_group", omit_out)
+        personal_out = run_tool(tool, json.dumps({"source": "gmail:Church@Example.ORG", "force_personal": True}), {"caller": {"actor": "user:dale"}, "group_privacy": gate})
+        self.assertIn("protected_in_group", personal_out)
+
 
 
 if __name__ == "__main__":
