@@ -19,11 +19,21 @@ export async function detectProvider(host, resolveNs = (n) => dnsp.resolveNs(n))
   return { provider: 'unknown', zone: undefined, nameservers: [] };
 }
 
+/** Address records for one hostname are mutually exclusive: a CNAME cannot coexist with an A, AAAA or ALIAS. A type
+ *  change among those is an update of the same record (Cloudflare uses a CNAME to the load balancer; Route 53 uses
+ *  an ALIAS or A). TXT, MX and other types are never interchangeable with those, or with each other. */
+export function sameAddressRecord(a, b) {
+  if (a.name !== b.name) return false;
+  if (a.type === b.type) return true;
+  const address = (t) => t === 'CNAME' || t === 'A' || t === 'AAAA' || t === 'ALIAS';
+  return address(a.type) && address(b.type);
+}
+
 /** Desired records -> changes against current. record: { name, type, content, proxied?, alias? } */
 export function diffRecords(desired, current) {
   const changes = [];
   for (const d of desired) {
-    const c = current.find((r) => r.name === d.name && (r.type === d.type || (r.type === 'CNAME') !== (d.type === 'CNAME')));
+    const c = current.find((r) => sameAddressRecord(r, d));
     if (!c) changes.push({ action: 'create', ...d });
     else if (c.type !== d.type || c.content !== d.content || (d.proxied !== undefined && Boolean(c.proxied) !== d.proxied)) changes.push({ action: 'update', id: c.id, from: { type: c.type, content: c.content, proxied: c.proxied }, ...d });
   }
