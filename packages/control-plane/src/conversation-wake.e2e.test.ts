@@ -71,7 +71,8 @@ async function converse(port: number, body: unknown) {
 
 /** A delivered turn without what the factory adds to it (AM2: caller, turn id, reply address). */
 const message = (payload: unknown) => {
-  const { caller, turnId, replyTo, ...rest } = payload as Record<string, unknown>;
+  const { caller, turnId, replyTo, audience, ...rest } = payload as Record<string, unknown>;
+  assert.deepEqual(audience, { kind: 'direct', channel: 'console' }, 'and who else can read the reply');
   assert.ok(caller && turnId && replyTo, 'the factory says who is speaking, which turn this is and where to reply');
   return rest;
 };
