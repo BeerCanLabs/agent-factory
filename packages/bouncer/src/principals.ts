@@ -564,11 +564,18 @@ export type IdpBinding = {
   lastSeenAt: string;
 };
 
+export type PreferredDm = {
+  surface: string;
+  setAt: string;
+  setVia: string;
+};
+
 export type PrincipalRecord = {
   id: string;
   displayName: string;
   emails: string[];
   idpBindings: IdpBinding[];
+  preferredDm?: PreferredDm;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -744,10 +751,32 @@ export class PrincipalStore {
             nextByEmail.set(norm, raw.id);
           }
         }
+        let preferredDm: PreferredDm | undefined;
+        if (raw.preferredDm !== undefined) {
+          const p = raw.preferredDm as unknown as Record<string, unknown>;
+          if (
+            !p ||
+            typeof p !== 'object' ||
+            Array.isArray(p) ||
+            typeof p.surface !== 'string' ||
+            !p.surface.trim() ||
+            p.surface.trim().length > 64 ||
+            typeof p.setAt !== 'string' ||
+            !p.setAt.trim() ||
+            Number.isNaN(Date.parse(p.setAt)) ||
+            typeof p.setVia !== 'string' ||
+            !p.setVia.trim() ||
+            p.setVia.trim().length > 128
+          ) {
+            throw new Error(`invalid preferredDm on ${raw.id}`);
+          }
+          preferredDm = { surface: p.surface.trim(), setAt: p.setAt.trim(), setVia: p.setVia.trim() };
+        }
         nextById.set(raw.id, {
           ...structuredClone(raw),
           emails,
           idpBindings: Array.isArray(raw.idpBindings) ? structuredClone(raw.idpBindings) : [],
+          ...(preferredDm ? { preferredDm } : {}),
         });
       }
       this.byId = nextById;
@@ -834,6 +863,39 @@ export class PrincipalStore {
       const next: PrincipalRecord = { ...structuredClone(target), displayName: name, version: target.version + 1, updatedAt: nowIso, updatedBy: actor };
       await this.commitRecord(next, actor, nowIso);
       return structuredClone(next);
+    });
+  }
+
+  /** #778: save the person's preferred DM surface on their canonical principal record. */
+  setPreferredDm(
+    id: string,
+    input: { surface: string; setVia: string },
+    by: string,
+  ): Promise<{ before?: PreferredDm; after: PreferredDm; record: PrincipalRecord }> {
+    return this.enqueue(async () => {
+      this.assertHealthy();
+      const target = this.byId.get(id.trim().toLowerCase());
+      if (!target) throw new Error(`principal '${id}' not found`);
+      const actor = by.trim();
+      if (!actor) throw new Error('by actor is required');
+      const surface = typeof input.surface === 'string' ? input.surface.trim() : '';
+      if (!surface || surface.length > 64 || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(surface)) {
+        throw new Error('preferredDm surface must be 1..64 safe identifier characters');
+      }
+      const setVia = typeof input.setVia === 'string' ? input.setVia.trim() : '';
+      if (!setVia || setVia.length > 128) throw new Error('preferredDm setVia must be 1..128 characters');
+      const nowIso = this.now().toISOString();
+      const after: PreferredDm = { surface, setAt: nowIso, setVia };
+      const before = target.preferredDm ? structuredClone(target.preferredDm) : undefined;
+      const next: PrincipalRecord = {
+        ...structuredClone(target),
+        preferredDm: after,
+        version: target.version + 1,
+        updatedAt: nowIso,
+        updatedBy: actor,
+      };
+      await this.commitRecord(next, actor, nowIso);
+      return { ...(before ? { before } : {}), after, record: structuredClone(next) };
     });
   }
 

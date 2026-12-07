@@ -17,8 +17,11 @@ import {
   VersionedConfigStore,
 } from '@beercanlabs/factory-registrar';
 import { createFactoryServer, createProbeServer, FactoryState, privateHealthProbeConfigured, relinkVendorModels } from './app.js';
+import { sdkAwsCli } from './aws/sdk-cli.js';
 import { sdkS3Reader } from './aws/s3-reader.js';
 import { DeliveryLog } from './github-webhooks.js';
+import { ConsoleDmStore } from './console-dm.js';
+import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
@@ -88,11 +91,13 @@ if (probeEnabled) {
   createProbeServer(() => factoryReady).listen(PROBE_PORT, '0.0.0.0', () => console.log(`[control-plane] health probe listener on :${PROBE_PORT} (503 until ready)`));
 }
 // S3 reads at start-up go over one SDK client (the kernel packages shell out to the AWS CLI otherwise: a Python start per call).
+// #726: every kernel AWS call (S3 writes and deletes, SQS, EventBridge) goes through the SDK, never an `aws` subprocess.
+const awsCli = sdkAwsCli();
 const s3Reader = [process.env.FACTORY_CONFIG_STORE_URI, process.env.FACTORY_LEDGER_WORM_URI].some((u) => u?.startsWith('s3://')) ? sdkS3Reader() : undefined;
 // The configuration store is read-only to open and independent of the ledger: read it while the ledger is verified.
 const configOpening = (async () => {
   try {
-    return { store: await VersionedConfigStore.open(configBackendFromEnv(process.env.FACTORY_CONFIG_STORE_URI, join(DATA_DIR, 'config'), undefined, s3Reader, join(DATA_DIR, 'config-cache.json'))) };
+    return { store: await VersionedConfigStore.open(configBackendFromEnv(process.env.FACTORY_CONFIG_STORE_URI, join(DATA_DIR, 'config'), awsCli, s3Reader, join(DATA_DIR, 'config-cache.json'))) };
   } catch (err) {
     return { err };
   }
@@ -143,7 +148,7 @@ const inspector = createInspector();
 // restore any missing rows from the write-once checkpoint sink before opening and verifying FileLedger.
 {
   const bootSegment = readSegment(LEDGER_PATH);
-  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, bootSegment) }, s3Reader);
+  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, bootSegment) }, s3Reader, awsCli);
   if (bootSink) {
     try {
       const hydrated = await hydrateLedgerFromSink(LEDGER_PATH, bootSink);
@@ -158,7 +163,7 @@ const inspector = createInspector();
 const openSegment = () => {
   const segment = readSegment(LEDGER_PATH);
   const store = new FileLedger(LEDGER_PATH, { secrets: () => secretValues, genesis: segment?.genesis });
-  const sink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, segment) }, s3Reader);
+  const sink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, segment) }, s3Reader, awsCli);
   return { segment, store, sink };
 };
 let opened = openSegment();
@@ -247,10 +252,10 @@ const modelStore = new ModelStore(
 const GROUPS_DIR = process.env.FACTORY_GROUPS_DIR || join(DATA_DIR, 'groups');
 const groups = await GroupStore.open(GROUPS_DIR);
 const principals = await PrincipalStore.open(
-  docBackendFromUri<PrincipalsDoc>(process.env.FACTORY_PRINCIPALS_STORE_URI, join(DATA_DIR, 'auth', 'principals')),
+  docBackendFromUri<PrincipalsDoc>(process.env.FACTORY_PRINCIPALS_STORE_URI, join(DATA_DIR, 'auth', 'principals'), awsCli),
 );
 const grants = await GrantStore.open(
-  docBackendFromUri<GrantsDoc>(process.env.FACTORY_GRANTS_STORE_URI, join(DATA_DIR, 'auth', 'grants')),
+  docBackendFromUri<GrantsDoc>(process.env.FACTORY_GRANTS_STORE_URI, join(DATA_DIR, 'auth', 'grants'), awsCli),
   {
     principals,
     knownGroups: (groupId) => Boolean(groups.getGroup(groupId)),
@@ -258,31 +263,31 @@ const grants = await GrantStore.open(
 );
 
 const keys = await ApiKeyStore.open(
-  docBackendFromUri<ApiKeysDoc>(process.env.FACTORY_KEYS_STORE_URI, join(DATA_DIR, 'auth', 'keys')),
+  docBackendFromUri<ApiKeysDoc>(process.env.FACTORY_KEYS_STORE_URI, join(DATA_DIR, 'auth', 'keys'), awsCli),
 );
 const speakAs = await SpeakAsGrantStore.open(
-  docBackendFromUri<SpeakAsDoc>(process.env.FACTORY_SPEAK_AS_STORE_URI, join(DATA_DIR, 'auth', 'speak-as')),
+  docBackendFromUri<SpeakAsDoc>(process.env.FACTORY_SPEAK_AS_STORE_URI, join(DATA_DIR, 'auth', 'speak-as'), awsCli),
 );
 
 const idpConfig = await IdpConfigStore.open(
-  docBackendFromUri<IdpConfigDoc>(process.env.FACTORY_IDP_CONFIG_STORE_URI, join(DATA_DIR, 'auth', 'idp-config')),
+  docBackendFromUri<IdpConfigDoc>(process.env.FACTORY_IDP_CONFIG_STORE_URI, join(DATA_DIR, 'auth', 'idp-config'), awsCli),
 );
 const mcpOAuthStore = await McpOAuthStore.open(
-  docBackendFromUri<McpOAuthDoc>(process.env.FACTORY_MCP_OAUTH_STORE_URI, join(DATA_DIR, 'auth', 'mcp-oauth')),
+  docBackendFromUri<McpOAuthDoc>(process.env.FACTORY_MCP_OAUTH_STORE_URI, join(DATA_DIR, 'auth', 'mcp-oauth'), awsCli),
 );
 const factoryOrigin = process.env.FACTORY_FACTORY_ORIGIN?.trim();
 if (factoryOrigin) await mcpOAuthStore.ensureFirstPartyHeads(factoryOrigin);
 const sessions = await SessionStore.open(
-  docBackendFromUri<SessionsDoc>(process.env.FACTORY_SESSIONS_STORE_URI, join(DATA_DIR, 'auth', 'sessions')),
+  docBackendFromUri<SessionsDoc>(process.env.FACTORY_SESSIONS_STORE_URI, join(DATA_DIR, 'auth', 'sessions'), awsCli),
 );
 const revocations = await RevocationSet.open(
-  docBackendFromUri<RevocationDoc>(process.env.FACTORY_REVOCATION_STORE_URI, join(DATA_DIR, 'auth', 'revocations')),
+  docBackendFromUri<RevocationDoc>(process.env.FACTORY_REVOCATION_STORE_URI, join(DATA_DIR, 'auth', 'revocations'), awsCli),
 );
 const providers = providersFromEnv();
 const asKeys = await loadAsKeySetFromEnv(process.env, providers);
 logAsKeyStartupNotice(process.env, asKeys);
 
-const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'));
+const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'), awsCli);
 
 const state: FactoryState = {
   agents: new Map(allAgents.map((a) => [a.id, a])),
@@ -303,6 +308,8 @@ const state: FactoryState = {
   fleetState: new FleetStateStore(join(DATA_DIR, 'fleet-state.json')),
   webhookDeliveries: new DeliveryLog(join(DATA_DIR, 'webhook-deliveries')),
   helperWakes: new HelperWakeLog(join(DATA_DIR, 'helper-wakes.json')),
+  consoleDms: new ConsoleDmStore(join(DATA_DIR, 'console-dms.json')),
+  privacySettings: new PrivacySettingsStore(join(DATA_DIR, 'privacy-settings.json')),
   spendAccounts: new SpendAccountStore(join(DATA_DIR, 'spend-accounts.json')),
   ...(Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) > 0 ? { spendUpdateStepUsd: Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) } : {}),
   identityLinks: new IdentityLinkStore(join(DATA_DIR, 'identity-links')),
@@ -532,7 +539,7 @@ if (ledgerSink) {
   }
 }
 
-const busSink = busSinkFromEnv();
+const busSink = busSinkFromEnv(process.env, awsCli);
 if (busSink) inspector.attachBus(busSink);
 
 const schedulesPath = process.env.FACTORY_SCHEDULES_PATH || join(DATA_DIR, 'schedules.json');
@@ -574,7 +581,7 @@ setInterval(() => void checkFactoryBudgets(state).catch((e) => console.error(`[a
 
 const server = createFactoryServer(state);
 attachEventStream(server, state, inspector);
-startQueuePollers(state.agents.values(), (id, o) => createRun(state, id, o));
+startQueuePollers(state.agents.values(), (id, o) => createRun(state, id, o), awsCli);
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[control-plane] listening on :${PORT} with ${state.agents.size} cartridges`);
   // S16 (D22): load balancers and container health checks probe the private port opened at the top; healthy from here on.

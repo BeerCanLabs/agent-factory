@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DESCRIBE_TASKS_MAX, ECS_OVERRIDES_MAX, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+import { DESCRIBE_TASKS_MAX, ECS_OVERRIDES_MAX, defaultEcsCli, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
 import { SHIM_REBUILT_ROUTE_BASE_URL_KEYS, evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
@@ -397,10 +397,43 @@ import { test as t2 } from 'node:test';
 import assert2 from 'node:assert/strict';
 
 t2('Property Manager refuses agent subnets with an IGW or NAT route and accepts no-egress ones', async () => {
-  const cliWith = (routes: object[]) => async () => JSON.stringify({ RouteTables: [{ VpcId: 'vpc-1', Associations: [{ SubnetId: 'subnet-a' }], Routes: routes }] });
+  const cliWith = (routes: object[]) => async (args: string[]) => args[1] === 'describe-subnets'
+    ? JSON.stringify({ Subnets: [{ SubnetId: 'subnet-a', VpcId: 'vpc-1' }] })
+    : JSON.stringify({ RouteTables: [{ VpcId: 'vpc-1', Associations: [{ SubnetId: 'subnet-a' }], Routes: routes }] });
   await checkNoEgressSubnets(cliWith([{ GatewayId: 'local' }, { GatewayId: 'vpce-1' }]), ['subnet-a']);
   await assert2.rejects(checkNoEgressSubnets(cliWith([{ GatewayId: 'igw-1', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /igw-1/);
   await assert2.rejects(checkNoEgressSubnets(cliWith([{ NatGatewayId: 'nat-1' }]), ['subnet-a']), /nat-1/);
+});
+
+t2('a subnet with no explicit association is checked against its own VPC main route table (review F3 on #858)', async () => {
+  const calls: string[][] = [];
+  const cli = (mainRoutes: object[], otherVpcRoutes: object[] = []) => async (args: string[]) => {
+    calls.push(args);
+    if (args[1] === 'describe-subnets') return JSON.stringify({ Subnets: [{ SubnetId: 'subnet-a', VpcId: 'vpc-1' }] });
+    const filters = args.filter((a) => a.startsWith('Name='));
+    if (filters.some((f) => f.includes('association.subnet-id'))) return JSON.stringify({ RouteTables: [] });
+    if (filters.some((f) => f === 'Name=vpc-id,Values=vpc-1')) return JSON.stringify({ RouteTables: [{ VpcId: 'vpc-1', Associations: [{ Main: true }], Routes: mainRoutes }] });
+    return JSON.stringify({ RouteTables: [{ VpcId: 'vpc-2', Associations: [{ Main: true }], Routes: otherVpcRoutes }] });
+  };
+  await assert2.rejects(checkNoEgressSubnets(cli([{ GatewayId: 'igw-main', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /igw-main/);
+  const mainCall = calls.find((a) => a.some((x) => x.includes('association.main')))!;
+  assert2.ok(mainCall.includes('Name=vpc-id,Values=vpc-1'), 'main table lookup is scoped to the subnet VPC');
+  // Another VPC's public main table does not refuse this subnet.
+  await checkNoEgressSubnets(cli([{ GatewayId: 'local' }], [{ GatewayId: 'igw-other' }]), ['subnet-a']);
+  await assert2.rejects(checkNoEgressSubnets(async (args) => (args[1] === 'describe-subnets' ? '{}' : '{}'), ['subnet-gone']), /subnet-gone not found/);
+});
+
+import { defaultEcsCli as sdkCli } from './runtime-ecs.js';
+t2('the SDK cli serves ec2 describe-route-tables and describe-subnets for the subnet guard (#726)', async () => {
+  const sent: Array<{ name: string; input: any }> = [];
+  const ec2 = { send: async (cmd: any) => { sent.push({ name: cmd.constructor.name, input: cmd.input }); return { $metadata: {}, RouteTables: [], Subnets: [] }; } } as any;
+  const cli = sdkCli('us-east-1', undefined, 5000, ec2);
+  await cli(['ec2', 'describe-route-tables', '--filters', 'Name=association.subnet-id,Values=subnet-a,subnet-b', 'Name=vpc-id,Values=vpc-1']);
+  assert2.equal(sent[0]!.name, 'DescribeRouteTablesCommand');
+  assert2.deepEqual(sent[0]!.input.Filters, [{ Name: 'association.subnet-id', Values: ['subnet-a', 'subnet-b'] }, { Name: 'vpc-id', Values: ['vpc-1'] }]);
+  await cli(['ec2', 'describe-subnets', '--subnet-ids', 'subnet-a']);
+  assert2.equal(sent[1]!.name, 'DescribeSubnetsCommand');
+  assert2.deepEqual(sent[1]!.input.SubnetIds, ['subnet-a']);
 });
 
 import { assignPublicIpFromEnv } from './runtime-ecs.js';
@@ -420,4 +453,83 @@ t2('FACTORY_ECS_ASSIGN_PUBLIC_IP: only "true" enables a public IP; unset or "fal
     const net = JSON.parse(calls.find((a) => a[1] === 'run-task')![calls.find((a) => a[1] === 'run-task')!.indexOf('--network-configuration') + 1]!);
     assert2.equal(net.awsvpcConfiguration.assignPublicIp, want);
   }
+});
+
+describe('defaultEcsCli (#726: AWS SDK, no `aws` subprocess)', () => {
+  function sdk(reply: (name: string) => unknown) {
+    const sent: Array<{ name: string; input: any }> = [];
+    const client = {
+      send: async (cmd: any, opts?: { abortSignal?: AbortSignal }) => {
+        sent.push({ name: cmd.constructor.name, input: cmd.input });
+        assert.ok(opts?.abortSignal, 'every call carries a timeout signal');
+        const r = reply(cmd.constructor.name);
+        if (r instanceof Error) throw r;
+        return r;
+      },
+    } as any;
+    return { sent, cli: defaultEcsCli('us-east-1', client) };
+  }
+
+  it('run-task maps the CLI flags onto RunTask input and answers JSON', async () => {
+    const { sent, cli } = sdk(() => ({ tasks: [{ taskArn: 'arn:task/1' }], failures: [] }));
+    const net = { awsvpcConfiguration: { subnets: ['s'], securityGroups: ['g'], assignPublicIp: 'ENABLED' } };
+    const out = await cli(['ecs', 'run-task', '--cluster', 'c', '--task-definition', 'fam', '--launch-type', 'FARGATE', '--network-configuration', JSON.stringify(net), '--overrides', '{"containerOverrides":[]}', '--started-by', 'factory:r1']);
+    assert.equal(JSON.parse(out).tasks[0].taskArn, 'arn:task/1');
+    assert.equal(sent[0].name, 'RunTaskCommand');
+    assert.deepEqual(sent[0].input, { cluster: 'c', taskDefinition: 'fam', launchType: 'FARGATE', networkConfiguration: net, overrides: { containerOverrides: [] }, startedBy: 'factory:r1' });
+  });
+
+  it('stop-task maps --task and --reason', async () => {
+    const { sent, cli } = sdk(() => ({}));
+    await cli(['ecs', 'stop-task', '--cluster', 'c', '--task', 'arn:task/1', '--reason', 'factory scale-to-zero']);
+    assert.equal(sent[0].name, 'StopTaskCommand');
+    assert.deepEqual(sent[0].input, { cluster: 'c', task: 'arn:task/1', reason: 'factory scale-to-zero' });
+  });
+
+  it('describe-tasks passes every handle after --tasks and keeps failures', async () => {
+    const { sent, cli } = sdk(() => ({ tasks: [], failures: [{ arn: 'a', reason: 'MISSING' }] }));
+    const out = JSON.parse(await cli(['ecs', 'describe-tasks', '--cluster', 'c', '--tasks', 'a', 'b', 'c']));
+    assert.equal(sent[0].name, 'DescribeTasksCommand');
+    assert.deepEqual(sent[0].input, { cluster: 'c', tasks: ['a', 'b', 'c'] });
+    assert.equal(out.failures[0].reason, 'MISSING');
+  });
+
+  it('SDK errors keep their message so the role-assume retry and not-found handling still match', async () => {
+    const { cli } = sdk(() => new Error('ECS was unable to assume the role'));
+    await assert.rejects(cli(['ecs', 'run-task', '--cluster', 'c']), /unable to assume the role/);
+  });
+
+  it('refuses calls it does not serve instead of spawning anything, and times out hung ECS calls', async () => {
+    const { cli } = sdk(() => ({}));
+    await assert.rejects(cli(['ecs', 'list-tasks']), /unsupported AWS call/);
+    await assert.rejects(cli(['s3', 'ls']), /unsupported AWS call/);
+
+    const { sent, cli: minimalCli } = sdk(() => ({}));
+    await minimalCli(['ecs', 'stop-task', '--cluster', 'c', '--task', 'arn:task/1']);
+    assert.deepEqual(sent[0].input, { cluster: 'c', task: 'arn:task/1' });
+
+    const hung = defaultEcsCli('us-east-1', { send: () => new Promise(() => {}) } as any, 10);
+    await assert.rejects(hung(['ecs', 'describe-tasks', '--cluster', 'c', '--tasks', 'a']), /timed out/);
+  });
+});
+
+describe('ecsRuntime concurrent tasks of one agent (#759)', () => {
+  it('tracks each task by handle: stopping one never forgets the other', async () => {
+    let n = 0;
+    const rt = ecsRuntime({
+      cluster: 'c',
+      taskMap: { 'echo-agent': 'factory-echo-prod' },
+      subnets: ['subnet-1'],
+      securityGroups: ['sg-1'],
+      cli: async (args) => (args[1] === 'run-task' ? JSON.stringify({ tasks: [{ taskArn: `arn:task/${++n}` }] }) : '{}'),
+    });
+    assert.equal(rt.concurrentRuns, true);
+    const first = await rt.start(echo, {}, { runId: 'r1', runEnv: {} });
+    const second = await rt.start(echo, {}, { runId: 'r2', runEnv: {} });
+    assert.notEqual(first.handle, second.handle);
+    await rt.stop(echo, second.handle);
+    assert.equal(rt.running('echo-agent'), true, 'the first task is still running');
+    await rt.stop(echo, first.handle);
+    assert.equal(rt.running('echo-agent'), false);
+  });
 });

@@ -166,3 +166,77 @@ class Factory:
         channel_id = self.open_discord_dm(user_id)
         body = self._call("POST", f"{self.discord_base}/channels/{channel_id}/messages", {"content": content[:1900]}, timeout=30)
         return {"channelId": channel_id, "messageId": str((body or {}).get("id") or "")}
+
+    def send_console_dm(self, content: str, to: str | None = None) -> dict:
+        """Send an unprompted DM to the verified caller (or the agent's owner) in their console conversation (#781)."""
+        body: dict[str, Any] = {"content": content}
+        if to:
+            body["to"] = to
+        out = self._call(
+            "POST",
+            f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/console-dm",
+            body,
+            timeout=60,
+        )
+        return out if isinstance(out, dict) else {}
+
+    def send_buzz_dm(self, content: str, to: str | None = None, *, hop: int = 1) -> dict:
+        """Send a 1:1 Buzz DM to the verified caller (or the agent's owner) through gatekeeper-egress (#777)."""
+        if not self.buzz_base:
+            raise FactoryError(0, "BUZZ_BASE_URL is not set: no Buzz DM")
+        body: dict[str, Any] = {"content": content, "hop": hop}
+        if to is not None:
+            body["to"] = to
+        out = self._call("POST", f"{self.buzz_base}/dm", body, timeout=30)
+        return out if isinstance(out, dict) else {}
+
+    def send_dm(self, content: str, surface: str | None = None, to: str | None = None, handoff_retry: bool = False) -> dict:
+        """DM the run's verified caller (or the agent's owner) through the factory (#783). The factory picks the surface when none
+        is named (the person's preferred DM), refuses any surface that does not declare `private_dm`, and records DM_SENT."""
+        body: dict[str, Any] = {"content": content}
+        if surface:
+            body["surface"] = surface
+        if to:
+            body["to"] = to
+        if handoff_retry:
+            body["handoffRetry"] = True
+        out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/dm", body, timeout=60)
+        return out if isinstance(out, dict) else {}
+
+    def dm_surfaces(self, to: str | None = None) -> list[str]:
+        """The surfaces this person can be DMed on right now (declared `private_dm` and reachable)."""
+        suffix = f"?to={urllib.parse.quote(to, safe='')}" if to else ""
+        out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/dm-surfaces{suffix}", timeout=30)
+        return [str(s.get("surface")) for s in (out or {}).get("surfaces", []) if isinstance(s, dict)]
+
+    def get_preferred_dm(self, to: str | None = None) -> dict:
+        """Read the person's saved preferred DM surface, factory default, and available DM options (#778)."""
+        suffix = f"?to={urllib.parse.quote(to, safe='')}" if to else ""
+        out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/preferred-dm{suffix}", timeout=30)
+        return out if isinstance(out, dict) else {}
+
+    def set_preferred_dm(self, surface: str) -> dict:
+        """Save the verified caller's preferred private DM surface on their principal record (#778)."""
+        out = self._call(
+            "PUT",
+            f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/preferred-dm",
+            {"surface": surface},
+            timeout=30,
+        )
+        return out if isinstance(out, dict) else {}
+
+    def privacy_settings(self) -> dict:
+        """Read applied privacy settings and pending requests for this personal assistant (owner only, #784)."""
+        out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/privacy-settings", timeout=30)
+        return out if isinstance(out, dict) else {}
+
+    def privacy_request(self, action: str, **fields: Any) -> dict:
+        """Submit a privacy loosening request (waiting in Approvals) or immediate tightening change (owner only, #784/#785/#787)."""
+        body: dict[str, Any] = {"action": action, **{k: v for k, v in fields.items() if v is not None}}
+        out = self._call(
+            "POST",
+            f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/privacy-requests",
+            body,
+            timeout=30,
+        )
+        return out if isinstance(out, dict) else {}

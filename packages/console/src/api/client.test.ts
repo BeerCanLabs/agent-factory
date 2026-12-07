@@ -1,7 +1,7 @@
 // S9 fix: the people, grants and keys calls hit /api/v1/<route>, not /api/v1/api/v1/<route> (404 not_found in prod).
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { factoryApi, signOut } from './client.js';
+import { factoryApi, signInRedirect, signOut } from './client.js';
 
 it('#705 build-skill conversation and run status use the caller session routes', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
@@ -68,6 +68,29 @@ it('Sign out posts /api/v1/auth/logout with the session cookie, then lands on /l
   globalThis.fetch = (async () => { throw new Error('offline'); }) as typeof fetch;
   await signOut((u) => went.push(u));
   assert.deepEqual(went, ['/login', '/login']);
+});
+
+it('#597 a 401 carrying x-factory-sign-in navigates to that same-origin path', async () => {
+  const assigned: string[] = [];
+  const previous = globalThis.window;
+  Object.assign(globalThis, { window: { location: { assign: (url: string) => assigned.push(url) } } });
+  try {
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'invalid_grant' }), {
+      status: 401,
+      headers: { 'content-type': 'application/json', 'x-factory-sign-in': '/oauth/start?return_to=%2Fagents' },
+    })) as typeof fetch;
+    await assert.rejects(() => factoryApi.listPrincipals());
+    assert.deepEqual(assigned, ['/oauth/start?return_to=%2Fagents']);
+    assert.equal(signInRedirect(401, 'https://evil.example/steal'), undefined);
+    assert.equal(signInRedirect(401, '//evil.example'), undefined);
+    assert.equal(signInRedirect(200, '/oauth/start'), undefined);
+  } finally {
+    if (previous === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      globalThis.window = previous;
+    }
+  }
 });
 
 it('#434: Add person posts the display name and email to /api/v1/principals', async () => {
@@ -280,5 +303,39 @@ it('S9: a stale grants header asks the console to reload whoami', async () => {
     globalThis.fetch = previousFetch;
     if (hadWindow) (globalThis as { window?: typeof previousWindow }).window = previousWindow;
     else delete (globalThis as { window?: unknown }).window;
+  }
+});
+
+it('#782: factoryApi.unread and factoryApi.replies use /me/unread and /agents/:id/replies', async () => {
+  const urls: string[] = [];
+  const previousFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      if (String(url) === '/api/v1/me/unread') {
+        return new Response(JSON.stringify({ total: 2, byAgent: { donna: 2 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          replies: [
+            { seq: 10, runId: 'run-1', content: 'Private follow-up', at: '2026-12-07T00:00:00Z', kind: 'dm', unprompted: true, unread: false },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const unread = await factoryApi.unread();
+    assert.deepEqual(unread, { total: 2, byAgent: { donna: 2 } });
+    const feed = await factoryApi.replies('donna', 5);
+    assert.equal(feed.replies.length, 1);
+    assert.equal(feed.replies[0].kind, 'dm');
+    assert.equal(feed.replies[0].unprompted, true);
+    assert.deepEqual(urls, ['/api/v1/me/unread', '/api/v1/agents/donna/replies?after=5']);
+  } finally {
+    globalThis.fetch = previousFetch;
   }
 });

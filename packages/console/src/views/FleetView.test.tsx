@@ -66,3 +66,29 @@ describe('#492 fleet quarantine control', () => {
     }
   });
 });
+
+describe('#782 unread DM badges on FleetView', () => {
+  it('shows per-agent unread badge with accessible label when > 0 and omits it when 0', () => {
+    const htmlWithUnread = renderToStaticMarkup(
+      <FleetView
+        agents={[agent('SLEEPING', 'donna'), agent('SLEEPING', 'higgins')]}
+        unreadDms={{ donna: 2, higgins: 0 }}
+        onSelectAgent={() => {}}
+        onRefresh={() => {}}
+      />,
+    );
+    assert.match(htmlWithUnread, /data-unread-badge="donna"/);
+    assert.match(htmlWithUnread, /2 unread messages from Ada/);
+    assert.doesNotMatch(htmlWithUnread, /data-unread-badge="higgins"/);
+
+    const htmlZero = renderToStaticMarkup(
+      <FleetView
+        agents={[agent('SLEEPING', 'donna')]}
+        unreadDms={{ donna: 0 }}
+        onSelectAgent={() => {}}
+        onRefresh={() => {}}
+      />,
+    );
+    assert.doesNotMatch(htmlZero, /data-unread-badge=/);
+  });
+});

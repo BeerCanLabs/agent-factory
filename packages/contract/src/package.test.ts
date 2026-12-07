@@ -993,9 +993,35 @@ describe('Skill Package Specification & Validator (A1, A19, A22, H7)', () => {
       if (res.ok) {
         assert.equal(res.manifest.id, 'e2e-ping');
         assert.equal(res.manifest.version, '1.0.0');
+        assert.equal(res.manifest.dataClass, 'public');
         assert.ok(res.sha256.length === 64);
         assert.ok(res.files.includes('skill.yaml'));
         assert.ok(res.files.includes('e2e_ping.py'));
+      }
+    });
+
+    it('accepts dataClass/dataCategory in packaged skill.yaml and rejects public + dataCategory conflict (#770)', async () => {
+      const okYaml = `${VALID_SKILL_YAML}dataClass: protected\ndataCategory: mail\n`;
+      const okTar = makeTarball([
+        { header: createTarHeader({ name: 'skill.yaml', size: Buffer.byteLength(okYaml) }), content: Buffer.from(okYaml) },
+        { header: createTarHeader({ name: 'test_a.py', size: Buffer.byteLength(VALID_TEST_PY) }), content: Buffer.from(VALID_TEST_PY) },
+      ]);
+      const okRes = await validateSkillPackage(zlib.gzipSync(okTar));
+      assert.equal(okRes.ok, true, okRes.ok ? '' : JSON.stringify(okRes.issues));
+      if (okRes.ok) {
+        assert.equal(okRes.manifest.dataClass, 'protected');
+        assert.equal(okRes.manifest.dataCategory, 'mail');
+      }
+
+      const badYaml = `${VALID_SKILL_YAML}dataClass: public\ndataCategory: mail\n`;
+      const badTar = makeTarball([
+        { header: createTarHeader({ name: 'skill.yaml', size: Buffer.byteLength(badYaml) }), content: Buffer.from(badYaml) },
+        { header: createTarHeader({ name: 'test_a.py', size: Buffer.byteLength(VALID_TEST_PY) }), content: Buffer.from(VALID_TEST_PY) },
+      ]);
+      const badRes = await validateSkillPackage(zlib.gzipSync(badTar));
+      assert.equal(badRes.ok, false);
+      if (!badRes.ok) {
+        assert.ok(badRes.issues.some((i) => i.includes('dataCategory')));
       }
     });
 

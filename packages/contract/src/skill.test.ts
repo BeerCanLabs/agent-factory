@@ -1,6 +1,17 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { skillActionHoldDefaults, skillDesignIssues, validateSkillManifest, type SkillManifest } from './skill.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parse as parseYaml } from 'yaml';
+import {
+  SKILL_DATA_CATEGORIES,
+  SKILL_DATA_CLASSES,
+  effectiveSkillDataClass,
+  skillActionHoldDefaults,
+  skillDesignIssues,
+  validateSkillManifest,
+  type SkillManifest,
+} from './skill.js';
 
 const base = {
   id: 'discord-progress',
@@ -155,6 +166,98 @@ describe('skill manifest: visibility, owner and actions (SK1, SK2)', () => {
         `expected action id ${badId} to be rejected`,
       );
     }
+  });
+});
+
+describe('skill data classification for personal assistants (#770)', () => {
+  it('AC1/AC2: validates dataClass and dataCategory and defaults omitted dataClass to protected on personal-assistant', () => {
+    assert.deepEqual([...SKILL_DATA_CLASSES], ['protected', 'public']);
+    assert.deepEqual([...SKILL_DATA_CATEGORIES], ['mail', 'calendar', 'files', 'health', 'finance', 'contacts', 'conversations']);
+
+    const prot = parse({ dataClass: 'protected', dataCategory: 'mail' });
+    assert.equal(prot.dataClass, 'protected');
+    assert.equal(prot.dataCategory, 'mail');
+    assert.deepEqual(skillDesignIssues(prot), []);
+    assert.equal(effectiveSkillDataClass(prot, 'personal-assistant'), 'protected');
+
+    const pub = parse({ dataClass: 'public' });
+    assert.equal(pub.dataClass, 'public');
+    assert.deepEqual(skillDesignIssues(pub), []);
+    assert.equal(effectiveSkillDataClass(pub, 'personal-assistant'), 'public');
+
+    const unmarked = parse({});
+    assert.equal(unmarked.dataClass, undefined);
+    assert.equal(effectiveSkillDataClass(unmarked, 'personal-assistant'), 'protected');
+    assert.equal(effectiveSkillDataClass(unmarked, 'episodic'), 'protected');
+    assert.equal(effectiveSkillDataClass(undefined, 'personal-assistant'), 'protected');
+    assert.equal(effectiveSkillDataClass(unmarked, 'purpose-built'), 'public');
+
+    assert.equal(validateSkillManifest({ ...base, dataClass: 'internal' }).ok, false);
+    assert.equal(validateSkillManifest({ ...base, dataCategory: 'secrets' }).ok, false);
+
+    const conflict = skillDesignIssues(parse({ dataClass: 'public', dataCategory: 'mail' }));
+    assert.ok(conflict.some((i) => i.path === 'dataCategory' && /public skill/.test(i.message)));
+  });
+
+  it('AC4: verifies Donna reference skill set and repo example skill manifests', () => {
+    const referenceCatalog: Array<{ yaml: string; expectedClass: 'protected' | 'public'; expectedCategory?: string }> = [
+      {
+        yaml: 'id: gmail\nversion: 1.0.0\nname: Gmail\ndescription: Mail\nlanguage: python\nentry: gmail_skill\ndataClass: protected\ndataCategory: mail\nrequires:\n  routes: [google-gmail]\nsmoke:\n  action: search-email-threads\n  input: {}\n',
+        expectedClass: 'protected',
+        expectedCategory: 'mail',
+      },
+      {
+        yaml: 'id: calendar-google\nversion: 1.0.1\nname: Google Calendar\ndescription: Calendar\nlanguage: python\nentry: calendar_google\ndataClass: protected\ndataCategory: calendar\nrequires:\n  routes: [google-calendar]\nsmoke:\n  action: list-calendar-events\n  input: {}\n',
+        expectedClass: 'protected',
+        expectedCategory: 'calendar',
+      },
+      {
+        yaml: 'id: google-drive\nversion: 1.0.0\nname: Google Drive\ndescription: Drive files\nlanguage: python\nentry: google_drive\ndataClass: protected\ndataCategory: files\nrequires:\n  routes: [google-drive]\nsmoke:\n  action: search-drive-files\n  input: {}\n',
+        expectedClass: 'protected',
+        expectedCategory: 'files',
+      },
+      {
+        yaml: 'id: google-health\nversion: 1.0.1\nname: Google Health\ndescription: Health\nlanguage: python\nentry: google_health\ndataClass: protected\ndataCategory: health\nrequires:\n  routes: [google-health]\nsmoke:\n  action: get-daily-activity\n  input: {}\n',
+        expectedClass: 'protected',
+        expectedCategory: 'health',
+      },
+      {
+        yaml: 'id: planning-center\nversion: 1.0.0\nname: Planning Center\ndescription: Church scheduling\nlanguage: python\nentry: planning_center\ndataClass: protected\nrequires:\n  routes: [planning-center]\nsmoke:\n  action: list-volunteer-schedules\n  input: {}\n',
+        expectedClass: 'protected',
+      },
+      {
+        yaml: 'id: print\nversion: 1.0.1\nname: Print\ndescription: Print\nlanguage: python\nentry: print_skill\ndataClass: protected\nrequires:\n  routes: [print]\nsmoke:\n  action: check-printer-health\n  input: {}\n  dryRun: true\n',
+        expectedClass: 'protected',
+      },
+      {
+        yaml: 'id: tavily-search\nversion: 1.0.0\nname: Tavily Search\ndescription: Web search\nlanguage: python\nentry: tavily_search\ndataClass: public\nrequires:\n  routes: [tavily]\nsmoke:\n  action: web-search\n  input: {}\n',
+        expectedClass: 'public',
+      },
+      {
+        yaml: 'id: action-scheduling\nversion: 1.1.0\nname: Factory schedules\ndescription: Schedules\nlanguage: python\nentry: factory_schedules\ndataClass: public\nrequires:\n  routes: []\nsmoke:\n  action: schedule-list\n  input: {}\n',
+        expectedClass: 'public',
+      },
+    ];
+
+    for (const entry of referenceCatalog) {
+      const parsed = validateSkillManifest(parseYaml(entry.yaml));
+      assert.ok(parsed.ok, parsed.ok ? '' : JSON.stringify(parsed.issues));
+      assert.deepEqual(skillDesignIssues(parsed.manifest), []);
+      assert.equal(effectiveSkillDataClass(parsed.manifest, 'personal-assistant'), entry.expectedClass, parsed.manifest.id);
+      assert.equal(parsed.manifest.dataCategory, entry.expectedCategory, parsed.manifest.id);
+    }
+
+    const pingYaml = parseYaml(readFileSync(fileURLToPath(new URL('../../../examples/skills/e2e-ping/skill.yaml', import.meta.url)), 'utf8')) as Record<string, unknown>;
+    const { spec: _s1, ...pingBody } = pingYaml;
+    const pingParsed = validateSkillManifest(pingBody);
+    assert.ok(pingParsed.ok);
+    assert.equal(effectiveSkillDataClass(pingParsed.manifest, 'personal-assistant'), 'public');
+
+    const connectYaml = parseYaml(readFileSync(fileURLToPath(new URL('../../../examples/skills/agent-connect/skill.yaml', import.meta.url)), 'utf8')) as Record<string, unknown>;
+    const { spec: _s2, ...connectBody } = connectYaml;
+    const connectParsed = validateSkillManifest(connectBody);
+    assert.ok(connectParsed.ok);
+    assert.equal(effectiveSkillDataClass(connectParsed.manifest, 'personal-assistant'), 'protected');
   });
 });
 

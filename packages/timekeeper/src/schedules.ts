@@ -14,13 +14,30 @@ export type ScheduleRequester =
   | { kind: 'principal'; actor: string }
   | { kind: 'system' };
 
+/**
+ * Where a schedule's runs deliver their reply (#776, AM2). `preferred` follows the requester's preferred DM channel at
+ * firing time (#779). `channelId` is a Discord snowflake or a Buzz room id; `threadId` is optional.
+ */
+export type ScheduleSurface = { channel: 'discord' | 'buzz' | 'preferred'; channelId?: string; threadId?: string };
+
+/**
+ * The surface a schedule delivers to. A schedule saved before surfaces existed carries only `channelId` and reads as
+ * Discord with no migration step; one with neither reads as `preferred`.
+ */
+export function scheduleSurfaceOf(s: Pick<ScheduledAction, 'channelId' | 'surface'>): ScheduleSurface {
+  if (s.surface) return s.surface;
+  return s.channelId ? { channel: 'discord', channelId: s.channelId } : { channel: 'preferred' };
+}
+
 export type ScheduledAction = {
   id: string;
   agentId: string;
   name: string;
   cron: string;
   timezone?: string; // Default: 'America/Los_Angeles'
-  channelId?: string; // Discord channel ID for delivery
+  channelId?: string; // Discord channel ID for delivery (legacy; mirrors `surface` when it is Discord)
+  /** Where its runs deliver. Absent on a schedule saved before surfaces; read it with `scheduleSurfaceOf`. */
+  surface?: ScheduleSurface;
   prompt: string;
   enabled: boolean;
   createdAt: string;

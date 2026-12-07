@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { validateCartridge, classifySecrets, connectionSchema, secretDeclarations, AGENT_KINDS, parseAgentKind, ROLE_NAME, ROUTE_ID, type AgentKind, type Surface, type Cartridge, type SecretsManifest, type Connection, type SecretDeclaration } from '@beercanlabs/factory-contract';
+import { validateCartridge, classifySecrets, canonicalArchetype, type Archetype, connectionSchema, secretDeclarations, AGENT_KINDS, parseAgentKind, ROLE_NAME, ROUTE_ID, type AgentKind, type Surface, type Cartridge, type SecretsManifest, type Connection, type SecretDeclaration } from '@beercanlabs/factory-contract';
 
 export { AGENT_KINDS, parseAgentKind };
 export type { AgentKind };
@@ -219,6 +219,8 @@ export type AgentRecord = {
   pausedForSkill?: string;
   /** Outcome of the last admission build of `commit`. */
   admission?: { commit: string; status: 'building' | 'admitted' | 'refused'; reason?: string; phase?: string; message?: string; at: string };
+  /** Last 10 image builds started for this agent's deploys, newest first (KPF F3, #604). */
+  builds?: AgentBuildRecord[];
   /** Connections the cartridge declares (§6.11 K1): provider plus scopes. A request shown to admins, not a grant. */
   connections?: Connection[];
   /** Static credentials the cartridge declares (§6.11 K5.1): name, and source and description when given. */
@@ -234,6 +236,18 @@ export type AgentRecord = {
   skillRoutes?: Record<string, string[]>;
   /** E12: the ids of the skills the cartridge declares, so a person's access can be described over all of them. */
   skillIds?: string[];
+  /** GAP-116 / AM1: the memory archetype the admitted cartridge declares, canonical (aliases resolved). Used when the agent has no factory memory setting. */
+  memoryArchetype?: Archetype;
+};
+
+/** One image build started for an agent deploy (§6.8 L3/L4, KPF F3, #604). */
+export type AgentBuildRecord = {
+  buildId: string;
+  commit: string;
+  startedAt: string;
+  endedAt?: string;
+  status: string;
+  phase?: string;
 };
 
 /** One role as the cartridge declares it: for each skill (`*` is every skill), the actions it allows and denies (`*` is every action). */
@@ -279,6 +293,18 @@ export function rolesOf(cartridge: { roles?: unknown }): { roles?: DeclaredRole[
   }
   out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.name.localeCompare(b.name));
   return out.length ? { roles: out } : {};
+}
+
+/**
+ * GAP-116 / AM1: the archetype a cartridge body declares (`memory.archetype`, else `persistence.archetype`), canonical.
+ * A name that is not an archetype or alias is left out, so the factory never passes an unknown value on to the shim.
+ */
+export function memoryArchetypeOf(cartridge: { memory?: unknown; persistence?: unknown }): { memoryArchetype?: Archetype } {
+  for (const section of [cartridge.memory, cartridge.persistence]) {
+    const declared = section && typeof section === 'object' ? canonicalArchetype((section as { archetype?: unknown }).archetype) : undefined;
+    if (declared) return { memoryArchetype: declared };
+  }
+  return {};
 }
 
 /** The ids of the skills a cartridge declares (E12), in order, once each; an id that is not a plain skill id is left out. */
@@ -485,6 +511,7 @@ export function loadCatalog(agentsRoot: string, options: { includeRetired?: bool
       ...rolesOf(rawCartridge ?? {}),
       ...skillRoutesOf(rawCartridge ?? {}),
       ...skillIdsOf(rawCartridge ?? {}),
+      ...memoryArchetypeOf(rawCartridge ?? {}),
     });
   }
   return out;

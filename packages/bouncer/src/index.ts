@@ -1,4 +1,5 @@
-export type { Approval, ApprovalState, ChangeRequest, ChannelAsk, DecisionHold, HeldRequest } from './approvals.js';
+export { PRIVACY_DATA_CATEGORIES } from './approvals.js';
+export type { Approval, ApprovalState, ChangeRequest, ChannelAsk, DecisionHold, HeldRequest, PrivacyDataCategory } from './approvals.js';
 export { ApprovalStore, CHANNEL_ASK_TTL_MS } from './approvals.js';
 export type { ApprovalOutcome, ApprovalRequest, HoldOutcome, HoldRequest } from './wire.js';
 export { HELD_BODY_LIMIT, HELD_HEADERS, HELD_STORED_BODY_LIMIT } from './wire.js';
@@ -17,6 +18,7 @@ export type {
   IdentityProvider,
   IngressAuthorizeRequest,
   IngressAuthorizeResult,
+  LinkAgentMembershipResult,
   PrincipalNameMatch,
   PrincipalNameResolution,
 } from './identity.js';
@@ -31,6 +33,7 @@ export {
   directCaller,
   explicitOwnerMatches,
   isProvider,
+  linkRolesForAgent,
   matchPrincipalsByDisplayName,
   normalizeActorToPrincipal,
   normalizeGroupMembersToPrincipals,
@@ -38,6 +41,7 @@ export {
   normalizeLegacyActor,
   normalizeOwnersToPrincipals,
   parseActor,
+  resolveLinkAgentMembership,
   sanitizeAgentRoles,
 } from './identity.js';
 export type {
@@ -45,6 +49,7 @@ export type {
   CreatePrincipalInput,
   GcsDocBackendOptions,
   IdpBinding,
+  PreferredDm,
   PrincipalRecord,
   PrincipalsDoc,
   RecordSignInInput,

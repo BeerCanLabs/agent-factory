@@ -350,6 +350,34 @@ describe('CF4 approvals are asked and answered in the channel (TSK-267)', { conc
       assert.equal(asked.includes(b!.approvalId), false);
       state.approvals.decide(b!.approvalId, 'rejected', 'test');
     }
+
+    // #784 AC3: privacy-unprotect and privacy-share show cleanly in channel prompts when plain printable ASCII, and withhold backticks/control chars.
+    const unprotect = state.approvals.requestChange({
+      runId: run.runId,
+      agentId: 'mine',
+      change: { type: 'privacy-unprotect', source: 'gmail:church@example.org' } as never,
+      ttlMs: 30 * 24 * 60 * 60 * 1000,
+    });
+    const share = state.approvals.requestChange({
+      runId: run.runId,
+      agentId: 'mine',
+      change: { type: 'privacy-share', role: 'Family', categories: ['calendar', 'contacts'] } as never,
+      ttlMs: 30 * 24 * 60 * 60 * 1000,
+    });
+    const badPriv = state.approvals.requestChange({
+      runId: run.runId,
+      agentId: 'mine',
+      change: { type: 'privacy-unprotect', source: 'gmail:`bad`@example.org' } as never,
+      ttlMs: 30 * 24 * 60 * 60 * 1000,
+    });
+    assert.ok('approval' in unprotect && 'approval' in share && 'approval' in badPriv);
+    const privPrompts = (await prompts()).body.prompts as Array<{ approvalId: string; text: string }>;
+    const pUnprotect = privPrompts.find((x) => x.approvalId === unprotect.approval.approvalId);
+    const pShare = privPrompts.find((x) => x.approvalId === share.approval.approvalId);
+    assert.ok(pUnprotect && pUnprotect.text.includes('gmail:church@example.org'), 'privacy-unprotect prompt rendered');
+    assert.ok(pShare && pShare.text.includes('Family') && pShare.text.includes('`calendar`, `contacts`'), 'privacy-share prompt rendered');
+    assert.equal(privPrompts.some((x) => x.approvalId === badPriv.approval.approvalId), false, 'unshowable backtick omitted');
+    for (const a of [unprotect.approval, share.approval, badPriv.approval]) state.approvals.decide(a.approvalId, 'rejected', 'test');
   });
 
   it('a reply for another agent’s approval is just a message, and refusals are written to the ledger once, not once per message', async () => {

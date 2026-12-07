@@ -1,5 +1,15 @@
 import { CodeBuildClient, StartBuildCommand, BatchGetBuildsCommand, type Build } from '@aws-sdk/client-codebuild';
-import { AdmissionRefusedError, imageTagFor, type AdmissionRefusal, type BuildSkill, type SourceRef } from '../runtime.js';
+import { CloudWatchLogsClient, GetLogEventsCommand } from '@aws-sdk/client-cloudwatch-logs';
+import {
+  AdmissionRefusedError,
+  BuildStatusUnavailableError,
+  imageTagFor,
+  type AdmissionRefusal,
+  type BuildDetail,
+  type BuildProgress,
+  type BuildSkill,
+  type SourceRef,
+} from '../runtime.js';
 
 const TERMINAL_FAILURES = new Set(['FAILED', 'FAULT', 'TIMED_OUT', 'STOPPED']);
 
@@ -65,7 +75,7 @@ export function skillsEnv(skills: readonly BuildSkill[]): string {
 export async function buildAgentImage(
   agentId: string,
   source: SourceRef,
-  opts: { client?: Pick<CodeBuildClient, 'send'>; pollMs?: number; projectName?: string; skills?: readonly BuildSkill[] } = {},
+  opts: { client?: Pick<CodeBuildClient, 'send'>; pollMs?: number; projectName?: string; skills?: readonly BuildSkill[]; onBuild?: (build: BuildProgress) => void } = {},
 ): Promise<string> {
   const ecrRepoUri = process.env.FACTORY_ECR_REPO_URI;
   if (!ecrRepoUri) throw new Error('FACTORY_ECR_REPO_URI environment variable is required');
@@ -79,12 +89,29 @@ export async function buildAgentImage(
   // Only set when there are skills: the project defines no SKILLS of its own, and an empty override may be refused.
   const env = { AGENT_ID: agentId, REPO_URL: source.repo, GIT_COMMIT: source.commit, IMAGE_TAG: tag, ...(skillsValue ? { SKILLS: skillsValue } : {}) };
 
-  await runBuild(client, opts.projectName ?? process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder', env, opts.pollMs);
+  await runBuild(client, opts.projectName ?? process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder', env, opts.pollMs, opts.onBuild);
   return `${ecrRepoUri}:${tag}`;
 }
 
+function buildPhaseOf(build: Build): string | undefined {
+  const failed = build.phases?.find(
+    (p) => p.phaseStatus && p.phaseStatus !== 'SUCCEEDED' && p.phaseStatus !== 'IN_PROGRESS' && p.phaseType !== 'COMPLETED',
+  );
+  return failed?.phaseType ?? build.currentPhase;
+}
+
+function toIso(date: Date | undefined): string | undefined {
+  return date ? new Date(date).toISOString() : undefined;
+}
+
 /** Starts one CodeBuild build with these variables and polls until it ends: returns on success, throws the admission failure otherwise. */
-async function runBuild(client: Pick<CodeBuildClient, 'send'>, projectName: string, env: Record<string, string>, pollMs = 5000): Promise<void> {
+async function runBuild(
+  client: Pick<CodeBuildClient, 'send'>,
+  projectName: string,
+  env: Record<string, string>,
+  pollMs = 5000,
+  onBuild?: (build: BuildProgress) => void,
+): Promise<void> {
   const startRes = await client.send(
     new StartBuildCommand({
       projectName,
@@ -94,11 +121,31 @@ async function runBuild(client: Pick<CodeBuildClient, 'send'>, projectName: stri
   const buildId = startRes.build?.id;
   if (!buildId) throw new Error('Failed to start CodeBuild: build ID not returned');
 
+  const startedAt = toIso(startRes.build?.startTime) ?? new Date().toISOString();
+  let lastStatus = startRes.build?.buildStatus ?? 'IN_PROGRESS';
+  let lastPhase = startRes.build?.currentPhase;
+  onBuild?.({ buildId, startedAt, status: lastStatus, ...(lastPhase ? { phase: lastPhase } : {}) });
+
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, pollMs));
     const batchRes = await client.send(new BatchGetBuildsCommand({ ids: [buildId] }));
     const build = batchRes.builds?.[0];
     if (!build) throw new Error(`Build ${buildId} not found in CodeBuild`);
+    const status = build.buildStatus ?? 'IN_PROGRESS';
+    const phase = buildPhaseOf(build);
+    const terminal = status === 'SUCCEEDED' || TERMINAL_FAILURES.has(status);
+    const endedAt = terminal ? (toIso(build.endTime) ?? new Date().toISOString()) : undefined;
+    if (status !== lastStatus || phase !== lastPhase || endedAt) {
+      lastStatus = status;
+      lastPhase = phase;
+      onBuild?.({
+        buildId,
+        startedAt: toIso(build.startTime) ?? startedAt,
+        ...(endedAt ? { endedAt } : {}),
+        status,
+        ...(phase ? { phase } : {}),
+      });
+    }
     if (build.buildStatus === 'SUCCEEDED') return;
     if (build.buildStatus && TERMINAL_FAILURES.has(build.buildStatus)) throw admissionFailure(build);
   }
@@ -115,7 +162,7 @@ export async function buildSkillsImage(
   agentId: string,
   base: { image: string; commit: string },
   skills: readonly BuildSkill[],
-  opts: { client?: Pick<CodeBuildClient, 'send'>; pollMs?: number; projectName?: string; packageStoreUri?: string } = {},
+  opts: { client?: Pick<CodeBuildClient, 'send'>; pollMs?: number; projectName?: string; packageStoreUri?: string; onBuild?: (build: BuildProgress) => void } = {},
 ): Promise<string> {
   const ecrRepoUri = process.env.FACTORY_ECR_REPO_URI;
   if (!ecrRepoUri) throw new Error('FACTORY_ECR_REPO_URI environment variable is required');
@@ -135,6 +182,110 @@ export async function buildSkillsImage(
     SKILLS: skillsValue,
     ...(packageStoreUri ? { PACKAGE_STORE_URI: packageStoreUri } : {}),
   };
-  await runBuild(client, opts.projectName ?? process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder', env, opts.pollMs);
+  await runBuild(client, opts.projectName ?? process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder', env, opts.pollMs, opts.onBuild);
   return `${ecrRepoUri}:${tag}`;
+}
+
+type LogsSend = { send(command: GetLogEventsCommand): Promise<{ events?: Array<{ timestamp?: number; message?: string }> }> };
+
+function awsErrorName(err: unknown): string {
+  return err && typeof err === 'object' && 'name' in err ? String((err as { name: unknown }).name) : '';
+}
+
+function defaultLogGroupForBuild(build: Build, buildId: string): string | undefined {
+  const proj = build.projectName ?? (buildId.includes(':') ? buildId.split(':')[0] : undefined);
+  const allowed = new Set([
+    process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder',
+    process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder',
+    'factory-agent-builder',
+    'factory-skills-builder',
+  ]);
+  return proj && allowed.has(proj) ? `/aws/codebuild/${proj}` : undefined;
+}
+
+/**
+ * KPF F3 (#604): reads current status from CodeBuild and tails the last `limit` (default 200, max 1000) CloudWatch
+ * log lines oldest-first. CloudWatch or CodeBuild errors throw `BuildStatusUnavailableError` (no ARNs exposed).
+ */
+export async function readAgentBuild(
+  _agentId: string,
+  buildId: string,
+  opts: { limit?: number; codebuild?: Pick<CodeBuildClient, 'send'>; logs?: LogsSend } = {},
+): Promise<BuildDetail> {
+  const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 200)), 1000);
+  const region = process.env.AWS_REGION || 'us-east-1';
+  const codebuild = opts.codebuild ?? new CodeBuildClient({ region });
+  let build: Build | undefined;
+  try {
+    const batchRes = await codebuild.send(new BatchGetBuildsCommand({ ids: [buildId] }));
+    build = batchRes.builds?.[0];
+  } catch {
+    throw new BuildStatusUnavailableError();
+  }
+  if (!build) {
+    return { buildId, status: 'UNKNOWN', lines: [] };
+  }
+  const status = build.buildStatus ?? 'UNKNOWN';
+  const phase = buildPhaseOf(build);
+  const startedAt = toIso(build.startTime);
+  const endedAt = toIso(build.endTime);
+
+  const logGroupName = build.logs?.groupName ?? build.logs?.cloudWatchLogs?.groupName ?? defaultLogGroupForBuild(build, buildId);
+  const logStreamName =
+    build.logs?.streamName ??
+    build.logs?.cloudWatchLogs?.streamName ??
+    (buildId.includes(':') ? buildId.split(':').slice(1).join(':') : undefined);
+
+  if (!logGroupName || !logStreamName) {
+    return {
+      buildId,
+      status,
+      ...(phase ? { phase } : {}),
+      ...(startedAt ? { startedAt } : {}),
+      ...(endedAt ? { endedAt } : {}),
+      lines: [],
+    };
+  }
+
+  const logsClient = opts.logs ?? new CloudWatchLogsClient({ region });
+  let out: { events?: Array<{ timestamp?: number; message?: string }> };
+  try {
+    out = await logsClient.send(new GetLogEventsCommand({
+      logGroupName,
+      logStreamName,
+      limit,
+      startFromHead: false,
+    }));
+  } catch (err) {
+    if (awsErrorName(err) === 'ResourceNotFoundException') {
+      return {
+        buildId,
+        status,
+        ...(phase ? { phase } : {}),
+        ...(startedAt ? { startedAt } : {}),
+        ...(endedAt ? { endedAt } : {}),
+        lines: [],
+      };
+    }
+    throw new BuildStatusUnavailableError();
+  }
+
+  const lines = (out.events ?? [])
+    .map((event, index) => ({
+      index,
+      ts: new Date(event.timestamp ?? 0).toISOString(),
+      message: typeof event.message === 'string' ? event.message : '',
+    }))
+    .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.index - b.index))
+    .slice(-limit)
+    .map(({ ts, message }) => ({ ts, message }));
+
+  return {
+    buildId,
+    status,
+    ...(phase ? { phase } : {}),
+    ...(startedAt ? { startedAt } : {}),
+    ...(endedAt ? { endedAt } : {}),
+    lines,
+  };
 }

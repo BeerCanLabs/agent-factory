@@ -78,6 +78,7 @@ import { applyKillSwitch } from '@beercanlabs/factory-property-manager';
 import { registryOf } from '@beercanlabs/factory-registrar';
 import { applyConfig, triggerApply, type ApplyOutcome } from './apply.js';
 import { handleSkillGrantTransfer } from './transfers.js';
+import { sdkAwsCli } from './aws/sdk-cli.js';
 import { accountableLeadOf, configOf, explicitOwnerOf, ledgerVersion, ownersOf } from './config-store.js';
 import {
   AdoptionStore,
@@ -170,7 +171,7 @@ function localSkillPackagesDir(skillsDir?: string): string {
 /** The configured object store when FACTORY_SKILL_PACKAGES_URI is set; otherwise the local volume. */
 function openSkillPackageStore(localDir: string): SkillPackageStore {
   const uri = process.env.FACTORY_SKILL_PACKAGES_URI;
-  return uri ? skillPackageStoreFromUri(uri) : new LocalSkillPackageStore(localDir);
+  return uri ? skillPackageStoreFromUri(uri, { awsCli: sdkAwsCli() }) : new LocalSkillPackageStore(localDir);
 }
 
 const localPackageDirs = new WeakMap<FactoryState, string>();
