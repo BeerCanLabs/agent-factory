@@ -166,3 +166,20 @@ class Factory:
         channel_id = self.open_discord_dm(user_id)
         body = self._call("POST", f"{self.discord_base}/channels/{channel_id}/messages", {"content": content[:1900]}, timeout=30)
         return {"channelId": channel_id, "messageId": str((body or {}).get("id") or "")}
+
+    def send_dm(self, content: str, surface: str | None = None, to: str | None = None) -> dict:
+        """DM the run's verified caller (or the agent's owner) through the factory (#783). The factory picks the surface when none
+        is named (the person's preferred DM), refuses any surface that does not declare `private_dm`, and records DM_SENT."""
+        body: dict[str, Any] = {"content": content}
+        if surface:
+            body["surface"] = surface
+        if to:
+            body["to"] = to
+        out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/dm", body, timeout=60)
+        return out if isinstance(out, dict) else {}
+
+    def dm_surfaces(self, to: str | None = None) -> list[str]:
+        """The surfaces this person can be DMed on right now (declared `private_dm` and reachable)."""
+        suffix = f"?to={urllib.parse.quote(to, safe='')}" if to else ""
+        out = self._call("GET", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/dm-surfaces{suffix}", timeout=30)
+        return [str(s.get("surface")) for s in (out or {}).get("surfaces", []) if isinstance(s, dict)]
