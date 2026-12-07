@@ -591,6 +591,8 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
   try {
     await notifyGatekeeperIngress(state, agent.id, 'starting', run.trigger);
     runToken = state.runTokens?.mint ? await state.runTokens.mint(run) : '';
+    // CL6: a later log read redacts this token. It is not stored on the run record.
+    if (runToken.length >= 8) state.secretValues.add(runToken);
     // M2: a run is pinned only if a caller requested it (run.model). If unpinned, inject policy's primary model
     // (or factory default) as FACTORY_MODEL into the container environment without mutating run.model, so Gatekeeper
     // Egress leaves pinnedModel unset and honors multi-model policy allowlists.

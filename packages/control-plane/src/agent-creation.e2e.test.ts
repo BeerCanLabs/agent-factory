@@ -235,6 +235,21 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     await call('PUT', '/api/v1/agents/old/settings', { soul: null });
   });
 
+  it('serves the channels the agent’s own policy reaches on agent-config (#766), only discord and buzz, and nothing without a policy', async () => {
+    const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
+    const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });
+    assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.channels, undefined, 'no policy, no channels');
+    state.policies.set('nova', { routes: ['models', 'buzz', 'github', 'discord'] } as never);
+    try {
+      const got = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+      assert.deepEqual(got.body.channels, ['discord', 'buzz']);
+      state.policies.set('nova', { routes: ['models', 'github'] } as never);
+      assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.channels, undefined);
+    } finally {
+      state.policies.archive(['nova']);
+    }
+  });
+
   it('serves the agent’s own wakeAgents on agent-config, so the runtime can offer wake_agent, and never a global list', async () => {
     const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
     const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });

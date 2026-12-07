@@ -83,7 +83,7 @@ The Factory provides distinct functional domains. External UIs (like Garrison) b
 - **Description:** The Factory operates strictly on a headless architecture. It does not format PDF reports, build email templates, or render dashboard charts—those are client/UX layer concerns. Instead, the Factory captures structured telemetry (Cost, Quantity of work, and Quality pass rates) as a native byproduct of execution and exposes them via clean, queryable APIs for scheduled or ad-hoc enterprise reporting.
 - **Interface (Headless REST & MCP APIs):**
   - **REST (Real-time snapshots, telemetry & spend):** `GET /api/v1/metrics`, `GET /metrics` for operational counters; `GET /api/v1/ledger` for structured audit trail and execution history; `GET /api/v1/spend`, `GET /api/v1/spend/report`, `GET /api/v1/spend/compute` for multi-dimensional cost/token rollups across agents, models, and subscriptions.
-  - **MCP (Model Context Protocol Neck):** `POST /mcp` exposes tools (`query_ledger`, `verify_ledger`, `spend`, `list_runs`, `get_run`, etc.) allowing AI agents, LLM clients, and automated callers to query time-series execution, audit, and spend data with dynamic Bouncer authorization filtering.
+  - **MCP (Model Context Protocol Neck):** `POST /mcp` exposes tools (`query_ledger`, `verify_ledger`, `spend`, `list_runs`, `get_run`, `get_run_logs`, etc.) allowing AI agents, LLM clients, and automated callers to query time-series execution, audit, spend, and one run's container logs with dynamic Bouncer authorization filtering.
     - Multi-dimensional rollups across daily, weekly, or monthly cadences.
     - Cost breakdown by agent, model, department, and tool.
     - Throughput metrics (completed tasks, failed runs, warm-window durations).
