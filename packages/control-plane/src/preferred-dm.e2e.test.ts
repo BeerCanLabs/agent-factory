@@ -1,4 +1,4 @@
-// #778 (GAP-375 / TSK-465; AM2, S1, identity/Bouncer): principal preferred DM storage, APIs, order, cross-agent reuse, and refusals.
+// #778 (GAP-376 / TSK-466; AM2, S1, identity/Bouncer): principal preferred DM storage, APIs, order, cross-agent reuse, and refusals.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
