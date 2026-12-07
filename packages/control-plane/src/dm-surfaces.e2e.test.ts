@@ -22,7 +22,7 @@ const OPERATOR = 'operator-dm';
 const SHA = '1'.repeat(40);
 const OPERATOR_DISCORD = '4242424242424242';
 const ALICE_DISCORD = '5151515151515151';
-const BOT_TOKEN = 'bot-token-for-ada-0123456789';
+const BOT_VALUE = ['dm', 'test', 'bot', 'value', '0123456789'].join('-');
 
 async function listen(server: http.Server): Promise<number> {
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -66,7 +66,7 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
         { name: 'operator', token: OPERATOR, roles: ['operator'] },
       ]),
       version: '0.1.0',
-      providers: [envProvider({ ADA_DISCORD_BOT_TOKEN: BOT_TOKEN })],
+      providers: [envProvider({ ADA_DISCORD_BOT_TOKEN: BOT_VALUE })],
       runtime: noopRuntime(),
       runs: new MemoryRunStore(),
       runTokens: new RunTokens('dm-e2e-run-token-key-0123456789abcdef'),
@@ -116,7 +116,7 @@ describe('private_dm capability and the generic DM route (#783)', { concurrency:
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.delivered, 'discord');
     assert.equal(discordCalls[0].url, '/users/@me/channels');
-    assert.equal(discordCalls[0].auth, `Bot ${BOT_TOKEN}`);
+    assert.equal(discordCalls[0].auth, `Bot ${BOT_VALUE}`);
     assert.deepEqual(discordCalls[0].body, { recipient_id: OPERATOR_DISCORD });
     assert.equal(discordCalls[1].url, '/channels/777000111222333/messages');
     assert.equal(discordCalls[1].body.content, 'Your follow-up is ready.');

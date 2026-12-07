@@ -123,11 +123,21 @@ function resolveRecipient(state: FactoryState, run: { agentId: string; caller?: 
 const refused = (res: http.ServerResponse, status: number, error: string): true => (json(res, status, { error }), true);
 
 export async function handleRunDm(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
-  const m = path.match(/^\/api\/v1\/runs\/([^/]+)\/(dm|dm-surfaces)$/);
-  if (!m) return false;
-  const isSend = m[2] === 'dm';
-  if (req.method !== (isSend ? 'POST' : 'GET')) return false;
-  const run = await authenticateRun(req, res, state, m[1]);
+  const send = path.match(/^\/api\/v1\/runs\/([^/]+)\/dm$/);
+  if (send && req.method === 'POST') {
+    await runDm(state, req, res, send[1], true);
+    return true;
+  }
+  const list = path.match(/^\/api\/v1\/runs\/([^/]+)\/dm-surfaces$/);
+  if (list && req.method === 'GET') {
+    await runDm(state, req, res, list[1], false);
+    return true;
+  }
+  return false;
+}
+
+async function runDm(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, runIdOf: string, isSend: boolean): Promise<boolean> {
+  const run = await authenticateRun(req, res, state, runIdOf);
   if (!run) return true;
   // A helper or smoke run never speaks to a person.
   if (run.trigger === 'smoke' || run.parentRunId) return refused(res, 403, 'recipient_not_allowed');
