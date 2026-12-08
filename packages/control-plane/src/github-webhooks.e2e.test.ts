@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { conductorEventFor, DeliveryLog, opsEventFor } from './github-webhooks.js';
+import { checkCompletedKey, conductorEventFor, DeliveryLog, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
@@ -231,6 +231,36 @@ describe('/hooks/:agentId with GitHub App deliveries (GAP-258)', { concurrency: 
     // The fresh id was released, so GitHub's real delivery of another body under it is not refused.
     const other = await hook('beercanlabs-conductor', 'issues', '33333333-aaaa-bbbb-cccc-000000000002', { ...payload, issue: { number: 32, labels: [] } });
     assert.equal(other.status, 202);
+  });
+
+  it('check-completed coalescing: a duplicate of a queued check-completed for the same repo+sha starts no run', async () => {
+    const shaA = 'b'.repeat(40);
+    const shaB = 'c'.repeat(40);
+    const before = runsOf('beercanlabs-conductor').length;
+    const suite = (sha: string, n: number) => ({ action: 'completed', repository: repo, check_suite: { head_sha: sha, id: n } });
+    const first = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000001', suite(shaA, 1));
+    assert.equal(first.status, 202);
+    const firstRun = state.runs.get(first.body.runId)!;
+    assert.equal(checkCompletedKey(firstRun.input), `${repo.full_name.toLowerCase()}@${shaA}`);
+    // make the first run queued behind a busy agent
+    state.runs.update(first.body.runId, { state: 'QUEUED' });
+    const dup = await hook('beercanlabs-conductor', 'status', '44444444-aaaa-bbbb-cccc-000000000002', { state: 'success', sha: shaA, repository: repo, context: 'x' });
+    assert.equal(dup.status, 200);
+    assert.equal(dup.body.coalesced, true);
+    assert.equal(dup.body.runId, first.body.runId);
+    // another commit is its own run
+    const other = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000003', suite(shaB, 2));
+    assert.equal(other.status, 202);
+    // a run already started may have read the checks: one queued follow-up is allowed, later duplicates join it
+    state.runs.update(first.body.runId, { state: 'WORKING' });
+    const follow = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000004', suite(shaA, 3));
+    assert.equal(follow.status, 202);
+    state.runs.update(follow.body.runId, { state: 'QUEUED' });
+    const followDup = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000005', suite(shaA, 4));
+    assert.equal(followDup.body.coalesced, true);
+    assert.equal(followDup.body.runId, follow.body.runId);
+    assert.equal(runsOf('beercanlabs-conductor').length, before + 3);
+    assert.ok((state.ledger as any).events.some((e: any) => e.action === 'WEBHOOK_COALESCED'));
   });
 
   it('a conductor whose app slug is not stored maps nothing (its own comments and labels would loop)', async () => {
