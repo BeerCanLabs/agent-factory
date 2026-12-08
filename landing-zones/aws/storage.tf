@@ -282,8 +282,11 @@ resource "aws_efs_access_point" "ledger" {
 
 # "agent-runtime" (factory-agent-runtime, the shared agent runtime's registry, CF6/RT1) is created in every deployment, whether
 # or not shared_runtime_image is set; var.agents refuses the key "runtime" so no agent shares it.
+# "console" and "otel-collector" are the private copies of the console image and the ADOT sidecar: the tasks have no route
+# to the internet, so the installer mirrors those images here by digest before an apply (packages/installer/src/mirror.mjs).
+# An older deployment that made factory-console by hand has it imported into this state by the installer first.
 resource "aws_ecr_repository" "repo" {
-  for_each             = toset(concat(["control-plane", "gatekeeper-ingress", "gatekeeper-egress", "garrison", "agent-runtime"], [for id in keys(var.agents) : "agent-${id}"]))
+  for_each             = toset(concat(["control-plane", "gatekeeper-ingress", "gatekeeper-egress", "garrison", "agent-runtime", "console", "otel-collector"], [for id in keys(var.agents) : "agent-${id}"]))
   name                 = "factory-${each.key}"
   image_tag_mutability = "MUTABLE"
   # Platform images are rebuilt from their commit SHA, so a repository removed from this set is deleted with its
