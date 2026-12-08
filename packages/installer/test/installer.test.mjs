@@ -62,3 +62,56 @@ test('teardown targets skip stateful resources and data sources', () => {
   const t = teardownTargets('aws_vpc.factory\naws_efs_file_system.ledger\naws_s3_bucket.mind\ndata.aws_iam_policy_document.x\naws_ecs_service.svc["a"]\naws_ecr_repository.repo["control-plane"]\n');
   assert.deepEqual(t, ['aws_vpc.factory', 'aws_ecs_service.svc']);
 });
+
+test('gap 2: an existing deployment reads its service keys unchanged; a fresh install gets installer-made keys', async () => {
+  const { decideServiceKeys } = await import('../src/config.mjs');
+  const both = { GATEKEEPER_INGRESS: true, GATEKEEPER_EGRESS: true };
+  assert.equal(decideServiceKeys(rec(), { exists: both }), 'existing');
+  assert.equal(decideServiceKeys(rec(), { exists: {} }), 'installer');
+  assert.throws(() => decideServiceKeys(rec(), { exists: { GATEKEEPER_INGRESS: true } }), /both gatekeeper service keys or neither/);
+  // Decided once: the record's choice is kept.
+  const kept = rec(); kept.aws.service_keys = 'existing';
+  assert.equal(decideServiceKeys(kept, { exists: {} }), 'existing');
+  // tfvars: an existing deployment gets no new variable at all (the landing zone looks the secrets up by name).
+  const ex = rec(); ex.aws.service_keys = 'existing';
+  for (const r of [ex, rec()]) {
+    const v = toTfvars(r);
+    assert.equal('seed_service_keys' in v || 'service_key_secret_arns' in v, false);
+  }
+  // Fresh install: the recorded ARNs and the seed flag; plan-only before they exist uses stand-ins, an apply refuses.
+  const fresh = rec(); fresh.aws.service_keys = 'installer';
+  assert.throws(() => toTfvars(fresh), /not created yet/);
+  const planned = toTfvars(fresh, { planOnly: true });
+  assert.equal(planned.seed_service_keys, true);
+  assert.match(planned.service_key_secret_arns.GATEKEEPER_INGRESS, /:secret:factory\/prod\/FACTORY_KEY_GATEKEEPER_INGRESS-planonly$/);
+  const arn = (k) => `arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/prod/FACTORY_KEY_${k}-AbCdEf`;
+  fresh.secrets.FACTORY_KEY_GATEKEEPER_INGRESS = arn('GATEKEEPER_INGRESS');
+  fresh.secrets.FACTORY_KEY_GATEKEEPER_EGRESS = arn('GATEKEEPER_EGRESS');
+  assert.deepEqual(validate(fresh), []);
+  assert.deepEqual(toTfvars(fresh).service_key_secret_arns, { GATEKEEPER_INGRESS: arn('GATEKEEPER_INGRESS'), GATEKEEPER_EGRESS: arn('GATEKEEPER_EGRESS') });
+  const bad = rec(); bad.aws.service_keys = 'maybe';
+  assert.match(validate(bad).join(), /service_keys/);
+});
+
+test('gap 4: the console host the installer routes joins the front door and the certificate; an operator-routed one is untouched', async () => {
+  const { certificateNames, installerConsoleHost } = await import('../src/config.mjs');
+  const r = rec(); r.network.console_hostname = 'factory.acme.test';
+  assert.equal(installerConsoleHost(r), 'factory.acme.test');
+  assert.deepEqual(toTfvars(r).extra_public_hostnames, ['factory.acme.test']);
+  assert.deepEqual(certificateNames(r), ['auth.acme.test', 'api.acme.test', 'factory.acme.test']);
+  // Like dalesackrider-prod: the console host is already in extra_public_hostnames, so tfvars stay exactly as listed.
+  const p = rec(); p.network.console_hostname = 'factory.acme.test'; p.network.extra_public_hostnames = ['factory.acme.test', 'other.acme.test'];
+  assert.equal(installerConsoleHost(p), undefined);
+  assert.deepEqual(toTfvars(p).extra_public_hostnames, ['factory.acme.test', 'other.acme.test']);
+  assert.deepEqual(certificateNames(p), ['auth.acme.test', 'api.acme.test']);
+  const g = rec(); g.network.console_hostname = 'garrison.acme.test'; g.network.console_head = 'garrison';
+  assert.equal(installerConsoleHost(g), undefined);
+  assert.equal(toTfvars(rec()).extra_public_hostnames, undefined);
+});
+
+test('gap 1: plan-only without a certificate plans with a stand-in ARN; an apply never gets one', async () => {
+  const r = rec(); delete r.identity.certificate_arn;
+  assert.match(toTfvars(r, { planOnly: true }).certificate_arn, /^arn:aws:acm:us-east-1:123456789012:certificate\/plan-only-/);
+  assert.equal(toTfvars(r).certificate_arn, undefined);
+  assert.equal(toTfvars(rec(), { planOnly: true }).certificate_arn, rec().identity.certificate_arn);
+});

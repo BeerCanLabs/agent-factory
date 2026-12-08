@@ -140,7 +140,8 @@ export function clouddns(project) {
 /** Records the deployment needs: auth/api -> the load balancer (proxied on Cloudflare), plus cert validation CNAMEs. */
 export function desiredRecords({ provider, endpoints, lbDns, lbZoneId, validation = [] }) {
   const out = [];
-  for (const h of [endpoints.auth, endpoints.api]) {
+  // console: only the console host the installer routes itself (config.mjs installerConsoleHost), else undefined.
+  for (const h of [endpoints.auth, endpoints.api, endpoints.console].filter(Boolean)) {
     if (!lbDns) continue;
     // A Route 53 ALIAS needs the load balancer's canonical hosted zone id; refuse instead of writing an invalid record.
     if (provider === 'route53' && !lbZoneId) throw new Error(`Route 53 ALIAS for ${h} needs the load balancer's canonical hosted zone id (lbZoneId); none was given`);

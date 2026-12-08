@@ -47,3 +47,12 @@ test('interactive prompts: base domain -> proposals -> rename -> confirm', async
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'tty-prod.json'), 'utf8'));
   assert.deepEqual([rec.network.auth_hostname, rec.network.api_hostname, rec.network.console_hostname], ['auth.example.org', 'factoryapi.example.org', 'garrison.example.org']);
 });
+
+test('gap 1: a non-interactive plan-only run with no certificate ARN goes on (the request-cert path) instead of stopping', async () => {
+  const f = join(home, 'nocert.json');
+  writeFileSync(f, JSON.stringify({ ...base, deployment_id: 'nocert-prod', identity: { admin_emails: ['admin@acme.test'] } }));
+  // No aws on PATH: getting as far as "connect" proves collect() no longer demands the ARN.
+  await assert.rejects(run(['install', '--answers', f, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), /aws: not installed/);
+  const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'nocert-prod.json'), 'utf8'));
+  assert.equal(rec.identity.certificate_arn, undefined);
+});

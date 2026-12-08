@@ -23,7 +23,7 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
    - the egress mode
    - the admin email
 2. It detects the DNS provider from the NS records (Cloudflare, Route 53 or Cloud DNS) and stores the DNS admin token in the OS keychain or the cloud secret store. The token is never printed and never written to git.
-3. It requests or reuses the TLS certificate and validates it over DNS.
+3. It requests or reuses the TLS certificate and validates it over DNS. The request covers the sign-in and api hosts, plus the console host when the installer routes it (a `console_hostname` not already in `extra_public_hostnames`), which also gets a load-balancer rule and a DNS record. With no certificate ARN (left blank, or any non-interactive run), the installer requests one; `--plan-only` and `factory plan` only say they would and plan with a stand-in ARN.
 4. It runs `terraform plan` against the published module at the published image digests, plus a DNS change plan. The plan fails if any stateful resource would be destroyed or replaced.
 5. On confirmation it applies, upserts the endpoint records idempotently, waits for ECS to settle, and then runs the conformance and data-preservation checks.
 6. On a fresh install it then creates the first admin (below), and `factory status` reports the endpoints, whether they answer, the egress mode and the admin identity.
@@ -39,6 +39,13 @@ The factory's tasks have no route to the internet (no NAT gateway or internet ga
 **Where the copy runs: the installer host.** `crane` is one static binary and needs no Docker daemon, so it works on an operator laptop without Docker; the installer uses `crane` from PATH or downloads the pinned release and checks it against a pinned sha256. A CodeBuild copy in your account would need a project, a role and Docker there before the first install. The cost is that the images move through the operator's connection once per release. `factory plan` and `--plan-only` copy nothing and create nothing; they print what would be copied.
 
 `images.agents.<id>.image` entries are not mirrored yet; keep them in your private registry.
+
+## Gatekeeper service keys
+The gatekeepers sign in to the control plane with `service:gatekeeper-ingress` and `service:gatekeeper-egress` machine keys, read from `factory/<env>/FACTORY_KEY_GATEKEEPER_INGRESS` and `_EGRESS`. The installer decides once who owns them and records it as `aws.service_keys`:
+- `existing`: both secrets exist (a deployment that went through the S8 import). The landing zone looks them up by name; nothing about them changes and no new variable is passed.
+- `installer`: neither exists (a fresh install). Before the apply, the installer creates both with a random `fk_` value passed to the AWS CLI on stdin (never in argv, a log, the record or Terraform state; the landing zone never creates secrets, K5) and records their ARNs under `secrets.FACTORY_KEY_*`. The landing zone gets `service_key_secret_arns` and `seed_service_keys = true`, so the control plane receives the keys as `FACTORY_SEED_KEY_*` and at startup registers each one's SHA-256 if its key store does not hold it yet. Restarts are a no-op, and a revoked seeded key is never brought back. An existing secret is never overwritten.
+
+`--plan-only` and `factory plan` create nothing: before the secrets exist they plan with stand-in ARNs. Only one of the two existing is an error.
 
 ## First admin
 A fresh deployment has no one who can sign in, so `factory install` creates the first admin without any pre-seeded credential:

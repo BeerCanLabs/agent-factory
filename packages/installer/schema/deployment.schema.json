@@ -20,7 +20,8 @@
         "shared_credentials_file": { "type": "string" },
         "config_file": { "type": "string" },
         "state_bucket": { "type": "string" },
-        "state_key": { "type": "string", "default": "agent-factory/landing-zone.tfstate" }
+        "state_key": { "type": "string", "default": "agent-factory/landing-zone.tfstate" },
+        "service_keys": { "enum": ["existing", "installer"], "description": "Who owns the gatekeepers' service-key secrets (factory/<env>/FACTORY_KEY_GATEKEEPER_INGRESS and _EGRESS): existing = looked up by name as they are (S8-imported deployments); installer = created by the installer on a fresh install (ARNs in secrets.FACTORY_KEY_*) and registered by the control plane at startup. Decided once by the installer." }
       }
     },
     "gcp": { "type": "object", "properties": { "project_id": { "type": "string" }, "region": { "type": "string" } } },

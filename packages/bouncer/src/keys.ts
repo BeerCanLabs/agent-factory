@@ -193,6 +193,42 @@ export class ApiKeyStore {
     });
   }
 
+  /**
+   * Fresh install (S10, #376): register a machine key whose plaintext was generated outside the factory (the secret
+   * factory/<env>/FACTORY_KEY_<NAME> the installer creates), storing only its SHA-256. Idempotent: `present` when an
+   * active key already has this hash. A revoked key is never brought back (`revoked`), so revoking a seeded key sticks
+   * across restarts.
+   */
+  importMachineKey(input: { owner: string; roles: Role[]; plaintext: string; by: string }): Promise<'created' | 'present' | 'revoked'> {
+    return this.serial(async () => {
+      this.assertHealthy();
+      const owner = String(input.owner ?? '').trim().toLowerCase();
+      if (!SERVICE_OWNER.test(owner)) throw new ApiKeyStoreError(400, 'invalid_owner', 'machine keys are owned by service:<name>');
+      if (!input.roles?.length) throw new ApiKeyStoreError(400, 'invalid_roles', 'a machine key needs at least one role');
+      const plaintext = String(input.plaintext ?? '');
+      if (!/^fk_[A-Za-z0-9_-]{32,}$/.test(plaintext)) throw new ApiKeyStoreError(400, 'invalid_key', 'a machine key is fk_ followed by at least 32 characters');
+      const hash = hashApiKey(plaintext);
+      const at = this.now();
+      for (const k of this.byId.values()) {
+        if (!sameHash(k.hash, hash)) continue;
+        if (this.isActive(k, at)) return 'present';
+        return 'revoked';
+      }
+      const record: ApiKeyRecord = {
+        id: 'key_' + hash.slice(0, 16),
+        prefix: plaintext.slice(0, 10),
+        hash,
+        owner,
+        roles: [...new Set(input.roles)],
+        expiresAt: null,
+        createdAt: at.toISOString(),
+        createdBy: input.by,
+      };
+      await this.commit(record, input.by);
+      return 'created';
+    });
+  }
+
   rotate(
     id: string,
     input: {
