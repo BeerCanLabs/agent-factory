@@ -13,6 +13,7 @@ RUN npm install --omit=dev -w @beercanlabs/factory-console && npm install -g tsx
 COPY --from=builder /app/packages/console/dist ./packages/console/dist
 COPY packages/console/server.ts ./packages/console/server.ts
 COPY packages/console/src/lens/return-to.ts ./packages/console/src/lens/return-to.ts
+COPY packages/console/src/bff.ts ./packages/console/src/bff.ts
 
 WORKDIR /app/packages/console
 ENV PORT=3000
