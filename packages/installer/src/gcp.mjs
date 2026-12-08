@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { run as exec } from './exec.mjs';
 import { normalizeIngress } from './ingress.mjs';
+import { bootstrapTfvars } from './first-admin.mjs';
 
 export const GCP_MODULE_PATH = 'landing-zones/gcp';
 
@@ -42,6 +43,7 @@ export function toProviderConfig(rec) {
     ingress_mode: ingress.mode,
     ingress_cidrs: ingress.mode === 'open' ? [] : ingress.cidrs,
     admin_emails: id.admin_emails || [],
+    ...bootstrapTfvars(rec),
     oidc: { issuer: id.oidc_issuer || `https://${n.auth_hostname}`, audience: id.oidc_audience || '' },
     release: { version: rec.release?.version || 'mirror', images },
     secrets: rec.secrets || {},

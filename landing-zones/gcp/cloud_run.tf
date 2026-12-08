@@ -242,6 +242,15 @@ resource "google_cloud_run_v2_service" "control_plane" {
         name  = "FACTORY_ADMIN_EMAILS"
         value = var.admin_emails
       }
+      # #865: first-admin setup. Only the digest and expiry of the installer's one-time token.
+      env {
+        name  = "FACTORY_BOOTSTRAP_TOKEN_SHA256"
+        value = var.bootstrap_token_sha256
+      }
+      env {
+        name  = "FACTORY_BOOTSTRAP_TOKEN_EXPIRES_AT"
+        value = var.bootstrap_token_expires_at
+      }
       env {
         name  = "FACTORY_OIDC_ISSUER"
         value = var.oidc_issuer

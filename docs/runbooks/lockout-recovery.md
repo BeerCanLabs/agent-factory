@@ -122,6 +122,8 @@ The control-plane image contains `scripts/factory-recover.mjs` for a one-off tas
 
 This works while the control plane is running, including when some other human admin grant already exists. `FACTORY_BOOTSTRAP_ADMIN` does not: it is ignored while any active human admin grant exists (`bootstrapAdmin` in the same file). Do not set it for this case.
 
+A deployment that never had an admin (a fresh install whose first-admin step failed or was skipped) does not need this runbook: `factory install --deployment <id>` mints a new one-time token and creates the first admin through `POST /api/v1/setup/bootstrap` (`packages/control-plane/src/first-admin.ts`). That route closes for good (`409 bootstrap_closed`) once any active human admin exists; a lockout after that is this runbook.
+
 ECS Exec is not part of the reference landing zone. No service sets `enable_execute_command`, and the control-plane task role in `landing-zones/aws/iam.tf` has no `ssmmessages` actions. The back door this image is built for is a one-off task that mounts the same EFS volume.
 
 The caller needs permission to `ecs:RunTask` and `iam:PassRole` on the existing roles `factory-<environment>-exec` and `factory-<environment>-control-plane`. This runbook does not add a role or a policy.

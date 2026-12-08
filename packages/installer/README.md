@@ -26,6 +26,16 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
 3. It requests or reuses the TLS certificate and validates it over DNS.
 4. It runs `terraform plan` against the published module at the published image digests, plus a DNS change plan. The plan fails if any stateful resource would be destroyed or replaced.
 5. On confirmation it applies, upserts the endpoint records idempotently, waits for ECS to settle, and then runs the conformance and data-preservation checks.
+6. On a fresh install it then creates the first admin (below), and `factory status` reports the endpoints, whether they answer, the egress mode and the admin identity.
+
+## First admin
+A fresh deployment has no one who can sign in, so `factory install` creates the first admin without any pre-seeded credential:
+
+1. Before the apply, the installer mints a random one-time token and keeps it in memory only. The deployment record and Terraform get only its SHA-256 and a 60-minute expiry (`identity.first_admin`; `bootstrap_token_sha256` and `bootstrap_token_expires_at` on both the AWS and GCP landing zones). Neither the token nor a way to recover it is stored; `plan` and `--plan-only` never mint one.
+2. After the endpoints answer, it presents the token once to the anonymous `POST /api/v1/setup/bootstrap` with the admin email (and the `identity.idps` providers, which are set only while none is configured). The control plane compares digests in constant time, writes the admin principal and fleet `admin` grant, and burns the token (`BOOTSTRAP_TOKEN_CONSUMED` in the ledger, which survives a restart). It returns no credential.
+3. The admin then signs in as themselves at the auth hostname: `factory login --url https://<auth hostname>`. The installer records `identity.first_admin.state: done`, and the next apply removes the digest from the deployment.
+
+The route is `404` when no token is configured, `410` after the expiry, `429` after five wrong tries in 15 minutes, and `409 bootstrap_closed` once any active human admin exists, so a rebuild of an existing deployment is a no-op. If the step fails, the infrastructure is already applied: re-run `factory install --deployment <id>` (it mints a fresh token). `--skip-first-admin` leaves the admin to you. Recovery after that, with no admin and no token, is the cloud-credentials path in `docs/runbooks/lockout-recovery.md`.
 
 `factory teardown` never deletes stateful data. To delete data, pass `--destroy-data` and type `destroy <id> data` when asked.
 

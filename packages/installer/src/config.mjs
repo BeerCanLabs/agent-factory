@@ -1,5 +1,6 @@
 // Deployment config store. Local by default (outside any git checkout, mode 600); optional SSM mirror.
 import { normalizeIngress, validateIngress } from './ingress.mjs';
+import { bootstrapTfvars } from './first-admin.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -68,6 +69,12 @@ export function validate(rec) {
   req(host.test(n.api_hostname || ''), 'network.api_hostname must be a hostname');
   for (const e of validateIngress(normalizeIngress(n))) req(false, e);
   for (const k of ['extra_public_hostnames', 'control_plane_hostnames']) if (n[k] !== undefined) req(Array.isArray(n[k]) && n[k].every((h) => host.test(h)), `network.${k} must be hostnames`);
+  const fa = rec.identity?.first_admin;
+  if (fa !== undefined) {
+    req(fa && typeof fa === 'object' && ['pending', 'done'].includes(fa.state), 'identity.first_admin.state must be pending or done');
+    req(!fa || !Object.keys(fa).some((k) => /^(token|secret|password)$/i.test(k)), 'identity.first_admin must not hold a token; only its sha256 and expiry');
+    if (fa?.state === 'pending') req(/^[0-9a-f]{64}$/.test(fa.digest_sha256 || '') && !Number.isNaN(Date.parse(fa.expires_at || '')), 'identity.first_admin pending needs digest_sha256 (hex) and expires_at');
+  }
   req(Array.isArray(rec.identity?.admin_emails) && rec.identity.admin_emails.length > 0 && rec.identity.admin_emails.every((m) => /^[^@\s]+@[^@\s]+$/.test(m)), 'identity.admin_emails: at least one email (the first admin)');
   if (rec.cloud === 'gcp') {
     req(/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(rec.gcp?.project_id || ''), 'gcp.project_id must be a valid 6-30 character project id');
@@ -117,6 +124,7 @@ export function toTfvars(rec) {
   // console_hostname is not a module input: the console head is served outside the VPC (it is only an allowed login origin).
   set('garrison_hostname', n.garrison_hostname);
   set('admin_emails', (id.admin_emails || []).join(','));
+  for (const [k, val] of Object.entries(bootstrapTfvars(rec))) set(k, val);
   set('certificate_arn', id.certificate_arn);
   set('access_team_domain', id.access_team_domain);
   set('access_aud', id.access_aud);

@@ -516,6 +516,10 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/cli/token', cred, { code: 'never-issued-code-0123', verifier: 'v' })).status, 400, `cli token as ${cred}`);
   });
 
+  it('#865: the first-admin bootstrap route takes no credential, and answers 404 to every caller while no bootstrap token is configured', async () => {
+    for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/setup/bootstrap', cred, { token: 'x', email: 'a@b.co' })).status, 404, `bootstrap as ${cred}`);
+  });
+
   it('#623: the BFF browser token exchange needs the caller\'s own session', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/bff/token', cred)).status, 401, `bff token as ${cred}`);
   });

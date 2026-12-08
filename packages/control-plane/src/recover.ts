@@ -21,19 +21,19 @@ import { putExistingSecretValue } from '@beercanlabs/factory-secrets-bind';
  * returned or printed.
  */
 
-type Stores = { principals: PrincipalStore; grants: GrantStore };
+export type Stores = { principals: PrincipalStore; grants: GrantStore };
 
 export type RecoveryEvent = { timestamp: string; action: string; actor: string; subject?: string };
 export type RecoveryOutboxDoc = { events: RecoveryEvent[] };
 
-function activeHumanAdmins(grants: GrantStore): string[] {
+export function activeHumanAdmins(grants: GrantStore): string[] {
   return grants
     .list({ scopeKind: 'fleet' })
     .filter((g) => g.role === 'admin' && g.state === 'active' && g.subject.startsWith('user:'))
     .map((g) => g.subject);
 }
 
-async function ensureAdmin(stores: Stores, email: string, by: string): Promise<string> {
+export async function ensureAdmin(stores: Stores, email: string, by: string): Promise<string> {
   const norm = normalizeEmail(email);
   const existing = stores.principals.findByEmail(norm);
   const id = existing?.id ?? (await stores.principals.create({ displayName: norm, emails: [norm], by })).id;

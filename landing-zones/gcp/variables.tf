@@ -183,6 +183,26 @@ variable "admin_emails" {
   default     = ""
 }
 
+variable "bootstrap_token_sha256" {
+  description = "SHA-256 (hex) of the one-time first-admin bootstrap token the installer minted. Never the token itself. Empty once the first admin exists (#865)."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.bootstrap_token_sha256 == "" || can(regex("^[0-9a-f]{64}$", var.bootstrap_token_sha256))
+    error_message = "bootstrap_token_sha256 must be empty or a 64-character lowercase hex SHA-256 digest."
+  }
+}
+
+variable "bootstrap_token_expires_at" {
+  description = "RFC 3339 expiry (UTC, Z suffix) of the bootstrap token. Set exactly when bootstrap_token_sha256 is set."
+  type        = string
+  default     = ""
+  validation {
+    condition     = (var.bootstrap_token_sha256 == "") == (var.bootstrap_token_expires_at == "") && (var.bootstrap_token_expires_at == "" || can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$", var.bootstrap_token_expires_at)))
+    error_message = "bootstrap_token_expires_at must be set exactly when bootstrap_token_sha256 is set."
+  }
+}
+
 variable "agents" {
   description = "Static cartridges declared at Terraform time. Each gets its own Cloud Run Job and Service Account. Dynamic (PaaS) agents are provisioned by the control plane at runtime — those do NOT appear here."
   type = map(object({

@@ -56,6 +56,20 @@
       "required": ["admin_emails"],
       "properties": {
         "admin_emails": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The first admin(s). Agents are deployed later by an admin, not by the installer." },
+        "first_admin": {
+          "type": "object",
+          "description": "First-admin setup state (#865). Holds only the SHA-256 and expiry of the one-time bootstrap token, never the token. state done: an admin exists; the installer no longer mints tokens.",
+          "required": ["state"],
+          "properties": {
+            "email": { "type": "string" },
+            "state": { "enum": ["pending", "done"] },
+            "digest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "expires_at": { "type": "string" },
+            "outcome": { "enum": ["created", "admin-exists", "token-used"] },
+            "at": { "type": "string" }
+          }
+        },
+        "idps": { "type": "array", "description": "Sign-in providers set during first-admin setup, while none are configured (same shape as the factory's setup/idp; client secrets only as references).", "items": { "type": "object" } },
         "certificate_arn": { "type": "string", "pattern": "^arn:aws:acm:" },
         "access_team_domain": { "type": "string" },
         "access_aud": { "type": "string" },
