@@ -11,7 +11,7 @@ const OLD = new RegExp([['gate', 'way'].join(''), ['door', 'man'].join('')].join
 // Third-party proper names are not the factory's (P2): Discord's gateway, cloud network gateways, HTTP status text.
 const THIRD_PARTY = new RegExp(
   [
-    'GatewayIntentBits', 'aws_internet_gateway', 'internet_gateway\\w*', 'nat_gateway\\w*', '\\bgateway_id\\b',
+    'GatewayIntentBits', '\\w*GatewayId\\b', 'aws_internet_gateway', 'internet_gateway\\w*', 'nat_gateway\\w*', '\\bgateway_id\\b',
     '(?:internet|NAT) gateways?', 'Discord(?:\'s)? Gateway', 'Discord gateway', 'gateway\\.discord\\.gg', 'Bad Gateway',
     'payment-gateway', 'API Gateways?', 'vpc_endpoint_type\\s*=\\s*"Gateway"', 'gateway endpoints?',
   ].join('|'),

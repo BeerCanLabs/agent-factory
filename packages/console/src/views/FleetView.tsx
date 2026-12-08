@@ -22,6 +22,7 @@ import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
+import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import {
   budgetFormFromPolicy,
   applyBudgetFormToPolicy,
@@ -49,6 +50,8 @@ interface FleetViewProps {
   onRefresh: () => void;
   /** Outstanding credentials per agent id (§6.11 K5); absent when the viewer cannot see them. */
   outstandingCredentials?: Record<string, number>;
+  /** Unread console DM counts per agent id (#782). */
+  unreadDms?: Record<string, number>;
   onOpenCredentials?: (agentId: string) => void;
   onOpenUpdateModal?: (agent: AgentRecord) => void;
   onCheckUpdate?: (agentId: string) => Promise<void>;
@@ -60,6 +63,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onSelectAgent,
   onRefresh,
   outstandingCredentials,
+  unreadDms,
   onOpenCredentials,
   onOpenUpdateModal,
   onCheckUpdate,
@@ -516,6 +520,24 @@ export const FleetView: React.FC<FleetViewProps> = ({
                           User Submind
                         </span>
                       )}
+                      {(() => {
+                        const dmCount = normalizeUnreadCount(unreadDms?.[agent.id]);
+                        if (dmCount === 0) return null;
+                        const label = unreadDmAriaLabel(dmCount, agent.name);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onSelectAgent(agent.id)}
+                            aria-label={label}
+                            title={label}
+                            data-unread-badge={agent.id}
+                            className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-indigo-600 text-white border border-indigo-400/60 hover:bg-indigo-500 transition"
+                          >
+                            <span aria-hidden="true">{dmCount}</span>
+                            <span className="sr-only">{label}</span>
+                          </button>
+                        );
+                      })()}
                     </div>
                     <div className="flex items-center space-x-2">
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{agent.id}</p>

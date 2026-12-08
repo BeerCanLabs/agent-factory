@@ -103,6 +103,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_ECS_SUBNETS", value = join(",", aws_subnet.agents[*].id) },
         { name = "FACTORY_ECS_SECURITY_GROUPS", value = aws_security_group.agents.id },
         { name = "FACTORY_ECS_ASSIGN_PUBLIC_IP", value = "false" },
+        # Private network: the control plane answers only the hosts this deployment names (plus internal names).
+        { name = "FACTORY_ALLOWED_HOSTS", value = join(",", local.allowed_hosts) },
         { name = "FACTORY_DEFAULT_POLICY", value = jsonencode({ routes = ["anthropic", "openai", "discord", "google-calendar", "google-oauth", "google-gmail", "google-drive"] }) },
         # §6.9 M3: the models gatekeeper-egress offers, so an admin sets an agent's models from what exists.
         { name = "FACTORY_MODEL_CATALOG", value = jsonencode({ for name, m in var.model_catalog : name => { for k, v in m : k => v if v != null } }) },
@@ -196,7 +198,7 @@ resource "aws_ecs_service" "control_plane" {
   network_configuration {
     subnets          = aws_subnet.service[*].id
     security_groups  = [aws_security_group.control_plane.id]
-    assign_public_ip = true
+    assign_public_ip = false
   }
   load_balancer {
     target_group_arn = aws_lb_target_group.control.arn
@@ -215,7 +217,7 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
   count                    = local.images_ready ? 1 : 0
   family                   = "${local.name}-gatekeeper-egress"
   network_mode             = "awsvpc"
-  requires_compatibilities = ["FARGATE"]
+  requires_compatibilities = ["FARGATE", "EC2"]
   cpu                      = "512"
   memory                   = "1024"
   execution_role_arn       = aws_iam_role.execution.arn
@@ -257,15 +259,30 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   name            = "gatekeeper-egress"
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.gatekeeper_egress[0].arn
-  desired_count   = var.gatekeeper_egress_count
-  capacity_provider_strategy {
-    capacity_provider = "FARGATE_SPOT"
-    weight            = 1
+  # dual_homed: one task on the gatekeeper-egress host (egress.tf), in that host's AZ; nat/none: Fargate Spot in the
+  # private service subnets. Either way the task has no public IP.
+  desired_count = var.egress_mode == "dual_homed" ? 1 : var.gatekeeper_egress_count
+  launch_type   = var.egress_mode == "dual_homed" ? "EC2" : null
+  dynamic "capacity_provider_strategy" {
+    for_each = var.egress_mode == "dual_homed" ? [] : [1]
+    content {
+      capacity_provider = "FARGATE_SPOT"
+      weight            = 1
+    }
   }
+  dynamic "placement_constraints" {
+    for_each = var.egress_mode == "dual_homed" ? [1] : []
+    content {
+      type       = "memberOf"
+      expression = "attribute:factory.role == gatekeeper-egress"
+    }
+  }
+  deployment_minimum_healthy_percent = var.egress_mode == "dual_homed" ? 0 : 100
+  deployment_maximum_percent         = var.egress_mode == "dual_homed" ? 100 : 200
   network_configuration {
-    subnets          = aws_subnet.service[*].id
+    subnets          = var.egress_mode == "dual_homed" ? [aws_subnet.service[0].id] : aws_subnet.service[*].id
     security_groups  = [aws_security_group.gatekeeper_egress.id]
-    assign_public_ip = true
+    assign_public_ip = false
   }
   service_registries {
     registry_arn = aws_service_discovery_service.svc["gatekeeper-egress"].arn
@@ -333,7 +350,7 @@ resource "aws_ecs_service" "gatekeeper_ingress" {
   network_configuration {
     subnets          = aws_subnet.service[*].id
     security_groups  = [aws_security_group.gatekeeper_ingress.id]
-    assign_public_ip = true
+    assign_public_ip = false
   }
   service_registries {
     registry_arn = aws_service_discovery_service.svc["gatekeeper-ingress"].arn
@@ -343,7 +360,7 @@ resource "aws_ecs_service" "gatekeeper_ingress" {
 # ---- garrison: 3D command & control gaming interface ------------------------
 
 resource "aws_ecs_task_definition" "garrison" {
-  count                    = local.images_ready && var.garrison_image != "" ? 1 : 0
+  count                    = local.images_ready && local.garrison_on ? 1 : 0
   family                   = "${local.name}-garrison"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
@@ -370,7 +387,7 @@ resource "aws_ecs_task_definition" "garrison" {
 }
 
 resource "aws_ecs_service" "garrison" {
-  count           = local.images_ready && var.garrison_image != "" ? 1 : 0
+  count           = local.images_ready && local.garrison_on ? 1 : 0
   name            = "garrison"
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.garrison[0].arn
@@ -382,12 +399,15 @@ resource "aws_ecs_service" "garrison" {
   network_configuration {
     subnets          = aws_subnet.service[*].id
     security_groups  = [aws_security_group.control_plane.id]
-    assign_public_ip = true
+    assign_public_ip = false
   }
-  load_balancer {
-    target_group_arn = aws_lb_target_group.garrison[0].arn
-    container_name   = "garrison"
-    container_port   = 3000
+  dynamic "load_balancer" {
+    for_each = local.garrison_enabled ? [1] : []
+    content {
+      target_group_arn = aws_lb_target_group.garrison[0].arn
+      container_name   = "garrison"
+      container_port   = 3000
+    }
   }
   service_registries {
     registry_arn = aws_service_discovery_service.svc["garrison"].arn
@@ -437,9 +457,9 @@ resource "aws_ecs_task_definition" "console" {
   task_role_arn            = aws_iam_role.control_plane.arn
   container_definitions = jsonencode([
     {
-      name         = "console"
-      image        = var.console_image
-      essential    = true
+      name      = "console"
+      image     = var.console_image
+      essential = true
       # 3001: private probe listener (front-door Phase 0, R17). The ALB health-checks it; no listener rule routes to it.
       portMappings = [{ containerPort = 3000, protocol = "tcp" }, { containerPort = 3001, protocol = "tcp" }]
       environment = concat([
@@ -447,7 +467,7 @@ resource "aws_ecs_task_definition" "console" {
         { name = "FACTORY_CONTROL_PLANE_URL", value = "http://control-plane.factory.internal:8088" },
         { name = "PORT", value = "3000" },
         { name = "FACTORY_CONSOLE_INTERNAL_HEALTH_PORT", value = "3001" },
-      ], var.garrison_image != "" ? [{ name = "GARRISON_UPSTREAM", value = "http://garrison.factory.internal:3000" }] : [])
+      ], local.garrison_on ? [{ name = "GARRISON_UPSTREAM", value = "http://garrison.factory.internal:3000" }] : [])
       # §6.12 A2: no secrets. The console forwards each caller's own Access assertion; it holds no factory token.
       logConfiguration = {
         logDriver = "awslogs"
@@ -472,7 +492,7 @@ resource "aws_ecs_service" "console" {
   network_configuration {
     subnets          = aws_subnet.service[*].id
     security_groups  = [aws_security_group.control_plane.id]
-    assign_public_ip = true
+    assign_public_ip = false
   }
   load_balancer {
     target_group_arn = aws_lb_target_group.console[0].arn

@@ -1,22 +1,95 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { DescribeTasksCommand, ECSClient, RunTaskCommand, StopTaskCommand, type RunTaskCommandInput } from '@aws-sdk/client-ecs';
+import { DescribeRouteTablesCommand, DescribeSubnetsCommand, EC2Client } from '@aws-sdk/client-ec2';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX, ecsEnvEntryBytes, serializeEcsOverrides } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
+import { AWS_SDK_TIMEOUT_MS, sendWithSdkTimeout } from './aws/sdk-timeout.js';
 import type { Runtime, TaskStatus } from './runtime.js';
-
-const execFileAsync = promisify(execFile);
 
 export type EcsCli = (args: string[]) => Promise<string>;
 
-export function defaultEcsCli(region?: string): EcsCli {
+/** The value following `--flag` in an AWS-CLI-shaped argument list. */
+function flagValue(args: string[], flag: string): string | undefined {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+/** All values after `--flag` up to the next `--option` (the CLI's `--tasks a b c` list form). */
+function flagValues(args: string[], flag: string): string[] {
+  const i = args.indexOf(flag);
+  if (i < 0) return [];
+  const out: string[] = [];
+  for (let j = i + 1; j < args.length && !args[j].startsWith('--'); j++) out.push(args[j]);
+  return out;
+}
+
+/** `--filters Name=k,Values=a,b Name=k2,Values=c` (the AWS CLI filter form) -> SDK Filters. */
+function parseFilters(args: string[]): Array<{ Name: string; Values: string[] }> {
+  const out: Array<{ Name: string; Values: string[] }> = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] !== '--filters') continue;
+    for (let j = i + 1; j < args.length && !args[j]!.startsWith('--'); j++) {
+      const m = /^Name=([^,]+),Values=(.*)$/.exec(args[j]!);
+      if (m) out.push({ Name: m[1]!, Values: m[2]!.split(',').filter(Boolean) });
+    }
+  }
+  return out;
+}
+
+/**
+ * #726: the production EcsCli speaks the AWS SDK, not a `aws` subprocess (about 0.5 CPU-seconds to start each one on
+ * the 0.5 vCPU control plane). The `cli`-shaped seam stays so callers and tests keep their fakes: it takes the same
+ * argument lists the CLI took and answers the same JSON (the ECS CLI and SDK share one service model, so the field
+ * names match). One client is shared by every call. Only the three ECS operations the runtime uses are served.
+ */
+export function defaultEcsCli(region?: string, client?: Pick<ECSClient, 'send'>, timeoutMs = AWS_SDK_TIMEOUT_MS, ec2Client?: Pick<EC2Client, 'send'>): EcsCli {
   const resolvedRegion = region || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'us-east-1';
+  let shared: Pick<ECSClient, 'send'> | undefined = client;
+  let ec2: Pick<EC2Client, 'send'> | undefined;
   return async (args) => {
-    const { stdout } = await execFileAsync('aws', [...args, '--region', resolvedRegion, '--output', 'json'], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
-    return stdout;
+    const [service, op] = args;
+    if (service === 'ec2' && (op === 'describe-route-tables' || op === 'describe-subnets')) {
+      // Private network: the agent-subnet guard reads route tables and subnet VPCs (IAM: ec2:DescribeRouteTables).
+      ec2 ??= ec2Client ?? new EC2Client({ region: resolvedRegion });
+      const filters = parseFilters(args);
+      const command = op === 'describe-route-tables'
+        ? new DescribeRouteTablesCommand({ Filters: filters })
+        : new DescribeSubnetsCommand({ SubnetIds: flagValues(args, '--subnet-ids'), ...(filters.length ? { Filters: filters } : {}) });
+      const out = await sendWithSdkTimeout(`EC2 ${op}`, (abortSignal) => ec2!.send(command as any, { abortSignal }), timeoutMs);
+      const { $metadata, ...body } = out as any;
+      return JSON.stringify(body);
+    }
+    if (service !== 'ecs') throw new Error(`unsupported AWS call: ${service} ${op}`);
+    if (op !== 'run-task' && op !== 'stop-task' && op !== 'describe-tasks') {
+      throw new Error(`unsupported AWS call: ecs ${op}`);
+    }
+    shared ??= new ECSClient({ region: resolvedRegion });
+    const ecs = shared;
+    const cluster = flagValue(args, '--cluster');
+    let command: RunTaskCommand | StopTaskCommand | DescribeTasksCommand;
+    if (op === 'run-task') {
+      const taskDefinition = flagValue(args, '--task-definition');
+      const launchType = flagValue(args, '--launch-type') as RunTaskCommandInput['launchType'];
+      const net = flagValue(args, '--network-configuration');
+      const overrides = flagValue(args, '--overrides');
+      const startedBy = flagValue(args, '--started-by');
+      const input: RunTaskCommandInput = {
+        cluster,
+        taskDefinition,
+        ...(launchType !== undefined ? { launchType } : {}),
+        ...(net !== undefined ? { networkConfiguration: JSON.parse(net) } : {}),
+        ...(overrides !== undefined ? { overrides: JSON.parse(overrides) } : {}),
+        ...(startedBy !== undefined ? { startedBy } : {}),
+      };
+      command = new RunTaskCommand(input);
+    } else if (op === 'stop-task') {
+      const reason = flagValue(args, '--reason');
+      command = new StopTaskCommand({ cluster, task: flagValue(args, '--task'), ...(reason !== undefined ? { reason } : {}) });
+    } else {
+      command = new DescribeTasksCommand({ cluster, tasks: flagValues(args, '--tasks') });
+    }
+    const out = await sendWithSdkTimeout(`ECS ${op}`, (abortSignal) => ecs.send(command as any, { abortSignal }), timeoutMs);
+    return JSON.stringify(out);
   };
 }
 
@@ -84,6 +157,8 @@ export function ecsRuntime(opts: {
   subnets: string[];
   securityGroups: string[];
   assignPublicIp?: boolean;
+  /** Refuse to start agents in subnets whose route table reaches an IGW or NAT (default: on with the real AWS CLI). */
+  subnetGuard?: boolean;
   workerContainer?: string;
   cli?: EcsCli;
   /** How long RunTask is retried while a just-created task role propagates (default 90s). */
@@ -99,19 +174,30 @@ export function ecsRuntime(opts: {
   const delayMs = opts.assumeRoleRetryDelayMs ?? ASSUME_ROLE_RETRY_DELAY_MS;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? Date.now;
+  // task handle -> agent id. Keyed by task so two tasks of one agent (an activation check beside a busy agent's own
+  // run, #759) never overwrite or stop each other.
   const running = new Map<string, string>();
+  let subnetsChecked: Promise<void> | undefined;
+  const guardSubnets = () =>
+    (subnetsChecked ??= checkNoEgressSubnets(cli, opts.subnets).catch((err) => {
+      subnetsChecked = undefined;
+      throw err;
+    }));
+  const runningFor = (id: string) => [...running].filter(([, a]) => a === id).map(([h]) => h);
 
   type DescribedTask = { taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
   const statusOf = (task: DescribedTask | undefined, handle: string): TaskStatus => {
     if (!task) return { state: 'unknown' };
     if (task.lastStatus !== 'STOPPED') return { state: 'running' };
-    for (const [id, arn] of running) if (arn === handle) running.delete(id);
+    running.delete(handle);
     const worker = task.containers?.find((c) => c.name === container || c.name === 'agent-container');
     return { state: 'stopped', exitCode: worker?.exitCode ?? null, reason: task.stoppedReason };
   };
   return {
-    running: (id) => running.has(id),
+    concurrentRuns: true,
+    running: (id) => runningFor(id).length > 0,
     async start(agent, _secrets, ctx) {
+      if (opts.subnetGuard ?? !opts.cli) await guardSubnets();
       // An agent deployed through admission (§6.8 L4) runs the task definition the deploy registered for its
       // admitted commit, never a statically mapped one.
       const deployed = Boolean(agent.deployedCommit);
@@ -125,7 +211,8 @@ export function ecsRuntime(opts: {
         awsvpcConfiguration: {
           subnets: opts.subnets,
           securityGroups: opts.securityGroups,
-          assignPublicIp: opts.assignPublicIp === false ? 'DISABLED' : 'ENABLED',
+          // Private network: agents never get a public IP unless a deployment explicitly opts in.
+          assignPublicIp: opts.assignPublicIp === true ? 'ENABLED' : 'DISABLED',
         },
       });
       const overrides = ecsOverrides(workerName, ctx.runEnv, { shim: !mapped });
@@ -172,11 +259,11 @@ export function ecsRuntime(opts: {
       const parsed = JSON.parse(out || '{}') as { tasks?: Array<{ taskArn?: string }>; failures?: Array<{ reason?: string }> };
       const arn = parsed.tasks?.[0]?.taskArn;
       if (!arn) throw new Error(`RunTask failed: ${parsed.failures?.map((f) => f.reason).join(', ') || 'no task returned'}`);
-      running.set(agent.id, arn);
+      running.set(arn, agent.id);
       return { handle: arn };
     },
     async stop(agent, handle) {
-      const arn = handle ?? running.get(agent.id);
+      const arn = handle ?? runningFor(agent.id).pop();
       if (!arn) return null;
       try {
         await cli(['ecs', 'stop-task', '--cluster', opts.cluster, '--task', arn, '--reason', 'factory scale-to-zero']);
@@ -186,7 +273,7 @@ export function ecsRuntime(opts: {
           throw err;
         }
       }
-      running.delete(agent.id);
+      running.delete(arn);
       return 0;
     },
     async status(handle): Promise<TaskStatus> {
@@ -241,3 +328,38 @@ export function parseTaskMap(raw: string | undefined): Record<string, string> {
   return out;
 }
 
+
+/**
+ * Private network: agent subnets must have no internet route. Refuses (throws) when any subnet's route table (its
+ * explicit association, else the VPC main table) has a route to an internet gateway or NAT gateway.
+ */
+/**
+ * Private network: the control plane passes FACTORY_ECS_ASSIGN_PUBLIC_IP through this, so only the exact string
+ * "true" asks for a public IP; unset, "false" or anything else yields the boolean false (DISABLED).
+ */
+export function assignPublicIpFromEnv(value: string | undefined): boolean {
+  return value === 'true';
+}
+
+export async function checkNoEgressSubnets(cli: EcsCli, subnets: string[]): Promise<void> {
+  if (!subnets.length) throw new Error('no agent subnets configured');
+  type Rt = { RouteTableId?: string; Associations?: Array<{ SubnetId?: string; Main?: boolean }>; Routes?: Array<{ GatewayId?: string; NatGatewayId?: string; DestinationCidrBlock?: string }>; VpcId?: string };
+  // The subnets' own VPC, so a subnet with no explicit association is checked against THAT VPC's main route table
+  // (review round 4 F3 on #858), never another VPC's.
+  const described = JSON.parse(await cli(['ec2', 'describe-subnets', '--subnet-ids', ...subnets])) as { Subnets?: Array<{ SubnetId?: string; VpcId?: string }> };
+  const vpcOf = new Map((described.Subnets ?? []).map((x) => [x.SubnetId, x.VpcId]));
+  const missing = subnets.filter((x) => !vpcOf.get(x));
+  if (missing.length) throw new Error(`refusing to start agents: subnet ${missing.join(', ')} not found`);
+  const vpcs = [...new Set(subnets.map((x) => vpcOf.get(x)!))];
+  if (vpcs.length !== 1) throw new Error(`refusing to start agents: agent subnets span several VPCs (${vpcs.join(', ')})`);
+  const vpc = vpcs[0]!;
+  const explicit = JSON.parse(await cli(['ec2', 'describe-route-tables', '--filters', `Name=association.subnet-id,Values=${subnets.join(',')}`, `Name=vpc-id,Values=${vpc}`])) as { RouteTables?: Rt[] };
+  const tables = [...(explicit.RouteTables ?? [])];
+  const covered = new Set(tables.flatMap((t) => (t.Associations ?? []).map((a) => a.SubnetId).filter(Boolean)));
+  if (subnets.some((x) => !covered.has(x))) {
+    const main = JSON.parse(await cli(['ec2', 'describe-route-tables', '--filters', 'Name=association.main,Values=true', `Name=vpc-id,Values=${vpc}`])) as { RouteTables?: Rt[] };
+    tables.push(...(main.RouteTables ?? []));
+  }
+  const bad = tables.flatMap((t) => (t.Routes ?? []).filter((r) => r.GatewayId?.startsWith('igw-') || r.NatGatewayId));
+  if (bad.length) throw new Error(`refusing to start agents: agent subnets route to ${bad.map((r) => r.GatewayId ?? r.NatGatewayId).join(', ')} (agents must be on no-egress subnets)`);
+}

@@ -24,6 +24,9 @@ export type Runtime = {
   start(agent: AgentRecord, secrets: Record<string, string>, ctx: RunContext): Promise<{ handle?: string }>;
   stop(agent: AgentRecord, handle?: string): Promise<number | null>;
   running(id: string): boolean;
+  /** True when every task is its own compute (stopped by handle), so a second run of one agent can start beside a busy
+   * one. The activation check relies on it (#759); local and Docker runtimes are keyed by agent and leave it unset. */
+  concurrentRuns?: boolean;
   deliver(agent: AgentRecord, payload: unknown): Promise<void>;
   /** Present when tasks outlive the control plane, so runs can be reconciled after a restart. */
   status?(handle: string): Promise<TaskStatus>;
@@ -197,6 +200,55 @@ export class RunLogsUnavailableError extends Error {
   }
 }
 
+/** KPF F3 (#604): build status/progress update emitted while an image build runs. */
+export type BuildProgress = {
+  buildId: string;
+  startedAt: string;
+  endedAt?: string;
+  status: string;
+  phase?: string;
+};
+
+export type BuildOptions = {
+  onBuild?: (build: BuildProgress) => void;
+};
+
+/** KPF F3 (#604): live image build status and tail log lines (before secret redaction). */
+export type BuildDetail = {
+  buildId: string;
+  status: string;
+  phase?: string;
+  startedAt?: string;
+  endedAt?: string;
+  lines: RunLogLine[];
+};
+
+/** KPF F3 (#604): cloud build status or log read failed. Fixed code so an ARN never leaves this process. */
+export class BuildStatusUnavailableError extends Error {
+  constructor() {
+    super('builds_unavailable');
+    this.name = 'BuildStatusUnavailableError';
+  }
+}
+
+/** KPF F6 (#607): provider-neutral status of an agent's cloud IAM identity. */
+export type AgentIdentityStatus = {
+  identity: string;
+  exists: boolean;
+  boundaryAttached: boolean;
+  expectedPolicyMatches: boolean;
+  directModelPolicies?: string[];
+  detail?: string;
+};
+
+/** KPF F6 (#607): cloud identity inspection failed. Fixed code so an ARN never leaves this process. */
+export class IdentityStatusUnavailableError extends Error {
+  constructor() {
+    super('identity_unavailable');
+    this.name = 'IdentityStatusUnavailableError';
+  }
+}
+
 /**
  * Provider-specific infrastructure provisioning for the /deploy lifecycle.
  * The kernel dispatches through this interface; implementations live in
@@ -211,7 +263,7 @@ export type DeployProvider = {
    * with a manifest; the agent's own Dockerfile is never changed. A provider that cannot do this must refuse, not ignore them.
    * Returns the image URI. Throws AdmissionRefusedError with the reason when the commit is refused.
    */
-  buildImage(agentId: string, source: SourceRef, skills?: BuildSkill[]): Promise<string>;
+  buildImage(agentId: string, source: SourceRef, skills?: BuildSkill[], opts?: BuildOptions): Promise<string>;
   /**
    * The image of an agent created from a configuration that adopted skills (CF6, SK4): the pinned shared runtime image
    * (`base`: its image and the commit it was built from) with the skills and their manifest layered on top, tagged
@@ -219,9 +271,11 @@ export type DeployProvider = {
    * without it cannot run such an agent, and the factory refuses to deploy one rather than deploy it without its skills.
    * Throws AdmissionRefusedError with the reason when a skill is refused. Returns the image URI.
    */
-  buildSkillsImage?(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[]): Promise<string>;
+  buildSkillsImage?(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[], opts?: BuildOptions): Promise<string>;
   /** Provision IAM / roles / service accounts for the agent. GAP-263: it reaches only `memoryPrefix`, which it must own. */
   provisionIdentity(agentId: string, secrets: string[], opts?: { memoryPrefix?: string }): Promise<{ identity: string; executionIdentity?: string }>;
+  /** KPF F6 (#607): optional cloud identity inspection. Absent means 501. Throws IdentityStatusUnavailableError on provider failure. */
+  readIdentity?(agentId: string, opts?: { memoryPrefix?: string }): Promise<AgentIdentityStatus>;
   /** GAP-263 start-up migration (identity-migration.ts). Optional: a provider without these has nothing to migrate. */
   reconcileIdentity?(
     agentId: string,
@@ -242,4 +296,6 @@ export type DeployProvider = {
   purgeCompute?(agentId: string): Promise<PurgeComputeResult>;
   /** GAP-320: optional log read. Absent means 501. Throws RunLogsUnavailableError on a denied read. Lines are oldest first. */
   readRunLogs?(agentId: string, taskHandle: string, opts: { cursor?: string; limit: number }): Promise<RunLogPage>;
+  /** KPF F3 (#604): optional image build status & tail log read. Absent means 501. Throws BuildStatusUnavailableError on provider failure. */
+  readBuild?(agentId: string, buildId: string, opts?: { limit?: number }): Promise<BuildDetail>;
 };

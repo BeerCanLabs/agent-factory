@@ -1,15 +1,15 @@
 export { callbackPolicyFromEnv, checkCallbackUrl, signBody, deliverCallback } from './callbacks.js';
 export type { CallbackPolicy } from './callbacks.js';
 export {
-  AdmissionRefusedError, RunLogsUnavailableError, SKILLS_DIR, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, imageTagFor, memoryRuntime, noopRuntime, skillsHash,
+  AdmissionRefusedError, BuildStatusUnavailableError, IdentityStatusUnavailableError, RunLogsUnavailableError, SKILLS_DIR, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, imageTagFor, memoryRuntime, noopRuntime, skillsHash,
 } from './runtime.js';
 export { checkMindPrefix, duplicateMindPrefixes, effectiveMindPrefix, mindPrefixHolder, MindPrefixRefusedError, ownMindPrefix } from './mind-prefix.js';
 export { migrateAgentIdentities, MIGRATION_RETRY_DELAYS_MS } from './identity-migration.js';
 export type { IdentityMigrationResult } from './identity-migration.js';
-export type { AdmissionRefusal, BuildSkill, DeployProvider, NoopStart, PurgeComputeResult, RunContext, RunLogLine, RunLogPage, Runtime, SourceRef, TaskStatus } from './runtime.js';
+export type { AdmissionRefusal, AgentIdentityStatus, BuildDetail, BuildOptions, BuildProgress, BuildSkill, DeployProvider, NoopStart, PurgeComputeResult, RunContext, RunLogLine, RunLogPage, Runtime, SourceRef, TaskStatus } from './runtime.js';
 export { dockerApi, dockerDeployProvider, dockerRuntime, parseImageMap } from './runtime-docker.js';
 export type { DockerApi, DockerRuntimeOptions } from './runtime-docker.js';
-export { defaultEcsCli, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+export { assignPublicIpFromEnv, defaultEcsCli, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
 export type { EcsCli } from './runtime-ecs.js';
 export { cloudRunRuntime, defaultCloudRunApi, parseJobMap } from './runtime-cloudrun.js';
 export type { CloudRunApi, CloudRunExecutionDesc } from './runtime-cloudrun.js';

@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { canAccessSubscriptions, canManageFactorySubscriptions, canManagePeople, holds } from '../auth/access-gate.js';
+import type { AgentRecord } from '../api/types.js';
+import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from './unread-dm-model.js';
 
 export type ScreenId =
   | 'fleet'
@@ -42,6 +44,11 @@ interface SidebarProps {
   pendingApprovalsCount: number;
   activeAgentsCount: number;
   outstandingCredentialsCount?: number;
+  unreadDmsTotal?: number;
+  unreadByAgent?: Record<string, number>;
+  agents?: ReadonlyArray<Pick<AgentRecord, 'id' | 'name'>>;
+  selectedAgentId?: string;
+  onSelectAgentDm?: (agentId: string) => void;
 }
 
 interface NavSection {
@@ -51,6 +58,7 @@ interface NavSection {
     label: string;
     icon: React.ReactNode;
     badge?: string | number;
+    badgeAriaLabel?: string;
     badgeColor?: string;
   }>;
 }
@@ -61,7 +69,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingApprovalsCount,
   activeAgentsCount,
   outstandingCredentialsCount = 0,
+  unreadDmsTotal,
+  unreadByAgent = {},
+  agents = [],
+  selectedAgentId,
+  onSelectAgentDm,
 }) => {
+  const totalUnread = resolveUnreadTotal(unreadDmsTotal, unreadByAgent);
+  const unreadAgents = buildUnreadAgentEntries(agents, unreadByAgent);
   const { activeRole, hasRole, whoami } = useAuth();
   const isAdmin = hasRole('admin');
   const managesPeople = canManagePeople(whoami);
@@ -103,6 +118,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           id: 'workbench',
           label: 'Agent Workbench',
           icon: <Terminal className="w-4 h-4" />,
+          badge: totalUnread > 0 ? totalUnread : undefined,
+          badgeAriaLabel: totalUnread > 0 ? unreadDmAriaLabel(totalUnread) : undefined,
+          badgeColor: 'bg-indigo-600 text-white border border-indigo-400/60',
         },
       ],
     },
@@ -206,27 +224,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {section.items.map((item) => {
               const isActive = currentScreen === item.id;
               return (
-                <button
-                  key={item.id}
-                  onClick={() => onSelectScreen(item.id)}
-                  className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition ${
-                    isActive
-                      ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/30'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
-                  }`}
-                >
-                  <div className="flex items-center space-x-2.5">
-                    <span className={isActive ? 'text-purple-600 dark:text-purple-400' : 'text-slate-500 dark:text-slate-400'}>
-                      {item.icon}
-                    </span>
-                    <span>{item.label}</span>
-                  </div>
-                  {item.badge !== undefined && (
-                    <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full ${item.badgeColor}`}>
-                      {item.badge}
-                    </span>
+                <div key={item.id} className="space-y-1">
+                  <button
+                    onClick={() => onSelectScreen(item.id)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition ${
+                      isActive
+                        ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/30'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="flex items-center space-x-2.5">
+                      <span className={isActive ? 'text-purple-600 dark:text-purple-400' : 'text-slate-500 dark:text-slate-400'}>
+                        {item.icon}
+                      </span>
+                      <span>{item.label}</span>
+                    </div>
+                    {item.badge !== undefined && (
+                      <span
+                        aria-label={item.badgeAriaLabel}
+                        title={item.badgeAriaLabel}
+                        data-unread-badge={item.id === 'workbench' ? 'total' : undefined}
+                        className={`text-[10px] font-bold px-1.5 py-0.2 rounded-full ${item.badgeColor}`}
+                      >
+                        <span aria-hidden={item.badgeAriaLabel ? true : undefined}>{item.badge}</span>
+                        {item.badgeAriaLabel && <span className="sr-only">{item.badgeAriaLabel}</span>}
+                      </span>
+                    )}
+                  </button>
+                  {item.id === 'workbench' && unreadAgents.length > 0 && (
+                    <div className="pl-5 pr-1 space-y-1" aria-label="Unread agent messages">
+                      {unreadAgents.map((entry) => {
+                        const isSelectedAgent = currentScreen === 'workbench' && selectedAgentId === entry.agentId;
+                        const label = unreadDmAriaLabel(entry.count, entry.agentName);
+                        return (
+                          <button
+                            key={entry.agentId}
+                            type="button"
+                            onClick={() => (onSelectAgentDm ? onSelectAgentDm(entry.agentId) : onSelectScreen('workbench'))}
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-md text-[11px] font-medium transition ${
+                              isSelectedAgent
+                                ? 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 border border-indigo-500/30'
+                                : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60'
+                            }`}
+                          >
+                            <span className="truncate">{entry.agentName}</span>
+                            <span
+                              aria-label={label}
+                              title={label}
+                              data-unread-badge={entry.agentId}
+                              className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-950 text-indigo-300 border border-indigo-800/80"
+                            >
+                              <span aria-hidden="true">{entry.count}</span>
+                              <span className="sr-only">{label}</span>
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   )}
-                </button>
+                </div>
               );
             })}
           </div>

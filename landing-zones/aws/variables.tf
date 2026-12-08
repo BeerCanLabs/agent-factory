@@ -17,12 +17,22 @@ variable "environment" {
   default = "prod"
 }
 
+variable "ingress_mode" {
+  type        = string
+  description = "Who may reach the load balancer (§6.12 A1). A deployment choice that must be made explicitly. cloudflare: only the CDN's published ranges in ingress_cidrs, so nobody can bypass the CDN's WAF by calling the origin directly. cidrs: only the ranges in ingress_cidrs (your own proxy, VPN or office). open: any source (0.0.0.0/0 and ::/0); the Host allowlist, the fixed 404 and sign-in still apply, but the origin is exposed to direct internet traffic."
+  validation {
+    condition     = contains(["cloudflare", "cidrs", "open"], var.ingress_mode)
+    error_message = "ingress_mode must be cloudflare, cidrs or open."
+  }
+}
+
 variable "ingress_cidrs" {
   type        = list(string)
-  description = "The only IPv4 sources allowed to reach the load balancer (§6.12 A1): the identity-aware proxy's published ranges, e.g. https://www.cloudflare.com/ips-v4. Required; never 0.0.0.0/0."
+  default     = []
+  description = "The only IPv4 sources allowed to reach the load balancer when ingress_mode is cloudflare or cidrs, for example https://www.cloudflare.com/ips-v4. Must be empty when ingress_mode is open. A /0 is never accepted here."
   validation {
-    condition     = length(var.ingress_cidrs) > 0 && alltrue([for c in var.ingress_cidrs : can(cidrhost(c, 0)) && !can(regex("/0$", c))])
-    error_message = "ingress_cidrs must be a non-empty list of IPv4 CIDRs, none of them /0: only the identity-aware proxy may reach the load balancer."
+    condition     = var.ingress_mode == "open" ? length(var.ingress_cidrs) == 0 : (length(var.ingress_cidrs) > 0 && alltrue([for c in var.ingress_cidrs : can(cidrhost(c, 0)) && !can(regex("/0$", c))]))
+    error_message = "ingress_cidrs must be empty when ingress_mode is open; otherwise a non-empty list of IPv4 CIDRs, none of them /0 (use ingress_mode = \"open\" to allow any source)."
   }
 }
 
@@ -506,4 +516,78 @@ variable "control_plane_memory" {
   type        = number
   default     = 2048
   description = "Memory (MiB) for the control-plane task; must be valid for control_plane_cpu on Fargate."
+}
+
+# ---- private network (installer / deployment config store) ------------------------------------------------------
+
+variable "egress_mode" {
+  type        = string
+  default     = "dual_homed"
+  description = "How platform services in the private service subnets reach the internet. dual_homed (default): the gatekeeper-egress EC2 host with eth1 + Elastic IP in an edge subnet. nat: enterprise opt-in dedicated NAT gateway. none: no route (needs acknowledge_no_egress)."
+  validation {
+    condition     = contains(["dual_homed", "nat", "none"], var.egress_mode)
+    error_message = "egress_mode must be dual_homed, nat or none."
+  }
+  validation {
+    condition     = var.egress_mode != "none" || var.acknowledge_no_egress
+    error_message = "egress_mode = none leaves providers, Discord and model APIs unreachable; set acknowledge_no_egress = true to deploy it anyway (CI flags it)."
+  }
+}
+
+variable "acknowledge_no_egress" {
+  type    = bool
+  default = false
+}
+
+variable "egress_instance_type" {
+  type        = string
+  default     = "t3.small"
+  description = "dual_homed only: the gatekeeper-egress host. Needs 3 ENIs (eth0, eth1, the task's awsvpc interface)."
+}
+
+variable "auth_hostname" {
+  type        = string
+  description = "Public sign-in host (e.g. auth.example.com). With api_hostname, the only hosts the ALB serves by default."
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.auth_hostname))
+    error_message = "auth_hostname must be a fully qualified lowercase hostname."
+  }
+}
+
+variable "api_hostname" {
+  type        = string
+  description = "Public API/MCP host (e.g. api.example.com)."
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.api_hostname))
+    error_message = "api_hostname must be a fully qualified lowercase hostname."
+  }
+}
+
+variable "extra_public_hostnames" {
+  type        = list(string)
+  default     = []
+  description = "Opt-in extra front-door hosts routed like auth/api. Every other host gets the ALB's fixed 404."
+}
+
+variable "enable_garrison" {
+  type        = bool
+  default     = false
+  description = "Opt-in: run Garrison and route garrison_hostname to it. Off by default."
+}
+
+variable "garrison_hostname" {
+  type    = string
+  default = ""
+}
+
+variable "enable_flow_logs" {
+  type        = bool
+  default     = true
+  description = "VPC flow logs (all traffic) to CloudWatch Logs."
+}
+
+variable "enable_waf" {
+  type        = bool
+  default     = true
+  description = "AWS WAF on the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule sets."
 }

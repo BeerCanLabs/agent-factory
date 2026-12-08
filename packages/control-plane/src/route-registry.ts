@@ -415,6 +415,50 @@ const RunLogsResponseSchema: JsonSchemaObject = jsonSchema.object({
   nextCursor: jsonSchema.string({ description: 'Next page, if any' }),
 }, { required: ['lines'] });
 
+const AgentBuildSummarySchema: JsonSchemaObject = jsonSchema.object({
+  buildId: jsonSchema.string({ description: 'Provider image build identifier' }),
+  commit: jsonSchema.string({ description: '40-char commit SHA built' }),
+  startedAt: jsonSchema.string({ description: 'ISO-8601 build start timestamp' }),
+  endedAt: jsonSchema.string({ description: 'ISO-8601 build completion timestamp' }),
+  status: jsonSchema.string({ description: 'Provider build status' }),
+  phase: jsonSchema.string({ description: 'Current or failed build phase' }),
+}, { required: ['buildId', 'commit', 'startedAt', 'status'] });
+
+const AgentBuildsResponseSchema: JsonSchemaObject = jsonSchema.object({
+  agentId: jsonSchema.string({ description: 'Agent identifier' }),
+  builds: jsonSchema.array(AgentBuildSummarySchema),
+}, { required: ['agentId', 'builds'] });
+
+const AgentBuildDetailResponseSchema: JsonSchemaObject = jsonSchema.object({
+  buildId: jsonSchema.string({ description: 'Provider image build identifier' }),
+  commit: jsonSchema.string({ description: '40-char commit SHA built' }),
+  startedAt: jsonSchema.string({ description: 'ISO-8601 build start timestamp' }),
+  endedAt: jsonSchema.string({ description: 'ISO-8601 build completion timestamp' }),
+  status: jsonSchema.string({ description: 'Current provider build status' }),
+  phase: jsonSchema.string({ description: 'Current or failed build phase' }),
+  lines: jsonSchema.array(RunLogLineSchema),
+}, { required: ['buildId', 'commit', 'startedAt', 'status', 'lines'] });
+
+const AgentIdentityStatusResponseSchema: JsonSchemaObject = jsonSchema.object({
+  identity: jsonSchema.string({ description: 'Cloud IAM role ARN or identity identifier' }),
+  exists: jsonSchema.boolean({ description: 'Whether the identity currently exists in the cloud provider' }),
+  boundaryAttached: jsonSchema.boolean({ description: 'Whether the expected permissions boundary is attached' }),
+  expectedPolicyMatches: jsonSchema.boolean({ description: 'Whether live inline/managed policies match the least-privilege factory policy' }),
+  directModelPolicies: jsonSchema.array(jsonSchema.string({ description: 'Direct model policy names still present' })),
+  detail: jsonSchema.string({ description: 'Human-readable drift details, if any' }),
+}, { required: ['identity', 'exists', 'boundaryAttached', 'expectedPolicyMatches'] });
+
+const AgentIdentityReconcileBodySchema: JsonSchemaObject = jsonSchema.object({
+  narrow: jsonSchema.boolean({ description: 'Narrow mind access to match the active task definition (default true)' }),
+});
+
+const AgentIdentityReconcileResponseSchema: JsonSchemaObject = jsonSchema.object({
+  role: jsonSchema.string({ description: 'Reconciled role or identity identifier' }),
+  outcome: jsonSchema.string({ enum: ['updated', 'no-role', 'mismatch', 'not-narrowed'], description: 'Reconciliation outcome' }),
+  revoked: jsonSchema.array(jsonSchema.string({ description: 'Revoked direct model policy names' })),
+  detail: jsonSchema.string({ description: 'Additional reconciliation note, if any' }),
+}, { required: ['outcome', 'revoked'] });
+
 const ScheduleRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
   id: jsonSchema.string({ description: 'Schedule identifier' }),
   agentId: jsonSchema.string({ description: 'Target agent ID' }),
@@ -1458,9 +1502,32 @@ const RunReplyBodySchema: JsonSchemaObject = jsonSchema.object({
   turnId: jsonSchema.string({ description: 'Associated turn ID' }),
 }, { required: ['content'] });
 
+const RunDmBodySchema: JsonSchemaObject = jsonSchema.object({
+  content: jsonSchema.string({ description: 'DM text for the verified caller or the agent owner' }),
+  surface: jsonSchema.string({ description: 'A surface that declares private_dm; omitted means the preferred DM surface' }),
+  to: jsonSchema.string({ description: 'Recipient actor: only the verified caller or the agent owner' }),
+  handoffRetry: jsonSchema.boolean({ description: 'True when retrying a PA group-to-DM handoff; failures on retry record PA_DM_HANDOFF_FAILED.' }),
+}, { required: ['content'] });
+
+const RunConsoleDmBodySchema: JsonSchemaObject = jsonSchema.object({
+  content: jsonSchema.string({ description: 'Unprompted console DM text for the verified caller or the agent owner' }),
+  to: jsonSchema.string({ description: 'Recipient actor: only the verified caller or the agent owner' }),
+}, { required: ['content'] });
+
+const RunPreferredDmBodySchema: JsonSchemaObject = jsonSchema.object({
+  surface: jsonSchema.string({ description: 'A reachable strictly-1:1 private DM surface id' }),
+}, { required: ['surface'] });
+
 const RunRoleRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
   roles: jsonSchema.array(jsonSchema.string(), { description: 'Roles requested by run' }),
 }, { required: ['roles'] });
+
+const RunPrivacyRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
+  action: jsonSchema.string({ enum: ['unprotect', 'protect', 'share', 'revoke'], description: 'Privacy settings change action' }),
+  source: jsonSchema.string({ description: 'Specific skill/account source for unprotect or protect' }),
+  role: jsonSchema.string({ description: 'Agent role name for share or revoke' }),
+  categories: jsonSchema.array(jsonSchema.string(), { description: 'Protected data categories (mail, calendar, files, health, finance, contacts, conversations)' }),
+}, { required: ['action'] });
 
 const LedgerEventBodySchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent associated with ledger event' }),
@@ -2104,6 +2171,17 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     staff: "bouncer",
     mcpExposure: "console-or-cli-only",
     exception: "topology-read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_my_unread_dms",
+    method: "GET",
+    pattern: "/api/v1/me/unread",
+    summary: "Unread console DM counts for the current reader",
+    description: "Returns the caller's unread console DM total and per-agent counts (#781).",
+    staff: "property-manager",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.read",
     responseSchema: SuccessResponseSchema,
   },
   {
@@ -3474,6 +3552,72 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "run_post_dm",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/dm",
+    summary: "Send a private DM through a surface that declares private_dm (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunDmBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "run_post_console_dm",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/console-dm",
+    summary: "Send an unprompted DM to the caller or owner's console conversation (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunConsoleDmBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "run_get_dm_surfaces",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/dm-surfaces",
+    summary: "List the surfaces a person can be DMed on (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "run_get_buzz_dm_target",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/buzz-dm-target",
+    summary: "Resolve a run's verified caller or owner's linked Buzz pubkey (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "run_get_preferred_dm",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/preferred-dm",
+    summary: "Read the person's preferred DM channel, factory default, and available DM surfaces (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "run_set_preferred_dm",
+    method: "PUT",
+    pattern: "/api/v1/runs/:id/preferred-dm",
+    summary: "Save the verified owner caller's preferred private DM surface on their principal record (run token)",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunPreferredDmBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "run_get_agent_config",
     method: "GET",
     pattern: "/api/v1/runs/:id/agent-config",
@@ -3492,6 +3636,29 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     exception: "run-token",
     requestBodySchema: RunRoleRequestsBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "run_post_privacy_request",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/privacy-requests",
+    summary: "Propose a privacy loosening change (30-day approval) or apply immediate tightening (run token, owner only)",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: RunPrivacyRequestsBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 202],
+  },
+  {
+    operationId: "run_get_privacy_settings",
+    method: "GET",
+    pattern: "/api/v1/runs/:id/privacy-settings",
+    summary: "Read applied and pending privacy settings for this agent (run token, owner only)",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "run-token",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },
@@ -4150,6 +4317,77 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: AgentDeployBodySchema,
     responseSchema: AgentRecordResponseSchema,
     statusCodes: [200, 202],
+  },
+  {
+    operationId: "list_agent_builds",
+    method: "GET",
+    pattern: "/api/v1/registry/agents/:id/builds",
+    summary: "List recent image builds for an agent",
+    description: "Returns up to the last 10 recorded image builds for the agent, newest first.",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "list_agent_builds",
+    privilege: "agents.read",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+    }, { required: ["id"] }),
+    responseSchema: AgentBuildsResponseSchema,
+    statusCodes: [200, 404],
+  },
+  {
+    operationId: "get_agent_build",
+    method: "GET",
+    pattern: "/api/v1/registry/agents/:id/builds/:buildId",
+    summary: "Inspect an agent image build status and log tail",
+    description: "Returns live provider build status and the last 200 (cap 1000) log lines oldest-first with secrets redacted. 501 builds_unsupported when the provider does not support build inspection; 502 builds_unavailable on provider error.",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "get_agent_build",
+    privilege: "agents.read",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+      buildId: jsonSchema.string({ description: "Recorded image build identifier" }),
+    }, { required: ["id", "buildId"] }),
+    querySchema: RunLogsQuerySchema,
+    responseSchema: AgentBuildDetailResponseSchema,
+    statusCodes: [200, 404, 501, 502],
+  },
+  {
+    operationId: "get_agent_identity",
+    method: "GET",
+    pattern: "/api/v1/registry/agents/:id/identity",
+    summary: "Inspect an agent's cloud IAM identity",
+    description: "Returns provider-neutral identity existence, boundary attachment, and expected least-privilege policy match for the agent. Returns 501 when unsupported by the deploy provider.",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "get_agent_identity",
+    privilege: "agents.read",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+    }, { required: ["id"] }),
+    responseSchema: AgentIdentityStatusResponseSchema,
+    statusCodes: [200, 404, 501, 502],
+  },
+  {
+    operationId: "reconcile_agent_identity",
+    method: "POST",
+    pattern: "/api/v1/registry/agents/:id/identity/reconcile",
+    summary: "Reconcile an agent's cloud IAM identity drift",
+    description: "Reconciles the agent's cloud IAM role: revokes direct model grants, ensures the permissions boundary, narrows mind access when matched, and ledgers AGENT_IDENTITY_RECONCILED. Returns 501 when unsupported by the deploy provider.",
+    staff: "property-manager",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "reconcile_agent_identity",
+    privilege: "registry.deploy",
+    pathParamsSchema: jsonSchema.object({
+      id: jsonSchema.string({ description: "Agent identifier" }),
+    }, { required: ["id"] }),
+    requestBodySchema: AgentIdentityReconcileBodySchema,
+    responseSchema: AgentIdentityReconcileResponseSchema,
+    statusCodes: [200, 400, 404, 501, 502],
   },
   {
     operationId: "post_registry_agent_model",
@@ -4931,6 +5169,28 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "export_factory_config",
     privilege: ["config.export","config.export.agent"],
     responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "import_factory_config",
+    method: "POST",
+    pattern: "/api/v1/config/import",
+    summary: "Restore agent settings from a factory export (dry run by default)",
+    description: "Re-applies the agent settings (soul, roles, memory, timezone, facts) of an export from export_factory_config. dryRun (default true) only reports per agent unchanged, would-update (with changed parts) or missing-agent and writes nothing; dryRun=false writes a new configuration version per would-update agent and skips missing agents (it never creates agents). Skills, policy and owners are not restored. A document with a secret-shaped value is refused (CL6). Admin only. Ledgered CONFIG_IMPORTED.",
+    staff: "registrar",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "import_factory_config",
+    privilege: "config.import",
+    querySchema: jsonSchema.object({
+      dryRun: jsonSchema.string({ description: "true (default) reports only; false applies", enum: ["true", "false"] }),
+    }),
+    requestBodySchema: jsonSchema.object({
+      exportedAt: jsonSchema.string({ description: "The export's timestamp" }),
+      store: jsonSchema.string({ description: "The export's store description" }),
+      agents: jsonSchema.array(jsonSchema.object({}, { additionalProperties: true }), { description: "Per-agent histories, as export_factory_config returned them" }),
+    }, { required: ["exportedAt", "store", "agents"], additionalProperties: true }),
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 400, 403],
   },
   {
     operationId: "list_identity_links",

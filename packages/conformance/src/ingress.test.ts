@@ -20,10 +20,14 @@ describe('A1 one front door (AWS landing zone)', () => {
     assert.deepEqual(open, []);
   });
 
-  it('the load balancer accepts only var.ingress_cidrs', () => {
+  it('the load balancer accepts only the sources chosen by ingress_mode', () => {
     const alb = ingressBlocks().filter((b) => /security_group_id\s*=\s*aws_security_group\.alb\.id/.test(b.text));
     assert.ok(alb.length > 0, 'no load balancer ingress rule found');
-    for (const b of alb) assert.match(b.text, /var\.ingress_cidrs/, `${b.where} admits a source other than var.ingress_cidrs`);
+    for (const b of alb) assert.match(b.text, /local\.alb_sources_v[46]/, `${b.where} admits a source other than the ingress_mode sources`);
+    const albTf = read('landing-zones/aws/alb.tf');
+    assert.match(albTf, /alb_sources_v4\s*=\s*var\.ingress_mode == "open" \? \["0\.0\.0\.0\/0"\] : var\.ingress_cidrs/);
+    assert.match(albTf, /alb_sources_v6\s*=\s*var\.ingress_mode == "open" \? \["::\/0"\] : \[\]/);
+    assert.equal((albTf.match(/0\.0\.0\.0\/0/g) ?? []).length, 1, 'the only any-source literal is the open-mode branch');
     const network = read('landing-zones/aws/network.tf');
     assert.doesNotMatch(network, /^\s*\w+\s*=\s*\[aws_security_group\.alb\.id,/m, 'network.tf opens a port on the load balancer');
   });

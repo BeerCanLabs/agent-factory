@@ -67,6 +67,7 @@ const CENSUS: Record<string, Role> = {
   'policy.budget.read': 'admin',
   'config.export': 'admin',
   'config.export.agent': 'admin',
+  'config.import': 'admin',
   'agents.owners.set': 'admin',
   'identity.links.read': 'admin',
   'identity.links.set': 'admin',
@@ -158,7 +159,7 @@ const principal = (roles: Role[]): Principal => ({ actor: 'test:a', roles });
 
 describe('authorize', () => {
   it('the census has exactly the PRIVILEGES names', () => {
-    assert.equal(PRIVILEGES.length, 111);
+    assert.equal(PRIVILEGES.length, 112);
     assert.deepEqual([...PRIVILEGES].sort(), Object.keys(CENSUS).sort());
   });
 

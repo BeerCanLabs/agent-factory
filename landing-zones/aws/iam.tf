@@ -82,6 +82,13 @@ resource "aws_iam_role_policy" "control_plane" {
     Version = "2012-10-17"
     Statement = [
       {
+        # Property Manager refuses agent subnets whose route table has an IGW or NAT route (private network).
+        Sid      = "CheckAgentSubnetRoutes"
+        Effect   = "Allow"
+        Action   = ["ec2:DescribeRouteTables", "ec2:DescribeSubnets"]
+        Resource = "*"
+      },
+      {
         Sid    = "StartOnlyAgentTasks"
         Effect = "Allow"
         Action = ["ecs:RunTask"]
@@ -502,10 +509,10 @@ resource "aws_iam_role_policy" "control_plane_paas" {
         Resource = "*"
       },
       {
-        # agent-factory #561: was iam:GetRole on "*".
+        # agent-factory #561: was iam:GetRole on "*"; KPF F6 (#607) adds iam:GetRolePolicy to verify inline MindPersistenceAccess.
         Sid      = "ReadAgentRoles"
         Effect   = "Allow"
-        Action   = ["iam:GetRole"]
+        Action   = ["iam:GetRole", "iam:GetRolePolicy"]
         Resource = local.agent_role_arns
       },
       {
@@ -533,6 +540,16 @@ resource "aws_iam_role_policy" "control_plane_paas" {
         Effect   = "Allow"
         Action   = ["codebuild:StartBuild", "codebuild:BatchGetBuilds"]
         Resource = local.factory_build_project_arns
+      },
+      {
+        # KPF F3 (#604): GetLogEvents is a log-stream action, so `:*` scopes only to the agent image builder projects' log groups.
+        Sid      = "ReadAgentBuildLogs"
+        Effect   = "Allow"
+        Action   = ["logs:GetLogEvents"]
+        Resource = [
+          "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:/aws/codebuild/${aws_codebuild_project.factory_agent_builder.name}:*",
+          "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:/aws/codebuild/${aws_codebuild_project.factory_skills_builder.name}:*",
+        ]
       },
       ], [for k in local.denied_build_overrides : {
         Effect    = "Deny"
@@ -588,9 +605,9 @@ resource "aws_iam_role_policy" "control_plane_paas" {
       },
       {
         # TSK-341 (GAP-250): teardown agent compute and IAM roles on POST /api/v1/registry/agents/:id/purge.
-        Sid      = "PurgeAgentRoles"
-        Effect   = "Allow"
-        Action   = [
+        Sid    = "PurgeAgentRoles"
+        Effect = "Allow"
+        Action = [
           "iam:ListRolePolicies",
           "iam:DeleteRolePolicy",
           "iam:ListAttachedRolePolicies",
@@ -610,9 +627,9 @@ resource "aws_iam_role_policy" "control_plane_paas" {
         Resource = "*"
       },
       {
-        Sid      = "DeregisterAgentTaskDefinitions"
-        Effect   = "Allow"
-        Action   = ["ecs:DeregisterTaskDefinition"]
+        Sid    = "DeregisterAgentTaskDefinitions"
+        Effect = "Allow"
+        Action = ["ecs:DeregisterTaskDefinition"]
         Resource = [
           "arn:aws:ecs:${var.aws_region}:${var.account_id}:task-definition/agent-*",
           "arn:aws:ecs:${var.aws_region}:${var.account_id}:task-definition/${local.name}-agent-*"
@@ -620,9 +637,9 @@ resource "aws_iam_role_policy" "control_plane_paas" {
       },
       {
         # TSK-341: delete dynamic agent image tags from ECR on purge.
-        Sid      = "PurgeAgentEcrImages"
-        Effect   = "Allow"
-        Action   = [
+        Sid    = "PurgeAgentEcrImages"
+        Effect = "Allow"
+        Action = [
           "ecr:ListImages",
           "ecr:BatchDeleteImage"
         ]
