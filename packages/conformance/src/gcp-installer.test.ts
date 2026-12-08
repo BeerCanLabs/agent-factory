@@ -27,6 +27,7 @@ describe('GCP installer provider: deployment record rules', () => {
   });
   it('refuses /0 ingress, tag-only images and inline secret values', () => {
     assert.ok(gcp.validate({ ...base(), ingress_cidrs: ['0.0.0.0/0'] }).length);
+    assert.ok(gcp.validate({ ...base(), ingress_mode: 'cloudflare', ingress_cidrs: ['0.0.0.0/0'] }).length);
     const t = base(); t.release.images.control_plane = 'r/cp:latest';
     assert.ok(gcp.validate(t).some((e: string) => /digest/.test(e)));
     assert.ok(gcp.validate({ ...base(), secrets: { discord_bot_token: 'abc123' } }).some((e: string) => /secret value/.test(e)));
@@ -74,5 +75,24 @@ describe('GCP installer provider: deployment record rules', () => {
     const bootApply = fn.indexOf("tf(['apply', '-input=false', boot]);");
     assert.ok(firstGuard > 0 && bootApply > 0 && firstGuard < bootApply, 'full-plan guard must run before the bootstrap apply');
     assert.match(fn, /return records;/);
+  });
+
+  it('ingress_mode: cloudflare and cidrs need a list, open needs none, unknown modes are refused', () => {
+    assert.deepEqual(gcp.validate({ ...base(), ingress_mode: 'cloudflare' }), []);
+    assert.deepEqual(gcp.validate({ ...base(), ingress_mode: 'cidrs', ingress_cidrs: ['10.0.0.0/8'] }), []);
+    assert.deepEqual(gcp.validate({ ...base(), ingress_mode: 'open', ingress_cidrs: [] }), []);
+    assert.ok(gcp.validate({ ...base(), ingress_mode: 'open' }).some((e) => /empty when ingress_mode is open/.test(e)));
+    assert.ok(gcp.validate({ ...base(), ingress_mode: 'cloudflare', ingress_cidrs: [] }).length);
+    assert.ok(gcp.validate({ ...base(), ingress_mode: 'anywhere' }).some((e) => /ingress_mode must be one of/.test(e)));
+    assert.equal(gcp.toTfvars({ ...base(), ingress_mode: 'open', ingress_cidrs: [] }).ingress_mode, 'open');
+  });
+
+  it('ingress_mode has no silent default: missing mode is refused unless a legacy ingress_cidrs list is present', () => {
+    const { ingress_cidrs: _drop, ...noList } = base() as Record<string, unknown>;
+    assert.ok(gcp.validate(noList).some((e) => /ingress_mode is required/.test(e)));
+    assert.equal(gcp.toTfvars(noList).ingress_mode, undefined);
+    // Legacy record: only the earlier explicit list, read as mode cidrs.
+    assert.deepEqual(gcp.validate(base()), []);
+    assert.equal(gcp.toTfvars(base()).ingress_mode, 'cidrs');
   });
 });

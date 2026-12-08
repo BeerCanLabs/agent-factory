@@ -17,6 +17,18 @@ Equivalent in architecture to `landing-zones/aws/` but using GCP-native services
 | ECS Cluster + ALB | **Cloud Run** Services | Control plane, gatekeeper-egress, gatekeeper-ingress |
 | EventBridge | Cloud Audit Logs / Pub/Sub | (Future) Event routing |
 
+## Who may reach the load balancer (`ingress_mode`)
+
+A deployment choice with no default: set `ingress_mode` in your tfvars or install answers.
+
+| Mode | Cloud Armor admits | Tradeoff |
+|---|---|---|
+| `cloudflare` | Only Cloudflare's published IPv4 ranges, listed in `ingress_cidrs` | Nobody can bypass Cloudflare's WAF and rate limits by calling the origin directly. Needs the zone proxied through Cloudflare, and the list has to be refreshed when Cloudflare changes its ranges. |
+| `cidrs` | Only the ranges you list in `ingress_cidrs` | You own the allowlist. |
+| `open` | Any source (`ingress_cidrs` must be empty) | Works with any DNS provider and no proxy. The origin is reachable from the whole internet; the Host allowlist, the fixed 404 and sign-in still apply, but there is no CDN or WAF in front. |
+
+A `/0` is never accepted in `ingress_cidrs`; `open` is the only way to allow any source.
+
 ## Terraform Files
 
 | File | Purpose |

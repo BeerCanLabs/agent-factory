@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 
 export const EGRESS_MODES = ['dual_homed', 'nat', 'none'];
+export const INGRESS_MODES = ['cloudflare', 'cidrs', 'open'];
 export const GENERATED_SECRETS = [
   'FACTORY_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_GATEKEEPER_EGRESS_TOKEN',
   'FACTORY_RUN_TOKEN_KEY', 'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
@@ -65,8 +66,16 @@ export function validate(cfg) {
   const mode = cfg.egress_mode ?? 'dual_homed';
   if (!EGRESS_MODES.includes(mode)) errs.push(`egress_mode must be one of ${EGRESS_MODES.join(', ')}`);
   if (mode === 'none' && cfg.acknowledge_no_egress !== true) errs.push('egress_mode "none" requires acknowledge_no_egress: true (agents and gatekeeper-egress get no internet)');
+  // Who may reach the load balancer is the adopter's choice: cloudflare (published ranges pinned in ingress_cidrs), cidrs
+  // (their own list) or open (any source). Like the Terraform variable, ingress_mode has no silent default: a record
+  // without it is accepted only when it carries the earlier explicit ingress_cidrs list (legacy meaning: mode cidrs).
   const cidrs = cfg.ingress_cidrs ?? [];
-  if (!cidrs.length || cidrs.some((c) => /\/0$/.test(c))) errs.push('ingress_cidrs must be non-empty and may not contain /0');
+  const legacyList = cfg.ingress_mode === undefined && cidrs.length > 0;
+  const imode = legacyList ? 'cidrs' : cfg.ingress_mode;
+  if (imode === undefined) errs.push('ingress_mode is required: cloudflare, cidrs or open (who may reach the load balancer is a deployment choice)');
+  else if (!INGRESS_MODES.includes(imode)) errs.push(`ingress_mode must be one of ${INGRESS_MODES.join(', ')}`);
+  else if (imode === 'open') { if (cidrs.length) errs.push('ingress_cidrs must be empty when ingress_mode is open'); }
+  else if (!cidrs.length || cidrs.some((c) => /\/0$/.test(c))) errs.push('ingress_cidrs must be non-empty and may not contain /0 (use ingress_mode "open" to allow any source)');
   for (const n of PLATFORM_IMAGES.filter((n) => n !== 'console')) {
     if (!/@sha256:[0-9a-f]{64}$/.test(cfg.release?.images?.[n] ?? '')) errs.push(`release.images.${n} must be pinned by digest`);
   }
@@ -111,7 +120,8 @@ export function toTfvars(cfg) {
     dns_project_id: cfg.dns?.project_id ?? '',
     egress_mode: cfg.egress_mode ?? 'dual_homed',
     acknowledge_no_egress: cfg.acknowledge_no_egress === true,
-    ingress_cidrs: cfg.ingress_cidrs,
+    ingress_mode: cfg.ingress_mode ?? ((cfg.ingress_cidrs ?? []).length ? 'cidrs' : undefined),
+    ingress_cidrs: cfg.ingress_mode === 'open' ? [] : (cfg.ingress_cidrs ?? []),
     admin_emails: (cfg.admin_emails ?? []).join(','),
     oidc_issuer: cfg.oidc?.issuer ?? `https://auth.${cfg.base_domain}`,
     oidc_audience: cfg.oidc?.audience ?? '',

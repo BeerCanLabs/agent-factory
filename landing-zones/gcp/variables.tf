@@ -35,12 +35,22 @@ variable "console_image" {
   default     = ""
 }
 
-variable "ingress_cidrs" {
-  description = "CIDR blocks of the identity-aware proxy edge allowed to reach the external load balancer (A1). Direct internet (/0) is refused."
-  type        = list(string)
+variable "ingress_mode" {
+  description = "Who may reach the external load balancer (A1). A deployment choice that must be made explicitly. cloudflare: only the CDN's published ranges in ingress_cidrs, so nobody can bypass the CDN's WAF by calling the origin directly. cidrs: only the ranges in ingress_cidrs (your own proxy, VPN or office). open: any source (all IPv4 and IPv6); the Host allowlist, the fixed 404 and sign-in still apply, but the origin is exposed to direct internet traffic."
+  type        = string
   validation {
-    condition     = length(var.ingress_cidrs) > 0 && alltrue([for c in var.ingress_cidrs : can(cidrHost(c, 0)) && !can(regex("/0$", c))])
-    error_message = "ingress_cidrs must be non-empty valid CIDRs and may not contain /0."
+    condition     = contains(["cloudflare", "cidrs", "open"], var.ingress_mode)
+    error_message = "ingress_mode must be cloudflare, cidrs or open."
+  }
+}
+
+variable "ingress_cidrs" {
+  description = "CIDR blocks allowed to reach the external load balancer when ingress_mode is cloudflare or cidrs (for example Cloudflare's published ranges). Must be empty when ingress_mode is open. A /0 is never accepted here."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = var.ingress_mode == "open" ? length(var.ingress_cidrs) == 0 : (length(var.ingress_cidrs) > 0 && alltrue([for c in var.ingress_cidrs : can(cidrhost(c, 0)) && !can(regex("/0$", c))]))
+    error_message = "ingress_cidrs must be empty when ingress_mode is open; otherwise non-empty valid CIDRs, none of them /0 (use ingress_mode = \"open\" to allow any source)."
   }
 }
 
