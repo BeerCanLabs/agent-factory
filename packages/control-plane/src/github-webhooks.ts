@@ -160,6 +160,32 @@ export function conductorInput(ev: ConductorEvent, githubEvent: string, githubDe
   };
 }
 
+/**
+ * check-completed coalescing (Dale, 2026-12-07): Flow handles runs one at a time, and every check_suite completion and
+ * commit status of a commit maps to the same `check-completed {repo, sha}`. On 2026-12-07, 1580 such runs covered only
+ * 288 distinct repo+sha pairs and the queue waited up to about 5 hours. When a QUEUED (not yet started) run of the agent
+ * already carries the same check-completed, a new one adds nothing: the queued run reads the checks when it starts. A
+ * RUNNING or STARTING run may already have read the checks, so it never absorbs a new event; one queued follow-up is
+ * allowed, and later duplicates coalesce into that follow-up.
+ */
+export function checkCompletedKey(input: unknown): string | undefined {
+  const ev = input && typeof input === 'object' ? (input as { event?: unknown }).event : undefined;
+  if (!ev || typeof ev !== 'object') return undefined;
+  const e = ev as { type?: unknown; repo?: unknown; sha?: unknown };
+  if (e.type !== 'check-completed' || typeof e.repo !== 'string' || typeof e.sha !== 'string') return undefined;
+  return `${e.repo.toLowerCase()}@${e.sha.toLowerCase()}`;
+}
+
+export function queuedCheckCompletedRun(
+  runs: ReadonlyArray<{ runId: string; state: string; input?: unknown }>,
+  input: unknown,
+): string | undefined {
+  const key = checkCompletedKey(input);
+  if (!key) return undefined;
+  const hit = runs.find((r) => r.state === 'QUEUED' && checkCompletedKey(r.input) === key);
+  return hit?.runId;
+}
+
 type Seen = { runId?: string; at: number };
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const KEEP_MAX = 5000;
