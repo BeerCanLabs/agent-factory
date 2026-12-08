@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://beercanlabs.ai/schemas/factory-deployment/v1.json",
+  "title": "Factory deployment record (schema_version 1)",
+  "description": "One record per deployment. Lives outside git: ~/.config/beercanlabs-factory/deployments/<id>.json (mode 600), optionally mirrored to SSM Parameter Store under /factory/<id>/ in the adopter's account. Secrets appear only as Secrets Manager ARNs.",
+  "type": "object",
+  "required": ["schema_version", "deployment_id", "cloud", "network", "identity"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "deployment_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
+    "cloud": { "enum": ["aws", "gcp"] },
+    "environment": { "type": "string", "default": "prod" },
+    "aws": {
+      "type": "object",
+      "required": ["account_id", "region"],
+      "properties": {
+        "account_id": { "type": "string", "pattern": "^[0-9]{12}$" },
+        "region": { "type": "string" },
+        "profile": { "type": "string", "description": "Local AWS CLI profile (aws login, SSO or IAM keys)." },
+        "shared_credentials_file": { "type": "string" },
+        "config_file": { "type": "string" },
+        "state_bucket": { "type": "string" },
+        "state_key": { "type": "string", "default": "agent-factory/landing-zone.tfstate" }
+      }
+    },
+    "gcp": { "type": "object", "properties": { "project_id": { "type": "string" }, "region": { "type": "string" } } },
+    "network": {
+      "type": "object",
+      "required": ["egress_mode", "auth_hostname", "api_hostname", "ingress_cidrs"],
+      "properties": {
+        "base_domain": { "type": "string" },
+        "auth_hostname": { "type": "string" },
+        "api_hostname": { "type": "string" },
+        "egress_mode": { "enum": ["dual_homed", "nat", "none"], "default": "dual_homed" },
+        "acknowledge_no_egress": { "type": "boolean", "default": false },
+        "ingress_cidrs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "extra_public_hostnames": { "type": "array", "items": { "type": "string" } },
+        "control_plane_hostnames": { "type": "array", "items": { "type": "string" } },
+        "console_hostname": { "type": "string" },
+        "garrison_hostname": { "type": "string" },
+        "egress_instance_type": { "type": "string" }
+      }
+    },
+    "identity": {
+      "type": "object",
+      "required": ["admin_emails"],
+      "properties": {
+        "admin_emails": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "The first admin(s). Agents are deployed later by an admin, not by the installer." },
+        "certificate_arn": { "type": "string", "pattern": "^arn:aws:acm:" },
+        "access_team_domain": { "type": "string" },
+        "access_aud": { "type": "string" },
+        "public_base_url": { "type": "string" },
+        "login_base_url": { "type": "string" },
+        "login_allowed_origins": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "version": { "type": "string" },
+        "module_url": { "type": "string", "description": "Tarball holding the landing zone module." },
+        "module_sha256": { "type": "string" },
+        "module_path": { "type": "string", "default": "landing-zones/aws" }
+      }
+    },
+    "images": {
+      "type": "object",
+      "description": "Image references pinned by digest (repo@sha256:...).",
+      "additionalProperties": { "type": "string" }
+    },
+    "secrets": { "type": "object", "description": "name -> Secrets Manager ARN. Never values.", "additionalProperties": { "type": "string", "pattern": "^arn:aws:secretsmanager:" } },
+    "tfvars": { "type": "object", "description": "Pass-through landing-zone variables (non-secret)." },
+    "preserve": { "type": "object", "description": "Stateful resource ids recorded before a migration; verify checks they are unchanged." }
+  }
+}
