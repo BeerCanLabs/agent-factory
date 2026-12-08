@@ -8,6 +8,7 @@
 # also publishes the GitHub release; otherwise an operator runs release/publish.sh with a short-lived token.
 version: 0.2
 env:
+  shell: bash
   variables:
     REPO: BeerCanLabs/agent-factory
     RELEASE_CHANNEL: stable
