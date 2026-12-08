@@ -41,10 +41,9 @@ test('interactive prompts: base domain -> proposals -> rename -> confirm', async
   stdin.isTTY = true;
   const answers = ['tty-prod', 'aws', '123456789012', 'us-east-1', 'acme', 'example.org', 'garrison', '', 'factoryapi.example.org', '', 'yes', 'dual_homed', 'cidrs', '173.245.48.0/20', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
   const out = sink();
-  const feed = setInterval(() => { if (answers.length) stdin.write(`${answers.shift()}\n`); }, 15);
-  try {
-    await assert.rejects(run(['install'], { stdout: out, stdin }), /not installed|dns/i);
-  } finally { clearInterval(feed); }
+  // Answer each prompt when it is printed (a timer raced the prompts on a slow runner and dropped a line).
+  out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
+  await assert.rejects(run(['install'], { stdout: out, stdin }), /not installed|dns/i);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'tty-prod.json'), 'utf8'));
   assert.deepEqual([rec.network.auth_hostname, rec.network.api_hostname, rec.network.console_hostname], ['auth.example.org', 'factoryapi.example.org', 'garrison.example.org']);
 });

@@ -127,10 +127,9 @@ test('interactive: the prompt shows the tradeoff and Enter takes the default for
   stdin.isTTY = true;
   const answers = ['tty-ing', 'aws', '123456789012', 'us-east-1', 'acme', 'example.org', 'factory', '', '', '', 'yes', 'dual_homed', '', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
   const out = sink();
-  const feed = setInterval(() => { if (answers.length) stdin.write(`${answers.shift()}\n`); }, 15);
-  try {
-    await assert.rejects(run(['install'], { stdout: out, stdin, resolveNs: cfNs, fetchImpl: okFetch('1.1.1.0/24\n1.0.0.0/24\n2.2.2.0/24\n3.3.3.0/24\n4.4.4.0/24\n') }), /not installed|dns/i);
-  } finally { clearInterval(feed); }
+  // Answer each prompt when it is printed (a timer raced the prompts on a slow runner and dropped a line).
+  out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
+  await assert.rejects(run(['install'], { stdout: out, stdin, resolveNs: cfNs, fetchImpl: okFetch('1.1.1.0/24\n1.0.0.0/24\n2.2.2.0/24\n3.3.3.0/24\n4.4.4.0/24\n') }), /not installed|dns/i);
   assert.match(out.text, /bypass Cloudflare's WAF/);
   assert.match(out.text, /open {8}any source/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'tty-ing.json'), 'utf8'));
