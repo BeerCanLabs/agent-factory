@@ -29,17 +29,6 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
 
 `factory teardown` never deletes stateful data. To delete data, pass `--destroy-data` and type `destroy <id> data` when asked.
 
-## Who may reach the load balancer
-`network.ingress_sources` is a deployment choice that the installer asks for (and an answers file can set): `{ "mode": "cloudflare" | "cidrs" | "open", "cidrs": [...] }`.
-
-| Mode | The load balancer admits | Tradeoff |
-|---|---|---|
-| `cloudflare` | Only Cloudflare's published IPv4 ranges, fetched from cloudflare.com (the pinned list is the fallback) and pinned in your record | Nobody can bypass Cloudflare's WAF and rate limits by calling the origin directly. Needs the zone proxied through Cloudflare. `factory install --refresh-ingress` refetches the list. |
-| `cidrs` | Only the ranges you list | You own the allowlist. |
-| `open` | Any source (`cidrs` must be empty) | Works with any DNS provider and no proxy. The origin is reachable from the whole internet; the Host allowlist, the fixed 404 and sign-in still apply, with no CDN or WAF in front. |
-
-The default is `cloudflare` when the DNS provider (detected from NS records) is Cloudflare, otherwise `open`. A `/0` is never accepted in a list. Records that only have the older `network.ingress_cidrs` are read as mode `cidrs`. Both landing zones receive `ingress_mode` and `ingress_cidrs`.
-
 ## Self-update
 `factory update` reads a minisign-signed `releases.json` (see `@beercanlabs/factory-release-feed`):
 - It checks at launch at most once every 24h. `--check` forces a check.

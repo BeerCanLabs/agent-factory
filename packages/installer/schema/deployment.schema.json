@@ -26,24 +26,14 @@
     "gcp": { "type": "object", "properties": { "project_id": { "type": "string" }, "region": { "type": "string" } } },
     "network": {
       "type": "object",
-      "required": ["egress_mode", "auth_hostname", "api_hostname"],
-      "anyOf": [{ "required": ["ingress_sources"] }, { "required": ["ingress_cidrs"] }],
+      "required": ["egress_mode", "auth_hostname", "api_hostname", "ingress_cidrs"],
       "properties": {
         "base_domain": { "type": "string" },
         "auth_hostname": { "type": "string" },
         "api_hostname": { "type": "string" },
         "egress_mode": { "enum": ["dual_homed", "nat", "none"], "default": "dual_homed" },
         "acknowledge_no_egress": { "type": "boolean", "default": false },
-        "ingress_sources": {
-          "type": "object",
-          "description": "Who may reach the load balancer. cloudflare: Cloudflare's published IPv4 ranges (pinned in cidrs); cidrs: your own list; open: any source (cidrs must be empty).",
-          "required": ["mode"],
-          "properties": {
-            "mode": { "enum": ["cloudflare", "cidrs", "open"] },
-            "cidrs": { "type": "array", "items": { "type": "string" } }
-          }
-        },
-        "ingress_cidrs": { "type": "array", "items": { "type": "string" }, "description": "Legacy: equivalent to ingress_sources { mode: cidrs, cidrs }." },
+        "ingress_cidrs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
         "extra_public_hostnames": { "type": "array", "items": { "type": "string" } },
         "control_plane_hostnames": { "type": "array", "items": { "type": "string" } },
         "console_hostname": { "type": "string" },

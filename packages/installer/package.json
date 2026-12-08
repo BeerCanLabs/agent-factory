@@ -22,8 +22,5 @@
       "types": "./src/index.d.ts",
       "default": "./src/index.mjs"
     }
-  },
-  "dependencies": {
-    "@beercanlabs/factory-release-feed": "0.1.0"
   }
 }
