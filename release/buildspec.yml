@@ -27,7 +27,11 @@ phases:
       - set -euo pipefail
       - export PATH=/tmp/gh_2.63.2_linux_amd64/bin:$PATH
       - test -n "$RELEASE_VERSION" && test -n "$REGISTRY"
-      - case "$REGISTRY" in public.ecr.aws/*) ;; *) echo "REGISTRY must be public.ecr.aws/<alias> (a private registry URI carries the account id)" >&2; exit 1 ;; esac
+      - |
+        case "$REGISTRY" in
+          public.ecr.aws/*) ;;
+          *) echo "REGISTRY must be public.ecr.aws/<alias>; a private registry URI carries the account id" >&2; exit 1 ;;
+        esac
       - COMMIT="${CODEBUILD_RESOLVED_SOURCE_VERSION:-$(git rev-parse HEAD)}"
       - mkdir -p out
       - ./release/build-images.sh "$RELEASE_VERSION" "$REGISTRY" out/images.json
@@ -43,7 +47,12 @@ phases:
       - echo "$COMMIT" > out/COMMIT
       - rm -rf out/prev
       - node scripts/release/check-assets.mjs out
-      - if [ -n "${GH_TOKEN:-}" ]; then ./release/publish.sh "$RELEASE_VERSION" "$RELEASE_CHANNEL" out "$COMMIT"; else echo "GH_TOKEN is not set: assets are in the artifacts bucket; publish with release/publish.sh"; fi
+      - |
+        if [ -n "${GH_TOKEN:-}" ]; then
+          ./release/publish.sh "$RELEASE_VERSION" "$RELEASE_CHANNEL" out "$COMMIT"
+        else
+          echo "no GH_TOKEN on this project; the assets are in the artifacts bucket, publish them with release/publish.sh"
+        fi
 artifacts:
   base-directory: out
   files:
