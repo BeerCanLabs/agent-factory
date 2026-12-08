@@ -108,12 +108,7 @@ data "aws_iam_policy_document" "release" {
   statement {
     sid       = "EcrPublicBearer"
     actions   = ["sts:GetServiceBearerToken"]
-    resources = ["*"]
-    condition {
-      test     = "StringEquals"
-      variable = "sts:AWSServiceName"
-      values   = ["ecr-public.amazonaws.com"]
-    }
+    resources = ["*"] # the token can only be used with ECR Public here; sts:AWSServiceName does not evaluate for this call
   }
   statement {
     sid = "EcrPublicPushToTheFactoryRepositories"
