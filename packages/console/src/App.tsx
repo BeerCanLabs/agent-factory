@@ -23,8 +23,9 @@ import { canAccessSubscriptions, canManagePeople, hasAnyAccess, holds } from './
 import { DrainModal } from './components/DrainModal.js';
 import { UpdateDrawer } from './components/UpdateDrawer.js';
 import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
+import { refreshUnreadSummary } from './components/unread-dm-model.js';
 import { factoryApi } from './api/client.js';
-import type { AgentRecord, ApprovalItem, OfferedModel } from './api/types.js';
+import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from './api/types.js';
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
 
@@ -100,6 +101,8 @@ const MainLayout: React.FC = () => {
   const [selectedAgentId, setSelectedAgentId] = useState<string>(initial.agentId ?? 'higgins');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [outstanding, setOutstanding] = useState<Record<string, number>>({});
+  const [unread, setUnread] = useState<UnreadDmsSummary>({ total: 0, byAgent: {} });
+  const [openConversationSignal, setOpenConversationSignal] = useState(0);
   const [isUpdateDrawerOpen, setIsUpdateDrawerOpen] = useState(false);
   const [selectedAgentForUpdate, setSelectedAgentForUpdate] = useState<AgentRecord | null>(null);
 
@@ -120,6 +123,9 @@ const MainLayout: React.FC = () => {
     }
   };
 
+  // #781 / #782: unread unprompted console DMs per agent; polled on the existing fleet cadence with zero page reload.
+  const loadUnread = () => refreshUnreadSummary(() => factoryApi.unread(), setUnread);
+
   const loadData = async () => {
     setIsRefreshing(true);
     try {
@@ -128,6 +134,7 @@ const MainLayout: React.FC = () => {
         factoryApi.listApprovals(),
         factoryApi.modelCatalog().catch(() => ({ models: [] as OfferedModel[], default: null })),
       ]);
+      void loadUnread();
       setAgents(agentList);
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
@@ -141,10 +148,11 @@ const MainLayout: React.FC = () => {
     }
   };
 
-  // Polling is light on purpose (GAP-056): the fleet every minute, credential counts every 10 minutes (they change
+  // Polling is light on purpose (GAP-056): the fleet and unread DM counts every minute, credential counts every 10 minutes (they change
   // only when someone acts, and the control plane caches them), and nothing while the tab is hidden. Every action
   // in the console reloads what it changed.
   useEffect(() => poll(loadData, FLEET_POLL_MS), []);
+  useEffect(() => poll(loadUnread, FLEET_POLL_MS), []);
   useEffect(() => poll(loadOutstanding, CREDENTIALS_POLL_MS), []);
 
   const handleOpenCredentials = (agentId: string) => {
@@ -154,6 +162,13 @@ const MainLayout: React.FC = () => {
 
   const handleSelectAgent = (agentId: string) => {
     setSelectedAgentId(agentId);
+    if ((unread.byAgent[agentId] ?? 0) > 0) setOpenConversationSignal((n) => n + 1);
+    setCurrentScreen('workbench');
+  };
+
+  const handleSelectAgentDm = (agentId: string) => {
+    setSelectedAgentId(agentId);
+    setOpenConversationSignal((n) => n + 1);
     setCurrentScreen('workbench');
   };
 
@@ -177,6 +192,11 @@ const MainLayout: React.FC = () => {
           pendingApprovalsCount={approvals.length}
           activeAgentsCount={activeAgentsCount}
           outstandingCredentialsCount={Object.values(outstanding).reduce((n, c) => n + c, 0)}
+          unreadDmsTotal={unread.total}
+          unreadByAgent={unread.byAgent}
+          agents={agents}
+          selectedAgentId={selectedAgentId}
+          onSelectAgentDm={handleSelectAgentDm}
         />
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
@@ -187,6 +207,7 @@ const MainLayout: React.FC = () => {
               onSelectAgent={handleSelectAgent}
               onRefresh={loadData}
               outstandingCredentials={outstanding}
+              unreadDms={unread.byAgent}
               onOpenCredentials={handleOpenCredentials}
               onOpenUpdateModal={(agent) => setSelectedAgentForUpdate(agent)}
               onCheckUpdate={handleCheckUpdate}
@@ -200,6 +221,9 @@ const MainLayout: React.FC = () => {
               catalogModels={catalogModels}
               onSelectAgent={setSelectedAgentId}
               onRefresh={loadData}
+              unreadCount={unread.byAgent[selectedAgent.id] ?? 0}
+              onDmsRead={loadUnread}
+              openConversationSignal={openConversationSignal}
             />
           )}
 

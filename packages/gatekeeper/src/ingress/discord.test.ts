@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { Events } from 'discord.js';
+import { Events, ChannelType } from 'discord.js';
 import { createDiscordClient } from './discord.js';
 
 function createMockClient() {
@@ -66,6 +66,36 @@ describe('gatekeeper-ingress discord client', () => {
     mockClient.emit(Events.MessageCreate, userMessage);
     assert.equal(typingCalls, 1, 'immediately pulses typing');
     await discord.destroy();
+  });
+
+  it('#769: signals audienceKind direct only for a DM channel; guild, thread, group DM and unknown shapes are group', async () => {
+    const cases: Array<[string, unknown, string | null, string]> = [
+      ['dm', ChannelType.DM, null, 'direct'],
+      ['group dm', ChannelType.GroupDM, null, 'group'],
+      ['guild text', ChannelType.GuildText, 'g1', 'group'],
+      ['public thread', ChannelType.PublicThread, 'g1', 'group'],
+      ['unknown type', undefined, null, 'group'],
+    ];
+    for (const [name, type, guildId, want] of cases) {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any);
+      await discord.setPresence('available');
+      const seen: Array<{ audienceKind?: string }> = [];
+      discord.onMessage((m) => seen.push(m));
+      mockClient.emit(Events.MessageCreate, {
+        id: `m-${name}`,
+        channelId: '123',
+        guildId,
+        author: { id: 'u1', bot: false },
+        channel: { type, sendTyping: async () => {} },
+        mentions: { has: () => true },
+        content: 'hi',
+      });
+      await new Promise((r) => setImmediate(r));
+      assert.equal(seen.length, 1, name);
+      assert.equal(seen[0].audienceKind, want, name);
+      await discord.destroy();
+    }
   });
 
   it('updates bot activity to Tool: <name>... and pulses typing on tool start', async () => {
@@ -845,6 +875,160 @@ describe('gatekeeper-ingress discord client', () => {
         sentMessage.content,
         '✓ Thought for 0.5s, called 0 tools, spent 100 input tokens and 20 output tokens',
       );
+      await discord.destroy();
+    });
+
+    it('#786 AC3/AC6: resolves DM, group DM, and small guild readable members fresh per turn and marks large/unresolvable incomplete', async () => {
+      const { mockClient } = createMockClient();
+      const discord = createDiscordClient(mockClient as any, { progressMessage: false });
+      await discord.setPresence('available');
+      const seen: Array<{ audienceParticipants?: string[]; audienceComplete?: boolean; audienceKind?: string }> = [];
+      discord.onMessage((m) => seen.push(m));
+
+      // 1. 1:1 DM -> recipient + author excluding bot, complete=true.
+      mockClient.emit(Events.MessageCreate, {
+        id: 'dm-1',
+        channelId: 'ch-dm',
+        guildId: null,
+        author: { id: '1001', bot: false },
+        channel: { type: ChannelType.DM, recipient: { id: '1001' }, sendTyping: async () => {} },
+        mentions: { has: () => true },
+        content: 'hi',
+      });
+      await sleep(20);
+      assert.deepEqual(seen.at(-1), {
+        channelId: 'ch-dm',
+        messageId: 'dm-1',
+        content: 'hi',
+        authorId: '1001',
+        direct: true,
+        audienceKind: 'direct',
+        audienceParticipants: ['1001'],
+        audienceComplete: true,
+      });
+
+      // 2. Small guild channel: fresh members.fetch() + ViewChannel permission filter; turn 2 includes newly joined member.
+      const guildMembers = [
+        { id: 'bot-id-123', user: { id: 'bot-id-123', bot: true } },
+        { id: '1001', user: { id: '1001', bot: false } },
+        { id: '1002', user: { id: '1002', bot: false } },
+        { id: '1003', user: { id: '1003', bot: false } }, // cannot view channel
+      ];
+      let cacheMap = new Map(guildMembers.map((m) => [m.id, m]));
+      const guildChannel = {
+        type: ChannelType.GuildText,
+        guild: {
+          get memberCount() {
+            return cacheMap.size;
+          },
+          members: {
+            get cache() {
+              return cacheMap;
+            },
+            fetch: async () => cacheMap,
+          },
+        },
+        permissionsFor: (member: { id: string }) => ({
+          has: () => member.id !== '1003',
+        }),
+        sendTyping: async () => {},
+      };
+      mockClient.emit(Events.MessageCreate, {
+        id: 'g-1',
+        channelId: 'ch-guild',
+        guildId: 'g1',
+        author: { id: '1001', bot: false },
+        channel: guildChannel,
+        mentions: { has: () => true },
+        content: 'room 1',
+      });
+      await sleep(20);
+      assert.equal(seen.at(-1)?.audienceComplete, true);
+      assert.deepEqual([...(seen.at(-1)?.audienceParticipants ?? [])].sort(), ['1001', '1002']);
+
+      // Member 1004 joins with ViewChannel between turns -> included on next turn.
+      const m4 = { id: '1004', user: { id: '1004', bot: false } };
+      cacheMap = new Map([...cacheMap.entries(), ['1004', m4]]);
+      mockClient.emit(Events.MessageCreate, {
+        id: 'g-2',
+        channelId: 'ch-guild',
+        guildId: 'g1',
+        author: { id: '1001', bot: false },
+        channel: guildChannel,
+        mentions: { has: () => true },
+        content: 'room 2',
+      });
+      await sleep(20);
+      assert.equal(seen.at(-1)?.audienceComplete, true);
+      assert.deepEqual([...(seen.at(-1)?.audienceParticipants ?? [])].sort(), ['1001', '1002', '1004']);
+
+      // 1b. Group DM -> recipient list + author excluding bot, complete=true.
+      mockClient.emit(Events.MessageCreate, {
+        id: 'dm-group-1',
+        channelId: 'ch-gdm',
+        guildId: null,
+        author: { id: '1001', bot: false },
+        channel: {
+          type: ChannelType.GroupDM,
+          recipients: new Map([
+            ['1002', { id: '1002', bot: false }],
+            ['bot-id-123', { id: 'bot-id-123', bot: true }],
+          ]),
+          sendTyping: async () => {},
+        },
+        mentions: { has: () => true },
+        content: 'group dm',
+      });
+      await sleep(20);
+      assert.equal(seen.at(-1)?.audienceKind, 'group');
+      assert.equal(seen.at(-1)?.audienceComplete, true);
+      assert.deepEqual([...(seen.at(-1)?.audienceParticipants ?? [])].sort(), ['1001', '1002']);
+
+      // 3. Large guild (> 250 members) -> audienceComplete=false.
+      mockClient.emit(Events.MessageCreate, {
+        id: 'g-large',
+        channelId: 'ch-large',
+        guildId: 'g-big',
+        author: { id: '1001', bot: false },
+        channel: {
+          type: ChannelType.GuildText,
+          guild: { memberCount: 500, members: { cache: cacheMap } },
+          permissionsFor: () => ({ has: () => true }),
+          sendTyping: async () => {},
+        },
+        mentions: { has: () => true },
+        content: 'large room',
+      });
+      await sleep(20);
+      assert.equal(seen.at(-1)?.audienceComplete, false);
+      assert.deepEqual(seen.at(-1)?.audienceParticipants, ['1001']);
+
+      // 4. Guild fetch error -> fails closed with audienceComplete=false.
+      mockClient.emit(Events.MessageCreate, {
+        id: 'g-err',
+        channelId: 'ch-err',
+        guildId: 'g-err',
+        author: { id: '1001', bot: false },
+        channel: {
+          type: ChannelType.GuildText,
+          guild: {
+            memberCount: 5,
+            members: {
+              cache: cacheMap,
+              fetch: async () => {
+                throw new Error('transient API timeout');
+              },
+            },
+          },
+          permissionsFor: () => ({ has: () => true }),
+          sendTyping: async () => {},
+        },
+        mentions: { has: () => true },
+        content: 'fetch failed',
+      });
+      await sleep(20);
+      assert.equal(seen.at(-1)?.audienceComplete, false);
+      assert.deepEqual(seen.at(-1)?.audienceParticipants, ['1001']);
       await discord.destroy();
     });
   });

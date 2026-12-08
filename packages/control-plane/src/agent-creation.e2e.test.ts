@@ -235,6 +235,21 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     await call('PUT', '/api/v1/agents/old/settings', { soul: null });
   });
 
+  it('serves the channels the agent’s own policy reaches on agent-config (#766), only discord and buzz, and nothing without a policy', async () => {
+    const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
+    const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });
+    assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.channels, undefined, 'no policy, no channels');
+    state.policies.set('nova', { routes: ['models', 'buzz', 'github', 'discord'] } as never);
+    try {
+      const got = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+      assert.deepEqual(got.body.channels, ['discord', 'buzz']);
+      state.policies.set('nova', { routes: ['models', 'github'] } as never);
+      assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.channels, undefined);
+    } finally {
+      state.policies.archive(['nova']);
+    }
+  });
+
   it('serves the agent’s own wakeAgents on agent-config, so the runtime can offer wake_agent, and never a global list', async () => {
     const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
     const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });
@@ -264,6 +279,31 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     assert.equal((await call('PUT', '/api/v1/agents/nova/settings', { facts: [{ subject: 'x' }] })).status, 400, 'a fact needs its text');
     assert.equal((await call('PUT', '/api/v1/agents/nova/settings', { facts: null })).status, 200);
     assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.facts, undefined);
+  });
+
+  it('#770 serves factory dataClass, dataCategory and connection per adopted skill on agent-config (safe default protected on personal-assistant)', async () => {
+    assert.equal((await call('POST', '/api/v1/agents', { ...NEW, id: 'pa-skills' })).status, 201);
+    const manifests = [
+      { id: 'gmail', version: '1.0.0', name: 'Gmail', description: 'Mail', language: 'python', entry: 'gmail_skill', dataClass: 'protected', dataCategory: 'mail', requires: { routes: ['google-gmail'], connections: [{ provider: 'google', scopes: [] }] }, smoke: { action: 'search-email-threads', input: {} } },
+      { id: 'tavily-search', version: '1.0.0', name: 'Tavily', description: 'Search', language: 'python', entry: 'tavily_search', dataClass: 'public', requires: { routes: ['tavily'] }, smoke: { action: 'web-search', input: {} } },
+      { id: 'legacy-unmarked', version: '1.0.0', name: 'Legacy', description: 'No dataClass', language: 'python', entry: 'legacy', requires: { routes: [] }, smoke: { action: 'ping', input: {} } },
+    ];
+    for (const m of manifests) {
+      assert.equal((await call('POST', '/api/v1/registry/skills', { repo: `https://github.com/BeerCanLabs/skill-${m.id}`, path: '.', commit: SHA, manifest: m })).status, 201);
+      recordSkillChecks(state, m.id, m.version, { passed: true });
+      assert.equal((await call('POST', `/api/v1/registry/skills/${m.id}/versions/${m.version}/approve`, {})).status, 200);
+      const adopted = await call('POST', '/api/v1/agents/pa-skills/skills', { skillId: m.id, version: m.version, redeploy: false });
+      assert.ok(adopted.status === 200 || adopted.status === 201, JSON.stringify(adopted));
+      assert.equal((await call('POST', `/api/v1/agents/pa-skills/skills/${m.id}/adoption/approve`, { redeploy: false })).status, 200);
+    }
+    const run = state.runs.create({ agentId: 'pa-skills', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
+    const token = await tokens.mint({ runId: run.runId, agentId: 'pa-skills' });
+    const got = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+    assert.equal(got.status, 200, JSON.stringify(got.body));
+    const byId = Object.fromEntries((got.body.skills as any[]).map((s) => [s.id, s]));
+    assert.deepEqual(byId['gmail'], { id: 'gmail', version: '1.0.0', dataClass: 'protected', dataCategory: 'mail', connection: 'google' });
+    assert.deepEqual(byId['tavily-search'], { id: 'tavily-search', version: '1.0.0', dataClass: 'public' });
+    assert.deepEqual(byId['legacy-unmarked'], { id: 'legacy-unmarked', version: '1.0.0', dataClass: 'protected' }, 'AC2: omitted dataClass defaults to protected on personal-assistant');
   });
 
   it('refuses to register a new agent id from a repository, with a message that says how to create one; existing, retired and staff ids keep the old way; a purged id is new', async () => {

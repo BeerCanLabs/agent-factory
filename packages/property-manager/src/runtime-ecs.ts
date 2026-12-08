@@ -1,22 +1,69 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { DescribeTasksCommand, ECSClient, RunTaskCommand, StopTaskCommand, type RunTaskCommandInput } from '@aws-sdk/client-ecs';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 import { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX, ecsEnvEntryBytes, serializeEcsOverrides } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
+import { AWS_SDK_TIMEOUT_MS, sendWithSdkTimeout } from './aws/sdk-timeout.js';
 import type { Runtime, TaskStatus } from './runtime.js';
-
-const execFileAsync = promisify(execFile);
 
 export type EcsCli = (args: string[]) => Promise<string>;
 
-export function defaultEcsCli(region?: string): EcsCli {
+/** The value following `--flag` in an AWS-CLI-shaped argument list. */
+function flagValue(args: string[], flag: string): string | undefined {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+
+/** All values after `--flag` up to the next `--option` (the CLI's `--tasks a b c` list form). */
+function flagValues(args: string[], flag: string): string[] {
+  const i = args.indexOf(flag);
+  if (i < 0) return [];
+  const out: string[] = [];
+  for (let j = i + 1; j < args.length && !args[j].startsWith('--'); j++) out.push(args[j]);
+  return out;
+}
+
+/**
+ * #726: the production EcsCli speaks the AWS SDK, not a `aws` subprocess (about 0.5 CPU-seconds to start each one on
+ * the 0.5 vCPU control plane). The `cli`-shaped seam stays so callers and tests keep their fakes: it takes the same
+ * argument lists the CLI took and answers the same JSON (the ECS CLI and SDK share one service model, so the field
+ * names match). One client is shared by every call. Only the three ECS operations the runtime uses are served.
+ */
+export function defaultEcsCli(region?: string, client?: Pick<ECSClient, 'send'>, timeoutMs = AWS_SDK_TIMEOUT_MS): EcsCli {
   const resolvedRegion = region || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || 'us-east-1';
+  let shared: Pick<ECSClient, 'send'> | undefined = client;
   return async (args) => {
-    const { stdout } = await execFileAsync('aws', [...args, '--region', resolvedRegion, '--output', 'json'], {
-      encoding: 'utf8',
-      timeout: 30_000,
-    });
-    return stdout;
+    const [service, op] = args;
+    if (service !== 'ecs') throw new Error(`unsupported AWS call: ${service} ${op}`);
+    if (op !== 'run-task' && op !== 'stop-task' && op !== 'describe-tasks') {
+      throw new Error(`unsupported AWS call: ecs ${op}`);
+    }
+    shared ??= new ECSClient({ region: resolvedRegion });
+    const ecs = shared;
+    const cluster = flagValue(args, '--cluster');
+    let command: RunTaskCommand | StopTaskCommand | DescribeTasksCommand;
+    if (op === 'run-task') {
+      const taskDefinition = flagValue(args, '--task-definition');
+      const launchType = flagValue(args, '--launch-type') as RunTaskCommandInput['launchType'];
+      const net = flagValue(args, '--network-configuration');
+      const overrides = flagValue(args, '--overrides');
+      const startedBy = flagValue(args, '--started-by');
+      const input: RunTaskCommandInput = {
+        cluster,
+        taskDefinition,
+        ...(launchType !== undefined ? { launchType } : {}),
+        ...(net !== undefined ? { networkConfiguration: JSON.parse(net) } : {}),
+        ...(overrides !== undefined ? { overrides: JSON.parse(overrides) } : {}),
+        ...(startedBy !== undefined ? { startedBy } : {}),
+      };
+      command = new RunTaskCommand(input);
+    } else if (op === 'stop-task') {
+      const reason = flagValue(args, '--reason');
+      command = new StopTaskCommand({ cluster, task: flagValue(args, '--task'), ...(reason !== undefined ? { reason } : {}) });
+    } else {
+      command = new DescribeTasksCommand({ cluster, tasks: flagValues(args, '--tasks') });
+    }
+    const out = await sendWithSdkTimeout(`ECS ${op}`, (abortSignal) => ecs.send(command as any, { abortSignal }), timeoutMs);
+    return JSON.stringify(out);
   };
 }
 
@@ -99,18 +146,22 @@ export function ecsRuntime(opts: {
   const delayMs = opts.assumeRoleRetryDelayMs ?? ASSUME_ROLE_RETRY_DELAY_MS;
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? Date.now;
+  // task handle -> agent id. Keyed by task so two tasks of one agent (an activation check beside a busy agent's own
+  // run, #759) never overwrite or stop each other.
   const running = new Map<string, string>();
+  const runningFor = (id: string) => [...running].filter(([, a]) => a === id).map(([h]) => h);
 
   type DescribedTask = { taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
   const statusOf = (task: DescribedTask | undefined, handle: string): TaskStatus => {
     if (!task) return { state: 'unknown' };
     if (task.lastStatus !== 'STOPPED') return { state: 'running' };
-    for (const [id, arn] of running) if (arn === handle) running.delete(id);
+    running.delete(handle);
     const worker = task.containers?.find((c) => c.name === container || c.name === 'agent-container');
     return { state: 'stopped', exitCode: worker?.exitCode ?? null, reason: task.stoppedReason };
   };
   return {
-    running: (id) => running.has(id),
+    concurrentRuns: true,
+    running: (id) => runningFor(id).length > 0,
     async start(agent, _secrets, ctx) {
       // An agent deployed through admission (§6.8 L4) runs the task definition the deploy registered for its
       // admitted commit, never a statically mapped one.
@@ -172,11 +223,11 @@ export function ecsRuntime(opts: {
       const parsed = JSON.parse(out || '{}') as { tasks?: Array<{ taskArn?: string }>; failures?: Array<{ reason?: string }> };
       const arn = parsed.tasks?.[0]?.taskArn;
       if (!arn) throw new Error(`RunTask failed: ${parsed.failures?.map((f) => f.reason).join(', ') || 'no task returned'}`);
-      running.set(agent.id, arn);
+      running.set(arn, agent.id);
       return { handle: arn };
     },
     async stop(agent, handle) {
-      const arn = handle ?? running.get(agent.id);
+      const arn = handle ?? runningFor(agent.id).pop();
       if (!arn) return null;
       try {
         await cli(['ecs', 'stop-task', '--cluster', opts.cluster, '--task', arn, '--reason', 'factory scale-to-zero']);
@@ -186,7 +237,7 @@ export function ecsRuntime(opts: {
           throw err;
         }
       }
-      running.delete(agent.id);
+      running.delete(arn);
       return 0;
     },
     async status(handle): Promise<TaskStatus> {

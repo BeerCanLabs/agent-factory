@@ -127,10 +127,13 @@ export function cloudRunRuntime(opts: {
 }): Runtime {
   const api = opts.api ?? defaultCloudRunApi({ projectId: opts.projectId, region: opts.region });
   const container = opts.workerContainer ?? 'worker';
+  // execution name -> agent id: keyed by execution so concurrent executions of one agent (#759) stay independent.
   const running = new Map<string, string>();
+  const runningFor = (id: string) => [...running].filter(([, a]) => a === id).map(([h]) => h);
 
   return {
-    running: (id) => running.has(id),
+    concurrentRuns: true,
+    running: (id) => runningFor(id).length > 0,
     async start(agent, _secrets, ctx) {
       const deployed = Boolean(agent.deployedCommit);
       const mapped = deployed ? undefined : opts.jobMap[agent.id];
@@ -143,14 +146,14 @@ export function cloudRunRuntime(opts: {
 
       const env = Object.entries(ctx.runEnv).map(([name, value]) => ({ name, value }));
       const { executionName } = await api.runJob(jobName, container, env);
-      running.set(agent.id, executionName);
+      running.set(executionName, agent.id);
       return { handle: executionName };
     },
     async stop(agent, handle) {
-      const executionName = handle ?? running.get(agent.id);
+      const executionName = handle ?? runningFor(agent.id).pop();
       if (!executionName) return null;
       await api.cancelExecution(executionName);
-      running.delete(agent.id);
+      running.delete(executionName);
       return 0;
     },
     async status(handle): Promise<TaskStatus> {
@@ -162,9 +165,7 @@ export function cloudRunRuntime(opts: {
       if (!exec.completionTime && !condTerminal) {
         return { state: 'running' };
       }
-      for (const [id, execName] of running) {
-        if (execName === handle) running.delete(id);
-      }
+      running.delete(handle);
       const succeeded =
         (exec.succeededCount ?? 0) > 0 &&
         (exec.failedCount ?? 0) === 0 &&

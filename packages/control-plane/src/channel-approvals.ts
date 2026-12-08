@@ -19,6 +19,7 @@
 import type http from 'node:http';
 import { CHANNEL_ASK_TTL_MS, type Approval } from '@beercanlabs/factory-bouncer';
 import { requirePrivilege, json, readJson, decideApproval, mayDecide, type FactoryState } from './app.js';
+import { sweepExpiredPrivacyChanges } from './privacy-settings.js';
 
 const PROMPTS = '/api/v1/ingress/approval-prompts';
 const DECISION = '/api/v1/ingress/approvals/decision';
@@ -51,11 +52,24 @@ const span = (value: string) => `\`${value}\``;
 export function renderQuestion(a: Approval, code: string): string | undefined {
   const lines: string[] = [];
   if (a.kind === 'change' && a.change) {
-    const { roles: given, identity, provider } = a.change;
-    const all = [a.agentId, provider, identity, ...given];
-    if (given.length > 20 || given.some((r) => r.length > 64) || identity.length > 128 || !all.every((v) => SHOWABLE.test(v))) return undefined;
-    const roles = given.length ? given.map(span).join(', ') : 'no roles (this removes them)';
-    lines.push(`**Approval needed.** Give ${span(`${provider}:${identity}`)} ${roles} on ${span(a.agentId)}.`);
+    if (a.change.type === 'role-assignment') {
+      const { roles: given, identity, provider } = a.change;
+      const all = [a.agentId, provider, identity, ...given];
+      if (given.length > 20 || given.some((r) => r.length > 64) || identity.length > 128 || !all.every((v) => SHOWABLE.test(v))) return undefined;
+      const roles = given.length ? given.map(span).join(', ') : 'no roles (this removes them)';
+      lines.push(`**Approval needed.** Give ${span(`${provider}:${identity}`)} ${roles} on ${span(a.agentId)}.`);
+    } else if (a.change.type === 'privacy-unprotect') {
+      const { source } = a.change;
+      if (source.length > 200 || ![a.agentId, source].every((v) => SHOWABLE.test(v))) return undefined;
+      lines.push(`**Approval needed.** Mark source ${span(source)} as not protected on ${span(a.agentId)}.`);
+    } else if (a.change.type === 'privacy-share') {
+      const { role, categories } = a.change;
+      const all = [a.agentId, role, ...categories];
+      if (!categories.length || categories.length > 7 || role.length > 64 || !all.every((v) => SHOWABLE.test(v))) return undefined;
+      lines.push(`**Approval needed.** Let ${span(a.agentId)} share ${categories.map(span).join(', ')} with role ${span(role)}.`);
+    } else {
+      return undefined;
+    }
   } else if (a.kind === 'held' && a.request) {
     const r = a.request;
     const headers = Object.entries(r.headers ?? {});
@@ -105,6 +119,7 @@ export async function handleChannelApprovals(state: FactoryState, req: http.Inco
   const str = (v: unknown, re: RegExp): string | undefined => (typeof v === 'string' && re.test(v) ? v : undefined);
 
   if (path === PROMPTS) {
+    sweepExpiredPrivacyChanges(state);
     const agentId = str(body.agentId, AGENT_ID);
     if (!agentId) return json(res, 400, { error: 'invalid_agent' }), true;
     const prompts: Array<{ approvalId: string; code: string; deciders: string[]; text: string }> = [];
@@ -179,7 +194,10 @@ export async function handleChannelApprovals(state: FactoryState, req: http.Inco
     }
     return json(res, status, { error, text }), true;
   };
-  if (expired(a)) return refuse(410, 'expired', 'That question has expired. Ask the agent again.', `${provider}:${identity}`);
+  if (expired(a)) {
+    sweepExpiredPrivacyChanges(state);
+    return refuse(410, 'expired', 'That question has expired. Ask the agent again.', `${provider}:${identity}`);
+  }
   const actor = state.identityLinks?.resolve(provider, identity);
   if (!actor) return refuse(403, 'not_linked', 'I do not know who you are, so I cannot take your answer.', `${provider}:${identity}`);
   if (!mayDecide(state, { actor, roles: [] }, a.approvalId).ok) return refuse(403, 'not_permitted', 'That one is not yours to decide.', actor);

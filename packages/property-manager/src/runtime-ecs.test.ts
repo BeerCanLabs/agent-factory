@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { DESCRIBE_TASKS_MAX, ECS_OVERRIDES_MAX, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+import { DESCRIBE_TASKS_MAX, ECS_OVERRIDES_MAX, defaultEcsCli, ecsOverrides, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
 import { SHIM_REBUILT_ROUTE_BASE_URL_KEYS, evaluatePolicyEnvBudget } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
@@ -389,5 +389,84 @@ describe('ecsRuntime.statuses batches DescribeTasks (control-plane CPU, Nov 29)'
     assert.deepEqual(got.get('arn:task/b'), { state: 'running' });
     assert.deepEqual(got.get('arn:task/gone'), { state: 'unknown' });
     assert.equal(got.has('arn:task/throttled'), false, 'a non-MISSING failure says nothing about the task');
+  });
+});
+
+describe('defaultEcsCli (#726: AWS SDK, no `aws` subprocess)', () => {
+  function sdk(reply: (name: string) => unknown) {
+    const sent: Array<{ name: string; input: any }> = [];
+    const client = {
+      send: async (cmd: any, opts?: { abortSignal?: AbortSignal }) => {
+        sent.push({ name: cmd.constructor.name, input: cmd.input });
+        assert.ok(opts?.abortSignal, 'every call carries a timeout signal');
+        const r = reply(cmd.constructor.name);
+        if (r instanceof Error) throw r;
+        return r;
+      },
+    } as any;
+    return { sent, cli: defaultEcsCli('us-east-1', client) };
+  }
+
+  it('run-task maps the CLI flags onto RunTask input and answers JSON', async () => {
+    const { sent, cli } = sdk(() => ({ tasks: [{ taskArn: 'arn:task/1' }], failures: [] }));
+    const net = { awsvpcConfiguration: { subnets: ['s'], securityGroups: ['g'], assignPublicIp: 'ENABLED' } };
+    const out = await cli(['ecs', 'run-task', '--cluster', 'c', '--task-definition', 'fam', '--launch-type', 'FARGATE', '--network-configuration', JSON.stringify(net), '--overrides', '{"containerOverrides":[]}', '--started-by', 'factory:r1']);
+    assert.equal(JSON.parse(out).tasks[0].taskArn, 'arn:task/1');
+    assert.equal(sent[0].name, 'RunTaskCommand');
+    assert.deepEqual(sent[0].input, { cluster: 'c', taskDefinition: 'fam', launchType: 'FARGATE', networkConfiguration: net, overrides: { containerOverrides: [] }, startedBy: 'factory:r1' });
+  });
+
+  it('stop-task maps --task and --reason', async () => {
+    const { sent, cli } = sdk(() => ({}));
+    await cli(['ecs', 'stop-task', '--cluster', 'c', '--task', 'arn:task/1', '--reason', 'factory scale-to-zero']);
+    assert.equal(sent[0].name, 'StopTaskCommand');
+    assert.deepEqual(sent[0].input, { cluster: 'c', task: 'arn:task/1', reason: 'factory scale-to-zero' });
+  });
+
+  it('describe-tasks passes every handle after --tasks and keeps failures', async () => {
+    const { sent, cli } = sdk(() => ({ tasks: [], failures: [{ arn: 'a', reason: 'MISSING' }] }));
+    const out = JSON.parse(await cli(['ecs', 'describe-tasks', '--cluster', 'c', '--tasks', 'a', 'b', 'c']));
+    assert.equal(sent[0].name, 'DescribeTasksCommand');
+    assert.deepEqual(sent[0].input, { cluster: 'c', tasks: ['a', 'b', 'c'] });
+    assert.equal(out.failures[0].reason, 'MISSING');
+  });
+
+  it('SDK errors keep their message so the role-assume retry and not-found handling still match', async () => {
+    const { cli } = sdk(() => new Error('ECS was unable to assume the role'));
+    await assert.rejects(cli(['ecs', 'run-task', '--cluster', 'c']), /unable to assume the role/);
+  });
+
+  it('refuses calls it does not serve instead of spawning anything, and times out hung ECS calls', async () => {
+    const { cli } = sdk(() => ({}));
+    await assert.rejects(cli(['ecs', 'list-tasks']), /unsupported AWS call/);
+    await assert.rejects(cli(['s3', 'ls']), /unsupported AWS call/);
+
+    const { sent, cli: minimalCli } = sdk(() => ({}));
+    await minimalCli(['ecs', 'stop-task', '--cluster', 'c', '--task', 'arn:task/1']);
+    assert.deepEqual(sent[0].input, { cluster: 'c', task: 'arn:task/1' });
+
+    const hung = defaultEcsCli('us-east-1', { send: () => new Promise(() => {}) } as any, 10);
+    await assert.rejects(hung(['ecs', 'describe-tasks', '--cluster', 'c', '--tasks', 'a']), /timed out/);
+  });
+});
+
+describe('ecsRuntime concurrent tasks of one agent (#759)', () => {
+  it('tracks each task by handle: stopping one never forgets the other', async () => {
+    let n = 0;
+    const rt = ecsRuntime({
+      cluster: 'c',
+      taskMap: { 'echo-agent': 'factory-echo-prod' },
+      subnets: ['subnet-1'],
+      securityGroups: ['sg-1'],
+      cli: async (args) => (args[1] === 'run-task' ? JSON.stringify({ tasks: [{ taskArn: `arn:task/${++n}` }] }) : '{}'),
+    });
+    assert.equal(rt.concurrentRuns, true);
+    const first = await rt.start(echo, {}, { runId: 'r1', runEnv: {} });
+    const second = await rt.start(echo, {}, { runId: 'r2', runEnv: {} });
+    assert.notEqual(first.handle, second.handle);
+    await rt.stop(echo, second.handle);
+    assert.equal(rt.running('echo-agent'), true, 'the first task is still running');
+    await rt.stop(echo, first.handle);
+    assert.equal(rt.running('echo-agent'), false);
   });
 });

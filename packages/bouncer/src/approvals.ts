@@ -18,17 +18,32 @@ export type HeldRequest = {
   preview?: string;
 };
 
+export const PRIVACY_DATA_CATEGORIES = ['mail', 'calendar', 'files', 'health', 'finance', 'contacts', 'conversations'] as const;
+export type PrivacyDataCategory = (typeof PRIVACY_DATA_CATEGORIES)[number];
+
 /**
- * CF4: an elevated configuration change the factory asks a person to approve. The factory holds this copy and renders
- * the preview from it, and applies the change itself when it is approved; the agent never carries or sees the decision.
+ * CF4 / #784: an elevated configuration or privacy change the factory asks a person to approve. The factory holds
+ * this copy, renders the preview from it, and applies the change itself when approved; the agent never carries or sees the decision.
  */
-export type ChangeRequest = {
-  type: 'role-assignment';
-  provider: string;
-  identity: string;
-  /** The roles this person will hold on the agent after the change (the empty list removes them). */
-  roles: string[];
-};
+export type ChangeRequest =
+  | {
+      type: 'role-assignment';
+      provider: string;
+      identity: string;
+      /** The roles this person will hold on the agent after the change (the empty list removes them). */
+      roles: string[];
+    }
+  | {
+      type: 'privacy-unprotect';
+      /** Structured skill/account source declared public for this agent (#784/#785). */
+      source: string;
+    }
+  | {
+      type: 'privacy-share';
+      /** Verified agent role permitted to view `categories` in complete rooms (#784/#787). */
+      role: string;
+      categories: PrivacyDataCategory[];
+    };
 
 /**
  * GAP-259: a decision an agent asks a person for, published through the factory's API and MCP like any other approval.
@@ -202,9 +217,22 @@ export class ApprovalStore {
   }
 
   /** Pending change requests for an agent that have not expired. */
-  pendingChanges(agentId: string): Approval[] {
-    const now = Date.now();
-    return [...this.items.values()].filter((a) => a.kind === 'change' && a.agentId === agentId && a.state === 'pending' && a.expiresAt && Date.parse(a.expiresAt) > now);
+  pendingChanges(agentId: string, nowMs = Date.now()): Approval[] {
+    return [...this.items.values()].filter((a) => a.kind === 'change' && a.agentId === agentId && a.state === 'pending' && a.expiresAt && Date.parse(a.expiresAt) > nowMs);
+  }
+
+  /** #784: transition all pending `change` approvals past `expiresAt` to `'expired'` and return them once. */
+  expirePendingChanges(nowMs = Date.now()): Approval[] {
+    const expired: Approval[] = [];
+    for (const a of this.items.values()) {
+      if (a.kind !== 'change' || a.state !== 'pending') continue;
+      if (!a.expiresAt || Date.parse(a.expiresAt) <= nowMs) {
+        const next: Approval = { ...a, state: 'expired' };
+        this.save(next);
+        expired.push({ ...next });
+      }
+    }
+    return expired;
   }
 
   /** CF4: the code that ties a channel reply to this pending approval; the same code on every call. */

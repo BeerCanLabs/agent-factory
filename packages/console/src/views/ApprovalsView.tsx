@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckSquare, Check, X, Clock, FileCode, MessageSquare, Globe, Lock, Send, Eye } from 'lucide-react';
 import type { ApprovalItem, HeldRequestCopy } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { Dialog } from '../components/Dialog.js';
 import {
@@ -11,10 +12,12 @@ import {
   approvalLabel,
   approveBlocked,
   approveConfirm,
+  changeSummary,
   decisionCard,
   decisionSubmit,
   defaultCapText,
   formatUsd,
+  isChangeApproval,
   isDecisionHold,
   rejectConfirm,
   revisionLines,
@@ -29,6 +32,7 @@ interface ApprovalsViewProps {
 
 interface ApprovalsPanelProps extends ApprovalsViewProps {
   canDecide: boolean;
+  canDecideFor?: (a: ApprovalItem) => boolean;
   /** When set, the cap field starts as this text instead of the P90 default. */
   initialCap?: string;
 }
@@ -266,7 +270,7 @@ const DecisionHoldBody: React.FC<{ card: DecisionCard }> = ({ card }) => {
   );
 };
 
-export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRefresh, canDecide, initialCap }) => {
+export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRefresh, canDecide, canDecideFor, initialCap }) => {
   const [selectedId, setSelectedId] = useState<string | null>(approvals[0]?.approvalId ?? null);
   const [notes, setNotes] = useState('');
   const [showRaw, setShowRaw] = useState(false);
@@ -285,6 +289,8 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
         ? initialCap
         : defaultCapText(selected);
   const card = selected && isDecisionHold(selected) ? decisionCard(selected) : null;
+  const change = selected && isChangeApproval(selected) ? changeSummary(selected) : null;
+  const canDecideSelected = selected ? (canDecideFor ? canDecideFor(selected) : canDecide) : canDecide;
   useEffect(() => {
     setNotes('');
     setShowRaw(false);
@@ -400,6 +406,10 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     <strong className="text-slate-700 dark:text-slate-200">{selected.agentId}</strong> asked in run <code className="font-mono">{selected.runId}</code>. The run is not paused.
                   </p>
+                ) : change ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    <strong className="text-slate-700 dark:text-slate-200">{selected.agentId}</strong> configuration change · Does not pause the run.
+                  </p>
                 ) : (
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {selected.agentId} via route <code className="font-mono">{selected.route}</code>
@@ -417,6 +427,14 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
 
             {card ? (
               <DecisionHoldBody card={card} />
+            ) : change ? (
+              <div className="text-xs text-slate-700 dark:text-slate-300 space-y-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-4">
+                <div>{change.detail}</div>
+                <div className="text-[11px] text-slate-500">
+                  Does not pause the run.
+                  {change.expiresAt ? ` Expires ${new Date(change.expiresAt).toLocaleString()}.` : ''}
+                </div>
+              </div>
             ) : selected.request ? (
               post && !showRaw ? <LinkedInPostPreview approval={selected} post={post} /> : <RawRequest request={selected.request} />
             ) : (
@@ -460,7 +478,11 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                 onChange={(e) => setNotes(e.target.value)}
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-emerald-500"
               />
-              {!canDecide && <p className="text-[11px] text-slate-500">Deciding needs the approver role.</p>}
+              {!canDecideSelected && (
+                <p className="text-[11px] text-slate-500">
+                  {isChangeApproval(selected) ? 'Deciding needs agent owner or fleet admin access.' : 'Deciding needs the approver role.'}
+                </p>
+              )}
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                 <button
                   onClick={() => {
@@ -468,7 +490,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                     if (req.blocked) return;
                     setPending({ approval: selected, decision: 'reject', notes: req.notes ?? '' });
                   }}
-                  disabled={!canDecide}
+                  disabled={!canDecideSelected}
                   className="px-4 py-2 bg-red-100 hover:bg-red-200 dark:bg-red-900/60 dark:hover:bg-red-800 disabled:opacity-40 text-red-700 dark:text-red-200 border border-red-300 dark:border-red-700/80 rounded-lg text-xs font-semibold flex items-center gap-1.5"
                 >
                   <X className="w-3.5 h-3.5" /> Reject
@@ -476,7 +498,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                 {selected.kind === 'held' && (
                   <button
                     onClick={() => setPending({ approval: selected, decision: 'reject', notes: notes.trim() })}
-                    disabled={!canDecide || !notes.trim()}
+                    disabled={!canDecideSelected || !notes.trim()}
                     title={notes.trim() ? undefined : 'Write notes first'}
                     className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-40 text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5"
                   >
@@ -489,7 +511,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                     if (req.blocked) return;
                     setPending({ approval: selected, decision: 'approve', notes: req.notes ?? '', capUsd: req.capUsd });
                   }}
-                  disabled={!canDecide || capBlocks}
+                  disabled={!canDecideSelected || capBlocks}
                   className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow"
                 >
                   <Check className="w-3.5 h-3.5" /> {post ? 'Approve and post' : 'Approve'}
@@ -561,5 +583,16 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
 
 export const ApprovalsView: React.FC<ApprovalsViewProps> = ({ approvals, onRefresh }) => {
   const permissions = usePermissions();
-  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={permissions.canApproveTool} />;
+  const { whoami } = useAuth();
+  const canDecideFor = (a: ApprovalItem): boolean => {
+    if (isChangeApproval(a)) {
+      return Boolean(
+        permissions.canDeploy ||
+          whoami?.privileges?.fleet?.includes('agents.roles.assign') ||
+          whoami?.privileges?.agents?.[a.agentId]?.includes('agents.roles.assign'),
+      );
+    }
+    return permissions.canApproveTool;
+  };
+  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={permissions.canApproveTool} canDecideFor={canDecideFor} />;
 };

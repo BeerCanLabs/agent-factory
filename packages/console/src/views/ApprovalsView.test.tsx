@@ -249,3 +249,24 @@ it('#520: an empty queue keeps the egress empty state', () => {
   assert.match(markup, /Posts and other actions an agent takes in your name/);
   assert.match(markup, new RegExp(EGRESS_PAGE_INTRO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
 });
+
+it('#784: renders privacy change requests in ApprovalsView without claiming tool call pause', () => {
+  const privacyChange = {
+    approvalId: 'chg-privacy-1',
+    agentId: 'donna',
+    runId: 'r-priv',
+    route: 'config',
+    tool: 'change:privacy-unprotect',
+    argsSha256: '',
+    state: 'pending',
+    requestedAt,
+    kind: 'change',
+    expiresAt: '2026-12-31T00:00:00.000Z',
+    change: { type: 'privacy-unprotect', source: 'gmail:church@example.org' },
+  } as ApprovalItem;
+  const markup = html(<ApprovalsPanel approvals={[privacyChange]} onRefresh={() => {}} canDecide />);
+  assert.match(markup, /Unprotect source gmail:church@example\.org/);
+  assert.match(markup, /gmail:church@example\.org/);
+  assert.match(markup, /Does not pause the run/i);
+  assert.equal(markup.includes('Tool call'), false);
+});

@@ -1,17 +1,17 @@
-import type { BuildSkill, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
-import { buildAgentImage, buildSkillsImage } from './codebuild.js';
-import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
-import { deregisterAgentTaskDefinitions, registerAgentTaskDefinition } from './ecs.js';
+import type { BuildOptions, BuildSkill, DeployProvider, PurgeComputeResult, SourceRef } from '../runtime.js';
+import { buildAgentImage, buildSkillsImage, readAgentBuild } from './codebuild.js';
+import { deleteAgentRoles, listAgentTaskRoleIds, provisionAgentRoles, readAgentTaskRole, reconcileAgentTaskRole, retireAgentTaskRole } from './iam.js';
+import { deregisterAgentTaskDefinitions, readAgentRunLogs, registerAgentTaskDefinition } from './ecs.js';
 import { deleteAgentEcrImages } from './ecr.js';
 
 export function awsDeployProvider(): DeployProvider {
   return {
-    async buildImage(agentId: string, source: SourceRef, skills?: BuildSkill[]): Promise<string> {
-      return buildAgentImage(agentId, source, { skills });
+    async buildImage(agentId: string, source: SourceRef, skills?: BuildSkill[], opts?: BuildOptions): Promise<string> {
+      return buildAgentImage(agentId, source, { skills, onBuild: opts?.onBuild });
     },
 
-    async buildSkillsImage(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[]): Promise<string> {
-      return buildSkillsImage(agentId, base, skills);
+    async buildSkillsImage(agentId: string, base: { image: string; commit: string }, skills: BuildSkill[], opts?: BuildOptions): Promise<string> {
+      return buildSkillsImage(agentId, base, skills, { onBuild: opts?.onBuild });
     },
 
     async provisionIdentity(agentId: string, secrets: string[], opts?: { memoryPrefix?: string }): Promise<{ identity: string; executionIdentity?: string }> {
@@ -19,6 +19,7 @@ export function awsDeployProvider(): DeployProvider {
       return { identity: taskRoleArn, executionIdentity: executionRoleArn };
     },
 
+    readIdentity: (agentId: string, opts?: { memoryPrefix?: string }) => readAgentTaskRole(agentId, opts),
     reconcileIdentity: (agentId: string, opts: { memoryPrefix?: string; narrow?: boolean }) => reconcileAgentTaskRole(agentId, opts),
     listIdentities: listAgentTaskRoleIds,
     retireIdentity: retireAgentTaskRole,
@@ -38,6 +39,14 @@ export function awsDeployProvider(): DeployProvider {
       launchEnv?: Record<string, string>,
     ): Promise<void> {
       await registerAgentTaskDefinition(agentId, imageUri, secrets, identity, executionIdentity ?? identity, memoryPrefix ?? agentId, launchEnv);
+    },
+
+    readRunLogs(agentId, taskHandle, opts) {
+      return readAgentRunLogs(agentId, taskHandle, opts);
+    },
+
+    readBuild(agentId, buildId, opts) {
+      return readAgentBuild(agentId, buildId, opts);
     },
 
     async purgeCompute(agentId: string): Promise<PurgeComputeResult> {

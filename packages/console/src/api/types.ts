@@ -114,6 +114,11 @@ export interface DecisionHold {
  * or a decision hold (GAP-259). `capUsd` is set once a decision hold was approved with a cap; `cap_usd` is the
  * same amount on a hold read, or null while it is still pending.
  */
+export type ChangeRequestCopy =
+  | { type: 'role-assignment'; provider: string; identity: string; roles: string[] }
+  | { type: 'privacy-unprotect'; source: string }
+  | { type: 'privacy-share'; role: string; categories: string[] };
+
 export interface ApprovalItem {
   approvalId: string;
   agentId: string;
@@ -121,14 +126,16 @@ export interface ApprovalItem {
   route: string;
   tool: string;
   argsSha256: string;
-  state: 'pending' | 'approved' | 'rejected' | 'consumed';
+  state: 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired';
   requestedAt: string;
+  expiresAt?: string;
   kind?: 'held' | 'decision' | 'change';
   /** `decision`: what the agent asked, as `GET /api/v1/approvals` returns it. */
   hold?: DecisionHold;
   capUsd?: number;
   cap_usd?: number | null;
   request?: HeldRequestCopy;
+  change?: ChangeRequestCopy;
   decidedBy?: string;
   decidedAt?: string;
   notes?: string;
@@ -795,4 +802,24 @@ export interface SubscriptionSpendReport {
       month: SubscriptionAgentWindow;
     }
   >;
+}
+
+/** #781 / #782: unread console DM totals for the signed-in caller (`GET /api/v1/me/unread`). */
+export interface UnreadDmsSummary {
+  total: number;
+  byAgent: Record<string, number>;
+}
+
+/** #781 / #782: a reply or unprompted DM in `GET /api/v1/agents/:id/replies`. */
+export interface ConsoleReplyItem {
+  seq: number;
+  turnId?: string;
+  runId: string;
+  content: string;
+  footnote?: string;
+  at: string;
+  kind?: 'reply' | 'dm';
+  unprompted?: boolean;
+  unread?: boolean;
+  conversationId?: string;
 }

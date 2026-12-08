@@ -25,13 +25,15 @@ function signWith(key: Key, t: NostrEventTemplate): NostrEvent {
   return { ...base, id, sig: bytesToHex(schnorr.sign(Buffer.from(id, 'hex'), key.sk)) };
 }
 
-async function mockRelay(opts: { rejectReason?: string } = {}) {
+async function mockRelay(opts: { rejectReason?: string; rejectDmOpen?: string; rejectDmKind9?: string } = {}) {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
   await new Promise<void>((r) => wss.on('listening', r));
   const port = (wss.address() as { port: number }).port;
   const url = `ws://127.0.0.1:${port}/`;
   const published: NostrEvent[] = [];
   const authed = new Set<string>();
+  const dmChannels = new Map<string, string>();
+  let dmSeq = 0;
   wss.on('connection', (s) => {
     const mine = new Set<string>();
     s.send(JSON.stringify(['AUTH', 'egress-chal']));
@@ -51,8 +53,33 @@ async function mockRelay(opts: { rejectReason?: string } = {}) {
           s.send(JSON.stringify(['OK', ev.id, false, 'auth-required: authenticate first']));
           return;
         }
+        if (ev.kind === 41010) {
+          if (opts.rejectDmOpen) {
+            s.send(JSON.stringify(['OK', ev.id, false, opts.rejectDmOpen]));
+            return;
+          }
+          const peer = ev.tags.find((t) => t[0] === 'p')?.[1] ?? '';
+          if (!verifyNostrEvent(ev) || !/^[0-9a-f]{64}$/.test(peer)) {
+            s.send(JSON.stringify(['OK', ev.id, false, 'invalid dm open event']));
+            return;
+          }
+          published.push(ev);
+          const pairKey = [ev.pubkey, peer].sort().join(':');
+          let channelId = dmChannels.get(pairKey);
+          const created = !channelId;
+          if (!channelId) {
+            channelId = `dm-${++dmSeq}`;
+            dmChannels.set(pairKey, channelId);
+          }
+          s.send(JSON.stringify(['OK', ev.id, true, `response:${JSON.stringify({ channel_id: channelId, created })}`]));
+          return;
+        }
         if (opts.rejectReason) {
           s.send(JSON.stringify(['OK', ev.id, false, opts.rejectReason]));
+          return;
+        }
+        if (opts.rejectDmKind9 && ev.tags.some((t) => t[0] === 'h' && String(t[1]).startsWith('dm-'))) {
+          s.send(JSON.stringify(['OK', ev.id, false, opts.rejectDmKind9]));
           return;
         }
         if (verifyNostrEvent(ev)) published.push(ev);
@@ -100,13 +127,33 @@ describe('gatekeeper-egress kind: buzz route (TSK-388)', { concurrency: false },
     while (cleanups.length) await cleanups.pop()!();
   });
 
-  async function setup(opts: { policyRoutes?: string[]; rejectReason?: string; allowHttpSystems?: boolean; maxA2aHops?: number; omitExchange?: boolean } = {}) {
-    const relay = await mockRelay({ rejectReason: opts.rejectReason });
+  async function setup(
+    opts: {
+      policyRoutes?: string[];
+      rejectReason?: string;
+      rejectDmOpen?: string;
+      rejectDmKind9?: string;
+      allowHttpSystems?: boolean;
+      maxA2aHops?: number;
+      omitExchange?: boolean;
+      linkedByActor?: Record<string, string | undefined>;
+    } = {},
+  ) {
+    const relay = await mockRelay({
+      rejectReason: opts.rejectReason,
+      rejectDmOpen: opts.rejectDmOpen,
+      rejectDmKind9: opts.rejectDmKind9,
+    });
     cleanups.push(() => relay.close());
     const echoKey = newKey();
     const otherKey = newKey();
+    const aliceKey = newKey();
     const hosted: Record<string, Key> = { 'echo-1': echoKey };
     const ledger: Array<Record<string, unknown>> = [];
+    const dmTargetCalls: Array<{ runId: string; to?: string }> = [];
+    const linkedByActor: Record<string, string | undefined> = opts.linkedByActor ?? {
+      'user:alice': aliceKey.pk,
+    };
 
     let currentAgent = 'echo-1';
     const ctxFor = (agentId: string): RunContext => ({
@@ -127,6 +174,16 @@ describe('gatekeeper-egress kind: buzz route (TSK-388)', { concurrency: false },
       },
       async consumeApproval() {
         return false;
+      },
+      async buzzDmTarget({ runId, to }) {
+        dmTargetCalls.push({ runId, ...(to ? { to } : {}) });
+        const actor = to ?? 'user:alice';
+        if (actor !== 'user:alice' && actor !== 'user:owner') {
+          return { ok: false, status: 403, error: 'recipient_not_allowed' };
+        }
+        const pk = linkedByActor[actor];
+        if (!pk) return { ok: false, status: 400, error: 'buzz_not_linked' };
+        return { ok: true, actor, pubkey: pk, npub: buzzNpub(pk) };
       },
       async ledger(ev) {
         ledger.push(ev);
@@ -162,7 +219,7 @@ describe('gatekeeper-egress kind: buzz route (TSK-388)', { concurrency: false },
     const port = (server.address() as { port: number }).port;
     const token = await tokens.mint({ runId: `run-${currentAgent}`, agentId: currentAgent });
     const unboundToken = await tokens.mint({ runId: 'run-self-held', agentId: 'self-held' });
-    return { relay, echoKey, otherKey, ledger, port, token, unboundToken };
+    return { relay, echoKey, otherKey, aliceKey, ledger, dmTargetCalls, port, token, unboundToken };
   }
 
   it('signs NIP-42 AUTH + kind:9 with A2A tag via buzzExchange, publishes to relay, and writes metadata-only E3 ledger row', async () => {
@@ -312,5 +369,128 @@ describe('gatekeeper-egress kind: buzz route (TSK-388)', { concurrency: false },
     const ev = rig.relay.published[0];
     assert.ok(ev.tags.some((t) => t[0] === 'e' && t[1] === rootId && t[3] === 'root'));
     assert.ok(ev.tags.some((t) => t[0] === 'e' && t[1] === parentId && t[3] === 'reply'));
+  });
+
+  it('#777 AC1/AC2: first /buzz/dm creates kind:41010 channel, signs kind:9 by Keymaster, ledgers EGRESS_BUZZ_PUBLISH with no content, and second DM reuses channel', async () => {
+    const rig = await setup();
+
+    const first = await call(rig.port, '/buzz/dm', {
+      token: rig.token,
+      body: { content: 'SECRET-DM-BODY first hello' },
+    });
+    assert.equal(first.status, 200, first.text);
+    const firstBody = first.json();
+    assert.equal(firstBody.ok, true);
+    assert.equal(firstBody.delivered, 'buzz');
+    assert.equal(firstBody.created, true);
+    assert.equal(firstBody.channelId, 'dm-1');
+    assert.equal(firstBody.pubkey, rig.echoKey.pk);
+    assert.equal(firstBody.recipientPubkey, rig.aliceKey.pk);
+
+    assert.equal(rig.relay.published.length, 2);
+    const openEv = rig.relay.published[0];
+    assert.equal(openEv.kind, 41010);
+    assert.equal(openEv.pubkey, rig.echoKey.pk);
+    assert.equal(openEv.content, '');
+    assert.equal(openEv.tags.find((t) => t[0] === 'p')?.[1], rig.aliceKey.pk);
+    assert.equal(verifyNostrEvent(openEv), true);
+
+    const msg1 = rig.relay.published[1];
+    assert.equal(msg1.kind, 9);
+    assert.equal(msg1.pubkey, rig.echoKey.pk);
+    assert.equal(msg1.content, 'SECRET-DM-BODY first hello');
+    assert.deepEqual(msg1.tags, [
+      ['h', 'dm-1'],
+      ['p', rig.aliceKey.pk],
+      ['a2a', 'v1', 'agent', '1'],
+    ]);
+
+    const second = await call(rig.port, '/buzz/dm', {
+      token: rig.token,
+      body: { content: 'second dm reuses channel' },
+    });
+    assert.equal(second.status, 200, second.text);
+    assert.equal(second.json().channelId, 'dm-1');
+    assert.equal(second.json().created, false);
+    // Only one more event published (kind:9; no second kind:41010)
+    assert.equal(rig.relay.published.length, 3);
+    assert.equal(rig.relay.published[2].kind, 9);
+    assert.equal(rig.relay.published[2].tags.find((t) => t[0] === 'h')?.[1], 'dm-1');
+
+    const pubRows = rig.ledger.filter((e) => e.action === 'EGRESS_BUZZ_PUBLISH');
+    assert.equal(pubRows.length, 2);
+    assert.match(String(pubRows[0].payloadSha256), /^[0-9a-f]{64}$/);
+    const serialized = JSON.stringify(rig.ledger);
+    assert.ok(!serialized.includes('SECRET-DM-BODY'));
+    assert.ok(!serialized.includes('second dm reuses channel'));
+    assert.ok(!serialized.includes(bytesToHex(rig.echoKey.sk)));
+  });
+
+  it('#777 AC4: reports buzz_not_linked and buzz_dm_failed clearly with nothing published to any group', async () => {
+    const unlinked = await setup({ linkedByActor: {} });
+    const resUnlinked = await call(unlinked.port, '/buzz/dm', {
+      token: unlinked.token,
+      body: { content: 'hi?' },
+    });
+    assert.equal(resUnlinked.status, 400);
+    assert.equal(resUnlinked.json().error, 'buzz_not_linked');
+    assert.equal(unlinked.relay.published.length, 0);
+
+    const openRefused = await setup({ rejectDmOpen: 'dm_create_denied' });
+    const resOpenRefused = await call(openRefused.port, '/buzz/dm', {
+      token: openRefused.token,
+      body: { content: 'SECRET-FAIL-BODY' },
+    });
+    assert.equal(resOpenRefused.status, 502);
+    assert.equal(resOpenRefused.json().error, 'buzz_dm_failed');
+    assert.equal(resOpenRefused.json().reason, 'relay_rejected');
+    assert.equal(openRefused.relay.published.length, 0);
+    assert.ok(!JSON.stringify(openRefused.ledger).includes('SECRET-FAIL-BODY'));
+
+    const msgRefused = await setup({ rejectDmKind9: 'dm_post_denied' });
+    const resMsgRefused = await call(msgRefused.port, '/buzz/dm', {
+      token: msgRefused.token,
+      body: { content: 'SECRET-FAIL-9' },
+    });
+    assert.equal(resMsgRefused.status, 502);
+    assert.equal(resMsgRefused.json().error, 'buzz_dm_failed');
+    assert.ok(!msgRefused.relay.published.some((e) => e.kind === 9));
+    assert.ok(msgRefused.ledger.some((e) => e.action === 'EGRESS_BUZZ_REJECTED'));
+  });
+
+  it('#777 AC5 / E7 / S1: refuses wrong recipient, raw pubkeys/npubs/channelIds, unbound agents, and ungranted policy routes', async () => {
+    const rig = await setup();
+
+    const wrong = await call(rig.port, '/buzz/dm', {
+      token: rig.token,
+      body: { content: 'no', to: 'user:mallory' },
+    });
+    assert.equal(wrong.status, 403);
+    assert.equal(wrong.json().error, 'recipient_not_allowed');
+
+    for (const badBody of [
+      { content: 'no', to: rig.aliceKey.pk },
+      { content: 'no', to: buzzNpub(rig.aliceKey.pk) },
+      { content: 'no', pubkey: rig.aliceKey.pk },
+      { content: 'no', npub: buzzNpub(rig.aliceKey.pk) },
+      { content: 'no', channelId: 'dm-1' },
+      { content: 'no', groupId: 'room-ops' },
+    ]) {
+      const beforeTargetCalls = rig.dmTargetCalls.length;
+      const spoof = await call(rig.port, '/buzz/dm', { token: rig.token, body: badBody });
+      assert.equal(spoof.status, 403, JSON.stringify(badBody));
+      assert.equal(spoof.json().error, 'recipient_not_allowed');
+      assert.equal(rig.dmTargetCalls.length, beforeTargetCalls);
+    }
+    assert.equal(rig.relay.published.length, 0);
+
+    const unbound = await call(rig.port, '/buzz/dm', { token: rig.unboundToken, body: { content: 'hi' } });
+    assert.equal(unbound.status, 412);
+    assert.equal(unbound.json().error, 'buzz_identity_unbound');
+
+    const noRoute = await setup({ policyRoutes: [] });
+    const denied = await call(noRoute.port, '/buzz/dm', { token: noRoute.token, body: { content: 'hi' } });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.json().error, 'route_not_allowed');
   });
 });

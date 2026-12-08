@@ -117,6 +117,41 @@ export function isDecisionHold(a: ApprovalItem | undefined | null): a is Approva
   return a?.kind === 'decision';
 }
 
+export function isChangeApproval(a: ApprovalItem | undefined | null): a is ApprovalItem & { kind: 'change' } {
+  return a?.kind === 'change';
+}
+
+export function changeSummary(a: ApprovalItem): { heading: string; detail: string; expiresAt?: string } | null {
+  if (!isChangeApproval(a)) return null;
+  const c = a.change;
+  if (!c) {
+    return {
+      heading: a.tool || 'Configuration change',
+      detail: 'Only an owner of this agent or a fleet admin can view and decide this change.',
+      expiresAt: a.expiresAt,
+    };
+  }
+  if (c.type === 'privacy-unprotect') {
+    return {
+      heading: `Unprotect source ${c.source}`,
+      detail: `Allows ${a.agentId} to use ${c.source} without group-protection restrictions once approved.`,
+      expiresAt: a.expiresAt,
+    };
+  }
+  if (c.type === 'privacy-share') {
+    return {
+      heading: `Share ${c.categories.join(', ')} with ${c.role}`,
+      detail: `Allows ${a.agentId} to share ${c.categories.join(', ')} in complete rooms where every participant holds ${c.role} (or is owner).`,
+      expiresAt: a.expiresAt,
+    };
+  }
+  return {
+    heading: `Assign roles to ${c.provider}:${c.identity}`,
+    detail: c.roles.length ? `Set agent roles to: ${c.roles.join(', ')}.` : 'Remove agent roles for this person.',
+    expiresAt: a.expiresAt,
+  };
+}
+
 /** Approve stays off while a requiresCap hold has no usable cap. Reject is never blocked by this. */
 export function approveBlocked(a: ApprovalItem, capText: string): boolean {
   if (!isDecisionHold(a) || !a.hold?.requiresCap) return false;
@@ -150,6 +185,9 @@ export function revisionLines(budget: BudgetView): string[] {
 
 /** Confirm-dialog body. Decision holds never say the run is paused or that an egress request will be sent. */
 export function approveConfirm(a: ApprovalItem, opts: { capUsd?: number; linkedIn?: boolean } = {}): string {
+  if (isChangeApproval(a)) {
+    return `This does not pause the run. Approving applies this change to ${a.agentId}.`;
+  }
   if (isDecisionHold(a)) {
     const cap = opts.capUsd !== undefined ? ` with a cap of ${formatUsd(opts.capUsd)}` : '';
     return `The run is not paused. Approving records this decision${cap}. Nothing is sent.`;
@@ -161,6 +199,9 @@ export function approveConfirm(a: ApprovalItem, opts: { capUsd?: number; linkedI
 }
 
 export function rejectConfirm(a: ApprovalItem, notes: string): string {
+  if (isChangeApproval(a)) {
+    return `Rejecting changes nothing on ${a.agentId}.${notes.trim() ? ' Your notes are saved with the decision.' : ''}`;
+  }
   if (isDecisionHold(a)) return `Nothing is sent. ${a.agentId} is told it was rejected${notes.trim() ? ', with your notes' : ''}.`;
   if (notes.trim()) return `Nothing is sent. ${a.agentId} gets your notes and can submit a revised version for you to review.`;
   return `Nothing is sent, and ${a.agentId} is told it was rejected.`;
@@ -389,6 +430,10 @@ export function approvalLabel(a: ApprovalItem): string {
   if (a.request?.preview === 'linkedin-post') return 'LinkedIn post';
   if (a.kind === 'held') return `${a.request?.method ?? ''} ${a.route}`;
   if (a.kind === 'decision') return a.hold?.title?.trim() || a.tool;
+  if (a.kind === 'change') {
+    const summary = changeSummary(a);
+    if (summary) return summary.heading;
+  }
   return a.tool;
 }
 

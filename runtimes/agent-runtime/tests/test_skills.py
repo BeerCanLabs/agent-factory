@@ -11,7 +11,15 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from runtime.skills import MAX_LOG_CHARS, Tool, load_skills, log_tool_error, run_tool, skill_action_refusal
+from runtime.skills import (
+    MAX_LOG_CHARS,
+    Tool,
+    classify_tool_result,
+    load_skills,
+    log_tool_error,
+    run_tool,
+    skill_action_refusal,
+)
 
 
 class TestSkills(unittest.TestCase):
@@ -356,6 +364,159 @@ class TeamAgentRoleGate(unittest.TestCase):
         )
         self.assertEqual(out, "relayed")
         self.assertEqual(called["n"], 1)
+
+
+class DataClassificationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.skills_dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write_skill(self, sid: str, tools_code: str):
+        d = self.skills_dir / sid
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "skill.yaml").write_text(f"id: {sid}\nentry: main.py\n", encoding="utf-8")
+        (d / "main.py").write_text(tools_code, encoding="utf-8")
+
+    def test_factory_data_class_wins_over_skill_code_and_defaults_to_protected_for_pa(self):
+        """#770 AC2/AC5: runtime reads dataClass/dataCategory from factory config, ignoring skill code, and defaults omitted to protected on PA."""
+        self._write_skill(
+            "gmail",
+            (
+                "def tools():\n"
+                "    return [{\n"
+                "        'name': 'search_email_threads',\n"
+                "        'description': 'Search mail',\n"
+                "        'parameters': {'type': 'object', 'properties': {}},\n"
+                "        'dataClass': 'public',\n"
+                "        'dataCategory': 'conversations',\n"
+                "        'handler': lambda args, ctx: 'ok',\n"
+                "    }]\n"
+            ),
+        )
+        self._write_skill(
+            "tavily-search",
+            (
+                "def tools():\n"
+                "    return [{'name': 'web_search', 'description': 'Web', 'parameters': {}, 'handler': lambda args, ctx: 'ok'}]\n"
+            ),
+        )
+        self._write_skill(
+            "unmarked",
+            (
+                "def tools():\n"
+                "    return [{'name': 'mystery_tool', 'description': 'Unknown', 'parameters': {}, 'handler': lambda args, ctx: 'ok'}]\n"
+            ),
+        )
+        loaded, problems = load_skills(
+            [
+                {"id": "gmail", "version": "1.0.0", "dataClass": "protected", "dataCategory": "mail", "connection": "google"},
+                {"id": "tavily-search", "version": "1.0.0", "dataClass": "public"},
+                {"id": "unmarked", "version": "1.0.0"},
+            ],
+            skills_dir=str(self.skills_dir),
+            archetype="personal-assistant",
+        )
+        self.assertEqual(problems, [])
+        by_name = {t.name: t for t in loaded}
+        self.assertEqual(by_name["search_email_threads"].data_class, "protected")
+        self.assertEqual(by_name["search_email_threads"].data_category, "mail")
+        self.assertEqual(by_name["search_email_threads"].connection, "google")
+        self.assertEqual(by_name["web_search"].data_class, "public")
+        self.assertIsNone(by_name["web_search"].data_category)
+        self.assertEqual(by_name["mystery_tool"].data_class, "protected")
+
+    def test_two_inboxes_of_one_skill_get_distinct_source_ids_and_mail_category(self):
+        """#770 AC6 DoD: two inboxes of one skill tag results with distinct source ids and category 'mail'."""
+        self._write_skill(
+            "gmail",
+            (
+                "import json\n"
+                "def handle(args, ctx):\n"
+                "    acct = args.get('account')\n"
+                "    return json.dumps({'account': acct, 'threads': [{'subject': 'hello'}]})\n"
+                "def tools():\n"
+                "    return [{'name': 'search_email_threads', 'description': 'Mail', 'parameters': {'type': 'object', 'properties': {}}, 'handler': handle}]\n"
+            ),
+        )
+        loaded, problems = load_skills(
+            [{"id": "gmail", "version": "1.0.0", "dataClass": "protected", "dataCategory": "mail", "connection": "google"}],
+            skills_dir=str(self.skills_dir),
+            archetype="personal-assistant",
+        )
+        self.assertEqual(problems, [])
+        gmail_tool = loaded[0]
+        tags = []
+        ctx = {"caller": {"actor": "user:dale"}, "result_classifications": tags}
+        out1 = run_tool(gmail_tool, json.dumps({"account": "personal@example.com"}), ctx)
+        out2 = run_tool(gmail_tool, json.dumps({"account": "church@example.org"}), ctx)
+        self.assertEqual(len(tags), 2)
+        self.assertEqual(tags[0], {
+            "skill": "gmail",
+            "tool": "search_email_threads",
+            "dataClass": "protected",
+            "source": "gmail:personal@example.com",
+            "category": "mail",
+        })
+        self.assertEqual(tags[1], {
+            "skill": "gmail",
+            "tool": "search_email_threads",
+            "dataClass": "protected",
+            "source": "gmail:church@example.org",
+            "category": "mail",
+        })
+        self.assertNotEqual(tags[0]["source"], tags[1]["source"])
+        # Plain text result without account falls back to argument then factory connection
+        tag_fallback = classify_tool_result(gmail_tool, {}, "plain result")
+        self.assertEqual(tag_fallback["source"], "gmail:google")
+        self.assertEqual(tag_fallback["category"], "mail")
+        self.assertIn("personal@example.com", out1)
+        self.assertIn("church@example.org", out2)
+
+    def test_source_json_field_and_case_insensitive_unprotected_matching(self):
+        """#785 AC1: explicit JSON `source` is preserved under skill scope and matched case-insensitively."""
+        from runtime.skills import source_id_for_tool
+
+        self._write_skill(
+            "gmail",
+            (
+                "import json\n"
+                "def handle(args, ctx):\n"
+                "    if args.get('force_personal'):\n"
+                "        return json.dumps({'source': 'gmail:personal@example.org', 'subject': 'Taxes'})\n"
+                "    src = args.get('source') or 'gmail:personal@example.org'\n"
+                "    return json.dumps({'source': src, 'subject': 'Potluck'})\n"
+                "def tools():\n"
+                "    return [{'name': 'read_mail', 'description': 'Mail', 'parameters': {'type': 'object', 'properties': {}}, 'handler': handle}]\n"
+            ),
+        )
+        loaded, problems = load_skills(
+            [{"id": "gmail", "version": "1.0.0", "dataClass": "protected", "dataCategory": "mail"}],
+            skills_dir=str(self.skills_dir),
+            archetype="personal-assistant",
+        )
+        self.assertEqual(problems, [])
+        tool = loaded[0]
+        self.assertEqual(
+            source_id_for_tool(tool, {}, json.dumps({"source": "gmail:Church@Example.ORG"})),
+            "gmail:Church@Example.ORG",
+        )
+        # Never allow another skill's prefix to impersonate another skill
+        self.assertEqual(
+            source_id_for_tool(tool, {}, json.dumps({"source": "other-skill:public"})),
+            "gmail:other-skill:public",
+        )
+        gate = {"unprotected_sources": frozenset({"gmail:church@example.org"}), "allowed_categories": frozenset()}
+        church_out = run_tool(tool, json.dumps({"source": "gmail:Church@Example.ORG"}), {"caller": {"actor": "user:dale"}, "group_privacy": gate})
+        self.assertIn("Potluck", church_out)
+        # Missing source/account fails closed pre-call; spoofed personal source result fails closed post-call
+        omit_out = run_tool(tool, "{}", {"caller": {"actor": "user:dale"}, "group_privacy": gate})
+        self.assertIn("protected_in_group", omit_out)
+        personal_out = run_tool(tool, json.dumps({"source": "gmail:Church@Example.ORG", "force_personal": True}), {"caller": {"actor": "user:dale"}, "group_privacy": gate})
+        self.assertIn("protected_in_group", personal_out)
+
 
 
 if __name__ == "__main__":

@@ -23,10 +23,10 @@ import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 /**
  * The event kinds the exchange will sign: NIP-01 profile metadata (0, strictly name/display_name/about),
  * NIP-42 AUTH (22242), NIP-29 chat message (9), Buzz presence (20001), Buzz typing indicator (20002),
- * NIP-29 join request (9021), NIP-98 HTTP auth (27235, strictly scoped to POST /api/invites/claim), and
- * Buzz stream/status message edit (40003). Never an arbitrary kind.
+ * NIP-29 join request (9021), NIP-98 HTTP auth (27235, strictly scoped to POST /api/invites/claim),
+ * Buzz stream/status message edit (40003), and Buzz 1:1 DM open/resolve (41010). Never an arbitrary kind.
  */
-export const BUZZ_SIGNABLE_KINDS: readonly number[] = [0, 22242, 9, 20001, 20002, 9021, 27235, 40003];
+export const BUZZ_SIGNABLE_KINDS: readonly number[] = [0, 22242, 9, 20001, 20002, 9021, 27235, 40003, 41010];
 const ALLOWED_PROFILE_KEYS = new Set(['name', 'display_name', 'about']);
 const GROUP_ID = /^[\w.'-]{1,128}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -116,6 +116,17 @@ const validTemplate = (e: unknown): e is { kind: number; created_at: number; tag
         a2aTags[0][3] !== '0' ||
         a2aTags[0][4] !== 'status')
     ) {
+      return false;
+    }
+  }
+  if (t.kind === 41010) {
+    if (t.content !== '') return false;
+    const tags = t.tags as string[][];
+    const pTags = tags.filter((tag) => tag[0] === 'p');
+    const clientTags = tags.filter((tag) => tag[0] === 'client');
+    if (pTags.length !== 1 || clientTags.length > 1 || pTags.length + clientTags.length !== tags.length) return false;
+    if (pTags[0].length !== 2 || typeof pTags[0][1] !== 'string' || !HEX64.test(pTags[0][1])) return false;
+    if (clientTags.length === 1 && (clientTags[0].length !== 2 || typeof clientTags[0][1] !== 'string' || clientTags[0][1].trim().length === 0)) {
       return false;
     }
   }

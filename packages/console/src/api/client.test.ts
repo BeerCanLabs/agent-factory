@@ -305,3 +305,37 @@ it('S9: a stale grants header asks the console to reload whoami', async () => {
     else delete (globalThis as { window?: unknown }).window;
   }
 });
+
+it('#782: factoryApi.unread and factoryApi.replies use /me/unread and /agents/:id/replies', async () => {
+  const urls: string[] = [];
+  const previousFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (url: string) => {
+      urls.push(String(url));
+      if (String(url) === '/api/v1/me/unread') {
+        return new Response(JSON.stringify({ total: 2, byAgent: { donna: 2 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          replies: [
+            { seq: 10, runId: 'run-1', content: 'Private follow-up', at: '2026-12-07T00:00:00Z', kind: 'dm', unprompted: true, unread: false },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const unread = await factoryApi.unread();
+    assert.deepEqual(unread, { total: 2, byAgent: { donna: 2 } });
+    const feed = await factoryApi.replies('donna', 5);
+    assert.equal(feed.replies.length, 1);
+    assert.equal(feed.replies[0].kind, 'dm');
+    assert.equal(feed.replies[0].unprompted, true);
+    assert.deepEqual(urls, ['/api/v1/me/unread', '/api/v1/agents/donna/replies?after=5']);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
