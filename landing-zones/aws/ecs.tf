@@ -208,7 +208,7 @@ resource "aws_ecs_service" "control_plane" {
   service_registries {
     registry_arn = aws_service_discovery_service.svc["control-plane"].arn
   }
-  depends_on = [aws_lb_listener.https, aws_efs_mount_target.ledger]
+  depends_on = [aws_lb_listener.https, aws_efs_mount_target.ledger, aws_route_table_association.service]
 }
 
 # ---- gatekeeper-egress: the only route out for agents --------------------------------------------------
@@ -287,6 +287,8 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   service_registries {
     registry_arn = aws_service_discovery_service.svc["gatekeeper-egress"].arn
   }
+  # Safe cutover: new tasks (no public IP) start only after the service subnets route through the egress point.
+  depends_on = [aws_route_table_association.service]
 }
 
 # ---- gatekeeper-ingress ---------------------------------------------------------------------------------
@@ -355,6 +357,8 @@ resource "aws_ecs_service" "gatekeeper_ingress" {
   service_registries {
     registry_arn = aws_service_discovery_service.svc["gatekeeper-ingress"].arn
   }
+  # Safe cutover: new tasks (no public IP) start only after the service subnets route through the egress point.
+  depends_on = [aws_route_table_association.service]
 }
 
 # ---- garrison: 3D command & control gaming interface ------------------------
@@ -412,7 +416,7 @@ resource "aws_ecs_service" "garrison" {
   service_registries {
     registry_arn = aws_service_discovery_service.svc["garrison"].arn
   }
-  depends_on = [aws_lb_listener.https]
+  depends_on = [aws_lb_listener.https, aws_route_table_association.service]
 }
 
 # ---- agents: task definitions only; the control plane RunTasks them from zero -----------------
@@ -499,4 +503,6 @@ resource "aws_ecs_service" "console" {
     container_name   = "console"
     container_port   = 3000
   }
+  # Safe cutover: new tasks (no public IP) start only after the service subnets route through the egress point.
+  depends_on = [aws_route_table_association.service]
 }

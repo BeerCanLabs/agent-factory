@@ -46,7 +46,14 @@ locals {
   agent_images           = { for id, a in var.agents : id => a.image if a.image != "" }
   front_door_hosts       = distinct(compact(concat([var.auth_hostname, var.api_hostname], var.extra_public_hostnames)))
   # The control plane rejects any other Host (internal names, IPs and localhost are always accepted).
-  allowed_hosts    = local.front_door_hosts
-  garrison_on      = var.enable_garrison && var.garrison_image != ""
-  garrison_enabled = local.garrison_on && var.garrison_hostname != ""
+  allowed_hosts = distinct(concat(local.front_door_hosts, var.control_plane_hostnames))
+  # Listener-rule priorities for the front door and the control-plane hosts: the next free ones from
+  # var.front_door_priority, never a reserved one (rules this landing zone does not manage) or a fixed one (20, 25).
+  managed_fixed_priorities = [20, 25]
+  free_rule_priorities = [for p in range(var.front_door_priority, var.front_door_priority + 60) : p
+  if !contains(concat(var.reserved_listener_priorities, local.managed_fixed_priorities), p)]
+  front_door_chunks    = chunklist(local.front_door_hosts, 5)
+  control_plane_chunks = chunklist(var.control_plane_hostnames, 5)
+  garrison_on          = var.enable_garrison && var.garrison_image != ""
+  garrison_enabled     = local.garrison_on && var.garrison_hostname != ""
 }

@@ -7,6 +7,9 @@ resource "aws_lb" "factory" {
   subnets                    = aws_subnet.edge[*].id
   drop_invalid_header_fields = true
   idle_timeout               = 300
+  # Safe cutover: the edge subnets reach the internet (their route table association exists) before the load balancer
+  # moves into them, so its nodes are never placed in a subnet without a route.
+  depends_on = [aws_route_table_association.edge]
 }
 
 # §6.12 A1: the load balancer accepts only the sources chosen by var.ingress_mode (443, and 80 which only redirects).
@@ -85,12 +88,23 @@ resource "aws_lb_listener" "https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
   certificate_arn   = var.certificate_arn
   # Private network: a host the deployment did not name gets a fixed 404, never a fall-through to the control plane.
-  default_action {
-    type = "fixed-response"
-    fixed_response {
-      content_type = "text/plain"
-      message_body = "not found"
-      status_code  = "404"
+  # unmatched_host_action = "control_plane" keeps an older deployment's fall-through while it cuts over.
+  dynamic "default_action" {
+    for_each = var.unmatched_host_action == "not_found" ? [1] : []
+    content {
+      type = "fixed-response"
+      fixed_response {
+        content_type = "text/plain"
+        message_body = "not found"
+        status_code  = "404"
+      }
+    }
+  }
+  dynamic "default_action" {
+    for_each = var.unmatched_host_action == "control_plane" ? [1] : []
+    content {
+      type             = "forward"
+      target_group_arn = aws_lb_target_group.control.arn
     }
   }
 }
@@ -99,9 +113,15 @@ resource "aws_lb_listener" "https" {
 # image they go to the console, which proxies /api/v1, /login, OAuth and /mcp to the control plane; without one,
 # straight to the control plane.
 resource "aws_lb_listener_rule" "front_door" {
-  for_each     = { for i, c in chunklist(local.front_door_hosts, 5) : tostring(i) => c }
+  for_each     = { for i, c in local.front_door_chunks : tostring(i) => c }
   listener_arn = aws_lb_listener.https.arn
-  priority     = 30 + tonumber(each.key)
+  priority     = local.free_rule_priorities[tonumber(each.key)]
+  lifecycle {
+    precondition {
+      condition     = length(local.free_rule_priorities) >= length(local.front_door_chunks) + length(local.control_plane_chunks)
+      error_message = "Not enough free listener-rule priorities from front_door_priority; raise it or shrink reserved_listener_priorities."
+    }
+  }
   action {
     type             = "forward"
     target_group_arn = var.console_image != "" ? aws_lb_target_group.console[0].arn : aws_lb_target_group.control.arn
@@ -184,5 +204,48 @@ resource "aws_lb_listener_rule" "api_hooks" {
     path_pattern {
       values = ["/api/v1/hooks/*", "/hooks/*"]
     }
+  }
+}
+
+# Opt-in hosts that go straight to the control plane (var.control_plane_hostnames), after the front-door rules.
+resource "aws_lb_listener_rule" "control_plane_hosts" {
+  for_each     = { for i, c in local.control_plane_chunks : tostring(i) => c }
+  listener_arn = aws_lb_listener.https.arn
+  priority     = local.free_rule_priorities[length(local.front_door_chunks) + tonumber(each.key)]
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.control.arn
+  }
+  condition {
+    host_header {
+      values = each.value
+    }
+  }
+}
+
+# ---- safe cutover from the older two-tier landing zone ----------------------------------------------------------
+# The older console_extra_hosts rule becomes the first front-door rule: one in-place update (hosts and priority), so
+# its hosts are never without a rule. Dropping a rule from the configuration would otherwise delete it in parallel with
+# creating its replacement, leaving its hosts on the default 404 for the gap.
+moved {
+  from = aws_lb_listener_rule.console_extra_hosts[0]
+  to   = aws_lb_listener_rule.front_door["0"]
+}
+
+# The older console_route (factory-dashboard, priority 10) and control_plane_dummy (priority 99) rules are left in
+# place, no longer managed, rather than deleted before the front door covers their hosts. They route to the same target
+# groups as before. Remove them by hand after the apply (STATEFUL_RESOURCES.md, "Cutover clean-up"), and list their
+# priorities in reserved_listener_priorities until then.
+removed {
+  from = aws_lb_listener_rule.console_route
+  lifecycle {
+    destroy = false
+  }
+}
+
+removed {
+  from = aws_lb_listener_rule.control_plane_dummy
+  lifecycle {
+    destroy = false
   }
 }
