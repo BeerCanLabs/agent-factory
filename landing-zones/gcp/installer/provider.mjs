@@ -189,6 +189,12 @@ export function mirrorImages(cfg) {
   }
 }
 
+// True when the platform Artifact Registry already exists (a re-run or upgrade), so images can be mirrored before any apply.
+export function platformRegistryExists(cfg) {
+  const env = cfg.environment ?? 'dev';
+  return ok('gcloud', ['artifacts', 'repositories', 'describe', `factory-${env}-platform`, `--location=${cfg.gcp.region ?? 'us-central1'}`, `--project=${cfg.gcp.project_id}`]);
+}
+
 export function terraform(cfg, action, moduleDir, yes = false) {
   const id = deploymentId(cfg);
   const work = join(homedir(), '.config', 'beercanlabs-factory', 'work', id);
@@ -208,12 +214,20 @@ export function terraform(cfg, action, moduleDir, yes = false) {
     // Guard the FULL plan before anything is applied, so a refused plan never leaves a half-applied bootstrap.
     guardedPlan();
     // Bootstrap only what the image mirror needs, then mirror release digests before the full plan.
+    // When the registry already exists, mirror first, so a failed mirror applies nothing at all.
+    const mirroredFirst = platformRegistryExists(cfg);
+    if (mirroredFirst) mirrorImages(cfg);
     const boot = join(work, 'gcp-bootstrap.tfplan');
     tf(['plan', '-input=false', `-var-file=${vars}`, '-target=google_project_service.apis', '-target=google_artifact_registry_repository.platform', `-out=${boot}`]);
     const bd = statefulDestroys(JSON.parse(tf(['show', '-json', boot], { capture: true }).stdout));
     if (bd.length) throw new Error(`Bootstrap plan would destroy stateful resources; refusing:\n  ${bd.join('\n  ')}`);
     tf(['apply', '-input=false', boot]);
-    mirrorImages(cfg);
+    try {
+      if (!mirroredFirst) mirrorImages(cfg);
+    } catch (e) {
+      // The bootstrap only enables APIs and creates the platform Artifact Registry; both are idempotent, and a re-run retries the mirror.
+      throw new Error(`Image mirror failed after the bootstrap (APIs and the platform Artifact Registry) was applied; nothing else was applied. Fix the cause and re-run apply to retry the mirror.\n  ${e.message}`);
+    }
   }
   // Re-plan after the bootstrap and image mirror (the guard runs again on the plan that is applied).
   guardedPlan();
