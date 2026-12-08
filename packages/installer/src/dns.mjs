@@ -142,6 +142,8 @@ export function desiredRecords({ provider, endpoints, lbDns, lbZoneId, validatio
   const out = [];
   for (const h of [endpoints.auth, endpoints.api]) {
     if (!lbDns) continue;
+    // A Route 53 ALIAS needs the load balancer's canonical hosted zone id; refuse instead of writing an invalid record.
+    if (provider === 'route53' && !lbZoneId) throw new Error(`Route 53 ALIAS for ${h} needs the load balancer's canonical hosted zone id (lbZoneId); none was given`);
     out.push(provider === 'route53' ? { name: h, type: 'ALIAS', content: lbDns, aliasZoneId: lbZoneId } : { name: h, type: 'CNAME', content: lbDns, ...(provider === 'cloudflare' ? { proxied: true } : {}) });
   }
   for (const v of validation) out.push({ name: v.name.replace(/\.$/, ''), type: 'CNAME', content: v.value.replace(/\.$/, ''), ...(provider === 'cloudflare' ? { proxied: false } : {}) });
