@@ -72,3 +72,12 @@ test('Cloudflare permission errors are reported plainly, and the token never app
   const cf = cloudflare('secret-token-value', { fetchImpl });
   await assert.rejects(cf.current('example.com', ['api.example.com']), (e) => /lacks DNS edit/.test(e.message) && !e.message.includes('secret-token-value'));
 });
+
+test('Route 53 ALIAS refuses a missing load balancer zone id and names the record', () => {
+  const endpoints = { auth: 'auth.example.com', api: 'api.example.com' };
+  assert.throws(() => desiredRecords({ provider: 'route53', endpoints, lbDns: 'lb-123.elb.amazonaws.com' }), /ALIAS for auth\.example\.com needs .*lbZoneId/);
+  const ok = desiredRecords({ provider: 'route53', endpoints, lbDns: 'lb-123.elb.amazonaws.com', lbZoneId: 'Z35SXDOTRQ7X7K' });
+  assert.deepEqual(ok.map((r) => r.aliasZoneId), ['Z35SXDOTRQ7X7K', 'Z35SXDOTRQ7X7K']);
+  // Other providers use CNAME and need no zone id.
+  assert.equal(desiredRecords({ provider: 'cloudflare', endpoints, lbDns: 'lb.example.net' }).length, 2);
+});
