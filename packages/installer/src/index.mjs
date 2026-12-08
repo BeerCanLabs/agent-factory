@@ -4,8 +4,9 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords, certificateNames, installerConsoleHost, decideServiceKeys, SERVICE_KEY_NAMES, serviceKeySecretName } from './config.mjs';
-import { createHash, randomBytes } from 'node:crypto';
+import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords, certificateNames, installerConsoleHost } from './config.mjs';
+import { ensureServiceKeys } from './service-keys.mjs';
+import { createHash } from 'node:crypto';
 import { whoami, ensureStateBucket, imagesFromRunning, syncToSsm, loadFromSsm, aws, awsEnv } from './aws.mjs';
 import { ensureTerraform, fetchModule, writeTfvars, init, plan, apply, teardownTargets, stripPreventDestroy, tfEnv, DATA_TYPES } from './terraform.mjs';
 import { verify } from './verify.mjs';
@@ -327,45 +328,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say(`images: ${r.copied.length} copied, ${r.skipped.length} already present.`);
   }
 
-  /**
-   * Gap 2: the gatekeepers' service keys. Decided once (config.mjs decideServiceKeys). On a fresh install the installer
-   * creates both secrets before the apply, with a value generated here and handed to the AWS CLI on stdin (never in
-   * argv, a log or Terraform state), and records their ARNs. An existing secret is never overwritten. Plan-only creates
-   * nothing; the plan uses stand-in ARNs for secrets that do not exist yet.
-   */
   function serviceKeysStep(rec, { apply }) {
     if (rec.cloud === 'gcp') return;
-    const env = awsEnv(rec);
-    const describe = (k) => {
-      const r = exec('aws', ['secretsmanager', 'describe-secret', '--secret-id', serviceKeySecretName(rec, k), '--output', 'json'], { env, allowFail: true });
-      if (r.code !== 0) {
-        if (/ResourceNotFoundException/.test(r.err || '')) return undefined;
-        throw new Error(`could not check ${serviceKeySecretName(rec, k)}: ${(r.err || '').trim().slice(-300)}`);
-      }
-      const d = JSON.parse(r.out || '{}');
-      if (d.DeletedDate) throw new Error(`${serviceKeySecretName(rec, k)} is scheduled for deletion; restore it (aws secretsmanager restore-secret) or wait for the deletion first`);
-      return d.ARN;
-    };
-    const found = Object.fromEntries(SERVICE_KEY_NAMES.map((k) => [k, describe(k)]));
-    const decided = !rec.aws.service_keys;
-    rec.aws.service_keys = decideServiceKeys(rec, { exists: Object.fromEntries(Object.entries(found).map(([k, a]) => [k, Boolean(a)])) });
-    if (rec.aws.service_keys !== 'installer') {
-      if (decided) say("  service keys: the gatekeepers' existing keys are looked up by name, unchanged.");
-      saveRecord(rec);
-      return;
-    }
-    rec.secrets ??= {};
-    for (const k of SERVICE_KEY_NAMES) {
-      let arn = found[k];
-      if (!arn && apply) {
-        const value = 'fk_' + randomBytes(32).toString('base64url');
-        const input = JSON.stringify({ Name: serviceKeySecretName(rec, k), SecretString: value, Description: `Agent Factory ${rec.deployment_id}: service:${k.toLowerCase().replace('_', '-')} machine key (created by the installer; the control plane stores only its hash)` });
-        arn = JSON.parse(exec('aws', ['secretsmanager', 'create-secret', '--cli-input-json', 'file:///dev/stdin', '--output', 'json'], { env, input }).out).ARN;
-        say(`  service keys: created ${serviceKeySecretName(rec, k)}`);
-      }
-      if (arn) rec.secrets[`FACTORY_KEY_${k}`] = arn;
-    }
-    if (!apply && SERVICE_KEY_NAMES.some((k) => !found[k])) say("  service keys: none exist yet (fresh install); an install creates both gatekeeper keys and the control plane registers them. This plan uses stand-in ARNs.");
+    ensureServiceKeys(rec, { apply, env: awsEnv(rec), say });
     saveRecord(rec);
   }
 
