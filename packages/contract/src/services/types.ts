@@ -286,6 +286,7 @@ export const PLATFORM_TOOL_PACKAGES: Record<string, PlatformRole> = {
   cli: 'operator-ui',
   conformance: 'conformance-suite',
   console: 'operator-ui',
+  installer: 'operator-ui',
   overworld: 'operator-ui',
   'release-feed': 'operator-ui',
 };
