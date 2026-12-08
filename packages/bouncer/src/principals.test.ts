@@ -685,4 +685,44 @@ describe('PrincipalStore & multi-email canonical principals (S1 #350)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('#778 stores, overwrites, reloads, and validates preferredDm on PrincipalRecord', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'principals-preferred-dm-'));
+    try {
+      let clock = 1_760_000_000_000;
+      const store = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir), { now: () => new Date((clock += 1000)) });
+      await store.create({ id: 'user:dale', displayName: 'Dale', emails: ['dale@example.com'], by: 'user:admin' });
+
+      const first = await store.setPreferredDm('user:dale', { surface: 'buzz', setVia: 'console' }, 'user:dale');
+      assert.equal(first.before, undefined);
+      assert.deepEqual(first.after, { surface: 'buzz', setAt: first.record.updatedAt, setVia: 'console' });
+      assert.deepEqual(store.get('user:dale')?.preferredDm, first.after);
+
+      const second = await store.setPreferredDm('user:dale', { surface: 'discord', setVia: 'buzz' }, 'user:dale');
+      assert.deepEqual(second.before, first.after);
+      assert.deepEqual(second.after, { surface: 'discord', setAt: second.record.updatedAt, setVia: 'buzz' });
+
+      const reopened = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir));
+      assert.deepEqual(reopened.get('user:dale')?.preferredDm, second.after);
+
+      await assert.rejects(
+        () => reopened.setPreferredDm('user:dale', { surface: 'bad surface!', setVia: 'console' }, 'user:dale'),
+        /preferredDm surface/,
+      );
+      await assert.rejects(
+        () => reopened.setPreferredDm('user:missing', { surface: 'buzz', setVia: 'console' }, 'user:dale'),
+        /not found/,
+      );
+
+      // Corrupt snapshot preferredDm fails closed on reload (R8).
+      const snap = JSON.parse(readFileSync(join(dir, `${second.record.version}.json`), 'utf8')) as VersionedSnapshot<PrincipalsDoc>;
+      (snap.data.principals[0] as any).preferredDm = { surface: 'buzz', setAt: 'not-a-date', setVia: 'console' };
+      snap.sha256 = snapshotSha256(snap.data);
+      writeFileSync(join(dir, `${second.record.version}.json`), JSON.stringify(snap));
+      writeFileSync(join(dir, 'current.json'), JSON.stringify({ version: second.record.version, sha256: snap.sha256 }));
+      await assert.rejects(() => PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(dir)), /invalid preferredDm/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

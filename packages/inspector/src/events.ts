@@ -186,10 +186,10 @@ export function pubsubSink(topic: string, options?: PubSubSinkOptions): BusSink 
   };
 }
 
-export function busSinkFromEnv(env: NodeJS.ProcessEnv = process.env): BusSink | undefined {
+export function busSinkFromEnv(env: NodeJS.ProcessEnv = process.env, cli?: AwsCli): BusSink | undefined {
   const spec = env.FACTORY_EVENT_BUS;
   if (!spec) return undefined;
-  if (spec.startsWith('eventbridge:')) return eventBridgeSink(spec.slice('eventbridge:'.length));
+  if (spec.startsWith('eventbridge:')) return eventBridgeSink(spec.slice('eventbridge:'.length), cli);
   if (spec.startsWith('pubsub:')) {
     return pubsubSink(spec.slice('pubsub:'.length), {
       projectId: env.FACTORY_GCP_PROJECT ?? env.FACTORY_SECRETS_GCP_PROJECT,

@@ -68,6 +68,8 @@ export {
   SKILL_ACTION_ID,
   SKILL_OWNER,
   SKILL_VISIBILITIES,
+  SKILL_DATA_CLASSES,
+  SKILL_DATA_CATEGORIES,
   SKILL_ACTION_METHODS,
   skillActionSchema,
   skillSmokeSchema,
@@ -75,10 +77,11 @@ export {
   skillRequiresSchema,
   skillCredentialSchema,
   skillActionHoldDefaults,
+  effectiveSkillDataClass,
   validateSkillManifest,
   skillDesignIssues,
 } from './skill.js';
-export type { SkillManifest, SkillSmoke, SkillRequires, SkillCredential, SkillAction, SkillVisibility, SkillIssue, SkillValidation, SkillDesignOptions } from './skill.js';
+export type { SkillManifest, SkillSmoke, SkillRequires, SkillCredential, SkillAction, SkillVisibility, SkillDataClass, SkillDataCategory, SkillIssue, SkillValidation, SkillDesignOptions } from './skill.js';
 
 export {
   SYSTEM_ID,
@@ -128,3 +131,4 @@ export * from './operations.js';
 export * from './topology.js';
 export * from './ecs-env-budget.js';
 export * from './buzz-a2a.js';
+export * from './surface-capabilities.js';

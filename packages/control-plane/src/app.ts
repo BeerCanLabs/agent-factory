@@ -40,6 +40,7 @@ import {
   rolesOf,
   skillIdsOf,
   skillRoutesOf,
+  memoryArchetypeOf,
   FULL_SHA,
   gitLsRemoteResolver,
   isBuiltinCartridge,
@@ -70,6 +71,7 @@ import {
   normalizeEmail,
   parseHoldRequest,
   requiredRoleForPrivilege,
+  resolveLinkAgentMembership,
   type Approval,
   type ApprovalStore,
   type AuthenticatedCaller,
@@ -112,12 +114,25 @@ import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type Su
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
+import {
+  applyApprovedPrivacyChange,
+  handlePrivacyRoutes,
+  isPrivacyChange,
+  ledgerPrivacyRejection,
+  sweepExpiredPrivacyChanges,
+  type PrivacySettingsStore,
+} from './privacy-settings.js';
 import { accessForRequester, accessForRun, hasDeniedRoute } from './access-enforcement.js';
+import { handleConfigImport } from './config-import.js';
 import { accountableLeadOf, changeReason, configOf, explicitOwnerAuthField, explicitOwnerOf, handleConfig, ownersOf, recordConfig, removeConfig } from './config-store.js';
 import { backfillMissingSkillPackages, effectiveAgentSkillActionHolds, handleSkills, resumeSkillChecks } from './skills.js';
 import { applyTrainingForCaller, handleSkillTraining } from './skill-training.js';
 import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
+import { handleAgentBuilds } from './agent-builds.js';
+import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
+import { consoleAliasesFor, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
+import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
 import { handleIdentityLinks, type IdentityLinkStore } from './identity-links.js';
@@ -188,9 +203,6 @@ const CONSOLE_REPLIES_KEPT = 500;
 const CONSOLE_REPLY_MAX = 32_000;
 const CONSOLE_REPLIES_PER_PERSON = 50;
 const CONSOLE_TURNS_KEPT = 5_000;
-let consoleReplySeq = 0;
-/** Reply sequence numbers grow across control-plane restarts (time-based), so a console's cursor never skips new replies. */
-const nextReplySeq = (): number => (consoleReplySeq = Math.max(Date.now() * 1000, consoleReplySeq + 1));
 
 export type FactoryState = {
 
@@ -335,6 +347,10 @@ export type FactoryState = {
   singleFlightReleaseMs?: number;
   /** Discord API origin for bot setup (E5.2). Defaults to discord.com; tests point it at a fake. */
   discordApiBase?: string;
+  /** #783: surfaces that can DM a person, by capability. */
+  dmSurfaces?: import('./dm-surfaces.js').DmSurfaceRegistry;
+  /** #778 plugs the person's preferred DM surface in here; unset means the first reachable surface. */
+  preferredDmOf?: (actor: string) => string | undefined;
   schedules?: ScheduleStore;
   /** GAP-088: which person a Discord user is, set by an admin. Absent: nobody is linked. */
   identityLinks?: IdentityLinkStore;
@@ -390,8 +406,14 @@ export type FactoryState = {
   mailboxes?: Map<string, MailboxQueue>;
   /** AM2: console turns awaiting a reply, by turn id: which agent was asked and who asked. */
   consoleTurns?: Map<string, ConsoleTurn>;
+  /** AM2 (#769): conversations that were ever a group (key agent|channel|channelId), so a direct DM that gained a third person stays a group. */
+  groupedConversations?: Set<string>;
   /** AM2: replies to console turns, kept briefly for the person who asked (never for anyone else). */
   consoleReplies?: ConsoleReply[];
+  /** AM2 (#781): durable unprompted DMs sent to a user's console conversation. */
+  consoleDms?: ConsoleDmStore;
+  /** #784 (AM2, E9): durable per-agent privacy-settings record (`unprotectedSources` and `privilegedSharing`), outside notebooks. */
+  privacySettings?: PrivacySettingsStore;
   /** Standing grants that let a client open conversations as an enrolled person. */
   speakAs?: SpeakAsGrantStore;
   /** Live connected-call (and errand) conversations opened under a speak-as grant, by conversation id. */
@@ -427,6 +449,25 @@ type Outcome<T> = { status: number; body: T | { error: string; [k: string]: unkn
 export function json(res: http.ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
+}
+
+/** GAP-320: limit defaults to 200 and caps at 1000. */
+export function runLogLimit(raw: string | null): number {
+  if (raw === null || raw.trim() === '') return 200;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1) return 200;
+  return Math.min(n, 1000);
+}
+
+/** CL6: replace a bound secret or run token (length >= 8) with [REDACTED]. */
+export function redactRunLog(message: string, secrets: Iterable<string>): string {
+  const list = [...secrets].filter((s) => typeof s === 'string' && s.length >= 8).sort((a, b) => b.length - a.length);
+  let out = message;
+  for (const secret of list) {
+    if (!out.includes(secret)) continue;
+    out = out.split(secret).join('[REDACTED]');
+  }
+  return out;
 }
 
 /** Agent-visible speak-as caller: the enrolled person, with no onBehalfOf or key roles. */
@@ -2368,6 +2409,155 @@ function rememberConsoleTurn(state: FactoryState, turnId: string, agentId: strin
   state.consoleTurns.set(turnId, { agentId, actor, at: now, ...(extra?.via ? { via: extra.via } : {}), ...(extra?.conversationId ? { conversationId: extra.conversationId } : {}) });
 }
 
+const GROUPED_CONVERSATIONS_KEPT = 20000;
+
+export type TurnAudienceParticipant = { actor: string; agentRoles: string[] };
+export type TurnAudience = {
+  kind: 'direct' | 'group';
+  channel: string;
+  complete: boolean;
+  participants: TurnAudienceParticipant[];
+};
+
+const MAX_AUDIENCE_PARTICIPANTS = 500;
+
+/** #786: resolve verified `{ actor, agentRoles[] }` for every external participant ID in a conversation. */
+function resolveAudienceParticipants(
+  state: FactoryState,
+  agentId: string,
+  provider: string | undefined,
+  rawIds: unknown[],
+): { participants: TurnAudienceParticipant[]; complete: boolean } {
+  const allUniqueIds = [
+    ...new Set(
+      rawIds
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0 && x.trim().length <= 128)
+        .map((x) => x.trim()),
+    ),
+  ];
+  const truncated = allUniqueIds.length > MAX_AUDIENCE_PARTICIPANTS;
+  const uniqueIds = allUniqueIds.slice(0, MAX_AUDIENCE_PARTICIPANTS);
+  if (!provider || provider === 'unknown' || !state.identityLinks) {
+    return { participants: [{ actor: 'unlinked', agentRoles: [] }], complete: false };
+  }
+  const agentRecord = findAgentRecord(state, agentId);
+  const agentKind = agentRecord ? effectiveAgentKind(agentRecord) : agentKindOf(state, agentId);
+  const owners = ownersOf(state, agentId);
+  const selfActor = `agent:${agentId.toLowerCase()}`;
+  const seenActors = new Map<string, Set<string>>();
+  let hasUnlinked = false;
+  let allResolved = !truncated;
+
+  for (const extId of uniqueIds) {
+    const link = state.identityLinks.resolveLink(provider, extId);
+    if (!link) {
+      hasUnlinked = true;
+      continue;
+    }
+    if (link.actor.toLowerCase() === selfActor) continue;
+    const grantRes = effectiveGrantsForActor(state, link.actor);
+    if (!grantRes.ok) {
+      allResolved = false;
+      if (!seenActors.has(link.actor)) seenActors.set(link.actor, new Set());
+      continue;
+    }
+    const membership = resolveLinkAgentMembership({
+      actor: link.actor,
+      agentId,
+      agentKind,
+      owners,
+      ...explicitOwnerAuthField(state, agentId, link.actor),
+      ...(state.principals ? { principals: state.principals } : {}),
+      grants: grantRes.grants,
+      linkAgentRoles: link.agentRoles,
+    });
+    const roleSet = seenActors.get(membership.actor) ?? new Set<string>();
+    for (const r of membership.agentRoles) roleSet.add(r);
+    seenActors.set(membership.actor, roleSet);
+  }
+
+  const participants: TurnAudienceParticipant[] = [...seenActors.entries()].map(([actor, roles]) => ({
+    actor,
+    agentRoles: [...roles],
+  }));
+  if (hasUnlinked) participants.push({ actor: 'unlinked', agentRoles: [] });
+  return { participants, complete: allResolved && participants.length > 0 };
+}
+
+/**
+ * AM2 (#769/#786): who else can read a turn's reply and their verified agent roles, set only by the factory.
+ * Console turns are direct and complete for the signed-in caller. Ingress turns are direct only when the ingress
+ * signals `audienceKind: 'direct'`; anything else fails closed to `group`, and a conversation that was ever a group
+ * never returns to direct. Participant actors and agent roles are resolved strictly from factory identity links and
+ * Bouncer/agent-role records—never from sender claims.
+ */
+function callerVerifiedRoles(caller: { isOwner?: boolean; agentRoles?: readonly string[] } | undefined): string[] {
+  const roles = [...(caller?.agentRoles ?? [])];
+  if (caller?.isOwner && !roles.some((r) => r.toLowerCase() === 'owner')) {
+    roles.unshift('Owner');
+  }
+  return roles;
+}
+
+function turnAudience(
+  state: FactoryState,
+  agentId: string,
+  replyTo: { channel: string; channelId?: string } | undefined,
+  input: Record<string, unknown>,
+  fallbackChannel?: string,
+  caller?: { actor?: string; isOwner?: boolean; agentRoles?: readonly string[]; provider?: string },
+  isIngress = false,
+): TurnAudience {
+  if (replyTo?.channel === 'console' && !isIngress) {
+    const actor = caller?.actor || 'unlinked';
+    const agentRoles = actor === 'unlinked' ? [] : callerVerifiedRoles(caller);
+    return { kind: 'direct', channel: 'console', complete: true, participants: [{ actor, agentRoles }] };
+  }
+  const channel = replyTo?.channel || fallbackChannel || 'unknown';
+  let kind: 'direct' | 'group';
+  if (!replyTo?.channelId) {
+    kind = 'group';
+  } else {
+    const key = `${agentId}|${replyTo.channel}|${replyTo.channelId}`;
+    if (!state.groupedConversations) state.groupedConversations = new Set();
+    kind = input.audienceKind === 'direct' ? 'direct' : 'group';
+    if (state.groupedConversations.has(key)) kind = 'group';
+    else if (kind === 'group') {
+      if (state.groupedConversations.size >= GROUPED_CONVERSATIONS_KEPT) {
+        const oldest = state.groupedConversations.values().next().value;
+        if (oldest !== undefined) state.groupedConversations.delete(oldest);
+      }
+      state.groupedConversations.add(key);
+    }
+  }
+  const provider =
+    replyTo?.channel && replyTo.channel !== 'unknown'
+      ? replyTo.channel
+      : (fallbackChannel && fallbackChannel !== 'unknown' ? fallbackChannel : caller?.provider);
+  if (isIngress && Array.isArray(input.audienceParticipants)) {
+    const resolved = resolveAudienceParticipants(state, agentId, provider, input.audienceParticipants);
+    return {
+      kind,
+      channel,
+      complete: input.audienceComplete === true && resolved.complete,
+      participants: resolved.participants,
+    };
+  }
+  const actor = caller?.actor || 'unlinked';
+  const agentRoles = actor === 'unlinked' ? [] : callerVerifiedRoles(caller);
+  return { kind, channel, complete: false, participants: [{ actor, agentRoles }] };
+}
+
+/** AM2 (#769/#786): a sender never supplies the audience, its participant/role claims, or ingress signals; the factory sets them. */
+function stripAudienceFields(copy: Record<string, unknown>): void {
+  delete copy.audience;
+  delete copy.audienceKind;
+  delete copy.direct;
+  delete copy.audienceParticipants;
+  delete copy.audienceComplete;
+  delete copy.participants;
+}
+
 /**
  * AM2: where a turn's reply goes. A Discord or Buzz message is answered in its channel; a person conversing directly is answered
  * in the console. Anything else (another ingress) names no address yet.
@@ -2395,7 +2585,7 @@ function replyAddress(
  * AP3.4: the footnote a text result needs. The gatekeeper-egress records a hash of every final model answer
  * (`MODEL_REPLY`, or `UNGROUNDED_REPLY` when tools were offered and none called); the result is matched by hash.
  */
-function resultFootnote(output: string, runRows: ReadonlyArray<Record<string, unknown>>): string | undefined {
+export function resultFootnote(output: string, runRows: ReadonlyArray<Record<string, unknown>>): '[no tools called]' | '[no model or tools used]' | undefined {
   const text = output.trim();
   // A machine-read result (JSON) is never altered.
   if (/^[[{]/.test(text)) {
@@ -3434,6 +3624,7 @@ export async function decideApproval(
     const reqRole = agentKindOf(state, pending.agentId) === 'team' ? 'accountable-lead' : 'content-owner';
     return { status: 403, body: { error: 'forbidden', required: 'agent-owner', requiredRole: reqRole } };
   }
+  sweepExpiredPrivacyChanges(state);
   // GAP-259: a decision hold is decided only by one of its approvers, by their single linked, non-bot GitHub login, which
   // is recorded with the decision; one that needs a cap is never approved without one.
   let githubLogin: string | undefined;
@@ -3478,11 +3669,16 @@ export async function decideApproval(
   }
   if (decided.kind === 'change') {
     // The decision is ledgered above before anything is applied. The agent is not told and carries nothing.
-    if (decision !== 'approve') return { status: 200, body: decided };
+    if (decision !== 'approve') {
+      ledgerPrivacyRejection(state, decided, actor);
+      return { status: 200, body: decided };
+    }
     // Used up whether or not applying succeeds: an approval the agent was told the id of is never left spendable.
     let applied: { status: number; body: Record<string, unknown> };
     try {
-      applied = applyApprovedChange(state, decided, actor);
+      applied = isPrivacyChange(decided.change)
+        ? applyApprovedPrivacyChange(state, decided, actor)
+        : applyApprovedChange(state, decided, actor);
     } finally {
       state.approvals.consumeChange(decided.approvalId);
     }
@@ -3592,7 +3788,7 @@ export function bearerOf(req: http.IncomingMessage): string | undefined {
 }
 
 /** Authenticate a run token for exactly this run while it is still live. */
-async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
+export async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
   const isResultPost = (req.url?.includes('/result') || false) && req.method === 'POST';
   const verdict = await verifyRun({
     tokens: state.runTokens,
@@ -3890,10 +4086,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   // GAP-260: the fleet's go/stop state.
   if ((path === '/api/v1/fleet/state' || path === '/api/v1/fleet/state/ops') && (await handleFleetState(state, req, res, path))) return;
   if (await handleRoleAssignments(state, req, res, path)) return;
+  if (path === '/api/v1/config/import' && (await handleConfigImport(state, req, res, path))) return;
   if (await handleConfig(state, req, res, path)) return;
   if (path.startsWith('/api/v1/skills/') && (await handleSkillTraining(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/registry/skills') || path.startsWith('/api/v1/skills') || /^\/api\/v1\/agents\/[^/]+\/skills(\/|$)/.test(path)) && (await handleSkills(state, req, res, path))) return;
   if (await handleRunProgress(state, req, res, path)) return;
+  if (await handleConsoleDm(state, req, res, path)) return;
+  if (await handleRunDm(state, req, res, path)) return;
+  if (await handlePrivacyRoutes(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
@@ -4469,15 +4669,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       }
       // One answer per turn: a run cannot flood the person (or push out other people's replies).
       state.consoleTurns!.delete(body.turnId as string);
-      const runRows = state.ledger.query({ agent: run.agentId }).filter((r) => r.runId === run.runId);
-      // AP1: the same provenance check as a result: a reply may not claim actions the run never took.
-      const { sanitized, unverifiedClaims } = sanitizeOutputWithProvenance(redactSecrets(body.content, state.secretValues), runRows);
-      if (unverifiedClaims.length > 0) {
-        state.ledger.append({ timestamp: new Date().toISOString(), agentId: run.agentId, runId: run.runId, type: 'action', action: 'UNVERIFIED_ACTION_CLAIM', actor: SYSTEM.policy, claims: unverifiedClaims });
-      }
-      const content = typeof sanitized === 'string' ? sanitized : JSON.stringify(sanitized);
-      const footnote = resultFootnote(content, runRows);
-      const reply: ConsoleReply = { seq: nextReplySeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };
+      // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
+      const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
+      const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };
       if (!state.consoleReplies) state.consoleReplies = [];
       state.consoleReplies.push(reply);
       const theirs = state.consoleReplies.filter((r) => r.actor === reply.actor);
@@ -4734,7 +4928,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       delete copy.turnId;
       delete copy.replyTo;
       const replyTo = isIngress ? replyAddress(true, caller, copy) : undefined;
+      const audience = isIngress ? turnAudience(state, runCreate[1], replyTo, copy, caller?.provider ?? requestedBy?.provider, caller, isIngress) : undefined;
+      stripAudienceFields(copy);
       if (replyTo) Object.assign(copy, { turnId: randomUUID(), replyTo });
+      if (audience) copy.audience = audience;
       input = copy;
     }
     const isMcpCall = Boolean(mcpContextStorage.getStore()?.via);
@@ -4840,6 +5037,46 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
     const run = state.runs.get(runGet[1]);
     json(res, run ? 200 : 404, run ?? { error: 'not_found' });
+    return;
+  }
+
+  const runLogs = path.match(/^\/api\/v1\/runs\/([^/]+)\/logs$/);
+  if (runLogs && req.method === 'GET') {
+    // Same runs.read gate as get_run, before the lookup, so an unsigned caller gets 401.
+    if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
+    const run = state.runs.get(runLogs[1]);
+    if (!run) {
+      json(res, 404, { error: 'not_found' });
+      return;
+    }
+    if (!run.taskHandle) {
+      json(res, 404, { error: 'no_logs' });
+      return;
+    }
+    const reader = state.deployProvider?.readRunLogs;
+    if (!reader) {
+      json(res, 501, { error: 'logs_unsupported' });
+      return;
+    }
+    const url = new URL(req.url ?? '/', 'http://factory.local');
+    const limit = runLogLimit(url.searchParams.get('limit'));
+    const cursor = url.searchParams.get('cursor') || undefined;
+    try {
+      const page = await reader.call(state.deployProvider!, run.agentId, run.taskHandle, { limit, ...(cursor ? { cursor } : {}) });
+      const indexed = (page.lines ?? []).map((line, index) => ({
+        index,
+        ts: typeof line.ts === 'string' ? line.ts : '',
+        message: redactRunLog(typeof line.message === 'string' ? line.message : '', state.secretValues),
+      }));
+      indexed.sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.index - b.index));
+      json(res, 200, {
+        lines: indexed.map(({ ts, message }) => ({ ts, message })),
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      });
+    } catch {
+      // Do not copy the provider error: it names ARNs.
+      json(res, 502, { error: 'logs_unavailable' });
+    }
     return;
   }
 
@@ -5033,10 +5270,29 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       copy.turnId = turnId;
       if (conversationId) copy.conversationId = conversationId;
       const replyTo = replyAddress(isIngress, caller, copy);
+      const audience = replyTo || isIngress ? turnAudience(state, agent.id, replyTo, copy, caller?.provider ?? requestedBy?.provider, delivered ?? caller, isIngress) : undefined;
+      stripAudienceFields(copy);
       if (replyTo) copy.replyTo = replyTo;
+      if (audience) copy.audience = audience;
       payload = copy;
     } else if (payload === undefined) {
-      payload = { ...(delivered ?? caller ? { caller: { ...(delivered ?? caller)! } } : {}), turnId, ...(conversationId ? { conversationId } : {}), ...(isIngress ? {} : { replyTo: { channel: 'console' } }) };
+      const emptyAudience = turnAudience(
+        state,
+        agent.id,
+        isIngress ? undefined : { channel: 'console' },
+        {},
+        caller?.provider ?? requestedBy?.provider,
+        delivered ?? caller,
+        isIngress,
+      );
+      payload = {
+        ...(delivered ?? caller ? { caller: { ...(delivered ?? caller)! } } : {}),
+        turnId,
+        ...(conversationId ? { conversationId } : {}),
+        ...(isIngress
+          ? { audience: emptyAudience }
+          : { replyTo: { channel: 'console' }, audience: emptyAudience }),
+      };
     }
     const shaped = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as { turnId?: string; replyTo?: { channel?: string } }) : undefined;
     const replyTo = shaped?.replyTo;
@@ -5153,17 +5409,33 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const principal = await requirePrivilege(req, res, state, 'agents.converse', { agentId: repliesMatch[1] });
     if (!principal) return;
     const effectivePerson = principal.onBehalfOf ?? principal.actor;
+    const aliases = consoleAliasesFor(effectivePerson, state.principals);
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const after = Number(url.searchParams.get('after') ?? 0) || 0;
     const conversationId = url.searchParams.get('conversationId') ?? undefined;
     const replies = (state.consoleReplies ?? [])
       .filter((r) => r.agentId === repliesMatch[1] && r.seq > after)
       .filter((r) => {
-        if (conversationId) return r.conversationId === conversationId && (r.via === principal.actor || r.actor === effectivePerson);
-        return r.actor === effectivePerson || r.via === principal.actor;
+        if (conversationId) return r.conversationId === conversationId && (r.via === principal.actor || aliases.has(r.actor));
+        return aliases.has(r.actor) || r.via === principal.actor;
       })
       .map(({ seq, turnId, runId, content, footnote, at, conversationId: cid }) => ({ seq, turnId, runId, content, ...(footnote ? { footnote } : {}), at, ...(cid ? { conversationId: cid } : {}) }));
-    json(res, 200, { replies, ...(conversationId ? { conversationId } : {}) });
+    const dms = conversationId
+      ? []
+      : consoleDmStoreOf(state)
+          .readForAgent(repliesMatch[1], aliases, after)
+          .map(({ seq, runId, content, footnote, at }) => ({
+            seq,
+            runId,
+            content,
+            ...(footnote ? { footnote } : {}),
+            at,
+            kind: 'dm' as const,
+            unprompted: true as const,
+            unread: false as const,
+          }));
+    const merged = [...replies, ...dms].sort((a, b) => a.seq - b.seq);
+    json(res, 200, { replies: merged, ...(conversationId ? { conversationId } : {}) });
     return;
   }
 
@@ -6087,6 +6359,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path === '/api/v1/approvals' && req.method === 'GET') {
     const reader = await requirePrivilege(req, res, state, 'approvals.read');
     if (!reader) return;
+    sweepExpiredPrivacyChanges(state);
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const st = url.searchParams.get('state') as 'pending' | null;
     const kind = url.searchParams.get('kind');
@@ -6639,6 +6912,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       ...rolesOf(cartridge),
       ...skillRoutesOf(cartridge),
       ...skillIdsOf(cartridge),
+      ...memoryArchetypeOf(cartridge),
     };
     state.agents.set(record.id, record);
 
@@ -6732,6 +7006,9 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     });
     return;
   }
+
+  if (await handleAgentBuilds(state, req, res, path)) return;
+  if (await handleAgentIdentity(state, req, res, path)) return;
 
   const regAgentMatch = path.match(/^\/api\/v1\/registry\/agents\/([^/]+)$/);
   if (regAgentMatch && req.method === 'GET') {
@@ -6967,6 +7244,8 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     if (state.consoleReplies) {
       state.consoleReplies = state.consoleReplies.filter((r) => r.agentId !== agentId);
     }
+    state.consoleDms?.purgeAgent(agentId);
+    state.privacySettings?.purgeAgent(agentId);
     registryOf(state).remove(agentId);
     state.ledger.append({
       timestamp: new Date().toISOString(),

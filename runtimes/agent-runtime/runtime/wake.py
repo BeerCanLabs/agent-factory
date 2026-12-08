@@ -79,4 +79,4 @@ def wake_tools(factory: Factory, allowed: list[str]) -> list[Tool]:
         log.append({"agent": agent, "ok": bool(run_id), "runId": run_id})
         return json.dumps({"ok": bool(run_id), "agent": agent, "runId": run_id, "state": (run or {}).get("state") if isinstance(run, dict) else None})
 
-    return [Tool("runtime", WAKE_TOOL_NAME, wake_spec(allowed)["description"], wake_spec(allowed)["parameters"], handler)]
+    return [Tool("runtime", WAKE_TOOL_NAME, wake_spec(allowed)["description"], wake_spec(allowed)["parameters"], handler, data_class="public")]

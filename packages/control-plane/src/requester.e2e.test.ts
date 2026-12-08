@@ -20,6 +20,7 @@ import { IdentityLinkStore } from './identity-links.js';
 const ADMIN = 'admin-requester';
 const OPERATOR = 'operator-requester';
 const INGRESS = 'ingress-requester'; // the Gatekeeper's ingress: operator, to wake agents, plus the one role that may say who asked
+const DALE = 'dale-requester'; // an admin who speaks as himself on every channel
 const ALICE = 'alice-requester'; // viewer; owns ada, so may wake it, but may not say who asked
 const SHA = '1'.repeat(40);
 
@@ -50,6 +51,7 @@ describe('the requesting user on the run (TSK-106)', { concurrency: false }, () 
         { name: 'operator', token: OPERATOR, roles: ['operator'] },
         { name: 'gatekeeper-ingress', token: INGRESS, roles: ['operator', 'gatekeeper-ingress'] },
         { name: 'alice', token: ALICE, roles: ['viewer'] },
+        { name: 'dale', token: DALE, roles: ['admin'] },
       ]),
       version: '0.1.0',
       providers: [envProvider({})],
@@ -334,6 +336,241 @@ describe('the requesting user on the run (TSK-106)', { concurrency: false }, () 
       messageId: msgId,
       hop: 0,
     });
+  });
+
+  it('#769 every turn carries a factory-set audience: console direct, a 1:1 ingress DM direct, everything else group, never forgeable', async () => {
+    state.identityLinks!.link('discord', '123456789', 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    const forged = { audience: { kind: 'direct', channel: 'forged' }, audienceKind: 'direct', direct: true };
+
+    const consoleTurn = await api('/api/v1/agents/ada/conversation', 'POST', OPERATOR, { content: 'hello', ...forged });
+    assert.equal(consoleTurn.status, 202, JSON.stringify(consoleTurn.body));
+    const c = delivered(consoleTurn);
+    assert.deepEqual(c.audience, { kind: 'direct', channel: 'console', complete: true, participants: [{ actor: 'token:operator', agentRoles: [] }] }, 'a console conversation is direct, whatever the sender wrote');
+    assert.equal(c.audienceKind, undefined);
+    assert.equal(c.direct, undefined);
+
+    const dm = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+      input: { content: 'hi', channelId: '1001', audienceKind: 'direct', direct: true, audience: { kind: 'forged' } },
+      requestedBy: discord('123456789'),
+    });
+    assert.equal(dm.status, 202, JSON.stringify(dm.body));
+    assert.deepEqual(
+      { kind: delivered(dm).audience.kind, channel: delivered(dm).audience.channel, complete: delivered(dm).audience.complete },
+      { kind: 'direct', channel: 'discord', complete: false },
+    );
+    assert.equal(delivered(dm).audienceKind, undefined, 'the ingress signal is consumed, not passed on');
+
+    const guild = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+      input: { content: 'hi', channelId: '1002', audienceKind: 'group', audience: { kind: 'direct', channel: 'discord' } },
+      requestedBy: discord('123456789'),
+    });
+    assert.deepEqual({ kind: delivered(guild).audience.kind, channel: delivered(guild).audience.channel }, { kind: 'group', channel: 'discord' });
+
+    const unknown = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+      input: { content: 'hi', channelId: '1003', direct: true, audience: { kind: 'direct', channel: 'discord' } },
+      requestedBy: discord('123456789'),
+    });
+    assert.deepEqual({ kind: delivered(unknown).audience.kind, channel: delivered(unknown).audience.channel }, { kind: 'group', channel: 'discord' }, 'no ingress signal: fail closed to group (a forged direct: true is not one)');
+
+    const unlisted = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+      input: { content: 'hi', channelId: '1004', audienceKind: 'maybe' },
+      requestedBy: discord('123456789'),
+    });
+    assert.equal(delivered(unlisted).audience.kind, 'group');
+  });
+
+  it('#769 a wake from an ingress carries the audience too; an operator job carries none', async () => {
+    state.identityLinks!.link('discord', '123456789', 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    const direct = await wake(INGRESS, { input: { messageId: 'm-769a', content: 'hi', channelId: '2001', audienceKind: 'direct' }, requestedBy: discord('123456789') });
+    assert.equal(direct.status, 202, JSON.stringify(direct.body));
+    const directAud = (state.runs.get(direct.body.runId)?.input as any).audience;
+    assert.deepEqual({ kind: directAud.kind, channel: directAud.channel }, { kind: 'direct', channel: 'discord' });
+    for (const r of state.runs.list({ agentId: 'ada', active: true })) state.runs.update(r.runId, { state: 'DONE' } as never);
+    const group = await wake(INGRESS, { input: { messageId: 'm-769b', content: 'hi', channelId: '2002' }, requestedBy: discord('123456789') });
+    assert.equal(group.status, 202, JSON.stringify(group.body));
+    const groupAud = (state.runs.get(group.body.runId)?.input as any).audience;
+    assert.deepEqual({ kind: groupAud.kind, channel: groupAud.channel }, { kind: 'group', channel: 'discord' });
+    for (const r of state.runs.list({ agentId: 'ada', active: true })) state.runs.update(r.runId, { state: 'DONE' } as never);
+    const job = await wake(OPERATOR, { input: { messageId: 'm-769c', audience: { kind: 'direct', channel: 'console' }, direct: true } });
+    assert.equal(job.status, 202);
+    const jobInput = state.runs.get(job.body.runId)?.input as any;
+    assert.equal(jobInput.audience, undefined);
+    assert.equal(jobInput.direct, undefined);
+  });
+
+  it('#769 a Buzz DM that gains a third member becomes a group and never returns to direct', async () => {
+    const pubkey = 'a'.repeat(64);
+    state.identityLinks!.link('buzz', pubkey, 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    const turn = async (audienceKind: string, channelId = 'dm-1') => {
+      const r = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+        input: { content: 'hi', channelId, audienceKind },
+        requestedBy: { provider: 'buzz', id: pubkey },
+      });
+      assert.equal(r.status, 202, JSON.stringify(r.body));
+      const a = delivered(r).audience;
+      return { kind: a.kind, channel: a.channel };
+    };
+    assert.deepEqual(await turn('direct'), { kind: 'direct', channel: 'buzz' });
+    assert.deepEqual(await turn('group'), { kind: 'group', channel: 'buzz' }, 'a third member joined');
+    assert.deepEqual(await turn('direct'), { kind: 'group', channel: 'buzz' }, 'the third member left; still a group');
+    assert.deepEqual(await turn('direct', 'dm-2'), { kind: 'direct', channel: 'buzz' }, 'another DM is unaffected');
+  });
+
+  it('#769 an ingress turn with no reply address (unknown channel or missing channelId) still gets audience.kind group', async () => {
+    state.identityLinks!.link('slack', 'U99', 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    const slackTurn = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+      input: { content: 'hi', audienceKind: 'direct', direct: true },
+      requestedBy: { provider: 'slack', id: 'U99' },
+    });
+    assert.equal(slackTurn.status, 202, JSON.stringify(slackTurn.body));
+    const slackAud = delivered(slackTurn).audience;
+    assert.deepEqual({ kind: slackAud.kind, channel: slackAud.channel }, { kind: 'group', channel: 'slack' });
+
+    state.identityLinks!.link('discord', '123456789', 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    const noChannelWake = await wake(INGRESS, {
+      input: { messageId: 'm-769-noch', content: 'hi', audienceKind: 'direct' },
+      requestedBy: discord('123456789'),
+    });
+    assert.equal(noChannelWake.status, 202, JSON.stringify(noChannelWake.body));
+    const noChAud = (state.runs.get(noChannelWake.body.runId)?.input as any).audience;
+    assert.deepEqual({ kind: noChAud.kind, channel: noChAud.channel }, { kind: 'group', channel: 'discord' });
+  });
+
+  it('#786 AC1-AC6: turn audience resolves participants verified agentRoles, flags unlinked users, updates per turn, and ignores forged claims', async () => {
+    const dalePk = '1'.repeat(64);
+    const stephPk = '2'.repeat(64);
+    const strangerPk = '3'.repeat(64);
+    await api('/api/v1/agents/ada/owners', 'PUT', ADMIN, { owners: ['token:alice', 'cloudflare:dale@example.com', 'token:dale'] });
+    await api('/api/v1/agents/ada/settings', 'PUT', ADMIN, {
+      roles: [{ name: 'Family', skills: {} }],
+    });
+    state.identityLinks!.link('buzz', dalePk, 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+    state.identityLinks!.link('buzz', stephPk, 'cloudflare:stephanie@example.com', 'admin', { name: 'Stephanie' });
+    await api(`/api/v1/agents/ada/role-assignments/buzz/${stephPk}`, 'PUT', ADMIN, { roles: ['Family'] });
+
+    try {
+      // AC1 & AC2 & AC5: Buzz group turn with Dale (owner) + Stephanie (Family) + forged sender fields ignored
+      const turn1 = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+        input: {
+          content: 'family chat',
+          channelId: 'family-room',
+          audienceKind: 'group',
+          audienceParticipants: [dalePk, stephPk],
+          audienceComplete: true,
+          participants: [{ actor: 'user:stranger', agentRoles: ['Owner', 'Family'] }],
+          roles: ['Owner'],
+        },
+        requestedBy: { provider: 'buzz', id: dalePk },
+      });
+      assert.equal(turn1.status, 202, JSON.stringify(turn1.body));
+      const del1 = delivered(turn1);
+      assert.equal(del1.audienceParticipants, undefined, 'raw ingress fields stripped from delivered input');
+      assert.equal(del1.audienceComplete, undefined);
+      assert.equal(del1.participants, undefined);
+      assert.deepEqual(del1.audience, {
+        kind: 'group',
+        channel: 'buzz',
+        complete: true,
+        participants: [
+          { actor: 'cloudflare:dale@example.com', agentRoles: ['Owner'] },
+          { actor: 'cloudflare:stephanie@example.com', agentRoles: ['Family'] },
+        ],
+      });
+
+      // AC4 & AC6: Unlinked stranger joins between turns -> next turn includes { actor: 'unlinked', agentRoles: [] }
+      const turn2 = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+        input: {
+          content: 'someone new joined',
+          channelId: 'family-room',
+          audienceKind: 'group',
+          audienceParticipants: [dalePk, stephPk, strangerPk],
+          audienceComplete: true,
+        },
+        requestedBy: { provider: 'buzz', id: dalePk },
+      });
+      assert.equal(turn2.status, 202);
+      assert.deepEqual(delivered(turn2).audience, {
+        kind: 'group',
+        channel: 'buzz',
+        complete: true,
+        participants: [
+          { actor: 'cloudflare:dale@example.com', agentRoles: ['Owner'] },
+          { actor: 'cloudflare:stephanie@example.com', agentRoles: ['Family'] },
+          { actor: 'unlinked', agentRoles: [] },
+        ],
+      });
+
+      // AC3: Discord incomplete guild channel (audienceComplete: false) stays complete: false
+      state.identityLinks!.link('discord', '999001', 'cloudflare:dale@example.com', 'admin', { name: 'Dale', roles: ['admin'] });
+      const discIncomplete = await api('/api/v1/agents/ada/conversation', 'POST', INGRESS, {
+        input: {
+          content: 'large discord',
+          channelId: '90001',
+          audienceKind: 'group',
+          audienceParticipants: ['999001'],
+          audienceComplete: false,
+        },
+        requestedBy: discord('999001'),
+      });
+      assert.equal(discIncomplete.status, 202);
+      assert.equal(delivered(discIncomplete).audience.complete, false);
+
+      // AC5: Non-ingress console user trying to forge audienceParticipants / participants cannot fabricate a group roster
+      const forgedConsole = await api('/api/v1/agents/ada/conversation', 'POST', DALE, {
+        content: 'hi',
+        audienceParticipants: [stephPk, 'forged'],
+        audienceComplete: false,
+        participants: [{ actor: 'user:evil', agentRoles: ['Owner'] }],
+      });
+      assert.equal(forgedConsole.status, 202);
+      const consoleAud = delivered(forgedConsole).audience;
+      assert.equal(consoleAud.kind, 'direct');
+      assert.equal(consoleAud.channel, 'console');
+      assert.equal(consoleAud.complete, true);
+      assert.equal(consoleAud.participants.length, 1);
+      assert.equal(consoleAud.participants[0].actor, 'token:dale');
+      assert.ok(consoleAud.participants[0].agentRoles.includes('Owner'));
+    } finally {
+      await api('/api/v1/agents/ada/owners', 'PUT', ADMIN, { owners: ['token:alice'] });
+    }
+  });
+
+  it('AM2/AM4 one person on Discord, Buzz and the console speaks as the same actor, each turn answered on its own channel (#767)', async () => {
+    const pubkey = 'd'.repeat(64);
+    state.identityLinks!.link('discord', '77', 'token:dale', 'admin', { name: 'Dale', roles: ['admin'] });
+    state.identityLinks!.link('buzz', pubkey, 'token:dale', 'admin', { name: 'Dale', roles: ['admin'] });
+    const send = async (body: unknown, token: string) => {
+      const r = await api('/api/v1/agents/ada/conversation', 'POST', token, body);
+      return { r, p: r.status === 202 ? delivered(r) : undefined }; // read the payload now: the next turn becomes the mailbox's last message
+    };
+    const turns = [
+      { channel: 'discord', ...(await send({ input: { content: 'one', channelId: '5550001', messageId: 'dm-1', replyTo: { channel: 'console' } }, requestedBy: discord('77') }, INGRESS)), to: { channel: 'discord', channelId: '5550001' } },
+      { channel: 'buzz', ...(await send({ input: { content: 'two', channelId: 'dm-room', messageId: 'e'.repeat(64), hop: 0 }, requestedBy: { provider: 'buzz', id: pubkey } }, INGRESS)), to: { channel: 'buzz', channelId: 'dm-room', messageId: 'e'.repeat(64), hop: 0 } },
+      { channel: 'console', ...(await send({ content: 'three', replyTo: { channel: 'buzz', channelId: 'forged' } }, DALE)), to: { channel: 'console' } },
+    ];
+    const ids = new Set<string>();
+    for (const t of turns) {
+      assert.equal(t.r.status, 202, `${t.channel}: ${JSON.stringify(t.r.body)}`);
+      const p = t.p;
+      ids.add(p.caller.actor);
+      assert.equal(p.caller.actor, 'token:dale', t.channel);
+      assert.deepEqual(p.replyTo, t.to, `${t.channel} is answered on its own channel and no other`);
+      assert.match(p.turnId, /^[0-9a-f-]{36}$/);
+    }
+    assert.equal(ids.size, 1, 'one person, one conversation key');
+  });
+
+  it('AM2 a Buzz sender with no identity link wakes no agent, starts no run and queues no turn (#767)', async () => {
+    const stranger = 'f'.repeat(64);
+    const runsBefore = state.runs.list({ agentId: 'ada' }).length;
+    const mailboxBefore = state.mailboxes?.get('ada')?.messages.length ?? 0;
+    for (const path of ['/api/v1/agents/ada/conversation', '/api/v1/agents/ada/wake']) {
+      const r = await api(path, 'POST', INGRESS, { input: { content: 'hi', channelId: 'room-x', messageId: 'a1'.repeat(32) }, requestedBy: { provider: 'buzz', id: stranger } });
+      assert.equal(r.status, 403, path);
+      assert.equal(r.body.error, 'unauthorized_caller');
+    }
+    assert.equal(state.runs.list({ agentId: 'ada' }).length, runsBefore);
+    assert.equal(state.mailboxes?.get('ada')?.messages.length ?? 0, mailboxBefore);
   });
 
   it('RT1 a person cannot make their message look like a conversation request or an approval: factoryKind is the factory’s alone', async () => {

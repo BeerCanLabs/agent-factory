@@ -216,4 +216,4 @@ def relay_tools(factory: Factory, memory_dir: Path, owners: list[dict]) -> list[
         )
         return json.dumps(result)
 
-    return [Tool("runtime", RELAY_TOOL_SPEC["name"], RELAY_TOOL_SPEC["description"], RELAY_TOOL_SPEC["parameters"], handler)]
+    return [Tool("runtime", RELAY_TOOL_SPEC["name"], RELAY_TOOL_SPEC["description"], RELAY_TOOL_SPEC["parameters"], handler, data_class="public")]

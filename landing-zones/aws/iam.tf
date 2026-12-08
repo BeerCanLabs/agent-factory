@@ -98,6 +98,13 @@ resource "aws_iam_role_policy" "control_plane" {
         Condition = { ArnEquals = { "ecs:cluster" = aws_ecs_cluster.factory.arn } }
       },
       {
+        # GAP-320 (#587): GetLogEvents is a log-stream action, so `:*` is this group's streams, not `"*"`.
+        Sid      = "ReadAgentRunLogs"
+        Effect   = "Allow"
+        Action   = ["logs:GetLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.factory.arn}:*"
+      },
+      {
         Effect = "Allow"
         Action = ["iam:PassRole"]
         Resource = concat([aws_iam_role.execution.arn], [for r in aws_iam_role.agent : r.arn], [
@@ -495,10 +502,10 @@ resource "aws_iam_role_policy" "control_plane_paas" {
         Resource = "*"
       },
       {
-        # agent-factory #561: was iam:GetRole on "*".
+        # agent-factory #561: was iam:GetRole on "*"; KPF F6 (#607) adds iam:GetRolePolicy to verify inline MindPersistenceAccess.
         Sid      = "ReadAgentRoles"
         Effect   = "Allow"
-        Action   = ["iam:GetRole"]
+        Action   = ["iam:GetRole", "iam:GetRolePolicy"]
         Resource = local.agent_role_arns
       },
       {
@@ -526,6 +533,16 @@ resource "aws_iam_role_policy" "control_plane_paas" {
         Effect   = "Allow"
         Action   = ["codebuild:StartBuild", "codebuild:BatchGetBuilds"]
         Resource = local.factory_build_project_arns
+      },
+      {
+        # KPF F3 (#604): GetLogEvents is a log-stream action, so `:*` scopes only to the agent image builder projects' log groups.
+        Sid      = "ReadAgentBuildLogs"
+        Effect   = "Allow"
+        Action   = ["logs:GetLogEvents"]
+        Resource = [
+          "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:/aws/codebuild/${aws_codebuild_project.factory_agent_builder.name}:*",
+          "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:/aws/codebuild/${aws_codebuild_project.factory_skills_builder.name}:*",
+        ]
       },
       ], [for k in local.denied_build_overrides : {
         Effect    = "Deny"

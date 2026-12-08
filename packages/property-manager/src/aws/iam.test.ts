@@ -4,11 +4,12 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { IAMClient } from '@aws-sdk/client-iam';
 import {
-  agentRoleBoundaryArn, awsMindProbe, checkMindPrefix, listAgentTaskRoleIds, mindBucketName, mindPolicyDocument, MIND_POLICY, provisionAgentRoles, reconcileAgentTaskRole,
-  retireAgentTaskRole, type MindProbe,
+  agentRoleBoundaryArn, awsMindProbe, checkMindPrefix, listAgentTaskRoleIds, mindBucketName, mindPolicyDocument, MIND_POLICY, provisionAgentRoles,
+  readAgentTaskRole, reconcileAgentTaskRole, retireAgentTaskRole, type MindProbe,
 } from './iam.js';
 import { ECSClient } from '@aws-sdk/client-ecs';
 import { MindPrefixRefusedError } from '../mind-prefix.js';
+import { IdentityStatusUnavailableError } from '../runtime.js';
 
 // live: agent id -> its task definition's MEMORY_PREFIX (null: none); used: prefixes holding data.
 const probe = (live: Record<string, string | null> = {}, used: string[] = []): MindProbe & { asked: string[] } => {
@@ -433,5 +434,139 @@ describe('agent role permissions boundary and the control plane\'s IAM and CodeB
     assert.match(boundary, /Sid\s*=\s*"NeverReadKeymasterGrants"\s*\n\s*Effect\s*=\s*"Deny"[\s\S]*?Resource\s*=\s*concat\(local\.keymaster_grant_arns, local\.keymaster_app_arns\)/);
     assert.match(boundary, /Resource = "\$\{local\.secret_arn\}\/\*"/);
     assert.match(boundary, /Resource = "\$\{aws_s3_bucket\.mind\.arn\}\/\*"/);
+  });
+});
+
+describe('readAgentTaskRole (KPF F6, #607)', () => {
+  const BOUNDARY = 'arn:aws:iam::123456789012:policy/factory-prod-agent-role-boundary';
+  const saved = { b: process.env.FACTORY_AGENT_ROLE_BOUNDARY_ARN, m: process.env.FACTORY_MIND_BUCKET };
+
+  beforeEach(() => {
+    process.env.FACTORY_MIND_BUCKET = B;
+    process.env.FACTORY_AGENT_ROLE_BOUNDARY_ARN = BOUNDARY;
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    for (const [k, v] of [['FACTORY_AGENT_ROLE_BOUNDARY_ARN', saved.b], ['FACTORY_MIND_BUCKET', saved.m]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  function mockReadIam(opts: {
+    exists?: boolean;
+    boundary?: string;
+    inlinePages?: string[][];
+    attachedPages?: Pol[][];
+    mindDoc?: string;
+    failCmd?: string;
+  }) {
+    mock.method(IAMClient.prototype, 'send', async (cmd: { constructor: { name: string }; input: Record<string, any> }) => {
+      const name = cmd.constructor.name.replace(/Command$/, '');
+      if (opts.failCmd === name) throw err('AccessDeniedException', 'denied arn:aws:iam::123456789012:role/AgentTaskRole-ada');
+      switch (name) {
+        case 'GetRole':
+          if (opts.exists === false) throw err('NoSuchEntityException');
+          return {
+            Role: {
+              Arn: `arn:aws:iam::123456789012:role/${cmd.input.RoleName}`,
+              ...(opts.boundary ? { PermissionsBoundary: { PermissionsBoundaryArn: opts.boundary } } : {}),
+            },
+          };
+        case 'ListRolePolicies': {
+          const p = page(opts.inlinePages ?? [[MIND_POLICY]], cmd.input.Marker);
+          return { ...p, PolicyNames: p.items };
+        }
+        case 'ListAttachedRolePolicies': {
+          const p = page(opts.attachedPages ?? [[]], cmd.input.Marker);
+          return { ...p, AttachedPolicies: p.items };
+        }
+        case 'GetRolePolicy':
+          if (cmd.input.PolicyName !== MIND_POLICY || opts.mindDoc === undefined) throw err('NoSuchEntityException');
+          return { PolicyDocument: opts.mindDoc };
+      }
+      return {};
+    });
+  }
+
+  it('returns exists: false when AgentTaskRole does not exist', async () => {
+    mockReadIam({ exists: false });
+    const status = await readAgentTaskRole('ghost');
+    assert.deepEqual(status, {
+      identity: 'AgentTaskRole-ghost',
+      exists: false,
+      boundaryAttached: false,
+      expectedPolicyMatches: false,
+    });
+  });
+
+  it('returns matching boundary and policy (including URL-encoded IAM PolicyDocument)', async () => {
+    const doc = JSON.parse(mindPolicyDocument(B, 'ada-state'));
+    const encoded = encodeURIComponent(JSON.stringify({ Statement: doc.Statement, Version: doc.Version }));
+    mockReadIam({ boundary: BOUNDARY, mindDoc: encoded });
+    const status = await readAgentTaskRole('ada', { memoryPrefix: 'ada-state' });
+    assert.equal(status.identity, 'arn:aws:iam::123456789012:role/AgentTaskRole-ada');
+    assert.equal(status.exists, true);
+    assert.equal(status.boundaryAttached, true);
+    assert.equal(status.expectedPolicyMatches, true);
+  });
+
+  it('detects missing/mismatched boundary, direct model grants, drifted mind policy, and extra attached policies', async () => {
+    const goodDoc = mindPolicyDocument(B, 'ada');
+    mockReadIam({ boundary: undefined, mindDoc: goodDoc });
+    const noBoundary = await readAgentTaskRole('ada');
+    assert.equal(noBoundary.exists, true);
+    assert.equal(noBoundary.boundaryAttached, false);
+    assert.equal(noBoundary.expectedPolicyMatches, true);
+
+    mock.restoreAll();
+    mockReadIam({ boundary: 'arn:aws:iam::123456789012:policy/other-boundary', mindDoc: goodDoc });
+    assert.equal((await readAgentTaskRole('ada')).boundaryAttached, false);
+
+    mock.restoreAll();
+    mockReadIam({
+      boundary: BOUNDARY,
+      inlinePages: [[MIND_POLICY, 'BedrockConverseAccess']],
+      attachedPages: [[bedrock]],
+      mindDoc: goodDoc,
+    });
+    const withBedrock = await readAgentTaskRole('ada');
+    assert.equal(withBedrock.expectedPolicyMatches, false);
+    assert.deepEqual(withBedrock.directModelPolicies, ['BedrockConverseAccess', 'AgentBedrockModelInvocation']);
+
+    mock.restoreAll();
+    mockReadIam({
+      boundary: BOUNDARY,
+      inlinePages: [[MIND_POLICY]],
+      mindDoc: mindPolicyDocument(B, 'wrong-prefix'),
+    });
+    assert.equal((await readAgentTaskRole('ada')).expectedPolicyMatches, false);
+
+    mock.restoreAll();
+    mockReadIam({
+      boundary: BOUNDARY,
+      inlinePages: [[MIND_POLICY], ['UnexpectedInline']],
+      mindDoc: goodDoc,
+    });
+    assert.equal((await readAgentTaskRole('ada')).expectedPolicyMatches, false);
+  });
+
+  it('throws ARN-safe IdentityStatusUnavailableError on IAM failures and checks iam:GetRolePolicy in iam.tf', async () => {
+    mockReadIam({ failCmd: 'GetRole' });
+    await assert.rejects(readAgentTaskRole('ada'), (e: unknown) => {
+      assert.ok(e instanceof IdentityStatusUnavailableError);
+      assert.equal(e.message, 'identity_unavailable');
+      return true;
+    });
+
+    const iam = readFileSync(fileURLToPath(new URL('../../../../landing-zones/aws/iam.tf', import.meta.url)), 'utf8');
+    const paasStart = iam.indexOf('resource "aws_iam_role_policy" "control_plane_paas"');
+    const paas = iam.slice(paasStart, iam.indexOf('\n}\n', paasStart) + 2);
+    const at = paas.indexOf('Sid      = "ReadAgentRoles"');
+    const stmt = paas.slice(at, paas.indexOf('\n      }', at));
+    assert.match(stmt, /"iam:GetRole"/);
+    assert.match(stmt, /"iam:GetRolePolicy"/);
+    assert.match(stmt, /Resource\s*=\s*local\.agent_role_arns/);
   });
 });

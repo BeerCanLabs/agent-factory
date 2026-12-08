@@ -18,6 +18,12 @@ export type Conversation = {
   authorId: string;
   /** Written in a direct message to the bot (not a server channel). Absent: not known to be. */
   direct?: boolean;
+  /** #769: the ingress's signal of who else can read a reply. `direct` only for a strictly 1:1 conversation nobody can join; the factory decides the audience from it (anything else is a group). */
+  audienceKind?: 'direct' | 'group';
+  /** #786: platform user IDs (external IDs, never actor names or roles) who can read this conversation right now. */
+  audienceParticipants?: string[];
+  /** #786: whether `audienceParticipants` is known to include everyone who can read the conversation (fails closed to false). */
+  audienceComplete?: boolean;
 };
 
 export type AgentActivity = {
