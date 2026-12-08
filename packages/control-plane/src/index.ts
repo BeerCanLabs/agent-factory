@@ -23,7 +23,7 @@ import { DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
-import { activeRun, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
@@ -388,7 +388,7 @@ const state: FactoryState = {
           taskMap: parseTaskMap(process.env.FACTORY_ECS_TASKS),
           subnets: (process.env.FACTORY_ECS_SUBNETS || '').split(',').filter(Boolean),
           securityGroups: (process.env.FACTORY_ECS_SECURITY_GROUPS || '').split(',').filter(Boolean),
-          assignPublicIp: process.env.FACTORY_ECS_ASSIGN_PUBLIC_IP !== 'false',
+          assignPublicIp: assignPublicIpFromEnv(process.env.FACTORY_ECS_ASSIGN_PUBLIC_IP),
         })
       : process.env.FACTORY_RUNTIME === 'cloudrun'
       ? cloudRunRuntime({

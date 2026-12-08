@@ -9,7 +9,7 @@ export type { IdentityMigrationResult } from './identity-migration.js';
 export type { AdmissionRefusal, AgentIdentityStatus, BuildDetail, BuildOptions, BuildProgress, BuildSkill, DeployProvider, NoopStart, PurgeComputeResult, RunContext, RunLogLine, RunLogPage, Runtime, SourceRef, TaskStatus } from './runtime.js';
 export { dockerApi, dockerDeployProvider, dockerRuntime, parseImageMap } from './runtime-docker.js';
 export type { DockerApi, DockerRuntimeOptions } from './runtime-docker.js';
-export { defaultEcsCli, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
+export { assignPublicIpFromEnv, defaultEcsCli, ecsRuntime, parseTaskMap } from './runtime-ecs.js';
 export type { EcsCli } from './runtime-ecs.js';
 export { cloudRunRuntime, defaultCloudRunApi, parseJobMap } from './runtime-cloudrun.js';
 export type { CloudRunApi, CloudRunExecutionDesc } from './runtime-cloudrun.js';

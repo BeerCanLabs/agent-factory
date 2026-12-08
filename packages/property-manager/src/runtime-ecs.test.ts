@@ -392,6 +392,69 @@ describe('ecsRuntime.statuses batches DescribeTasks (control-plane CPU, Nov 29)'
   });
 });
 
+import { checkNoEgressSubnets } from './runtime-ecs.js';
+import { test as t2 } from 'node:test';
+import assert2 from 'node:assert/strict';
+
+t2('Property Manager refuses agent subnets with an IGW or NAT route and accepts no-egress ones', async () => {
+  const cliWith = (routes: object[]) => async (args: string[]) => args[1] === 'describe-subnets'
+    ? JSON.stringify({ Subnets: [{ SubnetId: 'subnet-a', VpcId: 'vpc-1' }] })
+    : JSON.stringify({ RouteTables: [{ VpcId: 'vpc-1', Associations: [{ SubnetId: 'subnet-a' }], Routes: routes }] });
+  await checkNoEgressSubnets(cliWith([{ GatewayId: 'local' }, { GatewayId: 'vpce-1' }]), ['subnet-a']);
+  await assert2.rejects(checkNoEgressSubnets(cliWith([{ GatewayId: 'igw-1', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /igw-1/);
+  await assert2.rejects(checkNoEgressSubnets(cliWith([{ NatGatewayId: 'nat-1' }]), ['subnet-a']), /nat-1/);
+});
+
+t2('a subnet with no explicit association is checked against its own VPC main route table (review F3 on #858)', async () => {
+  const calls: string[][] = [];
+  const cli = (mainRoutes: object[], otherVpcRoutes: object[] = []) => async (args: string[]) => {
+    calls.push(args);
+    if (args[1] === 'describe-subnets') return JSON.stringify({ Subnets: [{ SubnetId: 'subnet-a', VpcId: 'vpc-1' }] });
+    const filters = args.filter((a) => a.startsWith('Name='));
+    if (filters.some((f) => f.includes('association.subnet-id'))) return JSON.stringify({ RouteTables: [] });
+    if (filters.some((f) => f === 'Name=vpc-id,Values=vpc-1')) return JSON.stringify({ RouteTables: [{ VpcId: 'vpc-1', Associations: [{ Main: true }], Routes: mainRoutes }] });
+    return JSON.stringify({ RouteTables: [{ VpcId: 'vpc-2', Associations: [{ Main: true }], Routes: otherVpcRoutes }] });
+  };
+  await assert2.rejects(checkNoEgressSubnets(cli([{ GatewayId: 'igw-main', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /igw-main/);
+  const mainCall = calls.find((a) => a.some((x) => x.includes('association.main')))!;
+  assert2.ok(mainCall.includes('Name=vpc-id,Values=vpc-1'), 'main table lookup is scoped to the subnet VPC');
+  // Another VPC's public main table does not refuse this subnet.
+  await checkNoEgressSubnets(cli([{ GatewayId: 'local' }], [{ GatewayId: 'igw-other' }]), ['subnet-a']);
+  await assert2.rejects(checkNoEgressSubnets(async (args) => (args[1] === 'describe-subnets' ? '{}' : '{}'), ['subnet-gone']), /subnet-gone not found/);
+});
+
+import { defaultEcsCli as sdkCli } from './runtime-ecs.js';
+t2('the SDK cli serves ec2 describe-route-tables and describe-subnets for the subnet guard (#726)', async () => {
+  const sent: Array<{ name: string; input: any }> = [];
+  const ec2 = { send: async (cmd: any) => { sent.push({ name: cmd.constructor.name, input: cmd.input }); return { $metadata: {}, RouteTables: [], Subnets: [] }; } } as any;
+  const cli = sdkCli('us-east-1', undefined, 5000, ec2);
+  await cli(['ec2', 'describe-route-tables', '--filters', 'Name=association.subnet-id,Values=subnet-a,subnet-b', 'Name=vpc-id,Values=vpc-1']);
+  assert2.equal(sent[0]!.name, 'DescribeRouteTablesCommand');
+  assert2.deepEqual(sent[0]!.input.Filters, [{ Name: 'association.subnet-id', Values: ['subnet-a', 'subnet-b'] }, { Name: 'vpc-id', Values: ['vpc-1'] }]);
+  await cli(['ec2', 'describe-subnets', '--subnet-ids', 'subnet-a']);
+  assert2.equal(sent[1]!.name, 'DescribeSubnetsCommand');
+  assert2.deepEqual(sent[1]!.input.SubnetIds, ['subnet-a']);
+});
+
+import { assignPublicIpFromEnv } from './runtime-ecs.js';
+t2('FACTORY_ECS_ASSIGN_PUBLIC_IP: only "true" enables a public IP; unset or "false" gives boolean false and DISABLED', async () => {
+  assert2.equal(assignPublicIpFromEnv(undefined), false);
+  assert2.equal(assignPublicIpFromEnv('false'), false);
+  assert2.equal(assignPublicIpFromEnv('TRUE'), false);
+  assert2.equal(assignPublicIpFromEnv('true'), true);
+  for (const [env, want] of [[undefined, 'DISABLED'], ['false', 'DISABLED'], ['true', 'ENABLED']] as const) {
+    const calls: string[][] = [];
+    const rt = ecsRuntime({
+      cluster: 'c', taskMap: { 'echo-agent': 'fam' }, subnets: ['subnet-1'], securityGroups: ['sg-1'],
+      assignPublicIp: assignPublicIpFromEnv(env), subnetGuard: false,
+      cli: async (args) => { calls.push(args); return args[1] === 'run-task' ? JSON.stringify({ tasks: [{ taskArn: 'arn:task/x' }] }) : '{}'; },
+    });
+    await rt.start(echo, {}, { runId: 'run-1', runEnv: { FACTORY_RUN_ID: 'run-1' } });
+    const net = JSON.parse(calls.find((a) => a[1] === 'run-task')![calls.find((a) => a[1] === 'run-task')!.indexOf('--network-configuration') + 1]!);
+    assert2.equal(net.awsvpcConfiguration.assignPublicIp, want);
+  }
+});
+
 describe('defaultEcsCli (#726: AWS SDK, no `aws` subprocess)', () => {
   function sdk(reply: (name: string) => unknown) {
     const sent: Array<{ name: string; input: any }> = [];
