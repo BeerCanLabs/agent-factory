@@ -30,6 +30,7 @@ import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercan
 import { isServiceTier } from '@beercanlabs/factory-executive';
 import { IdpConfigStore, type IdpConfigDoc } from './idp-config.js';
 import { bootstrapTokenFromEnv } from './first-admin.js';
+import { seedServiceKeys } from './service-key-seed.js';
 import { McpOAuthStore, type McpOAuthDoc } from './mcp-oauth.js';
 import { SessionStore, parseLoginAllowedOrigins, type SessionsDoc } from './login.js';
 import { RevocationSet, type RevocationDoc } from './revocation-set.js';
@@ -266,6 +267,12 @@ const grants = await GrantStore.open(
 const keys = await ApiKeyStore.open(
   docBackendFromUri<ApiKeysDoc>(process.env.FACTORY_KEYS_STORE_URI, join(DATA_DIR, 'auth', 'keys'), awsCli),
 );
+// S10 (#376): a fresh install's generated gatekeeper keys (FACTORY_SEED_KEY_*), registered by hash if absent. Unset on
+// an existing deployment, so nothing happens there.
+for (const r of await seedServiceKeys(keys)) {
+  if (r.outcome === 'failed') console.error(`[control-plane] service key seed for ${r.owner} failed: ${r.error}`);
+  else console.log(`[control-plane] service key seed for ${r.owner}: ${r.outcome}`);
+}
 const speakAs = await SpeakAsGrantStore.open(
   docBackendFromUri<SpeakAsDoc>(process.env.FACTORY_SPEAK_AS_STORE_URI, join(DATA_DIR, 'auth', 'speak-as'), awsCli),
 );

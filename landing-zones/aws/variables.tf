@@ -641,3 +641,19 @@ variable "unmatched_host_action" {
     error_message = "unmatched_host_action must be not_found or control_plane."
   }
 }
+
+variable "service_key_secret_arns" {
+  type        = map(string)
+  default     = {}
+  description = "Fresh install: the gatekeepers' service-key secret ARNs (keys GATEKEEPER_INGRESS and GATEKEEPER_EGRESS), set by the installer, which creates the secrets. Empty (default) looks the existing factory/<env>/FACTORY_KEY_* secrets up by name."
+  validation {
+    condition     = length(var.service_key_secret_arns) == 0 || (length(var.service_key_secret_arns) == 2 && alltrue([for k, a in var.service_key_secret_arns : contains(["GATEKEEPER_INGRESS", "GATEKEEPER_EGRESS"], k) && can(regex("^arn:aws:secretsmanager:", a))]))
+    error_message = "service_key_secret_arns is empty or names exactly GATEKEEPER_INGRESS and GATEKEEPER_EGRESS with Secrets Manager ARNs."
+  }
+}
+
+variable "seed_service_keys" {
+  type        = bool
+  default     = false
+  description = "Fresh install: give the control plane the gatekeepers' service keys as FACTORY_SEED_KEY_* so it registers their hashes as machine keys at startup (idempotent). false (default) changes nothing on an existing deployment."
+}

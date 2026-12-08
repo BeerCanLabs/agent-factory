@@ -80,6 +80,9 @@ test('Route 53 ALIAS refuses a missing load balancer zone id and names the recor
   assert.deepEqual(ok.map((r) => r.aliasZoneId), ['Z35SXDOTRQ7X7K', 'Z35SXDOTRQ7X7K']);
   // Other providers use CNAME and need no zone id.
   assert.equal(desiredRecords({ provider: 'cloudflare', endpoints, lbDns: 'lb.example.net' }).length, 2);
+  const withConsole = desiredRecords({ provider: 'cloudflare', endpoints: { ...endpoints, console: 'factory.example.com' }, lbDns: 'lb.example.net' });
+  assert.deepEqual(withConsole.map((d) => d.name), ['auth.example.com', 'api.example.com', 'factory.example.com']);
+  assert.equal(desiredRecords({ provider: 'cloudflare', endpoints: { ...endpoints, console: undefined }, lbDns: 'lb.example.net' }).length, 2);
 });
 
 test('a DNS sync failure names the zone and the records being synced', async () => {

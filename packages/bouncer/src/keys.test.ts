@@ -82,5 +82,26 @@ describe('S5 ApiKeyStore', () => {
     await assert.rejects(store.create({ owner: 'agent:Rosie!', by: 'user:admin' }), ApiKeyStoreError);
   });
 
+  it('importMachineKey registers an externally generated service key by hash only, idempotently, and never revives a revoked one', async () => {
+    const backend = new MemoryDocBackend<ApiKeysDoc>();
+    const store = await ApiKeyStore.open(backend);
+    const plaintext = 'fk_' + 'a1B2'.repeat(11); // secret-scan:allow (test fixture)
+    assert.equal(await store.importMachineKey({ owner: 'service:gatekeeper-ingress', roles: ['operator', 'gatekeeper-ingress'], plaintext, by: 'installer:seed' }), 'created');
+    const rec = store.verify(plaintext);
+    assert.equal(rec?.owner, 'service:gatekeeper-ingress');
+    assert.deepEqual(rec?.roles, ['operator', 'gatekeeper-ingress']);
+    assert.equal(rec?.expiresAt, null);
+    assert.equal(rec?.hash, hashApiKey(plaintext));
+    assert.ok(!JSON.stringify(await backend.loadLatest()).includes(plaintext), 'plaintext never stored');
+    assert.equal(await store.importMachineKey({ owner: 'service:gatekeeper-ingress', roles: ['gatekeeper-ingress'], plaintext, by: 'installer:seed' }), 'present');
+    assert.equal(store.list({ owner: 'service:gatekeeper-ingress' }).length, 1);
+    await store.revoke(rec!.id, { by: 'user:admin' });
+    assert.equal(await store.importMachineKey({ owner: 'service:gatekeeper-ingress', roles: ['gatekeeper-ingress'], plaintext, by: 'installer:seed' }), 'revoked');
+    assert.equal(store.verify(plaintext), undefined);
+    await assert.rejects(store.importMachineKey({ owner: 'user:s', roles: ['admin'], plaintext: 'fk_' + 'z'.repeat(40), by: 'x' }), /service:<name>/);
+    await assert.rejects(store.importMachineKey({ owner: 'service:x', roles: [], plaintext: 'fk_' + 'z'.repeat(40), by: 'x' }), /role/);
+    await assert.rejects(store.importMachineKey({ owner: 'service:x', roles: ['ingest'], plaintext: 'short', by: 'x' }), /fk_/);
+  });
+
 });
 

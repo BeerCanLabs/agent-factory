@@ -6,10 +6,18 @@ resource "aws_ecs_cluster" "factory" {
   }
 }
 
-# S10 (#376): gatekeepers authenticate with their service:<name> factory API keys (fk_, grants-backed), minted by the
-# S8 import into factory/<env>/FACTORY_KEY_<NAME>; FACTORY_TOKENS is no longer read.
+# S10 (#376): gatekeepers authenticate with their service:<name> factory API keys (fk_, grants-backed) in
+# factory/<env>/FACTORY_KEY_<NAME>; FACTORY_TOKENS is no longer read. On an existing deployment the S8 import minted them
+# and they are looked up by name here, unchanged. The landing zone never creates them (K5): on a fresh install the
+# installer does, passes their ARNs in service_key_secret_arns (so a plan-only run can plan before they exist), and sets
+# seed_service_keys so the control plane registers their hashes as machine keys at startup (FACTORY_SEED_KEY_*).
+locals {
+  service_key_names = toset(["GATEKEEPER_INGRESS", "GATEKEEPER_EGRESS"])
+  service_key_arn   = length(var.service_key_secret_arns) > 0 ? var.service_key_secret_arns : { for k, d in data.aws_secretsmanager_secret.service_key : k => d.arn }
+}
+
 data "aws_secretsmanager_secret" "service_key" {
-  for_each = toset(["GATEKEEPER_INGRESS", "GATEKEEPER_EGRESS"])
+  for_each = length(var.service_key_secret_arns) > 0 ? toset([]) : local.service_key_names
   name     = "factory/${var.environment}/FACTORY_KEY_${each.key}"
 }
 
@@ -166,10 +174,13 @@ resource "aws_ecs_task_definition" "control_plane" {
       ])
       secrets = concat([
         { name = "FACTORY_TOKEN", valueFrom = local.secret["FACTORY_TOKEN"] },
-        { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = data.aws_secretsmanager_secret.service_key["GATEKEEPER_EGRESS"].arn },
+        { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_EGRESS"] },
         { name = "GATEKEEPER_INGRESS_TOKEN", valueFrom = local.secret["GATEKEEPER_INGRESS_TOKEN"] },
         { name = "FACTORY_RUN_TOKEN_KEY", valueFrom = local.secret["FACTORY_RUN_TOKEN_KEY"] },
         { name = "FACTORY_CALLBACK_SIGNING_KEY", valueFrom = local.secret["FACTORY_CALLBACK_SIGNING_KEY"] },
+        ], !var.seed_service_keys ? [] : [
+        # Fresh install only: the control plane registers the gatekeepers' installer-made keys (hash only) if absent.
+        for k in sort(tolist(local.service_key_names)) : { name = "FACTORY_SEED_KEY_${k}", valueFrom = local.service_key_arn[k] }
         ], var.agent_source_token_secret_arn == "" ? [] : [
         # Registration reads skill.yaml from the named repository (TSK-055); the token is sent only to
         # var.agent_source_token_hosts (FACTORY_AGENT_SOURCE_TOKEN_HOSTS).
@@ -248,7 +259,7 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
       ])
       secrets = [
-        { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = data.aws_secretsmanager_secret.service_key["GATEKEEPER_EGRESS"].arn },
+        { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_EGRESS"] },
         { name = "FACTORY_RUN_TOKEN_KEY", valueFrom = local.secret["FACTORY_RUN_TOKEN_KEY"] },
       ]
       logConfiguration = local.log["gatekeeper-egress"]
@@ -334,7 +345,7 @@ resource "aws_ecs_task_definition" "gatekeeper_ingress" {
       { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
     ]
     secrets = concat([
-      { name = "FACTORY_TOKEN", valueFrom = data.aws_secretsmanager_secret.service_key["GATEKEEPER_INGRESS"].arn },
+      { name = "FACTORY_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_INGRESS"] },
       { name = "GATEKEEPER_INGRESS_TOKEN", valueFrom = local.secret["GATEKEEPER_INGRESS_TOKEN"] },
       ], var.buzz_invite_code_secret_arn == "" ? [] : [
       { name = "BUZZ_INVITE_CODE", valueFrom = var.buzz_invite_code_secret_arn },

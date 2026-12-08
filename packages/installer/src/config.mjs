@@ -57,6 +57,7 @@ export function validate(rec) {
   if (!rec || typeof rec !== 'object') return e;
   req(rec.schema_version === SCHEMA_VERSION, `schema_version must be ${SCHEMA_VERSION}`);
   req(/^[a-z0-9][a-z0-9-]{1,62}$/.test(rec.deployment_id || ''), 'deployment_id must be lowercase letters, digits and dashes');
+  if (rec.aws?.service_keys !== undefined) req(['existing', 'installer'].includes(rec.aws.service_keys), 'aws.service_keys must be existing or installer');
   req(['aws', 'gcp'].includes(rec.cloud), 'cloud must be aws or gcp');
   if (rec.cloud === 'aws') {
     req(/^[0-9]{12}$/.test(rec.aws?.account_id || ''), 'aws.account_id must be 12 digits');
@@ -104,8 +105,54 @@ function walk(o, path, fn) {
   }
 }
 
+/**
+ * The console host the installer routes itself (gap 4): on AWS with the factory (web) console head, a console_hostname
+ * the record does not already route some other way. It joins the load balancer's front door, the certificate request
+ * and the DNS records. A console host the operator already listed (extra_public_hostnames, control_plane_hostnames) is
+ * theirs: nothing about it changes, so an existing deployment's routing, certificate and DNS stay as they are.
+ */
+export function installerConsoleHost(rec) {
+  const n = rec?.network || {};
+  const h = n.console_hostname;
+  if (rec?.cloud === 'gcp' || !h || (n.console_head || 'factory') !== 'factory') return undefined;
+  const routed = [n.auth_hostname, n.api_hostname, ...(n.extra_public_hostnames || []), ...(n.control_plane_hostnames || [])];
+  return routed.includes(h) ? undefined : h;
+}
+
+/** Names the installer's ACM request covers: the sign-in and api hosts, plus the console host it routes. */
+export function certificateNames(rec) {
+  const n = rec.network;
+  return [n.auth_hostname, n.api_hostname, installerConsoleHost(rec)].filter(Boolean);
+}
+
+/** Stand-in certificate ARN for a plan-only run before the certificate exists (gap 1). Never applied. */
+export const planOnlyCertificateArn = (rec) => `arn:aws:acm:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:certificate/plan-only-not-requested-yet`;
+
+export const SERVICE_KEY_NAMES = ['GATEKEEPER_INGRESS', 'GATEKEEPER_EGRESS'];
+export const serviceKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/FACTORY_KEY_${k}`;
+
+/**
+ * Gap 2: who owns the gatekeepers' service-key secrets. Decided once and kept in the record (aws.service_keys):
+ * - `existing`: both secrets already exist (an S8-imported deployment). The landing zone looks them up by name and
+ *   nothing about them changes.
+ * - `installer`: neither exists (a fresh install). The installer creates them before the apply (never in Terraform, K5),
+ *   records their ARNs in `secrets`, and the control plane registers them at startup.
+ * One without the other is an error. A later run that finds both (say the record was lost) reads `existing`, which is
+ * also correct: the control plane already holds their hashes.
+ */
+export function decideServiceKeys(rec, { exists = {} } = {}) {
+  if (rec.aws?.service_keys) return rec.aws.service_keys;
+  const have = SERVICE_KEY_NAMES.filter((k) => exists[k]);
+  if (have.length === SERVICE_KEY_NAMES.length) return 'existing';
+  if (have.length === 0) return 'installer';
+  throw new Error(`only ${have.map((k) => serviceKeySecretName(rec, k)).join(', ')} exists; a deployment needs both gatekeeper service keys or neither (fresh install)`);
+}
+
+/** Stand-in service-key ARN for a plan-only run before the installer has created the secret. Never applied. */
+const planOnlyServiceKeyArn = (rec, k) => `arn:aws:secretsmanager:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:secret:${serviceKeySecretName(rec, k)}-planonly`;
+
 /** Landing-zone variables for this record: pass-through tfvars first, then the record's typed fields win. */
-export function toTfvars(rec) {
+export function toTfvars(rec, { planOnly = false } = {}) {
   const n = rec.network, id = rec.identity || {}, img = rec.images || {};
   const v = { ...(rec.tfvars || {}) };
   const set = (k, val) => { if (val !== undefined && val !== null && val !== '') v[k] = val; };
@@ -120,13 +167,20 @@ export function toTfvars(rec) {
   set('ingress_cidrs', ing.mode === 'open' ? [] : ing.cidrs);
   set('auth_hostname', n.auth_hostname);
   set('api_hostname', n.api_hostname);
-  set('extra_public_hostnames', n.extra_public_hostnames);
+  const consoleHost = installerConsoleHost(rec);
+  set('extra_public_hostnames', consoleHost ? [...(n.extra_public_hostnames || []), consoleHost] : n.extra_public_hostnames);
   set('control_plane_hostnames', n.control_plane_hostnames);
-  // console_hostname is not a module input: the console head is served outside the VPC (it is only an allowed login origin).
+  // console_hostname is not a module input; installerConsoleHost() adds it to the front door when the installer routes it.
   set('garrison_hostname', n.garrison_hostname);
   set('admin_emails', (id.admin_emails || []).join(','));
   for (const [k, val] of Object.entries(bootstrapTfvars(rec))) set(k, val);
-  set('certificate_arn', id.certificate_arn);
+  set('certificate_arn', id.certificate_arn || (planOnly && rec.cloud !== 'gcp' ? planOnlyCertificateArn(rec) : undefined));
+  if (rec.aws?.service_keys === 'installer') {
+    v.seed_service_keys = true;
+    v.service_key_secret_arns = Object.fromEntries(SERVICE_KEY_NAMES.map((k) => [k, rec.secrets?.[`FACTORY_KEY_${k}`] || (planOnly ? planOnlyServiceKeyArn(rec, k) : undefined)]));
+    const missing = SERVICE_KEY_NAMES.filter((k) => !v.service_key_secret_arns[k]);
+    if (missing.length) throw new Error(`service keys ${missing.join(', ')} are not created yet; run factory install`);
+  }
   set('access_team_domain', id.access_team_domain);
   set('access_aud', id.access_aud);
   set('factory_public_base_url', id.public_base_url || `https://${n.api_hostname}`);
