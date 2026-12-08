@@ -1,6 +1,6 @@
 #!/bin/bash
 # gatekeeper-egress host: joins the ECS cluster, then forwards and source-NATs the private service subnets out of the
-# public interface (device 1). Re-applied at every boot by factory-egress-nat.service.
+# public interface (device 1). Applied at boot and every 20 seconds by factory-egress-nat.timer.
 set -euo pipefail
 cat >>/etc/ecs/ecs.config <<CFG
 ECS_CLUSTER=${cluster}
@@ -40,11 +40,21 @@ After=network-online.target
 Wants=network-online.target
 Before=ecs.service
 [Service]
+# No RemainAfterExit: the timer below runs it again. On a current Amazon Linux 2023 AMI, systemd-networkd reconfigures
+# the interfaces after boot (ec2-net-utils, and when ECS attaches a task ENI) and drops the routes set here, so the
+# ECS agent lost its path to the ecs-a/ecs-t endpoints and the host never joined the cluster. Every step is idempotent.
 Type=oneshot
-RemainAfterExit=yes
 ExecStart=/usr/local/sbin/factory-egress-nat.sh
+UNIT
+cat >/etc/systemd/system/factory-egress-nat.timer <<'UNIT'
+[Unit]
+Description=re-assert the gatekeeper-egress routes and NAT
+[Timer]
+OnBootSec=0
+OnUnitInactiveSec=20s
+AccuracySec=1s
 [Install]
-WantedBy=multi-user.target
+WantedBy=timers.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now factory-egress-nat.service
+systemctl enable --now factory-egress-nat.timer
