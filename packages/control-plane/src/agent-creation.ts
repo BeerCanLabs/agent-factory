@@ -12,7 +12,7 @@
  */
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
-import { SEMVER, SKILL_ID, type AgentKind } from '@beercanlabs/factory-contract';
+import { SEMVER, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
 import {
   GrantStoreError,
   GrantStoreUnavailableError,
@@ -100,6 +100,15 @@ export function helperTemplateId(agent: AgentRecord | undefined, agentId: string
 }
 
 /** The agent's own admin-set `wakeAgents` allow-list, as POST /api/v1/runs/:id/wake/:agent reads it (never the global policy). */
+/**
+ * #766 (AM1): the conversation channels the agent's own policy reaches beyond the console, so the runtime can tell the truth
+ * about where a conversation can continue. A fact from the admin-set policy; it grants nothing.
+ */
+function channelsOf(state: FactoryState, agentId: string): string[] {
+  const routes = state.policies.has(agentId) ? state.policies.get(agentId).routes : undefined;
+  return (['discord', 'buzz'] as const).filter((c) => Array.isArray(routes) && routes.includes(c));
+}
+
 function wakeAgentsOf(state: FactoryState, agentId: string): string[] {
   const list = state.policies.has(agentId) ? state.policies.get(agentId).wakeAgents : undefined;
   return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string' && a.length > 0) : [];
@@ -135,10 +144,25 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
   const owners = ownerContactsFor(state, run.agentId);
   const principalAliases = principalAliasesFor(state, run.agentId, run);
   const wakeAgents = wakeAgentsOf(state, run.agentId);
+  const channels = channelsOf(state, run.agentId);
+  const registry = skillRegistry(state);
+  const archetype = current.agent.memory?.archetype;
+  const skills = (current.skills ?? []).map((s: ConfigSkill) => {
+    const rec = registry.get(s.id, s.version);
+    const dataClass = effectiveSkillDataClass(rec?.manifest, archetype);
+    const dataCategory = rec?.manifest?.dataCategory;
+    const connection = rec?.manifest?.requires?.connections?.[0]?.provider;
+    return {
+      ...s,
+      dataClass,
+      ...(dataCategory ? { dataCategory } : {}),
+      ...(connection ? { connection } : {}),
+    };
+  });
   json(res, 200, {
     soul: current.agent.soul ?? '',
     memory: current.agent.memory ?? {},
-    skills: current.skills ?? [],
+    skills,
     version: current.version ?? 1,
     ...(agent.warmDownSeconds ? { warmDownSeconds: agent.warmDownSeconds } : {}),
     ...(typeof current.agent.timezone === 'string' && current.agent.timezone ? { timezone: current.agent.timezone } : {}),
@@ -148,8 +172,10 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     // The agents this agent may wake on its own policy (never the global one): the runtime offers `wake_agent` only when
     // this is non-empty, and the wake route still refuses any other target.
     ...(wakeAgents.length ? { wakeAgents } : {}),
+    ...(channels.length ? { channels } : {}),
     owners,
     ...(Object.keys(principalAliases).length ? { principalAliases } : {}),
+    ...(state.privacySettings ? { privacySettings: state.privacySettings.get(run.agentId) } : { privacySettings: { unprotectedSources: [], privilegedSharing: [] } }),
   });
 }
 

@@ -161,26 +161,18 @@ def get_or_create_active_session(conn: sqlite3.Connection, user_id: str, channel
     return session_id, None
 
 
-def get_or_create_scheduled_session(
+def _get_or_create_isolated_session(
     conn: sqlite3.Connection,
+    *,
     user_id: str,
-    schedule_id: str | None = None,
-    schedule_name: str | None = None,
-    channel_id: str | None = None,
+    prefix: str,
+    key: str,
+    clean_name: str,
+    channel_id: str | None,
 ) -> tuple[str, str]:
-    """Retrieve or create an isolated non-active session (`is_active = 0`) for background scheduled/cron runs.
-
-    Scheduled checks never enter `is_active = 1` interactive sessions (#345), while remaining persisted and
-    searchable via `recall_conversation` for the user.
-    """
-    key = f"{user_id}:{schedule_id or schedule_name or 'scheduled'}"
+    """Retrieve or create a deterministic non-active (`is_active = 0`) session partitioned by `user_id`."""
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
-    session_id = f"s_sched_{digest}"
-    clean_name = (
-        f"Schedule: {schedule_name.strip()}"
-        if isinstance(schedule_name, str) and schedule_name.strip()
-        else (f"Schedule: {schedule_id.strip()}" if isinstance(schedule_id, str) and schedule_id.strip() else "Scheduled runs")
-    )
+    session_id = f"{prefix}{digest}"
     existing = conn.execute(
         "SELECT id, user_id, name FROM conversation_sessions WHERE id = ? LIMIT 1",
         (session_id,),
@@ -189,7 +181,7 @@ def get_or_create_scheduled_session(
         if existing[1] == user_id:
             return existing[0], existing[2] or clean_name
         alt_digest = hashlib.sha256(f"{user_id}::{session_id}".encode("utf-8")).hexdigest()[:12]
-        session_id = f"s_sched_{alt_digest}"
+        session_id = f"{prefix}{alt_digest}"
         row = conn.execute(
             "SELECT id, name FROM conversation_sessions WHERE id = ? AND user_id = ? LIMIT 1",
             (session_id, user_id),
@@ -204,6 +196,51 @@ def get_or_create_scheduled_session(
     )
     conn.commit()
     return session_id, clean_name
+
+
+def get_or_create_scheduled_session(
+    conn: sqlite3.Connection,
+    user_id: str,
+    schedule_id: str | None = None,
+    schedule_name: str | None = None,
+    channel_id: str | None = None,
+) -> tuple[str, str]:
+    """Retrieve or create an isolated non-active session (`is_active = 0`) for background scheduled/cron runs.
+
+    Scheduled checks never enter `is_active = 1` interactive sessions (#345), while remaining persisted and
+    searchable via `recall_conversation` for the user.
+    """
+    key = f"{user_id}:{schedule_id or schedule_name or 'scheduled'}"
+    clean_name = (
+        f"Schedule: {schedule_name.strip()}"
+        if isinstance(schedule_name, str) and schedule_name.strip()
+        else (f"Schedule: {schedule_id.strip()}" if isinstance(schedule_id, str) and schedule_id.strip() else "Scheduled runs")
+    )
+    return _get_or_create_isolated_session(
+        conn, user_id=user_id, prefix="s_sched_", key=key, clean_name=clean_name, channel_id=channel_id
+    )
+
+
+def get_or_create_group_session(
+    conn: sqlite3.Connection,
+    channel: str,
+    room_id: str,
+) -> tuple[str, str, str]:
+    """Retrieve or create a room-scoped non-active session for a group turn (#771 AM2).
+
+    Keyed by `(channel, room_id)` under synthetic partition `group:<channel>:<room_id>`
+    (`is_active = 0`) so group history stays separate from every participant's private
+    conversations while remaining coherent across turns in the same room.
+    Returns `(scope_user_id, session_id, session_name)`.
+    """
+    clean_channel = str(channel or "unknown").strip() or "unknown"
+    clean_room = str(room_id or "unknown").strip() or "unknown"
+    scope_user_id = f"group:{clean_channel}:{clean_room}"
+    clean_name = f"Group: {clean_channel} / {clean_room}"
+    session_id, resolved_name = _get_or_create_isolated_session(
+        conn, user_id=scope_user_id, prefix="s_group_", key=scope_user_id, clean_name=clean_name, channel_id=clean_room
+    )
+    return scope_user_id, session_id, resolved_name
 
 
 def adopt_legacy_actor_aliases(

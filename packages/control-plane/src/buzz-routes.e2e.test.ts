@@ -268,4 +268,35 @@ describe('Buzz exchange routes (TSK-387)', { concurrency: false }, () => {
       assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.ingress, { agentId: 'echo-1', event: bad })).status, 400);
     }
   });
+
+  it('#777 signs kind 41010 1:1 DM open/resolve templates with strict p/client validation', async () => {
+    const peer = 'f'.repeat(64);
+    const open = await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.egress, {
+      agentId: 'echo-1',
+      event: {
+        kind: 41010,
+        created_at: 1700000020,
+        tags: [
+          ['p', peer],
+          ['client', 'dm-open-1'],
+        ],
+        content: '',
+      },
+    });
+    assert.equal(open.status, 200, JSON.stringify(open.body));
+    assert.equal(open.body.kind, 41010);
+    assert.ok(schnorr.verify(Buffer.from(open.body.sig, 'hex'), Buffer.from(open.body.id, 'hex'), Buffer.from(open.body.pubkey, 'hex')));
+
+    const invalid = [
+      { kind: 41010, created_at: 1700000020, tags: [['p', peer]], content: 'non-empty' },
+      { kind: 41010, created_at: 1700000020, tags: [], content: '' },
+      { kind: 41010, created_at: 1700000020, tags: [['p', peer], ['p', 'e'.repeat(64)]], content: '' },
+      { kind: 41010, created_at: 1700000020, tags: [['p', 'not-hex']], content: '' },
+      { kind: 41010, created_at: 1700000020, tags: [['p', peer], ['history', 'include']], content: '' },
+      { kind: 41010, created_at: 1700000020, tags: [['p', peer], ['client', '   ']], content: '' },
+    ];
+    for (const bad of invalid) {
+      assert.equal((await call('/api/v1/gatekeeper/buzz/sign', 'POST', T.egress, { agentId: 'echo-1', event: bad })).status, 400);
+    }
+  });
 });

@@ -30,6 +30,29 @@ def is_scheduled_payload(payload: dict) -> bool:
     return isinstance(caller, dict) and caller.get("source") in ("schedule", "cron")
 
 
+def is_group_turn(payload: dict) -> bool:
+    """#769/#771: True when the factory-set audience marks this turn as a group (fail closed if non-direct audience)."""
+    if not isinstance(payload, dict) or "audience" not in payload:
+        return False
+    aud = payload.get("audience")
+    if aud is None:
+        return False
+    if isinstance(aud, dict):
+        return aud.get("kind") != "direct" if aud else True
+    return True
+
+
+def group_room_key(payload: dict) -> tuple[str, str]:
+    """Extract `(channel, room_id)` for a group turn from factory-set `audience` and `replyTo`."""
+    if not isinstance(payload, dict):
+        return "unknown", "unknown"
+    aud = payload.get("audience") if isinstance(payload.get("audience"), dict) else {}
+    reply_to = payload.get("replyTo") if isinstance(payload.get("replyTo"), dict) else {}
+    channel = str(aud.get("channel") or reply_to.get("channel") or "unknown").strip() or "unknown"
+    room_id = str(reply_to.get("channelId") or "unknown").strip() or "unknown"
+    return channel, room_id
+
+
 def _schedule_meta(payload: dict) -> tuple[str | None, str | None, str | None]:
     if not isinstance(payload, dict):
         return None, None, None
@@ -57,8 +80,13 @@ class Mind:
     """What the loop needs of memory: the history for this turn, a place to remember it, and the AM5 answers."""
 
     archetype = ""
+    data_class = "public"
+    data_category: str | None = None
     # #552: what happened to a legacy notebook on this boot (`none`, `done`, `failed` or `not_imported`), for the result.
     legacy: dict = {"status": "none"}
+
+    def classify_tool(self, name: str) -> dict | None:
+        return None
 
     def fast_path(self, who: str, text: str) -> str | None:
         return None
@@ -136,6 +164,17 @@ class PurposeBuilt(Mind):
 
 class PersonalAssistant(Mind):
     archetype = ARCHETYPE_PERSONAL_ASSISTANT
+    data_class = "protected"
+    data_category = "conversations"
+
+    def classify_tool(self, name: str) -> dict | None:
+        return {
+            "skill": "memory",
+            "tool": name,
+            "dataClass": "protected",
+            "source": "memory:conversations",
+            "category": "conversations",
+        }
 
     def __init__(self, memory_dir: Path, bounds: dict, principal_aliases: dict[str, list[str]] | None = None):
         self.memory_dir = memory_dir
@@ -174,25 +213,30 @@ class PersonalAssistant(Mind):
             self.principal_aliases[who] = [a for a in aliases if isinstance(a, str) and a.strip()]
         episodic.adopt_legacy_actor_aliases(self.db, who, aliases)
 
-    def _session(self, who: str, payload: dict) -> tuple[str, str | None]:
+    def _session_scope(self, who: str, payload: dict) -> tuple[str, str, str | None]:
+        if is_group_turn(payload):
+            channel, room_id = group_room_key(payload)
+            return episodic.get_or_create_group_session(self.db, channel=channel, room_id=room_id)
         if is_scheduled_payload(payload):
             sched_id, sched_name, channel_id = _schedule_meta(payload)
-            return episodic.get_or_create_scheduled_session(
+            session_id, clean_name = episodic.get_or_create_scheduled_session(
                 self.db,
                 user_id=who,
                 schedule_id=sched_id,
                 schedule_name=sched_name,
                 channel_id=channel_id,
             )
-        return episodic.get_or_create_active_session(self.db, user_id=who)
+            return who, session_id, clean_name
+        session_id, name = episodic.get_or_create_active_session(self.db, user_id=who)
+        return who, session_id, name
 
     def history(self, who, payload):
-        session_id, name = self._session(who, payload)
-        return episodic.load_whiteboard(self.db, user_id=who, session_id=session_id, session_name=name, max_messages=self.bounds["max_messages"], max_chars=self.bounds["max_chars"])
+        session_user, session_id, name = self._session_scope(who, payload)
+        return episodic.load_whiteboard(self.db, user_id=session_user, session_id=session_id, session_name=name, max_messages=self.bounds["max_messages"], max_chars=self.bounds["max_chars"])
 
     def remember(self, who, payload, user_text, reply, surface, channel_id):
-        session_id, _ = self._session(who, payload)
-        episodic.remember_turn(self.db, session_id=session_id, user_id=who, user_text=user_text, reply_text=reply, surface=surface, channel_id=channel_id)
+        session_user, session_id, _ = self._session_scope(who, payload)
+        episodic.remember_turn(self.db, session_id=session_id, user_id=session_user, user_text=user_text, reply_text=reply, surface=surface, channel_id=channel_id)
 
     def tools(self):
         def recall(args: dict, who: str) -> str:

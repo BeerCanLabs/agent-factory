@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { SKILL_ID, type SkillManifest, type SkillRequires, type SkillVisibility } from '@beercanlabs/factory-contract';
+import { SKILL_ID, type SkillDataCategory, type SkillDataClass, type SkillManifest, type SkillRequires, type SkillVisibility } from '@beercanlabs/factory-contract';
 import { cleanFailure } from './skill-checks.js';
 import { FULL_SHA, SourceError, type SkillSource } from './source.js';
 
@@ -109,6 +109,8 @@ export type SkillSummary = {
   description: string;
   /** SK1: public, or private to `owner`. Fixed at registration and the same for every version. */
   visibility: SkillVisibility;
+  dataClass?: SkillDataClass;
+  dataCategory?: SkillDataCategory;
   owner?: string;
   userOwner?: string;
   groupId?: string;
@@ -477,6 +479,8 @@ export function summarizeSkill(registry: SkillRegistry, id: string): SkillSummar
     name: shown.manifest.name,
     description: shown.manifest.description,
     visibility: published ? 'public' : visibilityOf(versions[0]),
+    ...(shown.manifest.dataClass ? { dataClass: shown.manifest.dataClass } : {}),
+    ...(shown.manifest.dataCategory ? { dataCategory: shown.manifest.dataCategory } : {}),
     ...(owner ? { owner } : {}),
     ...(humanOwner ? { userOwner: humanOwner } : {}),
     ...(groupId ? { groupId } : {}),

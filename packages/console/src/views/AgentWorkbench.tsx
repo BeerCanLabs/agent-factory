@@ -20,7 +20,7 @@ import {
   Puzzle,
   Sparkles,
 } from 'lucide-react';
-import type { AgentRecord, OfferedModel } from '../api/types.js';
+import type { AgentRecord, ConsoleReplyItem, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -29,6 +29,17 @@ import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../
 import { OwnersEditor, ACTOR_RE } from '../components/OwnersEditor.js';
 export { ACTOR_RE };
 import { AgentSkillsTab } from './skills/AgentSkillsTab.js';
+import {
+  initialInfoEntry,
+  isDmReplyItem,
+  mergeConversationReplies,
+  normalizeUnreadCount,
+  unreadDmAriaLabel,
+  type ConversationEntry,
+  type LocalConversationEntry,
+} from '../components/unread-dm-model.js';
+
+type WorkbenchTab = 'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle';
 
 interface AgentWorkbenchProps {
   agent: AgentRecord;
@@ -36,6 +47,11 @@ interface AgentWorkbenchProps {
   catalogModels?: OfferedModel[];
   onSelectAgent: (id: string) => void;
   onRefresh: () => void;
+  unreadCount?: number;
+  onDmsRead?: () => void;
+  openConversationSignal?: number;
+  initialTab?: WorkbenchTab;
+  initialReplies?: ReadonlyArray<ConsoleReplyItem>;
 }
 
 export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
@@ -44,34 +60,83 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   catalogModels = [],
   onSelectAgent,
   onRefresh,
+  unreadCount = 0,
+  onDmsRead,
+  openConversationSignal = 0,
+  initialTab,
+  initialReplies = [],
 }) => {
   const permissions = usePermissions();
-  const [activeTab, setActiveTab] = useState<'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle'>('runtime');
+  const normalizedUnread = normalizeUnreadCount(unreadCount);
+  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+    initialTab ?? (normalizedUnread > 0 ? 'terminal' : 'runtime'),
+  );
   const [convoPrompt, setConvoPrompt] = useState('');
   const [isSendingConvo, setIsSendingConvo] = useState(false);
-  // Only what the factory reports (GAP-177): turns sent and how they were delivered. Replies are not shown here yet.
-  const [logs, setLogs] = useState<string[]>([
-    `[${new Date().toISOString()}] ${agent.name} is ${agent.state}. Turns sent here go to the agent; its replies are not shown in the console yet.`,
-  ]);
+  const [entriesByAgent, setEntriesByAgent] = useState<Record<string, ConversationEntry[]>>(() => ({
+    [agent.id]: mergeConversationReplies(
+      [initialInfoEntry(agent.id, agent.name, agent.state)],
+      initialReplies,
+      agent.name,
+    ),
+  }));
+  const latestSeqByAgent = useRef(new Map<string, number>());
+  const onDmsReadRef = useRef(onDmsRead);
+  const unreadCountRef = useRef(normalizedUnread);
+  onDmsReadRef.current = onDmsRead;
+  unreadCountRef.current = normalizedUnread;
+
+  useEffect(() => {
+    if (openConversationSignal > 0) setActiveTab('terminal');
+  }, [openConversationSignal]);
+
+  const appendLocalEntry = (
+    agentId: string,
+    agentName: string,
+    agentState: string,
+    entry: Omit<LocalConversationEntry, 'id'>,
+  ) => {
+    const id = `${entry.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const orderSeq = entry.orderSeq ?? (latestSeqByAgent.current.get(agentId) ?? 0);
+    const nextEntry: LocalConversationEntry = { ...entry, id, orderSeq };
+    setEntriesByAgent((prev) => ({
+      ...prev,
+      [agentId]: [...(prev[agentId] ?? [initialInfoEntry(agentId, agentName, agentState)]), nextEntry],
+    }));
+  };
 
   const handleSendPrompt = async () => {
     if (!convoPrompt.trim()) return;
     setIsSendingConvo(true);
-    const msg = `[${new Date().toISOString()}] Operator >> ${convoPrompt}`;
-    setLogs((prev) => [...prev, msg]);
+    const now = new Date().toISOString();
+    const baselineSeq = latestSeqByAgent.current.get(agent.id) ?? 0;
+    appendLocalEntry(agent.id, agent.name, agent.state, {
+      kind: 'operator',
+      at: now,
+      text: convoPrompt,
+      orderSeq: baselineSeq,
+    });
     try {
       const out = await factoryApi.converse(agent.id, convoPrompt);
-      setLogs((prev) => [
-        ...prev,
-        out.woke
-          ? `[${new Date().toISOString()}] No run was live: the turn woke ${agent.name} (run ${out.runId}).`
-          : `[${new Date().toISOString()}] Turn handed to ${agent.name}'s live run.`,
-      ]);
+      const deliveredAt = new Date().toISOString();
+      appendLocalEntry(agent.id, agent.name, agent.state, {
+        kind: 'system',
+        at: deliveredAt,
+        text: out.woke
+          ? `[${deliveredAt}] No run was live: the turn woke ${agent.name} (run ${out.runId}).`
+          : `[${deliveredAt}] Turn handed to ${agent.name}'s live run.`,
+        orderSeq: baselineSeq,
+      });
       setConvoPrompt('');
       onRefresh();
       if (out.turnId) awaitReply(out.turnId);
     } catch (err: any) {
-      setLogs((prev) => [...prev, `[ERROR] Failed to deliver turn: ${err.message}`]);
+      appendLocalEntry(agent.id, agent.name, agent.state, {
+        kind: 'error',
+        at: new Date().toISOString(),
+        text: `[ERROR] Failed to deliver turn: ${err.message}`,
+        orderSeq: baselineSeq,
+      });
     } finally {
       setIsSendingConvo(false);
     }
@@ -91,7 +156,11 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       const out = await factoryApi.requestConversations(agent.id, body);
       if (out.turnId) awaitReply(out.turnId, body.op);
     } catch (err: any) {
-      setLogs((prev) => [...prev, `[ERROR] Could not ask ${agent.name} for conversations: ${err.message}`]);
+      appendLocalEntry(agent.id, agent.name, agent.state, {
+        kind: 'error',
+        at: new Date().toISOString(),
+        text: `[ERROR] Could not ask ${agent.name} for conversations: ${err.message}`,
+      });
     }
   };
 
@@ -102,21 +171,32 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       const out = await factoryApi.converse(agent.id, `/resume ${conversation.id}`);
       if (out.turnId) awaitReply(out.turnId);
     } catch (err: any) {
-      setLogs((prev) => [...prev, `[ERROR] Could not resume: ${err.message}`]);
+      appendLocalEntry(agent.id, agent.name, agent.state, {
+        kind: 'error',
+        at: new Date().toISOString(),
+        text: `[ERROR] Could not resume: ${err.message}`,
+      });
     }
   };
 
-  /** What the console shows for an answered turn: a reply as text, a conversation request as its contents. */
-  const showReply = (kind: Pending['kind'], name: string, r: { at: string; content: string; footnote?: string }) => {
-    if (kind === 'turn') {
-      setLogs((prev) => [...prev, `[${r.at}] ${name} >> ${r.content}${r.footnote ? `  ${r.footnote}` : ''}`]);
-      return;
-    }
+  /** Handle structured conversation list/turns responses cleanly outside the DM/reply feed. */
+  const showStructuredReply = (
+    agentId: string,
+    agentState: string,
+    kind: 'list' | 'turns',
+    name: string,
+    r: { at: string; content: string; seq: number },
+  ) => {
     let answer: any;
     try {
       answer = JSON.parse(r.content);
     } catch {
-      setLogs((prev) => [...prev, `[ERROR] ${name} answered the conversation request with something other than JSON.`]);
+      appendLocalEntry(agentId, name, agentState, {
+        kind: 'error',
+        at: r.at,
+        text: `[ERROR] ${name} answered the conversation request with something other than JSON.`,
+        orderSeq: r.seq,
+      });
       return;
     }
     if (kind === 'list') {
@@ -125,30 +205,70 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     }
     const title = answer.conversation?.name ?? 'conversation';
     const turns: Array<{ role: string; content: string; channel?: string; at?: string }> = Array.isArray(answer.turns) ? answer.turns : [];
-    setLogs((prev) => [
-      ...prev,
+    const lines = [
       `[${r.at}] — last ${turns.length} turn(s) of "${title}" —`,
       ...turns.map((t) => `[${t.at ?? ''}] ${t.role === 'user' ? 'You' : name}${t.channel ? ` (${t.channel})` : ''} >> ${t.content}`),
-    ]);
+    ];
+    setEntriesByAgent((prev) => ({
+      ...prev,
+      [agentId]: [
+        ...(prev[agentId] ?? [initialInfoEntry(agentId, name, agentState)]),
+        ...lines.map((text, idx) => ({
+          id: `turns-${r.seq}-${idx}`,
+          kind: 'system' as const,
+          at: r.at,
+          text,
+          orderSeq: r.seq,
+        })),
+      ],
+    }));
   };
 
-  // One poll loop for the agent on screen; it stops when the agent changes or the workbench closes.
+  // Fetch replies & console DMs immediately upon opening the conversation tab, and keep polling while visible.
   useEffect(() => {
     const agentId = agent.id;
     const name = agent.name;
+    const agentState = agent.state;
     let busy = false;
     let stopped = false;
-    const timer = setInterval(async () => {
+
+    const syncReplies = async () => {
+      if (busy || stopped) return;
       const waiting = [...pendingTurns.current].filter(([, t]) => t.agentId === agentId);
-      if (!waiting.length || busy) return;
+      if (activeTab !== 'terminal' && !waiting.length) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !waiting.length) return;
+
       busy = true;
       try {
         const { replies } = await factoryApi.replies(agentId, replyCursor.current.get(agentId) ?? 0);
         if (stopped) return; // the agent on screen changed while this was in flight
+        const transcriptItems: ConsoleReplyItem[] = [];
+        let maxSeq = latestSeqByAgent.current.get(agentId) ?? 0;
         for (const r of replies) {
           replyCursor.current.set(agentId, Math.max(replyCursor.current.get(agentId) ?? 0, r.seq));
-          const pending = pendingTurns.current.get(r.turnId);
-          if (pending && pendingTurns.current.delete(r.turnId)) showReply(pending.kind, name, r);
+          if (r.seq > maxSeq) maxSeq = r.seq;
+          const pending = r.turnId ? pendingTurns.current.get(r.turnId) : undefined;
+          if (pending && r.turnId && pendingTurns.current.delete(r.turnId) && (pending.kind === 'list' || pending.kind === 'turns')) {
+            showStructuredReply(agentId, agentState, pending.kind, name, r);
+            continue;
+          }
+          transcriptItems.push(r);
+        }
+        if (maxSeq > (latestSeqByAgent.current.get(agentId) ?? 0)) {
+          latestSeqByAgent.current.set(agentId, maxSeq);
+        }
+        if (transcriptItems.length > 0) {
+          setEntriesByAgent((prev) => ({
+            ...prev,
+            [agentId]: mergeConversationReplies(
+              prev[agentId] ?? [initialInfoEntry(agentId, name, agentState)],
+              transcriptItems,
+              name,
+            ),
+          }));
+        }
+        if (unreadCountRef.current > 0 || replies.some((r) => isDmReplyItem(r))) {
+          onDmsReadRef.current?.();
         }
       } catch {
         // keep waiting; a transient error is not the agent's answer
@@ -158,15 +278,26 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       for (const [turnId, t] of waiting) {
         if (pendingTurns.current.has(turnId) && Date.now() - t.since > 180_000) {
           pendingTurns.current.delete(turnId);
-          setLogs((prev) => [...prev, `[${new Date().toISOString()}] No reply from ${name} yet (it may answer on another channel, or not support console replies).`]);
+          appendLocalEntry(agentId, name, agentState, {
+            kind: 'system',
+            at: new Date().toISOString(),
+            text: `[${new Date().toISOString()}] No reply from ${name} yet (it may answer on another channel, or not support console replies).`,
+          });
         }
       }
+    };
+
+    if (activeTab === 'terminal') void syncReplies();
+    const timer = setInterval(() => {
+      void syncReplies();
     }, 2_000);
     return () => {
       stopped = true;
       clearInterval(timer);
     };
-  }, [agent.id, agent.name]);
+  }, [agent.id, agent.name, agent.state, activeTab]);
+
+  const currentEntries = entriesByAgent[agent.id] ?? [initialInfoEntry(agent.id, agent.name, agent.state)];
 
   const handleRetire = async () => {
     if (!confirm(`Are you sure you want to begin Stage 1 Soft-Retirement for ${agent.name}? This will sever gatekeeper-ingress ingress and start a 7-day holding countdown.`)) {
@@ -194,10 +325,12 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const handleDeploy = async () => {
     try {
       await factoryApi.deployAgent(agent.id);
-      setLogs((prev) => [
-        ...prev,
-        `[${new Date().toISOString()}] Cloud deployment triggered. Provisioning AWS IAM roles & ECS task definition...`,
-      ]);
+      const now = new Date().toISOString();
+      appendLocalEntry(agent.id, agent.name, agent.state, {
+        kind: 'system',
+        at: now,
+        text: `[${now}] Cloud deployment triggered. Provisioning AWS IAM roles & ECS task definition...`,
+      });
       alert(`Deployment initiated for ${agent.name}. It will transition to SLEEPING once compute registration finishes.`);
       onRefresh();
     } catch (err: any) {
@@ -350,6 +483,17 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           >
             {tab.icon}
             <span>{tab.label}</span>
+            {tab.id === 'terminal' && normalizedUnread > 0 && activeTab !== 'terminal' && (
+              <span
+                aria-label={unreadDmAriaLabel(normalizedUnread, agent.name)}
+                title={unreadDmAriaLabel(normalizedUnread, agent.name)}
+                data-unread-badge={agent.id}
+                className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-indigo-600 text-white"
+              >
+                <span aria-hidden="true">{normalizedUnread}</span>
+                <span className="sr-only">{unreadDmAriaLabel(normalizedUnread, agent.name)}</span>
+              </span>
+            )}
           </button>
         ))}
       </div>
@@ -424,18 +568,53 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <span className="text-slate-400 dark:text-slate-500 font-mono text-[10px]">Pipes: stdout/stderr & mailbox</span>
           </div>
 
-          <div className="bg-slate-900 dark:bg-slate-950 border border-slate-700 dark:border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-300 h-64 overflow-y-auto space-y-1">
-            {logs.map((line, idx) => (
-              <div key={idx} className="leading-relaxed">
-                {line.startsWith('[ERROR]') ? (
-                  <span className="text-red-400">{line}</span>
-                ) : line.includes('Operator >>') ? (
-                  <span className="text-emerald-400 font-semibold">{line}</span>
-                ) : (
-                  <span>{line}</span>
-                )}
-              </div>
-            ))}
+          <div className="bg-slate-900 dark:bg-slate-950 border border-slate-700 dark:border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-300 h-64 overflow-y-auto space-y-1.5">
+            {currentEntries.map((entry) => {
+              if (entry.kind === 'error') {
+                return (
+                  <div key={entry.id} data-entry-kind="error" className="leading-relaxed text-red-400">
+                    {entry.text}
+                  </div>
+                );
+              }
+              if (entry.kind === 'operator') {
+                return (
+                  <div key={entry.id} data-entry-kind="operator" className="leading-relaxed text-emerald-400 font-semibold">
+                    [{entry.at}] Operator &gt;&gt; {entry.text}
+                  </div>
+                );
+              }
+              if (entry.kind === 'dm') {
+                return (
+                  <div
+                    key={entry.id}
+                    data-entry-kind="dm"
+                    className="leading-relaxed rounded px-1.5 py-0.5 bg-indigo-950/60 border border-indigo-800/60 text-indigo-100 flex items-baseline gap-2 flex-wrap"
+                  >
+                    <span className="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-sans font-semibold bg-indigo-600 text-white">
+                      sent to you
+                    </span>
+                    <span>
+                      [{entry.at}] {entry.agentName} &gt;&gt; {entry.text}
+                      {entry.footnote ? `  ${entry.footnote}` : ''}
+                    </span>
+                  </div>
+                );
+              }
+              if (entry.kind === 'reply') {
+                return (
+                  <div key={entry.id} data-entry-kind="reply" className="leading-relaxed text-slate-100">
+                    [{entry.at}] {entry.agentName} &gt;&gt; {entry.text}
+                    {entry.footnote ? `  ${entry.footnote}` : ''}
+                  </div>
+                );
+              }
+              return (
+                <div key={entry.id} data-entry-kind={entry.kind} className="leading-relaxed">
+                  {entry.text}
+                </div>
+              );
+            })}
           </div>
 
           {/* AM5: your conversations with this agent, read through the agent; resume one to continue it here. */}

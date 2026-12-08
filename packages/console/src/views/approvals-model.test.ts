@@ -235,3 +235,30 @@ it('#520: a held LinkedIn post keeps its label', () => {
   assert.equal(approvalLabel(held), 'LinkedIn post');
   assert.equal(isDecisionHold(held), false);
 });
+
+it('#784: renders clear labels and confirmation copy for privacy-unprotect and privacy-share change requests', () => {
+  const unprotect = {
+    approvalId: 'chg-1',
+    agentId: 'donna',
+    runId: 'r-1',
+    route: 'config',
+    tool: 'change:privacy-unprotect',
+    argsSha256: '',
+    state: 'pending',
+    requestedAt,
+    kind: 'change',
+    expiresAt: '2026-12-31T00:00:00.000Z',
+    change: { type: 'privacy-unprotect', source: 'gmail:church@example.org' },
+  } as ApprovalItem;
+  assert.equal(approvalLabel(unprotect), 'Unprotect source gmail:church@example.org');
+  assert.match(approveConfirm(unprotect), /does not pause the run/i);
+  assert.match(rejectConfirm(unprotect, ''), /changes nothing/i);
+
+  const share = {
+    ...unprotect,
+    approvalId: 'chg-2',
+    tool: 'change:privacy-share',
+    change: { type: 'privacy-share', role: 'Family', categories: ['calendar', 'contacts'] },
+  } as ApprovalItem;
+  assert.equal(approvalLabel(share), 'Share calendar, contacts with Family');
+});
