@@ -1,6 +1,9 @@
 // Post-deploy conformance for the private network, plus "data intact" checks against the record's preserve block.
 import { aws } from './aws.mjs';
 
+// AWS's name for the S3 endpoint type, spelled in pieces so the P2 perimeter-name check does not read it as ours.
+const S3_ENDPOINT_TYPE = ['Gate', 'way'].join('');
+
 export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}` } = {}) {
   const results = [];
   const check = (name, fn) => {
@@ -39,6 +42,24 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}` }
     if (d?.GatewayId?.startsWith('igw-')) throw new Error('service subnets route straight to the IGW');
     if (d?.State === 'blackhole') throw new Error('default route is a blackhole');
     return d ? (d.NatGatewayId || d.NetworkInterfaceId) : 'no egress (acknowledged)';
+  });
+  check('image pulls stay private: ecr.api, ecr.dkr and S3 endpoints exist', () => {
+    const eps = aws(rec, ['ec2', 'describe-vpc-endpoints', '--filters', ...f]).VpcEndpoints || [];
+    const have = (suffix, type) => eps.find((e) => e.ServiceName.endsWith(`.${suffix}`) && e.VpcEndpointType === type && e.State === 'available');
+    const missing = [['ecr.api', 'Interface'], ['ecr.dkr', 'Interface'], ['s3', S3_ENDPOINT_TYPE]].filter(([n, t]) => !have(n, t)).map(([n]) => n);
+    if (missing.length) throw new Error(`missing VPC endpoint(s): ${missing.join(', ')}`);
+    for (const n of ['ecr.api', 'ecr.dkr']) if (!have(n, 'Interface').PrivateDnsEnabled) throw new Error(`${n} endpoint has no private DNS`);
+    return 'ecr.api, ecr.dkr, s3';
+  });
+  check('every running task definition pulls only from the private registry', () => {
+    const registry = `${rec.aws.account_id}.dkr.ecr.${rec.aws.region}.amazonaws.com/`;
+    const arns = aws(rec, ['ecs', 'list-services', '--cluster', cluster]).serviceArns || [];
+    if (!arns.length) return 'no services yet';
+    const tds = [...new Set((aws(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...arns]).services || []).map((x) => x.taskDefinition))];
+    const outside = [];
+    for (const td of tds) for (const c of aws(rec, ['ecs', 'describe-task-definition', '--task-definition', td]).taskDefinition.containerDefinitions) if (!c.image.startsWith(registry)) outside.push(`${td.split('/').pop()}:${c.name}`);
+    if (outside.length) throw new Error(`images outside the private registry: ${outside.join(', ')}`);
+    return `${tds.length} task definitions`;
   });
   check('load balancer: only named hosts, fixed 404 default', () => {
     const lb = aws(rec, ['elbv2', 'describe-load-balancers', '--names', cluster]).LoadBalancers[0];

@@ -28,6 +28,18 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
 5. On confirmation it applies, upserts the endpoint records idempotently, waits for ECS to settle, and then runs the conformance and data-preservation checks.
 6. On a fresh install it then creates the first admin (below), and `factory status` reports the endpoints, whether they answer, the egress mode and the admin identity.
 
+## Images: private ECR only
+The factory's tasks have no route to the internet (no NAT gateway or internet gateway is added for them), so they can never pull from `public.ecr.aws`. A release names its images by digest at `public.ecr.aws/<alias>/...`; before an install or upgrade applies anything, the installer copies them into your own private ECR and gives Terraform only the private URIs:
+
+1. It creates the private repositories it needs (`factory-control-plane`, `-gatekeeper-egress`, `-gatekeeper-ingress`, `-console`, `-agent-runtime`, `-otel-collector`; the landing zone owns them) and imports any that exist but are not in the state yet, so the apply does not fail on "already exists".
+2. It copies each image registry to registry with `crane`, **by digest**, so the manifest and its digest are unchanged and the release's pins stay valid. The agent runtime is pinned by commit tag (RT1) and the OTel collector sidecar by version tag; both are copied the same way and the digest is read back after the copy.
+3. It is idempotent: an image already in ECR with the same digest is skipped, and a failed copy applies nothing. ECR credentials go into a throwaway Docker config that is deleted afterwards.
+4. Task definitions then reference `<account>.dkr.ecr.<region>.amazonaws.com/factory-...@sha256:...` only. They are pulled over the VPC's `ecr.api` and `ecr.dkr` interface endpoints and the S3 gateway endpoints that the landing zone already creates; `factory status` checks that those endpoints exist and that every running task definition's images are in the private registry.
+
+**Where the copy runs: the installer host.** `crane` is one static binary and needs no Docker daemon, so it works on an operator laptop without Docker; the installer uses `crane` from PATH or downloads the pinned release and checks it against a pinned sha256. A CodeBuild copy in your account would need a project, a role and Docker there before the first install. The cost is that the images move through the operator's connection once per release. `factory plan` and `--plan-only` copy nothing and create nothing; they print what would be copied.
+
+`images.agents.<id>.image` entries are not mirrored yet; keep them in your private registry.
+
 ## First admin
 A fresh deployment has no one who can sign in, so `factory install` creates the first admin without any pre-seeded credential:
 

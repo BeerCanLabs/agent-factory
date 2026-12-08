@@ -1,5 +1,6 @@
 // Deployment config store. Local by default (outside any git checkout, mode 600); optional SSM mirror.
 import { normalizeIngress, validateIngress } from './ingress.mjs';
+import { MIRRORED, privateImageRef } from './mirror.mjs';
 import { bootstrapTfvars } from './first-admin.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -131,7 +132,10 @@ export function toTfvars(rec) {
   set('factory_public_base_url', id.public_base_url || `https://${n.api_hostname}`);
   set('factory_login_base_url', id.login_base_url || `https://${n.auth_hostname}`);
   set('factory_login_allowed_origins', id.login_allowed_origins || [`https://${n.auth_hostname}`, ...(n.console_hostname ? [`https://${n.console_hostname}`] : [])]);
-  for (const k of ['control_plane_image', 'gatekeeper_egress_image', 'gatekeeper_ingress_image', 'console_image', 'garrison_image', 'shared_runtime_image', 'shared_runtime_commit', 'shared_runtime_repo', 'otel_collector_image']) set(k, img[k]);
+  // Platform images: the task definitions get the adopter's private ECR copy (same digest or tag), never the release's
+  // public URI, because the factory's tasks have no route to the internet (src/mirror.mjs copies them before the apply).
+  for (const k of Object.keys(MIRRORED)) set(k, rec.aws?.account_id ? privateImageRef(rec, k) : img[k]);
+  for (const k of ['garrison_image', 'shared_runtime_commit', 'shared_runtime_repo']) set(k, img[k]);
   if (img.agents && typeof img.agents === 'object') v.agents = img.agents;
   for (const [name, arn] of Object.entries(rec.secrets || {})) {
     if (name === 'AGENT_SOURCE_GIT_TOKEN') v.agent_source_token_secret_arn = arn;

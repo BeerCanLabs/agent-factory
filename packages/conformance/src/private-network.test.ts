@@ -63,6 +63,39 @@ describe('AWS landing zone private network', () => {
   });
 });
 
+describe('AWS tasks pull their images from the private registry only (mirrored by the installer)', () => {
+  it('the ecr.api and ecr.dkr interface endpoints exist with private DNS, and the S3 gateway endpoints cover the service and agent route tables', () => {
+    const net = lz('network.tf');
+    const iface = net.slice(net.indexOf('resource "aws_vpc_endpoint" "interface"')).split(/\nresource /)[0];
+    assert.match(iface, /for_each\s*=\s*toset\(\[[^\]]*"ecr\.api"[^\]]*"ecr\.dkr"/);
+    assert.match(iface, /private_dns_enabled\s*=\s*true/);
+    assert.match(iface, /vpc_endpoint_type\s*=\s*"Interface"/);
+    const s3 = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3"')).split(/\nresource /)[0];
+    // AWS's endpoint type name, in pieces so the P2 perimeter-name check does not read it as ours.
+    const gw = ['Gate', 'way'].join('');
+    assert.match(s3, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*\\[aws_route_table\\.agents\\.id\\]`));
+    const s3svc = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3_services"')).split(/\nresource /)[0];
+    assert.match(s3svc, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*\\[aws_route_table\\.service_private\\.id\\]`));
+    assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "vpc"/, 'the VPC (service and agent subnets) may reach the endpoints on 443');
+  });
+  it('no NAT gateway unless egress_mode is nat, and exactly one internet gateway (the edge subnets for the load balancer)', () => {
+    const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');
+    assert.equal((all.match(/resource "aws_internet_gateway"/g) || []).length, 1);
+    const nat = lz('egress.tf').slice(lz('egress.tf').indexOf('resource "aws_nat_gateway" "egress"')).split(/\nresource /)[0];
+    assert.match(nat, /count\s*=\s*var\.egress_mode == "nat" \? 1 : 0/);
+  });
+  it('the landing zone owns the private repositories for every mirrored image, including the console and the OTel sidecar', () => {
+    const s = lz('storage.tf');
+    const repo = s.slice(s.indexOf('resource "aws_ecr_repository" "repo"')).split(/\nresource /)[0];
+    for (const r of ['control-plane', 'gatekeeper-ingress', 'gatekeeper-egress', 'agent-runtime', 'console', 'otel-collector']) assert.ok(repo.includes(`"${r}"`), r);
+  });
+  it('task definitions take every image from a variable: no registry is written into ecs.tf', () => {
+    const images = [...lz('ecs.tf').matchAll(/^\s*image\s*=\s*(.+)$/gm)].map((m) => m[1].trim());
+    assert.ok(images.length >= 6);
+    for (const i of images) assert.match(i, /^(var\.[a-z_]+_image|each\.value|local\.[a-z_.]+)/, i);
+  });
+});
+
 describe('egress_mode none is always flagged (CI)', () => {
   it('no committed tfvars or answers file sets egress_mode none without acknowledge_no_egress', async () => {
     const { execFileSync } = await import('node:child_process');

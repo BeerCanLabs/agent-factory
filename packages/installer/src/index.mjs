@@ -13,6 +13,7 @@ import { proposeEndpoints, renameEndpoints, validateEndpoints, confirmScreen, zo
 import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngress, validateIngress } from './ingress.mjs';
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
+import { adoptRepos, ensureRepos, mirrorImages, mirrorTargets, unmanagedRepos } from './mirror.mjs';
 import { BOOTSTRAP_WINDOW_MINUTES, bootstrapFirstAdmin, firstAdminEmail, mintBootstrapToken, needsBootstrap, recordDone, recordMinted, statusLines } from './first-admin.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
@@ -296,7 +297,25 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say(`connected as ${id.Arn} (account ${id.Account})`);
   }
 
-  async function prepare(rec, { create = false } = {}) {
+  /**
+   * Images into the private registry before the plan (a failed copy applies nothing). Creates the private repositories
+   * the copy needs, adopts hand-made ones into the landing zone's state, then copies by digest, skipping what is there.
+   */
+  async function mirrorStep(rec, tf, dir) {
+    const todo = mirrorTargets(rec).filter((t) => t.mirrored);
+    const repos = [...new Set(todo.map((t) => t.repo))];
+    const tfEnvForRec = tfEnv(rec);
+    const made = ensureRepos(rec, repos);
+    if (made.length) say(`  created private ECR repositories: ${made.join(', ')}`);
+    const adopt = unmanagedRepos(rec, { tf, dir, tfEnv: tfEnvForRec });
+    if (adopt.length) { adoptRepos(rec, adopt, { tf, dir, tfEnv: tfEnvForRec }); say(`  adopted existing ECR repositories into the landing zone's state: ${adopt.join(', ')}`); }
+    if (!todo.length) { say('images: all are already in the private registry; nothing to copy.'); return; }
+    say(`mirroring ${todo.length} image(s) from the release into the private ECR (by digest; present images are skipped)...`);
+    const r = await mirrorImages(rec, { say });
+    say(`images: ${r.copied.length} copied, ${r.skipped.length} already present.`);
+  }
+
+  async function prepare(rec, { create = false, mirror = false } = {}) {
     const errs = validate(rec);
     if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
     connect(rec);
@@ -307,6 +326,13 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
     writeTfvars(dir, toTfvars(rec));
     await init(tf, rec, dir);
+    if (mirror) await mirrorStep(rec, tf, dir);
+    else {
+      const todo = mirrorTargets(rec).filter((t) => t.mirrored);
+      if (todo.length) say(`images: ${todo.length} release image(s) would be copied into the private ECR before an apply: ${todo.map((t) => `${t.repo}`).join(', ')}.`);
+      const existing = unmanagedRepos(rec, { tf, dir, tfEnv: tfEnv(rec) });
+      if (existing.length) say(`note: ECR ${existing.join(', ')} exist but are not in this state yet; an install or upgrade imports them before it applies (this plan shows them as creates).`);
+    }
     const p = await plan(tf, rec, dir, { lock: !o['no-lock'] });
     say(`\nplan: ${p.summary.create} to create, ${p.summary.update} to update, ${p.summary.replace} to replace, ${p.summary.delete} to destroy; no stateful resource is destroyed or replaced.`);
     await endpointDns(rec, dns, { write: false });
@@ -316,7 +342,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   async function deploy(rec, { create } = {}) {
     if (rec.cloud === 'gcp') return gcpDeploy(rec, { create, planOnly: o['plan-only'] });
     const minted = mintFirstAdminToken(rec, { create });
-    const { tf, dir, p, dns } = await prepare(rec, { create });
+    const { tf, dir, p, dns } = await prepare(rec, { create, mirror: !o['plan-only'] });
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     await apply(tf, rec, dir, p.file);
