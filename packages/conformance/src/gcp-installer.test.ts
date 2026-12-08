@@ -86,4 +86,13 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.ok(gcp.validate({ ...base(), ingress_mode: 'anywhere' }).some((e) => /ingress_mode must be one of/.test(e)));
     assert.equal(gcp.toTfvars({ ...base(), ingress_mode: 'open', ingress_cidrs: [] }).ingress_mode, 'open');
   });
+
+  it('ingress_mode has no silent default: missing mode is refused unless a legacy ingress_cidrs list is present', () => {
+    const { ingress_cidrs: _drop, ...noList } = base() as Record<string, unknown>;
+    assert.ok(gcp.validate(noList).some((e) => /ingress_mode is required/.test(e)));
+    assert.equal(gcp.toTfvars(noList).ingress_mode, undefined);
+    // Legacy record: only the earlier explicit list, read as mode cidrs.
+    assert.deepEqual(gcp.validate(base()), []);
+    assert.equal(gcp.toTfvars(base()).ingress_mode, 'cidrs');
+  });
 });
