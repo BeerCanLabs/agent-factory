@@ -1,19 +1,20 @@
-# Factory release pipeline (CodeBuild; agent-factory #862, #864). Start with:
-#   aws codebuild start-build --project-name factory-release --source-version refs/tags/vX.Y.Z \
-#     --environment-variables-override name=RELEASE_VERSION,value=X.Y.Z name=RELEASE_CHANNEL,value=stable
-# Publishes, for vX.Y.Z: platform images pinned by digest (optionally cosign-signed), the landing-zone module tarball,
-# a signed release manifest, per-platform factory CLI packages (sha256 + minisign), and the signed releases.json feed,
-# all as GitHub Release assets. The same steps exist as a GitHub Actions workflow in release/github-actions-release.yml.
+# Factory release pipeline (CodeBuild project `factory-release`, release/infra; agent-factory #862, #864). Start with:
+#   aws codebuild start-build --project-name factory-release --source-version <commit or branch> \
+#     --environment-variables-override name=RELEASE_VERSION,value=X.Y.Z[-rc.N] name=RELEASE_CHANNEL,value=stable|beta
+# Builds, for vX.Y.Z: platform images pushed to ECR Public and pinned by digest (optionally cosign-signed), the landing-zone
+# module tarball, a signed release manifest, per-platform factory CLI packages (sha256 + minisign) and the signed
+# releases.json feed. It refuses to produce any asset that contains an AWS account id (scripts/release/check-assets.mjs).
+# Output goes to the project's S3 artifacts bucket (out/). When GH_TOKEN is set (optional secret on the project) the build
+# also publishes the GitHub release; otherwise an operator runs release/publish.sh with a short-lived token.
 version: 0.2
 env:
   variables:
     REPO: BeerCanLabs/agent-factory
     RELEASE_CHANNEL: stable
-    # REGISTRY: <account>.dkr.ecr.<region>.amazonaws.com or public.ecr.aws/<alias> (where adopters pull from)
+    # REGISTRY: public.ecr.aws/<alias>, set on the project. A private *.dkr.ecr.* registry is refused.
     # COSIGN_KEY: awskms:///alias/factory-release (optional; images are always pinned by digest)
   secrets-manager:
     FACTORY_RELEASE_SIGNING_KEY: factory/release/SIGNING_KEY
-    GH_TOKEN: factory/release/GITHUB_TOKEN
 phases:
   install:
     runtime-versions:
@@ -24,15 +25,26 @@ phases:
   build:
     commands:
       - set -euo pipefail
+      - export PATH=/tmp/gh_2.63.2_linux_amd64/bin:$PATH
       - test -n "$RELEASE_VERSION" && test -n "$REGISTRY"
+      - case "$REGISTRY" in public.ecr.aws/*) ;; *) echo "REGISTRY must be public.ecr.aws/<alias> (a private registry URI carries the account id)" >&2; exit 1 ;; esac
+      - COMMIT="${CODEBUILD_RESOLVED_SOURCE_VERSION:-$(git rev-parse HEAD)}"
       - mkdir -p out
       - ./release/build-images.sh "$RELEASE_VERSION" "$REGISTRY" out/images.json
-      - git archive --format=tar.gz --prefix="agent-factory-$RELEASE_VERSION/" -o "out/landing-zone-aws-$RELEASE_VERSION.tar.gz" HEAD landing-zones/aws
+      - git archive --format=tar.gz --prefix="agent-factory-$RELEASE_VERSION/" -o "out/landing-zone-aws-$RELEASE_VERSION.tar.gz" "$COMMIT" landing-zones/aws
       - BASE="https://github.com/$REPO/releases/download/v$RELEASE_VERSION"
       - node scripts/release/manifest.mjs "$RELEASE_VERSION" "$BASE/landing-zone-aws-$RELEASE_VERSION.tar.gz" "out/landing-zone-aws-$RELEASE_VERSION.tar.gz" out/images.json out/release-manifest.json
       - node scripts/release/build-cli.mjs "$RELEASE_VERSION" out > out/packages.json
-      - node scripts/release/sign.mjs out/release-manifest.json out/factory-*.tar.gz
-      - gh release download --repo "$REPO" --pattern releases.json --dir out/prev 2>/dev/null || true
+      - node scripts/release/sign.mjs out/release-manifest.json out/landing-zone-aws-*.tar.gz out/factory-*.tar.gz
+      - mkdir -p out/prev
+      - if [ -n "${GH_TOKEN:-}" ]; then gh release download --repo "$REPO" --pattern releases.json --dir out/prev 2>/dev/null || true; fi
       - node scripts/release/feed.mjs "$( [ -f out/prev/releases.json ] && echo out/prev/releases.json || echo - )" "$RELEASE_VERSION" "$RELEASE_CHANNEL" "$BASE" out/packages.json out/releases.json
       - node scripts/release/sign.mjs out/releases.json
-      - gh release create "v$RELEASE_VERSION" --repo "$REPO" --title "v$RELEASE_VERSION" --notes "Factory release $RELEASE_VERSION ($RELEASE_CHANNEL)" $( [ "$RELEASE_CHANNEL" = beta ] && echo --prerelease ) out/release-manifest.json out/release-manifest.json.minisig out/landing-zone-aws-*.tar.gz out/factory-*.tar.gz out/factory-*.tar.gz.minisig out/releases.json out/releases.json.minisig out/images.json
+      - echo "$COMMIT" > out/COMMIT
+      - rm -rf out/prev
+      - node scripts/release/check-assets.mjs out
+      - if [ -n "${GH_TOKEN:-}" ]; then ./release/publish.sh "$RELEASE_VERSION" "$RELEASE_CHANNEL" out "$COMMIT"; else echo "GH_TOKEN is not set: assets are in the artifacts bucket; publish with release/publish.sh"; fi
+artifacts:
+  base-directory: out
+  files:
+    - '**/*'
