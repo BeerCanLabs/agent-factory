@@ -35,3 +35,17 @@ They carry `prevent_destroy` (or live outside the module), `factory plan` fails 
 `factory status --deployment <id>` checks no public IPs, no IGW/NAT route on agent or service subnets, the 404 default,
 platform services running, the egress host, and that the EFS id, buckets and secret count are unchanged. Then verify the
 control plane reads the ledger (`/api/v1/ledger/verify`), one agent wakes with its memory, and Discord/Buzz reach it.
+
+## Cutover clean-up
+
+Cutting an existing two-tier deployment over to the private network leaves a few older resources in place, no longer
+managed by Terraform (`removed { lifecycle { destroy = false } }`), so nothing is deleted before its replacement exists:
+
+- the `console_route` and `control_plane_dummy` HTTPS listener rules (they route to the same target groups as before);
+- the four allow-all `service_out` egress rules on the ALB, control-plane, gatekeeper-egress and gatekeeper-ingress
+  security groups.
+
+After the apply, once the front door answers on every host and the tightened `service` egress rules exist, delete those
+rules by hand (ALB console or `aws elbv2 delete-rule`, `aws ec2 revoke-security-group-egress`), then drop their
+priorities from `reserved_listener_priorities`. Until then the services keep the older, wider egress they had before.
+None of these is stateful.
