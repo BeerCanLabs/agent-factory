@@ -67,11 +67,13 @@ resource "aws_route_table_association" "edge" {
   route_table_id = aws_route_table.edge.id
 }
 
-# Private service subnets. `route = []` makes Terraform authoritative: the only default route is the one egress_mode
-# declares below (dual_homed: the gatekeeper-egress host; nat: the dedicated NAT gateway; none: no route at all).
+# Private service subnets. The default route is its own resource (aws_route.service_default_dual_homed / _nat in egress.tf,
+# and none at all when egress_mode = none). Do NOT set `route = []` here: an inline route list and separate aws_route
+# resources fight over the same table. The apply after a clean one saw the default route as drift, removed it, and the
+# next apply put it back, so the private services lost all egress on every other apply (found in the 2026-12-08 rehearsal
+# install; installer `factory status` reports a missing default route as a failure).
 resource "aws_route_table" "service_private" {
   vpc_id = aws_vpc.factory.id
-  route  = []
   tags   = { Name = "${local.name}-service-private" }
 }
 

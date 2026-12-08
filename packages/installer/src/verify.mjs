@@ -15,7 +15,8 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}` }
   const f = [`Name=vpc-id,Values=${vpc.VpcId}`];
   const enis = aws(rec, ['ec2', 'describe-network-interfaces', '--filters', ...f]).NetworkInterfaces || [];
   const rts = aws(rec, ['ec2', 'describe-route-tables', '--filters', ...f]).RouteTables || [];
-  const tagName = (o) => (o.Tags || []).find((t) => t.Key === 'Name')?.Value || '';
+  // describe-network-interfaces returns TagSet; the other EC2 describe calls return Tags.
+  const tagName = (o) => (o.Tags || o.TagSet || []).find((t) => t.Key === 'Name')?.Value || '';
   const defaultRoute = (rt) => rt.Routes.find((r) => r.DestinationCidrBlock === '0.0.0.0/0');
 
   check('no public IP on any service interface', () => {

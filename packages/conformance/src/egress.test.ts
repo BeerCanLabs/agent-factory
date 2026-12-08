@@ -67,6 +67,14 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     assert.doesNotMatch(network, /resource "aws_route" /);
     assert.doesNotMatch(network, /route_table_id\s*=\s*aws_route_table\.agents\.id[\s\S]{0,200}(gateway_id|nat_gateway_id)/);
   });
+  it('the service route table lets aws_route own its default route, with no inline `route = []` (AWS)', () => {
+    const table = network.match(/resource "aws_route_table" "service_private" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.ok(table, 'service route table not found');
+    // An inline route list and a separate aws_route resource on the same table fight: every other apply deleted the
+    // default route (and with it all private-service egress).
+    assert.doesNotMatch(table, /\broute\s*(=|\{)/);
+    assert.match(read('landing-zones/aws/egress.tf'), /resource "aws_route" "service_default_dual_homed"/);
+  });
   it('agents get no public IP (AWS)', () => {
     assert.match(read('landing-zones/aws/ecs.tf'), /FACTORY_ECS_ASSIGN_PUBLIC_IP", value = "false"/);
   });

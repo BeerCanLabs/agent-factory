@@ -12,7 +12,10 @@ describe('AWS landing zone private network', () => {
   });
   it('the service subnets have no IGW route; only the edge table does', () => {
     const net = lz('network.tf');
-    assert.match(net, /resource "aws_route_table" "service_private" \{[^}]*route\s*=\s*\[\]/);
+    // No inline routes on the service table (its default route is a separate aws_route, see egress.test.ts), and no
+    // aws_route on it may point at an internet gateway.
+    assert.doesNotMatch(net.match(/resource "aws_route_table" "service_private" \{[\s\S]*?\n\}/)?.[0] ?? 'x route {', /\broute\s*\{/);
+    for (const m of lz('egress.tf').matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /gateway_id\s*=\s*aws_internet_gateway/);
     assert.match(net, /resource "aws_route_table_association" "service" \{[^}]*aws_route_table\.service_private\.id/);
     assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*\[\]/);
   });
