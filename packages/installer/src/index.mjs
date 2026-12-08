@@ -13,6 +13,7 @@ import { proposeEndpoints, renameEndpoints, validateEndpoints, confirmScreen, zo
 import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngress, validateIngress } from './ingress.mjs';
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
+import { BOOTSTRAP_WINDOW_MINUTES, bootstrapFirstAdmin, firstAdminEmail, mintBootstrapToken, needsBootstrap, recordDone, recordMinted, statusLines } from './first-admin.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
@@ -21,7 +22,7 @@ import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update']);
 
 export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on this machine):
-  factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--refresh-ingress] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
+  factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--refresh-ingress] [--skip-first-admin] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
   factory plan     --deployment <id> [--module-dir <dir>] [--no-lock]   fails if a stateful resource would be destroyed/replaced
   factory upgrade  --deployment <id> --release <manifest.json|https URL> [--yes]
   factory status   --deployment <id>                                    private-network conformance + data-intact checks
@@ -35,10 +36,10 @@ const OPTS = {
   deployment: { type: 'string' }, answers: { type: 'string' }, yes: { type: 'boolean' }, 'plan-only': { type: 'boolean' },
   'images-from-running': { type: 'boolean' }, 'from-running': { type: 'boolean' }, 'module-dir': { type: 'string' },
   'sync-ssm': { type: 'boolean' }, 'no-lock': { type: 'boolean' }, release: { type: 'string' }, 'destroy-data': { type: 'boolean' },
-  'refresh-ingress': { type: 'boolean' }, check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
+  'refresh-ingress': { type: 'boolean' }, 'skip-first-admin': { type: 'boolean' }, check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
 };
 
-export async function run(argv, { stdout = process.stdout, stderr = process.stderr, version = '0.0.0', stdin = process.stdin, fetchImpl = globalThis.fetch, resolveNs } = {}) {
+export async function run(argv, { stdout = process.stdout, stderr = process.stderr, version = '0.0.0', stdin = process.stdin, fetchImpl = globalThis.fetch, resolveNs, bootstrapRetry = {} } = {}) {
   const say = (t) => stdout.write(`${t}\n`);
   const [cmd, ...rest] = argv;
   const { values: o, positionals: pos } = parseArgs({ args: rest, options: OPTS, allowPositionals: true, strict: true });
@@ -269,6 +270,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     rec.release ??= {};
     rec.release.module_path ??= GCP_MODULE_PATH;
     const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
+    const minted = mintFirstAdminToken(rec, { planOnly, create });
     // Plan first, always: the provider refuses any plan that deletes or replaces a stateful resource.
     await gcpTerraform(rec, dir, { action: 'plan' });
     if (planOnly) { say('plan only: nothing applied.'); return 0; }
@@ -278,7 +280,8 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (rec.dns?.provider === 'clouddns') say('DNS: records created in Cloud DNS by the module.');
     else if (dns && desired.length) say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: true })));
     else say(desired.map((d) => `  add ${d.type} ${d.name} -> ${d.content}${d.proxied ? ' (proxied)' : ''}`).join('\n'));
-    return report(rec);
+    const boot = await createFirstAdmin(rec, minted);
+    return boot || report(rec);
   }
 
   function connect(rec) {
@@ -312,6 +315,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
 
   async function deploy(rec, { create } = {}) {
     if (rec.cloud === 'gcp') return gcpDeploy(rec, { create, planOnly: o['plan-only'] });
+    const minted = mintFirstAdminToken(rec, { create });
     const { tf, dir, p, dns } = await prepare(rec, { create });
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
@@ -320,14 +324,48 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say('waiting for platform services to become stable...');
     const cluster = `factory-${rec.environment || 'prod'}`;
     exec('aws', ['ecs', 'wait', 'services-stable', '--cluster', cluster, '--services', 'control-plane', 'gatekeeper-egress', 'gatekeeper-ingress'], { env: awsEnv(rec), allowFail: true });
-    return report(rec);
+    const boot = await createFirstAdmin(rec, minted);
+    return boot || report(rec);
   }
 
-  function report(rec) {
+  /** #865: mint the one-time first-admin token before the plan, so its digest and expiry go in with the apply. Never on plan-only. */
+  function mintFirstAdminToken(rec, { planOnly = false, create = false } = {}) {
+    // Only a fresh install (or a re-run of install) mints; upgrade and plan never do.
+    if (!create || planOnly || o['plan-only'] || !needsBootstrap(rec, { skip: o['skip-first-admin'] })) return undefined;
+    const minutes = Number(bootstrapRetry.windowMinutes ?? BOOTSTRAP_WINDOW_MINUTES);
+    const minted = mintBootstrapToken({ windowMinutes: minutes });
+    recordMinted(rec, minted);
+    saveRecord(rec);
+    say(`first admin: a one-time bootstrap token for ${firstAdminEmail(rec)} is minted for this apply (only its digest is stored; it expires in ${minutes} minutes).`);
+    return minted;
+  }
+
+  /** Present the token once through the factory's setup endpoint. Returns 0, or 2 (infrastructure is applied; the admin step failed). */
+  async function createFirstAdmin(rec, minted) {
+    if (!minted) return 0;
+    try {
+      const r = await bootstrapFirstAdmin({ apiUrl: `https://${rec.network.api_hostname}`, token: minted.token, email: firstAdminEmail(rec), idps: rec.identity.idps, fetchImpl, say, ...bootstrapRetry });
+      recordDone(rec, { outcome: r.outcome });
+      saveRecord(rec);
+      say(r.outcome === 'created'
+        ? `first admin: ${firstAdminEmail(rec)} created${r.providers?.length ? `; sign-in providers: ${r.providers.join(', ')}` : '; no sign-in provider is configured yet (add one with the setup/idp API)'}.`
+        : `first admin: an admin already exists on this deployment (${r.outcome}); nothing created.`);
+      return 0;
+    } catch (e) {
+      say(`first admin: NOT created. ${e.message}`);
+      return 2;
+    }
+  }
+
+  async function report(rec) {
     const results = rec.cloud === 'gcp' ? verifyGcp(rec) : verify(rec);
     for (const r of results) say(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
-    say(`\nsign in:  https://${rec.network.auth_hostname}\napi/mcp:  https://${rec.network.api_hostname}  (/api/v1, /mcp)\nfirst admin: ${rec.identity.admin_emails.join(', ')} — sign in, then deploy agents from the console or \`factory\`.`);
-    return results.every((r) => r.ok) ? 0 : 2;
+    // #865: endpoints and whether they answer, egress mode, and the first admin.
+    const live = await statusLines(rec, { fetchImpl });
+    say('');
+    for (const r of live) say(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name} — ${r.detail}`);
+    say(`\nsign in:  factory login --url https://${rec.network.auth_hostname}   (browser sign-in as ${firstAdminEmail(rec)})\napi/mcp:  https://${rec.network.api_hostname}  (/api/v1, /mcp)\nthen deploy agents from the console or \`factory\`.`);
+    return [...results, ...live].every((r) => r.ok) ? 0 : 2;
   }
 
   async function install() {

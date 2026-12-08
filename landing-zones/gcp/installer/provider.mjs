@@ -123,6 +123,8 @@ export function toTfvars(cfg) {
     ingress_mode: cfg.ingress_mode ?? ((cfg.ingress_cidrs ?? []).length ? 'cidrs' : undefined),
     ingress_cidrs: cfg.ingress_mode === 'open' ? [] : (cfg.ingress_cidrs ?? []),
     admin_emails: (cfg.admin_emails ?? []).join(','),
+    bootstrap_token_sha256: cfg.bootstrap_token_sha256 ?? '',
+    bootstrap_token_expires_at: cfg.bootstrap_token_expires_at ?? '',
     oidc_issuer: cfg.oidc?.issuer ?? `https://auth.${cfg.base_domain}`,
     oidc_audience: cfg.oidc?.audience ?? '',
     control_plane_image: mirroredImage(cfg, 'control_plane'),

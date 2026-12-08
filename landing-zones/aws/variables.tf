@@ -273,6 +273,26 @@ variable "admin_emails" {
   description = "Comma-separated emails that get the admin roles when they arrive with a verified Access assertion. Empty: no admins through Access."
 }
 
+variable "bootstrap_token_sha256" {
+  type        = string
+  default     = ""
+  description = "SHA-256 (hex) of the one-time first-admin bootstrap token the installer minted. Never the token itself. Empty once the first admin exists; the control plane then has no bootstrap route (#865)."
+  validation {
+    condition     = var.bootstrap_token_sha256 == "" || can(regex("^[0-9a-f]{64}$", var.bootstrap_token_sha256))
+    error_message = "bootstrap_token_sha256 must be empty or a 64-character lowercase hex SHA-256 digest."
+  }
+}
+
+variable "bootstrap_token_expires_at" {
+  type        = string
+  default     = ""
+  description = "RFC 3339 expiry of the bootstrap token (a short window after the install). Required when bootstrap_token_sha256 is set."
+  validation {
+    condition     = (var.bootstrap_token_sha256 == "") == (var.bootstrap_token_expires_at == "") && (var.bootstrap_token_expires_at == "" || can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$", var.bootstrap_token_expires_at)))
+    error_message = "bootstrap_token_expires_at must be set (UTC, RFC 3339 with a Z suffix) exactly when bootstrap_token_sha256 is set."
+  }
+}
+
 variable "cloudflare_zone_id" {
   type        = string
   default     = ""

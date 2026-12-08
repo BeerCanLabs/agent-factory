@@ -29,6 +29,7 @@ import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
 import { isServiceTier } from '@beercanlabs/factory-executive';
 import { IdpConfigStore, type IdpConfigDoc } from './idp-config.js';
+import { bootstrapTokenFromEnv } from './first-admin.js';
 import { McpOAuthStore, type McpOAuthDoc } from './mcp-oauth.js';
 import { SessionStore, parseLoginAllowedOrigins, type SessionsDoc } from './login.js';
 import { RevocationSet, type RevocationDoc } from './revocation-set.js';
@@ -497,6 +498,8 @@ setInterval(() => void checkHealth(state), 15_000).unref();
 startTransferSweeper(state);
 // S6: FACTORY_BOOTSTRAP_ADMIN only while zero human admins exist; queued out-of-band recovery rows join the ledger.
 state.bootstrapAdmin = 'unset';
+// #865: the one-time first-admin token (digest and expiry only), consumed through POST /api/v1/setup/bootstrap.
+state.bootstrapToken = bootstrapTokenFromEnv();
 try {
   const boot = await bootstrapAdmin({ principals, grants, ledger: state.ledger }, process.env.FACTORY_BOOTSTRAP_ADMIN);
   state.bootstrapAdmin = boot;

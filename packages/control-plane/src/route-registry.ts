@@ -29,6 +29,7 @@ export const ROUTE_PROTECTION_MECHANISMS = [
   'oauth-client-registration',
   'oauth-authorize-consent',
   'oauth-token-pkce',
+  'bootstrap-token',
 ] as const;
 
 export type RouteProtectionMechanism = (typeof ROUTE_PROTECTION_MECHANISMS)[number];
@@ -151,6 +152,11 @@ export const ROUTE_EXCEPTIONS = {
     id: 'setup-status',
     protection: 'identity-probe',
     rationale: 'Setup completion and break-glass alert for any verified principal; read-only, names no secrets (R11, D16, S6)',
+  },
+  'setup-bootstrap': {
+    id: 'setup-bootstrap',
+    protection: 'bootstrap-token',
+    rationale: 'First-admin setup (#865): the installer\'s one-time bootstrap token is the credential. Only its SHA-256 and an expiry are in the deployment; the token works once (a ledger row), before it expires, and only while no active human admin exists. Wrong tokens are rate limited; the route is a 404 when no token is configured. It returns no credential, so the admin then signs in at the login page',
   },
   'health-probe': {
     id: 'health-probe',
@@ -1648,6 +1654,20 @@ const SetupStatusResponseSchema: JsonSchemaObject = jsonSchema.object({
   lastLockoutRecoveredAt: { type: ['string', 'null'], description: 'Timestamp of the newest LOCKOUT_RECOVERED ledger row, or null when none exists' },
 }, { required: ['setupComplete', 'providers', 'breakGlassAlert', 'bootstrapAdmin', 'recoveryRunbook', 'lastLockoutRecoveredAt'] });
 
+const BootstrapBodySchema: JsonSchemaObject = jsonSchema.object({
+  token: jsonSchema.string({ description: 'The one-time bootstrap token the installer minted' }),
+  email: jsonSchema.string({ description: 'Email of the first admin' }),
+  idps: jsonSchema.array(jsonSchema.object({}, { additionalProperties: true }), { description: 'Optional sign-in providers to set, only while none are configured (same shape as PUT /api/v1/setup/idp providers)' }),
+}, { required: ['token', 'email'] });
+
+const BootstrapResponseSchema: JsonSchemaObject = jsonSchema.object({
+  adminId: jsonSchema.string({ description: 'Principal id of the first admin' }),
+  idpApplied: jsonSchema.boolean({ description: 'Whether the supplied providers were set' }),
+  setupComplete: jsonSchema.boolean({ description: 'Whether a sign-in provider is configured' }),
+  providers: jsonSchema.array(jsonSchema.string({ description: 'Configured identity provider id' })),
+  signIn: jsonSchema.object({ path: jsonSchema.string({ description: 'Login page path' }) }, { required: ['path'] }),
+}, { required: ['adminId', 'idpApplied', 'setupComplete', 'providers', 'signIn'] });
+
 const RolesQuerySchema: JsonSchemaObject = jsonSchema.object({
   held: jsonSchema.string({ description: 'Filter by held role name' }),
 });
@@ -2197,6 +2217,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     inCoreToolset: true,
     exception: "setup-status",
     responseSchema: SetupStatusResponseSchema,
+  },
+  {
+    operationId: "bootstrap_first_admin",
+    method: "POST",
+    pattern: "/api/v1/setup/bootstrap",
+    summary: "Create the first admin with the one-time bootstrap token",
+    description: "First-admin setup (#865). Anonymous; the installer's one-time token is the credential. Works once, before expiry, while no human admin exists.",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "setup-bootstrap",
+    requestBodySchema: BootstrapBodySchema,
+    responseSchema: BootstrapResponseSchema,
+    statusCodes: [200],
   },
   {
     operationId: "get_idp_config",

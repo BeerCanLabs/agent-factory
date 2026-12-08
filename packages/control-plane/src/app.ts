@@ -141,6 +141,7 @@ import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
 import { applySpeakAs, clientHasSpeakAsGrant, parseSpeakAsFromRequest, type VoiceConversation } from './speak-as-converse.js';
 import { handleSetupRoutes, type IdpConfigStore } from './idp-config.js';
+import { handleBootstrapRoute } from './first-admin.js';
 import { handleSubmissions } from './submissions.js';
 import { handleInterview } from './interview-draft.js';
 import { SESSION_COOKIE, cookieValue, handleLoginRoutes, sendLoginPage, sessionIdp, verifySession, type SessionStore } from './login.js';
@@ -241,6 +242,8 @@ export type FactoryState = {
    * #605: startup result of `bootstrapAdmin`. Absent until startup records it; the status route reads that as `unset`.
    */
   bootstrapAdmin?: 'bootstrapped' | 'ignored' | 'unset';
+  /** First-admin setup (#865): sha256 of the one-time bootstrap token and its expiry, from the deployment's environment. Never the token. */
+  bootstrapToken?: { sha256: string; expiresAt: string };
   /**
    * #605: the private probe listener was configured at startup. Health reports this boolean and never the port.
    */
@@ -4054,6 +4057,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
+  if (path === '/api/v1/setup/bootstrap' && (await handleBootstrapRoute(state, req, res, path))) return;
   if (path.startsWith('/api/v1/setup/') && (await handleSetupRoutes(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keys') && (await handleKeysRoutes(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/speak-as') || path.startsWith('/api/v1/speak-as-grants')) && (await handleSpeakAsRoutes(state, req, res, path))) return;
