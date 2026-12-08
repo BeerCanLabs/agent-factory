@@ -79,6 +79,9 @@ resource "aws_route_table_association" "service" {
   count          = 2
   subnet_id      = aws_subnet.service[count.index].id
   route_table_id = aws_route_table.service_private.id
+  # Safe cutover: the service subnets switch tables only once the new table already has its default route (the egress
+  # point) and its S3/DynamoDB gateway endpoints, so nothing in them is ever without egress.
+  depends_on = [aws_route.service_default_nat, aws_route.service_default_dual_homed, aws_vpc_endpoint.s3_services, aws_vpc_endpoint.dynamodb]
 }
 
 # E6: `route = []` makes Terraform authoritative for this table's routes. Without it, a `route` block deleted from
@@ -395,3 +398,13 @@ resource "aws_service_discovery_service" "svc" {
   }
 }
 
+
+# Safe cutover: the older allow-all egress rules (service_out) are left in place, no longer managed, instead of being
+# deleted in parallel with creating the tightened rules above (a gap with no egress rule drops connections). Delete them
+# by hand once the tightened rules exist (STATEFUL_RESOURCES.md, "Cutover clean-up").
+removed {
+  from = aws_vpc_security_group_egress_rule.service_out
+  lifecycle {
+    destroy = false
+  }
+}

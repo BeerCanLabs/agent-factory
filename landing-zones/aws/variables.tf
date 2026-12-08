@@ -591,3 +591,33 @@ variable "enable_waf" {
   default     = true
   description = "AWS WAF on the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule sets."
 }
+
+# ---- safe cutover onto an existing deployment ------------------------------------------------------------------
+
+variable "front_door_priority" {
+  type        = number
+  default     = 30
+  description = "Lowest listener-rule priority the front-door (and control_plane_hostnames) rules may take. They take the next free priorities from here, skipping reserved_listener_priorities and the fixed rules (garrison 20, api hooks 25)."
+}
+
+variable "reserved_listener_priorities" {
+  type        = list(number)
+  default     = []
+  description = "HTTPS listener-rule priorities held by rules this landing zone does not manage (for example another app's host rule on the same load balancer). Terraform never gives one of these to a rule of its own."
+}
+
+variable "control_plane_hostnames" {
+  type        = list(string)
+  default     = []
+  description = "Opt-in hosts routed straight to the control plane (not through the console), for example an operator host behind an identity-aware proxy. They are added to the control plane's allowed hosts."
+}
+
+variable "unmatched_host_action" {
+  type        = string
+  default     = "not_found"
+  description = "What the HTTPS listener does with a host no rule names. not_found (default): a fixed 404. control_plane: forward to the control plane (which still rejects hosts outside its allowed hosts), only to keep an older deployment's fall-through during a cut-over."
+  validation {
+    condition     = contains(["not_found", "control_plane"], var.unmatched_host_action)
+    error_message = "unmatched_host_action must be not_found or control_plane."
+  }
+}

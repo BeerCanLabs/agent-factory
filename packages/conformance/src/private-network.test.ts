@@ -19,8 +19,31 @@ describe('AWS landing zone private network', () => {
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
     const alb = lz('alb.tf');
     assert.match(alb, /subnets\s*=\s*aws_subnet\.edge\[\*\]\.id/);
-    assert.match(alb, /resource "aws_lb_listener" "https" \{[\s\S]*?default_action \{\s*type = "fixed-response"[\s\S]*?status_code\s*=\s*"404"/);
+    assert.match(alb, /resource "aws_lb_listener" "https" \{[\s\S]*?dynamic "default_action" \{\s*for_each = var\.unmatched_host_action == "not_found"[\s\S]*?type = "fixed-response"[\s\S]*?status_code\s*=\s*"404"/);
+    assert.match(lz('variables.tf'), /variable "unmatched_host_action" \{[\s\S]*?default\s*=\s*"not_found"/);
     assert.doesNotMatch(alb, /dalesackrider|beercanlabs\.com/, 'no deployment hostnames in the module');
+  });
+  it('cutting over an existing deployment never leaves a host or a service without a route (safe cut-over)', () => {
+    const alb = lz('alb.tf');
+    const net = lz('network.tf');
+    const ecs = lz('ecs.tf');
+    // Rule priorities come from the free list, which skips rules this landing zone does not manage.
+    assert.match(lz('main.tf'), /free_rule_priorities = \[for p in range\(var\.front_door_priority[\s\S]*?!contains\(concat\(var\.reserved_listener_priorities/);
+    assert.match(alb, /resource "aws_lb_listener_rule" "front_door" \{[\s\S]*?priority\s*=\s*local\.free_rule_priorities\[/);
+    assert.doesNotMatch(alb, /priority\s*=\s*30 \+/);
+    // Older rules are moved or kept, never deleted in parallel with their replacements.
+    assert.match(alb, /moved \{\s*from = aws_lb_listener_rule\.console_extra_hosts\[0\]\s*to\s*= aws_lb_listener_rule\.front_door\["0"\]/);
+    for (const r of ['aws_lb_listener_rule.console_route', 'aws_lb_listener_rule.control_plane_dummy']) {
+      assert.match(alb, new RegExp(`removed \\{\\s*from = ${r.replace(/\./g, '\\.')}\\s*lifecycle \\{\\s*destroy = false`), r);
+    }
+    assert.match(net, /removed \{\s*from = aws_vpc_security_group_egress_rule\.service_out\s*lifecycle \{\s*destroy = false/);
+    // Ordering: routes before the subnets switch tables, edge associations before the ALB moves, subnets before services roll.
+    assert.match(net, /resource "aws_route_table_association" "service" \{[\s\S]*?depends_on = \[aws_route\.service_default_nat, aws_route\.service_default_dual_homed/);
+    assert.match(alb, /resource "aws_lb" "factory" \{[\s\S]*?depends_on = \[aws_route_table_association\.edge\]/);
+    for (const svc of ['control_plane', 'gatekeeper_egress', 'gatekeeper_ingress', 'garrison', 'console']) {
+      const block = ecs.slice(ecs.indexOf(`resource "aws_ecs_service" "${svc}"`)).split(/\nresource /)[0];
+      assert.match(block, /depends_on = \[[^\]]*aws_route_table_association\.service\]/, svc);
+    }
   });
   it('egress defaults to dual_homed and no egress needs an explicit acknowledgement', () => {
     const vars = lz('variables.tf');
