@@ -71,6 +71,7 @@
           }
         },
         "idps": { "type": "array", "description": "Sign-in providers set during first-admin setup, while none are configured (same shape as the factory's setup/idp; client secrets only as references).", "items": { "type": "object" } },
+        "idps_later": { "type": "boolean", "description": "Knowingly bootstrap the first admin without sign-in providers (#931). Without this, an install that would spend the one-time token with no identity.idps is refused, because nobody could then sign in." },
         "certificate_arn": { "type": "string", "pattern": "^arn:aws:acm:" },
         "access_team_domain": { "type": "string" },
         "access_aud": { "type": "string" },

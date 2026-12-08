@@ -14,7 +14,7 @@ const base = {
   schema_version: 1, deployment_id: 'acme-prod', cloud: 'aws',
   aws: { account_id: '123456789012', region: 'us-east-1', profile: 'acme' },
   network: { base_domain: 'acme.test', console_head: 'factory', egress_mode: 'dual_homed', ingress_cidrs: ['173.245.48.0/20'] },
-  identity: { admin_emails: ['admin@acme.test'], certificate_arn: 'arn:aws:acm:us-east-1:123456789012:certificate/x' },
+  identity: { admin_emails: ['admin@acme.test'], certificate_arn: 'arn:aws:acm:us-east-1:123456789012:certificate/x', idps: [{ id: 'google', clientId: 'c.apps.googleusercontent.com', clientSecretRef: 'GOOGLE_LOGIN_CLIENT_SECRET' }] },
   dns: { provider: 'manual' },
 };
 
@@ -43,14 +43,14 @@ test('interactive prompts: base domain -> proposals -> rename -> confirm', async
   const out = sink();
   // Answer each prompt when it is printed (a timer raced the prompts on a slow runner and dropped a line).
   out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
-  await assert.rejects(run(['install'], { stdout: out, stdin }), /not installed|dns/i);
+  await assert.rejects(run(['install', '--skip-first-admin'], { stdout: out, stdin }), /not installed|dns/i);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'tty-prod.json'), 'utf8'));
   assert.deepEqual([rec.network.auth_hostname, rec.network.api_hostname, rec.network.console_hostname], ['auth.example.org', 'factoryapi.example.org', 'garrison.example.org']);
 });
 
 test('gap 1: a non-interactive plan-only run with no certificate ARN goes on (the request-cert path) instead of stopping', async () => {
   const f = join(home, 'nocert.json');
-  writeFileSync(f, JSON.stringify({ ...base, deployment_id: 'nocert-prod', identity: { admin_emails: ['admin@acme.test'] } }));
+  writeFileSync(f, JSON.stringify({ ...base, deployment_id: 'nocert-prod', identity: { admin_emails: ['admin@acme.test'], idps: [{ id: 'google', clientId: 'c' }] } }));
   // No aws on PATH: getting as far as "connect" proves collect() no longer demands the ARN.
   await assert.rejects(run(['install', '--answers', f, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), /aws: not installed/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'nocert-prod.json'), 'utf8'));

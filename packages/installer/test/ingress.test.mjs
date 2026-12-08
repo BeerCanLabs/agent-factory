@@ -21,7 +21,7 @@ const record = (id, network, dns) => ({
   schema_version: 1, deployment_id: id, cloud: 'aws',
   aws: { account_id: '123456789012', region: 'us-east-1', profile: 'acme' },
   network: { base_domain: 'acme.test', console_head: 'factory', egress_mode: 'dual_homed', ...network },
-  identity: { admin_emails: ['admin@acme.test'], certificate_arn: 'arn:aws:acm:us-east-1:123456789012:certificate/x' },
+  identity: { admin_emails: ['admin@acme.test'], certificate_arn: 'arn:aws:acm:us-east-1:123456789012:certificate/x', idps: [{ id: 'google', clientId: 'c.apps.googleusercontent.com', clientSecretRef: 'GOOGLE_LOGIN_CLIENT_SECRET' }] },
   ...(dns ? { dns } : {}),
 });
 async function install(rec, opts = {}, args = ['--yes']) {
@@ -129,7 +129,7 @@ test('interactive: the prompt shows the tradeoff and Enter takes the default for
   const out = sink();
   // Answer each prompt when it is printed (a timer raced the prompts on a slow runner and dropped a line).
   out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
-  await assert.rejects(run(['install'], { stdout: out, stdin, resolveNs: cfNs, fetchImpl: okFetch('1.1.1.0/24\n1.0.0.0/24\n2.2.2.0/24\n3.3.3.0/24\n4.4.4.0/24\n') }), /not installed|dns/i);
+  await assert.rejects(run(['install', '--skip-first-admin'], { stdout: out, stdin, resolveNs: cfNs, fetchImpl: okFetch('1.1.1.0/24\n1.0.0.0/24\n2.2.2.0/24\n3.3.3.0/24\n4.4.4.0/24\n') }), /not installed|dns/i);
   assert.match(out.text, /bypass Cloudflare's WAF/);
   assert.match(out.text, /open {8}any source/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'tty-ing.json'), 'utf8'));

@@ -16,7 +16,7 @@ import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngres
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
 import { adoptRepos, ensureRepos, mirrorImages, mirrorTargets, unmanagedRepos } from './mirror.mjs';
-import { BOOTSTRAP_WINDOW_MINUTES, bootstrapFirstAdmin, firstAdminEmail, mintBootstrapToken, needsBootstrap, recordDone, recordMinted, statusLines } from './first-admin.mjs';
+import { BOOTSTRAP_WINDOW_MINUTES, bootstrapFirstAdmin, firstAdminEmail, idpProblem, mintBootstrapToken, needsBootstrap, recordDone, recordMinted, statusLines } from './first-admin.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
@@ -379,6 +379,8 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   function mintFirstAdminToken(rec, { planOnly = false, create = false } = {}) {
     // Only a fresh install (or a re-run of install) mints; upgrade and plan never do.
     if (!create || planOnly || o['plan-only'] || !needsBootstrap(rec, { skip: o['skip-first-admin'] })) return undefined;
+    const problem = idpProblem(rec);
+    if (problem) throw new Error(problem);
     const minutes = Number(bootstrapRetry.windowMinutes ?? BOOTSTRAP_WINDOW_MINUTES);
     const minted = mintBootstrapToken({ windowMinutes: minutes });
     recordMinted(rec, minted);

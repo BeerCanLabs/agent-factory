@@ -126,3 +126,10 @@ test('factory status shows endpoints, whether they answer, egress mode and the a
   const down = await fa.statusLines(rec, { fetchImpl: async () => { throw Object.assign(new Error('x'), { cause: { code: 'ENOTFOUND' } }); } });
   assert.equal(down.find((l) => l.name.startsWith('api ')).ok, false);
 });
+
+test('#931: a bootstrap needs identity.idps, or an explicit identity.idps_later', () => {
+  assert.match(fa.idpProblem(record()), /identity\.idps is empty/);
+  assert.equal(fa.idpProblem(record({ idps: [{ id: 'google', clientId: 'c' }] })), undefined);
+  assert.equal(fa.idpProblem(record({ idps_later: true })), undefined);
+  assert.match(fa.idpProblem(record({ idps: [], idps_later: false })), /identity\.idps is empty/);
+});

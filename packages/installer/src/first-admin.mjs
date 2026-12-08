@@ -31,6 +31,16 @@ export function needsBootstrap(rec, { skip = false, now = Date.now() } = {}) {
   return firstAdminState(rec, now) !== 'done';
 }
 
+/**
+ * #931: the bootstrap token can set the sign-in providers only once (while none exist). Spending it with none leaves an
+ * admin nobody can sign in as, and nothing out-of-band can add a provider afterwards. So a bootstrap needs at least one
+ * `identity.idps` entry, or an explicit `identity.idps_later: true` for an adopter who will bring sign-in another way.
+ */
+export function idpProblem(rec) {
+  if (rec.identity?.idps?.length || rec.identity?.idps_later === true) return undefined;
+  return 'identity.idps is empty. The first-admin token can only set the sign-in providers once, so spending it with none would leave an admin nobody can sign in as. Add at least one provider to identity.idps (for example {"id":"google","clientId":"<web client id>","clientSecretRef":"<secret name under factory/<environment>/>"}), or set identity.idps_later to true to knowingly skip it, or pass --skip-first-admin. On a saved deployment: factory config set identity.idps \'<json list>\' --deployment <id>.';
+}
+
 /** Records the digest and expiry (never the token) so Terraform can pass them to the control plane. */
 export function recordMinted(rec, minted) {
   rec.identity.first_admin = { email: firstAdminEmail(rec), state: 'pending', digest_sha256: minted.sha256, expires_at: minted.expiresAt };
