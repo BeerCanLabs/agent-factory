@@ -161,8 +161,14 @@ export async function syncDns({ client, zoneOf, desired, apply = false }) {
   }
   const all = [];
   for (const [zone, recs] of byZone) {
-    const changes = diffRecords(recs, await client.current(zone, recs.map((r) => r.name)));
-    if (apply && changes.length) await client.apply(zone, changes);
+    let changes;
+    try {
+      changes = diffRecords(recs, await client.current(zone, recs.map((r) => r.name)));
+      if (apply && changes.length) await client.apply(zone, changes);
+    } catch (e) {
+      const list = recs.map((r) => `${r.type} ${r.name}`).join(', ');
+      throw new Error(`DNS sync failed in zone ${zone} for record(s) ${list}: ${e.message}`, { cause: e });
+    }
     all.push(...changes.map((c) => ({ ...c, zone })));
   }
   return all;

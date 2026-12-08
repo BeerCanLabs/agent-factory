@@ -81,3 +81,11 @@ test('Route 53 ALIAS refuses a missing load balancer zone id and names the recor
   // Other providers use CNAME and need no zone id.
   assert.equal(desiredRecords({ provider: 'cloudflare', endpoints, lbDns: 'lb.example.net' }).length, 2);
 });
+
+test('a DNS sync failure names the zone and the records being synced', async () => {
+  const client = { current: async () => [], apply: async () => { throw new Error('InvalidChangeBatch'); } };
+  await assert.rejects(
+    syncDns({ client, zoneOf: () => 'example.com', desired: [{ name: 'api.example.com', type: 'CNAME', content: 'lb' }, { name: 'auth.example.com', type: 'CNAME', content: 'lb' }], apply: true }),
+    /zone example\.com for record\(s\) CNAME api\.example\.com, CNAME auth\.example\.com: InvalidChangeBatch/,
+  );
+});
