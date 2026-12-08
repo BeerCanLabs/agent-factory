@@ -74,7 +74,7 @@ describe('first-admin setup with a one-time bootstrap token (#865)', { concurren
 
   it('success: the first admin gets a fleet admin grant, the providers are set once, the token is burned, and nothing secret is returned', async () => {
     await start({ sha256: sha(TOKEN), expiresAt: inAnHour() });
-    const r = await post(port, { token: TOKEN, email: 'First.Admin@Example.com', idps: [{ id: 'google', clientId: 'client-1', clientSecretRef: 'factory/prod/GOOGLE_SECRET' }] });
+    const r = await post(port, { token: TOKEN, email: 'First.Admin@Example.com', idps: [{ id: 'google', clientId: 'client-1', clientSecretRef: 'factory/prod/GOOGLE_SECRET' }] }); // secret-scan:allow fixture: a secret reference name, not a value
     assert.equal(r.status, 200, r.text);
     assert.equal(r.body.idpApplied, true);
     assert.equal(r.body.setupComplete, true);

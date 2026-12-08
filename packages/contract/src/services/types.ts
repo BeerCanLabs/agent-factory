@@ -172,6 +172,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/ingress-hooks.ts',
       'packages/control-plane/src/auth-method.ts',
       'packages/control-plane/src/recover.ts',
+      'packages/control-plane/src/first-admin.ts',
       'packages/control-plane/src/submissions.ts',
       'packages/control-plane/src/interview-draft.ts',
     ],
