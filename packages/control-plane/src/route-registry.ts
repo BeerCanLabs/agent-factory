@@ -616,6 +616,7 @@ const AgentModelsResponseSchema: JsonSchemaObject = jsonSchema.object({
 });
 
 const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
+  revision: jsonSchema.string({ description: 'Content revision of the stored policy (also the ETag). Send it back on PUT to refuse a stale write' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed models' }),
   budgetUsd: jsonSchema.object({
@@ -1076,7 +1077,12 @@ const AgentRenameBodySchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'New display name for the agent' }),
 }, { required: ['name'] });
 
+const AgentPolicyQuerySchema: JsonSchemaObject = jsonSchema.object({
+  include: jsonSchema.string({ description: 'Set to "revision" to get the policy revision in the body (it is always in the ETag header)', enum: ['revision'] }),
+});
+
 const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
+  revision: jsonSchema.string({ description: 'Optional precondition: the revision GET returned. When it no longer matches the stored policy the write is refused with 409 policy_revision_conflict. Same as an If-Match header' }),
   routes: jsonSchema.array(jsonSchema.string(), { description: 'Allowed egress network routes' }),
   models: jsonSchema.array(jsonSchema.string(), { description: 'Allowed AI models' }),
   budgetUsd: jsonSchema.object({
@@ -3120,6 +3126,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "get_agent_policy",
     inCoreToolset: true,
     privilege: "policy.read",
+    querySchema: AgentPolicyQuerySchema,
     responseSchema: AgentPolicyResponseSchema,
   },
   {
@@ -3134,6 +3141,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     inCoreToolset: true,
     privilege: "policy.set",
     requestBodySchema: AgentPolicyBodySchema,
+    querySchema: AgentPolicyQuerySchema,
     responseSchema: AgentPolicyResponseSchema,
     statusCodes: [200],
   },

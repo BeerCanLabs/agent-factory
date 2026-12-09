@@ -1,0 +1,90 @@
+# Fleet installer: the factory side (FM contract)
+
+What agent-factory gives the SDLC fleet installer (`factory fleet install | upgrade | status`, agentic-sdlc
+`docs/FLEET_INSTALLER.md`, BF-12). The fleet side owns the definition, the planner, apply and verify; this page is the
+interface those adapters (FleetReader, FleetWriter, VerifyClient) call. Every call is made under the signed-in
+person's own CLI session, so the installer can do nothing that person could not do in the console.
+
+## 1. Address and discovery
+
+**Reuse the saved CLI session.** No new discovery document. The CLI already stores the factory address
+(`instance` in the CLI config, set by `factory login --url <auth host>`) and the `cli` key in its keychain.
+
+- REST base: `<instance>/api/v1/...`
+- MCP: `<instance>/mcp`
+- Already published, if a client wants to confirm the resources before sign-in: RFC 9728
+  `<instance>/.well-known/oauth-protected-resource` (API) and `/.well-known/oauth-protected-resource/mcp` (MCP),
+  and the issuer's `/.well-known/openid-configuration` (PKCE and device-code endpoints).
+
+The installer should call the REST routes. Several write tools are `tool-confirm` on MCP (each call needs a browser
+confirmation by the same person); the same route over REST with the CLI key does not.
+
+## 2. Loading the `fleet` command in the CLI
+
+The CLI loads infrastructure commands with a lazy `import('@beercanlabs/factory-installer')` and calls
+`run(argv, io)` (`packages/cli/src/main.ts`, the `INFRA` set). `fleet` follows the same pattern:
+
+- agentic-sdlc publishes the fleet command module, exporting
+  `run(argv: string[], io: { stdout, stderr, stdin? }, ctx: FleetContext): Promise<number>`.
+- `FleetContext` is supplied by the CLI: `{ instance, request(method, path, body?) }` (the CLI's authenticated client,
+  session and keychain handled by the CLI), `evaluatePolicyEnvBudget` from `@beercanlabs/factory-contract`, and the
+  CLI `version`.
+- BCL Fleet opens the registration PR in agent-factory (add `fleet` to the CLI's dispatch and the dependency); the
+  Factory Manager reviews it. The #868 hooks it may use are already exported: config store
+  (`packages/installer/src/config.mjs`: `loadRecord`, `saveRecord`, `listRecords`), keychain
+  (`keychain.mjs`: `storeSecret`, `readSecret`, `keychainAvailable`) and the signed release feed and self-update
+  (`update.mjs`: `fetchFeed`, `checkForUpdate`, `installUpdate`, `rollback`; `packages/release-feed`).
+
+## 3. Routes
+
+| Need | Route | MCP tool | Privilege | State |
+| --- | --- | --- | --- | --- |
+| Identity | `GET /api/v1/whoami` | `whoami` | any signed-in | exists |
+| Permission preflight | `GET /api/v1/authz/check?privilege=&agentId=&skillId=` | `authz_check` | any signed-in | exists |
+| Create a config-only agent | `POST /api/v1/agents` | `create_agent` (tool-confirm) | `agents.create` | exists |
+| Read a policy with its revision | `GET /api/v1/agents/:id/policy?include=revision` (revision also in `ETag`) | `get_agent_policy` (`include: "revision"`) | `policy.read` | **built (BF-12)** |
+| Write a policy, refused when stale | `PUT /api/v1/agents/:id/policy` with `revision` or `If-Match` | `set_agent_policy` (tool-confirm) | `policy.set` | **built (BF-12)** |
+| Read and set models | `GET` / `PUT /api/v1/agents/:id/models` | `get_agent_models`, `set_agent_models` | `agents.models.read` / `.set` | exists |
+| Model catalog | `GET /api/v1/models` | `list_model_catalog` | `models.read` | exists |
+| Register the juror helper | `POST /api/v1/registry/subagents` | `register_subagent` (tool-confirm) | `registry.register` | exists |
+| Request / approve a skill adoption | `POST /api/v1/agents/:id/skills`, `.../skills/:skillId/adoption/approve` | `adopt_agent_skill`, `approve_agent_skill_adoption` (human decision) | `skills.adopt.request` / `.decide` | exists |
+| Wake for verification | `POST /api/v1/agents/:id/wake` | `wake_agent` | `agents.wake` | exists |
+| Get a run | `GET /api/v1/runs/:id` | `get_run` | `runs.read` | exists |
+| Credential presence by name | `GET /api/v1/keymaster/agents/:id/credentials` (each declared credential's name and status; never a value) | `list_agent_credentials` | `credentials.agent.read` | exists |
+| GitHub App per role | `POST /api/v1/keymaster/agents/:id/github-app/start` (manifest hand-off; the factory's callback converts the code and stores id, slug, private key and webhook secret in Keymaster) and `.../github-app/installations` | `start_github_app_flow` (handoff), `save_github_app_installations` | `credentials.agent.set` | exists |
+
+MCP list results: `structuredContent` is always an object. A route that answers with a list (`list_runs`,
+`list_approvals`, ...) comes back as `{ "items": [...] }`; the text content still holds the raw JSON.
+
+## 4. Policy revision (BF-12, FLEET_INSTALLER.md section 7)
+
+- **Revision.** `p1:` + the sha256 of the stored policy's canonical JSON. Content-addressed: no counter, survives a
+  restart, identical on every replica. Any change to the policy changes it; writing back identical content keeps it.
+- **Read.** `GET /api/v1/agents/:id/policy` always sends `ETag: "<revision>"`. With `?include=revision` the body
+  also holds `"revision"` (how an MCP client sees it). Without it the body is the plain policy, unchanged.
+- **Write.** `PUT /api/v1/agents/:id/policy` with the whole policy and either `"revision": "<what GET returned>"` in
+  the body or `If-Match: "<revision>"`. A read-modify-write that sends back the `?include=revision` body carries the
+  precondition automatically. `revision` is never stored.
+  - match: `200`, body = the stored policy plus the new `revision`, and the new `ETag`.
+  - stale: `409 { "error": "policy_revision_conflict", "message", "revision": "<current>" }`, nothing written. Re-read,
+    re-apply only the owned fields, retry.
+  - body `revision` and `If-Match` disagree: `400`.
+  - neither sent: the old unconditional replace (existing callers unchanged).
+- The check runs against the live policy immediately before the write, with no await between, so two writers cannot
+  both pass.
+
+## 5. Agent env for the portal
+
+Policy env names must start with `SDLC_` (gatekeeper rule). Use `SDLC_PRODUCT_PORTAL_URL`; `PRODUCT_PORTAL_URL` is
+refused by validation.
+
+## 6. Not built yet
+
+- **Server-side "last applied" per agent** (FLEET_INSTALLER.md section 16 item 3). Not built: the installer keeps it in
+  its local install record. Candidate: an `installer` part of the agent settings section (`PUT .../settings`).
+- **Product portal as a platform service**: an ECS service behind the factory ALB (`portal.<domain>`), a factory API
+  route to register the packed tarball and set its env and report health, an S3-backed store in place of
+  `PORTAL_STORE_FILE`, the portal as a PKCE OIDC client of the factory IdP, and a `portal.admin` privilege. Design only.
+- **Read of the repos each role's App is installed on.** The installations route records the chosen orgs and returns
+  install links; there is no read of installed repos yet.
+- **A fleet principal for the portal** (`PORTAL_FLEET_PRINCIPAL`). Not built.

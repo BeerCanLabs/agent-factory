@@ -282,6 +282,16 @@ function createInProcessRequest(opts: {
   return req;
 }
 
+/**
+ * MCP `structuredContent` must be a JSON object (a record). A route that answers with a list (list_runs,
+ * list_approvals, ...) is wrapped as `{ items: [...] }` and a scalar as `{ value }`; the text content keeps the raw body.
+ */
+export function structuredContentOf(body: unknown): Record<string, unknown> {
+  if (Array.isArray(body)) return { items: body };
+  if (typeof body === 'object' && body !== null) return body as Record<string, unknown>;
+  return { value: body };
+}
+
 export type InProcessResult = { statusCode: number; headers: http.OutgoingHttpHeaders; body: string };
 
 class InMemoryResponse extends http.ServerResponse {
@@ -1003,7 +1013,7 @@ export async function handleMcp(
 
       // 4. In-process route dispatch for standard tool / tool-confirm
       const outcome = await executeInProcessRoute(state, op, tool, rawArgs, effectivePrincipal, clientId);
-      const structured = (typeof outcome.body === 'object' && outcome.body !== null) ? (outcome.body as Record<string, unknown>) : { value: outcome.body };
+      const structured = structuredContentOf(outcome.body);
       let text: string;
       if (outcome.status === 403 && ((structured as any).requiredRole || (structured as any).required)) {
         const reqRole = String((structured as any).requiredRole ?? (structured as any).required);
@@ -1161,7 +1171,7 @@ export async function handleAgentMcp(
         id,
         result: {
           content: [{ type: 'text', text: typeof redacted === 'string' ? redacted : JSON.stringify(redacted) }],
-          structuredContent: (typeof redacted === 'object' && redacted !== null) ? redacted : { value: redacted },
+          structuredContent: structuredContentOf(redacted),
           ...(isErr ? { isError: true } : {}),
         },
       };
@@ -1186,7 +1196,7 @@ export async function handleAgentMcp(
         id,
         result: {
           content: [{ type: 'text', text: typeof redacted === 'string' ? redacted : JSON.stringify(redacted) }],
-          structuredContent: (typeof redacted === 'object' && redacted !== null) ? redacted : { value: redacted },
+          structuredContent: structuredContentOf(redacted),
           ...(isErr ? { isError: true } : {}),
         },
       };
@@ -1210,7 +1220,7 @@ export async function handleAgentMcp(
         id,
         result: {
           content: [{ type: 'text', text: typeof redacted === 'string' ? redacted : JSON.stringify(redacted) }],
-          structuredContent: (typeof redacted === 'object' && redacted !== null) ? redacted : { value: redacted },
+          structuredContent: structuredContentOf(redacted),
           ...(isErr ? { isError: true } : {}),
         },
       };

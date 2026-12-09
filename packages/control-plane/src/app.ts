@@ -455,6 +455,14 @@ export function json(res: http.ServerResponse, status: number, body: unknown) {
 }
 
 /** GAP-320: limit defaults to 200 and caps at 1000. */
+/**
+ * BF-12: an agent policy's revision, the sha256 of its canonical JSON (`p1:` + hex). Content-addressed, so it needs no
+ * stored counter, survives a restart and is the same on every replica that holds the same policy.
+ */
+export function policyRevision(policy: unknown): string {
+  return `p1:${payloadHash(policy ?? null)}`;
+}
+
 export function runLogLimit(raw: string | null): number {
   if (raw === null || raw.trim() === '') return 200;
   const n = Number(raw);
@@ -6049,15 +6057,58 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+    const wantsRevision = (new URL(req.url ?? '/', 'http://factory.local').searchParams.get('include') ?? '').split(',').map((v) => v.trim()).includes('revision');
     if (req.method === 'GET') {
       const pol = state.policies.get(agentId);
+      // BF-12 / FLEET_INSTALLER.md §7: the revision is the content hash of the stored policy; a writer sends it back
+      // (body `revision` or `If-Match`) so a change made between its read and its write is refused, never overwritten.
+      const revision = policyRevision(pol);
       if (isBuiltin) {
         delete pol.budgetUsd;
       }
-      json(res, 200, pol);
+      res.setHeader('ETag', `"${revision}"`);
+      // The body carries `revision` only when asked (`?include=revision`, how an MCP client sees it), so existing
+      // readers that compare or round-trip the plain policy are unchanged.
+      json(res, 200, wantsRevision ? { ...pol, revision } : pol);
       return;
     }
-    const body = (await readJson(req)) as Record<string, unknown>;
+    const rawBody = (await readJson(req)) as Record<string, unknown>;
+    // The precondition: `revision` in the body (what GET returned, so a read-modify-write round trip carries it) or an
+    // `If-Match` header. Neither present keeps the old unconditional replace. `revision` is never stored in the policy.
+    let expectedRevision: string | undefined;
+    let body: Record<string, unknown> = rawBody;
+    if (rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody) && 'revision' in rawBody) {
+      const { revision: sent, ...rest } = rawBody;
+      if (sent !== undefined && sent !== null) {
+        if (typeof sent !== 'string' || !sent.trim()) {
+          json(res, 400, { error: 'revision must be the string GET /api/v1/agents/:id/policy returned' });
+          return;
+        }
+        expectedRevision = sent.trim();
+      }
+      body = rest;
+    }
+    // The MCP neck (set_agent_policy) aliases the path id into the body as `id`/`agentId`; it names this agent, not a
+    // policy field, so it is dropped when it matches and refused when it names another agent.
+    if (body && typeof body === 'object' && !Array.isArray(body) && ('agentId' in body || 'id' in body)) {
+      const { agentId: bodyAgentId, id: bodyId, ...rest } = body;
+      for (const named of [bodyAgentId, bodyId]) {
+        if (named !== undefined && named !== agentId) {
+          json(res, 400, { error: 'the body names a different agent than the path' });
+          return;
+        }
+      }
+      body = rest;
+    }
+    const ifMatch = req.headers['if-match'];
+    if (typeof ifMatch === 'string' && ifMatch.trim() && ifMatch.trim() !== '*') {
+      const fromHeader = ifMatch.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+      if (expectedRevision !== undefined && expectedRevision !== fromHeader) {
+        json(res, 400, { error: 'revision and If-Match disagree' });
+        return;
+      }
+      expectedRevision = fromHeader;
+    }
     const existing = state.policies.get(agentId);
     let toValidate: unknown = body;
     if (body && typeof body === 'object' && Array.isArray(body.models)) {
@@ -6104,11 +6155,26 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       });
       return;
     }
+    // Checked against the live policy right before the write, with no await in between, so two writers cannot both pass.
+    if (expectedRevision !== undefined) {
+      const currentRevision = policyRevision(state.policies.get(agentId));
+      if (currentRevision !== expectedRevision) {
+        res.setHeader('ETag', `"${currentRevision}"`);
+        json(res, 409, {
+          error: 'policy_revision_conflict',
+          message: 'The policy changed since it was read. Read it again (GET /api/v1/agents/:id/policy), re-apply your change and retry with the new revision.',
+          revision: currentRevision,
+        });
+        return;
+      }
+    }
     state.policies.set(agentId, checked.policy);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
     unblockAffordableRuns(state, agentId, effectiveAgentBudgetUsd(state, agent, true), principal.actor);
-    json(res, 200, checked.policy);
+    const newRevision = policyRevision(checked.policy);
+    res.setHeader('ETag', `"${newRevision}"`);
+    json(res, 200, wantsRevision || expectedRevision !== undefined ? { ...checked.policy, revision: newRevision } : checked.policy);
     return;
   }
 
