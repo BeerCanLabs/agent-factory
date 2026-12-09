@@ -237,6 +237,16 @@ describe('GitHub App manifest setup (E5.1a)', { concurrency: false }, () => {
     assert.equal((await convert(ADMIN, { state: s })).status, 400);
     assert.equal(conversions.length, before, 'nothing was converted');
     assert.equal(stored.size, 0);
+    // An agent deleted between start and finish answers 404, not a misleading 403.
+    const archie = state.agents.get('archie')!;
+    state.agents.delete('archie');
+    try {
+      const gone = await convert(ADMIN, { code: 'good', state: s });
+      assert.equal(gone.status, 404);
+      assert.equal((await gone.json() as any).error, 'not_found');
+    } finally {
+      state.agents.set('archie', archie);
+    }
     // The refused attempts did not spend the state: the starter can still finish.
     assert.equal((await convert(ADMIN, { code: 'good', state: s })).status, 200);
     const bad = await (await start(ADMIN, { replace: true })).json() as any;

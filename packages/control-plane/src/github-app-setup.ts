@@ -201,7 +201,7 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
     const b = (await readJson(req)) as { code?: unknown; state?: unknown } | null;
     const code = typeof b?.code === 'string' ? b.code : null;
     const signed = typeof b?.state === 'string' ? b.state : null;
-    if (!signed) return json(res, 400, { error: 'state_required', message: 'send { code, state }: state is what POST .../github-app/start returned' }), true;
+    if (!signed) return json(res, 400, { error: 'state_required', message: 'send { code, state }: both are required; state is what POST .../github-app/start returned' }), true;
     await finishSetup(
       state,
       (status, _title, message, app) => {
@@ -268,12 +268,13 @@ async function finishSetup(state: FactoryState, respond: Respond, given: string 
     return respond(400, 'Setup failed', 'This link is invalid or has expired. Start again from the factory.');
   }
   if (!code || !/^[A-Za-z0-9_-]{1,200}$/.test(code)) return respond(400, 'Setup failed', 'GitHub did not return a code.');
+  // The agent check comes before the gate, so a deleted agent answers 404 rather than a misleading 403 (review #935 F2).
+  if (!state.agents.has(parsed.agentId)) return respond(404, 'Setup failed', 'That agent no longer exists.');
   if (gate) {
     const refused = await gate({ agentId: parsed.agentId, actor: parsed.actor });
     if (refused) return respond(refused.status, 'Setup failed', refused.message);
   }
   if (!redeem(parsed.nonce, parsed.exp)) return respond(400, 'Setup failed', 'This link was already used. Start again from the factory.');
-  if (!state.agents.has(parsed.agentId)) return respond(404, 'Setup failed', 'That agent no longer exists.');
   const writer = writableProvider(state.providers);
   if (!writer) return respond(503, 'Setup failed', 'The factory has no writable secret store.');
 
