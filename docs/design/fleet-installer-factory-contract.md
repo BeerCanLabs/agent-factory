@@ -51,6 +51,7 @@ The CLI loads infrastructure commands with a lazy `import('@beercanlabs/factory-
 | Wake for verification | `POST /api/v1/agents/:id/wake` | `wake_agent` | `agents.wake` | exists |
 | Get a run | `GET /api/v1/runs/:id` | `get_run` | `runs.read` | exists |
 | Credential presence by name | `GET /api/v1/keymaster/agents/:id/credentials` (each declared credential's name and status; never a value) | `list_agent_credentials` | `credentials.agent.read` | exists |
+| Repos each role's App is installed on | `GET /api/v1/keymaster/agents/:id/github-app/installations` (per chosen owner: app slug, install URL, `installed`, `repositorySelection`, `repositories` full names; never a key) | `list_github_app_installations` | `credentials.agent.read` | **built (BF-12)** |
 | GitHub App per role | `POST /api/v1/keymaster/agents/:id/github-app/start` (manifest hand-off; the factory's callback converts the code and stores id, slug, private key and webhook secret in Keymaster) and `.../github-app/installations` | `start_github_app_flow` (handoff), `save_github_app_installations` | `credentials.agent.set` | exists |
 
 MCP list results: `structuredContent` is always an object. A route that answers with a list (`list_runs`,
@@ -85,6 +86,4 @@ refused by validation.
 - **Product portal as a platform service**: an ECS service behind the factory ALB (`portal.<domain>`), a factory API
   route to register the packed tarball and set its env and report health, an S3-backed store in place of
   `PORTAL_STORE_FILE`, the portal as a PKCE OIDC client of the factory IdP, and a `portal.admin` privilege. Design only.
-- **Read of the repos each role's App is installed on.** The installations route records the chosen orgs and returns
-  install links; there is no read of installed repos yet.
 - **A fleet principal for the portal** (`PORTAL_FLEET_PRINCIPAL`). Not built.
