@@ -51,8 +51,9 @@ The CLI loads infrastructure commands with a lazy `import('@beercanlabs/factory-
 | Wake for verification | `POST /api/v1/agents/:id/wake` | `wake_agent` | `agents.wake` | exists |
 | Get a run | `GET /api/v1/runs/:id` | `get_run` | `runs.read` | exists |
 | Credential presence by name | `GET /api/v1/keymaster/agents/:id/credentials` (each declared credential's name and status; never a value) | `list_agent_credentials` | `credentials.agent.read` | exists |
-| Repos each role's App is installed on | `GET /api/v1/keymaster/agents/:id/github-app/installations` (per chosen owner: app slug, install URL, `installed`, `repositorySelection`, `repositories` full names; never a key) | `list_github_app_installations` | `credentials.agent.read` | **built (BF-12)** |
+| Repos each role's App is installed on | `GET /api/v1/keymaster/agents/:id/github-app/installations` (per chosen owner: app slug, install URL, `installed`, `repositorySelection`, `repositories` full names, and the App's `permissions` and `events` from `GET /app`; never a key) | `list_github_app_installations` | `credentials.agent.read` | **built (BF-12)** |
 | GitHub App per role | `POST /api/v1/keymaster/agents/:id/github-app/start` (manifest hand-off; the factory's callback converts the code and stores id, slug, private key and webhook secret in Keymaster) and `.../github-app/installations` | `start_github_app_flow` (handoff), `save_github_app_installations` | `credentials.agent.set` | exists |
+| Finish an App setup from the portal | `POST /api/v1/keymaster/github-app/conversions` with `{ code, state }` (state from `.../github-app/start`; the portal sets the manifest's `redirect_url` to its own page). Answers `200 { appId, slug, installUrl }` only; errors are `{ error, message }` (`400` bad, used or forged state or no code, `403` not the person who started or no `credentials.agent.set` on that agent, `404` agent gone, `409` owner mismatch or overlap, `502` GitHub refused). Stores the key with the Keymaster exactly as the callback does. | none (console-or-cli-only) | `credentials.agent.set` | **built (BF-12)** |
 
 MCP list results: `structuredContent` is always an object. A route that answers with a list (`list_runs`,
 `list_approvals`, ...) comes back as `{ "items": [...] }`; the text content still holds the raw JSON.
@@ -79,7 +80,20 @@ MCP list results: `structuredContent` is always an object. A route that answers 
 Policy env names must start with `SDLC_` (gatekeeper rule). Use `SDLC_PRODUCT_PORTAL_URL`; `PRODUCT_PORTAL_URL` is
 refused by validation.
 
-## 6. Not built yet
+## 6. Portal sign-in against the factory IdP
+
+- The factory authorization server is OAuth 2.1 with PKCE (`/.well-known/openid-configuration` and
+  `/.well-known/oauth-authorization-server` on `auth.<domain>`). Public clients register by DCR
+  (`POST https://auth.<domain>/api/v1/auth/register`) or CIMD.
+- It issues **no ID token and has no userinfo endpoint** today: the token answer holds `access_token` (audience-bound
+  to the `resource` asked for, `<issuer>/api` or `<issuer>/mcp`) and `refresh_token`.
+- Login identity and bearer checks: call `GET /api/v1/whoami` with the user's factory access token (resource
+  `<issuer>/api`). `200` means the token is valid; the login is `actor` (for example `user:<login>`). Anything else
+  means not signed in. So the portal's `PORTAL_PRINCIPAL_CLAIM` is `actor` from whoami, not an ID-token claim.
+- Admin check for the signed-in user: `GET /api/v1/authz/check?privilege=credentials.agent.set&agentId=<id>` with
+  that user's token answers `{ allowed }` for them. Checking a named user without their token is not built.
+
+## 7. Not built yet
 
 - **Server-side "last applied" per agent** (FLEET_INSTALLER.md section 16 item 3). Not built: the installer keeps it in
   its local install record. Candidate: an `installer` part of the agent settings section (`PUT .../settings`).

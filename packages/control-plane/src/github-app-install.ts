@@ -190,11 +190,39 @@ export async function handleGitHubAppInstall(state: FactoryState, req: http.Inco
     if (!state.agents.has(agentId)) return json(res, 404, { error: 'not_found' }), true;
     const legacySlug = await readSecret(state, githubAppSecretNames(agentId).slug);
     const owners = chosenOrgs(state, agentId);
+    // The App's own permissions and events (GET /app, signed with the app key), once per app; never the key itself.
+    const apps = new Map<string, Promise<{ permissions: Record<string, string>; events: string[] } | undefined>>();
+    const appInfo = (names: ReturnType<typeof githubAppSecretNames>) => {
+      if (!apps.has(names.id)) {
+        apps.set(names.id, (async () => {
+          const [appId, pem] = await Promise.all([readSecretCached(state, names.id), readSecretCached(state, names.privateKey)]);
+          if (!appId || !pem) return undefined;
+          try {
+            const r = await fetch(`${apiBase(state)}/app`, {
+              headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${appJwt(appId, pem)}` },
+              signal: AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS),
+            });
+            if (!r.ok) return undefined;
+            const body = (await r.json()) as { permissions?: unknown; events?: unknown };
+            const permissions: Record<string, string> = {};
+            if (body.permissions && typeof body.permissions === 'object') {
+              for (const [k, v] of Object.entries(body.permissions as Record<string, unknown>)) if (typeof v === 'string') permissions[k] = v;
+            }
+            const events = Array.isArray(body.events) ? body.events.filter((e): e is string => typeof e === 'string') : [];
+            return { permissions, events };
+          } catch {
+            return undefined;
+          }
+        })());
+      }
+      return apps.get(names.id)!;
+    };
     const out = await Promise.all(owners.map(async (org) => {
       const own = ownerApp(state, agentId, org);
       const slug = (own ? await readSecret(state, githubAppSecretNames(agentId, own.owner).slug) : undefined) ?? legacySlug;
       const installUrl = slug ? `${webBase(state)}/apps/${encodeURIComponent(slug)}/installations/new` : undefined;
-      const base = { org, ...(slug ? { app: slug, installUrl } : {}) };
+      const app = await appInfo(own ? githubAppSecretNames(agentId, own.owner) : githubAppSecretNames(agentId));
+      const base = { org, ...(slug ? { app: slug, installUrl } : {}), ...(app ? { permissions: app.permissions, events: app.events } : {}) };
       const minted = await mintInstallationToken(state, agentId, org);
       if (!minted.ok) return { ...base, installed: false, error: minted.error };
       const repos: string[] = [];
