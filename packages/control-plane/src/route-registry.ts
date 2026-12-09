@@ -4867,6 +4867,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "list_github_app_installations",
+    method: "GET",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/installations",
+    summary: "Read which repos the agent's GitHub App is installed on, per chosen owner (names only, never a key)",
+    staff: "keymaster",
+    mcpExposure: "tool",
+    toolset: "credentials",
+    mcpToolName: "list_github_app_installations",
+    privilege: "credentials.agent.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "save_github_app_installations",
     method: "POST",
     pattern: "/api/v1/keymaster/agents/:id/github-app/installations",

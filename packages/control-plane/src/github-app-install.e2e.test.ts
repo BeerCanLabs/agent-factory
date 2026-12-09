@@ -39,6 +39,12 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
         res.writeHead(201);
         return res.end(JSON.stringify({ token: `ghs_fake_${minted}`, expires_at: new Date(Date.now() + 3600_000).toISOString() }));
       }
+      if (req.method === 'GET' && req.url?.startsWith('/installation/repositories')) {
+        // Only an installation key (never the app JWT) may list repos.
+        if (!String(req.headers.authorization).startsWith('Bearer ghs_fake_')) { res.writeHead(401); return res.end('{}'); }
+        res.writeHead(200);
+        return res.end(JSON.stringify({ total_count: 2, repository_selection: 'selected', repositories: [{ full_name: 'sandbox-org/fleet-sandbox' }, { full_name: 'sandbox-org/web' }] }));
+      }
       res.writeHead(404); res.end();
     });
     await new Promise<void>((r) => gh.listen(0, '127.0.0.1', r));
@@ -115,6 +121,26 @@ describe('GitHub App install and installation keys (E5.1b)', { concurrency: fals
   it('refuses an org that was not chosen, and a chosen org without an installation', async () => {
     assert.equal((await token({ runId, agentId: 'archie', org: 'elsewhere' })).status, 403);
     assert.equal((await token({ runId, agentId: 'archie', org: 'second-org' })).body.error, 'not_installed');
+  });
+
+  it('BF-12: reads which repos the app is installed on per chosen owner, names only', async () => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/archie/github-app/installations`, { headers: { authorization: `Bearer ${ADMIN}` } });
+    assert.equal(r.status, 200);
+    const text = await r.text();
+    assert.ok(!text.includes('ghs_fake'), 'no installation key in the answer');
+    const body = JSON.parse(text);
+    assert.equal(body.configured, true);
+    const byOrg = Object.fromEntries(body.owners.map((o: any) => [o.org, o]));
+    assert.deepEqual(byOrg['sandbox-org'].repositories, ['sandbox-org/fleet-sandbox', 'sandbox-org/web']);
+    assert.equal(byOrg['sandbox-org'].repositorySelection, 'selected');
+    assert.equal(byOrg['sandbox-org'].installed, true);
+    assert.equal(byOrg['sandbox-org'].installUrl, 'https://github.example/apps/archie-app/installations/new');
+    assert.equal(byOrg['second-org'].installed, false);
+    assert.equal(byOrg['second-org'].error, 'not_installed');
+    const none = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/archie/github-app/installations`, { headers: { authorization: `Bearer ${EGRESS}` } });
+    assert.equal(none.status, 403);
+    const missing = await fetch(`http://127.0.0.1:${port}/api/v1/keymaster/agents/nobody/github-app/installations`, { headers: { authorization: `Bearer ${ADMIN}` } });
+    assert.equal(missing.status, 404);
   });
 
   it('is exclusive to the gatekeeper-egress and needs a live run of that agent', async () => {

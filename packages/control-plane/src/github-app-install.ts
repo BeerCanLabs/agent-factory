@@ -22,6 +22,8 @@ import { defaultOwner, legacyOrgs, ownerApp, ownerApps, readAppRecord, writeAppR
 
 const ORG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const MAX_ORGS = 50;
+/** At most this many pages of 100 repos are read per owner; more is reported as `truncated`. */
+const INSTALLED_REPO_PAGES = 10;
 
 const apiBase = (s: FactoryState) => (s.githubApiBase ?? 'https://api.github.com').replace(/\/$/, '');
 const webBase = (s: FactoryState) => (s.githubWebBase ?? 'https://github.com').replace(/\/$/, '');
@@ -179,6 +181,48 @@ async function mintWithin(state: FactoryState, agentId: string, org: string, ms:
 /** Handles the install and token routes. Returns false when the path is not one of them. */
 export async function handleGitHubAppInstall(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
   const inst = path.match(/^\/api\/v1\/keymaster\/agents\/([a-z0-9-]+)\/github-app\/installations$/);
+  if (inst && req.method === 'GET') {
+    // BF-12 (fleet installer / product portal): which repos the agent's App is installed on, per chosen owner. Reads
+    // GitHub with a short-lived installation key that never leaves this handler; the answer holds names only.
+    const agentId = inst[1];
+    const principal = await requirePrivilege(req, res, state, 'credentials.agent.read', { agentId });
+    if (!principal) return true;
+    if (!state.agents.has(agentId)) return json(res, 404, { error: 'not_found' }), true;
+    const legacySlug = await readSecret(state, githubAppSecretNames(agentId).slug);
+    const owners = chosenOrgs(state, agentId);
+    const out = await Promise.all(owners.map(async (org) => {
+      const own = ownerApp(state, agentId, org);
+      const slug = (own ? await readSecret(state, githubAppSecretNames(agentId, own.owner).slug) : undefined) ?? legacySlug;
+      const installUrl = slug ? `${webBase(state)}/apps/${encodeURIComponent(slug)}/installations/new` : undefined;
+      const base = { org, ...(slug ? { app: slug, installUrl } : {}) };
+      const minted = await mintInstallationToken(state, agentId, org);
+      if (!minted.ok) return { ...base, installed: false, error: minted.error };
+      const repos: string[] = [];
+      let selection: string | undefined;
+      let truncated = false;
+      try {
+        for (let page = 1; ; page++) {
+          const r = await fetch(`${apiBase(state)}/installation/repositories?per_page=100&page=${page}`, {
+            headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${minted.token}` },
+            signal: AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS),
+          });
+          if (!r.ok) return { ...base, installed: true, error: 'github_unavailable' };
+          const body = (await r.json()) as { total_count?: number; repository_selection?: string; repositories?: Array<{ full_name?: unknown }> };
+          selection ??= typeof body.repository_selection === 'string' ? body.repository_selection : undefined;
+          const list = Array.isArray(body.repositories) ? body.repositories : [];
+          for (const repo of list) if (typeof repo.full_name === 'string') repos.push(repo.full_name);
+          if (list.length < 100 || (typeof body.total_count === 'number' && repos.length >= body.total_count)) break;
+          if (page >= INSTALLED_REPO_PAGES) { truncated = true; break; }
+        }
+      } catch {
+        return { ...base, installed: true, error: 'github_unavailable' };
+      }
+      return { ...base, installed: true, ...(selection ? { repositorySelection: selection } : {}), repositories: repos, ...(truncated ? { truncated: true } : {}) };
+    }));
+    res.setHeader('Cache-Control', 'no-store');
+    json(res, 200, { agentId, configured: Boolean(legacySlug) || ownerApps(state, agentId).length > 0, owners: out });
+    return true;
+  }
   if (inst && req.method === 'POST') {
     const agentId = inst[1];
     const principal = await requirePrivilege(req, res, state, 'credentials.agent.set', { agentId });
