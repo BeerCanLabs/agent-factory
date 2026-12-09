@@ -12,6 +12,7 @@ import { appNeeds, buildManifest, githubAppSecretNames } from './github-app-setu
 // E5.1a (#315): the manifest flow stores an agent's app id and key in the secret store, never anywhere else.
 const ADMIN = 'admin-token';
 const VIEWER = 'viewer-token';
+const ADMIN2 = 'second-admin-token';
 const PEM = ['-----BEGIN RSA', 'PRIVATE KEY-----\nFAKE-KEY\n-----END RSA', 'PRIVATE KEY-----'].join(' '); // fake fixture
 
 describe('GitHub App manifest setup (E5.1a)', { concurrency: false }, () => {
@@ -39,7 +40,7 @@ describe('GitHub App manifest setup (E5.1a)', { concurrency: false }, () => {
       registryDir: dir,
       agents: new Map([['archie', { id: 'archie', name: 'Archie', state: 'IDLE', roles: [], requires: [] } as any]]),
       ledger: new MemoryLedger(),
-      auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }, { name: 'viewer', token: VIEWER, roles: ['viewer'] }]),
+      auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }, { name: 'viewer', token: VIEWER, roles: ['viewer'] }, { name: 'admin2', token: ADMIN2, roles: ['admin'] }]),
       version: '0.1.0',
       providers: [{ name: 'mem', async get(n: string) { return stored.get(n); }, async put(n: string, v: string) { stored.set(n, v); } }],
       secretValues: new Set(),
@@ -203,5 +204,45 @@ describe('GitHub App manifest setup (E5.1a)', { concurrency: false }, () => {
       delete archie.skillIds;
       stored.clear();
     }
+  });
+  // BF-12: the product portal finishes the setup itself and gets JSON back (no HTML page).
+  const convert = (token: string, body: unknown) => fetch(`http://127.0.0.1:${port}/api/v1/keymaster/github-app/conversions`, {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+
+  it('BF-12: converts { code, state } to JSON with only the app id, slug and install link, and stores the key', async () => {
+    stored.clear();
+    const { state: s } = await (await start(ADMIN)).json() as any;
+    const r = await convert(ADMIN, { code: 'good', state: s });
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get('content-type') ?? '', /json/);
+    const b = await r.json() as any;
+    assert.deepEqual(b, { appId: 4242, slug: 'archie-app', installUrl: 'https://github.example/apps/archie-app/installations/new' });
+    assert.equal(stored.get(githubAppSecretNames('archie').privateKey), PEM);
+    const again = await convert(ADMIN, { code: 'good', state: s });
+    assert.equal(again.status, 400, 'the state is single-use');
+    assert.equal((await again.json() as any).error, 'setup_failed');
+    stored.clear();
+  });
+
+  it('BF-12: the conversion needs credentials.agent.set, the starter, a valid state and a code', async () => {
+    stored.clear();
+    const before = conversions.length;
+    const { state: s } = await (await start(ADMIN)).json() as any;
+    assert.equal((await convert(VIEWER, { code: 'good', state: s })).status, 403);
+    const other = await convert(ADMIN2, { code: 'good', state: s });
+    assert.equal(other.status, 403, 'someone else cannot finish this setup');
+    assert.equal((await convert(ADMIN, { code: 'good', state: 'forged.sig' })).status, 400);
+    assert.equal((await convert(ADMIN, { code: 'good' })).status, 400);
+    assert.equal((await convert(ADMIN, { state: s })).status, 400);
+    assert.equal(conversions.length, before, 'nothing was converted');
+    assert.equal(stored.size, 0);
+    // The refused attempts did not spend the state: the starter can still finish.
+    assert.equal((await convert(ADMIN, { code: 'good', state: s })).status, 200);
+    const bad = await (await start(ADMIN, { replace: true })).json() as any;
+    const failed = await convert(ADMIN, { code: 'bad', state: bad.state });
+    assert.equal(failed.status, 502);
+    assert.ok(!(await failed.text()).includes('FAKE-KEY'));
+    stored.clear();
   });
 });

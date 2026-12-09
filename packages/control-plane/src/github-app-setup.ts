@@ -12,7 +12,10 @@
 import http from 'node:http';
 import { createHmac, randomUUID } from 'node:crypto';
 import { writableProvider } from '@beercanlabs/factory-secrets-bind';
-import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
+import { authorize } from '@beercanlabs/factory-bouncer';
+import type { Principal } from '@beercanlabs/factory-auth';
+import { agentKindOf, effectiveGrantsForActor, requirePrivilege, json, readJson, type FactoryState } from './app.js';
+import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { signConsentState, verifyConsentState } from './connections.js';
 import { invalidateCredentials } from './credentials.js';
 import { invalidateSecret, readSecret } from './app-setup-providers.js';
@@ -189,6 +192,34 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
     return true;
   }
 
+  if (path === '/api/v1/keymaster/github-app/conversions' && req.method === 'POST') {
+    // BF-12 (product portal): the portal posts the manifest (from .../github-app/start, with its own redirect_url) to
+    // GitHub, gets the one-time code back on its own page, and hands { code, state } here. The factory converts it and
+    // stores the key exactly as its own callback does; the answer is JSON with the app id, slug and install link only.
+    const principal = await requirePrivilege(req, res, state, 'credentials.agent.set');
+    if (!principal) return true;
+    const b = (await readJson(req)) as { code?: unknown; state?: unknown } | null;
+    const code = typeof b?.code === 'string' ? b.code : null;
+    const signed = typeof b?.state === 'string' ? b.state : null;
+    if (!signed) return json(res, 400, { error: 'state_required', message: 'send { code, state }: state is what POST .../github-app/start returned' }), true;
+    await finishSetup(
+      state,
+      (status, _title, message, app) => {
+        if (status === 200 && app) json(res, 200, app);
+        else json(res, status, { error: status === 404 ? 'not_found' : status === 503 ? 'secret_store_unavailable' : 'setup_failed', message });
+      },
+      signed,
+      code,
+      async (parsed) => {
+        // The person finishing must be the person who started, and still hold credentials.agent.set on that agent.
+        if (parsed.actor !== principal.actor) return { status: 403, message: 'this setup was started by someone else' };
+        const allowed = holdsCredentialsSet(state, principal, parsed.agentId);
+        return allowed ? undefined : { status: 403, message: 'credentials.agent.set is required on this agent' };
+      },
+    );
+    return true;
+  }
+
   if (path === '/api/v1/keymaster/github-app/callback' && req.method === 'GET') {
     await callback(state, res, new URL(req.url ?? '/', 'http://factory.local'));
     return true;
@@ -196,22 +227,55 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
   return false;
 }
 
+/** Whether the principal holds credentials.agent.set on this agent (live grants, the agent's owners), without answering. */
+function holdsCredentialsSet(state: FactoryState, principal: Principal, agentId: string): boolean {
+  const g = effectiveGrantsForActor(state, principal.actor);
+  if (!g.ok) return false;
+  const explicit = explicitOwnerOf(state, agentId);
+  return authorize({
+    principal,
+    privilege: 'credentials.agent.set',
+    resource: {
+      agentId,
+      agentKind: agentKindOf(state, agentId),
+      owners: ownersOf(state, agentId),
+      ...(explicit ? { explicitOwner: explicit } : {}),
+      ...(g.grants !== undefined ? { grants: g.grants } : {}),
+    },
+  }).allowed;
+}
+
+/** How a setup result is answered: the HTML page for GitHub's redirect, JSON for the conversion route. */
+type Respond = (status: number, title: string, message: string, app?: { appId: number; slug: string; installUrl: string }) => void;
+type Gate = (parsed: { agentId: string; actor: string }) => Promise<{ status: number; message: string } | undefined>;
+
 async function callback(state: FactoryState, res: http.ServerResponse, url: URL) {
+  await finishSetup(state, (status, title, message) => page(res, status, title, message), url.searchParams.get('state'), url.searchParams.get('code'));
+}
+
+/**
+ * Verifies the signed one-time state, converts the manifest code and stores the app with the Keymaster. Shared by
+ * GitHub's redirect (HTML) and POST /api/v1/keymaster/github-app/conversions (JSON, BF-12), so both make exactly the
+ * same checks. `gate` runs after the state is verified and before it is spent.
+ */
+async function finishSetup(state: FactoryState, respond: Respond, given: string | null, code: string | null, gate?: Gate) {
   const key = stateKey(state);
-  const given = url.searchParams.get('state');
   const parsed = key && given ? verifyConsentState(key, given) : undefined;
   if (!parsed || parsed.provider !== 'github-app') {
     // #526: opened by hand (no state at all), say what this address is rather than that a link expired.
-    if (!given) return page(res, 400, 'Nothing to finish here', 'This address only finishes a GitHub App setup that GitHub sends back. Start the setup from the factory console.');
+    if (!given) return respond(400, 'Nothing to finish here', 'This address only finishes a GitHub App setup that GitHub sends back. Start the setup from the factory console.');
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'unknown', type: 'action', action: 'GITHUB_APP_CALLBACK_REJECTED', actor: 'anonymous' });
-    return page(res, 400, 'Setup failed', 'This link is invalid or has expired. Start again from the factory.');
+    return respond(400, 'Setup failed', 'This link is invalid or has expired. Start again from the factory.');
   }
-  const code = url.searchParams.get('code');
-  if (!code || !/^[A-Za-z0-9_-]{1,200}$/.test(code)) return page(res, 400, 'Setup failed', 'GitHub did not return a code.');
-  if (!redeem(parsed.nonce, parsed.exp)) return page(res, 400, 'Setup failed', 'This link was already used. Start again from the factory.');
-  if (!state.agents.has(parsed.agentId)) return page(res, 404, 'Setup failed', 'That agent no longer exists.');
+  if (!code || !/^[A-Za-z0-9_-]{1,200}$/.test(code)) return respond(400, 'Setup failed', 'GitHub did not return a code.');
+  if (gate) {
+    const refused = await gate({ agentId: parsed.agentId, actor: parsed.actor });
+    if (refused) return respond(refused.status, 'Setup failed', refused.message);
+  }
+  if (!redeem(parsed.nonce, parsed.exp)) return respond(400, 'Setup failed', 'This link was already used. Start again from the factory.');
+  if (!state.agents.has(parsed.agentId)) return respond(404, 'Setup failed', 'That agent no longer exists.');
   const writer = writableProvider(state.providers);
-  if (!writer) return page(res, 503, 'Setup failed', 'The factory has no writable secret store.');
+  if (!writer) return respond(503, 'Setup failed', 'The factory has no writable secret store.');
 
   let app: { id?: unknown; slug?: unknown; pem?: unknown; webhook_secret?: unknown; owner?: unknown };
   try {
@@ -220,10 +284,10 @@ async function callback(state: FactoryState, res: http.ServerResponse, url: URL)
     app = (await r.json()) as typeof app;
   } catch {
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: parsed.agentId, type: 'action', action: 'GITHUB_APP_CALLBACK_FAILED', actor: parsed.actor });
-    return page(res, 502, 'Setup failed', 'GitHub did not convert the manifest. Start again from the factory.');
+    return respond(502, 'Setup failed', 'GitHub did not convert the manifest. Start again from the factory.');
   }
   if (typeof app.id !== 'number' || typeof app.slug !== 'string' || typeof app.pem !== 'string') {
-    return page(res, 502, 'Setup failed', 'GitHub returned an incomplete app.');
+    return respond(502, 'Setup failed', 'GitHub returned an incomplete app.');
   }
   const owner = typeof parsed.owner === 'string' && OWNER.test(parsed.owner) ? parsed.owner.toLowerCase() : undefined;
   if (owner) {
@@ -235,14 +299,14 @@ async function callback(state: FactoryState, res: http.ServerResponse, url: URL)
     if (typeof got.login !== 'string' || got.login.toLowerCase() !== owner || gotType !== wantType) {
       const gotLogin = typeof got.login === 'string' && OWNER.test(got.login) ? got.login : 'another account';
       state.ledger.append({ timestamp: new Date().toISOString(), agentId: parsed.agentId, type: 'action', action: 'GITHUB_APP_OWNER_MISMATCH', actor: parsed.actor, owner, appSlug: app.slug, ...(gotLogin !== 'another account' ? { createdUnder: gotLogin } : {}) });
-      return page(res, 409, 'Setup failed', `GitHub created the app "${app.slug}" under ${gotLogin}, not ${owner} (${wantType}). Nothing was stored. Delete that app on GitHub, sign in as ${owner}${wantType === 'org' ? ' (or an owner of it)' : ''}, and start again from the factory.`);
+      return respond(409, 'Setup failed', `GitHub created the app "${app.slug}" under ${gotLogin}, not ${owner} (${wantType}). Nothing was stored. Delete that app on GitHub, sign in as ${owner}${wantType === 'org' ? ' (or an owner of it)' : ''}, and start again from the factory.`);
     }
   }
   // #523: the overlap check at start runs again here. The admin may have chosen this owner for the original app while the
   // GitHub form was open, and only a migrate may give an owner the original app serves its own app. Nothing is stored.
   if (owner && parsed.migrate !== true && legacyOrgs(state, parsed.agentId).some((o) => o.toLowerCase() === owner)) {
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: parsed.agentId, type: 'action', action: 'GITHUB_APP_OVERLAP_REFUSED', actor: parsed.actor, owner, appSlug: app.slug });
-    return page(res, 409, 'Setup failed', `${owner} is now served by this agent's original GitHub App, so "${app.slug}" was not stored. Nothing was stored. Delete that app on GitHub, then start again from the factory with migrate to give ${owner} its own app.`);
+    return respond(409, 'Setup failed', `${owner} is now served by this agent's original GitHub App, so "${app.slug}" was not stored. Nothing was stored. Delete that app on GitHub, then start again from the factory with migrate to give ${owner} its own app.`);
   }
   const names = githubAppSecretNames(parsed.agentId, owner);
   // Redact before anything else can see them (S1 backstop).
@@ -255,7 +319,7 @@ async function callback(state: FactoryState, res: http.ServerResponse, url: URL)
     if (typeof app.webhook_secret === 'string' && app.webhook_secret) await writer.put(names.webhookSecret, app.webhook_secret);
   } catch {
     console.error(`[keymaster] storing the GitHub App for ${parsed.agentId} failed`);
-    return page(res, 502, 'Setup failed', 'The factory could not store the app key. Start again.');
+    return respond(502, 'Setup failed', 'The factory could not store the app key. Start again.');
   }
   for (const n of Object.values(names)) invalidateSecret(state, n);
   if (owner) {
@@ -276,5 +340,5 @@ async function callback(state: FactoryState, res: http.ServerResponse, url: URL)
   // flight does not write that key back.
   invalidateGithubApp(state, parsed.agentId);
   state.ledger.append({ timestamp: new Date().toISOString(), agentId: parsed.agentId, type: 'action', action: 'GITHUB_APP_CREATED', actor: parsed.actor, appSlug: app.slug, ...(owner ? { owner } : {}), ...(owner && parsed.migrate === true ? { migrated: true } : {}) });
-  page(res, 200, `GitHub App ready for ${state.agents.get(parsed.agentId)?.name ?? parsed.agentId}`, 'The app key is stored with the Keymaster. You can close this window.');
+  respond(200, `GitHub App ready for ${state.agents.get(parsed.agentId)?.name ?? parsed.agentId}`, 'The app key is stored with the Keymaster. You can close this window.', { appId: app.id, slug: app.slug, installUrl: `${webBase(state)}/apps/${encodeURIComponent(app.slug)}/installations/new` });
 }

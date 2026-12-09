@@ -1077,6 +1077,17 @@ const AgentRenameBodySchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'New display name for the agent' }),
 }, { required: ['name'] });
 
+const GitHubAppConversionBodySchema: JsonSchemaObject = jsonSchema.object({
+  code: jsonSchema.string({ description: 'The one-time code GitHub returned to the portal after the manifest form' }),
+  state: jsonSchema.string({ description: 'The signed state POST /api/v1/keymaster/agents/:id/github-app/start returned' }),
+}, { required: ['code', 'state'] });
+
+const GitHubAppConversionResponseSchema: JsonSchemaObject = jsonSchema.object({
+  appId: jsonSchema.integer({ description: 'GitHub App id' }),
+  slug: jsonSchema.string({ description: 'GitHub App slug' }),
+  installUrl: jsonSchema.string({ description: 'Where to install the app on an org or account' }),
+});
+
 const AgentPolicyQuerySchema: JsonSchemaObject = jsonSchema.object({
   include: jsonSchema.string({ description: 'Set to "revision" to get the policy revision in the body (it is always in the ETag header)', enum: ['revision'] }),
 });
@@ -4853,6 +4864,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "credentials.agent.set",
     requestBodySchema: GitHubAppStartBodySchema,
     responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "convert_github_app_manifest",
+    method: "POST",
+    pattern: "/api/v1/keymaster/github-app/conversions",
+    summary: "Finish a GitHub App manifest setup started by a portal",
+    description: "Body { code, state }: the one-time GitHub code and the state POST .../github-app/start returned. Same checks and Keymaster writes as the callback; answers { appId, slug, installUrl } only.",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.agent.set",
+    requestBodySchema: GitHubAppConversionBodySchema,
+    responseSchema: GitHubAppConversionResponseSchema,
     statusCodes: [200],
   },
   {
