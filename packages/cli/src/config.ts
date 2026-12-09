@@ -1,5 +1,6 @@
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { isAgentId } from './ids.js';
+import { modulesFromConfig, parsePollMs, type ModuleTable } from './command-modules.js';
 import { SIGN_IN_METHODS, type SignInMethod } from './session.js';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -9,7 +10,8 @@ export type ThemeName = (typeof THEMES)[number];
 
 /** The CLI's own settings (§6.17 CL1, CL8). No credential is kept here, and none of it is sent to the factory. */
 /** `auth` is a hint about how this address signs people in (set by /login or the ops repository's installer). */
-export type CliConfig = { instance?: string; theme?: ThemeName; manager?: string; auth?: SignInMethod };
+/** `modules`: command modules by name, each an absolute path (src/command-modules.ts). `pollMs`: the pause between a module's reads. */
+export type CliConfig = { instance?: string; theme?: ThemeName; manager?: string; auth?: SignInMethod; modules?: ModuleTable; pollMs?: number };
 
 export function parseAuth(raw: string): SignInMethod | undefined {
   const v = raw.trim().toLowerCase();
@@ -68,6 +70,11 @@ export async function loadConfig(path = configPath()): Promise<CliConfig> {
     if (typeof parsed.theme === 'string' && (THEMES as readonly string[]).includes(parsed.theme)) out.theme = parsed.theme as ThemeName;
     if (isAgentId(parsed.manager)) out.manager = parsed.manager;
     if (typeof parsed.auth === 'string' && (SIGN_IN_METHODS as readonly string[]).includes(parsed.auth)) out.auth = parsed.auth as SignInMethod;
+    const modules = modulesFromConfig(parsed.modules);
+    if (Object.keys(modules).length) out.modules = modules;
+    if (parsed.pollMs !== undefined) {
+      try { out.pollMs = parsePollMs(parsed.pollMs); } catch { /* ignored */ }
+    }
     return out;
   } catch {
     return {};
