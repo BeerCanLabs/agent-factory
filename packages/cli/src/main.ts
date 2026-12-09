@@ -8,7 +8,7 @@ import { knownMethod, makeSession } from './methods.js';
 import { repl } from './repl.js';
 import { commandHelp } from './commands.js';
 import { isCommand, runCommand } from './runner.js';
-import { isFleetCommand, runFleetCommand } from './fleet.js';
+import { BUILT_IN_COMMANDS as BUILT_IN, moduleTable, parseModuleName, parseModulePath, parsePollMs, runCommandModule } from './command-modules.js';
 import { createInterface } from 'node:readline/promises';
 
 const version = (() => {
@@ -29,7 +29,7 @@ const USAGE = `factory ${version}
   factory config set <key> <value>  keys: address, auth (auto|cloudflare-access|oidc), theme, manager
   factory install | plan | upgrade | status | teardown | images | update | config ... --deployment <id>
                                   deploy and run your own factory (factory install --help)
-  factory fleet install | upgrade | status ...  install and upgrade the SDLC fleet on this factory (factory fleet --help)
+  factory <module> ...            run a command module you configured (absolute path; see below)
   factory skill pack <dir>        package a skill directory into a conforming .tar.gz
   factory skill register <dir|package.tar.gz>  pack and register a skill package with the factory
   factory skill adopt <agent> <skill> <version> [--redeploy true|false] [--reason <text>]
@@ -44,6 +44,13 @@ const USAGE = `factory ${version}
 
 Any command from the conversation also runs on its own, for scripts: factory spend --json, factory runs donna --active,
 factory budget donna 5 daily --yes. A command that changes state asks first on a terminal and needs --yes anywhere else.
+
+Command modules: \`factory <name> ...\` loads the module you configured as <name> and runs its run(argv, io, ctx).
+  Configure with: factory config set module <name>=<absolute path>   (or FACTORY_COMMAND_MODULES=name=/abs/path,...)
+  Only absolute paths you configured are loaded, never a package name or a relative path. A module's requests act with
+  your full session, including --as: it can do anything you can. Trust only modules you chose.
+  factory --verbose <name> ...    print the module's path before it runs
+  factory config set poll-ms <ms>   pause between a module's reads, when the module does not set one (default 3000)
 
 ${commandHelp()}
 `;
@@ -72,7 +79,20 @@ async function setConfig(key: string, value: string, store: CredentialStore): Pr
     else delete config.auth;
   } else if (key === 'theme') config.theme = parseTheme(value);
   else if (key === 'manager') config.manager = parseManager(value);
-  else throw new Error('unknown setting. Keys: address, auth, theme, manager');
+  else if (key === 'poll-ms') config.pollMs = parsePollMs(value);
+  else if (key === 'module') {
+    // <name>=<absolute path> adds or replaces one; <name>= removes it.
+    const at = value.indexOf('=');
+    if (at < 0) throw new Error('usage: factory config set module <name>=<absolute path>   (<name>= removes it)');
+    const name = parseModuleName(value.slice(0, at).trim());
+    if (isCommand(name)) throw new Error(`"${name}" is one of the CLI's own commands; a module cannot take it`);
+    const path = value.slice(at + 1).trim();
+    const modules = { ...(config.modules ?? {}) };
+    if (path === '') delete modules[name];
+    else modules[name] = parseModulePath(path);
+    if (Object.keys(modules).length) config.modules = modules;
+    else delete config.modules;
+  } else throw new Error('unknown setting. Keys: address, auth, theme, manager, module, poll-ms');
   await saveConfig(config);
   return `${key} set.`;
 }
@@ -179,6 +199,9 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     if (!actAs || !/^user:[A-Za-z0-9._@+-]{1,200}$/.test(actAs)) throw new Error('usage: --as user:<id>');
     argv = [...argv.slice(0, asAt), ...argv.slice(asAt + 2)];
   }
+  // `factory --verbose <name> ...`: say which module file is loaded.
+  const verbose = argv[0] === '--verbose';
+  if (verbose) argv = argv.slice(1);
   const [cmd, arg] = argv;
   // Infrastructure subcommands (the adopter's own cloud credentials, Terraform runs locally). `status` and `config`
   // go there only with --deployment; without it they keep their meaning on the factory's api/MCP neck.
@@ -186,18 +209,23 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     const infra = await import('@beercanlabs/factory-installer');
     return infra.run(argv, { stdout: streams.stdout, stderr: streams.stderr, version });
   }
-  // BF-12: the SDLC fleet installer (agentic-sdlc), run with the person's own session; the fleet module sees no credential.
-  if (isFleetCommand(argv)) {
+  // A command module the person configured (src/command-modules.ts). It runs with the person's own client, so it acts with
+  // their full session, `--as` included. Built-in commands always win: a module cannot take one of their names.
+  const modules = cmd && !BUILT_IN.has(cmd) && !isCommand(cmd) ? moduleTable((await loadConfig()).modules) : {};
+  if (cmd && Object.hasOwn(modules, cmd)) {
     const instance = await instanceInUse();
-    const kind = await knownMethod(instance, (await loadConfig()).auth, store);
+    const config = await loadConfig();
+    const kind = await knownMethod(instance, config.auth, store);
     if (!kind) throw new Error(`not signed in to ${instance}. Run: factory login --url ${instance}`);
     const session = makeSession(kind, instance, { store });
     const client = new FactoryClient({ baseUrl: instance, credential: (refresh) => session.credential(refresh), ...(actAs ? { actAs } : {}) });
-    return runFleetCommand(argv.slice(1), {
+    return runCommandModule(cmd, modules[cmd]!, argv.slice(1), {
       instance,
       request: (method, path, body) => client.request(method, path, body),
       version,
       io: { stdout: streams.stdout, stderr: streams.stderr, stdin: process.stdin },
+      verbose,
+      ...(config.pollMs !== undefined ? { configPollMs: config.pollMs } : {}),
     });
   }
   if (!opts.streams && process.stdout.isTTY && cmd !== 'update') {
@@ -210,7 +238,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
   if (cmd === 'config') {
     if (arg === 'get') {
       const c = await loadConfig();
-      await writeAll(streams.stdout, `address  ${c.instance ?? '(not set)'}\nauth     ${c.auth ?? 'auto'}\ntheme    ${c.theme ?? 'auto'}\nmanager  ${c.manager ?? 'factory-manager'}\n`);
+      await writeAll(streams.stdout, `address  ${c.instance ?? '(not set)'}\nauth     ${c.auth ?? 'auto'}\ntheme    ${c.theme ?? 'auto'}\nmanager  ${c.manager ?? 'factory-manager'}\npoll-ms  ${c.pollMs ?? '(module or 3000)'}\n${Object.entries(c.modules ?? {}).map(([n, p]) => `module  ${n}=${p}\n`).join('')}`);
       return 0;
     }
     if (arg === 'set') {

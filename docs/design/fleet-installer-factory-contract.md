@@ -19,24 +19,30 @@ person's own CLI session, so the installer can do nothing that person could not 
 The installer should call the REST routes. Several write tools are `tool-confirm` on MCP (each call needs a browser
 confirmation by the same person); the same route over REST with the CLI key does not.
 
-## 2. Loading the `fleet` command in the CLI
+## 2. Loading a command module in the CLI (`fleet` is the example)
 
 The CLI loads infrastructure commands with a lazy `import('@beercanlabs/factory-installer')` and calls
-`run(argv, io)` (`packages/cli/src/main.ts`, the `INFRA` set). `fleet` follows the same pattern:
+`run(argv, io)` (`packages/cli/src/main.ts`, the `INFRA` set). A configured command module follows the same pattern:
 
-- agentic-sdlc publishes the fleet command module, exporting
-  `run(argv: string[], io: { stdout, stderr, stdin? }, ctx: FleetContext): Promise<number>`.
-- `FleetContext` is supplied by the CLI: `{ instance, request(method, path, body?) }` (the CLI's authenticated client,
-  session and keychain handled by the CLI), `evaluatePolicyEnvBudget` from `@beercanlabs/factory-contract`, and the
-  CLI `version`. The CLI also supplies the waits, since agentic-sdlc has no wait loop: `waitRun(runId, { timeoutSeconds })`
-  (reads `GET /api/v1/runs/:id` until a terminal state or the timeout; resolves to the last read) and
-  `until(read, { timeoutSeconds })` (reads again while the value says `{ pending: true }`). The pause between reads is
-  `FACTORY_FLEET_POLL_MS` (default 3000). Built in `packages/cli/src/fleet.ts`.
-- Until agentic-sdlc publishes the module, the CLI has no dependency on it: `factory fleet` imports `agentic-sdlc/fleet`
-  if it is installed next to the CLI, else the absolute file `FACTORY_FLEET_MODULE` names (a local checkout's
-  `scripts/fleet-command.mjs`), and otherwise says how to install it.
-- BCL Fleet opens the registration PR in agent-factory (add `fleet` to the CLI's dispatch and the dependency); the
-  Factory Manager reviews it. The #868 hooks it may use are already exported: config store
+- The CLI itself names no product. It runs **command modules** the person configured (`packages/cli/src/command-modules.ts`):
+  `factory <name> ...` loads the module configured as `<name>` and calls `run(argv, io, ctx)`. A module is an absolute
+  file path, set with `factory config set module <name>=<absolute path>` or `FACTORY_COMMAND_MODULES=name=/abs/path,...`
+  (the environment adds to and replaces the config by name). Never a package name, never a relative path; a name that is
+  one of the CLI's own commands is refused. `factory --verbose <name> ...` prints the path that was loaded.
+- **Example only:** the SDLC fleet installer is one such module. agentic-sdlc exports
+  `run(argv: string[], io: { stdout, stderr, stdin? }, ctx): Promise<number>` from `scripts/fleet-command.mjs`, and a
+  person who wants `factory fleet install | upgrade | status` configures `fleet=/abs/path/to/agentic-sdlc/scripts/fleet-command.mjs`.
+- `ctx` is `{ instance, request(method, path, body?), evaluatePolicyEnvBudget, version, waitRun, until }`.
+  - `request` is the person's own authenticated client. **A module acts with the person's full session, including
+    `--as <principal>` when it was given**: it can make any request the person could. The CLI does not hand over the raw
+    credential, but it hands over its use, so configure only modules you trust.
+  - `evaluatePolicyEnvBudget` comes from `@beercanlabs/factory-contract`.
+  - `waitRun(runId, { timeoutSeconds })` reads `GET /api/v1/runs/:id` until a terminal state or the timeout and resolves to
+    the last read. `until(read, { timeoutSeconds })` reads again while the value says `{ pending: true }`. For both, a
+    `timeoutSeconds` of 0 (or none) is a single read; a negative or non-numeric value is refused.
+  - The pause between reads is the module's exported `pollMs` if it has one, else the CLI config's `poll-ms`
+    (`factory config set poll-ms <ms>`), else 3000; always 100 to 600000.
+- BCL Fleet opened the generic command-module PR in agent-factory; the Factory Manager reviews it. The #868 hooks it may use are already exported: config store
   (`packages/installer/src/config.mjs`: `loadRecord`, `saveRecord`, `listRecords`), keychain
   (`keychain.mjs`: `storeSecret`, `readSecret`, `keychainAvailable`) and the signed release feed and self-update
   (`update.mjs`: `fetchFeed`, `checkForUpdate`, `installUpdate`, `rollback`; `packages/release-feed`).
