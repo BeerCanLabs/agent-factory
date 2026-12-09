@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from memory import ARCHETYPE_PERSONAL_ASSISTANT, episodic
+from runtime import background
 from runtime.dm_preference import GET_PREFERRED_DM_TOOL_NAME, SET_PREFERRED_DM_TOOL_NAME, preferred_dm_tools
 from runtime.factory import Factory, FactoryError
 from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_turn, is_scheduled_payload, open_mind
@@ -746,7 +747,17 @@ def _handoff_protected_to_dm(
     return json.dumps({"ok": False, "error": entry["error"], "note": DM_FAILURE_NOTE}), entry
 
 
-def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payload: dict) -> str:
+def background_offered(payload: dict) -> bool:
+    """A background task may start only from an ordinary conversational turn a person sent (see runtime.background)."""
+    return background.BackgroundTasks.offered_for(payload) and not is_scheduled_payload(payload) and not is_helper_payload(payload)
+
+
+def run_background_task(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payload: dict) -> str:
+    """One background task: the same turn, with the task as its message and its own (larger) step budget."""
+    return converse(factory, soul, mind, tools, payload, max_rounds=background.BACKGROUND_MAX_ROUNDS)
+
+
+def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payload: dict, max_rounds: int | None = None) -> str:
     who = who_of(payload)
     _adopt_aliases_for(factory, mind, who)
     user_text = text_of(payload)
@@ -794,6 +805,13 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         primary_group_handoff=handoff_ok,
         primary_1on1_dm_pref=bool(isinstance(mind, PersonalAssistant) and not is_pa_group and _is_primary_caller(factory, payload)),
     ) + (f"\n\n{banner}" if banner else "")
+    # Dale (2026-12-09): substantive work goes to a background task so the chat stays responsive.
+    bg = getattr(factory, "background", None)
+    bg_ok = isinstance(bg, background.BackgroundTasks) and background_offered(payload)
+    if bg_ok:
+        system += f"\n\n{background.GUIDANCE}"
+    elif isinstance(payload.get("backgroundTask"), dict):
+        system += f"\n\n{background.TASK_GUIDANCE}"
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
     # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
     # model reach for it as a generic "send a message" tool and fail with not_family (the Dec 7 Flow dispatch run).
@@ -821,12 +839,15 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             specs.append(spec)
     if is_pa_group and handoff_ok:
         specs.append({"type": "function", "function": HANDOFF_TOOL_SPEC})
+    if bg_ok:
+        specs.append({"type": "function", "function": background.START_TOOL_SPEC})
+        specs.append({"type": "function", "function": background.STATUS_TOOL_SPEC})
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
     reply = ""
     used: list[str] = []
     classifications: list[dict] = []
     turn_handoffs: list[dict] = []
-    for _ in range(MAX_ROUNDS):
+    for _ in range(max_rounds or MAX_ROUNDS):
         answer = factory.complete(messages, specs or None)
         calls = answer.get("tool_calls") or []
         if not calls:
@@ -837,7 +858,13 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))
             raw_args = fn.get("arguments") or ""
-            if name == HANDOFF_TOOL_NAME:
+            if name in background.TOOL_NAMES:
+                if bg_ok:
+                    out = bg.call(name, raw_args, payload)
+                else:
+                    log_tool_error(f"runtime/{name}", "reported: not offered on this turn")
+                    out = json.dumps({"error": "background tasks are not available on this turn; do the work now"})
+            elif name == HANDOFF_TOOL_NAME:
                 if not handoff_ok:
                     log_tool_error(f"runtime/{HANDOFF_TOOL_NAME}", "reported: protected_in_group")
                     out = protected_group_refusal("Private DM handoff is only available for the agent's primary person.")
@@ -976,8 +1003,14 @@ def handle(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payl
             if not reply.strip():
                 raise RuntimeError("empty smoke reply")
             return reply
-    reply = answer_request(factory, mind, payload) if kind == "conversation-request" else converse(factory, soul, mind, tools, payload)
-    deliver(factory, payload, reply)
+    try:
+        reply = answer_request(factory, mind, payload) if kind == "conversation-request" else converse(factory, soul, mind, tools, payload)
+        deliver(factory, payload, reply)
+    finally:
+        # Background work this turn started begins once its "on it" is out, so the result never arrives first.
+        bg = getattr(factory, "background", None)
+        if isinstance(bg, background.BackgroundTasks):
+            bg.release()
     return reply
 
 
@@ -1013,6 +1046,8 @@ def main(factory: Factory | None = None) -> int:
         print(f"[runtime] {err}", file=sys.stderr)
         write_result({"status": "failed", "output": {"error": str(err)}})
         return 1
+    # The conversation and its background tasks share the notebook: one memory call at a time.
+    mind = background.SerializedMind(mind)
     factory.memory_dir = memory_dir
     factory.owners = config.get("owners") if isinstance(config.get("owners"), list) else []
     factory.timezone = config.get("timezone") if isinstance(config.get("timezone"), str) else None
@@ -1029,11 +1064,26 @@ def main(factory: Factory | None = None) -> int:
     relayed += preferred_dm_tools(factory, mind.archetype)
     if isinstance(mind, PersonalAssistant):
         relayed += privacy_tools(factory)
-    reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed} | {HANDOFF_TOOL_NAME}
+    reserved = {spec["function"]["name"] for spec, _ in mind.tools()} | {t.name for t in relayed} | {HANDOFF_TOOL_NAME} | set(background.TOOL_NAMES)
     loaded, problems = load_skills(config.get("skills") or [], reserved=reserved, archetype=mind.archetype)
     tools = {t.name: t for t in [*loaded, *relayed]}
     for p in problems:
         print(f"[runtime] {p}", file=sys.stderr)
+    bg_settings = background.settings_of(config)
+    bg: background.BackgroundTasks | None = None
+    if bg_settings["enabled"]:
+        bg = background.BackgroundTasks(
+            lambda p: run_background_task(factory, soul, mind, tools, p),
+            lambda p, r: deliver(factory, p, r),
+            max_concurrent=bg_settings["maxConcurrent"],
+            max_queued=bg_settings["maxQueued"],
+            log=lambda m: print(f"[runtime] {m}"),
+        )
+    factory.background = bg
+
+    def working() -> bool:
+        return bg is not None and bg.busy()
+
     turns = 0
     last_reply = None
     is_smoke = False
@@ -1048,11 +1098,17 @@ def main(factory: Factory | None = None) -> int:
         is_background = is_scheduled_payload(payload)
         warm = 0 if (is_smoke or is_background) else int(config.get("warmDownSeconds") or 0)
         deadline = time.time() + warm
-        while warm and time.time() < deadline:
-            factory.heartbeat()
+        # Background work keeps the run open (and keeps reading the mailbox) past the idle window until it is done:
+        # a new message never waits for it and never stops it.
+        while (warm and time.time() < deadline) or working():
+            factory.heartbeat(busy=working())
+            if not warm:
+                bg.wait(5)
+                continue
             asked = time.time()
+            left_ms = int((deadline - time.time()) * 1000)
             try:
-                message = factory.next_message(min(20000, max(1, int((deadline - time.time()) * 1000))))
+                message = factory.next_message(min(20000, max(1, left_ms)) if left_ms > 0 else 5000)
             except FactoryError as err:
                 if err.status in (401, 409, 410):
                     break
@@ -1075,6 +1131,9 @@ def main(factory: Factory | None = None) -> int:
                         pass
                 turns += 1
                 deadline = time.time() + warm
+        if working():
+            print("[runtime] waiting for background work to finish")
+            bg.wait(background.FINAL_WAIT_SECONDS)
     except Exception as err:  # a turn that cannot be answered is a failed run, reported, never a silent success
         mind.close()
         write_result({"status": "failed", "output": {"error": f"{type(err).__name__}: {err}"[:500]}})
@@ -1087,6 +1146,10 @@ def main(factory: Factory | None = None) -> int:
         "archetype": mind.archetype,
         "processed_at": datetime.now(timezone.utc).isoformat(),
     }
+    if bg is not None:
+        tasks = bg.report()
+        if tasks:
+            output["backgroundTasks"] = tasks  # what each background task was and how it ended, never its content
     wakes = getattr(factory, "wakes", None)
     if isinstance(wakes, list) and wakes:
         output["wakes"] = wakes[:50]  # every hand-off this run tried, started or refused, is in the result

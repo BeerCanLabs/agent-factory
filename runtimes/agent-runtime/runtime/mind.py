@@ -69,7 +69,9 @@ def _schedule_meta(payload: dict) -> tuple[str | None, str | None, str | None]:
 
 
 def _connect(path: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(str(path))
+    # The conversation and its background tasks (runtime.background) use the notebook from different threads; the
+    # loop's SerializedMind makes them take turns, so the connection may be shared.
+    db = sqlite3.connect(str(path), check_same_thread=False)
     db.execute("PRAGMA journal_mode = WAL;")
     db.execute("PRAGMA synchronous = NORMAL;")
     db.execute("PRAGMA busy_timeout = 5000;")

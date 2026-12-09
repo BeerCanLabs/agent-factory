@@ -11,7 +11,7 @@ import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
-import { createFactoryServer, type FactoryState } from './app.js';
+import { CONSOLE_REPLIES_PER_TURN, createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
@@ -656,13 +656,16 @@ describe('the requesting user on the run (TSK-106)', { concurrency: false }, () 
     assert.equal((await reply({ turnId: r.body.turnId, content: 'x' }, 'not-a-token')).status, 401);
     const ok = await reply({ turnId: r.body.turnId, content: 'All quiet.' });
     assert.equal(ok.status, 200, await ok.text());
-    assert.equal((await reply({ turnId: r.body.turnId, content: 'again' })).status, 404, 'one answer per turn');
+    // Background work (Dale, 2026-12-09): a turn takes its reply and then background results, a few answers, never unbounded.
+    for (let i = 1; i < CONSOLE_REPLIES_PER_TURN; i++) assert.equal((await reply({ turnId: r.body.turnId, content: `later ${i}` })).status, 200, 'a background result on the same turn');
+    assert.equal((await reply({ turnId: r.body.turnId, content: 'again' })).status, 404, `at most ${CONSOLE_REPLIES_PER_TURN} answers per turn`);
 
     const mine = await api('/api/v1/agents/ada/replies?after=0', 'GET', OPERATOR);
     assert.equal(mine.status, 200);
     const got = mine.body.replies.find((x: any) => x.turnId === r.body.turnId);
     assert.equal(got?.content, 'All quiet.');
-    const later = await api(`/api/v1/agents/ada/replies?after=${got.seq}`, 'GET', OPERATOR);
+    const lastSeq = Math.max(...mine.body.replies.map((x: any) => x.seq));
+    const later = await api(`/api/v1/agents/ada/replies?after=${lastSeq}`, 'GET', OPERATOR);
     assert.equal(later.body.replies.length, 0, 'after= skips what was read');
     const theirs = await api('/api/v1/agents/ada/replies?after=0', 'GET', ADMIN);
     assert.equal(theirs.body.replies.some((x: any) => x.turnId === r.body.turnId), false, 'another person, even an admin, does not get it here');

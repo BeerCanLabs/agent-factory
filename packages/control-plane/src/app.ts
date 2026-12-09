@@ -193,12 +193,19 @@ import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel
 export const FACTORY_GITHUB_WEBHOOK_SECRET = 'FACTORY_GITHUB_WEBHOOK_SECRET';
 
 /** AM2: a console turn the agent may answer through `POST /runs/:id/reply`. */
-export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string };
+export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number };
 /** AM2: a reply to a console turn, readable only by the person who asked. */
 export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string };
 
 /** AM2: how long a console turn can be answered, and how many replies the factory keeps for the console to collect. */
 const CONSOLE_TURN_TTL_MS = 60 * 60 * 1000;
+/**
+ * Background work (Dale, 2026-12-09): an agent answers a turn at once ("on it") and posts the work's result to the same
+ * turn when it is done, so a console turn takes a few answers, never an unbounded number.
+ */
+export const CONSOLE_REPLIES_PER_TURN = 4;
+/** A run that says it is busy with background work keeps its idle timer fresh, up to this age (then the timer runs out as usual). */
+export const BUSY_RUN_MAX_MS = 4 * 60 * 60 * 1000;
 const CONSOLE_REPLIES_KEPT = 500;
 /** AM2: the longest reply a run may send to the console (characters). */
 const CONSOLE_REPLY_MAX = 32_000;
@@ -4653,6 +4660,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const hb = await readJson(req);
       const rssMb = typeof hb.rssMb === 'number' && Number.isFinite(hb.rssMb) ? hb.rssMb : undefined;
       state.runs.update(run.runId, { lastHeartbeatAt: new Date().toISOString(), ...(rssMb !== undefined ? { rssMb } : {}) });
+      // Background work (Dale, 2026-12-09): a run doing work beside its chat stays open past its idle window, bounded by
+      // the operator's run cap (scheduleTimeout) and BUSY_RUN_MAX_MS. A new message still goes to its mailbox.
+      const age = run.startedAt ? Date.now() - Date.parse(run.startedAt) : 0;
+      if (hb.busy === true && run.state === 'WORKING' && age < BUSY_RUN_MAX_MS) scheduleTimeout(state, run);
       if (state.maxRssMb && rssMb !== undefined && rssMb > state.maxRssMb) await haltUnhealthy(state, run.runId, 'MEMORY_CEILING');
       void markRunReady(state, run.runId);
       json(res, 200, { ok: true, state: state.runs.get(run.runId)?.state });
@@ -4706,8 +4717,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         json(res, 400, { error: `content must be a non-empty string of at most ${CONSOLE_REPLY_MAX} characters` });
         return;
       }
-      // One answer per turn: a run cannot flood the person (or push out other people's replies).
-      state.consoleTurns!.delete(body.turnId as string);
+      // A few answers per turn (the reply, then background results): a run cannot flood the person (or push out other
+      // people's replies).
+      turn.replies = (turn.replies ?? 0) + 1;
+      if (turn.replies >= CONSOLE_REPLIES_PER_TURN) state.consoleTurns!.delete(body.turnId as string);
       // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
       const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };
