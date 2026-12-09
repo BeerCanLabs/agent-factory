@@ -1904,7 +1904,8 @@ class TestPersonalAssistantGroupPrivacy(Base):
             group_calendar_model,
         )
         self.assertEqual(code, 0)
-        self.assertEqual(seen["tool_lists"][0], ["web_search", "handoff_protected_to_dm"])
+        # Background work is offered in the group too; a task inherits this turn's privacy gate (test_background).
+        self.assertEqual(seen["tool_lists"][0], ["web_search", "handoff_protected_to_dm", "start_background_task", "background_tasks"])
         self.assertEqual(len(seen["refusals"]), 2)
         for ref in seen["refusals"]:
             self.assertIn("protected_in_group", ref)

@@ -143,9 +143,11 @@ class Factory:
         got = self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15)
         return (got or {}).get("message")
 
-    def heartbeat(self) -> None:
+    def heartbeat(self, busy: bool = False) -> None:
+        """`busy`: background work is running, so the factory keeps the run open past its idle window (bounded by the
+        operator's run cap)."""
         try:
-            self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/heartbeat", {}, timeout=10)
+            self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/heartbeat", {"busy": True} if busy else {}, timeout=10)
         except Exception:
             pass
 

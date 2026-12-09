@@ -88,6 +88,8 @@ There is no sidecar container. Every agent image runs under the factory shim (`p
 
 A run that has sent a heartbeat and then goes silent for `FACTORY_HEARTBEAT_TIMEOUT_MS`, or reports RSS over `FACTORY_MAX_RSS_MB`, has its compute halted and is parked in `BLOCKED_UNHEALTHY`, with a `crash` event routed to MedDoc. `FACTORY_CRASH_LOOP_THRESHOLD` consecutive failed runs within 10 minutes pause the agent until an operator resumes it.
 
+A run doing background work beside its chat (docs/design/background-work.md) heartbeats with `{"busy": true}`: while it is `WORKING` and younger than 4 hours, that starts its idle window again (still bounded by the operator's run cap), so the work is not timed out between messages. A console turn takes up to 4 answers (the reply, then background results); after that its turn id is spent.
+
 Health and throughput are OpenTelemetry metrics (`factory.runs.*`, `factory.run.duration`, `factory.health.events`, `factory.gatekeeper-egress.*`) exported over OTLP when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. They are never written to the ledger. Overlays such as Garrison poll the REST surface; the factory does not push to them.
 
 ### 3.5 Tamper-evident execution ledger
