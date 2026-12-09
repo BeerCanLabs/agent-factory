@@ -42,10 +42,12 @@ The CLI loads infrastructure commands with a lazy `import('@beercanlabs/factory-
     `timeoutSeconds` of 0 (or none) is a single read; a negative or non-numeric value is refused.
   - The pause between reads is the module's exported `pollMs` if it has one, else the CLI config's `poll-ms`
     (`factory config set poll-ms <ms>`), else 3000; always 100 to 600000.
-- BCL Fleet opened the generic command-module PR in agent-factory; the Factory Manager reviews it. The #868 hooks it may use are already exported: config store
-  (`packages/installer/src/config.mjs`: `loadRecord`, `saveRecord`, `listRecords`), keychain
-  (`keychain.mjs`: `storeSecret`, `readSecret`, `keychainAvailable`) and the signed release feed and self-update
-  (`update.mjs`: `fetchFeed`, `checkForUpdate`, `installUpdate`, `rollback`; `packages/release-feed`).
+- BCL Fleet opened the generic command-module PR in agent-factory; the Factory Manager reviews it. The #868 hooks
+  (`packages/installer/src/config.mjs`: `loadRecord`, `saveRecord`, `listRecords`; keychain `keychain.mjs`: `storeSecret`,
+  `readSecret`, `keychainAvailable`; the signed release feed and self-update `update.mjs`, `packages/release-feed`) are not
+  importable from the installer package, which exports only `run`, `listRecords` and `updateNotice`. Command modules keep
+  their own records under the CLI config home for now; the Factory Manager can export the records store and keychain later
+  if needed.
 
 ## 3. Routes
 
