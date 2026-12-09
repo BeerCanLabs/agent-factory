@@ -28,7 +28,13 @@ The CLI loads infrastructure commands with a lazy `import('@beercanlabs/factory-
   `run(argv: string[], io: { stdout, stderr, stdin? }, ctx: FleetContext): Promise<number>`.
 - `FleetContext` is supplied by the CLI: `{ instance, request(method, path, body?) }` (the CLI's authenticated client,
   session and keychain handled by the CLI), `evaluatePolicyEnvBudget` from `@beercanlabs/factory-contract`, and the
-  CLI `version`.
+  CLI `version`. The CLI also supplies the waits, since agentic-sdlc has no wait loop: `waitRun(runId, { timeoutSeconds })`
+  (reads `GET /api/v1/runs/:id` until a terminal state or the timeout; resolves to the last read) and
+  `until(read, { timeoutSeconds })` (reads again while the value says `{ pending: true }`). The pause between reads is
+  `FACTORY_FLEET_POLL_MS` (default 3000). Built in `packages/cli/src/fleet.ts`.
+- Until agentic-sdlc publishes the module, the CLI has no dependency on it: `factory fleet` imports `agentic-sdlc/fleet`
+  if it is installed next to the CLI, else the absolute file `FACTORY_FLEET_MODULE` names (a local checkout's
+  `scripts/fleet-command.mjs`), and otherwise says how to install it.
 - BCL Fleet opens the registration PR in agent-factory (add `fleet` to the CLI's dispatch and the dependency); the
   Factory Manager reviews it. The #868 hooks it may use are already exported: config store
   (`packages/installer/src/config.mjs`: `loadRecord`, `saveRecord`, `listRecords`), keychain

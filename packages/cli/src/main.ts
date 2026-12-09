@@ -8,6 +8,7 @@ import { knownMethod, makeSession } from './methods.js';
 import { repl } from './repl.js';
 import { commandHelp } from './commands.js';
 import { isCommand, runCommand } from './runner.js';
+import { isFleetCommand, runFleetCommand } from './fleet.js';
 import { createInterface } from 'node:readline/promises';
 
 const version = (() => {
@@ -28,6 +29,7 @@ const USAGE = `factory ${version}
   factory config set <key> <value>  keys: address, auth (auto|cloudflare-access|oidc), theme, manager
   factory install | plan | upgrade | status | teardown | images | update | config ... --deployment <id>
                                   deploy and run your own factory (factory install --help)
+  factory fleet install | upgrade | status ...  install and upgrade the SDLC fleet on this factory (factory fleet --help)
   factory skill pack <dir>        package a skill directory into a conforming .tar.gz
   factory skill register <dir|package.tar.gz>  pack and register a skill package with the factory
   factory skill adopt <agent> <skill> <version> [--redeploy true|false] [--reason <text>]
@@ -183,6 +185,20 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
   if (isInfraCommand(argv)) {
     const infra = await import('@beercanlabs/factory-installer');
     return infra.run(argv, { stdout: streams.stdout, stderr: streams.stderr, version });
+  }
+  // BF-12: the SDLC fleet installer (agentic-sdlc), run with the person's own session; the fleet module sees no credential.
+  if (isFleetCommand(argv)) {
+    const instance = await instanceInUse();
+    const kind = await knownMethod(instance, (await loadConfig()).auth, store);
+    if (!kind) throw new Error(`not signed in to ${instance}. Run: factory login --url ${instance}`);
+    const session = makeSession(kind, instance, { store });
+    const client = new FactoryClient({ baseUrl: instance, credential: (refresh) => session.credential(refresh), ...(actAs ? { actAs } : {}) });
+    return runFleetCommand(argv.slice(1), {
+      instance,
+      request: (method, path, body) => client.request(method, path, body),
+      version,
+      io: { stdout: streams.stdout, stderr: streams.stderr, stdin: process.stdin },
+    });
   }
   if (!opts.streams && process.stdout.isTTY && cmd !== 'update') {
     const infra = await import('@beercanlabs/factory-installer');
