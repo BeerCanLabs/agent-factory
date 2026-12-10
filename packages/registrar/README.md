@@ -4,7 +4,7 @@ The Registrar decides what may be admitted and what is recorded about it (DESIGN
 
 This package is being extracted in steps (the Registrar flow work stream, TSK-124 to TSK-132). It holds so far:
 
-- `catalog.ts`: the agent record (`AgentRecord`), the built-in agents, `loadCatalog` (cartridges under `agents/`), `loadDynamicRegistry` (records under the registry directory), `mergeAgents`, and the helpers that read a cartridge's egress, credentials and connections.
+- `catalog.ts`: the agent record (`AgentRecord`), the reserved service ids (`SYSTEM_SERVICE_IDS`), `loadCatalog` (cartridges under `agents/`), `loadDynamicRegistry` (records under the registry directory), `mergeAgents`, and the helpers that read a cartridge's egress, credentials and connections.
 - `source.ts`: source pinning (L3): `FULL_SHA` (a commit is a full 40-character SHA, never a branch), `checkRepoUrl`, `gitLsRemoteResolver`, and the skill source (`SkillSource`, `gitSkillSource`, `SourceError`, `checkRefName`, `gitTokenEnv`).
 - `skill-checks.ts`: the factory's checks on a skill's code (SK1): the `SkillChecker` contract, `localSkillChecker`, `fakeSkillChecker` and `SKILL_CHECK_SCRIPT` (the script the AWS landing zone's CodeBuild project embeds verbatim). `skillCheckerFromEnv`, which picks the deployment's checker, stays in `packages/control-plane/src/skills.ts` because it loads the Landlord's CodeBuild checker.
 

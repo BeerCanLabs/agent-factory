@@ -14,6 +14,11 @@ from session import ModelClient, Notebook, encode, turn
 
 HERE = Path(__file__).parent
 WARM_SECONDS = int(os.environ.get("MANAGER_WARM_SECONDS", "900"))
+# The factory stops a run WARM_SECONDS (its `warmDownSeconds`) plus a grace of up to 15s after the run's last turn. The worker
+# must be gone before that, or the factory kills it mid long-poll and the run ends "worker exited 128". The window is counted
+# from when the turn arrived, not from when this worker finished answering it.
+SAFETY_SECONDS = 30
+POLL_SECONDS = 20
 MAX_BACKOFF = 30.0
 
 
@@ -88,10 +93,45 @@ def handle(payload: dict, soul: str, memory: Path, model: ModelClient) -> dict:
     return answer
 
 
+def stay_warm(last: dict, handle_next, started: float, *, poll=None, clock=time.time, sleep=time.sleep) -> dict:
+    """Answer follow-up turns until the warm window closes, never past it.
+
+    The window ends WARM_SECONDS - SAFETY_SECONDS after the last turn arrived (the run's start before any), and each long
+    poll is cut to what is left of it, so a poll can never outlive the factory's own timeout for this run.
+    """
+    poll = poll or (lambda wait_ms, http_timeout: _call("GET", f"mailbox?timeout={wait_ms}", timeout=http_timeout))
+    window = max(1, WARM_SECONDS - SAFETY_SECONDS)
+    deadline = started + window
+    backoff = 1.0
+    while True:
+        remaining = deadline - clock()
+        if remaining < 1:
+            return last
+        wait = min(POLL_SECONDS, remaining)
+        got = poll(int(wait * 1000), int(wait) + 20)
+        if got.get("error"):
+            sleep(min(backoff, max(0.0, deadline - clock())))  # never spin against the control plane (GAP-030)
+            backoff = min(backoff * 2, MAX_BACKOFF)
+            continue
+        backoff = 1.0
+        arrived = clock()
+        message = got.get("message")
+        if not message:
+            continue
+        nxt = message.get("payload") if isinstance(message, dict) else None
+        if not isinstance(nxt, dict):
+            continue
+        if nxt.get("done"):
+            return last
+        last = handle_next(nxt)
+        deadline = arrived + window
+
+
 def main() -> int:
     memory = Path(os.environ.get("MEMORY_DIR", "/tmp/factory-manager-mind"))
     soul = (HERE / "soul.md").read_text("utf-8")
     model = ModelClient()
+    started = time.time()
     payload = read_input()
 
     if payload.get("factoryKind") == "smoke":
@@ -117,25 +157,7 @@ def main() -> int:
     last = handle(payload, soul, memory, model)
 
     # Stay warm for follow-up turns: the CLI sends tool results and the person's next words here (GAP-176).
-    deadline = time.time() + WARM_SECONDS
-    backoff = 1.0
-    while time.time() < deadline:
-        got = _call("GET", "mailbox?timeout=20000", timeout=40)
-        if got.get("error"):
-            time.sleep(backoff)  # never spin against the control plane (GAP-030)
-            backoff = min(backoff * 2, MAX_BACKOFF)
-            continue
-        backoff = 1.0
-        message = got.get("message")
-        if not message:
-            continue
-        nxt = message.get("payload") if isinstance(message, dict) else None
-        if not isinstance(nxt, dict):
-            continue
-        if nxt.get("done"):
-            break
-        last = handle(nxt, soul, memory, model)
-        deadline = time.time() + WARM_SECONDS
+    last = stay_warm(last, lambda nxt: handle(nxt, soul, memory, model), started)
 
     reply_text = last.get("text", "")
     out = Path(os.environ.get("FACTORY_RESULT_FILE", "/tmp/factory-result.json"))

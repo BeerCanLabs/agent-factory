@@ -336,6 +336,8 @@ export const cartridgeSchema = z
     accountableLead: z.string().trim().min(1).max(320).optional(),
     /** `builtin` lists the agent with platform/system agents (and applies their budget and kill-switch exemptions). */
     category: z.enum(['user', 'builtin']).optional(),
+    /** A test fixture the factory runs on itself (the deploy check, the compose proof): lists hide it unless asked. */
+    fixture: z.boolean().optional(),
     prompt: z.string().optional(),
     triggers: z.array(triggerSchema).min(1).optional(),
     secrets: z

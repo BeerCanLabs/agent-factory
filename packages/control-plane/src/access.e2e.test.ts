@@ -7,7 +7,6 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, cloudflareAccessAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { BUILTIN_SYSTEM_AGENTS } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -42,7 +41,7 @@ async function call(port: number, path: string, headers: Record<string, string> 
 
 function makeState(access?: FactoryState['access']): FactoryState {
   const state = {
-    agents: new Map(BUILTIN_SYSTEM_AGENTS.map((b) => [b.id, structuredClone(b)])),
+    agents: new Map(),
     ledger: new MemoryLedger(),
     auth: bearerAuth([{ name: 'admin', token: ADMIN_TOKEN, roles: ['admin'] }]),
     access,

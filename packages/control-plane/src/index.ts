@@ -7,7 +7,6 @@ import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
 import {
-  BUILTIN_SYSTEM_AGENTS,
   configBackendFromEnv,
   GroupStore,
   loadCatalog,
@@ -118,9 +117,9 @@ mkdirSync(REGISTRY_DIR, { recursive: true });
 
 const staticAgents = loadCatalog(AGENTS_ROOT);
 const dynamicAgents = loadDynamicRegistry(REGISTRY_DIR);
-// Built-in system actors (gatekeeper-ingress, Keymaster, Doctor, Coach) are first-class system agents; a registry record
-// replaces a baked static cartridge with the same id.
-const allAgents = mergeAgents(BUILTIN_SYSTEM_AGENTS, staticAgents, dynamicAgents);
+// A registry record replaces a baked static cartridge with the same id. The factory's own services (gatekeeper-ingress,
+// Keymaster) are not agents and are not in this list.
+const allAgents = mergeAgents(staticAgents, dynamicAgents);
 const secretValues = new Set<string>(secretValuesFromEnv());
 
 // LG1: exactly one writer per ledger. Take the lease before opening the file; never share it with another process.
@@ -454,7 +453,7 @@ startupMark('config-store');
 // GAP-060: archive policies and remove configuration records of ids that are not agents, before migration can copy
 // them. Refused (nothing touched) unless the registry was read in full and the known agents look complete.
 try {
-  await pruneOrphans(state, { builtinIds: BUILTIN_SYSTEM_AGENTS.map((a) => a.id), registry: checkRegistry(REGISTRY_DIR) });
+  await pruneOrphans(state, { builtinIds: staticAgents.map((a) => a.id), registry: checkRegistry(REGISTRY_DIR) });
 } catch (err) {
   console.error(`[control-plane] orphan prune failed: ${err instanceof Error ? err.message : String(err)}`);
 }
@@ -496,7 +495,7 @@ startupMark('reconciled');
 // may be incomplete (the same guard as pruneOrphans), and re-checks membership right before each retire, so an agent
 // registered, re-created or mid-deploy meanwhile keeps its role.
 void migrateAgentIdentities(state.agents.values(), deployProvider, {
-  retireRefusal: pruneRefusal(new Set(state.agents.keys()), BUILTIN_SYSTEM_AGENTS.map((a) => a.id), checkRegistry(REGISTRY_DIR)),
+  retireRefusal: pruneRefusal(new Set(state.agents.keys()), staticAgents.map((a) => a.id), checkRegistry(REGISTRY_DIR)),
   isRegistered: (id) => state.agents.has(id) || isDeploying(state, id),
 });
 

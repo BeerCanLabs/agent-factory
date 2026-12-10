@@ -17,12 +17,12 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import {
   archiveStamp,
-  BUILTIN_SYSTEM_AGENTS,
   configHash,
   FileConfigBackend,
   loadDynamicRegistry,
   mergeAgents,
   S3ConfigBackend,
+  type AgentRecord,
   VersionedConfigStore,
   type ConfigRecord,
 } from '@beercanlabs/factory-registrar';
@@ -30,7 +30,22 @@ import { checkRegistry, migrateConfigs, pruneOrphans, pruneRefusal } from './con
 
 const ADMIN = 'admin-orphan-token';
 const SHA = '1'.repeat(40);
-const BUILTINS = BUILTIN_SYSTEM_AGENTS.map((a) => a.id);
+// The baked catalog an install always carries (the two fixtures), standing in for what `loadCatalog` returns.
+const BAKED: AgentRecord[] = ['echo-agent', 'llm-summarizer'].map((id) => ({
+  id,
+  name: id,
+  role: 'fixture',
+  state: 'SLEEPING',
+  provider: 'cloud',
+  artifact: `${id}:latest`,
+  requires: [],
+  ungated: [],
+  gated: [],
+  triggers: [],
+  dir: `/app/agents/examples/${id}`,
+  fixture: true,
+}));
+const BUILTINS = BAKED.map((a) => a.id);
 const ORPHANS = ['0b7e5a52-8f0e-4d43-9a8e-0f1f2e3d4c5b', '6f1c2a9e-1b7d-4c55-9d0e-3a8b7c6d5e4f', 'c3d2e1f0-a9b8-4c7d-8e6f-5a4b3c2d1e0f'];
 const REAL = ['archie', 'donna'];
 const ORPHAN_POLICY = `${JSON.stringify({ budgetUsd: { perDay: 100 }, routes: [] })}`;
@@ -54,7 +69,7 @@ async function call(port: number, path: string, method = 'GET', body?: unknown) 
 
 function baseState(registryDir: string, ledger: MemoryLedger, policies: PolicyStore): FactoryState {
   return {
-    agents: new Map(mergeAgents(BUILTIN_SYSTEM_AGENTS, [], loadDynamicRegistry(registryDir)).map((a) => [a.id, a])),
+    agents: new Map(mergeAgents(BAKED, loadDynamicRegistry(registryDir)).map((a) => [a.id, a])),
     registryDir,
     ledger,
     auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),
@@ -126,7 +141,7 @@ describe('GAP-060 guard: policy and budget endpoints refuse ids that are not age
       assert.deepEqual((await call(port, '/api/v1/agents/archie/policy')).body, { routes: ['models'], budgetUsd: { perDay: 3 } });
       assert.equal((await call(port, '/api/v1/registry/agents/donna/budget', 'PUT', { spendLimitUsd: 9, period: 'monthly' })).status, 200);
       assert.deepEqual(state.policies.get('donna').budgetUsd, { perDay: 5, perMonth: 9 });
-      assert.equal((await call(port, '/api/v1/agents/gatekeeper-ingress/policy', 'PUT', { routes: [] })).status, 200, 'a built-in is a known agent');
+      assert.equal((await call(port, '/api/v1/agents/echo-agent/policy', 'PUT', { routes: [] })).status, 200, 'a baked fixture is a known agent');
     } finally {
       server.close();
       rmSync(dir, { recursive: true, force: true });

@@ -13,13 +13,21 @@ export function effectiveAgentKind(agent?: { kind?: AgentKind | null } | null): 
 
 export type AgentCategory = 'user' | 'builtin';
 
-// Operational Built-in System Actors
-export const BUILTIN_AGENT_IDS = new Set([
-  'gatekeeper-ingress',
-  'keymaster',
-  'doctor',
-  'coach',
-]);
+/**
+ * The factory's own services that used to be listed as agents (gatekeeper-ingress, keymaster). They are services with
+ * service identities (`service:gatekeeper-ingress`, the Keymaster inside the control plane), not agents: they never wake,
+ * hold no run, and are not in the agent list. Their ids stay reserved so nobody can register an agent under one, and the
+ * budget, purge and egress exemptions keep keying on them (a run can never carry one, but nothing may impersonate one).
+ */
+export const SYSTEM_SERVICE_IDS: ReadonlySet<string> = new Set(['gatekeeper-ingress', 'keymaster']);
+
+/**
+ * `doctor` and `coach` used to be built-in agent rows with no code behind them (GAP-114): triage is the Inspector's
+ * `GET /api/v1/triage` and the bench is a command-line tool. They are ordinary ids again (someone may name a real agent
+ * Coach). Only a stored record that still carries the old built-in mark is ignored when the registry is read, so an
+ * install that saved one before this change does not grow two phantom agents.
+ */
+const FORMER_BUILTIN_IDS: ReadonlySet<string> = new Set(['doctor', 'coach']);
 
 // Retired sample/placeholder cartridges that are no longer active agents
 export const RETIRED_PLACEHOLDER_IDS = new Set([
@@ -30,100 +38,8 @@ export const RETIRED_PLACEHOLDER_IDS = new Set([
 ]);
 
 export function isBuiltinCartridge(id: string, _dir?: string): boolean {
-  return BUILTIN_AGENT_IDS.has(id);
+  return SYSTEM_SERVICE_IDS.has(id);
 }
-
-export const BUILTIN_SYSTEM_AGENTS: AgentRecord[] = [
-  {
-    id: 'gatekeeper-ingress',
-    name: 'gatekeeper-ingress',
-    role: 'gatekeeper-ingress, Routing & Agent Presence Controller',
-    state: 'WORKING',
-    category: 'builtin',
-    isBuiltin: true,
-    provider: 'cloud',
-    artifact: 'factory-gatekeeper-ingress:latest',
-    requires: ['GATEKEEPER_INGRESS_SECRET', 'FACTORY_API_TOKEN'],
-    ungated: ['GATEKEEPER_INGRESS_SECRET', 'FACTORY_API_TOKEN'],
-    gated: [],
-    triggers: [
-      { type: 'http', path: '/api/v1/presence' },
-      { type: 'webhook', path: '/hooks/ingress' },
-    ],
-    memoryPrefix: 'system-gatekeeper-ingress',
-    warmDownSeconds: 0,
-    dir: '/app/packages/gatekeeper',
-    model: 'deterministic',
-    requestedModels: [],
-    approvedModels: [],
-  },
-  {
-    id: 'keymaster',
-    name: 'Keymaster',
-    role: 'Cryptographic Locksmith, Vault Hydration & Pre-flight Secrets Verifier',
-    state: 'WORKING',
-    category: 'builtin',
-    isBuiltin: true,
-    provider: 'cloud',
-    artifact: 'factory-keymaster:latest',
-    requires: ['AWS_SECRETS_MANAGER_ROLE', 'VAULT_MASTER_KEY'],
-    ungated: ['AWS_SECRETS_MANAGER_ROLE', 'VAULT_MASTER_KEY'],
-    gated: [],
-    triggers: [{ type: 'http', path: '/api/v1/keys/verify' }],
-    memoryPrefix: 'system-keymaster',
-    warmDownSeconds: 0,
-    dir: '/app/packages/keymaster',
-    model: 'deterministic',
-    requestedModels: [],
-    approvedModels: [],
-  },
-  {
-    id: 'doctor',
-    name: 'Doctor',
-    role: 'Triage Engine, Crash Diagnostic Router & Health Quarantine',
-    state: 'WORKING',
-    category: 'builtin',
-    isBuiltin: true,
-    provider: 'cloud',
-    artifact: 'factory-triage:latest',
-    requires: ['INCIDENT_WEBHOOK_URL'],
-    ungated: ['INCIDENT_WEBHOOK_URL'],
-    gated: [],
-    triggers: [
-      { type: 'webhook', path: '/hooks/triage' },
-      { type: 'http', path: '/api/v1/triage' },
-    ],
-    memoryPrefix: 'system-doctor',
-    warmDownSeconds: 0,
-    dir: '/app/packages/triage',
-    model: 'deterministic',
-    requestedModels: [],
-    approvedModels: [],
-  },
-  {
-    id: 'coach',
-    name: 'Coach',
-    role: 'Quality Benchmark Evaluator, Training Function & Model Graduation Gate',
-    state: 'WORKING',
-    category: 'builtin',
-    isBuiltin: true,
-    provider: 'cloud',
-    artifact: 'factory-bench:latest',
-    requires: ['EVAL_MODEL_API_KEY'],
-    ungated: ['EVAL_MODEL_API_KEY'],
-    gated: [],
-    triggers: [
-      { type: 'http', path: '/api/v1/bench/run' },
-      { type: 'http', path: '/api/v1/bench/scorecard' },
-    ],
-    memoryPrefix: 'system-coach',
-    warmDownSeconds: 0,
-    dir: '/app/packages/bench',
-    model: 'gemini-2.0-flash',
-    requestedModels: ['gemini-2.0-flash', 'claude-3-5-sonnet'],
-    approvedModels: ['gemini-2.0-flash'],
-  },
-];
 
 export type AgentRecord = {
   id: string;
@@ -146,6 +62,11 @@ export type AgentRecord = {
     | 'OUT_OF_BUDGET';
   category?: AgentCategory;
   isBuiltin?: boolean;
+  /**
+   * A test fixture the factory itself runs (echo-agent, llm-summarizer: the deploy check and the compose proof). It
+   * behaves like any agent, but lists hide it unless asked (console "show test fixtures", CLI `/agents --fixtures`).
+   */
+  fixture?: boolean;
   /** D11, D30, S2b: personal (single content-owner) vs team (accountable-lead, no content-owner). Omitted defaults to 'personal'. */
   kind?: AgentKind;
   /** D11, D30, S2b: canonical human principal (`user:<id>`) holding `accountable-lead` on a team agent. */
@@ -358,15 +279,17 @@ export function connectionsOf(cartridge: { connections?: unknown }): { connectio
 }
 
 /**
- * One agent list from the three sources. Built-in system actors cannot be replaced. A dynamic registry record
- * replaces a static catalog cartridge with the same id (§6.8 L2: agents move from the baked catalog to
- * registration one at a time).
+ * One agent list from the two sources. A dynamic registry record replaces a static catalog cartridge with the same id
+ * (§6.8 L2: agents move from the baked catalog to registration one at a time). A fixture stays a fixture even when an
+ * older stored record for the same id carries no mark (the baked cartridge says what it is).
  */
-export function mergeAgents(builtins: AgentRecord[], staticAgents: AgentRecord[], registry: AgentRecord[]): AgentRecord[] {
+export function mergeAgents(staticAgents: AgentRecord[], registry: AgentRecord[]): AgentRecord[] {
   const out = new Map<string, AgentRecord>();
   for (const a of staticAgents) out.set(a.id, a);
-  for (const a of registry) out.set(a.id, a);
-  for (const a of builtins) out.set(a.id, a);
+  for (const a of registry) {
+    const baked = out.get(a.id);
+    out.set(a.id, baked?.fixture && !a.fixture ? { ...a, fixture: true } : a);
+  }
   return [...out.values()];
 }
 
@@ -490,6 +413,7 @@ export function loadCatalog(agentsRoot: string, options: { includeRetired?: bool
       category,
       isBuiltin,
       ...(rawCartridge?.kind ? { kind: rawCartridge.kind } : {}),
+      ...(rawCartridge?.fixture ? { fixture: true } : {}),
       ...(rawCartridge?.kind === 'team' && rawCartridge?.accountableLead ? { accountableLead: rawCartridge.accountableLead } : {}),
       provider: isCloud ? 'cloud' : 'local',
       artifact,
@@ -501,11 +425,12 @@ export function loadCatalog(agentsRoot: string, options: { includeRetired?: bool
       memoryPrefix,
       warmDownSeconds: warmDownSeconds ?? rawCartridge?.runtime?.warmDownSeconds ?? 300,
       dir,
-      model: rawCartridge?.model || 'gemini-2.0-flash',
+      // No model of its own: the factory's default model setting applies (never a hardcoded one).
+      ...(rawCartridge?.model ? { model: rawCartridge.model } : {}),
       requestedModels: rawCartridge?.requestedModels || rawCartridge?.models || [],
       approvedModels: rawCartridge?.approvedModels && rawCartridge.approvedModels.length > 0
         ? rawCartridge.approvedModels
-        : [rawCartridge?.model || 'gemini-2.0-flash'],
+        : rawCartridge?.model ? [rawCartridge.model] : [],
       ...connectionsOf(rawCartridge ?? {}),
       ...credentialsOf(rawCartridge ?? {}),
       ...rolesOf(rawCartridge ?? {}),
@@ -558,6 +483,11 @@ export function loadDynamicRegistry(registryDir: string): AgentRecord[] {
       try {
         const data = JSON.parse(readFileSync(join(registryDir, f), 'utf8')) as AgentRecord;
         if (data && data.id) {
+          const legacyBuiltinRow = FORMER_BUILTIN_IDS.has(data.id) && Boolean(data.isBuiltin || data.category === 'builtin');
+          if (SYSTEM_SERVICE_IDS.has(data.id) || legacyBuiltinRow) {
+            console.warn(`[registrar] registry record ${f} ignored: ${data.id} is not an agent (a system service or a retired built-in)`);
+            continue;
+          }
           const isBuiltin = data.isBuiltin ?? (data.category ? data.category === 'builtin' : isBuiltinCartridge(data.id, data.dir));
           const parsedKind = parseAgentKind(data.kind);
           const { kind: _rawKind, accountableLead: rawLead, ...rest } = data;

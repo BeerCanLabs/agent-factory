@@ -1,0 +1,29 @@
+schemaVersion: "1.0"
+id: llm-summarizer
+# The reference LLM cartridge (model metering, tool round trip, bench scoring). The deploy check and the compose proof run
+# it, so it stays registered; lists hide it unless asked for (console "show test fixtures", CLI /agents --fixtures).
+# No model is declared here: it runs on whichever model the run is pinned to, else the factory's default model setting.
+category: user
+fixture: true
+prompt: "./soul.md"
+
+triggers:
+  - type: http
+    path: /wake
+
+secrets:
+  requires: []
+
+persistence:
+  prefix: llm-summarizer
+
+compute:
+  kind: oci
+  ref: oci://ghcr.io/beercanlabs/factory-llm-summarizer:latest
+  localCommand:
+    - node
+    - worker.mjs
+
+memory:
+  # AM1: answers for anyone; nothing persists after a live session.
+  archetype: purpose-built

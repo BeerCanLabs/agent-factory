@@ -62,11 +62,11 @@ The Factory provides distinct functional domains. External UIs (like Garrison) b
   - Control plane notifies gatekeeper-ingress of outbound activity (`POST /api/v1/activity`) during live runs.
 
 ### 6. Doctor (Triage Function & Incident Engine)
-- **Description:** Built-in triage and diagnostic actor (`packages/triage`). A unified, append-only fault engine where all system faults converge. Whether an agent crashes from an Out-of-Memory error, lacks a secret during pre-flight, gets blocked by the LLM, or fails a task internally, Doctor diagnoses the failure, writes to the immutable ledger, and routes diagnostic alerts to operators.
+- **Description:** Triage and diagnostic function, now part of the Inspector (`packages/inspector`; `packages/triage` was removed). It is a function of the control plane, not a registered agent (GAP-114). A unified, append-only fault engine where all system faults converge. Whether an agent crashes from an Out-of-Memory error, lacks a secret during pre-flight, gets blocked by the LLM, or fails a task internally, Doctor diagnoses the failure, writes to the immutable ledger, and routes diagnostic alerts to operators.
 - **Interface (REST API / PubSub):**
   - `GET /api/v1/ledger` (UI pulls the immutable audit trail for debugging)
   - `Webhook (EventBridge/SQS)` (The Factory drops a crash event into a queue)
-  - **Kernel Module (`packages/triage`):** Doctor consumes these infrastructure faults (like OOM crashes) and routes them to external observability dashboards or Slack webhooks for operators.
+  - **Kernel Module (`packages/inspector`):** Doctor consumes these infrastructure faults (like OOM crashes) and routes them to external observability dashboards or Slack webhooks for operators.
 
 ### 7. Personal Trainer (skill training)
 - **Description:** Optional house staff shipped in `agents/staff/personal-trainer` and admitted by an operator. It is one character. It trains a skill, public or private, not an agent. It guides the builder through a baseline of concrete assertions (`equals`, `contains`, `matches`), scores pinned trial outputs, and recommends the cheapest model that passed. It does not rewrite the skill and it does not deploy. A person accepts a skill version through the Registrar. The ten platform services stay non-generative. The trainer uses the Executive for a model and the Accountant for a training account on the skill.

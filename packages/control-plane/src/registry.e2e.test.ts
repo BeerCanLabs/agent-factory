@@ -8,7 +8,6 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { BUILTIN_SYSTEM_AGENTS } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -69,10 +68,6 @@ describe('KPF 1: Agent Registry & Lifecycle E2E', { concurrency: false }, () => 
       // Registration pins the repo's default-branch HEAD (§6.8 L3); never reach the network from a test.
       resolveCommit: async () => '0'.repeat(40),
     };
-
-    for (const b of BUILTIN_SYSTEM_AGENTS) {
-      state.agents.set(b.id, structuredClone(b));
-    }
 
     cp = createFactoryServer(state);
     cpPort = await listen(cp);
@@ -240,26 +235,42 @@ describe('KPF 1: Agent Registry & Lifecycle E2E', { concurrency: false }, () => 
   });
 
   it('exempts built-in system agents from budgets and kill switch constraints', async () => {
-    // 1. Query gatekeeper-ingress via GET /api/v1/registry/agents/gatekeeper-ingress
-    const getRes = await http_(cpPort, '/api/v1/registry/agents/gatekeeper-ingress', 'GET', ADMIN);
+    state.agents.set('echo-agent', {
+      id: 'echo-agent',
+      name: 'Echo Agent',
+      role: 'fixture',
+      state: 'SLEEPING',
+      provider: 'cloud',
+      artifact: 'echo-agent:latest',
+      requires: [],
+      ungated: [],
+      gated: [],
+      triggers: [],
+      dir: '/app/agents/examples/echo-agent',
+      category: 'builtin',
+      isBuiltin: true,
+      fixture: true,
+    });
+    // 1. Query echo-agent via GET /api/v1/registry/agents/echo-agent
+    const getRes = await http_(cpPort, '/api/v1/registry/agents/echo-agent', 'GET', ADMIN);
     assert.equal(getRes.status, 200);
-    assert.equal(getRes.body.id, 'gatekeeper-ingress');
+    assert.equal(getRes.body.id, 'echo-agent');
     assert.equal(getRes.body.isBuiltin, true);
     assert.equal(getRes.body.category, 'builtin');
     assert.equal(getRes.body.budgetExempt, true);
     assert.equal(getRes.body.spendLimitUsd, null);
     assert.equal(getRes.body.spendLimitMonthlyUsd, null);
 
-    // 2. Reject budget assignment via PUT /api/v1/registry/agents/gatekeeper-ingress/budget
-    const regBudgetRes = await http_(cpPort, '/api/v1/registry/agents/gatekeeper-ingress/budget', 'PUT', ADMIN, {
+    // 2. Reject budget assignment via PUT /api/v1/registry/agents/echo-agent/budget
+    const regBudgetRes = await http_(cpPort, '/api/v1/registry/agents/echo-agent/budget', 'PUT', ADMIN, {
       spendLimitUsd: 100,
       period: 'monthly',
     });
     assert.equal(regBudgetRes.status, 400);
     assert.equal(regBudgetRes.body.error, 'builtin_agents_exempt_from_budget');
 
-    // 3. Reject budget assignment via PUT /api/v1/agents/gatekeeper-ingress/policy
-    const policyBudgetRes = await http_(cpPort, '/api/v1/agents/gatekeeper-ingress/policy', 'PUT', ADMIN, {
+    // 3. Reject budget assignment via PUT /api/v1/agents/echo-agent/policy
+    const policyBudgetRes = await http_(cpPort, '/api/v1/agents/echo-agent/policy', 'PUT', ADMIN, {
       routes: ['openai'],
       budgetUsd: { perDay: 50 },
     });
@@ -267,14 +278,36 @@ describe('KPF 1: Agent Registry & Lifecycle E2E', { concurrency: false }, () => 
     assert.equal(policyBudgetRes.body.error, 'builtin_agents_exempt_from_budget');
 
     // 4. Reject killswitch PAUSE or ISOLATE on built-in core actors
-    const isolateRes = await http_(cpPort, '/api/v1/agents/gatekeeper-ingress/isolate', 'POST', ADMIN);
+    const isolateRes = await http_(cpPort, '/api/v1/agents/echo-agent/isolate', 'POST', ADMIN);
     assert.equal(isolateRes.status, 400);
     assert.equal(isolateRes.body.error, 'builtin_agents_exempt_from_killswitch');
   });
 
+  it('the factory\'s own services are not agents: no record, nothing to budget, purge or register', async () => {
+    for (const id of ['gatekeeper-ingress', 'keymaster', 'doctor', 'coach']) {
+      assert.equal((await http_(cpPort, `/api/v1/registry/agents/${id}`, 'GET', ADMIN)).status, 404, id);
+    }
+  });
+
   it('TSK-341: purge invokes deployProvider.purgeCompute, returns teardown, refuses built-in agents, and fails closed with 502 if cloud teardown throws', async () => {
+    state.agents.set('echo-agent', {
+      id: 'echo-agent',
+      name: 'Echo Agent',
+      role: 'fixture',
+      state: 'SLEEPING',
+      provider: 'cloud',
+      artifact: 'echo-agent:latest',
+      requires: [],
+      ungated: [],
+      gated: [],
+      triggers: [],
+      dir: '/app/agents/examples/echo-agent',
+      category: 'builtin',
+      isBuiltin: true,
+      fixture: true,
+    });
     // 1. Refuse built-in agent purge with 400
-    const builtinPurge = await http_(cpPort, '/api/v1/registry/agents/gatekeeper-ingress/purge', 'POST', ADMIN);
+    const builtinPurge = await http_(cpPort, '/api/v1/registry/agents/echo-agent/purge', 'POST', ADMIN);
     assert.equal(builtinPurge.status, 400);
     assert.equal(builtinPurge.body.error, 'builtin_agent');
 

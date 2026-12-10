@@ -139,7 +139,12 @@ export const TOOLS: Tool[] = [
   cliTool('list_grants', (c, a) => c.request('GET', `/api/v1/grants${query({ subject: a.subject === undefined ? undefined : subject(a) })}`)),
   cliTool('grant_role', (c, a) => c.request('POST', '/api/v1/grants', { subject: subject(a), role: decodeURIComponent(id(a, 'role')), scope: grantScope(a) })),
   cliTool('revoke_grant', (c, a) => c.request('DELETE', `/api/v1/grants/${id(a, 'id')}`)),
-  cliTool('list_agents', (c) => c.request('GET', '/api/v1/agents')),
+  cliTool('list_agents', async (c, a) => {
+    const res = await c.request('GET', '/api/v1/agents');
+    // Fixtures are the factory's own test cartridges: out of the list unless asked (the API still returns them).
+    if (a.includeFixtures === true || !Array.isArray(res.body)) return res;
+    return { ...res, body: res.body.filter((x) => !(x && typeof x === 'object' && (x as { fixture?: unknown }).fixture === true)) };
+  }),
   cliTool('get_agent', (c, a) => c.request('GET', `/api/v1/registry/agents/${id(a, 'id')}`)),
   cliTool('get_agent_policy', (c, a) => c.request('GET', `/api/v1/agents/${id(a, 'id')}/policy`)),
   cliTool('factory_metrics', (c) => c.request('GET', '/api/v1/metrics')),

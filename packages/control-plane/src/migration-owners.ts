@@ -28,7 +28,7 @@ import {
   type PrincipalStore,
 } from '@beercanlabs/factory-bouncer';
 import {
-  BUILTIN_AGENT_IDS,
+  SYSTEM_SERVICE_IDS,
   RETIRED_PLACEHOLDER_IDS,
   effectiveAgentKind,
   loadDynamicRegistry,
@@ -120,7 +120,7 @@ function isBuiltinAgent(agent: AgentRecord): boolean {
   return Boolean(
     agent.isBuiltin ||
       agent.category === 'builtin' ||
-      BUILTIN_AGENT_IDS.has(agent.id) ||
+      SYSTEM_SERVICE_IDS.has(agent.id) ||
       agent.id === 'factory',
   );
 }

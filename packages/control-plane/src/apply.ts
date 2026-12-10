@@ -10,7 +10,7 @@
  * records the outcome on the agent and in the ledger. The control plane is one process, so the "apply again" flags below
  * are in memory.
  */
-import { BUILTIN_AGENT_IDS, admissionOf, admit, beginAdmission, pinSource, recordAgentBuild, stateAfterRefusal, interruptedAdmission, type AgentRecord, type ConfigSkill } from '@beercanlabs/factory-registrar';
+import { SYSTEM_SERVICE_IDS, admissionOf, admit, beginAdmission, pinSource, recordAgentBuild, stateAfterRefusal, interruptedAdmission, type AgentRecord, type ConfigSkill } from '@beercanlabs/factory-registrar';
 import { redactSecrets } from '@beercanlabs/factory-ledger';
 import { AdmissionRefusedError, ownMindPrefix, SKILLS_MANIFEST_ENV, SKILLS_MANIFEST_PATH, type BuildProgress, type BuildSkill, type SourceRef } from '@beercanlabs/factory-property-manager';
 import { type FactoryState } from './app.js';
@@ -279,7 +279,7 @@ const applyAgain = new WeakMap<FactoryState, Map<string, { actor: string; reason
 export function applyConfig(state: FactoryState, agentId: string, actor: string, reason: string): ApplyOutcome {
   const agent = state.agents.get(agentId);
   if (!agent) return { status: 'skipped', reason: 'unknown_agent' };
-  if (agent.isBuiltin || BUILTIN_AGENT_IDS.has(agent.id)) return { status: 'skipped', reason: 'builtin_agent' };
+  if (agent.isBuiltin || SYSTEM_SERVICE_IDS.has(agent.id)) return { status: 'skipped', reason: 'builtin_agent' };
   if (agent.state === 'RETIRED_PENDING_PURGE' || agent.state === 'PURGED') return { status: 'skipped', reason: `agent_${agent.state.toLowerCase()}` };
   const requestId = `config:${agentId}:v${state.configs?.current(agentId)?.version ?? 0}`;
 

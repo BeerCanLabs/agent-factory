@@ -10,7 +10,7 @@
 import http from 'node:http';
 import {
   AGENT_ID,
-  BUILTIN_AGENT_IDS,
+  SYSTEM_SERVICE_IDS,
   applySettingsChange,
   canAdopt,
   parseAgentKind,
@@ -128,7 +128,7 @@ export function validateBuilderSpec(state: FactoryState, spec: unknown, caller?:
       message: 'id must be 1 to 128 letters, digits, dot, dash or underscore, starting with a letter or digit',
     };
   }
-  if (state.agents.has(id) || BUILTIN_AGENT_IDS.has(id) || state.repositoryAgentIds?.has(id)) {
+  if (state.agents.has(id) || SYSTEM_SERVICE_IDS.has(id) || state.repositoryAgentIds?.has(id)) {
     return { ok: false, status: 409, error: 'agent_exists', message: `${id} already exists (or is reserved)` };
   }
   if (state.configs?.current(id)) {

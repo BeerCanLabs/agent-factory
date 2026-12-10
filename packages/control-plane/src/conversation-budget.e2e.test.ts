@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
-import { loadCatalog, BUILTIN_SYSTEM_AGENTS } from '@beercanlabs/factory-registrar';
+import { loadCatalog } from '@beercanlabs/factory-registrar';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
@@ -160,12 +160,10 @@ describe('a message into a live run asks the Treasurer first', () => {
     const srv = await listen(state);
     try {
       assert.equal((await converse(srv.port, 'donna', { content: 'no policy' })).status, 202);
-      // echo-agent is a built-in cartridge; doctor is a built-in system agent. Both stay exempt.
-      state.agents.set('doctor', { ...BUILTIN_SYSTEM_AGENTS.find((a) => a.id === 'doctor')! });
       // A message to an agent with no run wakes it (GAP-176), so its declared secrets must bind; budget is what is tested.
       const declared = [...state.agents.values()].flatMap((a) => [...(a.requires ?? []), ...(a.ungated ?? [])]);
       (state as unknown as { providers: unknown[] }).providers = [envProvider(Object.fromEntries(declared.map((n) => [n, 'test-value'])))];
-      for (const id of ['echo-agent', 'doctor']) {
+      for (const id of ['echo-agent']) {
         state.policies.set(id, { routes: [], budgetUsd: { perDay: 1 } });
         state.spend.add(id, 'prior-run', 5, new Date().toISOString());
         assert.equal((await converse(srv.port, id, { content: 'built-in' })).status, 202, id);

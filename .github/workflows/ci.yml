@@ -25,6 +25,8 @@ jobs:
       - run: (cd agents/examples/starter-python && python3 -m unittest discover -s tests)
       - run: (cd agents/staff/factory-manager && python3 -m unittest discover -s tests)
       - run: (cd agents/staff/skill-builder && python3 -m unittest discover -s tests)
+      - run: (cd agents/staff/agent-builder && python3 -m unittest discover -s tests)
+      - run: (cd agents/staff/personal-trainer && python3 -m unittest discover -s tests)
       - run: (cd runtimes/agent-runtime && python3 -m unittest discover -s tests)
 
   compose-proof:

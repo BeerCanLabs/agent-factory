@@ -22,6 +22,7 @@ import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
+import { FACTORY_SYSTEM_SERVICES, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import {
   budgetFormFromPolicy,
@@ -45,6 +46,9 @@ export function fleetQuarantineAction(state: AgentState): 'pause' | 'resume' {
 
 interface FleetViewProps {
   agents: AgentRecord[];
+  /** Show test fixtures (echo-agent, llm-summarizer); hidden by default. */
+  showFixtures?: boolean;
+  onShowFixturesChange?: (show: boolean) => void;
   catalogModels?: OfferedModel[];
   onSelectAgent: (agentId: string) => void;
   onRefresh: () => void;
@@ -58,7 +62,9 @@ interface FleetViewProps {
 }
 
 export const FleetView: React.FC<FleetViewProps> = ({
-  agents,
+  agents: allAgents,
+  showFixtures = false,
+  onShowFixturesChange,
   catalogModels = [],
   onSelectAgent,
   onRefresh,
@@ -69,6 +75,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onCheckUpdate,
 }) => {
   const permissions = usePermissions();
+  const agents = visibleAgents(allAgents, showFixtures);
+  const fixtureCount = allAgents.length - visibleAgents(allAgents, false).length;
   const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null);
   const [filterCategory, setFilterCategory] = useState<'USER' | 'BUILTIN' | 'ALL'>('USER');
   const [filterState, setFilterState] = useState<string>('ALL');
@@ -342,7 +350,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               {filterCategory === 'USER'
                 ? 'Autonomous Subminds'
                 : filterCategory === 'BUILTIN'
-                ? 'Built-in System Actors'
+                ? 'System'
                 : 'All Fleet Cartridges'}
             </span>
           </h2>
@@ -350,7 +358,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             {filterCategory === 'USER'
               ? 'User-defined submind personas and autonomous operational agents.'
               : filterCategory === 'BUILTIN'
-              ? 'Core factory operational actors (gatekeeper-ingress, Keymaster, Doctor, Coach).'
+              ? 'The factory\'s own services, and any built-in cartridges.'
               : 'Complete unified view of all factory subminds and system actors.'}
           </p>
         </div>
@@ -384,7 +392,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <span>Built-in & System</span>
+            <span>System</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 filterCategory === 'BUILTIN'
@@ -392,7 +400,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
               }`}
             >
-              {builtinAgents.length}
+              {builtinAgents.length + FACTORY_SYSTEM_SERVICES.length}
             </span>
           </button>
 
@@ -467,6 +475,15 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
         </div>
 
+        <label className="flex items-center space-x-1.5 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+          <input
+            type="checkbox"
+            checked={showFixtures}
+            onChange={(e) => onShowFixturesChange?.(e.target.checked)}
+          />
+          <span>Show test fixtures ({fixtureCount})</span>
+        </label>
+
         <div className="flex items-center space-x-1.5 self-start sm:self-auto overflow-x-auto w-full sm:w-auto">
           {FLEET_STATE_FILTERS.map((st) => (
             <button
@@ -483,6 +500,19 @@ export const FleetView: React.FC<FleetViewProps> = ({
           ))}
         </div>
       </div>
+
+      {filterCategory === 'BUILTIN' && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">Factory services (not agents: no run, budget or wake)</div>
+          <ul className="space-y-1.5">
+            {FACTORY_SYSTEM_SERVICES.map((svc) => (
+              <li key={svc.id} className="text-xs text-slate-600 dark:text-slate-400">
+                <span className="font-mono font-semibold text-slate-900 dark:text-white">{svc.id}</span> — {svc.role}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Fleet Table */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm transition-colors">

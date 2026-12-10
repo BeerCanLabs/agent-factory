@@ -161,7 +161,7 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     assert.equal((await call('POST', '/api/v1/agents', NEW)).status, 409, 'an existing new agent');
     assert.equal((await call('POST', '/api/v1/agents', { ...NEW, id: 'old' })).status, 409, 'an agent registered from a repository');
     assert.equal((await call('POST', '/api/v1/agents', { ...NEW, id: 'house-staff' })).status, 409, 'staff');
-    assert.equal((await call('POST', '/api/v1/agents', { ...NEW, id: 'coach' })).status, 409, 'built in');
+    assert.equal((await call('POST', '/api/v1/agents', { ...NEW, id: 'keymaster' })).status, 409, 'a system service');
     await state.configs!.put({ agentId: 'orphan', source: {}, skills: [], policy: null }, { updatedBy: 't', reason: 'x' });
     assert.equal((await call('POST', '/api/v1/agents', { ...NEW, id: 'orphan' })).body.error, 'configuration_exists');
     assert.equal((await call('POST', '/api/v1/agents', { id: 'nomem', soul: 'x' })).body.error, 'archetype_required');

@@ -8,7 +8,7 @@ import { validateSubagent } from '@beercanlabs/factory-contract';
 import { SubagentStore, type SubagentRecord } from '@beercanlabs/factory-registrar';
 import { randomBytes } from 'node:crypto';
 import { createRun, type Run } from '@beercanlabs/factory-property-manager';
-import { BUILTIN_AGENT_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { SYSTEM_SERVICE_IDS, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkStanding } from '@beercanlabs/factory-budget';
 import { noteHelperRun } from './helper-wakes.js';
 import {
@@ -182,7 +182,7 @@ export async function spawnSubagent(state: FactoryState, parent: Run, args: Reco
   if (typeof prompt !== 'string' || !prompt.trim()) return { status: 400, body: { error: 'prompt_required' } };
   if (prompt.length > MAX_HELPER_PROMPT_CHARS) return { status: 413, body: { error: 'prompt_too_long', max: MAX_HELPER_PROMPT_CHARS } };
   // E2.1 (#297): the helper spends the parent's budget, so a parent out of budget starts none.
-  const parentBuiltin = Boolean(parentAgent.isBuiltin || parentAgent.category === 'builtin' || BUILTIN_AGENT_IDS.has(parentAgent.id));
+  const parentBuiltin = Boolean(parentAgent.isBuiltin || parentAgent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(parentAgent.id));
   if (
     !parentBuiltin &&
     !checkStanding({

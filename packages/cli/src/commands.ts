@@ -6,7 +6,7 @@
 
 export class UsageError extends Error {}
 
-export type Flags = { json: boolean; yes: boolean; active: boolean; limit?: number; cap?: number; attested?: boolean; noWait?: boolean };
+export type Flags = { json: boolean; yes: boolean; active: boolean; fixtures?: boolean; limit?: number; cap?: number; attested?: boolean; noWait?: boolean };
 
 export type CommandSpec = {
   name: string;
@@ -46,7 +46,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'grants', tool: 'list_grants', usage: '/grants [subject]', summary: 'role grants, optionally for one subject', group: 'People', parse: (a) => (a.length > 1 ? (() => { throw new UsageError('give at most one subject'); })() : a[0] ? { subject: a[0] } : {}) },
   { name: 'grant', tool: 'grant_role', usage: '/grant <subject> <role> [fleet|agent:<id>|skill:<id>]', summary: 'grant a role', group: 'People', parse: (a) => { if (a.length < 2 || a.length > 3) throw new UsageError('give a subject, a role and optionally a scope'); return { subject: a[0], role: a[1], ...(a[2] ? { scope: a[2] } : {}) }; } },
   { name: 'revoke-grant', tool: 'revoke_grant', usage: '/revoke-grant <grant id>', summary: 'revoke a grant', group: 'People', parse: idOf('a grant id') },
-  { name: 'agents', tool: 'list_agents', usage: '/agents', summary: 'every agent with its state', group: 'Look', parse: (a) => none(a) },
+  { name: 'agents', tool: 'list_agents', usage: '/agents [--fixtures]', summary: 'every agent with its state (--fixtures adds the factory\'s test cartridges)', group: 'Look', parse: (a, f) => ({ ...none(a), ...(f.fixtures ? { includeFixtures: true } : {}) }) },
   { name: 'agent', tool: 'get_agent', usage: '/agent <id>', summary: 'one agent in detail', group: 'Look', parse: idOf('an agent id') },
   { name: 'policy', tool: 'get_agent_policy', usage: '/policy <agent>', summary: "an agent's routes, models and budget", group: 'Look', parse: idOf('an agent id') },
   { name: 'status', tool: 'factory_metrics', usage: '/status', summary: 'active runs, agents by state, spend against budgets', group: 'Look', parse: (a) => none(a) },
@@ -317,6 +317,7 @@ export function parseFlags(tokens: string[]): { args: string[]; flags: Flags } {
     if (t === '--json') flags.json = true;
     else if (t === '--yes' || t === '-y') flags.yes = true;
     else if (t === '--active') flags.active = true;
+    else if (t === '--fixtures') flags.fixtures = true;
     else if (t === '--attested') flags.attested = true;
     else if (t === '--no-wait') flags.noWait = true;
     else if (t === '--limit') {

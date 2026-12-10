@@ -139,3 +139,10 @@ describe('§6.9 M5 subscription commands (TSK-329)', () => {
     assert.deepEqual(parse('subscription-disconnect sub_1'), { id: 'sub_1' });
   });
 });
+
+describe('/agents --fixtures', () => {
+  it('asks for the test fixtures only when told to', () => {
+    assert.deepEqual(parse('/agents'), {});
+    assert.deepEqual(parse('/agents --fixtures'), { includeFixtures: true });
+  });
+});

@@ -15,7 +15,7 @@ import http from 'node:http';
 import { secretPresent, writableProvider, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { assessCredentials, assessPlatformCredentials, submittableSecrets, summarize, type CredentialItem, type CredentialSummary } from '@beercanlabs/factory-keymaster';
 import { requirePrivilege, json, type FactoryState } from './app.js';
-import { BUILTIN_AGENT_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { consentUnavailable, getConnections } from './connections.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { isGithubAppKeyMaterial } from './github-app-setup.js';
@@ -91,7 +91,7 @@ export function syncPlatformCredentials(state: FactoryState): Set<string> {
 }
 
 /** Built-in system actors get their credentials from the platform's own deployment, not from an owner. */
-const isBuiltin = (a: AgentRecord) => Boolean(a.isBuiltin || a.category === 'builtin' || BUILTIN_AGENT_IDS.has(a.id));
+const isBuiltin = (a: AgentRecord) => Boolean(a.isBuiltin || a.category === 'builtin' || SYSTEM_SERVICE_IDS.has(a.id));
 
 export async function agentCredentials(state: FactoryState, agentId: string): Promise<CredentialItem[] | undefined> {
   const agent = state.agents.get(agentId);

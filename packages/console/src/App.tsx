@@ -4,6 +4,7 @@ import { ThemeProvider } from './context/ThemeContext.js';
 import { Header } from './components/Header.js';
 import { Sidebar, type ScreenId } from './components/Sidebar.js';
 import { FleetView } from './views/FleetView.js';
+import { visibleAgents } from './components/fleet-model.js';
 import { AgentWorkbench } from './views/AgentWorkbench.js';
 import { ApprovalsView } from './views/ApprovalsView.js';
 import { FinOpsView } from './views/FinOpsView.js';
@@ -95,7 +96,10 @@ const MainLayout: React.FC = () => {
   const { hasRole, whoami } = useAuth();
   const [initial] = useState(initialLocation);
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(initial.screen);
-  const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [allAgents, setAgents] = useState<AgentRecord[]>([]);
+  // Test fixtures (echo-agent, llm-summarizer) stay out of every list unless the operator asks (Fleet: "Show test fixtures").
+  const [showFixtures, setShowFixtures] = useState(false);
+  const agents = visibleAgents(allAgents, showFixtures);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [catalogModels, setCatalogModels] = useState<OfferedModel[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(initial.agentId ?? 'higgins');
@@ -202,7 +206,9 @@ const MainLayout: React.FC = () => {
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
           {currentScreen === 'fleet' && (
             <FleetView
-              agents={agents}
+              agents={allAgents}
+              showFixtures={showFixtures}
+              onShowFixturesChange={setShowFixtures}
               catalogModels={catalogModels}
               onSelectAgent={handleSelectAgent}
               onRefresh={loadData}

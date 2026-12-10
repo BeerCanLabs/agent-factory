@@ -124,3 +124,15 @@ describe('§6.17 CL6 nothing sensitive reaches the terminal', () => {
     assert.deepEqual(trim({ a: 1 }), { a: 1 });
   });
 });
+
+describe('list_agents hides the factory\'s test fixtures unless asked', () => {
+  const rows = [{ id: 'donna' }, { id: 'echo-agent', fixture: true }, { id: 'llm-summarizer', fixture: true }];
+  const run = async (args: Record<string, unknown>) => {
+    const f = fakeFactory();
+    f.routes.set('GET /api/v1/agents', () => ({ status: 200, body: rows }));
+    const c = new FactoryClient({ baseUrl: 'https://f.example.com', fetch: f.fetch, credential: async () => 'good-token' });
+    return (await TOOLS.find((t) => t.spec.name === 'list_agents')!.run(c, args)).body as Array<{ id: string }>;
+  };
+  it('leaves fixtures out by default', async () => assert.deepEqual((await run({})).map((a) => a.id), ['donna']));
+  it('lists them with includeFixtures', async () => assert.equal((await run({ includeFixtures: true })).length, 3));
+});
