@@ -350,6 +350,35 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     assert.equal(stored?.published, undefined);
   });
 
+  it('#963: validate_package and register_package take a file map, with the same checks as a package', async () => {
+    const alice = await openRun('user:alice', ['viewer']);
+    const files = {
+      'skill.yaml': skillYaml('csv-fold-files', '  dryRun: true\n'),
+      'csv_fold.py': ENTRY,
+      'tests/test_csv_fold.py': TEST_PY,
+    };
+    const validated = await call(alice.runId, alice.token, { op: 'validate_package', files });
+    assert.equal(validated.status, 200, JSON.stringify(validated.body));
+    assert.equal(validated.body.valid, true);
+    assert.equal(validated.body.tools[0].name, 'fold-csv');
+    assert.equal(skillRegistry(state).get('csv-fold-files', '1.0.0'), undefined, 'validate persists nothing');
+
+    const abused = await call(alice.runId, alice.token, { op: 'validate_package', files: { ...files, 'csv_fold.py': `import socket\n${ENTRY}` } });
+    assert.equal(abused.body.valid ?? abused.body.ok, false);
+    assert.ok(JSON.stringify(abused.body).includes('SK1.network'));
+
+    for (const bad of [{ '../escape.py': 'x' }, { '/abs.py': 'x' }, { 'a\\b.py': 'x' }, { 'skill.yaml': 3 }, {}, 'nope']) {
+      const refused = await call(alice.runId, alice.token, { op: 'validate_package', files: bad });
+      assert.equal(refused.status, 400, JSON.stringify(bad));
+      assert.equal(refused.body.error, 'invalid_files');
+    }
+
+    const registered = await call(alice.runId, alice.token, { op: 'register_package', files });
+    assert.equal(registered.status, 201, JSON.stringify(registered.body));
+    assert.equal(registered.body.skill.owner, 'user:alice');
+    assert.equal(skillRegistry(state).get('csv-fold-files', '1.0.0')?.status, 'approved');
+  });
+
   it('attach_skill returns 403 for an agent the caller does not own and writes the caller\'s own agent', async () => {
     const alice = await openRun('user:alice', ['viewer']);
     const denied = await call(alice.runId, alice.token, {
