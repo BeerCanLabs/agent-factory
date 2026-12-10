@@ -22,6 +22,7 @@ import {
   type GrantRecord,
 } from '@beercanlabs/factory-bouncer';
 import type { Role } from '@beercanlabs/factory-auth';
+import { DELEGATED_OP_SETS, type DelegatedOpSet } from '@beercanlabs/factory-gatekeeper/policy';
 import {
   AGENT_ID,
   SYSTEM_SERVICE_IDS,
@@ -109,6 +110,19 @@ function channelsOf(state: FactoryState, agentId: string): string[] {
   return (['discord', 'buzz'] as const).filter((c) => Array.isArray(routes) && routes.includes(c));
 }
 
+/**
+ * #962: the operation sets the agent's own admin-set policy delegates to it (`agents.build`, `skills.build`). A run of an
+ * agent holding a set may call that set's run-scoped route for the verified person it is talking to; the person's own
+ * privileges still decide each operation. The legacy built-in `agent-builder` / `skill-builder` ids keep their set.
+ */
+export function delegatedOpsOf(state: FactoryState, agentId: string): DelegatedOpSet[] {
+  const list = state.policies.has(agentId) ? state.policies.get(agentId).delegatedOps : undefined;
+  const sets = new Set<DelegatedOpSet>((Array.isArray(list) ? list : []).filter((s): s is DelegatedOpSet => (DELEGATED_OP_SETS as readonly string[]).includes(s)));
+  if (agentId === 'agent-builder') sets.add('agents.build');
+  if (agentId === 'skill-builder') sets.add('skills.build');
+  return [...sets].sort();
+}
+
 function wakeAgentsOf(state: FactoryState, agentId: string): string[] {
   const list = state.policies.has(agentId) ? state.policies.get(agentId).wakeAgents : undefined;
   return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string' && a.length > 0) : [];
@@ -144,6 +158,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
   const owners = ownerContactsFor(state, run.agentId);
   const principalAliases = principalAliasesFor(state, run.agentId, run);
   const wakeAgents = wakeAgentsOf(state, run.agentId);
+  const delegatedOps = delegatedOpsOf(state, run.agentId);
   const channels = channelsOf(state, run.agentId);
   const registry = skillRegistry(state);
   const archetype = current.agent.memory?.archetype;
@@ -172,6 +187,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     // The agents this agent may wake on its own policy (never the global one): the runtime offers `wake_agent` only when
     // this is non-empty, and the wake route still refuses any other target.
     ...(wakeAgents.length ? { wakeAgents } : {}),
+    ...(delegatedOps.length ? { delegatedOps } : {}),
     ...(channels.length ? { channels } : {}),
     owners,
     ...(Object.keys(principalAliases).length ? { principalAliases } : {}),

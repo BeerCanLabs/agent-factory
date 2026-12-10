@@ -1,0 +1,215 @@
+/**
+ * #962: confirmation for delegated factory operations.
+ *
+ * An agent whose own policy delegates an operation set (`agents.build`, `skills.build`) acts for the verified person it
+ * is talking to, with that person's privileges. Reads run at once. A mutation never runs on the agent's word alone: the
+ * first call records a pending action and answers 202 `confirmation_required` with a card the chat UI renders
+ * (summary, op, expiry). The person confirms or declines it with their own session on
+ * `POST /api/v1/agents/:id/pending-actions/:actionId` ({decision}); an agent cannot (the route is console/CLI only and
+ * the decider must be the person the action was drafted for). The agent then repeats the identical call with
+ * `confirmationId`, and the operation runs once, still checked against the person's privileges at that moment.
+ * Operations that loosen access keep routing to Approvals inside the operation itself (skill adoption requests on
+ * publish, system proposals). Every step is ledgered as the agent on behalf of the person:
+ * DELEGATED_ACTION_PENDING, _CONFIRMED, _DECLINED, _EXECUTED, _REFUSED.
+ *
+ * The legacy built-in `agent-builder` / `skill-builder` ids, holding a set only by their id, keep their current flow.
+ * Pending actions live in memory for PENDING_TTL_MS; a restart drops them and the agent asks again.
+ */
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { payloadHash } from '@beercanlabs/factory-ledger';
+import type { Principal } from '@beercanlabs/factory-auth';
+import type { DelegatedOpSet } from '@beercanlabs/factory-gatekeeper/policy';
+import type { Run } from '@beercanlabs/factory-property-manager';
+import { json, type FactoryState } from './app.js';
+
+export const PENDING_TTL_MS = 30 * 60 * 1000;
+export const MAX_PENDING_PER_ACTOR = 20;
+
+/** The mutating operations of each set; every other operation is a read and runs at once. */
+export const MUTATING_OPS: Record<DelegatedOpSet, readonly string[]> = {
+  'agents.build': ['publish'],
+  'skills.build': ['register_package', 'attach_skill', 'propose_system'],
+};
+
+export type PendingActionState = 'pending' | 'confirmed' | 'declined' | 'executed' | 'expired';
+
+export interface PendingAction {
+  id: string;
+  agentId: string;
+  runId: string;
+  actor: string;
+  set: DelegatedOpSet;
+  op: string;
+  summary: string;
+  bodySha256: string;
+  state: PendingActionState;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt?: string;
+}
+
+const stores = new WeakMap<FactoryState, Map<string, PendingAction>>();
+
+function storeOf(state: FactoryState): Map<string, PendingAction> {
+  let s = stores.get(state);
+  if (!s) {
+    s = new Map();
+    stores.set(state, s);
+  }
+  const now = Date.now();
+  for (const [id, a] of s) {
+    if ((a.state === 'pending' || a.state === 'confirmed') && Date.parse(a.expiresAt) <= now) a.state = 'expired';
+    if (a.state !== 'pending' && a.state !== 'confirmed' && Date.parse(a.expiresAt) + PENDING_TTL_MS <= now) s.delete(id);
+  }
+  return s;
+}
+
+/** The public card for a pending action: what the chat UI shows. Never the request body. */
+export function actionCard(a: PendingAction): Record<string, unknown> {
+  return {
+    id: a.id,
+    agentId: a.agentId,
+    op: a.op,
+    set: a.set,
+    summary: a.summary,
+    state: a.state,
+    createdAt: a.createdAt,
+    expiresAt: a.expiresAt,
+    ...(a.decidedAt ? { decidedAt: a.decidedAt } : {}),
+  };
+}
+
+function bodyHash(body: Record<string, unknown>): string {
+  const { confirmationId: _c, ...rest } = body;
+  return payloadHash(rest);
+}
+
+function ledger(state: FactoryState, action: string, a: PendingAction, actor: string): void {
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: a.agentId,
+    type: 'action',
+    action,
+    actor,
+    onBehalfOf: a.actor,
+    requestId: a.runId,
+    payloadSha256: payloadHash({ pendingActionId: a.id, set: a.set, op: a.op, bodySha256: a.bodySha256 }),
+  });
+}
+
+function str(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/** A one-line, factual description of what the operation will do, for the confirmation card. */
+export function summarize(op: string, body: Record<string, unknown>): string {
+  const spec = body.spec && typeof body.spec === 'object' ? (body.spec as Record<string, unknown>) : {};
+  if (op === 'publish') {
+    const skills = Array.isArray(spec.skills) ? spec.skills.length : 0;
+    return `Create agent "${str(spec.id) || '?'}"${str(spec.name) ? ` (${str(spec.name)})` : ''}${skills ? ` and request ${skills} skill adoption(s)` : ''}`;
+  }
+  if (op === 'register_package') {
+    const files = body.files && typeof body.files === 'object' ? Object.keys(body.files as object).length : 0;
+    return `Register a skill package${files ? ` of ${files} file(s)` : ''} for your own use`;
+  }
+  if (op === 'attach_skill') return `Attach skill ${str(body.skillId) || '?'}@${str(body.version) || '?'} to agent ${str(body.agentId) || '?'}`;
+  if (op === 'propose_system') return `Propose external system ${str(body.domain) || str(body.url) || str(body.name) || '?'} for admin approval`;
+  return `Run ${op}`;
+}
+
+/** True when the agent holds the set through its own policy (not only as the legacy built-in id). */
+function policyGranted(state: FactoryState, agentId: string, set: DelegatedOpSet): boolean {
+  const list = state.policies.has(agentId) ? state.policies.get(agentId).delegatedOps : undefined;
+  return Array.isArray(list) && list.includes(set);
+}
+
+/**
+ * The confirmation gate, called by a delegated-operation route after the caller is resolved and before a mutation runs.
+ * Returns true when the operation may run now; otherwise it has answered the request.
+ */
+export function confirmationGate(
+  state: FactoryState,
+  run: Run,
+  set: DelegatedOpSet,
+  op: string,
+  body: Record<string, unknown>,
+  caller: Principal,
+  res: http.ServerResponse,
+): boolean {
+  if (!MUTATING_OPS[set].includes(op)) return true;
+  if (!policyGranted(state, run.agentId, set)) return true; // legacy built-in builder: unchanged flow
+  const store = storeOf(state);
+  const confirmationId = str(body.confirmationId);
+  const hash = bodyHash(body);
+  if (confirmationId) {
+    const a = store.get(confirmationId);
+    const refuse = (error: string, message: string, status = 409) => {
+      if (a) ledger(state, 'DELEGATED_ACTION_REFUSED', a, `agent:${run.agentId}`);
+      json(res, status, { ok: false, error, message, ...(a ? { pendingAction: actionCard(a) } : {}) });
+      return false;
+    };
+    if (!a || a.agentId !== run.agentId || a.actor !== caller.actor) return refuse('confirmation_not_found', 'no such pending action for this agent and person', 404);
+    if (a.set !== set || a.op !== op || a.bodySha256 !== hash) return refuse('confirmation_mismatch', 'the call differs from what the person confirmed; ask again');
+    if (a.state === 'pending') return refuse('confirmation_pending', 'the person has not confirmed this yet');
+    if (a.state !== 'confirmed') return refuse(`confirmation_${a.state}`, `the pending action is ${a.state}`);
+    a.state = 'executed';
+    ledger(state, 'DELEGATED_ACTION_EXECUTED', a, `agent:${run.agentId}`);
+    return true;
+  }
+  const mine = [...store.values()].filter((a) => a.actor === caller.actor && a.state === 'pending');
+  if (mine.length >= MAX_PENDING_PER_ACTOR) {
+    json(res, 429, { ok: false, error: 'too_many_pending_actions', message: `at most ${MAX_PENDING_PER_ACTOR} pending actions per person` });
+    return false;
+  }
+  const now = Date.now();
+  const a: PendingAction = {
+    id: `pa_${randomUUID()}`,
+    agentId: run.agentId,
+    runId: run.runId,
+    actor: caller.actor,
+    set,
+    op,
+    summary: summarize(op, body),
+    bodySha256: hash,
+    state: 'pending',
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + PENDING_TTL_MS).toISOString(),
+  };
+  store.set(a.id, a);
+  ledger(state, 'DELEGATED_ACTION_PENDING', a, `agent:${run.agentId}`);
+  json(res, 202, {
+    ok: false,
+    error: 'confirmation_required',
+    message: 'Show the person this action and ask them to confirm it. After they confirm, repeat the identical call with confirmationId.',
+    confirmationId: a.id,
+    pendingAction: actionCard(a),
+  });
+  return false;
+}
+
+/** The person's pending actions with one agent, newest first (GET /api/v1/agents/:id/pending-actions). */
+export function listPendingActions(state: FactoryState, agentId: string, actor: string): Record<string, unknown>[] {
+  return [...storeOf(state).values()]
+    .filter((a) => a.agentId === agentId && a.actor === actor)
+    .sort((x, y) => y.createdAt.localeCompare(x.createdAt))
+    .map(actionCard);
+}
+
+/** The person decides their own pending action (POST /api/v1/agents/:id/pending-actions/:actionId {decision}). */
+export function decidePendingAction(
+  state: FactoryState,
+  agentId: string,
+  actionId: string,
+  decision: unknown,
+  principal: Principal,
+): { status: number; body: Record<string, unknown> } {
+  if (decision !== 'confirm' && decision !== 'decline') return { status: 400, body: { error: 'decision must be "confirm" or "decline"' } };
+  const a = storeOf(state).get(actionId);
+  if (!a || a.agentId !== agentId || a.actor !== principal.actor) return { status: 404, body: { error: 'not_found' } };
+  if (a.state !== 'pending') return { status: 409, body: { error: `action_${a.state}`, pendingAction: actionCard(a) } };
+  a.state = decision === 'confirm' ? 'confirmed' : 'declined';
+  a.decidedAt = new Date().toISOString();
+  ledger(state, decision === 'confirm' ? 'DELEGATED_ACTION_CONFIRMED' : 'DELEGATED_ACTION_DECLINED', a, principal.actor);
+  return { status: 200, body: { ok: true, pendingAction: actionCard(a) } };
+}

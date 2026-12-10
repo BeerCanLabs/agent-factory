@@ -52,6 +52,8 @@ import {
   type SkillVersionRecord,
 } from '@beercanlabs/factory-registrar';
 import { resolveHumanCaller } from './agent-builder.js';
+import { delegatedOpsOf } from './agent-creation.js';
+import { confirmationGate } from './delegated-actions.js';
 import { agentKindOf, checkOwnsAnyAgent, effectiveGrantsForActor, json, readJson, type FactoryState } from './app.js';
 import { configOf, ledgerVersion, ownersOf } from './config-store.js';
 import { admitSkillVersion, skillPackageStore, skillRegistry } from './skills.js';
@@ -510,8 +512,9 @@ export async function handleSkillBuilder(
   req: http.IncomingMessage,
   res: http.ServerResponse,
 ): Promise<void> {
-  if (run.agentId !== 'skill-builder') {
-    json(res, 403, { error: 'forbidden', message: 'route is restricted to skill-builder' });
+  // #962: the skill-builder itself, or any agent whose own policy delegates `skills.build` to it.
+  if (!delegatedOpsOf(state, run.agentId).includes('skills.build')) {
+    json(res, 403, { error: 'forbidden', message: 'route is restricted to agents delegated skills.build' });
     return;
   }
   if (state.grants && !state.grants.healthy) {
@@ -576,6 +579,8 @@ export async function handleSkillBuilder(
       json(res, 422, { ok: false, error: 'package_invalid', message: 'the skill package was not admitted', diagnostics: checked.diagnostics });
       return;
     }
+    // #962: a delegated registration needs the person's confirmation first; an invalid package is refused before asking.
+    if (op === 'register_package' && !confirmationGate(state, run, 'skills.build', op, body, caller, res)) return;
     if (op === 'validate_package') {
       json(res, 200, { ok: true, valid: true, id: checked.manifest.id, version: checked.manifest.version, sha256: checked.sha256, tools: checked.tools });
       return;
@@ -665,6 +670,7 @@ export async function handleSkillBuilder(
     })) {
       return forbid(res, 'skills.adopt.request');
     }
+    if (!confirmationGate(state, run, 'skills.build', op, body, caller, res)) return; // #962
     if (!state.configs) {
       json(res, 503, { error: 'config_store_unavailable', message: 'configuration store is not available' });
       return;
@@ -723,6 +729,7 @@ export async function handleSkillBuilder(
     }
     const drafted = proposalFrom(body);
     if (!drafted.ok) return json(res, drafted.status, { error: drafted.error, message: drafted.message });
+    if (!confirmationGate(state, run, 'skills.build', op, body, caller, res)) return; // #962
     const store = systemsStore(state);
     const host = hostOf(drafted.proposal.upstream)!;
     const known = store.list().find((row) => hostOf(row.upstream) === host || row.id === drafted.proposal.id);

@@ -21,7 +21,8 @@ import { authorize } from '@beercanlabs/factory-bouncer';
 import type { Role, Principal } from '@beercanlabs/factory-auth';
 import type { Run } from '@beercanlabs/factory-property-manager';
 import { effectiveGrantsForActor, json, readJson, type FactoryState } from './app.js';
-import { createFromConfiguration, discardCreated, resolveAgentOwnershipOnSubmit, type ResolvedAgentOwnership } from './agent-creation.js';
+import { confirmationGate } from './delegated-actions.js';
+import { createFromConfiguration, delegatedOpsOf, discardCreated, resolveAgentOwnershipOnSubmit, type ResolvedAgentOwnership } from './agent-creation.js';
 import { adoptContextForAgent, skillRegistry, adoptionStore, requestAdoptionFor, activeDefaultSkills } from './skills.js';
 
 export const ARCHETYPES = ['purpose-built', 'personal-assistant', 'team-member'] as const;
@@ -265,8 +266,9 @@ export async function handleAgentBuilder(
   req: http.IncomingMessage,
   res: http.ServerResponse,
 ): Promise<void> {
-  if (run.agentId !== 'agent-builder') {
-    json(res, 403, { error: 'forbidden', message: 'route is restricted to agent-builder' });
+  // #962: the agent-builder itself, or any agent whose own policy delegates `agents.build` to it.
+  if (!delegatedOpsOf(state, run.agentId).includes('agents.build')) {
+    json(res, 403, { error: 'forbidden', message: 'route is restricted to agents delegated agents.build' });
     return;
   }
 
@@ -347,6 +349,8 @@ export async function handleAgentBuilder(
 
   if (op === 'publish') {
     const validation = validateBuilderSpec(state, body?.spec, humanCaller);
+    // #962: a delegated publish needs the person's confirmation first; a spec that cannot be published is refused before asking.
+    if (validation.ok && !confirmationGate(state, run, 'agents.build', op, body, humanCaller, res)) return;
     if (!validation.ok) {
       json(res, validation.status, {
         ok: false,

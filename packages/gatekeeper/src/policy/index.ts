@@ -24,6 +24,11 @@ export type AgentPolicy = {
   /** #319: the named agents this agent may wake with its run token. Admin-set, per agent only; none by default. */
   wakeAgents?: string[];
   /**
+   * #962: the factory operation sets this agent may call on behalf of the verified person it is talking to (see
+   * DELEGATED_OP_SETS). The person's own privileges still decide each operation. Admin-set, per agent only; none by default.
+   */
+  delegatedOps?: DelegatedOpSet[];
+  /**
    * GAP-255: non-secret deployment settings an admin gives this agent's runs as environment variables (a fleet's
    * configuration, a URL it calls back). Never a credential: those are the agent's secrets. Per agent only.
    */
@@ -102,6 +107,10 @@ function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length > 0);
 }
 
+/** #962: the operation sets an agent can be delegated: `agents.build` (POST /runs/:id/builder), `skills.build` (/skill-builder). */
+export const DELEGATED_OP_SETS = ['agents.build', 'skills.build'] as const;
+export type DelegatedOpSet = (typeof DELEGATED_OP_SETS)[number];
+
 function positive(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0;
 }
@@ -109,13 +118,16 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'env']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'delegatedOps', 'env']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
   if (r.hosts !== undefined && !isStringArray(r.hosts)) return { ok: false, error: 'hosts must be an array of hostnames' };
   if (r.subagents !== undefined && !isStringArray(r.subagents)) return { ok: false, error: 'subagents must be an array of helper ids' };
   if (r.wakeAgents !== undefined && !isStringArray(r.wakeAgents)) return { ok: false, error: 'wakeAgents must be an array of agent ids' };
+  if (r.delegatedOps !== undefined && (!isStringArray(r.delegatedOps) || r.delegatedOps.some((op) => !(DELEGATED_OP_SETS as readonly string[]).includes(op)))) {
+    return { ok: false, error: `delegatedOps must be an array of: ${DELEGATED_OP_SETS.join(', ')}` };
+  }
   if (r.env !== undefined) {
     const bad = validateEnv(r.env, { routes: (r.routes as string[] | undefined) ?? [] });
     if (bad) return { ok: false, error: bad };

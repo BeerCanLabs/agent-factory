@@ -190,6 +190,23 @@ Content-Type: application/json
 }
 ```
 
+**Delegated operations (`delegatedOps`, #962).** An admin can let a configuration agent build agents or skills for the
+person it is talking to: `"delegatedOps": ["agents.build"]` opens `POST /api/v1/runs/:id/builder` (catalog, validate,
+publish) and `"skills.build"` opens `POST /api/v1/runs/:id/skill-builder` (search, validate, register, attach, systems)
+to that agent's runs. The shared runtime offers matching tools (`agent_catalog`, `publish_agent`, `search_skills`,
+`register_skill_package`, ...) only on a turn with a verified person; cron, smoke, webhook and system turns are refused.
+
+- Every operation runs with the **person's** privileges (`agents.create`, `skills.register`, `skills.adopt.request`, ...).
+- Every **mutation** waits for the person: the first call answers `202 confirmation_required` with a `pendingAction`
+  card (id, summary, expiry). The person confirms or declines it with their own session on
+  `POST /api/v1/agents/:id/pending-actions/:actionId` `{"decision":"confirm"|"decline"}` (list them with
+  `GET /api/v1/agents/:id/pending-actions`); an agent cannot. The agent then repeats the identical call with
+  `confirmationId` and it runs once. Pending actions expire after 30 minutes.
+- Loosening access still goes to Approvals inside the operation (skill adoption requests on publish, system proposals).
+- The ledger records `DELEGATED_ACTION_PENDING`, `_CONFIRMED`, `_DECLINED`, `_EXECUTED` and `_REFUSED` with the agent as
+  actor (`agent:<id>`) on behalf of the person (`onBehalfOf`), plus each operation's own row.
+- `delegatedOps` is per agent only; the global policy refuses it.
+
 ### Step 5: Deploy & The Activation Smoke Gate (`POST /api/v1/registry/agents/:id/deploy`, `L4`)
 
 Once policy and budget are configured, the agent owner or an admin triggers deployment:
