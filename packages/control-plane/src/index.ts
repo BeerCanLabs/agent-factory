@@ -30,6 +30,7 @@ import { isServiceTier } from '@beercanlabs/factory-executive';
 import { IdpConfigStore, type IdpConfigDoc } from './idp-config.js';
 import { SetupStore, type SetupDoc } from './setup-flow.js';
 import { bootstrapTokenFromEnv } from './first-admin.js';
+import { startStaffSeeding } from './staff-seed.js';
 import { seedServiceKeys } from './service-key-seed.js';
 import { McpOAuthStore, type McpOAuthDoc } from './mcp-oauth.js';
 import { SessionStore, parseLoginAllowedOrigins, type SessionsDoc } from './login.js';
@@ -591,6 +592,8 @@ if (!treasury.budgets.current()) {
 }
 state.treasury = treasury;
 setInterval(() => void checkFactoryBudgets(state).catch((e) => console.error(`[accountant] budget check: ${e instanceof Error ? e.message : String(e)}`)), 60 * 60_000).unref();
+// #965: the staff pack on a fresh factory (FACTORY_SEED_STAFF, default on; never on a factory that already has staff).
+startStaffSeeding(state);
 
 const server = createFactoryServer(state);
 attachEventStream(server, state, inspector);

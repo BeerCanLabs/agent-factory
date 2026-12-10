@@ -28,6 +28,13 @@ test('a good record validates and maps to landing-zone variables', () => {
   assert.equal(v.admin_emails, 'admin@acme.test');
 });
 
+test('#965: the staff pack is seeded by default on AWS, and the record can switch it off', () => {
+  assert.equal(toTfvars(rec()).seed_staff_pack, true);
+  const off = { ...rec(), seed_staff_pack: false };
+  assert.deepEqual(validate(off), []);
+  assert.equal(toTfvars(off).seed_staff_pack, false);
+});
+
 test('validation: no egress needs acknowledgement, no secret values, digests only, never /0', () => {
   const r = rec(); r.network.egress_mode = 'none';
   assert.match(validate(r).join(), /acknowledge_no_egress/);

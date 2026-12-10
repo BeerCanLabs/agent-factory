@@ -75,6 +75,13 @@ A fresh deployment has no one who can sign in. `factory install` therefore issue
 
 `factory teardown` never deletes stateful data. To delete data, pass `--destroy-data` and type `destroy <id> data` when asked.
 
+## Staff pack
+
+A fresh factory seeds the configuration staff (Factory Manager, Agent Builder, Skill Builder; `agents/staff-pack`) by
+default, once the first admin has claimed it in the console and a model route answers. A factory that already has staff
+is never touched. To turn it off, set `"seed_staff_pack": false` in the deployment record (Terraform
+`seed_staff_pack`, control plane `FACTORY_SEED_STAFF=off`).
+
 ## Who may reach the load balancer
 `network.ingress_sources` is a deployment choice that the installer asks for (and an answers file can set): `{ "mode": "cloudflare" | "cidrs" | "open", "cidrs": [...] }`.
 

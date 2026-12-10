@@ -309,3 +309,9 @@ variable "gatekeeper_egress_prices" {
   type        = string
   default     = ""
 }
+
+variable "seed_staff_pack" {
+  description = "#965: seed the configuration staff pack (Factory Manager, Agent Builder, Skill Builder; agents/staff-pack) on a fresh factory once the first admin has claimed it and a model route answers. Never touches a factory that already has staff. Default on."
+  type        = bool
+  default     = true
+}

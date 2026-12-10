@@ -43,6 +43,8 @@ export function toProviderConfig(rec) {
     ingress_mode: ingress.mode,
     ingress_cidrs: ingress.mode === 'open' ? [] : ingress.cidrs,
     admin_emails: id.admin_emails || [],
+    // #965: the staff pack is seeded by default; `"seed_staff_pack": false` in the record switches it off.
+    seed_staff_pack: rec.seed_staff_pack !== false,
     ...bootstrapTfvars(rec),
     oidc: { issuer: id.oidc_issuer || `https://${n.auth_hostname}`, audience: id.oidc_audience || '' },
     release: { version: rec.release?.version || 'mirror', images },

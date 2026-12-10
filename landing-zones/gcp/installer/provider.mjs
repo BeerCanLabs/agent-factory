@@ -123,6 +123,7 @@ export function toTfvars(cfg) {
     ingress_mode: cfg.ingress_mode ?? ((cfg.ingress_cidrs ?? []).length ? 'cidrs' : undefined),
     ingress_cidrs: cfg.ingress_mode === 'open' ? [] : (cfg.ingress_cidrs ?? []),
     admin_emails: (cfg.admin_emails ?? []).join(','),
+    seed_staff_pack: cfg.seed_staff_pack !== false,
     bootstrap_token_sha256: cfg.bootstrap_token_sha256 ?? '',
     bootstrap_token_expires_at: cfg.bootstrap_token_expires_at ?? '',
     oidc_issuer: cfg.oidc?.issuer ?? `https://auth.${cfg.base_domain}`,

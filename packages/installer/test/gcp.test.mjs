@@ -139,3 +139,11 @@ test('factory plan on a GCP record does not leave plan-only set for a later comm
     assert.doesNotMatch(out.text, /plan only: nothing applied/);
   } finally { process.env.PATH = savedPath; }
 });
+
+test('#965: the staff pack is seeded by default on GCP, and the record can switch it off', async () => {
+  const p = await loadProvider(moduleDir);
+  assert.equal(p.toTfvars(toProviderConfig(rec())).seed_staff_pack, true);
+  const off = { ...rec(), seed_staff_pack: false };
+  assert.deepEqual(validate(off), []);
+  assert.equal(p.toTfvars(toProviderConfig(off)).seed_staff_pack, false);
+});

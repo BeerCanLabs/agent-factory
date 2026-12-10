@@ -673,3 +673,9 @@ variable "seed_service_keys" {
   default     = false
   description = "Fresh install: give the control plane the gatekeepers' service keys as FACTORY_SEED_KEY_* so it registers their hashes as machine keys at startup (idempotent). false (default) changes nothing on an existing deployment."
 }
+
+variable "seed_staff_pack" {
+  description = "#965: seed the configuration staff pack (Factory Manager, Agent Builder, Skill Builder; agents/staff-pack) on a fresh factory once the first admin has claimed it and a model route answers. Never touches a factory that already has staff. Default on."
+  type        = bool
+  default     = true
+}

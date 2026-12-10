@@ -242,6 +242,11 @@ resource "google_cloud_run_v2_service" "control_plane" {
         name  = "FACTORY_ADMIN_EMAILS"
         value = var.admin_emails
       }
+      # #965: the staff pack on a fresh factory (never on one that already has staff).
+      env {
+        name  = "FACTORY_SEED_STAFF"
+        value = var.seed_staff_pack ? "on" : "off"
+      }
       # #865: first-admin setup. Only the digest and expiry of the installer's one-time token.
       env {
         name  = "FACTORY_BOOTSTRAP_TOKEN_SHA256"

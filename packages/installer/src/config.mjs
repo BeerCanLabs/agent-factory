@@ -173,6 +173,8 @@ export function toTfvars(rec, { planOnly = false } = {}) {
   // console_hostname is not a module input; installerConsoleHost() adds it to the front door when the installer routes it.
   set('garrison_hostname', n.garrison_hostname);
   set('admin_emails', (id.admin_emails || []).join(','));
+  // #965: the staff pack is seeded by default; `"seed_staff_pack": false` in the record switches it off.
+  v.seed_staff_pack = rec.seed_staff_pack !== false;
   for (const [k, val] of Object.entries(bootstrapTfvars(rec))) set(k, val);
   set('certificate_arn', id.certificate_arn || (planOnly && rec.cloud !== 'gcp' ? planOnlyCertificateArn(rec) : undefined));
   if (rec.aws?.service_keys === 'installer') {

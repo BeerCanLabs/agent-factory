@@ -234,6 +234,18 @@ the `models` route, `delegatedOps` and a small budget), created with the importe
 does. Bundles are data, not code. Deployment waits until a model route is healthy (section 3); until then the agents sit
 undeployed rather than in ERROR. **Decided:** seeded by default (Dale, 2026-12-09); an install setting can turn it off.
 
+**As built (#965):** the control plane seeds, not the installer, because the installer holds no admin credential once
+the console's first-admin setup has run, and so AWS, GCP and compose seed the same way. `staff-seed.ts` runs at startup
+and every 5 minutes until done: off when `FACTORY_SEED_STAFF=off` (Terraform `seed_staff_pack`, default true; record
+`"seed_staff_pack": false`); skipped for good when any pack member's id already exists (every existing factory, prod
+included, migrates by the slice 7 runbook); otherwise it waits for the first human admin and the pinned shared runtime,
+creates the members as that admin (team agents, the admin their accountable lead) with their policy templates, and
+deploys them once the default model answers a probe through gatekeeper-egress. Progress is ledgered by actor
+`factory:staff-seed` (STAFF_PACK_SEED_STARTED, STAFF_PACK_MEMBER_CREATED, STAFF_PACK_SEEDED or STAFF_PACK_SEED_SKIPPED),
+and the ledger is the marker, so a restart picks up where it stopped. GCP has no shared runtime variables in its landing
+zone yet (`FACTORY_RUNTIME_IMAGE` is AWS and compose only), so a GCP factory waits at "waiting for runtime" until GCP
+parity adds them.
+
 ### GCP (#950)
 
 #950 exists because the GCP admission build has no staff branch for repository-based staff. A configuration agent needs

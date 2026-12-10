@@ -166,6 +166,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "MEMORY_STORE_DIR", value = "/tmp/mind" },
         { name = "MEMORY_EPHEMERAL_DIR", value = "/tmp/ephemeral" },
         { name = "FACTORY_IDLE_MS", value = "3600000" },
+        # #965: the staff pack on a fresh factory (never on one that already has staff).
+        { name = "FACTORY_SEED_STAFF", value = var.seed_staff_pack ? "on" : "off" },
         ], var.shared_runtime_image == "" ? [] : [
         # RT1, CF6: the pinned shared runtime new agents run on. Unset, POST /api/v1/agents answers 503.
         { name = "FACTORY_RUNTIME_IMAGE", value = var.shared_runtime_image },
