@@ -350,7 +350,7 @@ export async function handleAgentBuilder(
   if (op === 'publish') {
     const validation = validateBuilderSpec(state, body?.spec, humanCaller);
     // #962: a delegated publish needs the person's confirmation first; a spec that cannot be published is refused before asking.
-    if (validation.ok && !confirmationGate(state, run, 'agents.build', op, body, humanCaller, res)) return;
+    if (validation.ok && !confirmationGate(state, run, 'agents.build', 'publish', body, humanCaller, res)) return;
     if (!validation.ok) {
       json(res, validation.status, {
         ok: false,

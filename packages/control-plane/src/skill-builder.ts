@@ -580,7 +580,7 @@ export async function handleSkillBuilder(
       return;
     }
     // #962: a delegated registration needs the person's confirmation first; an invalid package is refused before asking.
-    if (op === 'register_package' && !confirmationGate(state, run, 'skills.build', op, body, caller, res)) return;
+    if (op === 'register_package' && !confirmationGate(state, run, 'skills.build', 'register_package', body, caller, res)) return;
     if (op === 'validate_package') {
       json(res, 200, { ok: true, valid: true, id: checked.manifest.id, version: checked.manifest.version, sha256: checked.sha256, tools: checked.tools });
       return;
@@ -670,7 +670,7 @@ export async function handleSkillBuilder(
     })) {
       return forbid(res, 'skills.adopt.request');
     }
-    if (!confirmationGate(state, run, 'skills.build', op, body, caller, res)) return; // #962
+    if (!confirmationGate(state, run, 'skills.build', 'attach_skill', body, caller, res)) return; // #962
     if (!state.configs) {
       json(res, 503, { error: 'config_store_unavailable', message: 'configuration store is not available' });
       return;
@@ -729,7 +729,7 @@ export async function handleSkillBuilder(
     }
     const drafted = proposalFrom(body);
     if (!drafted.ok) return json(res, drafted.status, { error: drafted.error, message: drafted.message });
-    if (!confirmationGate(state, run, 'skills.build', op, body, caller, res)) return; // #962
+    if (!confirmationGate(state, run, 'skills.build', 'propose_system', body, caller, res)) return; // #962
     const store = systemsStore(state);
     const host = hostOf(drafted.proposal.upstream)!;
     const known = store.list().find((row) => hostOf(row.upstream) === host || row.id === drafted.proposal.id);
