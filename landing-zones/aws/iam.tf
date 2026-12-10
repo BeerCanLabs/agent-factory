@@ -571,9 +571,9 @@ resource "aws_iam_role_policy" "control_plane_paas" {
       },
       {
         # KPF F3 (#604): GetLogEvents is a log-stream action, so `:*` scopes only to the agent image builder projects' log groups.
-        Sid    = "ReadAgentBuildLogs"
-        Effect = "Allow"
-        Action = ["logs:GetLogEvents"]
+        Sid      = "ReadAgentBuildLogs"
+        Effect   = "Allow"
+        Action   = ["logs:GetLogEvents"]
         Resource = [
           "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:/aws/codebuild/${aws_codebuild_project.factory_agent_builder.name}:*",
           "arn:aws:logs:${var.aws_region}:${var.account_id}:log-group:/aws/codebuild/${aws_codebuild_project.factory_skills_builder.name}:*",
