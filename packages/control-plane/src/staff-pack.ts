@@ -1,7 +1,8 @@
 /**
  * #964: the staff pack, the factory's house staff as configuration agents (docs/design/staff-config-agent.md).
  *
- * `agents/staff-pack/<id>/` holds a `soul.md` and a `bundle.json` (an `agent-factory.bundle/1` bundle without its soul).
+ * `agents/staff-pack/pack.json` lists the members; each `agents/staff-pack/<id>/` holds a `soul.md` and a `bundle.json`
+ * (an `agent-factory.bundle/1` bundle without its soul). No member is named here: the pack is data (CL2).
  * `loadStaffPack` puts each soul into its bundle and checks it exactly as an import would (`parseBundle`), plus the
  * policy template (`validatePolicy`), and refuses a member that carries skills (the pack is configuration only, so every
  * member runs on the pinned shared runtime image). The installer seeds the pack from this (#965).
@@ -11,8 +12,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseBundle } from '@beercanlabs/factory-registrar';
 import { validatePolicy, type AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
-
-export const STAFF_PACK_IDS = ['factory-manager', 'agent-builder', 'skill-builder'] as const;
 
 export type StaffPackMember = {
   id: string;
@@ -30,10 +29,18 @@ export function defaultStaffPackRoot(): string {
 export function loadStaffPack(root = defaultStaffPackRoot()): { ok: true; members: StaffPackMember[] } | { ok: false; issues: string[] } {
   const issues: string[] = [];
   const members: StaffPackMember[] = [];
-  if (!existsSync(root)) return { ok: false, issues: [`no staff pack at ${root}`] };
-  const ids = readdirSync(root).filter((d) => statSync(join(root, d)).isDirectory()).sort();
-  for (const want of STAFF_PACK_IDS) if (!ids.includes(want)) issues.push(`${want}: missing`);
-  for (const id of ids) {
+  if (!existsSync(join(root, 'pack.json'))) return { ok: false, issues: [`no staff pack at ${root}`] };
+  let listed: string[];
+  try {
+    const pack = JSON.parse(readFileSync(join(root, 'pack.json'), 'utf8'));
+    listed = Array.isArray(pack?.members) ? pack.members.filter((m: unknown): m is string => typeof m === 'string') : [];
+  } catch (err) {
+    return { ok: false, issues: [`pack.json: ${err instanceof Error ? err.message : String(err)}`] };
+  }
+  if (!listed.length) return { ok: false, issues: ['pack.json lists no members'] };
+  const dirs = readdirSync(root).filter((d) => statSync(join(root, d)).isDirectory()).sort();
+  for (const d of dirs) if (!listed.includes(d)) issues.push(`${d}: not listed in pack.json`);
+  for (const id of listed) {
     const dir = join(root, id);
     let raw: Record<string, unknown>;
     let soul: string;

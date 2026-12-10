@@ -18,7 +18,9 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from '../src/app.js';
 import { loadSkills } from '../src/skills.js';
-import { loadStaffPack, STAFF_PACK_IDS } from '../src/staff-pack.js';
+import { loadStaffPack } from '../src/staff-pack.js';
+
+const STAFF_PACK_IDS = ['factory-manager', 'agent-builder', 'skill-builder'] as const;
 
 const AGENTS = fileURLToPath(new URL('../../../agents', import.meta.url));
 const PACK = join(AGENTS, 'staff-pack');

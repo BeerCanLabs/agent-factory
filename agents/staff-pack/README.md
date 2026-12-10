@@ -14,5 +14,5 @@ Every action runs with the person's own privileges. Risky operations (the admin-
 person's confirm card; loosening access goes to Approvals; the ledger records each action as the agent on behalf of the
 person. The policy in each `bundle.json` is a template an admin applies (an import never applies a policy).
 
-`loadStaffPack` (`packages/control-plane/src/staff-pack.ts`) reads this folder; the installer seeds the pack from it.
+`pack.json` lists the members. `loadStaffPack` (`packages/control-plane/src/staff-pack.ts`) reads this folder; the installer seeds the pack from it.
 The catalog walk skips this folder (it is not a set of cartridges).
