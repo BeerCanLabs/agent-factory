@@ -7,6 +7,16 @@ members (no personal trainer)."
 So: Factory Manager, Agent Builder and Skill Builder stay; Personal Trainer goes; none of them may carry per-agent code.
 This note is research and design only. No code changes ride with it.
 
+## Decisions (Dale, 2026-12-09 9:20 PM MST)
+
+- **Three configuration agents in one staff pack**, not personas. Slice 9 (personas) is not planned.
+- **Seed the pack by default at install**, deployed once a model route is healthy.
+- **Model spend for Agent Builder is fine.**
+- **Keep the skill training-account API** (`PUT /api/v1/skills/:id/training-account`). Only the Personal Trainer agent
+  and its wiring go.
+- Slice 7 (prod migration) runs only on Dale's separate go, never between 3:30 and 4:30 AM EST. Slice 8 must not break
+  prod rows still running old staff images; if it would, it merges only after slice 7.
+
 This is generic: every adopter's factory gets the same staff. Nothing here names one company, domain or install.
 
 ## Recommendation
@@ -222,9 +232,7 @@ pack. The skill training-account API (`PUT /skills/:id/training-account`) is gen
 The installer seeds the pack: three configuration agents from repo-shipped bundles (soul, memory, a policy template with
 the `models` route, `delegatedOps` and a small budget), created with the importer's ownership as `POST /api/v1/agents`
 does. Bundles are data, not code. Deployment waits until a model route is healthy (section 3); until then the agents sit
-undeployed rather than in ERROR. **Decision for Dale:** seed by default, or behind an install switch (today none installs
-because the repository-agent allowlist is empty). My recommendation is on by default: they cost nothing idle, and the
-first thing a new admin wants is `factory`.
+undeployed rather than in ERROR. **Decided:** seeded by default (Dale, 2026-12-09); an install setting can turn it off.
 
 ### GCP (#950)
 
@@ -247,7 +255,7 @@ Sizes: S is up to half a day, M is one to two days, L is three to five. They are
 | 6 | **Install seeding, AWS and GCP.** The installer creates and (when a model route is healthy) deploys the pack on both clouds behind a setting; rehearsal on the AWS rehearsal and on a GCP install: `factory` answers and runs a read tool, builder publishes a test agent, skill-builder registers a trivial skill. Closes #950 as obsolete. | M | 5 |
 | 7 | **Prod migration (needs Dale's go).** Convert factory-manager and agent-builder in place, purge personal-trainer, verify with a live `factory` session. Runbook in `docs/runbooks`. | S | 6, Dale |
 | 8 | **Removal and docs.** Delete `agents/staff`, the python-staff image, AWS staff branch, CI steps and personal-trainer wiring; rewrite the CL2 conformance check; update README, KPF, SPEC, CLI, CREATING_AGENTS, agents/README; Design Authority amendments and gap rows. | M | 7 |
-| 9 | *Optional.* **Personas** (one agent, several faces), section 4.2. | L | 8 |
+| 9 | ~~Personas~~: not planned (Dale chose the staff pack). | - | - |
 
 Slices 1 to 4 are independent and can run in parallel. Total without slice 9: about 8 to 10 agent days; about a week of
 calendar time with parallel work. Slice 7 waits on Dale and a clean rehearsal; Dale also signs off on the rehearsal
@@ -265,5 +273,4 @@ before any teardown.
   for each.
 - **Model availability.** A configuration agent cannot pass smoke without a working model; today Anthropic funds and
   Bedrock 5.5 access are the blockers on prod. Seeding deploys staff only when a model route is healthy.
-- **Decisions for Dale:** (1) three agents in a pack, or personas; (2) seed by default; (3) model spend for the builder is
-  acceptable; (4) after dropping Personal Trainer, keep the skill training-account API or remove it too.
+- **Decisions:** settled by Dale on 2026-12-09 (see the top of this note).
