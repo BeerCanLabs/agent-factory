@@ -89,3 +89,19 @@ test('a setup code minted for the secret store adds no Terraform variables (reis
   assert.deepEqual(Object.keys(rec.identity.setup_code).sort(), ['expires_at', 'issue_id', 'issued_at']);
   assert.equal(JSON.stringify(rec).includes(m.code), false);
 });
+
+test('#942: a setup code needs no admin email or provider up front; status points at the console setup page', async () => {
+  const rec = { deployment_id: 'acme-prod', network: { api_hostname: 'api.acme.test', auth_hostname: 'auth.acme.test', console_hostname: 'factory.acme.test', egress_mode: 'dual_homed' }, identity: {} };
+  assert.equal(fa.needsSetupCode(rec), true);
+  assert.equal(fa.needsSetupCode(rec, { skip: true }), false);
+  assert.equal(fa.setupPageUrl(rec), 'https://factory.acme.test/');
+  const minted = sc.mintSetupCode({ now: Date.now() });
+  fa.recordMinted(rec, minted, { via: 'secret' });
+  const lines = await fa.statusLines(rec, { fetchImpl: async () => ({ status: 200 }) });
+  const detail = lines.find((l) => l.name === 'first admin').detail;
+  assert.match(detail, /setup code issued, setup not finished; open https:\/\/factory\.acme\.test\//);
+  assert.ok(!detail.includes(minted.code));
+  fa.recordDone(rec, { outcome: 'console' });
+  assert.equal(fa.needsSetupCode(rec), false);
+  assert.match((await fa.statusLines(rec, { fetchImpl: async () => ({ status: 200 }) })).find((l) => l.name === 'first admin').detail, /set up in the console/);
+});

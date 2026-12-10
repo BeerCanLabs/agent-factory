@@ -2,10 +2,11 @@ import http from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, type FactoryState } from './app.js';
-import { validateIdpConfig, type IdpKind, type IdpProvider } from './idp-config.js';
+import { validateIdpConfig, type IdpConfigDoc, type IdpKind, type IdpProvider } from './idp-config.js';
 import { writableProvider } from '@beercanlabs/factory-secrets-bind';
 import { invalidateSecret } from './app-setup-providers.js';
-import { cookieValue, loginOrigin } from './login.js';
+import { cookieValue } from './login.js';
+import { ensureAdmin } from './recover.js';
 import { activeHumanAdmins } from './recover.js';
 import { loadSetupDigest, setupCodeConsumed, setupCodeConsumedAction, setupCodeMatches, type SetupDigest } from './setup-code.js';
 
@@ -173,9 +174,22 @@ function sessionBody(state: FactoryState, doc: SetupDoc, s: SetupSessionRecord, 
 export const SETUP_KINDS: readonly IdpKind[] = ['google', 'entra', 'oidc', 'cloudflare'];
 
 /** Where the IdP sends people back: `<base><kind>/callback`. The owner pastes it into the OAuth client. */
-export function setupCallbackBase(state: FactoryState, req: http.IncomingMessage): string | undefined {
-  if (!state.loginBaseUrl && !state.publicBaseUrl) return undefined;
-  return `${loginOrigin(state, req)}/api/v1/auth/`;
+export function setupCallbackBase(state: FactoryState, _req?: http.IncomingMessage): string | undefined {
+  const base = loginBaseOrigin(state);
+  return base ? `${base}/api/v1/auth/` : undefined;
+}
+
+/** The login host (FACTORY_LOGIN_BASE_URL, else FACTORY_PUBLIC_BASE_URL) as an origin. Test sign-ins run there. */
+export function loginBaseOrigin(state: FactoryState): string | undefined {
+  for (const u of [state.loginBaseUrl, state.publicBaseUrl]) {
+    if (!u) continue;
+    try {
+      return new URL(u).origin;
+    } catch {
+      // try the next
+    }
+  }
+  return undefined;
 }
 
 /** The factory secret a client secret entered during setup is kept in (the control plane's writable provider). */
@@ -237,6 +251,85 @@ async function putPendingProvider(state: FactoryState, store: SetupStore, req: h
 
 function wantsJson(req: http.IncomingMessage): boolean {
   return /^application\/json\b/i.test(String(req.headers['content-type'] ?? ''));
+}
+
+// ---- #942: test sign-in, then lock ------------------------------------------------------------------------------
+
+export const SETUP_TEST_TTL_MS = 10 * 60 * 1000;
+type SetupTestTicket = { kind: IdpKind; returnOrigin: string; expiresAt: number };
+const tickets = new WeakMap<FactoryState, Map<string, SetupTestTicket>>();
+
+/** Where to send the browser after a test sign-in: the page's own origin if it is one of the factory's, else the login host. */
+function returnOriginOf(state: FactoryState, req: http.IncomingMessage): string | undefined {
+  const origin = String(req.headers.origin ?? '').trim();
+  const allowed = new Set<string>(state.loginAllowedOrigins ?? []);
+  for (const u of [state.publicBaseUrl, state.loginBaseUrl]) {
+    try {
+      if (u) allowed.add(new URL(u).origin);
+    } catch {
+      // ignore a malformed setting
+    }
+  }
+  return allowed.has(origin) ? origin : loginBaseOrigin(state);
+}
+
+/** The test ticket for a sign-in start (one use), with the pending provider it tests. */
+export async function takeSetupTest(state: FactoryState, nonce: string, kind: string, now = Date.now()): Promise<{ provider: IdpProvider; returnOrigin: string } | undefined> {
+  const map = tickets.get(state);
+  const t = map?.get(nonce);
+  map?.delete(nonce);
+  if (!t || t.kind !== kind || now >= t.expiresAt) return undefined;
+  const pending = (await setupStore(state)).get().pending;
+  return pending && pending.provider.id === kind ? { provider: pending.provider, returnOrigin: t.returnOrigin } : undefined;
+}
+
+/** The pending provider of this kind, for a test sign-in's callback. */
+export async function setupPendingProvider(state: FactoryState, kind: string): Promise<IdpProvider | undefined> {
+  const pending = (await setupStore(state)).get().pending;
+  return pending && pending.provider.id === kind ? pending.provider : undefined;
+}
+
+/**
+ * The end of a test sign-in. The IdP confirmed `email` (verified) through the pending provider. If it is the pending
+ * admin: the provider goes live (added beside any existing ones on recovery), that person becomes an admin, and setup
+ * locks; the caller then signs them in as usual. Otherwise the reason is kept for the setup page.
+ */
+export async function finishSetupTest(state: FactoryState, test: { returnOrigin: string }, email: string, p: IdpProvider, now = Date.now()): Promise<{ ok: boolean; location: string }> {
+  const store = await setupStore(state);
+  const doc = store.get();
+  const back = `${test.returnOrigin}/setup`;
+  const stamp = new Date(now).toISOString();
+  const pending = doc.pending;
+  if (!pending || pending.provider.id !== p.id || !state.principals || !state.grants || !state.idpConfig) return { ok: false, location: back };
+  if (email.toLowerCase() !== pending.adminEmail) {
+    await store.put({ ...doc, lastTest: { at: stamp, outcome: 'mismatch', message: `The provider signed you in as ${email}, but the first admin is ${pending.adminEmail}. Sign in as that person, or change the admin email.` } }, 'service:setup-test');
+    state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `SETUP_TEST_MISMATCH:${p.id}`, actor: 'service:setup-test' });
+    return { ok: false, location: back };
+  }
+  const current = state.idpConfig.get().providers.filter((x) => x.id !== pending.provider.id);
+  const next: IdpConfigDoc = { providers: [...current, pending.provider] };
+  await state.idpConfig.put(next, `oidc:${email}`);
+  state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `IDP_CONFIG_SET:${next.providers.map((x) => x.id).join('+')}`, actor: `oidc:${email}` });
+  const adminId = await ensureAdmin({ principals: state.principals, grants: state.grants }, email, 'service:setup-test');
+  state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: 'BOOTSTRAP_ADMIN', actor: 'service:setup-test', subject: adminId });
+  state.bootstrapAdmin = 'bootstrapped';
+  await store.put({ phase: 'locked', lockedAt: stamp }, 'service:setup-test');
+  state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: doc.session?.recovery ? 'SETUP_RECOVERED' : 'SETUP_LOCKED', actor: `oidc:${email}`, subject: adminId });
+  return { ok: true, location: `${test.returnOrigin}/` };
+}
+
+/** POST /api/v1/setup/session/test: a one-use link that starts a sign-in through the pending provider. */
+async function startSetupTest(state: FactoryState, store: SetupStore, req: http.IncomingMessage, res: http.ServerResponse, t: number): Promise<void> {
+  const pending = store.get().pending;
+  if (!pending) return json(res, 409, { error: 'no_pending_provider', message: 'Choose a sign-in provider first.' });
+  const base = loginBaseOrigin(state);
+  const returnOrigin = returnOriginOf(state, req);
+  if (!base || !returnOrigin) return json(res, 503, { error: 'login_unconfigured', message: 'FACTORY_LOGIN_BASE_URL is required' });
+  const nonce = randomBytes(32).toString('base64url');
+  // One live test link at a time.
+  tickets.set(state, new Map([[nonce, { kind: pending.provider.id, returnOrigin, expiresAt: t + SETUP_TEST_TTL_MS }]]));
+  res.setHeader('cache-control', 'no-store');
+  json(res, 200, { startUrl: `${base}/api/v1/auth/${pending.provider.id}/start?setup_test=${nonce}`, expiresAt: new Date(t + SETUP_TEST_TTL_MS).toISOString() });
 }
 
 /**
@@ -361,6 +454,24 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
       return true;
     }
     await putPendingProvider(state, store, req, res, s, t);
+    return true;
+  }
+  if (path === '/api/v1/setup/session/test') {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method_not_allowed' });
+      return true;
+    }
+    if (!wantsJson(req)) {
+      json(res, 415, { error: 'unsupported_media_type', message: 'send application/json' });
+      return true;
+    }
+    const store = await setupStore(state);
+    const t = now();
+    if (!liveSession(req, store.get(), t)) {
+      json(res, 401, { error: 'no_setup_session', message: 'Enter the setup code to continue.' });
+      return true;
+    }
+    await startSetupTest(state, store, req, res, t);
     return true;
   }
   return false;

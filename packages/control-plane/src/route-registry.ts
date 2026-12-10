@@ -1726,6 +1726,11 @@ const SetupProviderBodySchema: JsonSchemaObject = jsonSchema.object({
   adminEmail: jsonSchema.string({ description: 'The first admin; must match the verified email of the test sign-in' }),
 }, { required: ['provider', 'adminEmail'] });
 
+const SetupTestResponseSchema: JsonSchemaObject = jsonSchema.object({
+  startUrl: jsonSchema.string({ description: 'One-use sign-in link on the login host' }),
+  expiresAt: jsonSchema.string({ description: 'When the link stops working' }),
+}, { required: ['startUrl', 'expiresAt'] });
+
 const SetupSessionEndResponseSchema: JsonSchemaObject = jsonSchema.object({
   ended: jsonSchema.boolean({ description: 'Whether a live session was ended' }),
 }, { required: ['ended'] });
@@ -2350,6 +2355,17 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     exception: "setup-session",
     requestBodySchema: SetupProviderBodySchema,
     responseSchema: SetupSessionResponseSchema,
+  },
+  {
+    operationId: "start_setup_test",
+    method: "POST",
+    pattern: "/api/v1/setup/session/test",
+    summary: "Start the setup test sign-in",
+    description: "First-run setup (#942). The setup session cookie. Returns a one-use link (10 minutes) that signs in through the pending provider; a verified sign-in as the pending admin turns the provider on, makes that person an admin, and locks setup.",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "setup-session",
+    responseSchema: SetupTestResponseSchema,
   },
   {
     operationId: "get_idp_config",

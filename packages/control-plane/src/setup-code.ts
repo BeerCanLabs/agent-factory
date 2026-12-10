@@ -43,7 +43,8 @@ export function parseSetupDigest(raw: string | undefined): SetupDigest | undefin
 }
 
 /** The current code's digest record: the SETUP_CODE_DIGEST secret (cached at most 30 s), else the #865 env digest. */
-export async function loadSetupDigest(state: FactoryState): Promise<SetupDigest | undefined> {
+export async function loadSetupDigest(state: FactoryState, opts: { envOnly?: boolean } = {}): Promise<SetupDigest | undefined> {
+  if (opts.envOnly) return envSetupDigest(state);
   let fromSecret: SetupDigest | undefined;
   try {
     fromSecret = parseSetupDigest(await readSecretCached(state, SETUP_CODE_DIGEST_SECRET, SETUP_DIGEST_TTL_MS));
@@ -51,6 +52,10 @@ export async function loadSetupDigest(state: FactoryState): Promise<SetupDigest 
     fromSecret = undefined;
   }
   if (fromSecret) return fromSecret;
+  return envSetupDigest(state);
+}
+
+function envSetupDigest(state: FactoryState): SetupDigest | undefined {
   const env = state.bootstrapToken;
   return env ? { sha256: env.sha256, expiresAt: env.expiresAt, issueId: `env-${env.sha256.slice(0, 16)}`, source: 'env' } : undefined;
 }

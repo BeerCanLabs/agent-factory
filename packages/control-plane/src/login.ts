@@ -7,6 +7,7 @@ import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBacke
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
 import { isSnapshotConflict } from './revocation-set.js';
+import { finishSetupTest, setupPendingProvider, takeSetupTest } from './setup-flow.js';
 
 export const SESSION_COOKIE = 'factory_session';
 /** Binds an OAuth state to the browser that started it, so nobody can sign a victim in as themselves (login CSRF). */
@@ -35,7 +36,7 @@ export type Session = {
 };
 type StoredSession = Session & { idHash: string };
 export type SessionsDoc = { sessions: StoredSession[] };
-type Pending = { idp: IdpKind | 'cli'; verifier: string; expiresAt: number; cli?: CliLogin; owner?: string; oauthReq?: string };
+type Pending = { idp: IdpKind | 'cli'; verifier: string; expiresAt: number; cli?: CliLogin; owner?: string; oauthReq?: string; setupTest?: { returnOrigin: string } };
 /** S13: a CLI sign-in in flight: the loopback port, the CLI's own state, and its PKCE challenge for the key exchange. */
 export type CliLogin = { port: number; state: string; challenge: string };
 const CLI_CODE_TTL_MS = 2 * 60 * 1000;
@@ -292,12 +293,17 @@ export class SessionStore {
   }
 
   /** OAuth state: one-time, short-lived, bound to its IdP and PKCE verifier. */
-  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string): { state: string; challenge: string } {
+  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string, setupTest?: { returnOrigin: string }): { state: string; challenge: string } {
     for (const [k, p] of this.pending) if (p.expiresAt <= this.now()) this.pending.delete(k);
     const state = b64url(randomBytes(24));
     const verifier = b64url(randomBytes(32));
-    this.pending.set(state, { idp, verifier, expiresAt: this.now() + STATE_TTL_MS, ...(cli ? { cli } : {}), ...(oauthReq ? { oauthReq } : {}) });
+    this.pending.set(state, { idp, verifier, expiresAt: this.now() + STATE_TTL_MS, ...(cli ? { cli } : {}), ...(oauthReq ? { oauthReq } : {}), ...(setupTest ? { setupTest } : {}) });
     return { state, challenge: b64url(sha256(verifier)) };
+  }
+  /** #942: whether an OAuth state belongs to a setup test sign-in, without spending it. */
+  peekSetupTest(state: string): boolean {
+    const p = this.pending.get(state);
+    return Boolean(p?.setupTest && p.expiresAt > this.now());
   }
   take(state: string, idp: IdpKind | 'cli'): Pending | undefined {
     const p = this.pending.get(state);
@@ -581,6 +587,8 @@ export async function handleLoginRoutes(state: FactoryState, req: http.IncomingM
   const start = path.match(/^\/api\/v1\/auth\/([^/]+)\/start$/);
   if (start && req.method === 'GET') {
     const q = new URL(req.url ?? '/', 'http://x').searchParams;
+    const setupNonce = q.get('setup_test');
+    if (setupNonce) return beginSetupTest(state, req, res, start[1], setupNonce);
     return beginSignIn(state, req, res, start[1], cliLoginOf(q), q.get('oauth_req') ?? undefined);
   }
   const cb = path.match(/^\/api\/v1\/auth\/([^/]+)\/callback$/);
@@ -588,8 +596,8 @@ export async function handleLoginRoutes(state: FactoryState, req: http.IncomingM
   return false;
 }
 
-async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: string): Promise<{ p: IdpProvider; ep: Endpoints } | undefined> {
-  const p = provider(state, id);
+async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: string, override?: IdpProvider): Promise<{ p: IdpProvider; ep: Endpoints } | undefined> {
+  const p = override ?? provider(state, id);
   if (!p) return void json(res, 404, { error: 'unknown_idp' });
   if (!loginBase(state)) return void json(res, 503, { error: 'login_unconfigured', message: 'FACTORY_PUBLIC_BASE_URL is required' });
   const ep = await endpointsFor(state, p).catch(() => undefined);
@@ -597,12 +605,19 @@ async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: str
   return { p, ep };
 }
 
-async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string): Promise<boolean> {
-  const r = await resolveIdp(state, res, id);
+/** #942: a first-run test sign-in through the pending (not yet live) provider, from a one-use setup link. */
+async function beginSetupTest(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, nonce: string): Promise<boolean> {
+  const t = await takeSetupTest(state, nonce, id);
+  if (!t) return sendLoginPage(state, res, 400, 'This test sign-in link expired or was already used. Start it again from the setup page.'), true;
+  return beginSignIn(state, req, res, id, undefined, undefined, t);
+}
+
+async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string, setupTest?: { provider: IdpProvider; returnOrigin: string }): Promise<boolean> {
+  const r = await resolveIdp(state, res, id, setupTest?.provider);
   if (!r) return true;
   const { p, ep } = r;
   {
-    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq);
+    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq, setupTest ? { returnOrigin: setupTest.returnOrigin } : undefined);
     const u = new URL(ep.authorize);
     u.search = new URLSearchParams({ response_type: 'code', client_id: p.clientId, redirect_uri: callbackUrl(state, req, p.id), scope: ep.scope, state: st, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     res.writeHead(302, { location: u.toString(), 'cache-control': 'no-store', 'set-cookie': `${STATE_COOKIE}=${st}; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=${STATE_TTL_MS / 1000}` });
@@ -612,11 +627,15 @@ async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: 
 }
 
 async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string): Promise<boolean> {
-  const r = await resolveIdp(state, res, id);
-  if (!r) return true;
-  const { p, ep } = r;
   const q = new URL(req.url ?? '/', 'http://x').searchParams;
   const st = q.get('state') ?? '';
+  // #942: a setup test sign-in runs through the pending provider, which is not in the live provider list yet.
+  const testing = Boolean(st) && cookieValue(req, STATE_COOKIE) === st && sessions(state).peekSetupTest(st);
+  const override = testing ? await setupPendingProvider(state, id) : undefined;
+  if (testing && !override) return sendLoginPage(state, res, 400, 'Setup changed while you were signing in. Start the test again from the setup page.'), true;
+  const r = await resolveIdp(state, res, id, override);
+  if (!r) return true;
+  const { p, ep } = r;
   const code = q.get('code') ?? '';
   const pending = st && cookieValue(req, STATE_COOKIE) === st ? verifyOAuthState(state, st, p.id) : undefined;
   const verifier = pending?.verifier;
@@ -645,6 +664,17 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const domain = email.slice(email.indexOf('@') + 1);
   if (p.allowedDomains?.length && !p.allowedDomains.map((d) => d.toLowerCase()).includes(domain)) return sendLoginPage(state, res, 403, 'This email domain may not sign in here.'), true;
 
+  let afterSetup: string | undefined;
+  if (pending?.setupTest) {
+    const out = await finishSetupTest(state, pending.setupTest, email, p);
+    if (!out.ok) {
+      res.writeHead(302, { location: out.location, 'cache-control': 'no-store' });
+      res.end();
+      return true;
+    }
+    afterSetup = out.location;
+  }
+
   const sid = sessions(state).create(email, p.id);
   try {
     await sessions(state).flush();
@@ -652,6 +682,12 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     return json(res, 503, { error: 'session_store_unavailable', message: 'The sign-in could not be saved' }), true;
   }
   ledger(state, 'SIGN_IN', email, p.id);
+  if (afterSetup) {
+    // The first admin is signed in on the login host; the console's own sign-in then completes without a prompt.
+    res.writeHead(302, { location: afterSetup, 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
+    res.end();
+    return true;
+  }
   if (pending?.oauthReq) {
     res.writeHead(302, { location: `/authorize?oauth_req=${encodeURIComponent(pending.oauthReq)}`, 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
     res.end();

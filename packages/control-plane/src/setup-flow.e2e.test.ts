@@ -14,8 +14,9 @@ import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { IdpConfigStore } from './idp-config.js';
-import { ensureAdmin } from './recover.js';
+import { activeHumanAdmins, ensureAdmin } from './recover.js';
 import { SETUP_IDLE_MS, SetupStore, type SetupDoc } from './setup-flow.js';
+import { invalidateSecret } from './app-setup-providers.js';
 
 const CODE = 'ABCDE-FGHJK-MNPQR-STV1X'; // secret-scan:allow (test fixture)
 const NORMAL = 'ABCDEFGHJKMNPQRSTV1X';
@@ -160,8 +161,9 @@ describe('first-run setup state machine (#940)', { concurrency: false }, () => {
     assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
   });
 
-  it('the installer bootstrap and a claim cannot both spend one code', async () => {
-    const { port } = await start({ SETUP_CODE_DIGEST: digest() });
+  it('the #865 bootstrap and a claim cannot both spend one environment token', async () => {
+    const { state, port } = await start({});
+    (state as unknown as { bootstrapToken: unknown }).bootstrapToken = { sha256: sha(NORMAL), expiresAt: iso(Date.now() + 3_600_000) };
     const b = await fetch(`http://127.0.0.1:${port}/api/v1/setup/bootstrap`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: CODE, email: 'owner@example.com' }) });
     assert.equal(b.status, 200);
     assert.equal((await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).status, 409);
@@ -216,5 +218,119 @@ describe('setup: provider and first admin (#941)', { concurrency: false }, () =>
     assert.equal((await put({ provider: { id: 'google', clientId: 'c' }, adminEmail: 'not-an-email' })).status, 400);
     assert.equal((await put({ provider: { id: 'entra', clientId: 'c', tenant: 'common' }, adminEmail: 'a@b.co' })).status, 400);
     assert.equal((await put({ provider: { id: 'google', clientId: 'c', allowedDomains: ['corp.example'] }, adminEmail: 'a@b.co' })).status, 400);
+  });
+});
+
+describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => {
+  const ISSUER = 'https://idp.test';
+  let server: http.Server | undefined;
+  afterEach(() => server?.close());
+  let nextUser: Record<string, unknown> = {};
+  const challenges = new Map<string, string>();
+  let lastTokenForm: URLSearchParams | undefined;
+  const idpFetch = (async (input: string | URL, init?: RequestInit) => {
+    const u = new URL(String(input));
+    const j = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
+    if (u.pathname === '/.well-known/openid-configuration') return j({ authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token`, userinfo_endpoint: `${ISSUER}/userinfo` });
+    if (u.pathname === '/token') {
+      lastTokenForm = new URLSearchParams(String(init?.body));
+      const code = lastTokenForm.get('code')!;
+      const got = createHash('sha256').update(lastTokenForm.get('code_verifier') ?? '').digest('base64url');
+      return challenges.get(code) === got ? j({ access_token: `at-${code}` }) : j({ error: 'invalid_grant' }, 400);
+    }
+    if (u.pathname === '/userinfo') return j(nextUser);
+    return j({ error: 'nope' }, 404);
+  }) as typeof fetch;
+
+  async function boot(secrets: Map<string, string>) {
+    const state = await makeState({});
+    Object.assign(state as object, {
+      providers: [{ name: 'memory', async get(n: string) { return secrets.get(n); }, async put(n: string, v: string) { secrets.set(n, v); } }],
+      loginBaseUrl: 'https://auth.test',
+      publicBaseUrl: 'https://api.test',
+      loginAllowedOrigins: ['https://auth.test', 'https://console.test'],
+      oauthFetch: idpFetch,
+    });
+    server = createFactoryServer(state);
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const a = server.address();
+    if (!a || typeof a === 'string') throw new Error('no port');
+    return { state, port: a.port };
+  }
+
+  /** Browser: setup page asks for a test link, follows it to the IdP and back to the callback. */
+  async function testSignIn(port: number, cookie: string, user: Record<string, unknown>) {
+    nextUser = user;
+    const t = await fetch(`http://127.0.0.1:${port}/api/v1/setup/session/test`, { method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: 'https://console.test' }, body: '{}' });
+    assert.equal(t.status, 200);
+    const startUrl = new URL(((await t.json()) as { startUrl: string }).startUrl);
+    assert.equal(startUrl.origin, 'https://auth.test');
+    const start = await fetch(`http://127.0.0.1:${port}${startUrl.pathname}${startUrl.search}`, { redirect: 'manual' });
+    assert.equal(start.status, 302);
+    const auth = new URL(start.headers.get('location')!);
+    assert.equal(auth.origin + auth.pathname, `${ISSUER}/authorize`);
+    assert.equal(auth.searchParams.get('client_id'), 'setup-client');
+    assert.equal(auth.searchParams.get('redirect_uri'), 'https://auth.test/api/v1/auth/oidc/callback');
+    // The link is single use.
+    assert.equal((await fetch(`http://127.0.0.1:${port}${startUrl.pathname}${startUrl.search}`, { redirect: 'manual' })).status, 400);
+    const code = `code-${Math.random().toString(36).slice(2)}`;
+    challenges.set(code, auth.searchParams.get('code_challenge')!);
+    return fetch(`http://127.0.0.1:${port}/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(auth.searchParams.get('state')!)}`, { headers: { cookie: (start.headers.get('set-cookie') ?? '').split(';')[0] }, redirect: 'manual' });
+  }
+
+  it('a wrong account is reported back; the right one makes the provider live, the admin, and locks setup', async () => {
+    const secrets = new Map([['SETUP_CODE_DIGEST', digest()]]);
+    const { state, port } = await boot(secrets);
+    const claim = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    const cookie = cookieOf(claim.cookie)!;
+    // Before a provider there is nothing to test.
+    assert.equal((await call(port, 'POST', '/api/v1/setup/session/test', { cookie, body: {} })).status, 409);
+    const put = await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie, body: { provider: { id: 'oidc', clientId: 'setup-client', issuer: ISSUER }, clientSecret: 'setup-secret', adminEmail: 'owner@example.com' } }); // secret-scan:allow fixture
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+
+    const wrong = await testSignIn(port, cookie, { email: 'someone@example.com', email_verified: true });
+    assert.equal(wrong.status, 302);
+    assert.equal(wrong.headers.get('location'), 'https://console.test/setup');
+    assert.equal(wrong.headers.get('set-cookie'), null, 'no factory session for a failed test');
+    assert.equal(lastTokenForm?.get('client_secret'), 'setup-secret');
+    const s = await call(port, 'GET', '/api/v1/setup/session', { cookie });
+    assert.match(String((s.body.lastTest as Record<string, unknown>).message), /signed you in as someone@example.com/);
+    assert.equal(state.idpConfig!.configured, false);
+
+    const right = await testSignIn(port, cookie, { email: 'Owner@Example.com', email_verified: true });
+    assert.equal(right.status, 302);
+    assert.equal(right.headers.get('location'), 'https://console.test/');
+    assert.match(right.headers.get('set-cookie') ?? '', /^factory_session=/);
+    assert.deepEqual(state.idpConfig!.get().providers.map((p) => p.id), ['oidc']);
+    assert.equal(state.idpConfig!.get().providers[0]!.clientSecretRef, 'IDP_OIDC_CLIENT_SECRET');
+    assert.equal(activeHumanAdmins(state.grants!).length, 1);
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
+    assert.equal((await call(port, 'GET', '/api/v1/setup/session', { cookie })).status, 401, 'the setup session ends at the lock');
+    assert.ok(state.ledger.query().some((e) => e.action === 'SETUP_LOCKED'));
+
+    // Recovery: a code issued after the lock reopens setup; the new provider joins the existing one.
+    secrets.set('SETUP_CODE_DIGEST', digest({ issueId: 'issue-0002-abcd', issuedAt: iso(Date.now() + 1000) }));
+    invalidateSecret(state, 'SETUP_CODE_DIGEST');
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: true });
+    const rc = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    assert.equal(rc.status, 200);
+    assert.equal(rc.body.recovery, true);
+    const rcookie = cookieOf(rc.cookie)!;
+    assert.equal((await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie: rcookie, body: { provider: { id: 'oidc', clientId: 'setup-client', issuer: ISSUER }, adminEmail: 'second@example.com' } })).status, 200);
+    const rec = await testSignIn(port, rcookie, { email: 'second@example.com', email_verified: true });
+    assert.equal(rec.headers.get('location'), 'https://console.test/');
+    assert.equal(activeHumanAdmins(state.grants!).length, 2, 'recovery adds an admin; nobody is removed');
+    assert.ok(state.ledger.query().some((e) => e.action === 'SETUP_RECOVERED'));
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
+  });
+
+  it('an unverified email never locks setup', async () => {
+    const { state, port } = await boot(new Map([['SETUP_CODE_DIGEST', digest()]]));
+    const cookie = cookieOf((await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).cookie)!;
+    await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie, body: { provider: { id: 'oidc', clientId: 'setup-client', issuer: ISSUER }, clientSecret: 's', adminEmail: 'owner@example.com' } });
+    const r = await testSignIn(port, cookie, { email: 'owner@example.com', email_verified: false });
+    assert.equal(r.status, 403);
+    assert.equal(state.idpConfig!.configured, false);
+    assert.equal((await call(port, 'GET', '/api/v1/setup/state')).body.state, 'verifying');
   });
 });
