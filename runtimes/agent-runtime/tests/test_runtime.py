@@ -31,6 +31,7 @@ class FakeFactory:
         self.requests: list[tuple[str, str, dict | None, str]] = []
         self.headers_received: list[dict[str, str]] = []
         self.mailbox: list[dict] = []
+        self.extra_routes: dict = {}
         self.wake_answer = lambda agent, body: (201, {"runId": f"woken-{agent}", "agentId": agent, "state": "QUEUED"})
         self.dm_answer = lambda body: (200, {"ok": True, "delivered": body.get("surface") or "discord"})
         self.dm_surfaces_answer = lambda: (200, {"surfaces": [{"surface": "discord", "private_dm": True}, {"surface": "console", "private_dm": True}]})
@@ -101,6 +102,8 @@ class FakeFactory:
                     return self._send(200, {"ok": True, "message": None})
                 if path == f"/api/v1/runs/{RUN}/heartbeat":
                     return self._send(200, {"ok": True})
+                if method == "POST" and path in outer.extra_routes:
+                    return self._send(*outer.extra_routes[path](body or {}))
                 if path.startswith(f"/api/v1/runs/{RUN}/wake/") and method == "POST":
                     return self._send(*outer.wake_answer(path.rsplit("/", 1)[1], body))
                 if path == f"/api/v1/runs/{RUN}/dm" and method == "POST":

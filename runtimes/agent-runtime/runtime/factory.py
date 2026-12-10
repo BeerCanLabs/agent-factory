@@ -139,6 +139,11 @@ class Factory:
         )
         return out if isinstance(out, dict) else {}
 
+    def delegated(self, route: str, body: dict) -> dict:
+        """#962: call a delegated operation route (`builder`, `skill-builder`) for this run's verified caller."""
+        out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/{route}", body, timeout=300)
+        return out if isinstance(out, dict) else {"result": out}
+
     def next_message(self, wait_ms: int) -> dict | None:
         got = self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15)
         return (got or {}).get("message")

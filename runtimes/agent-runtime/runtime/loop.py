@@ -24,6 +24,7 @@ from runtime.privacy import PRIVACY_TOOL_NAMES, is_owner_caller, privacy_tools
 from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases, pending_note, relay_tools
 from runtime.skills import DATA_CATEGORIES, Tool, load_skills, log_tool_error, protected_group_refusal, run_tool, tool_offered_in_group
 from runtime.wake import wake_agents_of, wake_tools
+from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
 MAX_ROUNDS = 6
 MAX_USER_CHARS = 20000
@@ -852,10 +853,19 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         and payload.get("factoryKind") != "smoke"
         and is_owner_caller({"caller": caller_of(payload)})
     )
+    # #962: delegated operations act for a verified person; a scheduled, helper, smoke or group turn has none to act for.
+    ops_ok = (
+        not is_pa_group
+        and not is_helper_payload(payload)
+        and not is_scheduled_payload(payload)
+        and payload.get("factoryKind") != "smoke"
+        and str(caller_of(payload).get("actor") or "").startswith("user:")
+    )
     specs = [
         t.spec()
         for t in tools.values()
         if (relay_ok or t.name != RELAY_TOOL_SPEC["name"])
+        and (ops_ok or t.name not in OPS_TOOL_NAMES)
         and (pref_get_ok or t.name != GET_PREFERRED_DM_TOOL_NAME)
         and (pref_set_ok or t.name != SET_PREFERRED_DM_TOOL_NAME)
         and (owner_ok or t.name not in PRIVACY_TOOL_NAMES)
@@ -1136,6 +1146,7 @@ def main(factory: Factory | None = None) -> int:
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
+    relayed += ops_tools(factory, delegated_ops_of(config))
     relayed += preferred_dm_tools(factory, mind.archetype)
     if isinstance(mind, PersonalAssistant):
         relayed += privacy_tools(factory)
@@ -1233,6 +1244,9 @@ def main(factory: Factory | None = None) -> int:
     wakes = getattr(factory, "wakes", None)
     if isinstance(wakes, list) and wakes:
         output["wakes"] = wakes[:50]  # every hand-off this run tried, started or refused, is in the result
+    ops_log = getattr(factory, "ops", None)
+    if isinstance(ops_log, list) and ops_log:
+        output["delegatedOps"] = ops_log[:50]  # #962: every delegated operation this run tried (never its arguments)
     dm_handoffs = getattr(factory, "dm_handoffs", None)
     if isinstance(dm_handoffs, list) and dm_handoffs:
         output["dmHandoffs"] = dm_handoffs[:50]  # #772 AC4: every DM handoff attempt (never DM content) is reported in the run result

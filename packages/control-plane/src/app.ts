@@ -108,6 +108,7 @@ import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
 import { handleAgentMemory } from './agent-memory.js';
 import { handleAgentBundle } from './agent-bundle.js';
+import { decidePendingAction, listPendingActions } from './delegated-actions.js';
 import { handleAgentBuilder } from './agent-builder.js';
 import { handleSkillBuilder } from './skill-builder.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
@@ -5013,6 +5014,24 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
+  // #962: the signed-in person's pending delegated actions with an agent, and their decision on one (console/CLI only).
+  const pendingList = path.match(/^\/api\/v1\/agents\/([^/]+)\/pending-actions$/);
+  if (pendingList && req.method === 'GET') {
+    const principal = await requirePrivilege(req, res, state, 'agents.converse', { agentId: pendingList[1] });
+    if (!principal) return;
+    json(res, 200, { ok: true, pendingActions: listPendingActions(state, pendingList[1], principal.actor) });
+    return;
+  }
+  const pendingDecide = path.match(/^\/api\/v1\/agents\/([^/]+)\/pending-actions\/([^/]+)$/);
+  if (pendingDecide && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'agents.converse', { agentId: pendingDecide[1] });
+    if (!principal) return;
+    const b = (await readJson(req)) as Record<string, unknown>;
+    const out = decidePendingAction(state, pendingDecide[1], pendingDecide[2], b?.decision, principal);
+    json(res, out.status, out.body);
+    return;
+  }
+
   const killMatch = path.match(/^\/api\/v1\/agents\/([^/]+)\/(pause|resume|isolate)$/);
   if (killMatch && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, killMatch[2] === 'pause' ? 'agents.pause' : killMatch[2] === 'resume' ? 'agents.resume' : 'agents.isolate', { agentId: killMatch[1] });
@@ -7484,6 +7503,11 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // #319: a wake allow-list is per agent only; a global/default policy may not carry one.
     if (checked.policy.wakeAgents !== undefined) {
       json(res, 400, { error: 'wakeAgents are set per agent, never in the global policy' });
+      return;
+    }
+    // #962: delegated operations are per agent only.
+    if (checked.policy.delegatedOps !== undefined) {
+      json(res, 400, { error: 'delegatedOps are set per agent, never in the global policy' });
       return;
     }
     // GAP-255: deployment settings are per agent only.
