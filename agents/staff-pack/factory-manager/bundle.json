@@ -1,0 +1,40 @@
+{
+  "format": "agent-factory.bundle/1",
+  "agent": {
+    "id": "factory-manager",
+    "name": "Factory Manager",
+    "role": "Front desk: how-to help and factory actions for the signed-in person"
+  },
+  "origin": "configuration",
+  "settings": {
+    "memory": {
+      "archetype": "personal-assistant"
+    },
+    "runtime": {
+      "backgroundTasks": {
+        "enabled": false
+      },
+      "excludeTools": [
+        "get_preferred_dm",
+        "handoff_protected_to_dm",
+        "list_privacy_settings",
+        "propose_privileged_sharing",
+        "propose_unprotect_source",
+        "protect_source",
+        "relay_message_to_owner",
+        "revoke_privileged_sharing",
+        "set_preferred_dm"
+      ]
+    }
+  },
+  "skills": [],
+  "policy": {
+    "routes": [
+      "models"
+    ],
+    "budgetUsd": {
+      "perDay": 2,
+      "perMonth": 20
+    }
+  }
+}
