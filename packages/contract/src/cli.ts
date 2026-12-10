@@ -29,6 +29,9 @@ function walkCartridges(root: string, depth = 0): string[] {
     throw new Error(`path not found: ${root}`);
   }
   if (isCartridgeDir(root)) return [root];
+  // A staff pack (agents/staff-pack, #964) holds configuration bundles, not cartridges; the control plane's
+  // loadStaffPack checks them with the import's own rules (packages/control-plane/test/staff-pack.test.ts).
+  if (existsSync(join(root, 'pack.json'))) return [];
   if (depth > 3 || !statSync(root).isDirectory()) return [];
   return readdirSync(root).flatMap((name) => {
     if (name.startsWith('.')) return [];
