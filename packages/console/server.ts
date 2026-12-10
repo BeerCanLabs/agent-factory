@@ -456,8 +456,9 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   // is the credential, checked by the control plane); the welcome page is served while setup is not locked.
   let setupStateCache: { at: number; value?: { state: string; recoveryOpen: boolean } } | undefined;
   /**
-   * The control plane's setup state, cached 5 s. `undefined` means it did not answer (network error or 5xx); a 404
-   * (a control plane from before #940) reads as locked, so an older factory never shows the welcome page.
+   * The control plane's setup state, cached 5 s. `undefined` means it did not answer (network error or 5xx). Any other
+   * answer without a state (a 404 from a control plane before #940) reads as locked, so an older factory never shows the
+   * welcome page.
    */
   async function setupState(): Promise<{ state: string; recoveryOpen: boolean } | undefined> {
     const now = clock();
@@ -465,9 +466,9 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     let value: { state: string; recoveryOpen: boolean } | undefined;
     try {
       const r = await fetch(new URL('/api/v1/setup/state', cp), { headers: { accept: 'application/json' } });
-      if (r.status === 404) value = { state: 'locked', recoveryOpen: false };
-      const body = r.ok ? ((await r.json()) as { state?: unknown; recoveryOpen?: unknown }) : undefined;
+      const body = r.ok ? ((await r.json().catch(() => undefined)) as { state?: unknown; recoveryOpen?: unknown } | undefined) : undefined;
       if (body && typeof body.state === 'string') value = { state: body.state, recoveryOpen: body.recoveryOpen === true };
+      else if (r.status < 500) value = { state: 'locked', recoveryOpen: false };
     } catch {
       value = undefined;
     }
