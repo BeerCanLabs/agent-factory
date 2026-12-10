@@ -17,7 +17,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from '../src/app.js';
 import { delegatedOpsOf } from '../src/agent-creation.js';
-import { riskyOpsFor } from '../src/delegated-actions.js';
+import { riskyOpsFor, summarize } from '../src/delegated-actions.js';
 import { loadSkills } from '../src/skills.js';
 import { SystemsStore } from '../src/systems.js';
 
@@ -110,6 +110,12 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.deepEqual(delegatedOpsOf(state, 'agent-builder'), ['agents.build']);
     assert.deepEqual(delegatedOpsOf(state, 'skill-builder'), ['skills.build']);
     assert.deepEqual(delegatedOpsOf(state, AGENT), []);
+  });
+
+  it('a confirm card says what will happen', () => {
+    assert.equal(summarize('register_package', { files: { 'skill.yaml': 'spec: 1\nid: csv-fold\nversion: 1.2.0\ndescription: Fold CSV rows into JSON\n' } }), 'Register skill package csv-fold@1.2.0 (Fold CSV rows into JSON) for your own use');
+    assert.equal(summarize('attach_skill', { agentId: 'nova', skillId: 'csv-fold', version: '1.2.0' }), 'Attach skill csv-fold@1.2.0 to agent nova');
+    assert.match(summarize('publish', { spec: { id: 'nova', name: 'Nova', skills: [{ id: 'a' }] } }), /Create agent "nova" \(Nova\) and request 1 skill adoption/);
   });
 
   it('an agent without the set is refused on both routes', async () => {

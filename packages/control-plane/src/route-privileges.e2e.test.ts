@@ -149,6 +149,8 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/runs/nope/cancel', privilege: 'runs.cancel', role: 'operator', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/conversation', privilege: 'agents.converse', role: 'operator', body: {} },
   { method: 'GET', path: '/api/v1/agents/nope/replies', privilege: 'agents.converse', role: 'operator' },
+  { method: 'GET', path: '/api/v1/agents/nope/pending-actions', privilege: 'agents.converse', role: 'operator' },
+  { method: 'POST', path: '/api/v1/agents/nope/pending-actions/pa_nope', privilege: 'agents.converse', role: 'operator', body: { decision: 'confirm' } },
   { method: 'POST', path: '/api/v1/agents/nope/conversation-requests', privilege: 'agents.converse', role: 'operator', body: {} },
   { method: 'POST', path: '/mcp/agents/castle', privilege: 'agents.converse', role: 'operator', body: { jsonrpc: '2.0', id: 1, method: 'ping' } },
   { method: 'POST', path: '/api/v1/agents/nope/conversation-requests', privilege: 'conversations.read-others', role: 'admin', firstRole: 'operator', body: { op: 'list', subject: 'cloudflare:someone@example.com' } },

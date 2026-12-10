@@ -114,13 +114,19 @@ export function summarize(op: string, body: Record<string, unknown>): string {
     return `Create agent "${str(spec.id) || '?'}"${str(spec.name) ? ` (${str(spec.name)})` : ''}${skills ? ` and request ${skills} skill adoption(s)` : ''}`;
   }
   if (op === 'register_package') {
-    const files = body.files && typeof body.files === 'object' ? Object.keys(body.files as object).length : 0;
-    return `Register a skill package${files ? ` of ${files} file(s)` : ''} for your own use`;
+    const files = body.files && typeof body.files === 'object' ? (body.files as Record<string, unknown>) : {};
+    const yaml = typeof files['skill.yaml'] === 'string' ? (files['skill.yaml'] as string) : '';
+    const field = (k: string) => yaml.match(new RegExp(`^${k}:\\s*["']?([^"'\\n]+)`, 'm'))?.[1]?.trim();
+    const id = field('id');
+    const what = id ? ` ${id}${field('version') ? `@${field('version')}` : ''}${field('description') ? ` (${field('description')!.slice(0, 120)})` : ''}` : '';
+    return `Register skill package${what} for your own use`;
   }
   if (op === 'attach_skill') return `Attach skill ${str(body.skillId) || '?'}@${str(body.version) || '?'} to agent ${str(body.agentId) || '?'}`;
   if (op === 'propose_system') return `Propose external system ${str(body.domain) || str(body.url) || str(body.name) || '?'} for admin approval`;
   return `Run ${op}`;
 }
+
+const LEGACY_IDS: Record<DelegatedOpSet, string> = { 'agents.build': 'agent-builder', 'skills.build': 'skill-builder' };
 
 /** True when the agent holds the set through its own policy (not only as the legacy built-in id). */
 function policyGranted(state: FactoryState, agentId: string, set: DelegatedOpSet): boolean {
@@ -141,7 +147,13 @@ export function confirmationGate(
   caller: Principal,
   res: http.ServerResponse,
 ): boolean {
-  if (!policyGranted(state, run.agentId, set)) return true; // legacy built-in builder: unchanged flow
+  if (!policyGranted(state, run.agentId, set)) {
+    // The legacy built-in builder holding the set only by its id keeps its flow; no other agent reaches here without a
+    // grant (the route checks delegatedOpsOf first), and if one did it is refused rather than let through.
+    if (LEGACY_IDS[set] === run.agentId) return true;
+    json(res, 403, { error: 'forbidden', message: `this agent is not delegated ${set}` });
+    return false;
+  }
   if (!riskyOpsFor(state, run.agentId).has(`${set}:${op}`)) {
     // An ordinary change runs at once; it is still ledgered as the agent on behalf of the person.
     state.ledger.append({
