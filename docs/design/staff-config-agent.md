@@ -17,6 +17,25 @@ This note is research and design only. No code changes ride with it.
 - Slice 7 (prod migration) runs only on Dale's separate go, never between 3:30 and 4:30 AM EST. Slice 8 must not break
   prod rows still running old staff images; if it would, it merges only after slice 7.
 
+## Interaction design (Dale, 2026-12-09 9:43 PM MST, final)
+
+1. **One chat popup** in the web console, on every page and aware of the current page. Factory Manager answers there,
+   and the CLI (`factory`) is the second surface. When the person wants to build an agent or a skill, Factory Manager
+   **hands the conversation off** to Agent Builder or Skill Builder inside the same popup (and the same CLI session), so
+   the person never has to know there are three agents. The builder hands back when it is done.
+2. **Confirmation by risk.** Reads and ordinary changes run without asking. Only **risky** changes show a confirm card
+   in the chat first: publish; delete, purge or retire; anything that adds spend or raises a budget; anything that grants
+   access (skills, routes, secrets, roles, sign-in providers). Changes that loosen access still go to **Approvals**.
+   Every action runs with the person's own privileges and is ledgered as the agent on behalf of the person. Which
+   operations are risky is an **admin-editable policy** (`riskyOps`), not a hard-coded list.
+
+Behaviors:
+
+- **Factory Manager:** how-to help from the factory docs, and performs factory actions for the person.
+- **Agent Builder:** a natural-language interview, then draft, test-chat and publish a configuration agent.
+- **Skill Builder:** takes a plain description, searches the catalog first, then builds and tests the skill, registers
+  it, and grants it to the person's agent.
+
 This is generic: every adopter's factory gets the same staff. Nothing here names one company, domain or install.
 
 ## Recommendation
@@ -108,8 +127,20 @@ policy grants the set". Everything else stays: the verified human caller is requ
 callers are refused), the Bouncer authorizes each operation as that person, every call is ledgered under them, and the
 agent holds no standing power. A person without `agents.create` gets the same refusal as in the console.
 
-What changes in the runtime: for each granted set, offer its operations as model tools, and give skills a
-`context["ops"].call(set, op, body)` helper so a skill never needs a socket. Same pattern as `wake_agent`, which is
+**Confirmation and risk (built in #971).** An operation runs with the person's privileges. Reads and ordinary changes
+run at once and are ledgered `DELEGATED_ACTION_RUN` (actor `agent:<id>`, `onBehalfOf` the person). A risky operation
+answers `202 confirmation_required` with a pending-action card `{id, op, summary, expiresAt}`. The person confirms or
+declines it with their own session on `POST /api/v1/agents/:id/pending-actions/:actionId` (list:
+`GET /api/v1/agents/:id/pending-actions`; console and CLI only, and only that person can decide). The agent then repeats
+the identical call with `confirmationId` and it runs once. Risk is policy: the global policy's `riskyOps`, which an admin
+edits (the default list until then is publish, delete/purge/retire, spend and budget raises, and grants of skills,
+routes, secrets, roles and sign-in providers), plus any keys an agent's own policy adds. An agent can only add. Keys are
+`<set>:<op>` or a route operationId, so Factory Manager's API actions use the same list. Loosening stays in Approvals
+inside the operation (skill adoption requests on publish, system proposals). Pending actions are in memory (30 minutes);
+a restart drops them and the agent asks again.
+
+What changes in the runtime: for each granted set, offer its operations as model tools (the skill helper
+`context["ops"]` is deferred; no staff skill needs it). Same pattern as `wake_agent`, which is
 offered only when the policy names targets and is refused by the factory otherwise. The legacy agent-id check stays for
 one release so a not-yet-converted cartridge keeps working.
 
@@ -130,9 +161,9 @@ guidance (`json-csv`, `openapi-vendor`), the model produces the files, and the f
 
 | Staff | Soul | Tools | Skills | Memory | Notes |
 | --- | --- | --- | --- | --- | --- |
-| Factory Manager | today's soul and rules | client tools from the CLI (G1) | none | personal-assistant (per-person) | `warmDownSeconds` 900, background off (G3), models route, small budget |
-| Agent Builder | interview guidance rewritten from the command list (catalog, id, name, archetype, soul, skills, roles, validate, publish) | `agents.build` ops (G2) | none | personal-assistant | Now spends a few model calls per turn; the factory's validation is unchanged, so the model cannot publish what the factory would refuse |
-| Skill Builder | today's seven-step soul | `skills.build` ops (G2, G4) | none | personal-assistant | needs the `skill-docs` route for discovery, as today |
+| Factory Manager | how-to help from the factory docs plus factory actions for the person; page-aware; hands off to the builders | client tools from the CLI and console (G1); factory actions as the person with risk-based confirm cards; conversation handoff (5c) | none | personal-assistant (per-person) | `warmDownSeconds` 900, background off (G3), models route, small budget |
+| Agent Builder | interview, then draft, test-chat and publish a configuration agent; hands back when done | `agents.build` ops (G2); handoff | none | personal-assistant | Spends a few model calls per turn (approved). Publish shows a confirm card; the factory's validation is unchanged |
+| Skill Builder | plain description, catalog search first, then build, test, register and grant to the person's agent | `skills.build` ops (G2, G4); handoff | none | personal-assistant | Granting the skill (attach) shows a confirm card; needs the `skill-docs` route for discovery, as today |
 
 None adopts a skill, so none needs a per-agent image: all three run directly on the pinned runtime image
 (`pin.image`). The structured JSON form agent-builder advertises (`{"op":"validate",...}`) is the same operations
@@ -251,13 +282,15 @@ Sizes: S is up to half a day, M is one to two days, L is three to five. They are
 | 2 | **Config pass-through and warm-window hardening (G3, F).** `backgroundTasks` and `tools.exclude` reach the runtime; the runtime's stay-warm window counts from arrival with a safety margin. | S | none |
 | 3 | **Delegated operations (G2).** `delegatedOps` policy field and API; the two run-scoped endpoints check the policy instead of an agent id (legacy id accepted for one release); runtime tools plus `context["ops"]`; ledger and Bouncer tests including refusal for cron, smoke and system callers and for a person without the privilege. | M | none |
 | 4 | **File-map skill packages (G4).** `files` accepted by validate and register with the same limits and checks; tests for oversize, bad paths and binaries. | S | none |
-| 5 | **Staff pack definitions.** Three bundles (souls rewritten for model-driven builder and skill-builder, memory, policy templates), a test that each imports, passes validation and has no code, and an agent-level test per soul against a fake model. No deletions yet. | M | 1, 2, 3, 4 |
-| 6 | **Install seeding, AWS and GCP.** The installer creates and (when a model route is healthy) deploys the pack on both clouds behind a setting; rehearsal on the AWS rehearsal and on a GCP install: `factory` answers and runs a read tool, builder publishes a test agent, skill-builder registers a trivial skill. Closes #950 as obsolete. | M | 5 |
+| 5 | **Staff pack definitions.** Three bundles (souls for the behaviors above, memory, policy templates with `delegatedOps` and handoff targets), a test that each imports, passes validation and has no code, and an agent-level test per soul against a fake model. No deletions yet. | M | 1, 2, 3, 4 |
+| 5b | **Console chat popup.** One popup on every console page. Each turn carries the current page (route and the entity in view) as client context; Factory Manager answers. The popup renders confirm cards from `confirmation_required` replies and the pending-actions API (confirm and decline with the person's session), handoff banners ("Agent Builder is helping"), and the hand-back. The CLI gets the same: handoff in a `factory` session and `factory confirm <id>` or an inline prompt. | M | 3, 5, 5c |
+| 5c | **Conversation handoff (generic).** An agent hands the live conversation to another agent and back. It uses an admin-set `handoffAgents` allow-list on the agent's policy (like `wakeAgents`) and a runtime tool `handoff_conversation {agent, summary}`. The control plane records which agent holds the conversation (per person and surface), routes the next turns there with the summary and the page context, and ledgers each handoff. The target can hand back. Refused for scheduled, helper and system turns and for agents off the list. Works for any agents, not only staff. | M | 1 |
+| 6 | **Install seeding, AWS and GCP.** The installer creates and (when a model route is healthy) deploys the pack on both clouds behind a setting; rehearsal on the AWS rehearsal and on a GCP install: `factory` answers and runs a read tool, builder publishes a test agent, skill-builder registers a trivial skill. Closes #950 as obsolete. | M | 5 (5b and 5c for the full experience) |
 | 7 | **Prod migration (needs Dale's go).** Convert factory-manager and agent-builder in place, purge personal-trainer, verify with a live `factory` session. Runbook in `docs/runbooks`. | S | 6, Dale |
 | 8 | **Removal and docs.** Delete `agents/staff`, the python-staff image, AWS staff branch, CI steps and personal-trainer wiring; rewrite the CL2 conformance check; update README, KPF, SPEC, CLI, CREATING_AGENTS, agents/README; Design Authority amendments and gap rows. | M | 7 |
 | 9 | ~~Personas~~: not planned (Dale chose the staff pack). | - | - |
 
-Slices 1 to 4 are independent and can run in parallel. Total without slice 9: about 8 to 10 agent days; about a week of
+Slices 1 to 4 are independent and can run in parallel. 5b and 5c were added for the final interaction design. Total without slice 9: about 8 to 10 agent days; about a week of
 calendar time with parallel work. Slice 7 waits on Dale and a clean rehearsal; Dale also signs off on the rehearsal
 before any teardown.
 
