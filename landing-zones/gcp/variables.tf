@@ -78,6 +78,22 @@ variable "console_hostname" {
   default     = ""
 }
 
+variable "enable_overworld" {
+  description = "Opt-in (mirrors AWS): install the console's Overworld head. Off by default; the console shows only installed heads."
+  type        = bool
+  default     = false
+}
+
+variable "environment_label" {
+  description = "Badge the console header shows (max 32 characters). Empty: \"GCP <ENVIRONMENT>\" from var.environment."
+  type        = string
+  default     = ""
+  validation {
+    condition     = length(var.environment_label) <= 32
+    error_message = "environment_label must be at most 32 characters."
+  }
+}
+
 variable "enable_console" {
   description = "Opt-in (mirrors AWS enable_garrison): serve the console head at console_hostname. Off by default; the installer turns it on when the adopter keeps a console hostname."
   type        = bool

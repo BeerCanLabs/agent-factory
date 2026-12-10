@@ -19,7 +19,16 @@ import {
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
-import { FACTORY_HEADS, resolveActiveHead, type FactoryHeadId, type FactoryHeadItem } from './head-switcher.js';
+import {
+  CONSOLE_CONFIG_PATH,
+  DEFAULT_CONSOLE_CONFIG,
+  installedHeads,
+  parseConsoleConfig,
+  resolveActiveHead,
+  type ConsoleConfig,
+  type FactoryHeadId,
+  type FactoryHeadItem,
+} from './head-switcher.js';
 import { isOverworldShortcut, LENS_OVERWORLD_PATH } from '../lens/return-to.js';
 
 interface HeaderProps {
@@ -28,7 +37,28 @@ interface HeaderProps {
   updateCount?: number;
   onOpenUpdates?: () => void;
   activeHead?: FactoryHeadId;
+  /** Overrides the installed heads from `/console-config.json` (tests, embedding). */
   heads?: readonly FactoryHeadItem[];
+  /** Overrides the environment badge from `/console-config.json`. Null hides it. */
+  environmentLabel?: string | null;
+}
+
+/** Reads what this deployment installed (heads, environment badge) once per page load. */
+function useConsoleConfig(): ConsoleConfig {
+  const [config, setConfig] = useState<ConsoleConfig>(DEFAULT_CONSOLE_CONFIG);
+  useEffect(() => {
+    let live = true;
+    fetch(CONSOLE_CONFIG_PATH, { credentials: 'same-origin', headers: { accept: 'application/json' } })
+      .then((r) => (r.ok ? r.json() : undefined))
+      .then((body) => {
+        if (live && body !== undefined) setConfig(parseConsoleConfig(body));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
+  return config;
 }
 
 function headIcon(id: FactoryHeadId): React.ReactNode {
@@ -52,15 +82,21 @@ export const Header: React.FC<HeaderProps> = ({
   updateCount,
   onOpenUpdates,
   activeHead,
-  heads = FACTORY_HEADS,
+  heads: headsOverride,
+  environmentLabel: labelOverride,
 }) => {
   const { user, activeRole, setActiveRole } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
   const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>('verified');
   const currentHead = activeHead ?? resolveActiveHead(typeof window !== 'undefined' ? window.location.pathname : '/');
+  const config = useConsoleConfig();
+  const heads = headsOverride ?? installedHeads(config);
+  const environmentLabel = labelOverride !== undefined ? labelOverride : config.environmentLabel;
+  const overworldInstalled = heads.some((h) => h.id === 'overworld');
 
   useEffect(() => {
+    if (!overworldInstalled) return;
     const onKey = (event: KeyboardEvent) => {
       if (!isOverworldShortcut(event)) return;
       const path = window.location.pathname;
@@ -70,7 +106,7 @@ export const Header: React.FC<HeaderProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [overworldInstalled]);
 
   const handleVerifyWorm = async () => {
     setVerifyingWorm(true);
@@ -98,9 +134,14 @@ export const Header: React.FC<HeaderProps> = ({
         <div>
           <div className="flex items-center space-x-2">
             <h1 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">Agent Factory</h1>
-            <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/60">
-              AWS PROD
-            </span>
+            {environmentLabel && (
+              <span
+                data-testid="environment-label"
+                className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-800/60"
+              >
+                {environmentLabel}
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
         </div>

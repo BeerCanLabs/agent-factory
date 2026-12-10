@@ -88,13 +88,13 @@ describe('#625 Console views, Garrison 3D head, and shared Lens session', () => 
     const threeD = FACTORY_HEADS.filter((head) => head.label.includes('3D'));
     assert.deepEqual(threeD.map((head) => ({ id: head.id, href: head.href })), [{ id: 'garrison', href: '/garrison/' }]);
     assert.equal(FACTORY_HEADS.find((head) => head.id === 'overworld')?.href, '/lens/overworld');
-    const html = renderToStaticMarkup(<Header onRefresh={noop} isRefreshing={false} activeHead="overworld" />);
+    const html = renderToStaticMarkup(<Header onRefresh={noop} isRefreshing={false} activeHead="overworld" heads={FACTORY_HEADS} />);
     assert.match(html, /<a href="\/garrison\/"[^>]*>[\s\S]*Garrison \(3D\)[\s\S]*<\/a>/);
     assert.match(html, /href="\/lens\/overworld" aria-current="page"/);
     assert.doesNotMatch(html, /href="\/login"/);
     const lens = renderToStaticMarkup(<OverworldLens />);
     assert.match(lens, /aria-label="Overworld"/);
-    assert.match(lens, /href="\/garrison\/"/);
+    // The lens header lists installed heads from /console-config.json; a static render shows the console only.
     assert.match(lens, /href="\/"/);
     assert.doesNotMatch(lens, /href="\/login"/);
   });
@@ -192,6 +192,7 @@ describe('#625 signed-in Lens switch still serves Garrison, including City2DMap,
     const cpPort = await listen(cp);
     const garrisonPort = await listen(garrison);
     shell = createConsoleServer({
+      overworld: true,
       controlPlaneUrl: `http://127.0.0.1:${cpPort}`,
       garrisonUrl: `http://127.0.0.1:${garrisonPort}`,
       clientDir,

@@ -8,7 +8,10 @@ process.env.FACTORY_TOKEN = 'console-must-never-send-this'; // secret-scan:allow
 const {
   createConsoleServer,
   createConsoleProbeServer,
+  consoleConfigBody,
+  overworldEnabled,
   presentsCredential,
+  resolveEnvironmentLabel,
   providerLabel,
   resolveGarrisonUpstream,
   rewriteGarrisonHtml,
@@ -528,7 +531,7 @@ describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       res.end('<p>login</p>');
     });
-    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
+    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}`, overworld: true });
     const port = await listen(server);
     try {
       const nav = await fetch(`http://127.0.0.1:${port}/lens/overworld?hold=HLD-409`, { redirect: 'manual', headers: { accept: 'text/html' } });
@@ -580,6 +583,7 @@ describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
       res.end('<html><head></head><body>garrison</body></html>');
     });
     const server = createConsoleServer({
+      overworld: true,
       controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}`,
       garrisonUrl: `http://127.0.0.1:${await listen(garrison)}`,
     });
@@ -612,6 +616,48 @@ describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
       server.close();
       cp.close();
       garrison.close();
+    }
+  });
+});
+
+describe('installed heads and environment label (/console-config.json)', () => {
+  it('reads the label and the Overworld switch from the environment', () => {
+    assert.equal(resolveEnvironmentLabel({}), undefined);
+    assert.equal(resolveEnvironmentLabel({ FACTORY_ENVIRONMENT_LABEL: '  ' }), undefined);
+    assert.equal(resolveEnvironmentLabel({ FACTORY_ENVIRONMENT_LABEL: ' AWS Rehearsal ' }), 'AWS Rehearsal');
+    assert.equal(resolveEnvironmentLabel({ FACTORY_ENVIRONMENT_LABEL: 'x'.repeat(50) })?.length, 32);
+    assert.equal(overworldEnabled({}), false);
+    assert.equal(overworldEnabled({ FACTORY_CONSOLE_OVERWORLD: 'on' }), true);
+    assert.equal(overworldEnabled({ FACTORY_CONSOLE_OVERWORLD: 'off' }), false);
+    assert.deepEqual(consoleConfigBody({ garrison: false, overworld: false }), { environmentLabel: null, heads: ['console'] });
+    assert.deepEqual(consoleConfigBody({ environmentLabel: 'PROD', garrison: true, overworld: true }), { environmentLabel: 'PROD', heads: ['console', 'garrison', 'overworld'] });
+  });
+
+  it('reports only installed heads to a verified caller, and 404s /lens/overworld when Overworld is not installed', async () => {
+    const cp = http.createServer((req, res) => {
+      const ok = String(req.headers.cookie ?? '').includes('factory_session=g');
+      res.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(ok ? { actor: 'user:dale' } : { error: 'unauthorized' }));
+    });
+    const cpPort = await listen(cp);
+    const bare = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${cpPort}`, environmentLabel: 'AWS Rehearsal' });
+    const full = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${cpPort}`, garrisonUrl: 'http://127.0.0.1:9', overworld: true });
+    const bp = await listen(bare);
+    const fp = await listen(full);
+    try {
+      const anon = await fetch(`http://127.0.0.1:${bp}/console-config.json`, { redirect: 'manual' });
+      assert.equal(anon.status, 401);
+      const cfg = await fetch(`http://127.0.0.1:${bp}/console-config.json`, { headers: { cookie: 'factory_session=g' } });
+      assert.equal(cfg.status, 200);
+      assert.deepEqual(await cfg.json(), { environmentLabel: 'AWS Rehearsal', heads: ['console'] });
+      const ow = await fetch(`http://127.0.0.1:${bp}/lens/overworld`, { headers: { cookie: 'factory_session=g', accept: 'text/html' }, redirect: 'manual' });
+      assert.equal(ow.status, 404);
+      const fullCfg = await fetch(`http://127.0.0.1:${fp}/console-config.json`, { headers: { cookie: 'factory_session=g' } });
+      assert.deepEqual(await fullCfg.json(), { environmentLabel: null, heads: ['console', 'garrison', 'overworld'] });
+    } finally {
+      bare.close();
+      full.close();
+      cp.close();
     }
   });
 });
