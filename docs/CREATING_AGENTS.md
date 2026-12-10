@@ -136,6 +136,7 @@ Content-Type: application/json
     ```
     If an explicit version is specified for a skill that is also a default skill, the explicit version takes precedence ("custom version wins").
   - **Opting Out:** Callers can exclude specific default skills via `"excludeDefaultSkills": ["skill-id"]` or opt out of all defaults via `"includeDefaultSkills": false`. (Bundle imports `POST /api/v1/agents/import` automatically pass `includeDefaultSkills: false` to ensure exact reproduction).
+- **Runtime Settings (`runtime`, #961):** `POST /api/v1/agents`, `PUT /api/v1/agents/:id/settings` and bundles accept an optional `runtime` section that only narrows what the shared runtime offers: `backgroundTasks` (`enabled`, `maxConcurrent` 1–4, `maxQueued` 0–8) and `excludeTools` (runtime tool names the agent must not offer, for example `get_preferred_dm`). It grants nothing. `null` removes it.
 - **Role Skill Ceiling (`CF2`):** On initial creation via `POST /api/v1/agents`, `roles` may reference any adopted skills (both explicitly supplied skills and automatically seeded default skills). Any role referencing an unadopted skill is rejected with `HTTP 422 unknown_skill`. Additional skills can be adopted post-creation via `POST /api/v1/agents/:id/skills`, and role mappings updated via `PUT /api/v1/agents/:id/settings`:
   ```http
   POST /api/v1/agents/research-assistant/skills

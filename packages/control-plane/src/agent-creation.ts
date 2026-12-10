@@ -184,6 +184,9 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     // #552: the owner's standing facts ride with the soul, so they never depend on what the agent's memory still holds.
     ...(Array.isArray(current.agent.facts) && current.agent.facts.length ? { facts: current.agent.facts } : {}),
     ...(Array.isArray(current.agent.roles) && current.agent.roles.length ? { roles: current.agent.roles } : {}),
+    // #961: narrowing-only runtime settings (background tasks, runtime tools the agent must not offer).
+    ...(current.agent.runtime?.backgroundTasks ? { backgroundTasks: current.agent.runtime.backgroundTasks } : {}),
+    ...(current.agent.runtime?.excludeTools?.length ? { excludeTools: current.agent.runtime.excludeTools } : {}),
     // The agents this agent may wake on its own policy (never the global one): the runtime offers `wake_agent` only when
     // this is non-empty, and the wake route still refuses any other target.
     ...(wakeAgents.length ? { wakeAgents } : {}),
@@ -667,6 +670,8 @@ export type NewConfiguredAgent = {
   soul?: unknown;
   roles?: unknown;
   memory?: unknown;
+  /** #961: narrowing-only runtime settings (background tasks, excluded runtime tools). */
+  runtime?: unknown;
   skills?: unknown;
   includeDefaultSkills?: unknown;
   excludeDefaultSkills?: unknown;
@@ -706,7 +711,7 @@ export async function createFromConfiguration(
   const name = typeof spec.name === 'string' && spec.name.trim() ? spec.name.trim().slice(0, 120) : id;
   const role = typeof spec.role === 'string' && spec.role.trim() ? spec.role.trim().slice(0, 120) : 'Agent';
 
-  const given: Record<string, unknown> = { soul: spec.soul, roles: spec.roles, memory: spec.memory };
+  const given: Record<string, unknown> = { soul: spec.soul, roles: spec.roles, memory: spec.memory, runtime: spec.runtime };
   const settings = applySettingsChange(undefined, Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)));
   if (!settings.ok) return { status: 400, body: { error: 'invalid_settings', message: settings.error } };
   if (!settings.settings.memory?.archetype) return { status: 422, body: { error: 'archetype_required', message: 'memory.archetype is required: purpose-built, personal-assistant or team-member (AM1)' } };
@@ -967,6 +972,7 @@ export async function handleAgentCreation(state: FactoryState, req: http.Incomin
     soul: body.soul,
     roles: body.roles,
     memory: body.memory,
+    runtime: body.runtime,
     skills: body.skills,
     includeDefaultSkills: body.includeDefaultSkills,
     excludeDefaultSkills: body.excludeDefaultSkills,
