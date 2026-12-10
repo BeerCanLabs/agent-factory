@@ -14,6 +14,7 @@ COPY --from=builder /app/packages/console/dist ./packages/console/dist
 COPY packages/console/server.ts ./packages/console/server.ts
 COPY packages/console/src/lens/return-to.ts ./packages/console/src/lens/return-to.ts
 COPY packages/console/src/bff.ts ./packages/console/src/bff.ts
+COPY packages/console/src/setup/setup-page.ts ./packages/console/src/setup/setup-page.ts
 
 WORKDIR /app/packages/console
 ENV PORT=3000
