@@ -126,6 +126,7 @@ describe('first-admin setup with a one-time bootstrap token (#865)', { concurren
     for (let i = 0; i < BOOTSTRAP_MAX_FAILURES; i++) assert.equal((await post(port, { token: `wrong-${i}`, email: 'x@example.com' })).status, 403);
     const locked = await post(port, { token: TOKEN, email: 'x@example.com' });
     assert.equal(locked.status, 429);
+    assert.match(String(locked.body.message), /factory setup reissue/, 'the lockout points at reissuing the code');
     assert.equal(activeHumanAdmins(state.grants!).length, 0);
   });
 

@@ -65,7 +65,7 @@ export async function handleBootstrapRoute(state: FactoryState, req: http.Incomi
   const t = now();
   if (tooManyFailures(state, t)) {
     res.setHeader('retry-after', String(Math.ceil(BOOTSTRAP_FAILURE_WINDOW_MS / 1000)));
-    json(res, 429, { error: 'bootstrap_locked', message: 'Too many invalid attempts. Wait 15 minutes and try again.' });
+    json(res, 429, { error: 'bootstrap_locked', message: 'Too many invalid attempts. Wait 15 minutes and try again, or issue a new code: factory setup reissue --deployment <id>' });
     return true;
   }
   let body: Record<string, unknown>;
