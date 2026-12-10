@@ -386,6 +386,14 @@ resource "google_cloud_run_v2_service" "console" {
         name  = "FACTORY_INTERNAL_URL"
         value = google_cloud_run_v2_service.control_plane[0].uri
       }
+      env {
+        name  = "FACTORY_ENVIRONMENT_LABEL"
+        value = var.environment_label != "" ? var.environment_label : upper("gcp ${var.environment}")
+      }
+      env {
+        name  = "FACTORY_CONSOLE_OVERWORLD"
+        value = var.enable_overworld ? "on" : "off"
+      }
     }
   }
 }

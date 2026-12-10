@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { FACTORY_HEADS, resolveActiveHead } from './head-switcher.js';
+import { DEFAULT_CONSOLE_CONFIG, FACTORY_HEADS, installedHeads, parseConsoleConfig, resolveActiveHead } from './head-switcher.js';
 
 describe('head-switcher registry', () => {
   it('registers Console, Garrison (3D), and Overworld (/lens/overworld) as first-party heads', () => {
@@ -27,5 +27,22 @@ describe('head-switcher registry', () => {
     assert.equal(resolveActiveHead('/overworld/'), 'overworld');
     assert.equal(resolveActiveHead('/chat/'), 'chat');
     assert.equal(resolveActiveHead('/connect/'), 'connect');
+  });
+
+  it('lists only installed heads: console always, Garrison and Overworld only when the deployment reports them', () => {
+    assert.deepEqual(installedHeads(DEFAULT_CONSOLE_CONFIG).map((h) => h.id), ['console']);
+    assert.deepEqual(installedHeads(parseConsoleConfig({ heads: ['overworld'] })).map((h) => h.id), ['console', 'overworld']);
+    assert.deepEqual(installedHeads(parseConsoleConfig({ heads: ['garrison', 'overworld'] })).map((h) => h.id), ['console', 'garrison', 'overworld']);
+  });
+
+  it('parses the console config defensively', () => {
+    assert.deepEqual(parseConsoleConfig(null), DEFAULT_CONSOLE_CONFIG);
+    assert.deepEqual(parseConsoleConfig([]), DEFAULT_CONSOLE_CONFIG);
+    assert.deepEqual(parseConsoleConfig({ environmentLabel: '  AWS Rehearsal ', heads: ['garrison', 'evil', 'garrison', 'console'] }), {
+      environmentLabel: 'AWS Rehearsal',
+      heads: ['console', 'garrison'],
+    });
+    assert.equal(parseConsoleConfig({ environmentLabel: '   ' }).environmentLabel, null);
+    assert.equal(parseConsoleConfig({ environmentLabel: 'x'.repeat(80) }).environmentLabel?.length, 32);
   });
 });

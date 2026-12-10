@@ -60,7 +60,39 @@ export type ConsoleOptions = {
   /** Authorization-server origin for the `api` and `mcp` resource values. Defaults to `publicOrigin`. */
   oauthIssuer?: string;
   now?: () => number;
+  /** Environment badge shown in the header (`FACTORY_ENVIRONMENT_LABEL`). Unset or blank: no badge. */
+  environmentLabel?: string;
+  /** Whether the Overworld head is installed (`FACTORY_CONSOLE_OVERWORLD=on`). Off by default: no link, `/lens/overworld` is 404. */
+  overworld?: boolean;
 };
+
+/** `FACTORY_ENVIRONMENT_LABEL`: free text, trimmed, at most 32 characters. Blank means no badge. */
+export function resolveEnvironmentLabel(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = (env.FACTORY_ENVIRONMENT_LABEL ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 32);
+  return raw || undefined;
+}
+
+/** `FACTORY_CONSOLE_OVERWORLD`: on/true/1 installs the Overworld head. Anything else leaves it off. */
+export function overworldEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return ['on', 'true', '1', 'yes'].includes((env.FACTORY_CONSOLE_OVERWORLD ?? '').trim().toLowerCase());
+}
+
+/**
+ * Body of `GET /console-config.json`: what this deployment installed. The head switcher shows only these heads, so a
+ * head is linked because it is deployed, not because the HTML names it. Names no host, upstream, version or secret.
+ */
+export function consoleConfigBody(opts: { environmentLabel?: string; garrison: boolean; overworld: boolean }): {
+  environmentLabel: string | null;
+  heads: string[];
+} {
+  return {
+    environmentLabel: opts.environmentLabel?.trim() || null,
+    heads: ['console', ...(opts.garrison ? ['garrison'] : []), ...(opts.overworld ? ['overworld'] : [])],
+  };
+}
+
+/** Served to verified callers only (see openStatic). */
+export const CONSOLE_CONFIG_PATH = '/console-config.json';
 
 /** Minimal liveness: names no service, version, dependency or timing. */
 const LIVENESS_BODY = JSON.stringify({ status: 'ok' });
@@ -209,6 +241,8 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   const clientDir = opts.clientDir ?? path.join(__dirname, 'dist', 'client');
   const cp = opts.controlPlaneUrl;
   const garrisonUpstream = parseUrlSafe(opts.garrisonUrl);
+  const overworldOn = opts.overworld === true;
+  const consoleConfigJson = JSON.stringify(consoleConfigBody({ environmentLabel: opts.environmentLabel, garrison: Boolean(garrisonUpstream), overworld: overworldOn }));
   const anonymousLiveness = opts.anonymousLiveness !== false;
   const bearer = opts.bearer === true;
   const sessions = new BffSessions();
@@ -596,6 +630,8 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     }
 
     if (pathname === '/lens/overworld' || pathname.startsWith('/lens/overworld/')) {
+      // Not installed on this deployment: no route at all (no sign-in redirect either).
+      if (!overworldOn) return sendJsonError(res, 404, 'not_found', 'Overworld is not installed on this factory');
       return verifyCaller(req, (ok) => {
         if (!ok) {
           const html = ((req.method === 'GET' || req.method === 'HEAD') && !/\.[A-Za-z0-9]+$/.test(pathname)) || String(req.headers.accept ?? '').includes('text/html');
@@ -633,9 +669,12 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       beginSignIn(req, res, pathname + parsedUrl.search);
       return;
     }
+    // /console-config.json (installed heads, environment label) is answered only here, inside verifyCaller, like the
+    // SPA assets: an anonymous or unverified caller gets 401 (or the sign-in redirect), never the config.
     const openStatic = (token?: string) => verifyCaller(req, (ok) => {
-      if (ok) return serveStatic(pathname, res);
-      return respondUnauthorized(req, res, pathname);
+      if (!ok) return respondUnauthorized(req, res, pathname);
+      if (pathname === CONSOLE_CONFIG_PATH) return sendConsoleConfig(res);
+      return serveStatic(pathname, res);
     }, token);
     if (!bearer) return openStatic();
     void (async () => {
@@ -735,6 +774,12 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     r.end();
   }
 
+  /** Only ever called for a caller verifyCaller accepted (see openStatic). */
+  function sendConsoleConfig(res: http.ServerResponse) {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(consoleConfigJson);
+  }
+
   function serveStatic(pathname: string, res: http.ServerResponse) {
     let filePath = path.join(clientDir, path.normalize(pathname));
     if (!filePath.startsWith(clientDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
@@ -772,10 +817,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     bearer: bearerOn,
     publicOrigin: process.env.FACTORY_FACTORY_ORIGIN,
     oauthIssuer: process.env.FACTORY_OAUTH_ISSUER || process.env.FACTORY_FACTORY_ORIGIN,
+    environmentLabel: resolveEnvironmentLabel(),
+    overworld: overworldEnabled(),
   }).listen(PORT, '0.0.0.0', () => {
     console.log(`[factory-console] Listening on http://0.0.0.0:${PORT}`);
     console.log(`[factory-console] Control Plane target: ${CP_URL}`);
     console.log(`[factory-console] Garrison 3D target: ${GARRISON_UPSTREAM ?? '(unconfigured)'}`);
+    console.log(`[factory-console] Overworld: ${overworldEnabled() ? 'installed' : 'not installed'}`);
     console.log(`[factory-console] BFF bearer: ${bearerOn ? 'on' : 'off'}`);
   });
   const PROBE_PORT = parseInt(process.env.FACTORY_CONSOLE_INTERNAL_HEALTH_PORT ?? '', 10);

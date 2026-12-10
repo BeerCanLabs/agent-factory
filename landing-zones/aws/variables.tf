@@ -589,6 +589,22 @@ variable "extra_public_hostnames" {
   description = "Opt-in extra front-door hosts routed like auth/api. Every other host gets the ALB's fixed 404."
 }
 
+variable "enable_overworld" {
+  type        = bool
+  default     = false
+  description = "Opt-in: install the console's Overworld head (/lens/overworld and its header link). Off by default; the console shows only installed heads."
+}
+
+variable "environment_label" {
+  type        = string
+  default     = ""
+  description = "Badge the console header shows next to \"Agent Factory\" (max 32 characters). Empty: \"<CLOUD> <ENVIRONMENT>\" from var.environment, e.g. AWS PROD or AWS REHEARSAL."
+  validation {
+    condition     = length(var.environment_label) <= 32
+    error_message = "environment_label must be at most 32 characters."
+  }
+}
+
 variable "enable_garrison" {
   type        = bool
   default     = false
