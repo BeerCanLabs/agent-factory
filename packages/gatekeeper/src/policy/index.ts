@@ -32,7 +32,8 @@ export type AgentPolicy = {
    * #962: the risk classification of operations an agent performs for a person. An operation named here is risky: it
    * waits for the person's confirmation card before it runs; every other operation runs at once. Keys are
    * `<set>:<op>` for delegated sets (`agents.build:publish`) or a route operationId (`purge_agent`). The global policy
-   * holds the admin-edited list (DEFAULT_RISKY_OPS until an admin sets one); an agent's own policy can only add to it.
+   * holds the admin-edited list (DEFAULT_RISKY_OPS until an admin sets one); an agent's own policy can only add to it:
+   * the two are merged additively (riskyOpsFor), so nothing in an agent's policy can make a globally risky operation ordinary.
    */
   riskyOps?: string[];
   /**
