@@ -29,6 +29,13 @@ export type AgentPolicy = {
    */
   delegatedOps?: DelegatedOpSet[];
   /**
+   * #962: the risk classification of operations an agent performs for a person. An operation named here is risky: it
+   * waits for the person's confirmation card before it runs; every other operation runs at once. Keys are
+   * `<set>:<op>` for delegated sets (`agents.build:publish`) or a route operationId (`purge_agent`). The global policy
+   * holds the admin-edited list (DEFAULT_RISKY_OPS until an admin sets one); an agent's own policy can only add to it.
+   */
+  riskyOps?: string[];
+  /**
    * GAP-255: non-secret deployment settings an admin gives this agent's runs as environment variables (a fleet's
    * configuration, a URL it calls back). Never a credential: those are the agent's secrets. Per agent only.
    */
@@ -111,6 +118,29 @@ function isStringArray(v: unknown): v is string[] {
 export const DELEGATED_OP_SETS = ['agents.build', 'skills.build'] as const;
 export type DelegatedOpSet = (typeof DELEGATED_OP_SETS)[number];
 
+/**
+ * #962: the starting risk classification, used until an admin sets `riskyOps` on the global policy: publishing an agent,
+ * deleting/purging/retiring, anything that adds spend or raises a budget, and anything that grants access (skills, routes,
+ * secrets, roles, sign-in providers). Reads and ordinary changes are not listed and run without asking.
+ */
+export const DEFAULT_RISKY_OPS: readonly string[] = [
+  'agents.build:publish',
+  'skills.build:attach_skill',
+  'create_agent',
+  'purge_agent',
+  'delete_agent',
+  'retire_skill',
+  'set_agent_policy',
+  'set_system_budget_policy',
+  'allocate_budget',
+  'create_grant',
+  'assign_agent_role',
+  'set_agent_credential',
+  'adopt_skill',
+  'add_login_provider',
+];
+const RISKY_OP_KEY = /^[a-z][a-z0-9_.-]{0,63}(:[a-z][a-z0-9_]{0,63})?$/;
+
 function positive(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0;
 }
@@ -118,7 +148,7 @@ function positive(v: unknown): v is number {
 export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: 'policy must be an object' };
   const r = raw as Record<string, unknown>;
-  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'delegatedOps', 'env']);
+  const allowed = new Set(['routes', 'models', 'hosts', 'tools', 'budgetUsd', 'tokensPerMinute', 'grounding', 'currentModel', 'primaryModel', 'secondaryModel', 'subagents', 'wakeAgents', 'delegatedOps', 'riskyOps', 'env']);
   for (const k of Object.keys(r)) if (!allowed.has(k)) return { ok: false, error: `unknown policy field ${k}` };
   if (!isStringArray(r.routes ?? [])) return { ok: false, error: 'routes must be an array of route ids' };
   if (r.models !== undefined && !isStringArray(r.models)) return { ok: false, error: 'models must be an array of model ids' };
@@ -127,6 +157,9 @@ export function validatePolicy(raw: unknown): { ok: true; policy: AgentPolicy } 
   if (r.wakeAgents !== undefined && !isStringArray(r.wakeAgents)) return { ok: false, error: 'wakeAgents must be an array of agent ids' };
   if (r.delegatedOps !== undefined && (!isStringArray(r.delegatedOps) || r.delegatedOps.some((op) => !(DELEGATED_OP_SETS as readonly string[]).includes(op)))) {
     return { ok: false, error: `delegatedOps must be an array of: ${DELEGATED_OP_SETS.join(', ')}` };
+  }
+  if (r.riskyOps !== undefined && (!isStringArray(r.riskyOps) || r.riskyOps.length > 200 || r.riskyOps.some((k) => !RISKY_OP_KEY.test(k)))) {
+    return { ok: false, error: 'riskyOps must be an array of operation keys (<set>:<op> or a route operationId)' };
   }
   if (r.env !== undefined) {
     const bad = validateEnv(r.env, { routes: (r.routes as string[] | undefined) ?? [] });

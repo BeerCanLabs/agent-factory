@@ -17,6 +17,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from '../src/app.js';
 import { delegatedOpsOf } from '../src/agent-creation.js';
+import { riskyOpsFor } from '../src/delegated-actions.js';
 import { loadSkills } from '../src/skills.js';
 import { SystemsStore } from '../src/systems.js';
 
@@ -134,8 +135,38 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.equal((await post(`/api/v1/runs/${system.runId}/skill-builder`, system.token, { op: 'list_systems' })).status, 403);
   });
 
-  it('a mutation waits for the person: pending, confirm by that person only, then one identical execution', async () => {
+  it('risk is a policy: an ordinary change runs at once, ledgered on behalf of the person; an agent can only add risk', async () => {
     state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'] });
+    assert.equal(riskyOpsFor(state, AGENT).has('agents.build:publish'), true, 'publishing is risky by default');
+    assert.equal(riskyOpsFor(state, AGENT).has('skills.build:attach_skill'), true, 'granting a skill is risky by default');
+    assert.equal(riskyOpsFor(state, AGENT).has('skills.build:propose_system'), false, 'a proposal goes to Approvals, no card');
+    const run = await openRun(AGENT);
+    const ran = await post(`/api/v1/runs/${run.runId}/skill-builder`, run.token, { op: 'propose_system', domain: 'api.ordinary.io' });
+    assert.equal(ran.status, 201, JSON.stringify(ran.body));
+    const row = state.ledger.query({}).find((e: any) => e.action === 'DELEGATED_ACTION_RUN') as any;
+    assert.equal(row.actor, `agent:${AGENT}`);
+    assert.equal(row.onBehalfOf, 'token:dale');
+
+    state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'], riskyOps: ['skills.build:propose_system'] });
+    assert.equal(riskyOpsFor(state, AGENT).has('agents.build:publish'), true, 'adding keeps the global list');
+    assert.equal(riskyOpsFor(state, AGENT).has('skills.build:propose_system'), true);
+    assert.equal(validatePolicy({ routes: [], riskyOps: ['Bad Key'] }).ok, false);
+  });
+
+  it('the admin edits the global risk classification', async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/policies/budget`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer dale-token' },
+      body: JSON.stringify({ routes: [], riskyOps: ['agents.build:publish', 'skills.build:propose_system'] }),
+    });
+    assert.equal(res.status, 200, await res.text());
+    state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'] });
+    assert.equal(riskyOpsFor(state, AGENT).has('skills.build:propose_system'), true);
+    assert.equal(riskyOpsFor(state, AGENT).has('skills.build:attach_skill'), false, 'the admin list replaces the default');
+  });
+
+  it('a risky operation waits for the person: pending, confirm by that person only, then one identical execution', async () => {
+    state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'], riskyOps: ['skills.build:propose_system'] });
     const run = await openRun(AGENT);
     const route = `/api/v1/runs/${run.runId}/skill-builder`;
     const body = { op: 'propose_system', domain: 'api.weather.gov', name: 'NWS' };
@@ -192,7 +223,7 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
   });
 
   it('a declined action never runs', async () => {
-    state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'] });
+    state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'], riskyOps: ['skills.build:propose_system'] });
     const run = await openRun(AGENT);
     const route = `/api/v1/runs/${run.runId}/skill-builder`;
     const body = { op: 'propose_system', domain: 'api.example-declined.io' };

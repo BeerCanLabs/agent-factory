@@ -2,15 +2,15 @@
  * #962: confirmation for delegated factory operations.
  *
  * An agent whose own policy delegates an operation set (`agents.build`, `skills.build`) acts for the verified person it
- * is talking to, with that person's privileges. Reads run at once. A mutation never runs on the agent's word alone: the
- * first call records a pending action and answers 202 `confirmation_required` with a card the chat UI renders
- * (summary, op, expiry). The person confirms or declines it with their own session on
+ * is talking to, with that person's privileges. Reads and ordinary changes run at once. A risky operation (the
+ * admin-edited risk classification, `riskyOpsFor`) never runs on the agent's word alone: the first call records a
+ * pending action and answers 202 `confirmation_required` with a card the chat UI renders (summary, op, expiry). The person confirms or declines it with their own session on
  * `POST /api/v1/agents/:id/pending-actions/:actionId` ({decision}); an agent cannot (the route is console/CLI only and
  * the decider must be the person the action was drafted for). The agent then repeats the identical call with
  * `confirmationId`, and the operation runs once, still checked against the person's privileges at that moment.
  * Operations that loosen access keep routing to Approvals inside the operation itself (skill adoption requests on
  * publish, system proposals). Every step is ledgered as the agent on behalf of the person:
- * DELEGATED_ACTION_PENDING, _CONFIRMED, _DECLINED, _EXECUTED, _REFUSED.
+ * DELEGATED_ACTION_RUN (an ordinary change), _PENDING, _CONFIRMED, _DECLINED, _EXECUTED, _REFUSED.
  *
  * The legacy built-in `agent-builder` / `skill-builder` ids, holding a set only by their id, keep their current flow.
  * Pending actions live in memory for PENDING_TTL_MS; a restart drops them and the agent asks again.
@@ -19,18 +19,22 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import type { Principal } from '@beercanlabs/factory-auth';
-import type { DelegatedOpSet } from '@beercanlabs/factory-gatekeeper/policy';
+import { DEFAULT_RISKY_OPS, GLOBAL_POLICY_ID, type DelegatedOpSet } from '@beercanlabs/factory-gatekeeper/policy';
 import type { Run } from '@beercanlabs/factory-property-manager';
 import { json, type FactoryState } from './app.js';
 
 export const PENDING_TTL_MS = 30 * 60 * 1000;
 export const MAX_PENDING_PER_ACTOR = 20;
 
-/** The mutating operations of each set; every other operation is a read and runs at once. */
-export const MUTATING_OPS: Record<DelegatedOpSet, readonly string[]> = {
-  'agents.build': ['publish'],
-  'skills.build': ['register_package', 'attach_skill', 'propose_system'],
-};
+/**
+ * The risk classification in force for an agent: the admin-edited global `riskyOps` (DEFAULT_RISKY_OPS until an admin
+ * sets one), plus anything the agent's own policy adds. An agent's policy can only add, never remove.
+ */
+export function riskyOpsFor(state: FactoryState, agentId: string): Set<string> {
+  const global = state.policies.has(GLOBAL_POLICY_ID) ? state.policies.get(GLOBAL_POLICY_ID).riskyOps : undefined;
+  const own = state.policies.has(agentId) ? state.policies.get(agentId).riskyOps : undefined;
+  return new Set([...(Array.isArray(global) ? global : DEFAULT_RISKY_OPS), ...(Array.isArray(own) ? own : [])]);
+}
 
 export type PendingActionState = 'pending' | 'confirmed' | 'declined' | 'executed' | 'expired';
 
@@ -137,8 +141,21 @@ export function confirmationGate(
   caller: Principal,
   res: http.ServerResponse,
 ): boolean {
-  if (!MUTATING_OPS[set].includes(op)) return true;
   if (!policyGranted(state, run.agentId, set)) return true; // legacy built-in builder: unchanged flow
+  if (!riskyOpsFor(state, run.agentId).has(`${set}:${op}`)) {
+    // An ordinary change runs at once; it is still ledgered as the agent on behalf of the person.
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: run.agentId,
+      type: 'action',
+      action: 'DELEGATED_ACTION_RUN',
+      actor: `agent:${run.agentId}`,
+      onBehalfOf: caller.actor,
+      requestId: run.runId,
+      payloadSha256: payloadHash({ set, op, bodySha256: bodyHash(body) }),
+    });
+    return true;
+  }
   const store = storeOf(state);
   const confirmationId = str(body.confirmationId);
   const hash = bodyHash(body);

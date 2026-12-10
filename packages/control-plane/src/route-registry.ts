@@ -643,6 +643,7 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
   delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
+  riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
   env: jsonSchema.object({}, {
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',
@@ -1121,6 +1122,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
   delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
+  riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
   env: jsonSchema.object({}, {
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',

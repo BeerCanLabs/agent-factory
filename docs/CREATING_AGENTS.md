@@ -197,13 +197,17 @@ to that agent's runs. The shared runtime offers matching tools (`agent_catalog`,
 `register_skill_package`, ...) only on a turn with a verified person; cron, smoke, webhook and system turns are refused.
 
 - Every operation runs with the **person's** privileges (`agents.create`, `skills.register`, `skills.adopt.request`, ...).
-- Every **mutation** waits for the person: the first call answers `202 confirmation_required` with a `pendingAction`
-  card (id, summary, expiry). The person confirms or declines it with their own session on
+- Reads and ordinary changes run at once. A **risky** operation waits for the person: the first call answers
+  `202 confirmation_required` with a `pendingAction` card (id, summary, expiry). Risk is a policy, not code: the global
+  policy's `riskyOps` (edited by an admin on `PUT /api/v1/policies/budget`; until then the default list: publish,
+  delete/purge/retire, spend and budget raises, and grants of skills, routes, secrets, roles and sign-in providers) plus
+  any keys an agent's own `riskyOps` adds (an agent can only add). Keys are `<set>:<op>` (`agents.build:publish`) or a
+  route operationId (`purge_agent`). The person confirms or declines it with their own session on
   `POST /api/v1/agents/:id/pending-actions/:actionId` `{"decision":"confirm"|"decline"}` (list them with
   `GET /api/v1/agents/:id/pending-actions`); an agent cannot. The agent then repeats the identical call with
   `confirmationId` and it runs once. Pending actions expire after 30 minutes.
 - Loosening access still goes to Approvals inside the operation (skill adoption requests on publish, system proposals).
-- The ledger records `DELEGATED_ACTION_PENDING`, `_CONFIRMED`, `_DECLINED`, `_EXECUTED` and `_REFUSED` with the agent as
+- The ledger records `DELEGATED_ACTION_RUN` (an ordinary change), `DELEGATED_ACTION_PENDING`, `_CONFIRMED`, `_DECLINED`, `_EXECUTED` and `_REFUSED` with the agent as
   actor (`agent:<id>`) on behalf of the person (`onBehalfOf`), plus each operation's own row.
 - `delegatedOps` is per agent only; the global policy refuses it.
 

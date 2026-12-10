@@ -11,9 +11,10 @@ webhook, system), and an operation the person's own privileges do not allow. The
 verified person, so a turn that can only fail is never offered them. Every call is kept on the factory object for the
 run's result.
 
-A mutation (publish an agent; register, attach a skill; propose a system) never runs on the agent's word: the factory
-answers `confirmation_required` with a pending action the person confirms in their own chat UI (a card) or CLI. The agent
-then repeats the identical call with `confirmationId`. Loosening access still goes to Approvals inside the operation.
+Reads and ordinary changes run at once. A risky change (the factory's admin-edited risk classification: by default
+publishing an agent and granting a skill) never runs on the agent's word: the factory answers `confirmation_required`
+with a pending action the person confirms on a card in their chat or the CLI. The agent then repeats the identical call
+with `confirmationId`. Loosening access still goes to Approvals inside the operation.
 """
 from __future__ import annotations
 
@@ -103,9 +104,9 @@ OPS: list[tuple[str, str, str, str, dict]] = [
 ]
 MUTATING = frozenset({"publish", "register_package", "attach_skill", "propose_system"})
 CONFIRM_NOTE = (
-    " This changes the factory, so the first call returns confirmation_required with a pendingAction: tell the person "
-    "exactly what will happen (its summary) and ask them to confirm it on the card. Once they confirmed, call again with "
-    "the identical arguments plus confirmationId. Never claim it happened before a call without error returns."
+    " If the factory classes this change as risky, the call returns confirmation_required with a pendingAction: tell the "
+    "person exactly what will happen (its summary) and ask them to confirm it on the card. Once they confirmed, call "
+    "again with the identical arguments plus confirmationId. Never claim it happened before a call without error returns."
 )
 
 
