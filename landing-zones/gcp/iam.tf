@@ -38,11 +38,29 @@ resource "google_project_iam_member" "cp_sa_admin" {
   member  = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
-# Keymaster & Property Manager secret management (create/update secrets under factory-prod-* and bind agent SA policies)
+# Keymaster & Property Manager secret management (create/update secrets under factory-prod-* and bind agent SA policies).
+# #939: everything except the first-run setup code and its digest record, which only the owner's credentials write
+# (the installer). The control plane reads the digest record alone (cp_setup_digest_reader), never the code.
 resource "google_project_iam_member" "cp_secret_admin" {
   project = var.project_id
   role    = "roles/secretmanager.admin"
   member  = "serviceAccount:${google_service_account.control_plane.email}"
+  condition {
+    title       = "not-the-setup-code"
+    description = "All secrets except ${local.secrets_prefix}SETUP_CODE and ${local.secrets_prefix}SETUP_CODE_DIGEST (#939)"
+    expression  = "(resource.type != 'secretmanager.googleapis.com/Secret' && resource.type != 'secretmanager.googleapis.com/SecretVersion') || !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE')"
+  }
+}
+
+resource "google_project_iam_member" "cp_setup_digest_reader" {
+  project = var.project_id
+  role    = "roles/secretmanager.secretAccessor"
+  member  = "serviceAccount:${google_service_account.control_plane.email}"
+  condition {
+    title       = "setup-code-digest-only"
+    description = "Read ${local.secrets_prefix}SETUP_CODE_DIGEST, never the setup code itself (#939)"
+    expression  = "resource.name.extract('/secrets/{name}') == '${local.secrets_prefix}SETUP_CODE_DIGEST' || resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}SETUP_CODE_DIGEST/')"
+  }
 }
 
 # Read agent images from Artifact Registry
