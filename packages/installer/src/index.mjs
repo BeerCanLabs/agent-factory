@@ -16,13 +16,14 @@ import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngres
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
 import { adoptRepos, ensureRepos, mirrorImages, mirrorTargets, unmanagedRepos } from './mirror.mjs';
-import { BOOTSTRAP_WINDOW_MINUTES, bootstrapFirstAdmin, firstAdminEmail, idpProblem, mintBootstrapToken, needsBootstrap, recordDone, recordMinted, statusLines } from './first-admin.mjs';
+import { bootstrapFirstAdmin, firstAdminEmail, idpProblem, needsBootstrap, recordDone, recordMinted, statusLines } from './first-admin.mjs';
+import { mintSetupCode, readSetupCode, recordSetupCode, setupCodeReadCommands, setupCodeTtlHours, writeSetupCode, SETUP_CODE_TTL_MAX_HOURS, SETUP_CODE_TTL_MIN_HOURS } from './setup-code.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
 import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 
-export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update']);
+export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update', 'setup']);
 
 export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on this machine):
   factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--refresh-ingress] [--skip-first-admin] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
@@ -32,6 +33,7 @@ export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on 
   factory teardown --deployment <id> [--yes] [--destroy-data]           keeps EFS, secrets, ECR, buckets, tfstate unless --destroy-data
   factory config show|validate|set <key.path> <json|string>|sync-ssm|pull-ssm --deployment <id>
   factory images   --deployment <id> --from-running                     pin what runs today, by digest
+  factory setup    code|reissue --deployment <id> [--ttl-hours <1-168>]   read the first-run setup code, or issue a fresh one
   factory update   [--check] [--rollback] [--channel stable|beta]       self-update (never redeploys infrastructure)
 `;
 
@@ -39,6 +41,7 @@ const OPTS = {
   deployment: { type: 'string' }, answers: { type: 'string' }, yes: { type: 'boolean' }, 'plan-only': { type: 'boolean' },
   'images-from-running': { type: 'boolean' }, 'from-running': { type: 'boolean' }, 'module-dir': { type: 'string' },
   'sync-ssm': { type: 'boolean' }, 'no-lock': { type: 'boolean' }, release: { type: 'string' }, 'destroy-data': { type: 'boolean' },
+  'ttl-hours': { type: 'string' },
   'refresh-ingress': { type: 'boolean' }, 'skip-first-admin': { type: 'boolean' }, check: { type: 'boolean' }, rollback: { type: 'boolean' }, channel: { type: 'string' }, help: { type: 'boolean', short: 'h' },
 };
 
@@ -76,6 +79,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     }
     case 'config': return config();
     case 'update': return update();
+    case 'setup': return setup();
     default: say(USAGE); return 1;
   }
 
@@ -294,6 +298,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (rec.dns?.provider === 'clouddns') say('DNS: records created in Cloud DNS by the module.');
     else if (dns && desired.length) say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: true })));
     else say(desired.map((d) => `  add ${d.type} ${d.name} -> ${d.content}${d.proxied ? ' (proxied)' : ''}`).join('\n'));
+    publishSetupCode(rec, minted);
     const boot = await createFirstAdmin(rec, minted);
     return boot || report(rec);
   }
@@ -367,6 +372,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     await apply(tf, rec, dir, p.file);
+    publishSetupCode(rec, minted);
     await endpointDns(rec, dns, { write: true });
     say('waiting for platform services to become stable...');
     const cluster = `factory-${rec.environment || 'prod'}`;
@@ -375,25 +381,66 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     return boot || report(rec);
   }
 
-  /** #865: mint the one-time first-admin token before the plan, so its digest and expiry go in with the apply. Never on plan-only. */
+  /**
+   * #865/#939: mint the one-time setup code before the plan. Only its digest goes in the record; the code itself is
+   * written to the cloud secret store after the apply (publishSetupCode) and is never printed. Never on plan-only.
+   */
   function mintFirstAdminToken(rec, { planOnly = false, create = false } = {}) {
     // Only a fresh install (or a re-run of install) mints; upgrade and plan never do.
     if (!create || planOnly || o['plan-only'] || !needsBootstrap(rec, { skip: o['skip-first-admin'] })) return undefined;
     const problem = idpProblem(rec);
     if (problem) throw new Error(problem);
-    const minutes = Number(bootstrapRetry.windowMinutes ?? BOOTSTRAP_WINDOW_MINUTES);
-    const minted = mintBootstrapToken({ windowMinutes: minutes });
-    recordMinted(rec, minted);
+    const ttlHours = bootstrapRetry.windowMinutes !== undefined ? Number(bootstrapRetry.windowMinutes) / 60 : setupCodeTtlHours(rec);
+    const minted = mintSetupCode({ ttlHours });
+    recordMinted(rec, minted, { via: 'secret' });
     saveRecord(rec);
-    say(`first admin: a one-time bootstrap token for ${firstAdminEmail(rec)} is minted for this apply (only its digest is stored; it expires in ${minutes} minutes).`);
+    say(`first admin: a one-time setup code is minted for this apply (it goes to the cloud secret store, never this output; it expires in ${ttlHours} hours).`);
     return minted;
+  }
+
+  /** #939: SETUP_CODE and SETUP_CODE_DIGEST into the factory's own secret store; prints only how to read the code. */
+  function publishSetupCode(rec, minted) {
+    if (!minted) return;
+    writeSetupCode(rec, minted, { env: rec.cloud === 'gcp' ? undefined : awsEnv(rec) });
+    recordSetupCode(rec, minted);
+    saveRecord(rec);
+    sayReadCommands(rec);
+  }
+
+  function sayReadCommands(rec) {
+    const c = setupCodeReadCommands(rec);
+    say(`setup code: stored in the cloud secret store (expires ${rec.identity.setup_code.expires_at}). Read it with:\n  ${c.factory}\n  or: ${c.cloud}`);
+  }
+
+  /** factory setup code|reissue --deployment <id>: the owner's cloud credentials read or replace the setup code. */
+  async function setup() {
+    const action = pos[0];
+    if (action !== 'code' && action !== 'reissue') { say('usage: factory setup code|reissue --deployment <id> [--ttl-hours <1-168>]'); return 1; }
+    const rec = loadRecord(needId());
+    if (rec.cloud === 'gcp') await connectGcp(rec);
+    else whoami(rec);
+    const env = rec.cloud === 'gcp' ? undefined : awsEnv(rec);
+    if (action === 'code') {
+      // The one place the code is shown: the owner asked for it with their own cloud credentials.
+      say(readSetupCode(rec, { env }));
+      if (rec.identity?.setup_code?.expires_at) say(`(expires ${rec.identity.setup_code.expires_at}; it works once)`);
+      return 0;
+    }
+    const ttlHours = o['ttl-hours'] !== undefined ? setupCodeTtlHours({ identity: { setup_code_ttl_hours: o['ttl-hours'] } }) : setupCodeTtlHours(rec);
+    const minted = mintSetupCode({ ttlHours });
+    writeSetupCode(rec, minted, { env });
+    recordSetupCode(rec, minted);
+    saveRecord(rec);
+    say(`setup code: reissued; the previous code no longer works (valid ${ttlHours} hours; ${SETUP_CODE_TTL_MIN_HOURS}-${SETUP_CODE_TTL_MAX_HOURS} allowed).`);
+    sayReadCommands(rec);
+    return 0;
   }
 
   /** Present the token once through the factory's setup endpoint. Returns 0, or 2 (infrastructure is applied; the admin step failed). */
   async function createFirstAdmin(rec, minted) {
     if (!minted) return 0;
     try {
-      const r = await bootstrapFirstAdmin({ apiUrl: `https://${rec.network.api_hostname}`, token: minted.token, email: firstAdminEmail(rec), idps: rec.identity.idps, fetchImpl, say, ...bootstrapRetry });
+      const r = await bootstrapFirstAdmin({ apiUrl: `https://${rec.network.api_hostname}`, token: minted.code ?? minted.token, email: firstAdminEmail(rec), idps: rec.identity.idps, fetchImpl, say, ...bootstrapRetry });
       recordDone(rec, { outcome: r.outcome });
       saveRecord(rec);
       say(r.outcome === 'created'

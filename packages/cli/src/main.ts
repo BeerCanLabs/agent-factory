@@ -176,7 +176,7 @@ async function runOneCommand(argv: string[], store: CredentialStore, actAs: stri
   return out.ok ? 0 : 1;
 }
 
-const INFRA = new Set(['install', 'plan', 'upgrade', 'teardown', 'images', 'update']);
+const INFRA = new Set(['install', 'plan', 'upgrade', 'teardown', 'images', 'update', 'setup']);
 export function isInfraCommand(argv: string[]): boolean {
   const [cmd] = argv;
   if (!cmd) return false;
