@@ -91,6 +91,9 @@ export function consoleConfigBody(opts: { environmentLabel?: string; garrison: b
   };
 }
 
+/** Served to verified callers only (see openStatic). */
+export const CONSOLE_CONFIG_PATH = '/console-config.json';
+
 /** Minimal liveness: names no service, version, dependency or timing. */
 const LIVENESS_BODY = JSON.stringify({ status: 'ok' });
 
@@ -666,9 +669,12 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       beginSignIn(req, res, pathname + parsedUrl.search);
       return;
     }
+    // /console-config.json (installed heads, environment label) is answered only here, inside verifyCaller, like the
+    // SPA assets: an anonymous or unverified caller gets 401 (or the sign-in redirect), never the config.
     const openStatic = (token?: string) => verifyCaller(req, (ok) => {
-      if (ok) return serveStatic(pathname, res);
-      return respondUnauthorized(req, res, pathname);
+      if (!ok) return respondUnauthorized(req, res, pathname);
+      if (pathname === CONSOLE_CONFIG_PATH) return sendConsoleConfig(res);
+      return serveStatic(pathname, res);
     }, token);
     if (!bearer) return openStatic();
     void (async () => {
@@ -768,11 +774,13 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     r.end();
   }
 
+  /** Only ever called for a caller verifyCaller accepted (see openStatic). */
+  function sendConsoleConfig(res: http.ServerResponse) {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(consoleConfigJson);
+  }
+
   function serveStatic(pathname: string, res: http.ServerResponse) {
-    if (pathname === '/console-config.json') {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      return res.end(consoleConfigJson);
-    }
     let filePath = path.join(clientDir, path.normalize(pathname));
     if (!filePath.startsWith(clientDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
       filePath = path.join(clientDir, 'index.html');

@@ -647,6 +647,9 @@ describe('installed heads and environment label (/console-config.json)', () => {
     try {
       const anon = await fetch(`http://127.0.0.1:${bp}/console-config.json`, { redirect: 'manual' });
       assert.equal(anon.status, 401);
+      const unverified = await fetch(`http://127.0.0.1:${bp}/console-config.json`, { headers: { cookie: 'factory_session=bad' }, redirect: 'manual' });
+      assert.equal(unverified.status, 401);
+      assert.doesNotMatch(await unverified.text(), /Rehearsal|heads/);
       const cfg = await fetch(`http://127.0.0.1:${bp}/console-config.json`, { headers: { cookie: 'factory_session=g' } });
       assert.equal(cfg.status, 200);
       assert.deepEqual(await cfg.json(), { environmentLabel: 'AWS Rehearsal', heads: ['console'] });
