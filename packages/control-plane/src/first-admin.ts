@@ -2,7 +2,7 @@ import http from 'node:http';
 import { json, readJson, type FactoryState } from './app.js';
 import { validateIdpConfig } from './idp-config.js';
 import { activeHumanAdmins, ensureAdmin, recoveryRunbookRef } from './recover.js';
-import { loadSetupDigest, setupCodeMatches } from './setup-code.js';
+import { loadSetupDigest, setupCodeConsumed, setupCodeMatches } from './setup-code.js';
 
 /**
  * First-admin setup (#865). A fresh install has no admin and no sign-in provider. The installer mints a one-time
@@ -33,10 +33,6 @@ export function bootstrapTokenFromEnv(env: NodeJS.ProcessEnv = process.env): Boo
 
 const consumedAction = (sha256: string) => `BOOTSTRAP_TOKEN_CONSUMED:${sha256.slice(0, 16)}`;
 
-function tokenConsumed(state: FactoryState, sha256: string): boolean {
-  const action = consumedAction(sha256);
-  return state.ledger.query().some((e) => e.action === action);
-}
 
 const failures = new WeakMap<FactoryState, number[]>();
 
@@ -86,7 +82,7 @@ export async function handleBootstrapRoute(state: FactoryState, req: http.Incomi
     json(res, 410, { error: 'bootstrap_token_expired', message: 'This code expired. Issue a new one with your cloud credentials: factory setup reissue --deployment <id>.' });
     return true;
   }
-  if (tokenConsumed(state, cfg.sha256)) {
+  if (setupCodeConsumed(state, cfg)) {
     json(res, 409, { error: 'bootstrap_token_used', message: 'This bootstrap token was already used.' });
     return true;
   }

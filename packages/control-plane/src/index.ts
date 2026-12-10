@@ -28,6 +28,7 @@ import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
 import { isServiceTier } from '@beercanlabs/factory-executive';
 import { IdpConfigStore, type IdpConfigDoc } from './idp-config.js';
+import { SetupStore, type SetupDoc } from './setup-flow.js';
 import { bootstrapTokenFromEnv } from './first-admin.js';
 import { seedServiceKeys } from './service-key-seed.js';
 import { McpOAuthStore, type McpOAuthDoc } from './mcp-oauth.js';
@@ -279,6 +280,8 @@ const speakAs = await SpeakAsGrantStore.open(
 const idpConfig = await IdpConfigStore.open(
   docBackendFromUri<IdpConfigDoc>(process.env.FACTORY_IDP_CONFIG_STORE_URI, join(DATA_DIR, 'auth', 'idp-config'), awsCli),
 );
+// #940: first-run setup (claim session, pending provider, lock).
+const setup = await SetupStore.open(docBackendFromUri<SetupDoc>(process.env.FACTORY_SETUP_STORE_URI, join(DATA_DIR, 'auth', 'setup'), awsCli));
 const mcpOAuthStore = await McpOAuthStore.open(
   docBackendFromUri<McpOAuthDoc>(process.env.FACTORY_MCP_OAUTH_STORE_URI, join(DATA_DIR, 'auth', 'mcp-oauth'), awsCli),
 );
@@ -339,6 +342,7 @@ const state: FactoryState = {
     ? { writeBreakGlassSecret: breakGlassSecretWriter(process.env.FACTORY_BREAK_GLASS_SECRET_ID) }
     : {}),
   idpConfig,
+  setup,
   mcpOAuthStore,
   sessions,
   revocations,

@@ -174,6 +174,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/recover.ts',
       'packages/control-plane/src/first-admin.ts',
       'packages/control-plane/src/setup-code.ts',
+      'packages/control-plane/src/setup-flow.ts',
       'packages/control-plane/src/service-key-seed.ts',
       'packages/control-plane/src/submissions.ts',
       'packages/control-plane/src/interview-draft.ts',

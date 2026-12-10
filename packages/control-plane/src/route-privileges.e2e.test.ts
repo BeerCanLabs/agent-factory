@@ -521,6 +521,18 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/setup/bootstrap', cred, { token: 'x', email: 'a@b.co' })).status, 404, `bootstrap as ${cred}`);
   });
 
+  it('#940: first-run setup routes ignore the bearer: state is public, claim needs the setup code, the session needs the setup cookie', async () => {
+    for (const cred of CREDENTIALS) {
+      const st = await call(port, 'GET', '/api/v1/setup/state', cred);
+      assert.equal(st.status, 200, `setup state as ${cred}`);
+      assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'state'], 'the state says only the phase');
+      assert.equal((await call(port, 'POST', '/api/v1/setup/claim', cred, 'code=x', { 'content-type': 'application/x-www-form-urlencoded' })).status, 415, `claim as a form, as ${cred}`);
+      assert.equal((await call(port, 'GET', '/api/v1/setup/session', cred)).status, 401, `setup session as ${cred}`);
+      assert.equal((await call(port, 'DELETE', '/api/v1/setup/session', cred)).status, 200, `ending a setup session only clears the cookie, as ${cred}`);
+    }
+    assert.equal((await call(port, 'POST', '/api/v1/setup/claim', 'admin', { code: 'ABCDE-FGHJK-MNPQR-STVWX' })).status, 403, 'a bearer is not a setup code');
+  });
+
   it('#623: the BFF browser token exchange needs the caller\'s own session', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/bff/token', cred)).status, 401, `bff token as ${cred}`);
   });

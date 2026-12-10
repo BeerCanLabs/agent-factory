@@ -1,0 +1,279 @@
+import http from 'node:http';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
+import { json, readJson, type FactoryState } from './app.js';
+import type { IdpProvider } from './idp-config.js';
+import { cookieValue } from './login.js';
+import { activeHumanAdmins } from './recover.js';
+import { loadSetupDigest, setupCodeConsumed, setupCodeConsumedAction, setupCodeMatches, type SetupDigest } from './setup-code.js';
+
+/**
+ * First-run setup state machine (#940, docs/design/first-run-setup.md).
+ *
+ *   unconfigured --claim(code)--> claimed --provider+admin (#941)--> verifying --test sign-in (#942)--> locked
+ *
+ * The setup code (#939) is the only owner proof. Claiming it burns it (a ledger row) and starts one setup session: an
+ * HttpOnly, SameSite=Strict cookie scoped to /api/v1/setup, 30 minutes idle and 2 hours absolute. A later valid code
+ * replaces the session. A deployment with a sign-in provider and an active human admin is locked whatever the store
+ * says (every deployment before #940). Once locked, only a code issued after the lock reopens setup (recovery, #942).
+ */
+
+export type SetupPhase = 'unconfigured' | 'claimed' | 'verifying' | 'locked';
+
+export type SetupSessionRecord = {
+  sha256: string;
+  issueId: string;
+  recovery: boolean;
+  startedAt: string;
+  lastSeenAt: string;
+};
+
+export type SetupPending = { provider: IdpProvider; adminEmail: string; setAt: string };
+export type SetupTestResult = { at: string; outcome: 'mismatch' | 'failed'; message: string };
+
+export type SetupDoc = {
+  phase: SetupPhase;
+  session?: SetupSessionRecord;
+  pending?: SetupPending;
+  lastTest?: SetupTestResult;
+  lockedAt?: string;
+};
+
+export const SETUP_COOKIE = 'factory_setup';
+export const SETUP_IDLE_MS = 30 * 60 * 1000;
+export const SETUP_ABSOLUTE_MS = 2 * 60 * 60 * 1000;
+export const CLAIM_MAX_FAILURES = 5;
+export const CLAIM_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+export const CLAIM_MAX_FAILURES_PER_ADDRESS = 10;
+export const CLAIM_ADDRESS_WINDOW_MS = 60 * 60 * 1000;
+const CODE_MAX = 256;
+const SEEN_WRITE_MS = 60_000;
+
+export class SetupStore {
+  private doc: SetupDoc = { phase: 'unconfigured' };
+  private version = 0;
+  private constructor(private readonly backend: VersionedDocBackend<SetupDoc>) {}
+
+  static async open(backend: VersionedDocBackend<SetupDoc> = new MemoryDocBackend()): Promise<SetupStore> {
+    const s = new SetupStore(backend);
+    const snap = await backend.loadLatest();
+    if (snap?.data && typeof snap.data === 'object' && ['unconfigured', 'claimed', 'verifying', 'locked'].includes(snap.data.phase)) {
+      s.doc = structuredClone(snap.data);
+      s.version = snap.version;
+    } else if (snap) {
+      s.version = snap.version;
+    }
+    return s;
+  }
+
+  get(): SetupDoc {
+    return structuredClone(this.doc);
+  }
+
+  async put(doc: SetupDoc, by: string): Promise<void> {
+    const version = this.version + 1;
+    await this.backend.write({ version, updatedAt: new Date().toISOString(), updatedBy: by, sha256: snapshotSha256(doc), data: doc });
+    this.doc = structuredClone(doc);
+    this.version = version;
+  }
+}
+
+/** The setup store, or an in-memory one for a server started without it (tests, local runs). */
+export async function setupStore(state: FactoryState): Promise<SetupStore> {
+  if (!state.setup) state.setup = await SetupStore.open();
+  return state.setup;
+}
+
+/** Locked when the store says so, or when a provider and an active human admin both exist (pre-#940 deployments). */
+export function setupPhase(state: FactoryState, doc: SetupDoc): SetupPhase {
+  if (doc.phase === 'locked') return 'locked';
+  if (state.idpConfig?.configured && state.grants && activeHumanAdmins(state.grants).length > 0) return 'locked';
+  return doc.phase;
+}
+
+/**
+ * Recovery (#942): once locked, setup reopens only for a code from the secret store (owner cloud credentials) that was
+ * issued after the lock, is unexpired and unused. A deployment locked before #940 has no lockedAt; any such code counts.
+ */
+export function recoveryOpen(state: FactoryState, doc: SetupDoc, digest: SetupDigest | undefined, now: number): boolean {
+  if (!digest || digest.source !== 'secret' || !digest.issuedAt) return false;
+  if (now >= Date.parse(digest.expiresAt) || setupCodeConsumed(state, digest)) return false;
+  return !doc.lockedAt || Date.parse(digest.issuedAt) > Date.parse(doc.lockedAt);
+}
+
+const sha = (v: string) => createHash('sha256').update(v, 'utf8').digest('hex');
+
+function sameHex(a: string, b: string): boolean {
+  const x = Buffer.from(a, 'hex');
+  const y = Buffer.from(b, 'hex');
+  return x.length === y.length && x.length > 0 && timingSafeEqual(x, y);
+}
+
+/** The live setup session for this request, or undefined (no cookie, wrong cookie, idle or absolute expiry). */
+export function liveSession(req: http.IncomingMessage, doc: SetupDoc, now: number): SetupSessionRecord | undefined {
+  const s = doc.session;
+  const presented = cookieValue(req, SETUP_COOKIE);
+  if (!s || !presented || presented.length > 128) return undefined;
+  if (!sameHex(sha(presented), s.sha256)) return undefined;
+  if (now - Date.parse(s.lastSeenAt) >= SETUP_IDLE_MS || now - Date.parse(s.startedAt) >= SETUP_ABSOLUTE_MS) return undefined;
+  return s;
+}
+
+/** Marks the session used (persisted at most once a minute, so the idle clock survives a restart). */
+export async function touchSession(state: FactoryState, store: SetupStore, now: number): Promise<void> {
+  const doc = store.get();
+  if (!doc.session) return;
+  if (now - Date.parse(doc.session.lastSeenAt) < SEEN_WRITE_MS) return;
+  doc.session.lastSeenAt = new Date(now).toISOString();
+  await store.put(doc, 'service:setup-session');
+}
+
+export function setupCookie(value: string, maxAgeSeconds: number): string {
+  return `${SETUP_COOKIE}=${value}; HttpOnly; Secure; SameSite=Strict; Path=/api/v1/setup; Max-Age=${maxAgeSeconds}`;
+}
+
+/** The client address as the load balancer saw it: the rightmost X-Forwarded-For entry, else the socket. */
+export function clientAddress(req: http.IncomingMessage): string {
+  const xff = String(req.headers['x-forwarded-for'] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  return xff.at(-1) ?? req.socket.remoteAddress ?? 'unknown';
+}
+
+type Limits = { factory: number[]; byAddress: Map<string, number[]> };
+const limits = new WeakMap<FactoryState, Limits>();
+
+function limitsFor(state: FactoryState, now: number): Limits {
+  const l = limits.get(state) ?? { factory: [], byAddress: new Map<string, number[]>() };
+  l.factory = l.factory.filter((t) => now - t < CLAIM_FAILURE_WINDOW_MS);
+  for (const [k, v] of l.byAddress) {
+    const kept = v.filter((t) => now - t < CLAIM_ADDRESS_WINDOW_MS);
+    if (kept.length) l.byAddress.set(k, kept);
+    else l.byAddress.delete(k);
+  }
+  limits.set(state, l);
+  return l;
+}
+
+function sessionBody(state: FactoryState, doc: SetupDoc, s: SetupSessionRecord) {
+  return {
+    state: setupPhase(state, doc),
+    recovery: s.recovery,
+    idleExpiresAt: new Date(Date.parse(s.lastSeenAt) + SETUP_IDLE_MS).toISOString(),
+    expiresAt: new Date(Date.parse(s.startedAt) + SETUP_ABSOLUTE_MS).toISOString(),
+    pending: doc.pending
+      ? { provider: { ...doc.pending.provider, clientSecretRef: doc.pending.provider.clientSecretRef ? 'set' : undefined }, adminEmail: doc.pending.adminEmail }
+      : null,
+    lastTest: doc.lastTest ?? null,
+  };
+}
+
+function wantsJson(req: http.IncomingMessage): boolean {
+  return /^application\/json\b/i.test(String(req.headers['content-type'] ?? ''));
+}
+
+/**
+ * GET /api/v1/setup/state (anonymous), POST /api/v1/setup/claim (anonymous; the setup code is the credential),
+ * GET and DELETE /api/v1/setup/session (the setup session cookie).
+ */
+export async function handleSetupFlowRoutes(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string, now: () => number = Date.now): Promise<boolean> {
+  if (path === '/api/v1/setup/state' && req.method === 'GET') {
+    const store = await setupStore(state);
+    const doc = store.get();
+    const phase = setupPhase(state, doc);
+    const digest = phase === 'locked' ? await loadSetupDigest(state) : undefined;
+    res.setHeader('cache-control', 'no-store');
+    json(res, 200, { state: phase, recoveryOpen: phase === 'locked' ? recoveryOpen(state, doc, digest, now()) : false });
+    return true;
+  }
+
+  if (path === '/api/v1/setup/claim') {
+    if (req.method !== 'POST') {
+      json(res, 405, { error: 'method_not_allowed' });
+      return true;
+    }
+    if (!wantsJson(req)) {
+      json(res, 415, { error: 'unsupported_media_type', message: 'send application/json' });
+      return true;
+    }
+    const t = now();
+    const addr = clientAddress(req);
+    const l = limitsFor(state, t);
+    if (l.factory.length >= CLAIM_MAX_FAILURES || (l.byAddress.get(addr)?.length ?? 0) >= CLAIM_MAX_FAILURES_PER_ADDRESS) {
+      res.setHeader('retry-after', String(Math.ceil(CLAIM_FAILURE_WINDOW_MS / 1000)));
+      json(res, 429, { error: 'setup_rate_limited', message: 'Too many invalid codes. Wait 15 minutes and try again.' });
+      return true;
+    }
+    let body: Record<string, unknown>;
+    try {
+      body = await readJson(req);
+    } catch {
+      json(res, 400, { error: 'invalid_request', message: 'body must be a JSON object' });
+      return true;
+    }
+    const code = typeof body.code === 'string' ? body.code : '';
+    const digest = await loadSetupDigest(state);
+    if (!code || code.length > CODE_MAX || !digest || !setupCodeMatches(code, digest)) {
+      l.factory.push(t);
+      l.byAddress.set(addr, [...(l.byAddress.get(addr) ?? []), t]);
+      json(res, 403, { error: 'invalid_setup_code', message: 'That code is not valid. Read it again with: factory setup code --deployment <id>' });
+      return true;
+    }
+    // The caller holds the code, so the specific reason is safe to give.
+    if (t >= Date.parse(digest.expiresAt)) {
+      json(res, 410, { error: 'setup_code_expired', message: 'This code expired. Issue a new one: factory setup reissue --deployment <id>' });
+      return true;
+    }
+    if (setupCodeConsumed(state, digest)) {
+      json(res, 409, { error: 'setup_code_used', message: 'This code was already used. Issue a new one: factory setup reissue --deployment <id>' });
+      return true;
+    }
+    const store = await setupStore(state);
+    const doc = store.get();
+    const phase = setupPhase(state, doc);
+    const recovery = phase === 'locked';
+    if (recovery && !recoveryOpen(state, doc, digest, t)) {
+      json(res, 409, { error: 'setup_locked', message: 'Setup is complete. Sign in, or issue a new code to recover: factory setup reissue --deployment <id>' });
+      return true;
+    }
+    const stamp = new Date(t).toISOString();
+    // Burn the code before anything else: a crash after this wastes the code, never leaves one that replays.
+    state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: setupCodeConsumedAction(digest), actor: 'service:setup-code' });
+    const secret = randomBytes(32).toString('base64url');
+    const session: SetupSessionRecord = { sha256: sha(secret), issueId: digest.issueId, recovery, startedAt: stamp, lastSeenAt: stamp };
+    const next: SetupDoc = { ...doc, phase: recovery ? 'locked' : 'claimed', session, pending: undefined, lastTest: undefined };
+    await store.put(next, 'service:setup-code');
+    state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: recovery ? 'SETUP_RECOVERY_CLAIMED' : 'SETUP_CLAIMED', actor: 'service:setup-code' });
+    res.setHeader('set-cookie', setupCookie(secret, Math.floor(SETUP_ABSOLUTE_MS / 1000)));
+    res.setHeader('cache-control', 'no-store');
+    json(res, 200, sessionBody(state, next, session));
+    return true;
+  }
+
+  if (path === '/api/v1/setup/session') {
+    const store = await setupStore(state);
+    const doc = store.get();
+    const t = now();
+    const s = liveSession(req, doc, t);
+    if (req.method === 'GET') {
+      if (!s) {
+        json(res, 401, { error: 'no_setup_session', message: 'Enter the setup code to continue.' });
+        return true;
+      }
+      await touchSession(state, store, t);
+      res.setHeader('cache-control', 'no-store');
+      json(res, 200, sessionBody(state, store.get(), store.get().session ?? s));
+      return true;
+    }
+    if (req.method === 'DELETE') {
+      if (s) {
+        await store.put({ ...doc, session: undefined }, 'service:setup-session');
+        state.ledger.append({ timestamp: new Date(t).toISOString(), agentId: 'control-plane', type: 'action', action: 'SETUP_SESSION_ENDED', actor: 'service:setup-session' });
+      }
+      res.setHeader('set-cookie', setupCookie('', 0));
+      json(res, 200, { ended: Boolean(s) });
+      return true;
+    }
+    json(res, 405, { error: 'method_not_allowed' });
+    return true;
+  }
+  return false;
+}
