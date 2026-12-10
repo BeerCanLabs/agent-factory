@@ -1,8 +1,8 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import { json, readJson, type FactoryState } from './app.js';
 import { validateIdpConfig } from './idp-config.js';
 import { activeHumanAdmins, ensureAdmin, recoveryRunbookRef } from './recover.js';
+import { loadSetupDigest, setupCodeMatches } from './setup-code.js';
 
 /**
  * First-admin setup (#865). A fresh install has no admin and no sign-in provider. The installer mints a one-time
@@ -46,12 +46,6 @@ function tooManyFailures(state: FactoryState, now: number): boolean {
   return recent.length >= BOOTSTRAP_MAX_FAILURES;
 }
 
-function digestMatches(token: string, expectedHex: string): boolean {
-  const got = createHash('sha256').update(token, 'utf8').digest();
-  const want = Buffer.from(expectedHex, 'hex');
-  return got.length === want.length && timingSafeEqual(got, want);
-}
-
 const EMAIL = /^[^@\s]{1,64}@[^@\s]{1,255}$/;
 
 /** POST /api/v1/setup/bootstrap. Anonymous by design: the one-time token is the credential. */
@@ -61,7 +55,8 @@ export async function handleBootstrapRoute(state: FactoryState, req: http.Incomi
     json(res, 405, { error: 'method_not_allowed' });
     return true;
   }
-  const cfg = state.bootstrapToken;
+  // #939: the setup code's digest record (SETUP_CODE_DIGEST secret), else the #865 task-environment digest.
+  const cfg = await loadSetupDigest(state);
   if (!cfg || !state.principals || !state.grants) {
     // No token configured (every deployment after first-admin setup): the route does not exist.
     json(res, 404, { error: 'not_found' });
@@ -70,7 +65,7 @@ export async function handleBootstrapRoute(state: FactoryState, req: http.Incomi
   const t = now();
   if (tooManyFailures(state, t)) {
     res.setHeader('retry-after', String(Math.ceil(BOOTSTRAP_FAILURE_WINDOW_MS / 1000)));
-    json(res, 429, { error: 'bootstrap_locked', message: 'Too many invalid bootstrap attempts. Wait, or re-run the installer for a new token.' });
+    json(res, 429, { error: 'bootstrap_locked', message: 'Too many invalid attempts. Wait 15 minutes and try again, or issue a new code: factory setup reissue --deployment <id>' });
     return true;
   }
   let body: Record<string, unknown>;
@@ -81,14 +76,14 @@ export async function handleBootstrapRoute(state: FactoryState, req: http.Incomi
     return true;
   }
   const token = typeof body.token === 'string' ? body.token : '';
-  if (!token || token.length > TOKEN_MAX || !digestMatches(token, cfg.sha256)) {
+  if (!token || token.length > TOKEN_MAX || !setupCodeMatches(token, cfg)) {
     failures.set(state, [...(failures.get(state) ?? []), t]);
     json(res, 403, { error: 'invalid_bootstrap_token' });
     return true;
   }
   // From here the caller holds the token, so the specific reason is safe to give.
   if (t >= Date.parse(cfg.expiresAt)) {
-    json(res, 410, { error: 'bootstrap_token_expired', message: 'Re-run the installer to mint a new bootstrap token.' });
+    json(res, 410, { error: 'bootstrap_token_expired', message: 'This code expired. Issue a new one with your cloud credentials: factory setup reissue --deployment <id>.' });
     return true;
   }
   if (tokenConsumed(state, cfg.sha256)) {

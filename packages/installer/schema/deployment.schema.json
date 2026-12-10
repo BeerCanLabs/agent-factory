@@ -66,9 +66,16 @@
             "state": { "enum": ["pending", "done"] },
             "digest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
             "expires_at": { "type": "string" },
+            "via": { "enum": ["secret"], "description": "#939: the digest is in the SETUP_CODE_DIGEST secret, not the task environment." },
             "outcome": { "enum": ["created", "admin-exists", "token-used"] },
             "at": { "type": "string" }
           }
+        },
+        "setup_code_ttl_hours": { "type": "integer", "minimum": 1, "maximum": 168, "description": "How long a first-run setup code stays valid (#939). Default 24." },
+        "setup_code": {
+          "type": "object",
+          "description": "Public facts about the current first-run setup code (#939). Never the code: it lives only in the SETUP_CODE secret.",
+          "properties": { "issue_id": { "type": "string" }, "issued_at": { "type": "string" }, "expires_at": { "type": "string" } }
         },
         "idps": { "type": "array", "description": "Sign-in providers set during first-admin setup, while none are configured (same shape as the factory's setup/idp; client secrets only as references).", "items": { "type": "object" } },
         "idps_later": { "type": "boolean", "description": "Knowingly bootstrap the first admin without sign-in providers (#931). Without this, an install that would spend the one-time token with no identity.idps is refused, because nobody could then sign in." },

@@ -32,6 +32,8 @@ resource "aws_iam_role_policy" "execution_secrets" {
     Version = "2012-10-17"
     Statement = concat(
       [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = "${local.secret_arn}/*" }],
+      # #939: the first-run setup code is for account admins only; no task ever gets it injected.
+      [{ Sid = "NeverReadSetupCode", Effect = "Deny", Action = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"], Resource = local.setup_code_arn }],
       # The agent source token and optional Buzz invite code may live outside the factory prefix; ECS injects them at launch.
       var.agent_source_token_secret_arn == "" ? [] : [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.agent_source_token_secret_arn }],
       var.buzz_invite_code_secret_arn == "" ? [] : [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.buzz_invite_code_secret_arn }],
@@ -161,6 +163,20 @@ resource "aws_iam_role_policy" "control_plane" {
         Effect   = "Deny"
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
         Resource = local.provider_secret_arns
+      },
+      {
+        # #939: the control plane checks the first-run setup code against SETUP_CODE_DIGEST only. It never reads the
+        # code, and it can write neither secret, so nothing inside the factory can mint its own setup code.
+        Sid      = "NeverReadSetupCode"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource = local.setup_code_arn
+      },
+      {
+        Sid      = "NeverWriteSetupCode"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:PutSecretValue", "secretsmanager:CreateSecret", "secretsmanager:UpdateSecret", "secretsmanager:UpdateSecretVersionStage", "secretsmanager:RestoreSecret", "secretsmanager:DeleteSecret", "secretsmanager:PutResourcePolicy", "secretsmanager:DeleteResourcePolicy"]
+        Resource = [local.setup_code_arn, local.setup_code_digest_arn]
       },
       {
         Sid      = "LedgerWormAppendOnly"
@@ -364,6 +380,12 @@ resource "aws_iam_role_policy" "gatekeeper_egress" {
         Resource = concat(local.provider_secret_arns, ["${local.secret_arn}/*"])
       },
       {
+        Sid      = "NeverReadSetupCode"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource = local.setup_code_arn
+      },
+      {
         # §6.11 K1/K3, §6.9 M5: the gatekeeper-egress never reads OAuth grants, subscription grants (connections/*, shared/*/subscription/*, users/*), or app credentials; it gets short-lived tokens from the control plane.
         Sid      = "NeverKeymasterGrants"
         Effect   = "Deny"
@@ -438,6 +460,12 @@ resource "aws_iam_policy" "agent_role_boundary" {
         Effect   = "Allow"
         Action   = ["secretsmanager:GetSecretValue"]
         Resource = "${local.secret_arn}/*"
+      },
+      {
+        Sid      = "NeverReadSetupCode"
+        Effect   = "Deny"
+        Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+        Resource = local.setup_code_arn
       },
       {
         Sid      = "NeverReadProviderKeys"

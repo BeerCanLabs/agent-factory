@@ -1,0 +1,74 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type { FactoryState } from './app.js';
+import { readSecretCached } from './app-setup-providers.js';
+
+/**
+ * First-run setup code (#939, docs/design/first-run-setup.md). The installer, run with the owner's cloud credentials,
+ * writes the code to the cloud secret store as SETUP_CODE and its digest record as SETUP_CODE_DIGEST. The control plane
+ * reads only the digest record (AWS IAM denies it the code and any write to either secret). A reissue replaces the
+ * record, so no redeploy is needed. The task-environment bootstrap digest (#865) is a read-only fallback.
+ */
+
+export const SETUP_CODE_DIGEST_SECRET = 'SETUP_CODE_DIGEST';
+export const SETUP_DIGEST_TTL_MS = 30_000;
+
+export type SetupDigest = { sha256: string; expiresAt: string; issueId: string; issuedAt?: string; source: 'secret' | 'env' };
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const ISSUE_ID = /^[A-Za-z0-9-]{8,64}$/;
+const CROCKFORD = /^[0-9A-HJKMNP-TV-Z]{20}$/;
+
+/** Uppercase, hyphens and spaces removed, I/L read as 1 and O as 0. Undefined unless it is 20 Crockford characters. */
+export function normalizeSetupCode(raw: string): string | undefined {
+  const s = raw.replace(/[\s-]/g, '').toUpperCase().replace(/[IL]/g, '1').replace(/O/g, '0');
+  return CROCKFORD.test(s) ? s : undefined;
+}
+
+/** Parses SETUP_CODE_DIGEST. Anything malformed is "no code": the setup routes stay closed. */
+export function parseSetupDigest(raw: string | undefined): SetupDigest | undefined {
+  if (!raw) return undefined;
+  let v: Record<string, unknown>;
+  try {
+    v = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  if (!v || typeof v !== 'object') return undefined;
+  const sha256 = typeof v.sha256 === 'string' ? v.sha256.toLowerCase() : '';
+  const expiresAt = typeof v.expiresAt === 'string' ? v.expiresAt : '';
+  const issueId = typeof v.issueId === 'string' ? v.issueId : '';
+  if (!SHA256_HEX.test(sha256) || Number.isNaN(Date.parse(expiresAt)) || !ISSUE_ID.test(issueId)) return undefined;
+  const issuedAt = typeof v.issuedAt === 'string' && !Number.isNaN(Date.parse(v.issuedAt)) ? new Date(v.issuedAt).toISOString() : undefined;
+  return { sha256, expiresAt: new Date(expiresAt).toISOString(), issueId, ...(issuedAt ? { issuedAt } : {}), source: 'secret' };
+}
+
+/** The current code's digest record: the SETUP_CODE_DIGEST secret (cached at most 30 s), else the #865 env digest. */
+export async function loadSetupDigest(state: FactoryState): Promise<SetupDigest | undefined> {
+  let fromSecret: SetupDigest | undefined;
+  try {
+    fromSecret = parseSetupDigest(await readSecretCached(state, SETUP_CODE_DIGEST_SECRET, SETUP_DIGEST_TTL_MS));
+  } catch {
+    fromSecret = undefined;
+  }
+  if (fromSecret) return fromSecret;
+  const env = state.bootstrapToken;
+  return env ? { sha256: env.sha256, expiresAt: env.expiresAt, issueId: `env-${env.sha256.slice(0, 16)}`, source: 'env' } : undefined;
+}
+
+function equalHex(got: Buffer, wantHex: string): boolean {
+  const want = Buffer.from(wantHex, 'hex');
+  return got.length === want.length && timingSafeEqual(got, want);
+}
+
+/**
+ * Whether `presented` is the code behind `digest`. A setup code is compared in its normalized form (case, hyphens and
+ * look-alikes do not matter); an #865 `bt_` token exactly as minted. Both comparisons are constant-time.
+ */
+export function setupCodeMatches(presented: string, digest: { sha256: string }): boolean {
+  const exact = createHash('sha256').update(presented, 'utf8').digest();
+  const normalized = normalizeSetupCode(presented);
+  const loose = normalized ? createHash('sha256').update(normalized, 'utf8').digest() : undefined;
+  const a = equalHex(exact, digest.sha256);
+  const b = loose ? equalHex(loose, digest.sha256) : false;
+  return a || b;
+}

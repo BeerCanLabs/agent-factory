@@ -42,8 +42,8 @@ export function idpProblem(rec) {
 }
 
 /** Records the digest and expiry (never the token) so Terraform can pass them to the control plane. */
-export function recordMinted(rec, minted) {
-  rec.identity.first_admin = { email: firstAdminEmail(rec), state: 'pending', digest_sha256: minted.sha256, expires_at: minted.expiresAt };
+export function recordMinted(rec, minted, { via } = {}) {
+  rec.identity.first_admin = { email: firstAdminEmail(rec), state: 'pending', digest_sha256: minted.sha256, expires_at: minted.expiresAt, ...(via ? { via } : {}) };
   return rec;
 }
 
@@ -56,6 +56,8 @@ export function recordDone(rec, { outcome, now = Date.now() }) {
 export function bootstrapTfvars(rec, now = Date.now()) {
   const fa = rec.identity?.first_admin;
   if (firstAdminState(rec, now) !== 'pending') return {};
+  // #939: a setup code's digest lives in the SETUP_CODE_DIGEST secret, so a reissue needs no redeploy.
+  if (fa.via === 'secret') return {};
   return { bootstrap_token_sha256: fa.digest_sha256, bootstrap_token_expires_at: fa.expires_at };
 }
 
