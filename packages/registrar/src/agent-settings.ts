@@ -29,7 +29,54 @@ export type AgentSettings = {
    * in every turn's system prompt, like the soul, so they are seen for every caller: never a secret.
    */
   facts?: StandingFact[];
+  /**
+   * #961: how the shared runtime runs this agent: background tasks beside the chat (#937) and runtime tools it must not
+   * offer. Both are narrowing only: they can switch off or limit what the runtime offers, never grant anything.
+   */
+  runtime?: AgentRuntimeSettings;
 };
+
+export type AgentRuntimeSettings = {
+  backgroundTasks?: { enabled?: boolean; maxConcurrent?: number; maxQueued?: number };
+  excludeTools?: string[];
+};
+
+export const MAX_EXCLUDED_TOOLS = 50;
+const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function parseRuntimeSettings(input: unknown): { ok: true; runtime: AgentRuntimeSettings } | { ok: false; error: string } {
+  if (!isObject(input)) return { ok: false, error: 'runtime must be an object with backgroundTasks and/or excludeTools' };
+  for (const k of Object.keys(input)) if (k !== 'backgroundTasks' && k !== 'excludeTools') return { ok: false, error: `runtime has an unknown setting "${k}"` };
+  const out: AgentRuntimeSettings = {};
+  if (input.backgroundTasks !== undefined) {
+    const b = input.backgroundTasks;
+    if (!isObject(b)) return { ok: false, error: 'runtime.backgroundTasks must be an object' };
+    const bt: NonNullable<AgentRuntimeSettings['backgroundTasks']> = {};
+    for (const k of Object.keys(b)) if (!['enabled', 'maxConcurrent', 'maxQueued'].includes(k)) return { ok: false, error: `runtime.backgroundTasks has an unknown setting "${k}"` };
+    if (b.enabled !== undefined) {
+      if (typeof b.enabled !== 'boolean') return { ok: false, error: 'runtime.backgroundTasks.enabled must be true or false' };
+      bt.enabled = b.enabled;
+    }
+    for (const [k, lo, hi] of [['maxConcurrent', 1, 4], ['maxQueued', 0, 8]] as const) {
+      const v = b[k];
+      if (v === undefined) continue;
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < lo || v > hi) return { ok: false, error: `runtime.backgroundTasks.${k} must be a whole number from ${lo} to ${hi}` };
+      bt[k] = v;
+    }
+    out.backgroundTasks = bt;
+  }
+  if (input.excludeTools !== undefined) {
+    const list = input.excludeTools;
+    if (!Array.isArray(list) || list.length > MAX_EXCLUDED_TOOLS) return { ok: false, error: `runtime.excludeTools must be a list of at most ${MAX_EXCLUDED_TOOLS} tool names` };
+    const names: string[] = [];
+    for (const n of list) {
+      if (typeof n !== 'string' || !TOOL_NAME.test(n)) return { ok: false, error: 'runtime.excludeTools has a name that is not a tool name' };
+      if (!names.includes(n)) names.push(n);
+    }
+    out.excludeTools = names.sort();
+  }
+  return { ok: true, runtime: out };
+}
 
 export type StandingFact = { subject: string; fact: string; source?: string };
 
@@ -163,7 +210,7 @@ export function parseSoul(input: unknown): { ok: true; soul: string } | { ok: fa
   return { ok: true, soul: input };
 }
 
-export const SETTING_PARTS = ['soul', 'roles', 'memory', 'timezone', 'facts'] as const;
+export const SETTING_PARTS = ['soul', 'roles', 'memory', 'timezone', 'facts', 'runtime'] as const;
 export type SettingPart = (typeof SETTING_PARTS)[number];
 
 /**
@@ -171,9 +218,9 @@ export type SettingPart = (typeof SETTING_PARTS)[number];
  * is the new section (`{}` when nothing is left, which means "back to the repository").
  */
 export function applySettingsChange(current: AgentSettings | undefined, change: unknown): SettingsResult {
-  if (!isObject(change)) return { ok: false, error: 'the change must be an object with soul, roles, memory, timezone and/or facts' };
+  if (!isObject(change)) return { ok: false, error: 'the change must be an object with soul, roles, memory, timezone, facts and/or runtime' };
   for (const k of Object.keys(change)) if (!(SETTING_PARTS as readonly string[]).includes(k)) return { ok: false, error: `unknown setting "${k}"` };
-  if (!Object.keys(change).length) return { ok: false, error: 'nothing to change: send soul, roles, memory, timezone and/or facts' };
+  if (!Object.keys(change).length) return { ok: false, error: 'nothing to change: send soul, roles, memory, timezone, facts and/or runtime' };
   const next: AgentSettings = { ...(current ?? {}) };
   if ('soul' in change) {
     if (change.soul === null) delete next.soul;
@@ -205,6 +252,15 @@ export function applySettingsChange(current: AgentSettings | undefined, change: 
       const r = parseTimezone(change.timezone);
       if (!r.ok) return r;
       next.timezone = r.timezone;
+    }
+  }
+  if ('runtime' in change) {
+    if (change.runtime === null) delete next.runtime;
+    else {
+      const r = parseRuntimeSettings(change.runtime);
+      if (!r.ok) return r;
+      if (Object.keys(r.runtime).length) next.runtime = r.runtime;
+      else delete next.runtime;
     }
   }
   if ('facts' in change) {

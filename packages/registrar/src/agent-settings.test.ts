@@ -104,6 +104,19 @@ describe('CF1 a change replaces what it names, null removes it, and anything els
     assert.deepEqual(changedParts(undefined, undefined), []);
     assert.deepEqual(changedParts({ soul: 'a' }, { soul: 'a' }), []);
   });
+  it('#961: runtime settings only narrow: background tasks and excluded tools, checked and sorted', () => {
+    const a = applySettingsChange(undefined, { runtime: { backgroundTasks: { enabled: false, maxConcurrent: 1 }, excludeTools: ['b_tool', 'a-tool', 'b_tool'] } });
+    assert.ok(a.ok);
+    assert.deepEqual(a.settings.runtime, { backgroundTasks: { enabled: false, maxConcurrent: 1 }, excludeTools: ['a-tool', 'b_tool'] });
+    assert.equal(applySettingsChange(undefined, { runtime: { other: 1 } }).ok, false);
+    assert.equal(applySettingsChange(undefined, { runtime: { backgroundTasks: { enabled: 'no' } } }).ok, false);
+    assert.equal(applySettingsChange(undefined, { runtime: { backgroundTasks: { maxConcurrent: 9 } } }).ok, false);
+    assert.equal(applySettingsChange(undefined, { runtime: { excludeTools: ['bad name'] } }).ok, false);
+    const empty = applySettingsChange(undefined, { runtime: {} });
+    assert.ok(empty.ok);
+    assert.equal('runtime' in empty.settings, false);
+    assert.deepEqual(changedParts(undefined, a.settings), ['runtime']);
+  });
   it('accepts an IANA timezone and refuses an unknown one', () => {
     const a = applySettingsChange(undefined, { timezone: 'America/Phoenix' });
     assert.ok(a.ok);

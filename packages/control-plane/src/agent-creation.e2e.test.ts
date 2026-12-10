@@ -235,6 +235,22 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     await call('PUT', '/api/v1/agents/old/settings', { soul: null });
   });
 
+  it('#961: serves narrowing-only runtime settings on agent-config, and nothing when none are set', async () => {
+    const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
+    const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });
+    let got = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+    assert.equal('backgroundTasks' in got.body, false);
+    assert.equal('excludeTools' in got.body, false);
+    assert.equal((await call('PUT', '/api/v1/agents/nova/settings', { runtime: { backgroundTasks: { enabled: false }, excludeTools: ['relay_message_to_owner', 'get_preferred_dm'] } })).status, 200);
+    got = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+    assert.deepEqual(got.body.backgroundTasks, { enabled: false });
+    assert.deepEqual(got.body.excludeTools, ['get_preferred_dm', 'relay_message_to_owner']);
+    assert.equal((await call('PUT', '/api/v1/agents/nova/settings', { runtime: { grant: 'everything' } })).status, 400, 'nothing but the two narrowing settings');
+    assert.equal((await call('PUT', '/api/v1/agents/nova/settings', { runtime: null })).status, 200);
+    got = await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token);
+    assert.equal('backgroundTasks' in got.body, false);
+  });
+
   it('serves the channels the agent’s own policy reaches on agent-config (#766), only discord and buzz, and nothing without a policy', async () => {
     const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
     const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });
