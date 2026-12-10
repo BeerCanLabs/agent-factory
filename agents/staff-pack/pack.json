@@ -1,0 +1,4 @@
+{
+  "format": "agent-factory.staff-pack/1",
+  "members": ["factory-manager", "agent-builder", "skill-builder"]
+}
