@@ -2,14 +2,11 @@
  * "Build a skill" on the Console Skills view (#705, GAP-331).
  *
  * The console is a client (SK7, §6.5). It does not author a skill, score a trial, or hold a token.
- * `skill-builder` interviews and registers. `personal-trainer` reads `message` as `skill <id>`
- * (the same id `benchmarkHandoff` in `packages/control-plane/src/skill-training.ts` accepts).
- * Keep `trainerTurn` in lockstep with that function.
+ * `skill-builder` interviews, builds, registers and attaches.
  */
 import type { AgentAdoptedSkill } from '../../api/types.js';
 
 export const SKILL_BUILDER_AGENT = 'skill-builder';
-export const PERSONAL_TRAINER_AGENT = 'personal-trainer';
 
 /** Console deep link. Stays on factory.<domain>. Never the legacy dashboard host. */
 export const SYSTEMS_APPROVAL_HREF = '/?view=systems';
@@ -79,35 +76,6 @@ export function skillBuilderFollowUp(text: string): { content: string; message: 
   return { content: message, message, handoff: 'build-skill' };
 }
 
-/**
- * Wake body for `personal-trainer`. `message` is the trainer's existing contract (`skill <id>`).
- * `skillId`, `version`, and `targetAgent` are the structured handoff. No secret fields.
- */
-export function trainerTurn(attached: AttachedSkill):
-  | {
-      ok: true;
-      body: {
-        content: string;
-        message: string;
-        skillId: string;
-        version: string;
-        targetAgent: string;
-        handoff: 'benchmark';
-      };
-    }
-  | { ok: false; error: string } {
-  const skillId = attached.skillId.trim();
-  const version = attached.version.trim();
-  const targetAgent = attached.targetAgent.trim();
-  if (!SKILL_ID.test(skillId) || !VERSION.test(version) || !AGENT_ID.test(targetAgent)) {
-    return { ok: false, error: 'training_handoff_invalid' };
-  }
-  const message = `skill ${skillId}`;
-  return {
-    ok: true,
-    body: { content: message, message, skillId, version, targetAgent, handoff: 'benchmark' },
-  };
-}
 
 export function replyText(result: unknown): string {
   if (typeof result === 'string') return result.trim();

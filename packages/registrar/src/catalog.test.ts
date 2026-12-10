@@ -29,10 +29,10 @@ describe('loadCatalog', () => {
     // No cartridge gets a model the factory did not choose: with none declared, the factory default applies.
     assert.equal(byId.get('llm-summarizer')?.model, undefined);
     assert.deepEqual(byId.get('llm-summarizer')?.approvedModels, []);
-    assert.equal(existsSync(join(agentsRoot, 'staff/skill-builder/cartridge.yaml')), true);
-    assert.equal(byId.has('personal-trainer'), false, 'house staff stay out of the baked catalog until admitted');
-    assert.equal(byId.has('agent-builder'), false, 'house staff stay out of the baked catalog until admitted');
-    assert.equal(byId.has('skill-builder'), false, 'house staff stay out of the baked catalog until admitted');
+    assert.equal(existsSync(join(agentsRoot, 'staff-pack/skill-builder/bundle.json')), true);
+    for (const id of ['factory-manager', 'agent-builder', 'skill-builder', 'personal-trainer']) {
+      assert.equal(byId.has(id), false, `${id} is not in the baked catalog: the staff pack is seeded or imported (#964, #965)`);
+    }
   });
 
   it('a registry record overrides the static catalog cartridge with the same id; a system service id is never an agent', () => {

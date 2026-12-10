@@ -17,7 +17,7 @@ This guide provides the architectural decision rubric for choosing between the t
 | Dimension | Configuration-Only Agent (Shared Runtime) | Repository-Based Cartridge (Custom Container) |
 | :--- | :--- | :--- |
 | **Core Concept** | Declarative persona (`soul.md`), memory archetype (`AM1`), caller roles (`E12`), and composed Python stdlib skill packages running on the digest-pinned `factory-agent-runtime` (`RT1`). | Self-contained git repository (`cartridge.yaml`, `soul.md`, `Dockerfile`, custom code & unit test suite) built into a dedicated OCI container image (`L3`, `L4`). |
-| **Best Suited For** | Personal assistants, domain analysts, operations dispatchers, knowledge oracles, and workflow automatons whose tools are HTTP/API integrations. | Custom execution loops, non-Python languages (TypeScript/Go/Rust), compiled native libraries/C-extensions, custom local binaries, specialized SQLite schemas, and Factory House Staff (`agents/staff/*`). |
+| **Best Suited For** | Personal assistants, domain analysts, operations dispatchers, knowledge oracles, and workflow automatons whose tools are HTTP/API integrations. | Custom execution loops, non-Python languages (TypeScript/Go/Rust), compiled native libraries/C-extensions, custom local binaries, specialized SQLite schemas |
 | **Creation & Iteration Speed** | **Instant:** Create via `POST /api/v1/agents` or conversationally via `agent-builder`. Soul, role, and memory updates version in place (`PUT /api/v1/agents/:id/settings`) with zero git PR or image rebuild. | **Full SDLC:** Clone template, write code & unit tests, push a 40-char commit SHA, and run the isolated `L3`/`L4` container admission build. |
 | **Runtime Maintenance** | **Fleet-Managed:** One admin-approved `PUT /api/v1/runtime` upgrades and smoke-tests all configuration agents automatically with per-agent rollback protection. | **Owner-Managed:** Each repository owns its base image, OS packages, turn loop, and `AM3` notebook rotation updates. |
 | **Tooling & Dependencies** | Modular `spec: 1` Python skill packages (stdlib + vendored pure-Python under `vendor/`) reusable across any agent in the fleet. | Any language, runtime, or local binary tool (excluding prohibited cloud/LLM provider SDKs per `E5`/`S1`). |
@@ -38,7 +38,6 @@ A **Repository-Based Cartridge** is the right architectural choice when an agent
 1. **Custom Turn or Execution Loops:** The agent implements specialized multi-stage state machines, custom context assembly, deterministic pre-/post-processing pipelines, or non-standard execution flows beyond the fixed `RT1` prompt-tool-reply loop.
 2. **Non-Python Runtimes or Compiled Native Dependencies:** The agent is written in TypeScript/Node.js, Go, or Rust, or relies on compiled C-extensions, native shared libraries, or system CLI binaries outside the Python standard library.
 3. **Bespoke Local Storage Schemas or Sidecar Tooling:** The agent manages custom SQLite domain tables, specialized FTS5 indexing pipelines, or local file processing in `$MEMORY_DIR` beyond the standard `AM1` archetype schemas.
-4. **Factory House Staff (`agents/staff/*`):** Platform staff cartridges (`factory-manager`, `agent-builder`, `personal-trainer`) that invoke privileged run-scoped factory endpoints (`/api/v1/runs/:runId/builder`, `/api/v1/runs/:runId/training`).
 
 #### Trade-offs & Governance (`CF6`):
 - **Owner-Managed Lifecycle:** Repository owners are responsible for keeping their base image, OS packages, turn loop, and `AM3` volume rotation logic current, and must register a new 40-character commit SHA for code or prompt updates.
@@ -151,7 +150,7 @@ Content-Type: application/json
 
 #### Method B: Conversational Creation via `agent-builder` (`POST /api/v1/runs/:runId/builder`)
 
-Operators and admins can also converse with the headless **`agent-builder`** house staff agent (`agents/staff/agent-builder`, `TSK-282`) to design, validate, and publish configuration agents. `agent-builder` calls its run-scoped endpoint `POST /api/v1/runs/:runId/builder`:
+Operators and admins can also converse with the **Agent Builder** house staff agent (a configuration agent from `agents/staff-pack/agent-builder`, holding the `agents.build` delegated set; `TSK-282`, #962, #964) to design, validate, and publish configuration agents. Usually the Factory Manager hands the conversation to it. `agent-builder` calls its run-scoped endpoint `POST /api/v1/runs/:runId/builder`:
 
 1. **`op: "catalog"`:** Lists available approved/accessible skills, model catalog offerings, and valid memory archetypes (`purpose-built`, `personal-assistant`, `team-member`).
 2. **`op: "validate"`:** Validates a candidate specification (soul size, archetype, skill version existence, role ceilings) without creating the agent.
@@ -247,7 +246,7 @@ When your workload requires custom execution loops, non-Python languages, compil
 ### Step 1: Verify Eligibility & Allowlisting (`CF6`)
 
 When `FACTORY_NEW_AGENTS_FROM_CONFIGURATION_ONLY=true` is active on the factory:
-- Ensure your new agent ID is added to the `FACTORY_REPOSITORY_AGENT_IDS` environment variable on the control plane (or is a built-in/staff cartridge under `agents/staff/*`).
+- Ensure your new agent ID is added to the `FACTORY_REPOSITORY_AGENT_IDS` environment variable on the control plane.
 - If an un-allowlisted new ID is submitted to `POST /api/v1/registry/agents`, the factory refuses registration with `HTTP 422 new_agents_use_configuration`.
 
 ### Step 2: Scaffold the Repository (`soul.md`, `cartridge.yaml`, Code, `Dockerfile`, Tests)

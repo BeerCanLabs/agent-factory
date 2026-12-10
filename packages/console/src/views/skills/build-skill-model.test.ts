@@ -7,7 +7,6 @@ import {
   presentBuild,
   replyText,
   skillBuilderTurn,
-  trainerTurn,
 } from './build-skill-model.js';
 
 describe('#705 build a skill', () => {
@@ -38,14 +37,6 @@ describe('#705 build a skill', () => {
       assert.equal(done.phases.find((p) => p.id === id)?.state, 'done', id);
     }
     assert.equal(done.error, null);
-    const handoff = trainerTurn(done.attached!);
-    assert.equal(handoff.ok, true);
-    if (!handoff.ok) return;
-    assert.equal(handoff.body.message, 'skill json-csv-transform');
-    assert.equal(handoff.body.skillId, 'json-csv-transform');
-    assert.equal(handoff.body.version, '1.0.0');
-    assert.equal(handoff.body.targetAgent, 'echo');
-    assert.equal(handoff.body.handoff, 'benchmark');
   });
 
   it('a system proposal is a Systems admin link, not a generic error', () => {
@@ -78,6 +69,5 @@ describe('#705 build a skill', () => {
     assert.equal(replyText({ reply: 'I attached notes@1.0.0 to echo.', message: 'I attached notes@1.0.0 to echo.', output: { reply: 'I attached notes@1.0.0 to echo.', message: 'I attached notes@1.0.0 to echo.' } }), 'I attached notes@1.0.0 to echo.');
     assert.equal(adoptionVisible([{ id: 'notes', version: '1.0.0' }], 'notes', '1.0.0'), true);
     assert.equal(adoptionVisible([{ id: 'notes', version: '1.0.1' }], 'notes', '1.0.0'), false);
-    assert.equal(trainerTurn({ skillId: 'Notes', version: '1.0.0', targetAgent: 'echo' }).ok, false);
   });
 });

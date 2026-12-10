@@ -6,7 +6,6 @@ import { Dialog } from '../../components/Dialog.js';
 import { errorText } from './skills-model.js';
 import { btnPrimary, btnQuiet, input, label } from './ui.js';
 import {
-  PERSONAL_TRAINER_AGENT,
   SKILL_BUILDER_AGENT,
   adoptionVisible,
   defaultTarget,
@@ -15,7 +14,6 @@ import {
   runFinished,
   skillBuilderFollowUp,
   skillBuilderTurn,
-  trainerTurn,
   type BuildPresentation,
 } from './build-skill-model.js';
 
@@ -29,13 +27,11 @@ export type BuildSkillPanelProps = {
   /** True when the target agent's skill list includes the attached id and version. */
   onAgent: boolean;
   busy: boolean;
-  benchmarkNote: string | null;
   onTargetAgent: (id: string) => void;
   onGoal: (goal: string) => void;
   onFollowUp: (text: string) => void;
   onStart: () => void;
   onFollow: () => void;
-  onBenchmark: () => void;
 };
 
 const phaseClass: Record<BuildPresentation['phases'][number]['state'], string> = {
@@ -55,13 +51,11 @@ export const BuildSkillPanel: React.FC<BuildSkillPanelProps> = ({
   presentation,
   onAgent,
   busy,
-  benchmarkNote,
   onTargetAgent,
   onGoal,
   onFollowUp,
   onStart,
   onFollow,
-  onBenchmark,
 }) => {
   const name = agents.find((a) => a.id === presentation.attached?.targetAgent)?.name ?? presentation.attached?.targetAgent;
   const started = transcript.length > 0;
@@ -140,10 +134,6 @@ export const BuildSkillPanel: React.FC<BuildSkillPanelProps> = ({
               ? `${presentation.attached.skillId}@${presentation.attached.version} is on ${name}'s skills.`
               : `${presentation.attached.skillId}@${presentation.attached.version} was attached to ${name}.`}
           </p>
-          <button type="button" className={btnPrimary} disabled={busy} onClick={onBenchmark}>
-            Benchmark with Personal Trainer
-          </button>
-          {benchmarkNote && <p>{benchmarkNote}</p>}
         </div>
       )}
       {started && !presentation.attached && (
@@ -179,7 +169,6 @@ export const BuildSkillSession: React.FC<{ onClose: () => void }> = ({ onClose }
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [onAgent, setOnAgent] = useState(false);
-  const [benchmarkNote, setBenchmarkNote] = useState<string | null>(null);
 
   useEffect(() => {
     let stop = false;
@@ -284,7 +273,6 @@ export const BuildSkillSession: React.FC<{ onClose: () => void }> = ({ onClose }
     setTranscript([{ role: 'you', text: goal.trim() }]);
     setReplies([]);
     setOnAgent(false);
-    setBenchmarkNote(null);
     void startTurn(body);
   };
 
@@ -294,27 +282,6 @@ export const BuildSkillSession: React.FC<{ onClose: () => void }> = ({ onClose }
     setTranscript((prev) => [...prev, { role: 'you', text }]);
     setFollowUp('');
     void startTurn(skillBuilderFollowUp(text));
-  };
-
-  const onBenchmark = () => {
-    const attached = presentation.attached;
-    if (!attached) return;
-    const handoff = trainerTurn(attached);
-    if (!handoff.ok) {
-      setBenchmarkNote('That attachment cannot be handed to Personal Trainer.');
-      return;
-    }
-    setBusy(true);
-    factoryApi.converseTurn(PERSONAL_TRAINER_AGENT, handoff.body).then((out) => {
-      setBenchmarkNote(
-        out.runId
-          ? `Personal Trainer run ${out.runId} is scoped to ${attached.targetAgent} and ${attached.skillId}@${attached.version}.`
-          : 'Personal Trainer accepted the handoff.',
-      );
-    }).catch((err) => {
-      if (err instanceof ApiError && err.status === 404) setBenchmarkNote('personal-trainer is not admitted yet.');
-      else setBenchmarkNote(errorText(err));
-    }).finally(() => setBusy(false));
   };
 
   return (
@@ -332,13 +299,11 @@ export const BuildSkillSession: React.FC<{ onClose: () => void }> = ({ onClose }
           presentation={presentation}
           onAgent={onAgent}
           busy={busy || running}
-          benchmarkNote={benchmarkNote}
           onTargetAgent={setTargetAgent}
           onGoal={setGoal}
           onFollowUp={setFollowUp}
           onStart={onStart}
           onFollow={onFollow}
-          onBenchmark={onBenchmark}
         />
       )}
     </Dialog>

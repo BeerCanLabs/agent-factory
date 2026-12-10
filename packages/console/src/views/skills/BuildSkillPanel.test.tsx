@@ -19,13 +19,11 @@ const panel = (overrides: Partial<Parameters<typeof BuildSkillPanel>[0]> = {}) =
       presentation={presentBuild({ running: false, replies: [] })}
       onAgent={false}
       busy={false}
-      benchmarkNote={null}
       onTargetAgent={noop}
       onGoal={noop}
       onFollowUp={noop}
       onStart={noop}
       onFollow={noop}
-      onBenchmark={noop}
       {...overrides}
     />,
   );
@@ -47,14 +45,14 @@ describe('#705 Skills build-a-skill entry', () => {
     assert.doesNotMatch(html, /factory-dashboard/);
   });
 
-  it('completion shows the skill on Echo and Benchmark with Personal Trainer', () => {
+  it('completion shows the skill on Echo', () => {
     const html = panel({
       transcript: [{ role: 'you', text: 'Turn JSON rows into CSV' }, { role: 'skill-builder', text: 'I registered json-csv-transform@1.0.0 and attached it to echo.' }],
       presentation: presentBuild({ running: false, replies: ['I registered json-csv-transform@1.0.0 and attached it to echo.'] }),
       onAgent: true,
     });
     assert.match(html, /json-csv-transform@1\.0\.0 is on Echo(?:'|&#x27;)s skills/);
-    assert.match(html, /Benchmark with Personal Trainer/);
+    assert.doesNotMatch(html, /Personal Trainer/);
   });
 
   it('a system proposal links to Systems admin approval', () => {

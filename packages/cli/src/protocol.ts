@@ -3,7 +3,7 @@
  *
  * The manager never calls the factory itself. Each turn the CLI sends the tools it offers (CL3, CL4); the manager
  * answers with a message, tool requests, or a request to connect the person to an agent. The CLI runs the tools as
- * the person and sends the results back as the next turn. `agents/staff/factory-manager` speaks the same shapes.
+ * the person and sends the results back as the next turn. The Factory Manager (a staff pack configuration agent on the shared runtime, #960) speaks the same shapes.
  */
 
 export type ToolSpec = {

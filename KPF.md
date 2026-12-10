@@ -68,11 +68,10 @@ The Factory provides distinct functional domains. External UIs (like Garrison) b
   - `Webhook (EventBridge/SQS)` (The Factory drops a crash event into a queue)
   - **Kernel Module (`packages/inspector`):** Doctor consumes these infrastructure faults (like OOM crashes) and routes them to external observability dashboards or Slack webhooks for operators.
 
-### 7. Personal Trainer (skill training)
-- **Description:** Optional house staff shipped in `agents/staff/personal-trainer` and admitted by an operator. It is one character. It trains a skill, public or private, not an agent. It guides the builder through a baseline of concrete assertions (`equals`, `contains`, `matches`), scores pinned trial outputs, and recommends the cheapest model that passed. It does not rewrite the skill and it does not deploy. A person accepts a skill version through the Registrar. The ten platform services stay non-generative. The trainer uses the Executive for a model and the Accountant for a training account on the skill.
+### 7. Skill training
+- **Description:** Training a skill, public or private, not an agent. The person who may train it (`skills.training.run`) stores a baseline of concrete assertions (`equals`, `contains`, `matches`), scores pinned trial outputs, and records the cheapest model that passed. Nothing rewrites the skill or deploys. A person accepts a skill version through the Registrar. The ten platform services stay non-generative. The Personal Trainer house cartridge that used to guide this was retired with the repository-based house staff (#967); the training account and routes below stay.
 - **Money:** Optimization spend, including the guidance session's posted trial costs, hits the skill training account. The account starts empty until a person sets a cap. When any agent later uses the skill, the cost hits that agent's own budget.
 - **Interface:**
-  - Conversation API only. The shipped cartridge has no Discord surface.
   - `PUT /api/v1/skills/:id/training-account` sets the cap.
   - `PUT /api/v1/skills/:id/training-baseline` stores the cases (the ledger keeps a hash).
   - `POST /api/v1/skills/:id/training-runs` scores outputs and charges the skill.
@@ -131,9 +130,9 @@ The Factory provides distinct functional domains. External UIs (like Garrison) b
 | **KPF 6: Triage & Fault Ledger (Doctor)** | Query Run State & Execution Errors | 👤 SRE | REST / HTTPS |
 | **KPF 6: Triage & Fault Ledger (Doctor)** | Report Run Exit / Crash Result | ⚙️ Agent Runtime | REST / HTTPS |
 | **KPF 6: Triage & Fault Ledger (Doctor)** | Route Infrastructure Crash & Incident Alerts | 🤖 Doctor | Cloud Pub/Sub (`EventBridge` / `SQS`) |
-| **KPF 7: Personal Trainer** | Guide a skill baseline | 🤖 Personal Trainer / 👤 Builder | Conversation API |
-| **KPF 7: Personal Trainer** | Score a pinned trial against the skill account | 🤖 Personal Trainer | REST |
-| **KPF 7: Personal Trainer** | Recommend a model; a person accepts the skill version | 👤 Builder | REST |
+| **KPF 7: Skill training** | Store a skill baseline | 👤 Builder | REST |
+| **KPF 7: Skill training** | Score a pinned trial against the skill account | 👤 Builder | REST |
+| **KPF 7: Skill training** | Recommend a model; a person accepts the skill version | 👤 Builder | REST |
 | **KPF 8: Headless Observability** | Query Real-Time Operational Metrics | 👤 SRE | REST / HTTPS |
 | **KPF 8: Headless Observability** | Prometheus Metrics Pull | ⚙️ Monitoring Agent | HTTP (Prometheus scrape) |
 | **KPF 8: Headless Observability** | Deep Telemetry & Multi-Dimensional Query | ⚙️ Analytics System | REST / MCP / HTTPS |

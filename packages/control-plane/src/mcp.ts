@@ -186,7 +186,6 @@ const STAFF_TOOLSET_ALIASES: Record<string, string[]> = {
   'property-manager': ['runs', 'agents'],
   timekeeper: ['schedules'],
   registrar: ['agents', 'skills', 'submissions'],
-  'personal-trainer': ['skills'],
   auditor: ['observe'],
   inspector: ['observe'],
 };

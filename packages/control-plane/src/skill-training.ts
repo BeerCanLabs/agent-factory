@@ -1,4 +1,4 @@
-// Skill training accounts (GAP-160). Spend while the Personal Trainer works on a skill posts here.
+// Skill training accounts (GAP-160). Spend while anyone trains a skill (baseline cases, model trials) posts here.
 // An agent's budget is untouched. The ledger records the model, the cost and a hash, never the case text.
 import type http from 'node:http';
 import { chargeTraining, type TrainingAccount } from '@beercanlabs/factory-budget';
@@ -11,30 +11,6 @@ import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { skillRegistry } from './skills.js';
 
 const SKILL_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const HANDOFF_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)?$/;
-const HANDOFF_AGENT = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
-/**
- * Structured handoff from a finished skill-builder attach to personal-trainer (#705).
- * The trainer's wake contract is `message` of `skill <id>` (agents/staff/personal-trainer).
- * That id is the same one training ops already require. Version and target agent scope the
- * run; they are not a scoring input. Keep this in lockstep with console `trainerTurn`.
- */
-export function benchmarkHandoff(body: unknown):
-  | { ok: true; skillId: string; version: string; targetAgent: string; message: string }
-  | { ok: false; error: 'training_handoff_invalid'; message: string } {
-  const row = body && typeof body === 'object' ? body as Record<string, unknown> : {};
-  const skillId = typeof row.skillId === 'string' ? row.skillId.trim() : '';
-  const version = typeof row.version === 'string' ? row.version.trim() : '';
-  const targetAgent = typeof row.targetAgent === 'string' ? row.targetAgent.trim() : '';
-  if (!SKILL_ID.test(skillId) || !HANDOFF_VERSION.test(version) || !HANDOFF_AGENT.test(targetAgent)) {
-    return { ok: false, error: 'training_handoff_invalid', message: 'skillId, version, and targetAgent are required' };
-  }
-  if ('authorization' in row || 'token' in row || 'secret' in row) {
-    return { ok: false, error: 'training_handoff_invalid', message: 'a training handoff carries no credential' };
-  }
-  return { ok: true, skillId, version, targetAgent, message: `skill ${skillId}` };
-}
 const TRAINING = /^\/api\/v1\/skills\/([^/]+)\/training$/;
 const CAP = /^\/api\/v1\/skills\/([^/]+)\/training-account$/;
 const BASELINE = /^\/api\/v1\/skills\/([^/]+)\/training-baseline$/;
@@ -289,35 +265,6 @@ export async function applyTraining(state: FactoryState, principal: Principal, o
     costUsd: best.costUsd,
   });
   return { status: 200, body: { skillId: id, recommendation: rec.recommendation, adopted: false } };
-}
-
-/**
- * A live run asks for training. The run token proves which run it is. The principal is the run's caller,
- * the person the Gatekeeper already verified, never a secret the cartridge holds.
- */
-export async function applyTrainingForCaller(
-  state: FactoryState,
-  principal: Principal,
-  body: { op?: unknown; skillId?: unknown; capUsd?: number; cases?: unknown; model?: unknown; costUsd?: unknown; outputs?: unknown },
-): Promise<{ status: number; body: Record<string, unknown> }> {
-  const id = typeof body.skillId === 'string' ? body.skillId : '';
-  const op = body.op === 'cap' ? 'cap' : body.op === 'baseline' ? 'baseline' : body.op === 'run' ? 'run' : body.op === 'recommend' ? 'recommend' : body.op === 'account' ? 'account' : '';
-  if (!op) return { status: 400, body: { error: 'training_op_invalid' } };
-  const known = SKILL_ID.test(id) ? skillRegistry(state).versions(id) : [];
-  const ownerAgent = known[0] ? ownerOf(known[0]) : undefined;
-  const resource = ownerAgent
-    ? {
-        agentId: ownerAgent,
-        owners: ownersOf(state, ownerAgent),
-        ...(explicitOwnerOf(state, ownerAgent) ? { explicitOwner: explicitOwnerOf(state, ownerAgent) } : {}),
-      }
-    : undefined;
-  const decision = op === 'cap'
-    ? authorize({ principal, privilege: 'skills.training.fund', ...(resource ? { resource } : {}) })
-    : authorize({ principal, privilege: 'skills.training.run', ...(resource ? { resource } : {}) });
-  if (!decision.allowed) return { status: 403, body: { error: 'forbidden', required: decision.required } };
-  if (!known[0]) return { status: 404, body: { error: 'not_found', id } };
-  return applyTraining(state, principal, { op, skillId: id, capUsd: body.capUsd, cases: body.cases, model: body.model, costUsd: body.costUsd, outputs: body.outputs });
 }
 
 /** Handles the skill training routes. Returns false for any other path. */

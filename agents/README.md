@@ -9,8 +9,7 @@ Each cartridge consumes factory APIs:
 | `examples/echo-agent` | contract fixture (`fixture: true`); `worker.mjs` writes to hydrated `MEMORY_DIR`; the deploy check and compose proof run it |
 | `examples/llm-summarizer` | test fixture (`fixture: true`) for model metering and bench scoring; runs on the factory default model |
 | `examples/starter-python` | reference decoupled Python agent starter |
-| `staff/personal-trainer` | optional house staff; not loaded by the baked catalog; admit it to deploy it |
-| `staff/factory-manager` | optional house staff; the front desk for the `factory` command-line client (`docs/CLI.md`); admit it to deploy it |
+| `staff-pack/` | the house staff as configuration (Factory Manager, Agent Builder, Skill Builder: a soul, a bundle and a policy template each, no code); not loaded by the baked catalog; the control plane seeds it on a fresh factory (#964, #965) |
 
 A cartridge marked `fixture: true` is a test cartridge the factory runs on itself. It stays registered (the deploy check needs it), but the console fleet view and the CLI `/agents` list hide it unless asked ("Show test fixtures", `/agents --fixtures`); the API still returns it.
 

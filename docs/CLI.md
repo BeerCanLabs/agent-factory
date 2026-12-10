@@ -110,11 +110,9 @@ To talk to the manager at all you need the `agents.converse` privilege, which th
 
 ## Setting up the manager
 
-The Factory Manager is optional house staff (`agents/staff/factory-manager`, L2, L5). Until an operator admits it, `factory` has nobody to talk to; it tells you so. To admit it:
+The Factory Manager is house staff: a configuration agent from the staff pack (`agents/staff-pack/factory-manager`, L2, L5). A fresh factory seeds it, with the `models` route and a small daily budget, once the first admin has claimed the factory and a model route answers (#965). Until then `factory` has nobody to talk to; it tells you so. An existing factory gets it by `docs/runbooks/staff-pack-migration.md`.
 
-1. Register and deploy the cartridge as you would any other (see `agents/staff/factory-manager/README.md`).
-2. Set its policy (E7): grant the `models` route, a model, and a small daily budget. It makes a few model calls per question.
-3. The people who should use it need the `operator` role, which an admin grants with `factory grant` (see above).
+The people who should use it need the `operator` role, which an admin grants with `factory grant` (see above).
 
 Every model call it makes is metered through the gatekeeper-egress and charged to its own budget.
 
@@ -131,7 +129,7 @@ The Factory CLI is a **Hot-Swappable Head** operating against the **Headless Nec
 
 - **Sign-in.** The CLI uses the browser-based PKCE flow against `POST /api/v1/auth/cli/token` (S13). The resulting revocable `cli` device-family key (`fk_...`) is kept securely in the macOS Keychain or user credentials file and sent as `Authorization: Bearer fk_...`. Requests bypass interactive Access via the factory's OAuth / CLI bypass endpoints (`A1`) while edge protections sanitize spoofed headers and apply rate limiting.
 - **Conversation.** A turn is `POST /api/v1/agents/:id/conversation`; the answer is read from `GET /api/v1/agents/:id/replies`, the console's own reply path (AM2). The manager and any agent you connect to use the same two calls.
-- **Tools.** Each turn the CLI sends the manager the tools your roles allow. The manager answers with a message, tool requests, or a request to connect you (`agents/staff/factory-manager/README.md` has the shapes). The CLI runs the tools, returns the results as the next turn, and stops a manager that asks for more than 8 rounds. The shared agent runtime speaks the same protocol for any configuration agent (caller-executed tools, #960): a turn's `tools` are offered to the model, a request for one ends the turn with `{"type":"tool_calls",...}`, and `toolResults` continue it. The runtime never runs a tool the CLI offered, and only the person who asked can continue their turn.
+- **Tools.** Each turn the CLI sends the manager the tools your roles allow. The manager answers with a message, tool requests, or a request to connect you (`packages/cli/src/protocol.ts` has the shapes). The CLI runs the tools, returns the results as the next turn, and stops a manager that asks for more than 8 rounds. The shared agent runtime speaks the same protocol for any configuration agent (caller-executed tools, #960): a turn's `tools` are offered to the model, a request for one ends the turn with `{"type":"tool_calls",...}`, and `toolResults` continue it. The runtime never runs a tool the CLI offered, and only the person who asked can continue their turn.
 - **Answers are grounded (CL7).** The manager is told to quote only figures from tool results. It sends a plain answer as plain text so the factory can add its usual `[no tools called]` footnote to one given without tools, and the CLI shows it. Tool and connect requests are the only JSON.
 
 ## Tests
@@ -139,7 +137,7 @@ The Factory CLI is a **Hot-Swappable Head** operating against the **Headless Nec
 ```
 npm test -w @beercanlabs/factory-cli          # unit tests against an in-memory factory
 npm test -w @beercanlabs/factory-control-plane # includes cli.e2e.test.ts against the real control plane
-(cd agents/staff/factory-manager && python3 -m unittest discover -s tests)
+(cd runtimes/agent-runtime && python3 -m unittest discover -s tests)   # the shared runtime the manager runs on
 ```
 
 Not tested here: the real Keychain, the `cloudflared` browser login, and a real model driving the tools. Try those on a Mac against your factory.

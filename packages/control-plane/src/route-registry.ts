@@ -3773,18 +3773,6 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
-    operationId: "run_post_training",
-    method: "POST",
-    pattern: "/api/v1/runs/:id/training",
-    summary: "Post run training results (run token)",
-    staff: "accountant",
-    mcpExposure: "internal",
-    exception: "run-token",
-    requestBodySchema: GenericObjectBodySchema,
-    responseSchema: SuccessResponseSchema,
-    statusCodes: [200],
-  },
-  {
     operationId: "run_post_reply",
     method: "POST",
     pattern: "/api/v1/runs/:id/reply",

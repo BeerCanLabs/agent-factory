@@ -1,3 +1,0 @@
-triggers:
-  - type: http
-    path: /wake

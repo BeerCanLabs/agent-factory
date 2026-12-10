@@ -36,20 +36,24 @@ describe('§6.17 CL2 the manager is house staff, not a platform service (SV1, L2
     assert.match(types, /PLATFORM_TOOL_PACKAGES[\s\S]*?\bcli: 'operator-ui'/);
   });
 
-  it('CL2 the manager is a cartridge under agents/staff and no kernel package names it', () => {
-    for (const f of ['cartridge.yaml', 'soul.md', 'agent.py', 'session.py']) {
-      assert.ok(existsSync(join(repoRoot, 'agents/staff/factory-manager', f)), `agents/staff/factory-manager/${f}`);
+  it('CL2 the manager is a configuration agent in the staff pack, and no kernel package names it (#967)', () => {
+    assert.equal(existsSync(join(repoRoot, 'agents/staff')), false, 'the repository-based house staff are gone');
+    assert.equal(existsSync(join(repoRoot, 'runtimes/python-staff')), false, 'the python-staff image is gone');
+    const pack = JSON.parse(read('agents/staff-pack/pack.json')) as { members: string[] };
+    assert.ok(pack.members.includes('factory-manager'));
+    for (const f of ['bundle.json', 'soul.md']) {
+      assert.ok(existsSync(join(repoRoot, 'agents/staff-pack/factory-manager', f)), `agents/staff-pack/factory-manager/${f}`);
     }
     const kernel = files('packages', (f) => /\.(ts|tsx|json)$/.test(f) && !f.startsWith('packages/cli/') && !f.startsWith('packages/conformance/') && !f.endsWith('package-lock.json') && !f.endsWith('.test.ts'));
     const mentions = kernel.filter((f) => /factory-manager/.test(read(f)));
-    assert.deepEqual(mentions, [], 'a package outside the CLI names the Factory Manager: its reasoning belongs in the cartridge (Donna Test)');
+    assert.deepEqual(mentions, [], 'a package outside the CLI names the Factory Manager: its reasoning belongs in its soul (Donna Test)');
   });
 
-  it('CL2 the manager holds no model-provider or cloud SDK and calls models only through the factory model API (E5)', () => {
-    const src = ['agent.py', 'session.py'].map((f) => read(`agents/staff/factory-manager/${f}`)).join('\n');
-    assert.doesNotMatch(src, /^\s*(import|from)\s+(boto3|anthropic|openai|google)\b/m);
-    assert.match(src, /FACTORY_MODEL_BASE_URL/);
-    assert.match(src, /FACTORY_RUN_TOKEN/);
+  it('CL2 the manager is configuration only: no code, and no model-provider or cloud SDK (E5)', () => {
+    const entries = files('agents/staff-pack/factory-manager', () => true).map((f) => f.slice('agents/staff-pack/factory-manager/'.length)).sort();
+    assert.deepEqual(entries, ['bundle.json', 'soul.md'], 'the manager carries configuration only');
+    const bundle = JSON.parse(read('agents/staff-pack/factory-manager/bundle.json')) as { skills: unknown[] };
+    assert.deepEqual(bundle.skills, []);
   });
 });
 

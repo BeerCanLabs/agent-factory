@@ -892,7 +892,6 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/api/v1/runs/nope/result', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/heartbeat', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/mailbox' },
-      { method: 'POST', path: '/api/v1/runs/nope/training', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/reply', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/dm', body: {} },
       { method: 'POST', path: '/api/v1/runs/nope/console-dm', body: {} },
