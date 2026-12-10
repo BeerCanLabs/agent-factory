@@ -26,6 +26,7 @@ import {
   mayDecide,
   mcpContextStorage,
   requestBasePrincipal,
+  inProcessRequests,
   type FactoryState,
 } from './app.js';
 import { explicitOwnerOf, ownersOf } from './config-store.js';
@@ -369,6 +370,7 @@ async function dispatchInProcess(
   clientId: string,
 ): Promise<InProcessResult> {
   requestBasePrincipal.set(req, principal);
+  inProcessRequests.add(req);
   // Front-door Phase 0: the in-process request has no Authorization header; it inherits the outer caller's method.
   const method = principalAuthMethod.get(principal);
   if (method) requestAuthMethod.set(req, method);
