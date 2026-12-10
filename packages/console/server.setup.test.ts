@@ -14,6 +14,7 @@ async function listen(server: http.Server): Promise<number> {
 for (const bearer of [true, false]) {
   describe(`#941 first-run setup page (bearer ${bearer})`, { concurrency: false }, () => {
     let setup = { state: 'unconfigured', recoveryOpen: false };
+    let stateStatus = 200;
     let now = 0;
     const seen: { url?: string; cookie?: string; authorization?: string }[] = [];
     let cp: http.Server;
@@ -24,7 +25,7 @@ for (const bearer of [true, false]) {
       cp = http.createServer((req, res) => {
         seen.push({ url: req.url, cookie: req.headers.cookie, authorization: req.headers.authorization });
         if (req.url === '/api/v1/setup/state') {
-          res.writeHead(200, { 'content-type': 'application/json' });
+          res.writeHead(stateStatus, { 'content-type': 'application/json' });
           return res.end(JSON.stringify(setup));
         }
         if (req.url === '/api/v1/setup/claim') {
@@ -82,6 +83,24 @@ for (const bearer of [true, false]) {
       now += 10_000;
       assert.equal((await get('/setup')).status, 200);
       assert.notEqual((await get('/')).status, 200);
+    });
+
+    it('a control plane that does not answer still gets the setup page (it checks again itself); one with no setup route (404, pre-#940) never does', async () => {
+      setup = { state: 'unconfigured', recoveryOpen: false };
+      stateStatus = 503;
+      now += 10_000;
+      const down = await get('/');
+      assert.equal(down.status, 200);
+      const html = await down.text();
+      assert.match(html, /Welcome to your Agent Factory/);
+      assert.match(html, /\/api\/v1\/setup\/state/, 'the page reads the state itself and sends a locked factory to sign-in');
+      stateStatus = 404;
+      now += 10_000;
+      const old = await get('/');
+      assert.notEqual(old.status, 200);
+      assert.doesNotMatch(await old.text(), /Welcome to your Agent Factory/);
+      assert.equal((await get('/setup')).status, 404);
+      stateStatus = 200;
     });
 
     it('a signed-in caller never sees the setup page', async () => {

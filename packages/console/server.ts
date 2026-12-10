@@ -455,12 +455,17 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   // #941: first-run setup. The anonymous setup routes pass straight through (the setup code or the setup session cookie
   // is the credential, checked by the control plane); the welcome page is served while setup is not locked.
   let setupStateCache: { at: number; value?: { state: string; recoveryOpen: boolean } } | undefined;
+  /**
+   * The control plane's setup state, cached 5 s. `undefined` means it did not answer (network error or 5xx); a 404
+   * (a control plane from before #940) reads as locked, so an older factory never shows the welcome page.
+   */
   async function setupState(): Promise<{ state: string; recoveryOpen: boolean } | undefined> {
     const now = clock();
     if (setupStateCache && now - setupStateCache.at < SETUP_STATE_TTL_MS) return setupStateCache.value;
     let value: { state: string; recoveryOpen: boolean } | undefined;
     try {
       const r = await fetch(new URL('/api/v1/setup/state', cp), { headers: { accept: 'application/json' } });
+      if (r.status === 404) value = { state: 'locked', recoveryOpen: false };
       const body = r.ok ? ((await r.json()) as { state?: unknown; recoveryOpen?: unknown }) : undefined;
       if (body && typeof body.state === 'string') value = { state: body.state, recoveryOpen: body.recoveryOpen === true };
     } catch {
@@ -699,7 +704,8 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     if ((pathname === '/' || pathname === '/setup') && (req.method === 'GET' || req.method === 'HEAD') && !presentsCredential(req) && !readCookie(req.headers.cookie, BFF_COOKIE)) {
       void (async () => {
         const st = await setupState();
-        if (st && (st.state !== 'locked' || (pathname === '/setup' && st.recoveryOpen))) return sendSetupPage(res, req.method === 'HEAD');
+        // Control plane not answering: the setup page says so and checks again itself, then sends a locked factory to /.
+        if (!st || st.state !== 'locked' || (pathname === '/setup' && st.recoveryOpen)) return sendSetupPage(res, req.method === 'HEAD');
         if (pathname === '/setup') return sendJsonError(res, 404, 'not_found', 'Setup is complete. Sign in instead.');
         serveApp();
       })().catch((err) => sendJsonError(res, 502, 'setup_error', err instanceof Error ? err.message : 'setup'));

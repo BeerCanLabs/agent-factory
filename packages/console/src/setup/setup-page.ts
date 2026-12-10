@@ -65,6 +65,16 @@ const JS = `
     step(2);
   }
   async function load() {
+    // The console serves this page when the factory did not answer; if it is in fact set up, go to sign-in (once a minute
+    // at most, so a console that still cannot see the state never loops).
+    const st = await api('GET', '/api/v1/setup/state');
+    if (st.status >= 500 || st.status === 0) throw new Error('unreachable');
+    const recovering = location.pathname === '/setup' && st.body.recoveryOpen === true;
+    if (st.status === 200 && st.body.state === 'locked' && !recovering) {
+      const last = Number(sessionStorage.getItem('setup-locked-redirect') || 0);
+      if (Date.now() - last > 60000) { sessionStorage.setItem('setup-locked-redirect', String(Date.now())); location.replace('/'); return; }
+      return say('codeMsg', 'This factory is already set up. Sign in instead.');
+    }
     const s = await api('GET', '/api/v1/setup/session');
     if (s.status === 200) return render(s.body);
     step(1);
