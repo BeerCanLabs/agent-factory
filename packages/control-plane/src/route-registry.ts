@@ -30,6 +30,7 @@ export const ROUTE_PROTECTION_MECHANISMS = [
   'oauth-authorize-consent',
   'oauth-token-pkce',
   'bootstrap-token',
+  'setup-session',
 ] as const;
 
 export type RouteProtectionMechanism = (typeof ROUTE_PROTECTION_MECHANISMS)[number];
@@ -157,6 +158,21 @@ export const ROUTE_EXCEPTIONS = {
     id: 'setup-bootstrap',
     protection: 'bootstrap-token',
     rationale: 'First-admin setup (#865): the installer\'s one-time bootstrap token is the credential. Only its SHA-256 and an expiry are in the deployment; the token works once (a ledger row), before it expires, and only while no active human admin exists. Wrong tokens are rate limited; the route is a 404 when no token is configured. It returns no credential, so the admin then signs in at the login page',
+  },
+  'setup-state': {
+    id: 'setup-state',
+    protection: 'login-page',
+    rationale: 'First-run setup (#940): whether this deployment is unconfigured, mid-setup or locked, and whether a recovery code is waiting, so the console knows to show the welcome page or the login page. Anonymous like the login page; names no provider, admin, secret or address',
+  },
+  'setup-claim': {
+    id: 'setup-claim',
+    protection: 'bootstrap-token',
+    rationale: 'First-run setup (#940): the one-time setup code from the cloud secret store (#939) is the credential. It is compared by SHA-256 in constant time, burned on use (a ledger row), refused after expiry, and rate limited per factory and per address. Once setup is locked only a code issued after the lock opens it (recovery). It returns a setup session cookie, never a factory session',
+  },
+  'setup-session': {
+    id: 'setup-session',
+    protection: 'setup-session',
+    rationale: 'First-run setup (#940): the setup session cookie from a claimed setup code (HttpOnly, SameSite=Strict, Path=/api/v1/setup, 30 minutes idle and 2 hours absolute). It grants only the setup routes, never any other factory route',
   },
   'health-probe': {
     id: 'health-probe',
@@ -1685,6 +1701,28 @@ const BootstrapResponseSchema: JsonSchemaObject = jsonSchema.object({
   signIn: jsonSchema.object({ path: jsonSchema.string({ description: 'Login page path' }) }, { required: ['path'] }),
 }, { required: ['adminId', 'idpApplied', 'setupComplete', 'providers', 'signIn'] });
 
+const SetupStateResponseSchema: JsonSchemaObject = jsonSchema.object({
+  state: jsonSchema.string({ description: 'unconfigured, claimed, verifying or locked' }),
+  recoveryOpen: jsonSchema.boolean({ description: 'Locked, and a setup code issued after the lock is waiting (recovery)' }),
+}, { required: ['state', 'recoveryOpen'] });
+
+const SetupClaimBodySchema: JsonSchemaObject = jsonSchema.object({
+  code: jsonSchema.string({ description: 'The one-time setup code (factory setup code --deployment <id>)' }),
+}, { required: ['code'] });
+
+const SetupSessionResponseSchema: JsonSchemaObject = jsonSchema.object({
+  state: jsonSchema.string({ description: 'unconfigured, claimed, verifying or locked' }),
+  recovery: jsonSchema.boolean({ description: 'This session reopened a locked deployment (recovery)' }),
+  idleExpiresAt: jsonSchema.string({ description: 'When the session ends without use' }),
+  expiresAt: jsonSchema.string({ description: 'When the session ends regardless' }),
+  pending: { type: ['object', 'null'], description: 'The provider and admin email being set up, or null. No secret.' },
+  lastTest: { type: ['object', 'null'], description: 'The last failed test sign-in, or null' },
+}, { required: ['state', 'recovery', 'idleExpiresAt', 'expiresAt', 'pending', 'lastTest'] });
+
+const SetupSessionEndResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ended: jsonSchema.boolean({ description: 'Whether a live session was ended' }),
+}, { required: ['ended'] });
+
 const RolesQuerySchema: JsonSchemaObject = jsonSchema.object({
   held: jsonSchema.string({ description: 'Filter by held role name' }),
 });
@@ -2247,6 +2285,52 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: BootstrapBodySchema,
     responseSchema: BootstrapResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "get_setup_state",
+    method: "GET",
+    pattern: "/api/v1/setup/state",
+    summary: "Read the first-run setup state",
+    description: "First-run setup (#940). Anonymous: unconfigured, claimed, verifying or locked, and whether a recovery code is open.",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "setup-state",
+    responseSchema: SetupStateResponseSchema,
+  },
+  {
+    operationId: "claim_setup",
+    method: "POST",
+    pattern: "/api/v1/setup/claim",
+    summary: "Claim first-run setup with the setup code",
+    description: "First-run setup (#940). Anonymous; the one-time setup code is the credential. Starts a setup session (cookie).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "setup-claim",
+    requestBodySchema: SetupClaimBodySchema,
+    responseSchema: SetupSessionResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_setup_session",
+    method: "GET",
+    pattern: "/api/v1/setup/session",
+    summary: "Read the current setup session",
+    description: "First-run setup (#940). The setup session cookie; 401 without one.",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "setup-session",
+    responseSchema: SetupSessionResponseSchema,
+  },
+  {
+    operationId: "end_setup_session",
+    method: "DELETE",
+    pattern: "/api/v1/setup/session",
+    summary: "End the current setup session",
+    description: "First-run setup (#940). Clears the setup session cookie.",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "setup-session",
+    responseSchema: SetupSessionEndResponseSchema,
   },
   {
     operationId: "get_idp_config",

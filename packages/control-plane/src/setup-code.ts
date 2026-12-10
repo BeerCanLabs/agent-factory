@@ -72,3 +72,13 @@ export function setupCodeMatches(presented: string, digest: { sha256: string }):
   const b = loose ? equalHex(loose, digest.sha256) : false;
   return a || b;
 }
+
+/** The ledger row that burns a code. The #865 bootstrap route writes BOOTSTRAP_TOKEN_CONSUMED:<sha16> instead. */
+export const setupCodeConsumedAction = (digest: { issueId: string }) => `SETUP_CODE_CONSUMED:${digest.issueId}`;
+
+/** Whether this code was already used, by a setup claim (#940) or by the installer's bootstrap call (#865). */
+export function setupCodeConsumed(state: FactoryState, digest: { issueId: string; sha256: string }): boolean {
+  const claimed = setupCodeConsumedAction(digest);
+  const bootstrapped = `BOOTSTRAP_TOKEN_CONSUMED:${digest.sha256.slice(0, 16)}`;
+  return state.ledger.query().some((e) => e.action === claimed || e.action === bootstrapped);
+}
