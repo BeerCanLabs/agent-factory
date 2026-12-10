@@ -143,6 +143,7 @@ import { applySpeakAs, clientHasSpeakAsGrant, parseSpeakAsFromRequest, type Voic
 import { handleSetupRoutes, type IdpConfigStore } from './idp-config.js';
 import { handleBootstrapRoute } from './first-admin.js';
 import { handleSetupFlowRoutes, type SetupStore } from './setup-flow.js';
+import { handleIdpAdminRoutes } from './idp-admin.js';
 import { handleSubmissions } from './submissions.js';
 import { handleInterview } from './interview-draft.js';
 import { SESSION_COOKIE, cookieValue, handleLoginRoutes, sendLoginPage, sessionIdp, verifySession, type SessionStore } from './login.js';
@@ -4078,6 +4079,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path === '/api/v1/setup/bootstrap' && (await handleBootstrapRoute(state, req, res, path))) return;
   if (path.startsWith('/api/v1/setup/') && (await handleSetupFlowRoutes(state, req, res, path))) return;
   if (path.startsWith('/api/v1/setup/') && (await handleSetupRoutes(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/setup/') && (await handleIdpAdminRoutes(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keys') && (await handleKeysRoutes(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/speak-as') || path.startsWith('/api/v1/speak-as-grants')) && (await handleSpeakAsRoutes(state, req, res, path))) return;
   if (path === '/api/v1/submissions/interview' && (await handleInterview(state, req, res, path))) return;

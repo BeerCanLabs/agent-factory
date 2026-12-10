@@ -1,0 +1,60 @@
+import type { IdpProviderView } from '../api/client.js';
+
+/** #944: what an admin can add from the console (Meta stays API-only, as in first-run setup). */
+export const PROVIDER_KINDS = ['google', 'entra', 'oidc', 'cloudflare'] as const;
+export type ProviderKind = (typeof PROVIDER_KINDS)[number];
+
+export const PROVIDER_LABELS: Record<IdpProviderView['id'], string> = {
+  google: 'Google',
+  entra: 'Microsoft Entra ID',
+  oidc: 'OpenID Connect',
+  cloudflare: 'Cloudflare Access',
+  meta: 'Meta',
+};
+
+export type ProviderForm = { kind: ProviderKind; clientId: string; issuer: string; tenant: string; allowedDomains: string };
+
+export function emptyForm(kind: ProviderKind = 'google'): ProviderForm {
+  return { kind, clientId: '', issuer: '', tenant: '', allowedDomains: '' };
+}
+
+/** Start editing a live provider: the same fields, never its secret. */
+export function formFor(p: IdpProviderView): ProviderForm {
+  return {
+    kind: (PROVIDER_KINDS as readonly string[]).includes(p.id) ? (p.id as ProviderKind) : 'oidc',
+    clientId: p.clientId,
+    issuer: p.issuer ?? '',
+    tenant: p.tenant ?? '',
+    allowedDomains: (p.allowedDomains ?? []).join(', '),
+  };
+}
+
+/** The provider to test, or what is missing. The factory validates again; this only catches the obvious. */
+export function providerFromForm(f: ProviderForm): { ok: true; provider: Omit<IdpProviderView, 'clientSecretRef'> } | { ok: false; error: string } {
+  const clientId = f.clientId.trim();
+  if (!clientId) return { ok: false, error: 'Client ID is required.' };
+  const provider: Omit<IdpProviderView, 'clientSecretRef'> = { id: f.kind, clientId };
+  if (f.kind === 'oidc' || f.kind === 'cloudflare') {
+    const issuer = f.issuer.trim();
+    if (!/^https:\/\/\S+/.test(issuer)) return { ok: false, error: f.kind === 'cloudflare' ? 'Team domain must be an https URL.' : 'Issuer must be an https URL.' };
+    provider.issuer = issuer;
+  }
+  if (f.kind === 'entra') {
+    const tenant = f.tenant.trim();
+    if (!tenant) return { ok: false, error: 'Tenant (directory ID or domain) is required.' };
+    provider.tenant = tenant;
+  }
+  const domains = f.allowedDomains.split(/[\s,]+/).map((d) => d.trim().toLowerCase()).filter(Boolean);
+  if (domains.length) provider.allowedDomains = [...new Set(domains)];
+  return { ok: true, provider };
+}
+
+/** The live list without one provider (PUT only removes; the factory refuses a list no admin can sign in with). */
+export function withoutProvider(list: IdpProviderView[], id: IdpProviderView['id']): IdpProviderView[] {
+  return list.filter((p) => p.id !== id);
+}
+
+/** The redirect URI to register with the provider's OAuth client. */
+export function redirectUri(loginBase: string, kind: IdpProviderView['id']): string {
+  return `${loginBase.replace(/\/+$/, '')}/api/v1/auth/${kind}/callback`;
+}

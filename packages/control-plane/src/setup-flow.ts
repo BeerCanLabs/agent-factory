@@ -8,6 +8,7 @@ import { invalidateSecret } from './app-setup-providers.js';
 import { cookieValue } from './login.js';
 import { ensureAdmin } from './recover.js';
 import { activeHumanAdmins } from './recover.js';
+import { finishIdpChangeTest } from './idp-admin.js';
 import { loadSetupDigest, setupCodeConsumed, setupCodeConsumedAction, setupCodeMatches, type SetupDigest } from './setup-code.js';
 
 /**
@@ -34,13 +35,22 @@ export type SetupSessionRecord = {
 export type SetupPending = { provider: IdpProvider; adminEmail: string; setAt: string };
 export type SetupTestResult = { at: string; outcome: 'mismatch' | 'failed'; message: string };
 
+/** #944: an admin's provider change, live only after a test sign-in through it. */
+export type IdpChangePending = { provider: IdpProvider; testerEmail: string; requestedBy: string; setAt: string };
+export type IdpChangeResult = { at: string; outcome: 'ok' | 'mismatch'; kind: IdpKind; message: string };
+
 export type SetupDoc = {
   phase: SetupPhase;
   session?: SetupSessionRecord;
   pending?: SetupPending;
   lastTest?: SetupTestResult;
   lockedAt?: string;
+  idpChange?: IdpChangePending;
+  idpLastTest?: IdpChangeResult;
 };
+
+/** Whose test sign-in this is: first-run setup (and recovery), or an admin changing providers later (#944). */
+export type SetupTestMode = 'setup' | 'admin';
 
 export const SETUP_COOKIE = 'factory_setup';
 export const SETUP_IDLE_MS = 30 * 60 * 1000;
@@ -256,12 +266,12 @@ function wantsJson(req: http.IncomingMessage): boolean {
 // ---- #942: test sign-in, then lock ------------------------------------------------------------------------------
 
 export const SETUP_TEST_TTL_MS = 10 * 60 * 1000;
-type SetupTestTicket = { kind: IdpKind; returnOrigin: string; expiresAt: number };
+type SetupTestTicket = { kind: IdpKind; returnOrigin: string; expiresAt: number; mode: SetupTestMode };
 const tickets = new WeakMap<FactoryState, Map<string, SetupTestTicket>>();
 
 /** Where to send the browser after a test sign-in: the page's own origin if it is one of the factory's, else the login host. */
-function returnOriginOf(state: FactoryState, req: http.IncomingMessage): string | undefined {
-  const origin = String(req.headers.origin ?? '').trim();
+export function returnOriginOf(state: FactoryState, req: http.IncomingMessage, asked?: string): string | undefined {
+  const origin = String(asked ?? req.headers.origin ?? '').trim();
   const allowed = new Set<string>(state.loginAllowedOrigins ?? []);
   for (const u of [state.publicBaseUrl, state.loginBaseUrl]) {
     try {
@@ -274,19 +284,28 @@ function returnOriginOf(state: FactoryState, req: http.IncomingMessage): string 
 }
 
 /** The test ticket for a sign-in start (one use), with the pending provider it tests. */
-export async function takeSetupTest(state: FactoryState, nonce: string, kind: string, now = Date.now()): Promise<{ provider: IdpProvider; returnOrigin: string } | undefined> {
+export async function takeSetupTest(state: FactoryState, nonce: string, kind: string, now = Date.now()): Promise<{ provider: IdpProvider; returnOrigin: string; mode: SetupTestMode } | undefined> {
   const map = tickets.get(state);
   const t = map?.get(nonce);
   map?.delete(nonce);
   if (!t || t.kind !== kind || now >= t.expiresAt) return undefined;
-  const pending = (await setupStore(state)).get().pending;
-  return pending && pending.provider.id === kind ? { provider: pending.provider, returnOrigin: t.returnOrigin } : undefined;
+  const provider = await setupPendingProvider(state, kind, t.mode);
+  return provider ? { provider, returnOrigin: t.returnOrigin, mode: t.mode } : undefined;
 }
 
-/** The pending provider of this kind, for a test sign-in's callback. */
-export async function setupPendingProvider(state: FactoryState, kind: string): Promise<IdpProvider | undefined> {
-  const pending = (await setupStore(state)).get().pending;
-  return pending && pending.provider.id === kind ? pending.provider : undefined;
+/** The pending provider of this kind, for a test sign-in's callback: setup's, or an admin's change (#944). */
+export async function setupPendingProvider(state: FactoryState, kind: string, mode: SetupTestMode = 'setup'): Promise<IdpProvider | undefined> {
+  const doc = (await setupStore(state)).get();
+  const p = mode === 'admin' ? doc.idpChange?.provider : doc.pending?.provider;
+  return p && p.id === kind ? p : undefined;
+}
+
+/** #944: one live test link at a time, for setup or for an admin's provider change. */
+export function issueSetupTestTicket(state: FactoryState, kind: IdpKind, returnOrigin: string, mode: SetupTestMode, t: number): { nonce: string; expiresAt: number } {
+  const nonce = randomBytes(32).toString('base64url');
+  const expiresAt = t + SETUP_TEST_TTL_MS;
+  tickets.set(state, new Map([[nonce, { kind, returnOrigin, expiresAt, mode }]]));
+  return { nonce, expiresAt };
 }
 
 /**
@@ -294,7 +313,8 @@ export async function setupPendingProvider(state: FactoryState, kind: string): P
  * admin: the provider goes live (added beside any existing ones on recovery), that person becomes an admin, and setup
  * locks; the caller then signs them in as usual. Otherwise the reason is kept for the setup page.
  */
-export async function finishSetupTest(state: FactoryState, test: { returnOrigin: string }, email: string, p: IdpProvider, now = Date.now()): Promise<{ ok: boolean; location: string }> {
+export async function finishSetupTest(state: FactoryState, test: { returnOrigin: string; mode?: SetupTestMode }, email: string, p: IdpProvider, now = Date.now()): Promise<{ ok: boolean; location: string }> {
+  if (test.mode === 'admin') return finishIdpChangeTest(state, test.returnOrigin, email, p, now);
   const store = await setupStore(state);
   const doc = store.get();
   const back = `${test.returnOrigin}/setup`;
@@ -325,11 +345,9 @@ async function startSetupTest(state: FactoryState, store: SetupStore, req: http.
   const base = loginBaseOrigin(state);
   const returnOrigin = returnOriginOf(state, req);
   if (!base || !returnOrigin) return json(res, 503, { error: 'login_unconfigured', message: 'FACTORY_LOGIN_BASE_URL is required' });
-  const nonce = randomBytes(32).toString('base64url');
-  // One live test link at a time.
-  tickets.set(state, new Map([[nonce, { kind: pending.provider.id, returnOrigin, expiresAt: t + SETUP_TEST_TTL_MS }]]));
+  const { nonce, expiresAt } = issueSetupTestTicket(state, pending.provider.id, returnOrigin, 'setup', t);
   res.setHeader('cache-control', 'no-store');
-  json(res, 200, { startUrl: `${base}/api/v1/auth/${pending.provider.id}/start?setup_test=${nonce}`, expiresAt: new Date(t + SETUP_TEST_TTL_MS).toISOString() });
+  json(res, 200, { startUrl: `${base}/api/v1/auth/${pending.provider.id}/start?setup_test=${nonce}`, expiresAt: new Date(expiresAt).toISOString() });
 }
 
 /**

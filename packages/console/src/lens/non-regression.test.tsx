@@ -28,6 +28,7 @@ import { ExecutiveOfficeView } from '../views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from '../views/SubscriptionsView.js';
 import { PeopleView } from '../views/PeopleView.js';
 import { KeysView } from '../views/KeysView.js';
+import { SignInProvidersView } from '../views/SignInProvidersView.js';
 import { LegacyCredentialsView } from '../views/LegacyCredentialsView.js';
 import { OverworldLens } from './OverworldLens.js';
 import { lensHeadHref } from './return-to.js';
@@ -54,6 +55,7 @@ const consoleViews: Record<ScreenId, { component: string; marker: string; html: 
   studio: { component: 'StudioView', marker: 'Cartridge Studio', html: renderToStaticMarkup(<StudioView onRefresh={noop} />) },
   people: { component: 'PeopleView', marker: 'People &amp; Access', html: renderToStaticMarkup(<PeopleView />) },
   keys: { component: 'KeysView', marker: 'Your API keys', html: renderToStaticMarkup(<KeysView />) },
+  'sign-in': { component: 'SignInProvidersView', marker: 'Sign-in providers', html: renderToStaticMarkup(<SignInProvidersView />) },
   'legacy-credentials': { component: 'LegacyCredentialsView', marker: 'Who still uses old credentials', html: renderToStaticMarkup(<LegacyCredentialsView />) },
 };
 
