@@ -3907,6 +3907,13 @@ export function attachAuthRequestLog(
   });
 }
 
+/**
+ * Requests the control plane builds for itself (MCP tool calls run the REST route in process). They never crossed the
+ * network, so they carry no Host header and must skip the FACTORY_ALLOWED_HOSTS check; every request off a socket is
+ * never in this set and is still checked.
+ */
+export const inProcessRequests = new WeakSet<http.IncomingMessage>();
+
 let hostAllowed: ((host: string | undefined) => boolean) | undefined;
 let hostAllowedFor: string | undefined;
 
@@ -3916,7 +3923,7 @@ export async function dispatchControlPlaneHttp(state: FactoryState, req: http.In
     hostAllowedFor = process.env.FACTORY_ALLOWED_HOSTS;
     hostAllowed = hostAllowlist(hostAllowedFor);
   }
-  if (!hostAllowed(req.headers.host)) {
+  if (!inProcessRequests.has(req) && !hostAllowed(req.headers.host)) {
     json(res, 404, { error: 'not found' });
     return;
   }
