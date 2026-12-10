@@ -32,6 +32,18 @@ export function needsBootstrap(rec, { skip = false, now = Date.now() } = {}) {
 }
 
 /**
+ * #942: whether an install should issue a first-run setup code. The first admin and the sign-in provider are chosen in
+ * the console's setup page now, so no admin email or provider is needed up front; only an unfinished setup.
+ */
+export function needsSetupCode(rec, { skip = false, now = Date.now() } = {}) {
+  if (skip) return false;
+  return firstAdminState(rec, now) !== 'done';
+}
+
+/** Where the owner finishes setup: the console host, else the auth host. */
+export const setupPageUrl = (rec) => `https://${rec.network?.console_hostname || rec.network?.auth_hostname}/`;
+
+/**
  * #931: the bootstrap token can set the sign-in providers only once (while none exist). Spending it with none leaves an
  * admin nobody can sign in as, and nothing out-of-band can add a provider afterwards. So a bootstrap needs at least one
  * `identity.idps` entry, or an explicit `identity.idps_later: true` for an adopter who will bring sign-in another way.
@@ -115,10 +127,15 @@ export async function statusLines(rec, { fetchImpl = globalThis.fetch, now = Dat
   const email = firstAdminEmail(rec);
   const st = firstAdminState(rec, now);
   const fa = rec.identity?.first_admin;
+  const console = fa?.via === 'secret';
   const detail = {
-    done: `${email} — ${fa?.outcome === 'admin-exists' ? 'an admin already existed' : 'created through the one-time bootstrap token'}${fa?.at ? ` (${fa.at})` : ''}`,
-    pending: `${email} — token issued, not used yet; expires ${fa?.expires_at}`,
-    expired: `${email} — the bootstrap token expired unused; re-run \`factory install --deployment ${rec.deployment_id}\``,
+    done: `${email || fa?.email || 'admin'} — ${fa?.outcome === 'admin-exists' ? 'an admin already existed' : fa?.outcome === 'console' ? 'set up in the console (setup locked)' : 'created through the one-time bootstrap token'}${fa?.at ? ` (${fa.at})` : ''}`,
+    pending: console
+      ? `setup code issued, setup not finished; open ${setupPageUrl(rec)} (code expires ${rec.identity?.setup_code?.expires_at ?? fa?.expires_at})`
+      : `${email} — token issued, not used yet; expires ${fa?.expires_at}`,
+    expired: console
+      ? `the setup code expired before setup finished; \`factory setup reissue --deployment ${rec.deployment_id}\``
+      : `${email} — the bootstrap token expired unused; re-run \`factory install --deployment ${rec.deployment_id}\``,
     none: `${email || '(none)'} — no bootstrap recorded`,
   }[st];
   lines.push({ name: 'first admin', ok: st === 'done' || st === 'pending', detail });

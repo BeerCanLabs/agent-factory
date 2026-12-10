@@ -176,44 +176,29 @@ describe('first-admin setup with a one-time bootstrap token (#865)', { concurren
   });
 });
 
-describe('#939 setup code from the SETUP_CODE_DIGEST secret', { concurrency: false }, () => {
+describe('#942: the bootstrap route takes only the #865 task-environment token', { concurrency: false }, () => {
   const CODE = 'ABCDE-FGHJK-MNPQR-STV1X'; // secret-scan:allow (test fixture)
-  const digest = (over: Record<string, unknown> = {}) => JSON.stringify({ v: 1, sha256: sha('ABCDEFGHJKMNPQRSTV1X'), expiresAt: inAnHour(), issueId: 'issue-0001-abcd', ...over });
+  const digest = JSON.stringify({ v: 1, sha256: sha('ABCDEFGHJKMNPQRSTV1X'), expiresAt: inAnHour(), issuedAt: new Date().toISOString(), issueId: 'issue-0001-abcd' });
   let server: http.Server | undefined;
   afterEach(() => server?.close());
-  async function startWith(secretDigest: string | undefined, envToken?: { sha256: string; expiresAt: string }) {
-    const state = await makeState(envToken);
-    (state as unknown as { providers: unknown[] }).providers = [envProvider(secretDigest ? { SETUP_CODE_DIGEST: secretDigest } : {})];
+
+  it('a setup code from the secret store never creates an admin here (it goes through the console setup page)', async () => {
+    const state = await makeState(undefined);
+    (state as unknown as { providers: unknown[] }).providers = [envProvider({ SETUP_CODE_DIGEST: digest })];
     server = createFactoryServer(state);
     await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
     const a = server.address();
     if (!a || typeof a === 'string') throw new Error('no port');
-    return { state, port: a.port };
-  }
-
-  it('accepts the code in any case, with or without hyphens, and look-alike letters; then it is used', async () => {
-    const { state, port } = await startWith(digest());
-    const loose = 'abcde fghjk mnpqr stvlx';
-    const r = await post(port, { token: loose, email: 'owner@example.com', idps: [{ id: 'google', clientId: 'c' }] });
-    assert.equal(r.status, 200, r.text);
-    assert.equal(activeHumanAdmins(state.grants!).length, 1);
-    assert.equal((await post(port, { token: CODE, email: 'owner@example.com' })).status, 409);
+    assert.equal((await post(a.port, { token: CODE, email: 'owner@example.com', idps: [{ id: 'google', clientId: 'c' }] })).status, 404);
+    assert.equal(activeHumanAdmins(state.grants!).length, 0);
   });
 
-  it('refuses a wrong code and an expired one; a malformed record keeps the route closed', async () => {
-    let s = await startWith(digest());
-    assert.equal((await post(s.port, { token: 'ZZZZZ-ZZZZZ-ZZZZZ-ZZZZZ', email: 'owner@example.com' })).status, 403);
-    server!.close();
-    s = await startWith(digest({ expiresAt: anHourAgo() }));
-    assert.equal((await post(s.port, { token: CODE, email: 'owner@example.com' })).status, 410);
-    server!.close();
-    s = await startWith('{"sha256":"nope"}');
-    assert.equal((await post(s.port, { token: CODE, email: 'owner@example.com' })).status, 404);
-  });
-
-  it('the secret record wins over the #865 task-environment digest (a reissue needs no redeploy)', async () => {
-    const { port } = await startWith(digest(), { sha256: sha(TOKEN), expiresAt: inAnHour() });
-    assert.equal((await post(port, { token: TOKEN, email: 'owner@example.com' })).status, 403);
-    assert.equal((await post(port, { token: CODE, email: 'owner@example.com', idps: [{ id: 'google', clientId: 'c' }] })).status, 200);
+  it('a setup-code-shaped #865 token still works through the environment digest, in any case', async () => {
+    const state = await makeState({ sha256: sha('ABCDEFGHJKMNPQRSTV1X'), expiresAt: inAnHour() });
+    server = createFactoryServer(state);
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const a = server.address();
+    if (!a || typeof a === 'string') throw new Error('no port');
+    assert.equal((await post(a.port, { token: 'abcde fghjk mnpqr stvlx', email: 'owner@example.com', idps: [{ id: 'google', clientId: 'c' }] })).status, 200);
   });
 });

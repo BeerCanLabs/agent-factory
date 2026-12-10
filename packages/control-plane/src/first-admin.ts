@@ -51,8 +51,9 @@ export async function handleBootstrapRoute(state: FactoryState, req: http.Incomi
     json(res, 405, { error: 'method_not_allowed' });
     return true;
   }
-  // #939: the setup code's digest record (SETUP_CODE_DIGEST secret), else the #865 task-environment digest.
-  const cfg = await loadSetupDigest(state);
+  // #942: only the #865 task-environment token. A setup code from the secret store (#939) goes through the console's
+  // setup page instead (claim, provider, test sign-in, lock), so nobody becomes admin without a tested sign-in.
+  const cfg = await loadSetupDigest(state, { envOnly: true });
   if (!cfg || !state.principals || !state.grants) {
     // No token configured (every deployment after first-admin setup): the route does not exist.
     json(res, 404, { error: 'not_found' });

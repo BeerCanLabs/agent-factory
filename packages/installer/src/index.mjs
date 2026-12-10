@@ -16,7 +16,7 @@ import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngres
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
 import { adoptRepos, ensureRepos, mirrorImages, mirrorTargets, unmanagedRepos } from './mirror.mjs';
-import { bootstrapFirstAdmin, firstAdminEmail, idpProblem, needsBootstrap, recordDone, recordMinted, statusLines } from './first-admin.mjs';
+import { firstAdminState, needsSetupCode, recordDone, recordMinted, setupPageUrl, statusLines } from './first-admin.mjs';
 import { mintSetupCode, readSetupCode, recordSetupCode, setupCodeReadCommands, setupCodeTtlHours, writeSetupCode, SETUP_CODE_TTL_MAX_HOURS, SETUP_CODE_TTL_MIN_HOURS } from './setup-code.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
@@ -298,9 +298,8 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (rec.dns?.provider === 'clouddns') say('DNS: records created in Cloud DNS by the module.');
     else if (dns && desired.length) say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: true })));
     else say(desired.map((d) => `  add ${d.type} ${d.name} -> ${d.content}${d.proxied ? ' (proxied)' : ''}`).join('\n'));
-    publishSetupCode(rec, minted);
-    const boot = await createFirstAdmin(rec, minted);
-    return boot || report(rec);
+    await publishSetupCode(rec, minted);
+    return report(rec);
   }
 
   function connect(rec) {
@@ -372,13 +371,12 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     await apply(tf, rec, dir, p.file);
-    publishSetupCode(rec, minted);
     await endpointDns(rec, dns, { write: true });
     say('waiting for platform services to become stable...');
     const cluster = `factory-${rec.environment || 'prod'}`;
     exec('aws', ['ecs', 'wait', 'services-stable', '--cluster', cluster, '--services', 'control-plane', 'gatekeeper-egress', 'gatekeeper-ingress'], { env: awsEnv(rec), allowFail: true });
-    const boot = await createFirstAdmin(rec, minted);
-    return boot || report(rec);
+    await publishSetupCode(rec, minted);
+    return report(rec);
   }
 
   /**
@@ -387,9 +385,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
    */
   function mintFirstAdminToken(rec, { planOnly = false, create = false } = {}) {
     // Only a fresh install (or a re-run of install) mints; upgrade and plan never do.
-    if (!create || planOnly || o['plan-only'] || !needsBootstrap(rec, { skip: o['skip-first-admin'] })) return undefined;
-    const problem = idpProblem(rec);
-    if (problem) throw new Error(problem);
+    if (!create || planOnly || o['plan-only'] || !needsSetupCode(rec, { skip: o['skip-first-admin'] })) return undefined;
+    // #942: a re-run while an issued code is still valid keeps it (reissue is explicit: factory setup reissue).
+    if (rec.identity?.first_admin?.via === 'secret' && firstAdminState(rec) === 'pending' && Date.parse(rec.identity?.setup_code?.expires_at ?? '') > Date.now()) return { reuse: true };
     // bootstrapRetry is run()'s test hook (a parameter that defaults to {}); only tests set windowMinutes.
     const ttlHours = bootstrapRetry.windowMinutes !== undefined ? Number(bootstrapRetry.windowMinutes) / 60 : setupCodeTtlHours(rec);
     const minted = mintSetupCode({ ttlHours });
@@ -399,13 +397,39 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     return minted;
   }
 
-  /** #939: SETUP_CODE and SETUP_CODE_DIGEST into the factory's own secret store; prints only how to read the code. */
-  function publishSetupCode(rec, minted) {
+  /**
+   * #939/#942: SETUP_CODE and SETUP_CODE_DIGEST into the factory's own secret store, then where to finish setup. Prints
+   * only how to read the code. A factory that reports setup already locked gets no code (a code would open recovery).
+   */
+  async function publishSetupCode(rec, minted) {
     if (!minted) return;
-    writeSetupCode(rec, minted, { env: rec.cloud === 'gcp' ? undefined : awsEnv(rec) });
-    recordSetupCode(rec, minted);
-    saveRecord(rec);
+    const live = await liveSetupState(rec);
+    if (live === 'locked') {
+      recordDone(rec, { outcome: 'admin-exists' });
+      saveRecord(rec);
+      say('first admin: setup is already complete on this factory; no setup code issued.');
+      return;
+    }
+    if (!minted.reuse) {
+      writeSetupCode(rec, minted, { env: rec.cloud === 'gcp' ? undefined : awsEnv(rec) });
+      recordSetupCode(rec, minted);
+      saveRecord(rec);
+    }
     sayReadCommands(rec);
+    say(`finish setup in your browser: ${setupPageUrl(rec)}\n  enter the setup code, choose a sign-in provider and the first admin, then test the sign-in to lock setup.`);
+  }
+
+  /** The factory's own setup state (GET /api/v1/setup/state), or undefined when it does not answer it (older builds). */
+  async function liveSetupState(rec) {
+    if (!rec.network?.api_hostname) return undefined;
+    try {
+      const r = await fetchImpl(`https://${rec.network.api_hostname}/api/v1/setup/state`, { redirect: 'manual', signal: AbortSignal.timeout(8000) });
+      if (r.status !== 200) return undefined;
+      const body = await r.json();
+      return typeof body?.state === 'string' ? body.state : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   function sayReadCommands(rec) {
@@ -437,31 +461,19 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     return 0;
   }
 
-  /** Present the token once through the factory's setup endpoint. Returns 0, or 2 (infrastructure is applied; the admin step failed). */
-  async function createFirstAdmin(rec, minted) {
-    if (!minted) return 0;
-    try {
-      const r = await bootstrapFirstAdmin({ apiUrl: `https://${rec.network.api_hostname}`, token: minted.code ?? minted.token, email: firstAdminEmail(rec), idps: rec.identity.idps, fetchImpl, say, ...bootstrapRetry });
-      recordDone(rec, { outcome: r.outcome });
-      saveRecord(rec);
-      say(r.outcome === 'created'
-        ? `first admin: ${firstAdminEmail(rec)} created${r.providers?.length ? `; sign-in providers: ${r.providers.join(', ')}` : '; no sign-in provider is configured yet (add one with the setup/idp API)'}.`
-        : `first admin: an admin already exists on this deployment (${r.outcome}); nothing created.`);
-      return 0;
-    } catch (e) {
-      say(`first admin: NOT created. ${e.message}`);
-      return 2;
-    }
-  }
-
   async function report(rec) {
     const results = rec.cloud === 'gcp' ? verifyGcp(rec) : verify(rec);
     for (const r of results) say(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name}${r.detail ? ` — ${r.detail}` : ''}`);
+    // #942: setup finished in the console since the install ran: record it.
+    if (rec.identity?.first_admin?.via === 'secret' && firstAdminState(rec) !== 'done' && (await liveSetupState(rec)) === 'locked') {
+      recordDone(rec, { outcome: 'console' });
+      saveRecord(rec);
+    }
     // #865: endpoints and whether they answer, egress mode, and the first admin.
     const live = await statusLines(rec, { fetchImpl });
     say('');
     for (const r of live) say(`  ${r.ok ? 'ok  ' : 'FAIL'} ${r.name} — ${r.detail}`);
-    say(`\nsign in:  factory login --url https://${rec.network.auth_hostname}   (browser sign-in as ${firstAdminEmail(rec)})\napi/mcp:  https://${rec.network.api_hostname}  (/api/v1, /mcp)\nthen deploy agents from the console or \`factory\`.`);
+    say(`\nsign in:  factory login --url https://${rec.network.auth_hostname}   (browser sign-in, once setup is locked)\napi/mcp:  https://${rec.network.api_hostname}  (/api/v1, /mcp)\nthen deploy agents from the console or \`factory\`.`);
     return [...results, ...live].every((r) => r.ok) ? 0 : 2;
   }
 

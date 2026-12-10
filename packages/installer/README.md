@@ -26,7 +26,7 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
 3. It requests or reuses the TLS certificate and validates it over DNS. The request covers the sign-in and api hosts, plus the console host when the installer routes it (a `console_hostname` not already in `extra_public_hostnames`), which also gets a load-balancer rule and a DNS record. With no certificate ARN (left blank, or any non-interactive run), the installer requests one; `--plan-only` and `factory plan` only say they would and plan with a stand-in ARN.
 4. It runs `terraform plan` against the published module at the published image digests, plus a DNS change plan. The plan fails if any stateful resource would be destroyed or replaced.
 5. On confirmation it applies, upserts the endpoint records idempotently, waits for ECS to settle, and then runs the conformance and data-preservation checks.
-6. On a fresh install it then creates the first admin (below), and `factory status` reports the endpoints, whether they answer, the egress mode and the admin identity.
+6. On a fresh install it then issues the first-run setup code and prints where to finish setup (below), and `factory status` reports the endpoints, whether they answer, the egress mode and whether setup is finished.
 
 ## Images: private ECR only
 The factory's tasks have no route to the internet (no NAT gateway or internet gateway is added for them), so they can never pull from `public.ecr.aws`. A release names its images by digest at `public.ecr.aws/<alias>/...`; before an install or upgrade applies anything, the installer copies them into your own private ECR and gives Terraform only the private URIs:
@@ -48,13 +48,30 @@ The gatekeepers sign in to the control plane with `service:gatekeeper-ingress` a
 `--plan-only` and `factory plan` create nothing: before the secrets exist they plan with stand-in ARNs. Only one of the two existing is an error.
 
 ## First admin
-A fresh deployment has no one who can sign in, so `factory install` creates the first admin without any pre-seeded credential:
+A fresh deployment has no one who can sign in. `factory install` therefore issues a **setup code**, and the owner finishes setup in the browser (docs/design/first-run-setup.md). No admin email or sign-in provider is needed in the record.
 
-1. Before the apply, the installer mints a random one-time **setup code** (#939; 20 Crockford base-32 characters, `XXXXX-XXXXX-XXXXX-XXXXX`). After the apply it writes the code to the factory's own secret store as `SETUP_CODE` (AWS `factory/<environment>/SETUP_CODE`, GCP `factory-<environment>-SETUP_CODE`) and its digest record as `SETUP_CODE_DIGEST` (`{v, sha256, expiresAt, issuedAt, issueId}`). The code expires after 24 hours by default (`identity.setup_code_ttl_hours`, 1-168). The installer never prints the code: it prints only the command that reads it, `factory setup code --deployment <id>` (or the equivalent `aws secretsmanager get-secret-value` / `gcloud secrets versions access` line), so the code is readable only by someone with the account's cloud credentials. The deployment record keeps the digest, expiry and issue id, never the code; `plan` and `--plan-only` never mint one. `factory setup reissue --deployment <id> [--ttl-hours N]` replaces the code (the old one stops working within 30 seconds; no redeploy). On AWS the control plane, agents and gatekeeper are denied reading `SETUP_CODE`, and the control plane cannot write either secret. On GCP the control plane's Secret Manager admin role carries an IAM condition that excludes both setup secrets, and a separate accessor binding lets it read `SETUP_CODE_DIGEST` only; the agents and gatekeeper never had access.
-2. After the endpoints answer, it presents the code once to the anonymous `POST /api/v1/setup/bootstrap` with the admin email (and the `identity.idps` providers, which are set only while none is configured). The control plane compares digests in constant time, writes the admin principal and fleet `admin` grant, and burns the code (`BOOTSTRAP_TOKEN_CONSUMED` in the ledger, which survives a restart). It returns no credential.
-3. The admin then signs in as themselves at the auth hostname: `factory login --url https://<auth hostname>`. The installer records `identity.first_admin.state: done`, and the next apply removes the digest from the deployment.
+1. **The setup code (#939).** After the apply, the installer mints a one-time setup code: 20 Crockford base-32 characters, `XXXXX-XXXXX-XXXXX-XXXXX`.
+   - It writes the code to the factory's own secret store as `SETUP_CODE` (AWS `factory/<environment>/SETUP_CODE`, GCP `factory-<environment>-SETUP_CODE`).
+   - It writes the digest record as `SETUP_CODE_DIGEST` (`{v, sha256, expiresAt, issuedAt, issueId}`).
+   - The code expires after 24 hours by default (`identity.setup_code_ttl_hours`, 1–168).
+   - The installer never prints the code. It prints only the command that reads it, `factory setup code --deployment <id>`, or the equivalent `aws secretsmanager get-secret-value` / `gcloud secrets versions access` line. So only someone with the account's cloud credentials can read it.
+   - The deployment record keeps the digest, expiry and issue id, never the code.
+   - `factory setup reissue --deployment <id> [--ttl-hours N]` replaces the code. The old one stops working within 30 seconds, with no redeploy.
+   - Re-running `install` keeps a code that is still valid.
+   - A factory whose setup is already locked gets no code.
+2. **The setup page (#940–#942).** The installer prints the console URL. Before setup locks, the console shows a welcome page at `/` and `/setup`. There, the owner:
+   1. enters the code, which burns it and starts a 30-minute setup session (at most 2 hours);
+   2. picks one sign-in provider (Google, Microsoft Entra ID, Cloudflare Access or OIDC) and the first admin's email, and pastes the shown redirect URI into the provider's OAuth client. The client secret goes to the factory secret store as `IDP_<KIND>_CLIENT_SECRET`;
+   3. clicks **Test sign-in** and signs in as that admin. When the provider returns that verified email, the provider goes live, that person becomes a fleet admin and is signed in, and setup locks. A different account is reported back on the page, and nothing changes.
+3. **Recovery.** Once setup is locked, `/setup` reopens only for a code issued after the lock (`factory setup reissue`). It adds a provider and admin; nobody is removed.
 
-The route is `404` when no token is configured, `410` after the expiry, `429` after five wrong tries in 15 minutes, and `409 bootstrap_closed` once any active human admin exists, so a rebuild of an existing deployment is a no-op. If the step fails, the infrastructure is already applied: re-run `factory install --deployment <id>` (it mints a fresh code), or `factory setup reissue`. The install refuses to spend the token when `identity.idps` is empty (#931): the token can set the sign-in providers only once, and nothing later can, so an admin with no provider could never sign in. Add a provider (create the OAuth client first; its redirect URI is `https://<auth host>/api/v1/auth/<provider>/callback`, and the client secret goes in Secrets Manager as `factory/<environment>/<name>`, with `clientSecretRef` naming it), set `identity.idps_later: true` to skip knowingly, or pass `--skip-first-admin`. `--skip-first-admin` leaves the admin to you. Recovery after that, with no admin and no token, is the cloud-credentials path in `docs/runbooks/lockout-recovery.md`.
+**IAM.**
+- AWS: the control plane, agents and gatekeeper are denied reading `SETUP_CODE`, and the control plane cannot write either secret.
+- GCP: the control plane's Secret Manager admin role carries an IAM condition that excludes both setup secrets. A separate accessor binding lets it read `SETUP_CODE_DIGEST` only.
+
+`factory status` shows whether setup is finished. It records the lock when it sees one.
+
+**Older deployments.** A deployment from before #942 may carry a task-environment bootstrap token (#865). That token still works once at `POST /api/v1/setup/bootstrap`; the route takes no setup code. `--skip-first-admin` issues no code. Recovery without any code is the cloud-credentials path in `docs/runbooks/lockout-recovery.md`.
 
 `factory teardown` never deletes stateful data. To delete data, pass `--destroy-data` and type `destroy <id> data` when asked.
 
