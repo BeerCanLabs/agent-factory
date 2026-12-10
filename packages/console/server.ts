@@ -3,8 +3,10 @@ import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import type net from 'node:net';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { lensReturnTo, neckOrigin, signInLocation } from './src/lens/return-to.js';
+import { setupPageHeaders, setupPageHtml } from './src/setup/setup-page.js';
 import {
   BffSessions,
   BFF_COOKIE,
@@ -199,6 +201,10 @@ export function presentsCredential(req: http.IncomingMessage): boolean {
  * reach but the public hostname does not route to.
  */
 const CONSOLE_LOCAL = new URL('http://console.local');
+
+/** #941: the anonymous first-run setup routes; the control plane checks the setup code or setup session itself. */
+export const SETUP_API = /^\/api\/v1\/setup\/(?:state|claim|session(?:\/(?:provider|test))?)$/;
+const SETUP_STATE_TTL_MS = 5_000;
 
 export function createConsoleProbeServer(): http.Server {
   return http.createServer((req, res) => {
@@ -446,6 +452,35 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     res.end(html ? '' : JSON.stringify({ error: 'unauthorized' }));
   }
 
+  // #941: first-run setup. The anonymous setup routes pass straight through (the setup code or the setup session cookie
+  // is the credential, checked by the control plane); the welcome page is served while setup is not locked.
+  let setupStateCache: { at: number; value?: { state: string; recoveryOpen: boolean } } | undefined;
+  /**
+   * The control plane's setup state, cached 5 s. `undefined` means it did not answer (network error or 5xx). Any other
+   * answer without a state (a 404 from a control plane before #940) reads as locked, so an older factory never shows the
+   * welcome page.
+   */
+  async function setupState(): Promise<{ state: string; recoveryOpen: boolean } | undefined> {
+    const now = clock();
+    if (setupStateCache && now - setupStateCache.at < SETUP_STATE_TTL_MS) return setupStateCache.value;
+    let value: { state: string; recoveryOpen: boolean } | undefined;
+    try {
+      const r = await fetch(new URL('/api/v1/setup/state', cp), { headers: { accept: 'application/json' } });
+      const body = r.ok ? ((await r.json().catch(() => undefined)) as { state?: unknown; recoveryOpen?: unknown } | undefined) : undefined;
+      if (body && typeof body.state === 'string') value = { state: body.state, recoveryOpen: body.recoveryOpen === true };
+      else if (r.status < 500) value = { state: 'locked', recoveryOpen: false };
+    } catch {
+      value = undefined;
+    }
+    setupStateCache = { at: now, value };
+    return value;
+  }
+  function sendSetupPage(res: http.ServerResponse, head: boolean) {
+    const nonce = randomBytes(16).toString('base64');
+    res.writeHead(200, setupPageHeaders(nonce));
+    res.end(head ? undefined : setupPageHtml(nonce));
+  }
+
   const server = http.createServer((req, res) => {
     const parsedUrl = parseUrlSafe(req.url, CONSOLE_LOCAL);
     if (!parsedUrl) return sendJsonError(res, 400, 'bad_request', 'Invalid request URL');
@@ -566,6 +601,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       pathname.startsWith('/mcp/');
 
     if (isControlPlaneRoute) {
+      if (SETUP_API.test(pathname)) return proxy(req, res, new URL(pathname + parsedUrl.search, cp));
       if (bearer && pathname === '/api/v1/auth/logout' && req.method === 'POST') {
         void bffSignOut(req, res, parsedUrl).catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
         return;
@@ -664,25 +700,42 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       });
     }
 
-    // 5. SPA assets only for a caller the control plane verifies (S12, D22): HTML navigations go to /login, the rest 401.
-    if (bearer && wantsDocument(req.method, pathname, typeof req.headers.accept === 'string' ? req.headers.accept : undefined) && !readCookie(req.headers.cookie, BFF_COOKIE) && !hasLegacyCredential(req)) {
-      beginSignIn(req, res, pathname + parsedUrl.search);
+    // 4b. First-run setup (#941): an anonymous browser at / or /setup gets the welcome page until setup locks; /setup
+    // stays open after the lock only while a recovery code is waiting.
+    if ((pathname === '/' || pathname === '/setup') && (req.method === 'GET' || req.method === 'HEAD') && !presentsCredential(req) && !readCookie(req.headers.cookie, BFF_COOKIE)) {
+      void (async () => {
+        const st = await setupState();
+        // Control plane not answering: the setup page says so and checks again itself, then sends a locked factory to /.
+        if (!st || st.state !== 'locked' || (pathname === '/setup' && st.recoveryOpen)) return sendSetupPage(res, req.method === 'HEAD');
+        if (pathname === '/setup') return sendJsonError(res, 404, 'not_found', 'Setup is complete. Sign in instead.');
+        serveApp();
+      })().catch((err) => sendJsonError(res, 502, 'setup_error', err instanceof Error ? err.message : 'setup'));
       return;
     }
-    // /console-config.json (installed heads, environment label) is answered only here, inside verifyCaller, like the
-    // SPA assets: an anonymous or unverified caller gets 401 (or the sign-in redirect), never the config.
-    const openStatic = (token?: string) => verifyCaller(req, (ok) => {
-      if (!ok) return respondUnauthorized(req, res, pathname);
-      if (pathname === CONSOLE_CONFIG_PATH) return sendConsoleConfig(res);
-      return serveStatic(pathname, res);
-    }, token);
-    if (!bearer) return openStatic();
-    void (async () => {
-      const gate = await gateAccess(req);
-      if (gate.signedOut) return sendSignedOut(req, res, pathname + parsedUrl.search);
-      openStatic(gate.token);
-    })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
-    return;
+    serveApp();
+
+    function serveApp() {
+      const search = parsedUrl!.search;
+      // 5. SPA assets only for a caller the control plane verifies (S12, D22): HTML navigations go to /login, the rest 401.
+      if (bearer && wantsDocument(req.method, pathname, typeof req.headers.accept === 'string' ? req.headers.accept : undefined) && !readCookie(req.headers.cookie, BFF_COOKIE) && !hasLegacyCredential(req)) {
+        beginSignIn(req, res, pathname + search);
+        return;
+      }
+      // /console-config.json (installed heads, environment label) is answered only here, inside verifyCaller, like the
+      // SPA assets: an anonymous or unverified caller gets 401 (or the sign-in redirect), never the config.
+      const openStatic = (token?: string) => verifyCaller(req, (ok) => {
+        if (!ok) return respondUnauthorized(req, res, pathname);
+        if (pathname === CONSOLE_CONFIG_PATH) return sendConsoleConfig(res);
+        return serveStatic(pathname, res);
+      }, token);
+      if (!bearer) return openStatic();
+      void (async () => {
+        const gate = await gateAccess(req);
+        if (gate.signedOut) return sendSignedOut(req, res, pathname + search);
+        openStatic(gate.token);
+      })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
+      return;
+    }
   });
 
   server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {

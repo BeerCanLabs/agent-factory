@@ -528,6 +528,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'state'], 'the state says only the phase');
       assert.equal((await call(port, 'POST', '/api/v1/setup/claim', cred, 'code=x', { 'content-type': 'application/x-www-form-urlencoded' })).status, 415, `claim as a form, as ${cred}`);
       assert.equal((await call(port, 'GET', '/api/v1/setup/session', cred)).status, 401, `setup session as ${cred}`);
+      assert.equal((await call(port, 'PUT', '/api/v1/setup/session/provider', cred, { kind: 'google' })).status, 401, `set the setup provider as ${cred}`);
       assert.equal((await call(port, 'DELETE', '/api/v1/setup/session', cred)).status, 200, `ending a setup session only clears the cookie, as ${cred}`);
     }
     assert.equal((await call(port, 'POST', '/api/v1/setup/claim', 'admin', { code: 'ABCDE-FGHJK-MNPQR-STVWX' })).status, 403, 'a bearer is not a setup code');

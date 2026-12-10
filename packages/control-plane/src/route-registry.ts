@@ -1715,9 +1715,16 @@ const SetupSessionResponseSchema: JsonSchemaObject = jsonSchema.object({
   recovery: jsonSchema.boolean({ description: 'This session reopened a locked deployment (recovery)' }),
   idleExpiresAt: jsonSchema.string({ description: 'When the session ends without use' }),
   expiresAt: jsonSchema.string({ description: 'When the session ends regardless' }),
+  callbackBase: jsonSchema.string({ description: 'Redirect URI prefix: append <provider>/callback' }),
   pending: { type: ['object', 'null'], description: 'The provider and admin email being set up, or null. No secret.' },
   lastTest: { type: ['object', 'null'], description: 'The last failed test sign-in, or null' },
 }, { required: ['state', 'recovery', 'idleExpiresAt', 'expiresAt', 'pending', 'lastTest'] });
+
+const SetupProviderBodySchema: JsonSchemaObject = jsonSchema.object({
+  provider: jsonSchema.object({}, { additionalProperties: true, description: 'id (google, entra, oidc, cloudflare), clientId, and issuer, tenant or allowedDomains where they apply' }),
+  clientSecret: jsonSchema.string({ description: 'The OAuth client secret; kept in the factory secret store as IDP_<KIND>_CLIENT_SECRET, never returned' }),
+  adminEmail: jsonSchema.string({ description: 'The first admin; must match the verified email of the test sign-in' }),
+}, { required: ['provider', 'adminEmail'] });
 
 const SetupSessionEndResponseSchema: JsonSchemaObject = jsonSchema.object({
   ended: jsonSchema.boolean({ description: 'Whether a live session was ended' }),
@@ -2331,6 +2338,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     exception: "setup-session",
     responseSchema: SetupSessionEndResponseSchema,
+  },
+  {
+    operationId: "set_setup_provider",
+    method: "PUT",
+    pattern: "/api/v1/setup/session/provider",
+    summary: "Set the sign-in provider and first admin during setup",
+    description: "First-run setup (#941). The setup session cookie. Stores the pending provider (client secret into the factory secret store) and the admin email; nothing is live until the test sign-in (#942).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    exception: "setup-session",
+    requestBodySchema: SetupProviderBodySchema,
+    responseSchema: SetupSessionResponseSchema,
   },
   {
     operationId: "get_idp_config",

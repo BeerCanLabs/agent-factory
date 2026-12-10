@@ -2,8 +2,10 @@ import http from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, type FactoryState } from './app.js';
-import type { IdpProvider } from './idp-config.js';
-import { cookieValue } from './login.js';
+import { validateIdpConfig, type IdpKind, type IdpProvider } from './idp-config.js';
+import { writableProvider } from '@beercanlabs/factory-secrets-bind';
+import { invalidateSecret } from './app-setup-providers.js';
+import { cookieValue, loginOrigin } from './login.js';
 import { activeHumanAdmins } from './recover.js';
 import { loadSetupDigest, setupCodeConsumed, setupCodeConsumedAction, setupCodeMatches, type SetupDigest } from './setup-code.js';
 
@@ -153,8 +155,9 @@ function limitsFor(state: FactoryState, now: number): Limits {
   return l;
 }
 
-function sessionBody(state: FactoryState, doc: SetupDoc, s: SetupSessionRecord) {
+function sessionBody(state: FactoryState, doc: SetupDoc, s: SetupSessionRecord, req?: http.IncomingMessage) {
   return {
+    ...(req ? { callbackBase: setupCallbackBase(state, req) } : {}),
     state: setupPhase(state, doc),
     recovery: s.recovery,
     idleExpiresAt: new Date(Date.parse(s.lastSeenAt) + SETUP_IDLE_MS).toISOString(),
@@ -164,6 +167,72 @@ function sessionBody(state: FactoryState, doc: SetupDoc, s: SetupSessionRecord) 
       : null,
     lastTest: doc.lastTest ?? null,
   };
+}
+
+/** The providers a person can finish setup with. Meta names no verified email, so its sign-ins are always refused. */
+export const SETUP_KINDS: readonly IdpKind[] = ['google', 'entra', 'oidc', 'cloudflare'];
+
+/** Where the IdP sends people back: `<base><kind>/callback`. The owner pastes it into the OAuth client. */
+export function setupCallbackBase(state: FactoryState, req: http.IncomingMessage): string | undefined {
+  if (!state.loginBaseUrl && !state.publicBaseUrl) return undefined;
+  return `${loginOrigin(state, req)}/api/v1/auth/`;
+}
+
+/** The factory secret a client secret entered during setup is kept in (the control plane's writable provider). */
+export const setupClientSecretName = (kind: IdpKind) => `IDP_${kind.toUpperCase()}_CLIENT_SECRET`;
+
+const EMAIL = /^[^@\s]{1,64}@[^@\s]{1,255}\.[^@\s]{2,}$/;
+const CLIENT_SECRET_MAX = 4096;
+
+/** PUT /api/v1/setup/session/provider: the pending provider and the first admin's email (#941). */
+async function putPendingProvider(state: FactoryState, store: SetupStore, req: http.IncomingMessage, res: http.ServerResponse, s: SetupSessionRecord, t: number): Promise<void> {
+  let body: Record<string, unknown>;
+  try {
+    body = await readJson(req);
+  } catch {
+    return json(res, 400, { error: 'invalid_request', message: 'body must be a JSON object' });
+  }
+  const raw = body.provider && typeof body.provider === 'object' ? { ...(body.provider as Record<string, unknown>) } : undefined;
+  if (!raw) return json(res, 400, { error: 'invalid_request', message: 'provider is required' });
+  if ('clientSecretRef' in raw) return json(res, 400, { error: 'invalid_request', message: 'send clientSecret; the factory names where it is kept' });
+  const kind = raw.id as IdpKind;
+  if (!SETUP_KINDS.includes(kind)) return json(res, 400, { error: 'invalid_request', message: `provider must be one of ${SETUP_KINDS.join(', ')}` });
+  const adminEmail = typeof body.adminEmail === 'string' ? body.adminEmail.trim().toLowerCase() : '';
+  if (!EMAIL.test(adminEmail)) return json(res, 400, { error: 'invalid_request', message: 'adminEmail must be an email address' });
+  const clientSecret = typeof body.clientSecret === 'string' ? body.clientSecret.trim() : '';
+  if (clientSecret.length > CLIENT_SECRET_MAX) return json(res, 400, { error: 'invalid_request', message: 'clientSecret is too long' });
+  const doc = store.get();
+  const keep = doc.pending?.provider.id === kind ? doc.pending.provider.clientSecretRef : undefined;
+  const secretName = setupClientSecretName(kind);
+  const ref = clientSecret ? secretName : keep;
+  const v = validateIdpConfig({ providers: [{ ...raw, ...(ref ? { clientSecretRef: ref } : {}) }] });
+  if (!v.ok) return json(res, 400, { error: 'invalid_idp_config', message: v.error });
+  const provider = v.doc.providers[0]!;
+  if (provider.allowedDomains?.length && !provider.allowedDomains.includes(adminEmail.slice(adminEmail.indexOf('@') + 1))) {
+    return json(res, 400, { error: 'invalid_request', message: 'adminEmail is outside the provider\'s allowed domains' });
+  }
+  if (clientSecret) {
+    const writer = writableProvider(state.providers);
+    if (!writer) return json(res, 503, { error: 'secret_store_unavailable', message: 'This factory has no writable secret store for the client secret' });
+    try {
+      await writer.put(secretName, clientSecret);
+    } catch {
+      return json(res, 503, { error: 'secret_store_unavailable', message: 'The client secret could not be saved' });
+    }
+    invalidateSecret(state, secretName);
+  }
+  const stamp = new Date(t).toISOString();
+  const next: SetupDoc = {
+    ...doc,
+    phase: doc.phase === 'locked' || s.recovery ? 'locked' : 'verifying',
+    session: { ...s, lastSeenAt: stamp },
+    pending: { provider, adminEmail, setAt: stamp },
+    lastTest: undefined,
+  };
+  await store.put(next, 'service:setup-session');
+  state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `SETUP_PROVIDER_SET:${kind}`, actor: 'service:setup-session' });
+  res.setHeader('cache-control', 'no-store');
+  json(res, 200, sessionBody(state, next, next.session!, req));
 }
 
 function wantsJson(req: http.IncomingMessage): boolean {
@@ -244,7 +313,7 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
     state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: recovery ? 'SETUP_RECOVERY_CLAIMED' : 'SETUP_CLAIMED', actor: 'service:setup-code' });
     res.setHeader('set-cookie', setupCookie(secret, Math.floor(SETUP_ABSOLUTE_MS / 1000)));
     res.setHeader('cache-control', 'no-store');
-    json(res, 200, sessionBody(state, next, session));
+    json(res, 200, sessionBody(state, next, session, req));
     return true;
   }
 
@@ -260,7 +329,7 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
       }
       await touchSession(state, store, t);
       res.setHeader('cache-control', 'no-store');
-      json(res, 200, sessionBody(state, store.get(), store.get().session ?? s));
+      json(res, 200, sessionBody(state, store.get(), store.get().session ?? s, req));
       return true;
     }
     if (req.method === 'DELETE') {
@@ -273,6 +342,25 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
       return true;
     }
     json(res, 405, { error: 'method_not_allowed' });
+    return true;
+  }
+  if (path === '/api/v1/setup/session/provider') {
+    if (req.method !== 'PUT') {
+      json(res, 405, { error: 'method_not_allowed' });
+      return true;
+    }
+    if (!wantsJson(req)) {
+      json(res, 415, { error: 'unsupported_media_type', message: 'send application/json' });
+      return true;
+    }
+    const store = await setupStore(state);
+    const t = now();
+    const s = liveSession(req, store.get(), t);
+    if (!s) {
+      json(res, 401, { error: 'no_setup_session', message: 'Enter the setup code to continue.' });
+      return true;
+    }
+    await putPendingProvider(state, store, req, res, s, t);
     return true;
   }
   return false;

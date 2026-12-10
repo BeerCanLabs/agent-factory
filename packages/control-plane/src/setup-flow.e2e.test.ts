@@ -167,3 +167,54 @@ describe('first-run setup state machine (#940)', { concurrency: false }, () => {
     assert.equal((await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).status, 409);
   });
 });
+
+describe('setup: provider and first admin (#941)', { concurrency: false }, () => {
+  let server: http.Server | undefined;
+  afterEach(() => server?.close());
+  function memorySecrets(seed: Record<string, string>) {
+    const values = new Map(Object.entries(seed));
+    return { name: 'memory', values, async get(n: string) { return values.get(n); }, async put(n: string, v: string) { values.set(n, v); } };
+  }
+  async function claimed() {
+    const secrets = memorySecrets({ SETUP_CODE_DIGEST: digest() });
+    const state = await makeState({});
+    (state as unknown as { providers: unknown[] }).providers = [secrets];
+    (state as unknown as { loginBaseUrl: string }).loginBaseUrl = 'https://auth.example.com';
+    server = createFactoryServer(state);
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const a = server.address();
+    if (!a || typeof a === 'string') throw new Error('no port');
+    const r = await call(a.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.callbackBase, 'https://auth.example.com/api/v1/auth/');
+    return { state, port: a.port, cookie: cookieOf(r.cookie)!, secrets };
+  }
+
+  it('keeps the client secret in the secret store under a factory-chosen name, never echoes it, and moves to verifying', async () => {
+    const { state, port, cookie, secrets } = await claimed();
+    const r = await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie, body: { provider: { id: 'google', clientId: 'cid.apps.googleusercontent.com' }, clientSecret: 'GOCSPX-shh', adminEmail: 'Owner@Example.com' } }); // secret-scan:allow fixture
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.state, 'verifying');
+    assert.equal(secrets.values.get('IDP_GOOGLE_CLIENT_SECRET'), 'GOCSPX-shh');
+    assert.ok(!JSON.stringify(r.body).includes('GOCSPX'));
+    assert.deepEqual((r.body.pending as Record<string, unknown>).adminEmail, 'owner@example.com');
+    // Nothing is live yet: no provider, no admin.
+    assert.equal(state.idpConfig!.configured, false);
+    assert.equal((await call(port, 'GET', '/api/v1/setup/state')).body.state, 'verifying');
+    // Changing other fields keeps the stored secret.
+    const again = await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie, body: { provider: { id: 'google', clientId: 'cid2.apps.googleusercontent.com' }, adminEmail: 'owner@example.com' } });
+    assert.equal(again.status, 200);
+    assert.equal(((again.body.pending as Record<string, unknown>).provider as Record<string, unknown>).clientSecretRef, 'set');
+  });
+
+  it('refuses without a session, a caller-chosen secret name, Meta, a bad email, and an Entra common tenant', async () => {
+    const { port, cookie } = await claimed();
+    const put = (body: unknown, c: string | null = cookie) => call(port, 'PUT', '/api/v1/setup/session/provider', { cookie: c ?? undefined, body });
+    assert.equal((await put({ provider: { id: 'google', clientId: 'c' }, adminEmail: 'a@b.co' }, null)).status, 401);
+    assert.equal((await put({ provider: { id: 'google', clientId: 'c', clientSecretRef: 'factory/prod/GITHUB_APP_KEY' }, adminEmail: 'a@b.co' })).status, 400); // secret-scan:allow fixture
+    assert.equal((await put({ provider: { id: 'meta', clientId: 'c' }, adminEmail: 'a@b.co' })).status, 400);
+    assert.equal((await put({ provider: { id: 'google', clientId: 'c' }, adminEmail: 'not-an-email' })).status, 400);
+    assert.equal((await put({ provider: { id: 'entra', clientId: 'c', tenant: 'common' }, adminEmail: 'a@b.co' })).status, 400);
+    assert.equal((await put({ provider: { id: 'google', clientId: 'c', allowedDomains: ['corp.example'] }, adminEmail: 'a@b.co' })).status, 400);
+  });
+});
