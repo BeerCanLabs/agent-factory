@@ -47,7 +47,12 @@ export function mintSetupCode({ now = Date.now(), ttlHours = SETUP_CODE_TTL_HOUR
   return { code, sha256: setupCodeSha256(code), issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlHours * 3_600_000).toISOString(), issueId: uuid() };
 }
 
-/** The record the control plane reads. No code material beyond its SHA-256. */
+/**
+ * The SETUP_CODE_DIGEST secret value the control plane reads; no code material beyond its SHA-256. Its keys are
+ * camelCase on purpose: this is the control plane's wire format (parseSetupDigest in
+ * packages/control-plane/src/setup-code.ts). The deployment record (recordSetupCode) is a separate document and keeps
+ * the record schema's snake_case.
+ */
 export const digestRecord = (minted) => JSON.stringify({ v: 1, sha256: minted.sha256, expiresAt: minted.expiresAt, issuedAt: minted.issuedAt, issueId: minted.issueId });
 
 export const awsSecretName = (rec, name) => `factory/${rec.environment || 'prod'}/${name}`;

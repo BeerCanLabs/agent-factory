@@ -44,6 +44,8 @@ locals {
   gatekeeper_ingress_url = "http://gatekeeper-ingress.${local.ns}:8090"
   secret_arn             = "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:factory/${var.environment}"
   # #939: the first-run setup code (account admins only) and its digest record (the control plane reads this one).
+  # Secrets Manager ARNs always end in '-' plus 6 random characters after the name, so '-??????' matches exactly the
+  # secret named factory/<env>/SETUP_CODE and nothing else (the same form as provider_secret_arns in iam.tf).
   setup_code_arn        = "${local.secret_arn}/SETUP_CODE-??????"
   setup_code_digest_arn = "${local.secret_arn}/SETUP_CODE_DIGEST-??????"
   agent_images          = { for id, a in var.agents : id => a.image if a.image != "" }

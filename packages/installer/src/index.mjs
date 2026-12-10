@@ -390,6 +390,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (!create || planOnly || o['plan-only'] || !needsBootstrap(rec, { skip: o['skip-first-admin'] })) return undefined;
     const problem = idpProblem(rec);
     if (problem) throw new Error(problem);
+    // bootstrapRetry is run()'s test hook (a parameter that defaults to {}); only tests set windowMinutes.
     const ttlHours = bootstrapRetry.windowMinutes !== undefined ? Number(bootstrapRetry.windowMinutes) / 60 : setupCodeTtlHours(rec);
     const minted = mintSetupCode({ ttlHours });
     recordMinted(rec, minted, { via: 'secret' });
