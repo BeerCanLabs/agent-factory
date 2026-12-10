@@ -633,7 +633,7 @@ Every agent in the fleet is accessible through the **Headless Neck** (`plans/hea
 ### 9.2 Agent Purge & Cloud Deprovisioning (`POST /api/v1/registry/agents/:id/purge`)
 
 When an agent has reached the end of its lifecycle, `POST /api/v1/registry/agents/:id/purge` completely deprovisions its cloud resources and deletes it from the registry:
-1. **Built-in Protection**: System built-in agents (`doctor`, `keymaster`, `sdlc-conductor`, etc.) refuse purge with `400 builtin_agent`.
+1. **Built-in Protection**: Built-in cartridges (those marked `category: builtin`, such as `echo-agent`) refuse purge with `400 builtin_agent`.
 2. **Runtime Teardown**: Running compute containers are stopped.
 3. **Cloud Infrastructure Teardown**: The property manager executes cloud provider cleanup:
    - **IAM Execution & Task Roles**: Deletes `AgentTaskRole-<agentId>` and `AgentExecutionRole-<agentId>` and detaches attached policies.

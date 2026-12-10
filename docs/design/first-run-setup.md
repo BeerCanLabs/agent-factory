@@ -33,8 +33,8 @@ does not add a second, parallel mechanism.
 
 ```
 fresh install ──► Welcome ──► Prove ownership ──► Provider + admin ──► Test sign-in ──► Locked ──► Sign in
-                 (only action:   (setup code, or     (kind, client,        (must succeed     (setup gone)
-                  Configure)      DNS TXT if on)      admin email)          as that admin)
+                 (only action:   (setup code from    (kind, client,        (must succeed     (setup gone)
+                  Configure)      the cloud account)  admin email)          as that admin)
 ```
 
 ### Setup states
@@ -66,29 +66,26 @@ An existing deployment that already has a provider and an active human admin is 
 The question is "is this person the owner of this factory?", not "can they reach the URL?". The first person to reach
 a new install must not become its admin just by arriving first.
 
-**Primary: setup code from the factory's own cloud account.** Owning the factory means being able to read secrets in
-the cloud account (or project) it runs in. So:
+**The setup code from the factory's own cloud account** is the only owner proof (Dale, 2026-12-09: no DNS TXT).
+Owning the factory means being able to read secrets in the cloud account (or project) it runs in. So:
 
 - The installer, which the owner already runs with their cloud credentials, mints the setup code and writes it to the
-  cloud secret store: AWS Secrets Manager `factory/<environment>/SETUP_CODE` (or an SSM SecureString), GCP Secret
-  Manager `factory-<environment>-setup-code`. Only principals with secret-read in that account can read it.
-- The control plane's role can **not** read the code. It reads only a digest record (SHA-256 of the code, expiry, issue
-  id) from a parameter it may read (`/factory/<environment>/setup-code-digest`), fetched on each attempt (cached at most
-  30 seconds). This replaces the current task-environment digest, so a reissue needs no redeploy. The
-  `FACTORY_BOOTSTRAP_TOKEN_*` environment path stays as a read-only fallback for one release, then goes.
-- The installer never logs the code. Proposed (open decision below): it prints where the code is and the one command to
-  read it (`factory setup code --deployment <id>`, or the cloud CLI line), and prints the code itself only when the
-  owner asks for it (`--show-setup-code`).
-- The person types or pastes the code on the welcome screen.
-- The installer's own automated path (today's `bootstrapFirstAdmin` with `identity.idps` from the answers file) keeps
-  working: it is the same code, presented by the installer instead of a person, and it leads to the same `verifying`
-  state (see step 4).
+  cloud secret store as `SETUP_CODE` (AWS Secrets Manager `factory/<environment>/SETUP_CODE`; GCP Secret Manager under
+  the deployment's secret prefix). Only principals with secret-read in that account can read it.
+- The control plane can **not** read the code (AWS: an explicit IAM deny on that secret for every factory role). It
+  reads only a digest record, `SETUP_CODE_DIGEST` (`{ sha256, expiresAt, issueId, issuedAt }`, no code material),
+  through its normal secret providers, fetched per attempt and cached at most 30 seconds. A reissue therefore needs no
+  redeploy. The control plane is also denied writing either secret, so nothing inside the factory can mint its own
+  code. The `FACTORY_BOOTSTRAP_TOKEN_*` task-environment digest stays as a read-only fallback for one release, then goes.
+- **The installer prints only the command that reads the code, never the code itself** (Dale, 2026-12-09):
+  `factory setup code --deployment <id>`, and the equivalent cloud CLI line. It never logs the code.
+- The person runs that command, then types or pastes the code on the welcome screen.
 
 Code properties:
 
 - 100 bits from the OS random source, shown as 4 groups of 5 Crockford base32 characters (`XXXXX-XXXXX-XXXXX-XXXXX`),
   case-insensitive, hyphens optional.
-- **Expiry:** 60 minutes by default (`setup.code_ttl_minutes`, 15 to 1440).
+- **Expiry:** 24 hours by default (Dale, 2026-12-09), set with `identity.setup_code_ttl_hours` (1 to 168).
 - **Single use:** the first correct code moves the state to `claimed` and is consumed (ledger row
   `SETUP_CODE_CONSUMED:<issue id>`, so a restart cannot replay it). The browser that presented it gets a setup session:
   an HttpOnly, Secure, SameSite=Strict cookie on the console origin, 30 minutes idle and 2 hours absolute, bound to
@@ -98,17 +95,6 @@ Code properties:
   whether a code was close, expired or used until the caller presents the right code (same rule as `first-admin.ts`).
 - **Constant-time compare** of digests.
 
-**Alternative: DNS TXT on the factory's domain** (off by default; `setup.allow_dns_proof: true` in the answers).
-
-- After "Use DNS instead", the factory issues a challenge for this browser: a TXT record
-  `_agent-factory-setup.<base domain>` with value `af-setup=<32 random base32 characters>`, valid 30 minutes, one active
-  challenge per factory (a new one replaces the old), at most 5 issued per hour.
-- "Check" resolves the name through at least two public resolvers over DNS-over-HTTPS (via the egress gatekeeper);
-  both must return the value. Success moves to `claimed` exactly like a code, and the challenge is consumed.
-- Caveat shown in the UI and the docs: DNS proves control of the domain, which is weaker than control of the cloud
-  account (a DNS operator who is not the factory owner could pass it). That is why it is opt-in per deployment, and why
-  the cloud setup code is the default.
-
 ### 3. Provider and admin
 
 The setup session holder fills one form:
@@ -116,10 +102,10 @@ The setup session holder fills one form:
 - **Provider kind:** Google, Microsoft Entra ID, Cloudflare Access, or generic OIDC (Meta stays available in the API).
 - **Fields per kind,** validated by the existing `validateIdpConfig`: client id; issuer (OIDC, Cloudflare team domain);
   tenant (Entra, single tenant only); optional allowed domains.
-- **Client secret:** entered once and written by the control plane into a pre-created secret slot
-  (`factory/<environment>/IDP_<KIND>_CLIENT_SECRET`; the installer creates the empty slots and grants the control
-  plane `PutSecretValue` on exactly those), then stored as `clientSecretRef`. Never echoed, logged or returned. An
-  adopter who prefers to manage the secret can instead name an existing secret.
+- **Client secret:** entered once and written by the control plane through its writable secret provider as
+  `IDP_<KIND>_CLIENT_SECRET` (AWS: `factory/<environment>/IDP_<KIND>_CLIENT_SECRET`, which the control plane may already
+  create and write but, as with agent secrets, the setup routes never read back), then stored as `clientSecretRef`.
+  Never echoed, logged or returned. An adopter who prefers to manage the secret can instead name an existing secret.
 - **The redirect URI to register** is shown with a copy button: `https://<auth host>/api/v1/auth/<kind>/callback`.
 - **Admin identity:** the email the provider will assert (verified) for the first admin. For Entra, it must sit in the
   chosen tenant; for allowed domains, it must match one.
@@ -141,8 +127,9 @@ A typo in the admin email or a wrong client setting must not lock everyone out, 
 - **Mismatch or provider error:** nothing is created. The page shows what came back (the provider's error, or "you
   signed in as x@example.com, but the admin is set to y@example.com"), and the holder can edit and retry while the setup
   session lasts.
-- The installer's unattended path stops at `verifying` too and prints "open https://<console>/setup and complete the
-  test sign-in". The admin is not created until a person has signed in once.
+- The installer no longer creates the first admin itself. It writes the code and prints the console address and the
+  command that reads the code; `identity.idps` in the answers file is no longer needed. The admin is not created until
+  a person has completed the test sign-in.
 
 ### 5. After lock: provider management is admin-only
 
@@ -192,14 +179,14 @@ badge.
 
 | Threat | Answer |
 | --- | --- |
-| First visitor claims a new install. | No claim without the setup code (cloud secret) or an opted-in DNS proof. |
+| First visitor claims a new install. | No claim without the setup code, which only cloud-account secret readers can see. |
 | Code guessed online. | 100-bit code, 5 tries per 15 minutes per factory plus per-address limits, constant-time compare. |
 | Code replayed (logs, history). | Single use, ledgered consumption, short expiry, never logged by the factory or installer. |
 | Factory compromise reads the code. | The control plane reads only the digest; the code is in a secret it cannot read. |
 | Setup hijacked mid-way. | Setup session cookie is SameSite=Strict, HttpOnly, short-lived and bound to the consumed code. |
 | Admin typo locks everyone out. | Lock only after a successful test sign-in as that admin. |
 | Lost provider later. | Break-glass reissue with cloud credentials; recovery path with the same test-then-lock rule. |
-| DNS operator is not the owner. | DNS proof is off unless the deployment turns it on; the UI states the trade-off. |
+| Something inside the factory mints its own code. | The control plane is denied writing `SETUP_CODE` and `SETUP_CODE_DIGEST`. |
 
 ## Work items
 
@@ -207,13 +194,13 @@ badge.
 2. Setup state machine, anonymous `GET /api/v1/setup/state`, setup session, rate limits.
 3. Console welcome page and `/setup` wizard (provider and admin form, secret slot write, redirect URI).
 4. Test sign-in, then lock, then sign back in.
-5. DNS TXT alternative (opt-in).
+5. ~~DNS TXT alternative~~ (dropped, Dale 2026-12-09; #943 closed).
 6. Admin-only Sign-in providers page with test-before-save.
 7. Installed heads and environment label (first slice shipped with this design; heads registry later).
 
-## Open decisions
+## Decisions (Dale, 2026-12-09 8:31 PM EST)
 
-- Should DNS TXT be available at all, or only the cloud setup code? (Proposed: opt-in per deployment, off by default.)
-- Default code lifetime: 60 minutes proposed.
-- Should the installer print the setup code by default (convenient), or only the command to read it, with the code
-  printed only on request (proposed above)?
+- Owner proof is the setup code only. No DNS TXT.
+- The setup code expires after 24 hours by default.
+- The installer prints only the command that reads the code, never the code.
+- Overworld is not installed in prod (prod console drops it with the next prod deploy).
