@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from memory import ARCHETYPE_PERSONAL_ASSISTANT, episodic
-from runtime import background
+from runtime import background, client_tools
 from runtime.dm_preference import GET_PREFERRED_DM_TOOL_NAME, SET_PREFERRED_DM_TOOL_NAME, preferred_dm_tools
 from runtime.factory import Factory, FactoryError
 from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_turn, is_scheduled_payload, open_mind
@@ -168,6 +168,11 @@ def who_of(payload: dict) -> str:
     schedule, queue or event: no person speaks). A person's message always carries the `caller` the factory set."""
     actor = caller_of(payload).get("actor")
     return str(actor) if isinstance(actor, str) and actor else "system"
+
+
+def _has_words(payload: dict) -> bool:
+    """True when the turn carries a person's words (not only tool results)."""
+    return any(isinstance(payload.get(k), str) and payload.get(k).strip() for k in ("message", "content", "raw_input"))
 
 
 def text_of(payload: dict) -> str:
@@ -772,8 +777,22 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         and payload.get("factoryKind") != "smoke"
     )
     # #771 AC1/AC6: never surface owner pending relay notes or private fast_path sessions/exports in a group room.
+    # #960: tools the head offers on this turn, run by the head (never in a group room, never on a helper run).
+    person = isinstance(caller_of(payload).get("actor"), str) and bool(caller_of(payload).get("actor"))
+    client_specs = [] if (is_pa_group or is_helper_payload(payload) or not person) else client_tools.offered(payload)
+    results = client_tools.results_of(payload)
+    frames = client_tools.Frames(memory_dir)
+    frame = None
+    if not is_pa_group and person:
+        if results is not None and not _has_words(payload):
+            frame = frames.take(who)
+            if frame is None:
+                return client_tools.plain("I lost track of that request. Please ask again.")
+            user_text = str(frame.get("userText") or user_text)
+        elif _has_words(payload):
+            frames.drop(who)  # new words close any turn still waiting on the head
     pending = "" if is_pa_group else (pending_note(who, memory_dir, owners) if memory_dir else "")
-    fast = None if (is_scheduled_payload(payload) or is_pa_group) else mind.fast_path(who, user_text)
+    fast = None if (is_scheduled_payload(payload) or is_pa_group or client_specs or frame is not None) else mind.fast_path(who, user_text)
     if fast is not None:
         return fast
     history, banner = mind.history(who, payload)
@@ -807,12 +826,20 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     ) + (f"\n\n{banner}" if banner else "")
     # Dale (2026-12-09): substantive work goes to a background task so the chat stays responsive.
     bg = getattr(factory, "background", None)
-    bg_ok = isinstance(bg, background.BackgroundTasks) and background_offered(payload)
+    # A turn whose tools the head runs is synchronous: the head waits for this turn's answer.
+    bg_ok = isinstance(bg, background.BackgroundTasks) and background_offered(payload) and not client_specs and frame is None
     if bg_ok:
         system += f"\n\n{background.GUIDANCE}"
     elif isinstance(payload.get("backgroundTask"), dict):
         system += f"\n\n{background.TASK_GUIDANCE}"
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
+    rounds_used = 0
+    if frame is not None:
+        messages = [{"role": "system", "content": system}, *client_tools.resume(frame, results or [])]
+        try:
+            rounds_used = max(0, int(frame.get("rounds") or 0))
+        except (TypeError, ValueError):
+            rounds_used = client_tools.MAX_TURN_ROUNDS
     # relay_message_to_owner answers only a family caller (relay.leave_message). Offering it to anyone else only lets the
     # model reach for it as a generic "send a message" tool and fail with not_family (the Dec 7 Flow dispatch run).
     relay_ok = caller_of(payload).get("relationship") == "family"
@@ -843,21 +870,32 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         specs.append({"type": "function", "function": background.START_TOOL_SPEC})
         specs.append({"type": "function", "function": background.STATUS_TOOL_SPEC})
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
+    server_names = {s["function"]["name"] for s in specs}
+    client_specs = [s for s in client_specs if s["function"]["name"] not in server_names]  # the runtime's own tools win
+    client_names = client_tools.names(client_specs)
+    specs.extend(client_specs)
     reply = ""
-    used: list[str] = []
+    used: list[str] = list(frame.get("used") or []) if frame is not None and isinstance(frame.get("used"), list) else []
     classifications: list[dict] = []
     turn_handoffs: list[dict] = []
-    for _ in range(max_rounds or MAX_ROUNDS):
+    rounds = max_rounds or MAX_ROUNDS
+    if client_names or frame is not None:
+        rounds = max(0, min(rounds, client_tools.MAX_TURN_ROUNDS - rounds_used))
+    for _ in range(rounds):
         answer = factory.complete(messages, specs or None)
+        rounds_used += 1
         calls = answer.get("tool_calls") or []
         if not calls:
             reply = str(answer.get("content") or "")
             break
         messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
+        head_calls = [c for c in calls if str((c.get("function") or {}).get("name", "")) in client_names]
         for call in calls:
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))
             raw_args = fn.get("arguments") or ""
+            if name in client_names:
+                continue  # the head runs it; its result arrives as the next turn
             if name in background.TOOL_NAMES:
                 if bg_ok:
                     out = bg.call(name, raw_args, payload)
@@ -900,6 +938,21 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                     handoff_ok=handoff_ok,
                 )
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
+        if head_calls:
+            saved = frames.save(
+                who,
+                {
+                    "messages": messages[1:],
+                    "pending": [str(c.get("id") or "") for c in head_calls],
+                    "userText": user_text,
+                    "rounds": rounds_used,
+                    "used": used,
+                },
+            )
+            if saved:
+                return client_tools.protocol_calls(head_calls, str(answer.get("content") or ""))
+            reply = "That request grew too large for me to keep going. Please ask again, more narrowly."
+            break
     else:
         reply = "I could not finish that within the steps I am allowed."
     factory.last_classifications = classifications
@@ -917,6 +970,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     mind.remember(who, payload, user_text, remembered, surface=(payload.get("replyTo") or {}).get("channel", "factory"), channel_id=(payload.get("replyTo") or {}).get("channelId"))
     if pending and reply and not episodic.is_silent_reply(reply) and memory_dir:
         mark_unseen_delivered(who, memory_dir, owners)
+    if client_names or frame is not None:
+        return client_tools.plain(reply)
     return reply
 
 
