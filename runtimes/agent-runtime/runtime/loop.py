@@ -880,6 +880,11 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         specs.append({"type": "function", "function": background.START_TOOL_SPEC})
         specs.append({"type": "function", "function": background.STATUS_TOOL_SPEC})
     memory_tools = {spec["function"]["name"]: fn for spec, fn in mind.tools()}
+    # #961: runtime tools this agent's configuration says not to offer (narrowing only).
+    excluded = getattr(factory, "exclude_tools", None) or set()
+    if excluded:
+        specs = [s for s in specs if s["function"]["name"] not in excluded]
+        memory_tools = {k: v for k, v in memory_tools.items() if k not in excluded}
     server_names = {s["function"]["name"] for s in specs}
     client_specs = [s for s in client_specs if s["function"]["name"] not in server_names]  # the runtime's own tools win
     client_names = client_tools.names(client_specs)
@@ -906,6 +911,10 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             raw_args = fn.get("arguments") or ""
             if name in client_names:
                 continue  # the head runs it; its result arrives as the next turn
+            if name in excluded:
+                log_tool_error(name[:64] or "(unnamed)", "reported: excluded by configuration")
+                messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": f"error: no tool named {name}"})
+                continue
             if name in background.TOOL_NAMES:
                 if bg_ok:
                     out = bg.call(name, raw_args, payload)
@@ -1092,6 +1101,16 @@ def _parse_principal_aliases(raw: object) -> dict[str, list[str]]:
     return out
 
 
+WARM_SAFETY_SECONDS = 30
+
+
+def warm_window(warm: int) -> float:
+    """The stay-warm window after a turn arrives: `warmDownSeconds` less a safety margin (at most half the window)."""
+    if warm <= 0:
+        return 0
+    return max(1, warm - min(WARM_SAFETY_SECONDS, warm // 2))
+
+
 def main(factory: Factory | None = None) -> int:
     factory = factory or Factory()
     print("[runtime] waking up")
@@ -1123,6 +1142,7 @@ def main(factory: Factory | None = None) -> int:
     factory.skills_config = config.get("skills") if isinstance(config.get("skills"), list) else []
     factory.privacy_settings = _parse_privacy_settings(config)
     factory.principal_aliases = principal_aliases
+    factory.exclude_tools = {n for n in config.get("excludeTools") if isinstance(n, str)} if isinstance(config.get("excludeTools"), list) else set()
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
@@ -1158,12 +1178,16 @@ def main(factory: Factory | None = None) -> int:
         payload = factory.input()
         is_smoke = payload.get("factoryKind") == "smoke"
         is_helper = is_helper_payload(payload)
+        arrived = time.time()
         last_reply = handle(factory, soul, mind, tools, payload)
         turns += 1
         # A conversational agent stays warm to answer follow-ups without a cold start; the idle window is the factory's.
         is_background = is_scheduled_payload(payload)
         warm = 0 if (is_smoke or is_background) else int(config.get("warmDownSeconds") or 0)
-        deadline = time.time() + warm
+        # #961: the factory stops a run `warmDownSeconds` (plus a short grace) after its last turn *arrived*. Count the
+        # window the same way, less a safety margin, so a long poll is never cut off by the factory mid-call.
+        window = warm_window(warm)
+        deadline = arrived + window
         # Background work keeps the run open (and keeps reading the mailbox) past the idle window until it is done:
         # a new message never waits for it and never stops it.
         while (warm and time.time() < deadline) or working():
@@ -1187,6 +1211,7 @@ def main(factory: Factory | None = None) -> int:
                 break
             nxt = message.get("payload")
             if isinstance(nxt, dict):
+                arrived = time.time()
                 try:
                     handle(factory, soul, mind, tools, nxt)
                 except Exception as err:  # one person's message must not end the others' turns
@@ -1196,7 +1221,7 @@ def main(factory: Factory | None = None) -> int:
                     except Exception:
                         pass
                 turns += 1
-                deadline = time.time() + warm
+                deadline = arrived + window
         if working():
             print("[runtime] waiting for background work to finish")
             bg.wait(background.FINAL_WAIT_SECONDS)
