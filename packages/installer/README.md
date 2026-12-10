@@ -26,7 +26,7 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
 3. It requests or reuses the TLS certificate and validates it over DNS. The request covers the sign-in and api hosts, plus the console host when the installer routes it (a `console_hostname` not already in `extra_public_hostnames`), which also gets a load-balancer rule and a DNS record. With no certificate ARN (left blank, or any non-interactive run), the installer requests one; `--plan-only` and `factory plan` only say they would and plan with a stand-in ARN.
 4. It runs `terraform plan` against the published module at the published image digests, plus a DNS change plan. The plan fails if any stateful resource would be destroyed or replaced.
 5. On confirmation it applies, upserts the endpoint records idempotently, waits for ECS to settle, and then runs the conformance and data-preservation checks.
-6. On a fresh install it then creates the first admin (below), and `factory status` reports the endpoints, whether they answer, the egress mode and the admin identity.
+6. On a fresh install it then issues the first-run setup code and prints where to finish setup (below), and `factory status` reports the endpoints, whether they answer, the egress mode and whether setup is finished.
 
 ## Images: private ECR only
 The factory's tasks have no route to the internet (no NAT gateway or internet gateway is added for them), so they can never pull from `public.ecr.aws`. A release names its images by digest at `public.ecr.aws/<alias>/...`; before an install or upgrade applies anything, the installer copies them into your own private ECR and gives Terraform only the private URIs:
