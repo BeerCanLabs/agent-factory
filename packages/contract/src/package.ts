@@ -797,6 +797,49 @@ function createTarHeader(name: string, size: number, typeflag: '0' | '5', mode: 
 }
 
 /**
+ * #963: packs a skill given as a map of relative paths to UTF-8 text into a gzip ustar package, in memory. Nothing is
+ * read from or written to disk. The caller still validates the result with `validateSkillPackage`, which applies every
+ * package rule (size, entry count, paths, banned files); this only refuses what cannot be packed at all.
+ */
+export function packSkillFiles(files: unknown): { ok: true; buffer: Buffer } | { ok: false; issues: string[] } {
+  if (!files || typeof files !== 'object' || Array.isArray(files)) return { ok: false, issues: ['files must be an object of relative paths to text'] };
+  const entries = Object.entries(files as Record<string, unknown>);
+  if (!entries.length) return { ok: false, issues: ['files is empty'] };
+  if (entries.length > MAX_FILES) return { ok: false, issues: [`at most ${MAX_FILES} files`] };
+  const issues: string[] = [];
+  const blocks: Buffer[] = [];
+  let total = 0;
+  for (const [path, text] of entries.sort(([a], [b]) => a.localeCompare(b))) {
+    if (typeof text !== 'string') {
+      pushIssue(issues, `${path}: content must be text`);
+      continue;
+    }
+    if (!path || path.startsWith('/') || path.includes('\\') || path.split('/').some((seg) => seg === '..' || seg === '.' || seg === '') || Buffer.byteLength(path, 'utf8') > MAX_PATH_LENGTH) {
+      pushIssue(issues, `${path}: not a relative POSIX path`);
+      continue;
+    }
+    const content = Buffer.from(text, 'utf8');
+    total += content.length;
+    if (content.length > MAX_FILE_SIZE) {
+      pushIssue(issues, `${path}: larger than ${MAX_FILE_SIZE} bytes`);
+      continue;
+    }
+    if (total > MAX_EXPANDED_SIZE) return { ok: false, issues: [`files are larger than ${MAX_EXPANDED_SIZE} bytes in all`] };
+    try {
+      blocks.push(createTarHeader(path, content.length, '0', 0o644), content);
+    } catch (err: any) {
+      pushIssue(issues, err?.message || String(err));
+      continue;
+    }
+    const remainder = content.length % 512;
+    if (remainder > 0) blocks.push(Buffer.alloc(512 - remainder, 0));
+  }
+  if (issues.length) return { ok: false, issues };
+  blocks.push(Buffer.alloc(1024, 0));
+  return { ok: true, buffer: zlib.gzipSync(Buffer.concat(blocks)) };
+}
+
+/**
  * Packs a skill directory into a conforming application/gzip package (A1, A6, A19).
  * Verifies with validateSkillPackage before returning.
  */

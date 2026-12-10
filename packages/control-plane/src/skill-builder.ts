@@ -7,7 +7,8 @@
  * authorized as the invoking human caller (`resolveHumanCaller`, the same delegation `agent-builder` uses). The
  * cartridge receives no secret value (S1): system proposals carry a domain only, and catalog rows carry no credentials.
  *
- * Request body is JSON `{ "op": "<name>", ... }`. `packageBase64` is a base64 `application/gzip` skill package.
+ * Request body is JSON `{ "op": "<name>", ... }`. `packageBase64` is a base64 `application/gzip` skill package; `files`
+ * (relative path to text) is the same package unpacked, packed here with the same checks (#963).
  *
  * | op               | Caller privilege                                      | Success                         |
  * |------------------|-------------------------------------------------------|---------------------------------|
@@ -37,6 +38,7 @@ import { authorize, type AuthorizeResource, type Privilege } from '@beercanlabs/
 import type { Principal } from '@beercanlabs/factory-auth';
 import {
   extractSkillPackage,
+  packSkillFiles,
   skillDesignIssues,
   validateSkillPackage,
   validateSystemProposal,
@@ -117,9 +119,18 @@ function packageIssues(issues: string[]): SkillDiagnostic[] {
 }
 
 function decodePackage(body: Record<string, unknown>): { ok: true; buffer: Buffer } | { ok: false; status: number; error: string; message: string } {
+  // #963: a package may also arrive as a map of relative paths to text, so it never has to pass through a model as base64.
+  if (body.files !== undefined && body.packageBase64 === undefined && body.package === undefined) {
+    const packed = packSkillFiles(body.files);
+    if (!packed.ok) return { ok: false, status: 400, error: 'invalid_files', message: packed.issues.slice(0, 10).join('; ') };
+    if (packed.buffer.length > MAX_PACKAGE_BYTES) {
+      return { ok: false, status: 413, error: 'payload_too_large', message: `package exceeds ${MAX_PACKAGE_BYTES} bytes` };
+    }
+    return { ok: true, buffer: packed.buffer };
+  }
   const raw = body.packageBase64 ?? body.package;
   if (typeof raw !== 'string' || !raw.trim()) {
-    return { ok: false, status: 400, error: 'package_required', message: 'packageBase64 must be a base64 gzip skill package' };
+    return { ok: false, status: 400, error: 'package_required', message: 'send files (relative path to text) or packageBase64 (a base64 gzip skill package)' };
   }
   const buffer = Buffer.from(raw, 'base64');
   if (!buffer.length) return { ok: false, status: 400, error: 'empty_package', message: 'package body cannot be empty' };
