@@ -102,7 +102,7 @@ No row (expected):
 ```bash
 api POST /api/v1/agents/import "$(python3 -c "import json,sys;b=json.loads(sys.argv[1]);b.pop('policy',None);print(json.dumps({'bundle':b}))" "$(member skill-builder)")"
 api PUT /api/v1/agents/skill-builder/policy "$(python3 -c "import json;print(json.dumps(json.load(open('$PACK/skill-builder/bundle.json'))['policy']))")"
-api POST /api/v1/agents/skill-builder/deploy
+api POST /api/v1/registry/agents/skill-builder/deploy
 ```
 
 A repository row exists: do steps 1 and 2 for it instead.
@@ -110,7 +110,7 @@ A repository row exists: do steps 1 and 2 for it instead.
 ## 5. personal-trainer (only on Dale's separate yes)
 
 ```bash
-api POST /api/v1/agents/personal-trainer/retire
+api POST /api/v1/registry/agents/personal-trainer/retire
 api POST /api/v1/registry/agents/personal-trainer/purge
 ```
 
@@ -134,7 +134,7 @@ Purge removes its identity, task definitions and images. Skill training accounts
   repository image; the snapshot JSON has the old `artifact` and `deployedCommit` if a manual revert is ever needed, and
   slice 8 (#967) must not merge until this runbook has succeeded on prod.
 - A bad policy: `PUT` the saved `policy-<id>.json` back.
-- An imported skill-builder that misbehaves: `POST /api/v1/agents/skill-builder/retire`.
+- An imported skill-builder that misbehaves: `POST /api/v1/registry/agents/skill-builder/retire`.
 
 ## After
 
