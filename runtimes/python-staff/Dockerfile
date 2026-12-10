@@ -1,6 +1,7 @@
 # House Staff Python cartridge runtime (DESIGN_AUTHORITY.md §5 TSK-341, §6.18).
-# Builds a standalone image for one of the three House Staff cartridges
+# Builds a standalone image for one of the three Python House Staff cartridges
 # (factory-manager, agent-builder, personal-trainer) located under agents/staff/${STAFF_ID}.
+# skill-builder is House Staff too, but the control plane runs it in-process, not from this image.
 FROM node:22-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./

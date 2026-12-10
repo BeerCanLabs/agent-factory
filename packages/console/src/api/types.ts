@@ -31,6 +31,8 @@ export interface AgentRecord {
   state: AgentState;
   category?: AgentCategory;
   isBuiltin?: boolean;
+  /** A test fixture the factory runs on itself (deploy check, compose proof); lists hide it unless asked. */
+  fixture?: boolean;
   budgetExempt?: boolean;
   model: string;
   /** Models the agent's repo was built for, preferred first (M2). A request, not a grant. */

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, BUILTIN_SYSTEM_AGENTS } from './catalog.js';
+import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, SYSTEM_SERVICE_IDS } from './catalog.js';
 
 const agentsRoot = fileURLToPath(new URL('../../../agents', import.meta.url));
 
@@ -19,15 +19,23 @@ describe('loadCatalog', () => {
 
     // Retired placeholders are excluded from the main active catalog
     assert.equal(byId.has('starter-python'), false);
-    // echo-agent is the factory self-test (compose proof, deploy DoD), listed with built-in & system agents
+    // echo-agent is the factory self-test (compose proof, deploy DoD); both example cartridges are fixtures that lists hide by default
     assert.equal(byId.get('echo-agent')?.category, 'builtin');
+    assert.equal(byId.get('echo-agent')?.fixture, true);
+    assert.equal(byId.get('llm-summarizer')?.fixture, true);
+    // The factory's own services and the two retired built-in rows are not agents.
+    for (const id of ['gatekeeper-ingress', 'keymaster', 'doctor', 'coach']) assert.equal(byId.has(id), false, `${id} is not an agent`);
+    assert.deepEqual([...SYSTEM_SERVICE_IDS].sort(), ['gatekeeper-ingress', 'keymaster']);
+    // No cartridge gets a model the factory did not choose: with none declared, the factory default applies.
+    assert.equal(byId.get('llm-summarizer')?.model, undefined);
+    assert.deepEqual(byId.get('llm-summarizer')?.approvedModels, []);
     assert.equal(existsSync(join(agentsRoot, 'staff/skill-builder/cartridge.yaml')), true);
     assert.equal(byId.has('personal-trainer'), false, 'house staff stay out of the baked catalog until admitted');
     assert.equal(byId.has('agent-builder'), false, 'house staff stay out of the baked catalog until admitted');
     assert.equal(byId.has('skill-builder'), false, 'house staff stay out of the baked catalog until admitted');
   });
 
-  it('a registry record overrides the static catalog cartridge with the same id; built-ins cannot be replaced', () => {
+  it('a registry record overrides the static catalog cartridge with the same id; a system service id is never an agent', () => {
     const dir = mkdtempSync(join(tmpdir(), 'reg-'));
     try {
       const commit = 'e3410b53beb5bfb037ff1444e1778acd32c39530';
@@ -49,7 +57,7 @@ describe('loadCatalog', () => {
       writeFileSync(join(dir, 'gatekeeper-ingress.json'), JSON.stringify({ ...registered, id: 'gatekeeper-ingress', name: 'Impostor' }));
       const staticAgents = loadCatalog(agentsRoot);
       assert.ok(staticAgents.some((a) => a.id === 'echo-agent'), 'static catalog still carries echo-agent');
-      const merged = mergeAgents(BUILTIN_SYSTEM_AGENTS, staticAgents, loadDynamicRegistry(dir));
+      const merged = mergeAgents(staticAgents, loadDynamicRegistry(dir));
       const echos = merged.filter((a) => a.id === 'echo-agent');
       assert.equal(echos.length, 1);
       assert.equal(echos[0].name, 'Echo Agent (registered)');
@@ -57,7 +65,8 @@ describe('loadCatalog', () => {
       assert.equal(echos[0].repo, 'https://github.com/BeerCanLabs/SM-echo.git');
       // The other static agents are untouched.
       assert.equal(merged.find((a) => a.id === 'llm-summarizer')?.dir, staticAgents.find((a) => a.id === 'llm-summarizer')?.dir);
-      assert.equal(merged.find((a) => a.id === 'gatekeeper-ingress')?.name, 'gatekeeper-ingress');
+      assert.equal(merged.find((a) => a.id === 'gatekeeper-ingress'), undefined, 'a stored record under a system service id is ignored');
+      assert.equal(echos[0].fixture, true, 'the baked cartridge still marks echo-agent a fixture over an unmarked stored record');
     } finally {
       rmSync(dir, { recursive: true });
     }
@@ -115,6 +124,20 @@ describe('loadCatalog', () => {
 
       assert.equal(byId.get('bad-kind')?.kind, undefined);
       assert.equal(effectiveAgentKind(byId.get('bad-kind')), 'personal');
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  it('ignores a stored record that is a former built-in row, but keeps a real agent that took the name', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reg-'));
+    try {
+      const row = { role: 'x', state: 'SLEEPING' as const, provider: 'cloud', artifact: 'image:latest', requires: [], triggers: [], dir: '/tmp/x' };
+      writeFileSync(join(dir, 'doctor.json'), JSON.stringify({ ...row, id: 'doctor', name: 'Doctor', isBuiltin: true, category: 'builtin' }));
+      writeFileSync(join(dir, 'coach.json'), JSON.stringify({ ...row, id: 'coach', name: 'Coach', category: 'user' }));
+      writeFileSync(join(dir, 'keymaster.json'), JSON.stringify({ ...row, id: 'keymaster', name: 'Keymaster', isBuiltin: true }));
+      const ids = loadDynamicRegistry(dir).map((a) => a.id);
+      assert.deepEqual(ids, ['coach']);
     } finally {
       rmSync(dir, { recursive: true });
     }

@@ -69,7 +69,7 @@ describe('Registrar: one copy of the admission, pinning, record and configuratio
     for (const line of forbidden) assert.equal(matches(line).length >= 1, true, `should be caught: ${line}`);
 
     const allowed = [
-      "import { BUILTIN_AGENT_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';",
+      "import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';",
       '  type SkillSource,',
       '  type ConfigStore,',
       'export class SystemsStore extends RegistrarSystemsStore {',

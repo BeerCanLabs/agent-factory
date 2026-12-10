@@ -16,7 +16,7 @@ import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-pro
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { BUILTIN_SYSTEM_AGENTS, loadDynamicRegistry, mergeAgents } from '@beercanlabs/factory-registrar';
+import { loadDynamicRegistry, mergeAgents } from '@beercanlabs/factory-registrar';
 
 const ADMIN = 'admin-policy-revision-token';
 const SHA = '2'.repeat(40);
@@ -54,7 +54,7 @@ describe('BF-12 policy revision precondition', { concurrency: false }, () => {
     writeFileSync(join(registryDir, 'acme-conductor.json'), JSON.stringify({ id: 'acme-conductor', name: 'Flow', repo: 'https://github.com/beercanlabs/SM-flow', commit: SHA, state: 'SLEEPING' }));
     writeFileSync(join(policiesDir, 'acme-conductor.json'), JSON.stringify({ routes: ['models'], budgetUsd: { perDay: 5 } }));
     const state: FactoryState = {
-      agents: new Map(mergeAgents(BUILTIN_SYSTEM_AGENTS, [], loadDynamicRegistry(registryDir)).map((a) => [a.id, a])),
+      agents: new Map(mergeAgents([], loadDynamicRegistry(registryDir)).map((a) => [a.id, a])),
       registryDir,
       ledger: new MemoryLedger(),
       auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),

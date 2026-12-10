@@ -14,7 +14,7 @@ import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import type { FactoryMetrics } from '@beercanlabs/factory-inspector';
 import type { LedgerStore } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { BUILTIN_AGENT_IDS, registryOf, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { SYSTEM_SERVICE_IDS, registryOf, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkCallbackUrl, deliverCallback, type CallbackPolicy } from './callbacks.js';
 import { isTerminal, type Run, type RunState, type RunStore, type RunTokens } from './runs.js';
 import type { Runtime } from './runtime.js';
@@ -461,7 +461,7 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
   }
 
   // No run exists yet, so perRun does not apply. Built-ins and smoke runs stay exempt from agent budget.
-  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
   if (!isBuiltin && !isSmoke) {
     const policy = state.policies.get(agentId);
     const budget = policy.budgetUsd;
@@ -931,7 +931,7 @@ export async function applyKillSwitch(
 ): Promise<Outcome<AgentRecord>> {
   const agent = state.agents.get(id);
   if (!agent) return { status: 404, body: { error: 'not_found' } };
-  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
   if (isBuiltin && (command === 'PAUSE' || command === 'ISOLATE')) {
     return {
       status: 400,
@@ -978,7 +978,7 @@ export async function applyKillSwitch(
 async function breakCrashLoop(state: PropertyManagerState, agentId: string) {
   const threshold = state.crashLoopThreshold ?? 0;
   const agent = state.agents.get(agentId);
-  const isBuiltin = Boolean(agent?.isBuiltin || agent?.category === 'builtin' || BUILTIN_AGENT_IDS.has(agentId));
+  const isBuiltin = Boolean(agent?.isBuiltin || agent?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agentId));
   if (isBuiltin || threshold <= 0 || !agent || agent.state === 'PAUSED' || agent.state === 'ISOLATED') return;
   const since = Date.now() - 10 * 60_000;
   const recent = state.runs

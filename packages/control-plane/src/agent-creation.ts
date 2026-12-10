@@ -24,7 +24,7 @@ import {
 import type { Role } from '@beercanlabs/factory-auth';
 import {
   AGENT_ID,
-  BUILTIN_AGENT_IDS,
+  SYSTEM_SERVICE_IDS,
   FULL_SHA,
   applySettingsChange,
   beginAdmission,
@@ -76,7 +76,7 @@ export function registrationRefusal(state: FactoryState, agentId: string): { sta
   if (!state.newAgentsFromConfigurationOnly) return undefined;
   // An id the factory has registered and not purged keeps its repository flow: retired and reinstated agents, and every
   // agent running today. Ids the operator names as admitted from source (L2, FACTORY_REPOSITORY_AGENT_IDS) are exempt. A purged id is new.
-  if (state.agents.has(agentId) || state.repositoryAgentIds?.has(agentId) || BUILTIN_AGENT_IDS.has(agentId)) return undefined;
+  if (state.agents.has(agentId) || state.repositoryAgentIds?.has(agentId) || SYSTEM_SERVICE_IDS.has(agentId)) return undefined;
   return {
     status: 422,
     error: 'new_agents_use_configuration',
@@ -672,7 +672,7 @@ export async function createFromConfiguration(
   const id = typeof spec.id === 'string' ? spec.id : '';
   if (!AGENT_ID.test(id) || id.startsWith('__')) return { status: 400, body: { error: 'invalid_id', message: 'id must be 1 to 128 letters, digits, dot, dash or underscore, starting with a letter or digit' } };
   // The id is taken before anything is awaited, so two creations of one id cannot both succeed.
-  if (state.agents.has(id) || BUILTIN_AGENT_IDS.has(id) || state.repositoryAgentIds?.has(id)) return { status: 409, body: { error: 'agent_exists', message: `${id} already exists (or is reserved)` } };
+  if (state.agents.has(id) || SYSTEM_SERVICE_IDS.has(id) || state.repositoryAgentIds?.has(id)) return { status: 409, body: { error: 'agent_exists', message: `${id} already exists (or is reserved)` } };
   if (state.configs.current(id)) return { status: 409, body: { error: 'configuration_exists', message: `a configuration for ${id} is still stored` } };
 
   const ownership = resolveAgentOwnershipOnSubmit(state, principal, {
@@ -1218,7 +1218,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     json(res, 404, { error: 'agent_not_found', message: `agent ${agentId} not found` });
     return true;
   }
-  if (agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id)) {
+  if (agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id)) {
     json(res, 400, { error: 'builtin_agent', message: 'built-in system agents cannot be converted' });
     return true;
   }

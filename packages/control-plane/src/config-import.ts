@@ -16,7 +16,7 @@
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { AGENT_ID, applySettingsChange, changedParts, type AgentSettings } from '@beercanlabs/factory-registrar';
-import { BUILTIN_AGENT_IDS } from '@beercanlabs/factory-registrar';
+import { SYSTEM_SERVICE_IDS } from '@beercanlabs/factory-registrar';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { changeReason, configOf, ledgerVersion } from './config-store.js';
 import { effectiveSkills } from './agent-settings.js';
@@ -96,7 +96,7 @@ function parseExport(body: Record<string, unknown>): { ok: true; entries: Parsed
 
 function isBuiltinId(state: FactoryState, agentId: string): boolean {
   const a = state.agents.get(agentId);
-  return !!a && !!(a.isBuiltin || a.category === 'builtin' || BUILTIN_AGENT_IDS.has(a.id));
+  return !!a && !!(a.isBuiltin || a.category === 'builtin' || SYSTEM_SERVICE_IDS.has(a.id));
 }
 
 export async function handleConfigImport(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {

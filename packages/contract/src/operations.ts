@@ -894,12 +894,12 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
   // Agents & policy
   {
     name: 'list_agents',
-    description: 'List every agent with its state, budget standing and owners.',
+    description: 'List every agent with its state, budget standing and owners. Test fixtures (echo-agent, llm-summarizer) are left out of the CLI list unless includeFixtures is set.',
     privilege: 'agents.read',
     mutating: false,
     method: 'GET',
     pathTemplate: '/api/v1/agents',
-    parameters: { type: 'object', properties: {} },
+    parameters: { type: 'object', properties: { includeFixtures: { type: 'boolean', description: 'Also list test fixtures the factory runs on itself.' } } },
   },
   {
     name: 'get_agent',

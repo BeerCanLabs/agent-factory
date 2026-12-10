@@ -295,7 +295,8 @@ export type GatekeeperEgressOptions = {
 };
 
 
-const BUILTIN_AGENT_IDS = new Set(['gatekeeper-ingress', 'keymaster', 'doctor', 'coach']);
+// The factory's own services keep their budget and egress exemptions (mirrors the registrar's SYSTEM_SERVICE_IDS; the gatekeeper does not import the registrar).
+const SYSTEM_SERVICE_IDS = new Set(['gatekeeper-ingress', 'keymaster']);
 
 /** A GitHub org or user login. */
 const GITHUB_ORG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -1559,7 +1560,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const price = entry.price ?? priceFor(opts.prices, requestedName);
     if (!price) return deny(res, ctx, route, 403, 'unpriced_model', { model: requestedName });
 
-    const isBuiltin = Boolean(ctx.isBuiltin || BUILTIN_AGENT_IDS.has(ctx.run.agentId));
+    const isBuiltin = Boolean(ctx.isBuiltin || SYSTEM_SERVICE_IDS.has(ctx.run.agentId));
     if (!isBuiltin) {
       const zeroPrice = isZeroPrice(price);
       if (!zeroPrice && ctx.run.state === 'BLOCKED_BUDGET_EXCEEDED') {
@@ -1720,7 +1721,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const selection = selectModel(modelPolicyOf(ctx, skillModel), requestedName);
     if (!selection.ok) return deny(res, ctx, route, selection.status, selection.code, 'detail' in selection ? selection.detail : undefined);
 
-    const isBuiltin = Boolean(ctx.isBuiltin || BUILTIN_AGENT_IDS.has(ctx.run.agentId));
+    const isBuiltin = Boolean(ctx.isBuiltin || SYSTEM_SERVICE_IDS.has(ctx.run.agentId));
     const isTraining = ctx.agentState === 'TRAINING';
     // AP3 Footnote Preservation (§6.9 M2, GAP-210): compute caller tools before injecting factory tools
     const callerToolNames = toolNamesOf(parsed.tools);
@@ -2720,7 +2721,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (roleAccess.kind === 'routes' && [...roleAccess.routes.values()].some((v) => v !== 'allowed') && /%2f|%5c|%2e|;/i.test(rest)) {
         return deny(res, ctx, route, 400, 'bad_path');
       }
-      const isBuiltin = Boolean(ctx.isBuiltin || BUILTIN_AGENT_IDS.has(ctx.run.agentId));
+      const isBuiltin = Boolean(ctx.isBuiltin || SYSTEM_SERVICE_IDS.has(ctx.run.agentId));
       // M5(8): native provider routes (`kind === 'llm'`, M4) never serve subscription models, so standing is checked up front;
       // on `kind === 'models'`, standing is evaluated per candidate inside `handleModels` so $0-priced entries pass at { perDay: 0, perMonth: 0 }.
       if (route.kind === 'llm' && !isBuiltin) {

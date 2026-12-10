@@ -8,7 +8,6 @@ import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, privateHealthProbeConfigured, type FactoryState } from './app.js';
 import { handleMcp } from './mcp.js';
-import { BUILTIN_SYSTEM_AGENTS } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -22,7 +21,7 @@ const PROBE_PORT = '39991';
 
 function makeState(): FactoryState {
   const state = {
-    agents: new Map(BUILTIN_SYSTEM_AGENTS.map((b) => [b.id, structuredClone(b)])),
+    agents: new Map(),
     ledger: new MemoryLedger(),
     auth: bearerAuth([{ name: 'viewer', token: VIEWER, roles: ['viewer'] }]),
     version: 'test',

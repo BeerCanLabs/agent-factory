@@ -9,7 +9,7 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { BUILTIN_SYSTEM_AGENTS, checkRepoUrl } from '@beercanlabs/factory-registrar';
+import { checkRepoUrl } from '@beercanlabs/factory-registrar';
 import { AdmissionRefusedError, imageTagFor, MemoryRunStore, noopRuntime, type AdmissionRefusal, type DeployProvider, type SourceRef } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -108,7 +108,6 @@ describe('§6.8 L3/L4: pinned registration, admission build, and SHA-tagged depl
         return HEAD;
       },
     } as FactoryState;
-    for (const b of BUILTIN_SYSTEM_AGENTS) state.agents.set(b.id, structuredClone(b));
     cp = createFactoryServer(state);
     port = await listen(cp);
   });
@@ -167,7 +166,7 @@ describe('§6.8 L3/L4: pinned registration, admission build, and SHA-tagged depl
     assert.equal(checkRepoUrl('--upload-pack=touch /tmp/x'), undefined);
     const builtin = await call('/api/v1/registry/agents', 'POST', { memory: { archetype: 'personal-assistant' }, id: 'gatekeeper-ingress', repo: REPO, commit: C1 });
     assert.equal(builtin.status, 409);
-    assert.equal(state.agents.get('gatekeeper-ingress')?.name, 'gatekeeper-ingress');
+    assert.equal(state.agents.has('gatekeeper-ingress'), false, 'a system service id never becomes an agent');
   });
 
   it('deploy without the agent’s own policy (or with no routes) is refused 409 policy_required', async () => {

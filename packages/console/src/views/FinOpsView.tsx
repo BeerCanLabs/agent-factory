@@ -62,11 +62,11 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   };
 
   const isBuiltinAgent = (a: AgentRecord) => Boolean(
-    a.isBuiltin || a.category === 'builtin' || a.budgetExempt || ['gatekeeper-ingress', 'keymaster', 'doctor', 'coach'].includes(a.id)
+    a.isBuiltin || a.category === 'builtin' || a.budgetExempt
   );
 
   // FinOps is exclusively for autonomous submind agents with budget allocations.
-  // Core system actors (gatekeeper-ingress, Keymaster, Doctor, Coach) are infrastructure and excluded from FinOps.
+  // Built-in actors are infrastructure and excluded from FinOps.
   const submindAgents = agents.filter((a) => !isBuiltinAgent(a));
 
   // Compute spend and budget totals strictly for submind autonomous agents
@@ -176,7 +176,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <div className="text-lg font-bold text-slate-900 dark:text-white">Active (Multi-Window)</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             When a submind agent reaches 100% of its spend ceiling, gatekeeper-egress returns 402 Payment Required 
-            and freezes execution. Core platform actors (gatekeeper-ingress, Keymaster, Doctor, Coach) are exempt.
+            and freezes execution. Built-in platform actors are exempt.
           </p>
         </div>
       </div>

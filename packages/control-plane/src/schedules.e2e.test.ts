@@ -6,7 +6,7 @@ import http from 'node:http';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { BUILTIN_SYSTEM_AGENTS, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { type AgentRecord } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -37,8 +37,19 @@ async function call(port: number, path: string, method = 'GET', token?: string, 
 }
 
 function agent(id: string): AgentRecord {
-  const base = structuredClone(BUILTIN_SYSTEM_AGENTS[0]);
-  return { ...base, id, name: id } as AgentRecord;
+  return {
+    id,
+    name: id,
+    role: 'test agent',
+    state: 'SLEEPING',
+    provider: 'cloud',
+    artifact: 'test:latest',
+    requires: [],
+    ungated: [],
+    gated: [],
+    triggers: [{ type: 'http', path: '/wake' }],
+    dir: `/app/agents/${id}`,
+  };
 }
 
 describe('GAP-061 schedules are scoped to the calling agent', { concurrency: false }, () => {

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
-import { loadCatalog, BUILTIN_SYSTEM_AGENTS } from '@beercanlabs/factory-registrar';
+import { loadCatalog } from '@beercanlabs/factory-registrar';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { createRun, MemoryRunStore, noopRuntime, pollQueueOnce, SYSTEM } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
@@ -257,22 +257,14 @@ describe('wake asks the Treasurer before a run exists', () => {
     const { state, runtime } = setup();
     const echo = state.agents.get('echo-agent')!;
     assert.equal(echo.category, 'builtin');
-    assert.equal(BUILTIN_SYSTEM_AGENTS.some((a) => a.id === 'echo-agent'), false);
     overDay(state, 'echo-agent');
     const echoWake = await createRun(state, 'echo-agent', { actor: 'token:operator', trigger: 'manual' });
     assert.equal(echoWake.status, 202);
     assert.equal(refusals(state, 'echo-agent').length, 0);
 
-    const doctor = { ...BUILTIN_SYSTEM_AGENTS.find((a) => a.id === 'doctor')!, ungated: [] as string[] };
-    state.agents.set('doctor', doctor);
-    overDay(state, 'doctor');
-    const doctorWake = await createRun(state, 'doctor', { actor: 'token:operator', trigger: 'manual' });
-    assert.equal(doctorWake.status, 202);
-    assert.equal(refusals(state, 'doctor').length, 0);
-
     const open = await createRun(state, 'donna', { actor: 'token:operator', trigger: 'manual' });
     assert.equal(open.status, 202);
-    assert.deepEqual(runtime.started.map((s) => s.agentId).sort(), ['doctor', 'donna', 'echo-agent']);
+    assert.deepEqual(runtime.started.map((s) => s.agentId).sort(), ['donna', 'echo-agent']);
   });
 
   it('a perRun limit does not refuse a wake, and raising the daily limit lets the next wake through', async () => {

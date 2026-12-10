@@ -19,7 +19,7 @@ import { payloadHash } from '@beercanlabs/factory-ledger';
 import { authorize } from '@beercanlabs/factory-bouncer';
 import type { Principal } from '@beercanlabs/factory-auth';
 import { applySettingsChange, changedParts, type AgentRecord, type AgentSettings, type DeclaredRole } from '@beercanlabs/factory-registrar';
-import { BUILTIN_AGENT_IDS, registryOf } from '@beercanlabs/factory-registrar';
+import { SYSTEM_SERVICE_IDS, registryOf } from '@beercanlabs/factory-registrar';
 import { agentKindOf, effectiveGrantsForActor, requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { changeReason, configOf, explicitOwnerOf, ledgerVersion, ownersOf } from './config-store.js';
 import { skillRegistry } from './skills.js';
@@ -114,7 +114,7 @@ function renameAgent(state: FactoryState, agent: AgentRecord, name: string, acto
 }
 
 function isBuiltin(agent: AgentRecord): boolean {
-  return !!(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+  return !!(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
 }
 
 async function handleAgentName(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, agentId: string): Promise<void> {

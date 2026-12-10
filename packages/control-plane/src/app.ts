@@ -27,7 +27,7 @@ import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type Surface }
 import {
   AgentRecord,
   registryOf,
-  BUILTIN_AGENT_IDS,
+  SYSTEM_SERVICE_IDS,
   admissionOf,
   admit,
   beginAdmission,
@@ -1049,7 +1049,7 @@ export function effectiveAgentBudgetUsd(
   includePerRun = false,
 ): BudgetLimits | undefined {
   if (!agent) return undefined;
-  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
   if (isBuiltin) return undefined;
   const budget = state.policies.get(agent.id)?.budgetUsd;
   if (budget) {
@@ -2203,7 +2203,7 @@ export function verifyWebhookHmac(
  * flagged BLOCKED_BUDGET_EXCEEDED reports `blocked`, as the egress does. `perRun` counts only when a run exists.
  */
 export function handoffRefusal(state: FactoryState, agent: AgentRecord): string | undefined {
-  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
   if (isBuiltin) return undefined;
   const run = activeRun(state, agent.id);
   if (run?.state === 'BLOCKED_BUDGET_EXCEEDED') return 'blocked';
@@ -2225,7 +2225,7 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
   const s = state.spend.get(a.id, undefined);
   const pol = state.policies.get(a.id);
   const activeR = activeRun(state, a.id);
-  const isBuiltin = Boolean(a.isBuiltin || a.category === 'builtin' || BUILTIN_AGENT_IDS.has(a.id));
+  const isBuiltin = Boolean(a.isBuiltin || a.category === 'builtin' || SYSTEM_SERVICE_IDS.has(a.id));
   const category: AgentCategory = isBuiltin ? 'builtin' : (a.category ?? 'user');
   return {
     ...baseAgent,
@@ -4180,7 +4180,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     let totalBudgetMonth = 0;
     for (const id of state.agents.keys()) {
       const a = state.agents.get(id);
-      const isBuiltin = Boolean(a?.isBuiltin || a?.category === 'builtin' || BUILTIN_AGENT_IDS.has(id));
+      const isBuiltin = Boolean(a?.isBuiltin || a?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(id));
       const s = state.spend.get(id, undefined);
       daySpend += s.day;
       monthSpend += s.month;
@@ -5575,7 +5575,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         // E2.1 (#297): a helper run's spend is its parent's: charged to the parent agent, in the parent run, no line item.
         const payer = run ? budgetHolder(run) : { agentId: stored.agentId, runId: stored.runId as string, parent: false };
         const agent = state.agents.get(payer.agentId);
-        const isBuiltin = Boolean(agent?.isBuiltin || agent?.category === 'builtin' || BUILTIN_AGENT_IDS.has(payer.agentId));
+        const isBuiltin = Boolean(agent?.isBuiltin || agent?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(payer.agentId));
         const effectiveLimits = effectiveAgentBudgetUsd(state, agent, true);
         // `before` must be read before the spend is added, or a crossing is never detected.
         const beforeStanding = checkStanding({ limits: effectiveLimits, spend: state.spend.get(payer.agentId, payer.runId) });
@@ -6069,7 +6069,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'not_found' });
       return;
     }
-    const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+    const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
     const wantsRevision = (new URL(req.url ?? '/', 'http://factory.local').searchParams.get('include') ?? '').split(',').map((v) => v.trim()).includes('revision');
     if (req.method === 'GET') {
       const pol = state.policies.get(agentId);
@@ -6200,7 +6200,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'not_found' });
       return;
     }
-    const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+    const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
     const pol = state.policies.get(run.agentId);
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
@@ -6259,7 +6259,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'parent_agent_not_found' });
       return;
     }
-    const payerBuiltin = Boolean(payerAgent?.isBuiltin || payerAgent?.category === 'builtin' || BUILTIN_AGENT_IDS.has(payer.agentId));
+    const payerBuiltin = Boolean(payerAgent?.isBuiltin || payerAgent?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(payer.agentId));
     const budgetUsd = payer.parent
       ? effectiveAgentBudgetUsd(state, payerAgent, true)
       : effectiveAgentBudgetUsd(state, agent, true);
@@ -6724,7 +6724,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, status, refusal);
       return;
     }
-    if (BUILTIN_AGENT_IDS.has(agentId)) {
+    if (SYSTEM_SERVICE_IDS.has(agentId)) {
       json(res, 409, { error: 'builtin_agent', message: `${agentId} is a built-in system agent and cannot be registered` });
       return;
     }
@@ -7144,7 +7144,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       json(res, 404, { error: 'not_found' });
       return;
     }
-    if (agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id)) {
+    if (agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id)) {
       json(res, 400, { error: 'builtin_agents_exempt_from_budget' });
       return;
     }
@@ -7192,7 +7192,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       json(res, 404, { error: 'not_found' });
       return;
     }
-    const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || BUILTIN_AGENT_IDS.has(agent.id));
+    const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
     if (isBuiltin) {
       json(res, 400, {
         error: 'builtin_agents_exempt_from_budget',
@@ -7319,7 +7319,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       json(res, 404, { error: 'not_found' });
       return;
     }
-    if (agent.isBuiltin || BUILTIN_AGENT_IDS.has(agent.id)) {
+    if (agent.isBuiltin || SYSTEM_SERVICE_IDS.has(agent.id)) {
       json(res, 400, { error: 'builtin_agent', message: 'Built-in system agents cannot be purged' });
       return;
     }
@@ -7394,7 +7394,7 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
       json(res, 404, { error: 'not_found' });
       return;
     }
-    if (agent.isBuiltin || BUILTIN_AGENT_IDS.has(agent.id)) {
+    if (agent.isBuiltin || SYSTEM_SERVICE_IDS.has(agent.id)) {
       json(res, 400, { error: 'builtin_agent', message: 'Built-in system agents are deployed with the platform, not through the registry' });
       return;
     }

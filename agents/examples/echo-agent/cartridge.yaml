@@ -2,8 +2,10 @@ schemaVersion: "1.0"
 id: echo-agent
 name: "Echo Agent"
 role: "Diagnostic Echo"
-# Factory self-test agent (compose proof, deploy definition of done): listed with built-in & system agents.
+# Factory self-test agent (compose proof, deploy definition of done).
 category: builtin
+# Hidden from agent lists unless asked for (console "show test fixtures", CLI /agents --fixtures); the deploy check still runs it.
+fixture: true
 prompt: "./soul.md"
 
 triggers:

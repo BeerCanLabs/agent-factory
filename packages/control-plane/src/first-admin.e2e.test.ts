@@ -7,7 +7,6 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { GrantStore, MemoryDocBackend, PrincipalStore } from '@beercanlabs/factory-bouncer';
-import { BUILTIN_SYSTEM_AGENTS } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -27,7 +26,7 @@ async function makeState(token: { sha256: string; expiresAt: string } | undefine
   const principals = await PrincipalStore.open();
   const grants = await GrantStore.open(new MemoryDocBackend(), { principals });
   const state = {
-    agents: new Map(BUILTIN_SYSTEM_AGENTS.map((b) => [b.id, structuredClone(b)])),
+    agents: new Map(),
     ledger: new MemoryLedger(),
     auth: bearerAuth([]),
     version: 'test',

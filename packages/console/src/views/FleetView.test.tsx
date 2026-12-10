@@ -92,3 +92,22 @@ describe('#782 unread DM badges on FleetView', () => {
     assert.doesNotMatch(htmlZero, /data-unread-badge=/);
   });
 });
+
+describe('test fixtures in the fleet', () => {
+  const fixture = { ...agent('SLEEPING', 'echo-agent'), name: 'Echo Agent', fixture: true };
+  const real = { ...agent('SLEEPING', 'ada'), name: 'Ada' };
+  it('hides fixtures by default, in every tab, and offers the opt-in', () => {
+    const html = renderToStaticMarkup(<FleetView agents={[real, fixture]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.ok(html.includes('Ada'));
+    assert.ok(!html.includes('Echo Agent'));
+    assert.ok(html.includes('Show test fixtures (1)'));
+  });
+  it('lists fixtures once asked', () => {
+    const html = renderToStaticMarkup(<FleetView agents={[real, fixture]} showFixtures onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.ok(html.includes('Echo Agent'));
+  });
+  it('no longer lists doctor or coach', () => {
+    const html = renderToStaticMarkup(<FleetView agents={[real]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.ok(!/Doctor|Coach/.test(html));
+  });
+});

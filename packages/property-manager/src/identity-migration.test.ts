@@ -121,7 +121,7 @@ describe('agent identity migration at start (GAP-263)', () => {
     const start = src.indexOf('void migrateAgentIdentities(state.agents.values(), deployProvider, {');
     assert.ok(start > src.indexOf('await reconcileRuns(state);'));
     const call = src.slice(start, src.indexOf('});', start));
-    assert.match(call, /retireRefusal: pruneRefusal\(new Set\(state\.agents\.keys\(\)\), BUILTIN_SYSTEM_AGENTS\.map\(\(a\) => a\.id\), checkRegistry\(REGISTRY_DIR\)\)/);
+    assert.match(call, /retireRefusal: pruneRefusal\(new Set\(state\.agents\.keys\(\)\), staticAgents\.map\(\(a\) => a\.id\), checkRegistry\(REGISTRY_DIR\)\)/);
     assert.match(call, /isRegistered: \(id\) => state\.agents\.has\(id\) \|\| isDeploying\(state, id\)/);
   });
 });

@@ -8,7 +8,6 @@ import { generateKeyPairSync, sign as rsaSign } from 'node:crypto';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, cloudflareAccessAuth } from '@beercanlabs/factory-auth';
-import { BUILTIN_SYSTEM_AGENTS } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApiKeyStore, ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -71,7 +70,7 @@ describe('front-door Phase 0: truthful signedInWith and per-request sign-in meth
     });
     oauthToken = at.plaintext;
     state = {
-      agents: new Map(BUILTIN_SYSTEM_AGENTS.map((b) => [b.id, structuredClone(b)])),
+      agents: new Map(),
       ledger: new MemoryLedger(),
       auth: bearerAuth([{ name: 'admin', token: STATIC_TOKEN, roles: ['admin'] }]),
       access: cloudflareAccessAuth({ teamDomain: TEAM, audience: AUD, adminEmails: ['owner@example.com'], fetchJwks: async () => ({ keys: [jwk] }) }),
