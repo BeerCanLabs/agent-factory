@@ -76,8 +76,9 @@ the cloud account (or project) it runs in. So:
   id) from a parameter it may read (`/factory/<environment>/setup-code-digest`), fetched on each attempt (cached at most
   30 seconds). This replaces the current task-environment digest, so a reissue needs no redeploy. The
   `FACTORY_BOOTSTRAP_TOKEN_*` environment path stays as a read-only fallback for one release, then goes.
-- The installer prints where the code is and the one command to read it (`factory setup code --deployment <id>`, or the
-  cloud CLI line). It does not print the code unless asked, and never logs it.
+- The installer never logs the code. Proposed (open decision below): it prints where the code is and the one command to
+  read it (`factory setup code --deployment <id>`, or the cloud CLI line), and prints the code itself only when the
+  owner asks for it (`--show-setup-code`).
 - The person types or pastes the code on the welcome screen.
 - The installer's own automated path (today's `bootstrapFirstAdmin` with `identity.idps` from the answers file) keeps
   working: it is the same code, presented by the installer instead of a person, and it leads to the same `verifying`
@@ -214,4 +215,5 @@ badge.
 
 - Should DNS TXT be available at all, or only the cloud setup code? (Proposed: opt-in per deployment, off by default.)
 - Default code lifetime: 60 minutes proposed.
-- Should the installer print the code (convenient) or only the command to read it (proposed)?
+- Should the installer print the setup code by default (convenient), or only the command to read it, with the code
+  printed only on request (proposed above)?
