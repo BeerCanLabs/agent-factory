@@ -315,6 +315,10 @@ const ROUTES: RouteRow[] = [
   // S6: IdP setup (D16)
   { method: 'GET', path: '/api/v1/setup/idp', privilege: 'grants.manage', role: 'admin' },
   { method: 'PUT', path: '/api/v1/setup/idp', privilege: 'grants.manage', role: 'admin', body: {} },
+  // #944: test-before-save for a new or changed provider
+  { method: 'GET', path: '/api/v1/setup/idp/test', privilege: 'grants.manage', role: 'admin' },
+  { method: 'POST', path: '/api/v1/setup/idp/test', privilege: 'grants.manage', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/setup/idp/test', privilege: 'grants.manage', role: 'admin' },
   { method: 'POST', path: `/api/v1/skills/${SKILL}/retire`, privilege: 'skills.retire.force', role: 'admin', body: { force: true } },
   // Speak-as grants (household voice / errands)
   { method: 'GET', path: '/api/v1/speak-as/callable-agents', privilege: 'agents.converse', role: 'operator' },

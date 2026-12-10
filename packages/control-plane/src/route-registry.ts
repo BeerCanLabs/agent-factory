@@ -1731,6 +1731,17 @@ const SetupTestResponseSchema: JsonSchemaObject = jsonSchema.object({
   expiresAt: jsonSchema.string({ description: 'When the link stops working' }),
 }, { required: ['startUrl', 'expiresAt'] });
 
+const IdpTestStateSchema: JsonSchemaObject = jsonSchema.object({
+  pending: jsonSchema.object({}, { additionalProperties: true, description: 'The provider waiting for a test sign-in, and who must sign in (null when none)' }),
+  lastTest: jsonSchema.object({}, { additionalProperties: true, description: 'The outcome of the last provider test (null when none)' }),
+}, { required: ['pending', 'lastTest'] });
+
+const IdpTestStartSchema: JsonSchemaObject = jsonSchema.object({
+  provider: jsonSchema.object({}, { additionalProperties: true, description: 'The provider to add or change (same shape as PUT /api/v1/setup/idp providers, without clientSecretRef)' }),
+  clientSecret: jsonSchema.string({ description: 'The OAuth client secret; the factory keeps it in its secret store' }),
+  returnOrigin: jsonSchema.string({ description: "The console origin to return to after the test (one of the factory's own)" }),
+}, { required: ['provider'] });
+
 const SetupSessionEndResponseSchema: JsonSchemaObject = jsonSchema.object({
   ended: jsonSchema.boolean({ description: 'Whether a live session was ended' }),
 }, { required: ['ended'] });
@@ -2394,6 +2405,40 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: IdpSetupBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "get_idp_test",
+    method: "GET",
+    pattern: "/api/v1/setup/idp/test",
+    summary: "Read the pending provider test",
+    description: "The sign-in provider waiting for a test sign-in, and the last test outcome (#944)",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "grants.manage",
+    responseSchema: IdpTestStateSchema,
+  },
+  {
+    operationId: "start_idp_test",
+    method: "POST",
+    pattern: "/api/v1/setup/idp/test",
+    summary: "Test a new or changed sign-in provider",
+    description: "Stage a provider and return a one-use link to sign in through it; it goes live only when you sign in as yourself (#944)",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "grants.manage",
+    requestBodySchema: IdpTestStartSchema,
+    responseSchema: SetupTestResponseSchema,
+  },
+  {
+    operationId: "cancel_idp_test",
+    method: "DELETE",
+    pattern: "/api/v1/setup/idp/test",
+    summary: "Cancel the pending provider test",
+    description: "Drop the staged provider; nothing live changes (#944)",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "grants.manage",
+    responseSchema: IdpTestStateSchema,
   },
   {
     operationId: "list_api_keys",

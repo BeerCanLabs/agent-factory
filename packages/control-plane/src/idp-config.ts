@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { identify, json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { lockoutProblem, untestedProvider } from './idp-admin.js';
 import { latestLockoutRecoveredAt, recoveryRunbookRef, type BootstrapAdminResult } from './recover.js';
 
 /**
@@ -162,6 +163,20 @@ export async function handleSetupRoutes(state: FactoryState, req: http.IncomingM
     const v = validateIdpConfig(await readJson(req));
     if (!v.ok) {
       json(res, 400, { error: 'invalid_idp_config', message: v.error });
+      return true;
+    }
+    // #944: once any provider is live, a new or changed one goes live only through a test sign-in, and no change may
+    // leave every active admin without a provider they can sign in with.
+    if (state.idpConfig.configured) {
+      const untested = untestedProvider(state.idpConfig.get(), v.doc);
+      if (untested) {
+        json(res, 409, { error: 'test_required', message: `${untested.id} is new or changed: test it first with POST /api/v1/setup/idp/test (console: Sign-in providers)` });
+        return true;
+      }
+    }
+    const lockout = lockoutProblem(state, v.doc);
+    if (lockout) {
+      json(res, 409, { error: 'would_lock_out_admins', message: lockout });
       return true;
     }
     await state.idpConfig.put(v.doc, principal.actor);

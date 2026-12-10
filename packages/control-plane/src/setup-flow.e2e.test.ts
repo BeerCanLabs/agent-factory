@@ -52,11 +52,12 @@ async function makeState(secrets: Record<string, string>): Promise<FactoryState>
 }
 
 type Res = { status: number; body: Record<string, unknown>; cookie?: string };
-async function call(port: number, method: string, path: string, opts: { body?: unknown; cookie?: string; xff?: string; contentType?: string } = {}): Promise<Res> {
+async function call(port: number, method: string, path: string, opts: { body?: unknown; cookie?: string; xff?: string; contentType?: string; origin?: string } = {}): Promise<Res> {
   const headers: Record<string, string> = {};
   if (opts.body !== undefined) headers['content-type'] = opts.contentType ?? 'application/json';
   if (opts.cookie) headers.cookie = opts.cookie;
   if (opts.xff) headers['x-forwarded-for'] = opts.xff;
+  if (opts.origin) headers.origin = opts.origin;
   const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers, body: opts.body === undefined ? undefined : JSON.stringify(opts.body) });
   const text = await res.text();
   const set = res.headers.get('set-cookie') ?? undefined;
@@ -260,16 +261,21 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
 
   /** Browser: setup page asks for a test link, follows it to the IdP and back to the callback. */
   async function testSignIn(port: number, cookie: string, user: Record<string, unknown>) {
-    nextUser = user;
     const t = await fetch(`http://127.0.0.1:${port}/api/v1/setup/session/test`, { method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: 'https://console.test' }, body: '{}' });
     assert.equal(t.status, 200);
-    const startUrl = new URL(((await t.json()) as { startUrl: string }).startUrl);
+    return followTestLink(port, ((await t.json()) as { startUrl: string }).startUrl, user);
+  }
+
+  /** Browser: a one-use test link to the IdP and back to the callback. */
+  async function followTestLink(port: number, link: string, user: Record<string, unknown>, clientId = 'setup-client') {
+    nextUser = user;
+    const startUrl = new URL(link);
     assert.equal(startUrl.origin, 'https://auth.test');
     const start = await fetch(`http://127.0.0.1:${port}${startUrl.pathname}${startUrl.search}`, { redirect: 'manual' });
     assert.equal(start.status, 302);
     const auth = new URL(start.headers.get('location')!);
     assert.equal(auth.origin + auth.pathname, `${ISSUER}/authorize`);
-    assert.equal(auth.searchParams.get('client_id'), 'setup-client');
+    assert.equal(auth.searchParams.get('client_id'), clientId);
     assert.equal(auth.searchParams.get('redirect_uri'), 'https://auth.test/api/v1/auth/oidc/callback');
     // The link is single use.
     assert.equal((await fetch(`http://127.0.0.1:${port}${startUrl.pathname}${startUrl.search}`, { redirect: 'manual' })).status, 400);
@@ -324,10 +330,86 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
   });
 
+  /** #944: set up and lock with owner@example.com through OIDC; returns the owner's factory session cookie. */
+  async function lockedFactory() {
+    const secrets = new Map([['SETUP_CODE_DIGEST', digest()]]); // secret-scan:allow fixture
+    const { state, port } = await boot(secrets);
+    const cookie = cookieOf((await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).cookie)!;
+    await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie, body: { provider: { id: 'oidc', clientId: 'setup-client', issuer: ISSUER }, clientSecret: 'setup-secret', adminEmail: 'owner@example.com' } }); // secret-scan:allow fixture
+    const right = await testSignIn(port, cookie, { email: 'owner@example.com', email_verified: true });
+    const session = (right.headers.get('set-cookie') ?? '').split(';')[0]!;
+    assert.match(session, /^factory_session=/);
+    return { state, port, secrets, session };
+  }
+
+  it('#944: an admin\'s new or changed provider is pending until they sign in through it as themselves; PUT cannot skip the test', async () => {
+    const { state, port, secrets, session } = await lockedFactory();
+    const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
+    assert.deepEqual((await admin('GET', '/api/v1/setup/idp/test')).body, { pending: null, lastTest: null });
+    assert.equal((await call(port, 'GET', '/api/v1/setup/idp/test')).status, 401, 'admin only');
+
+    // PUT can no longer add or change a provider once one is live.
+    const changed = await admin('PUT', '/api/v1/setup/idp', { providers: [{ id: 'oidc', clientId: 'next-client', issuer: ISSUER, clientSecretRef: 'IDP_OIDC_CLIENT_SECRET' }] }); // secret-scan:allow fixture
+    assert.equal(changed.status, 409, JSON.stringify(changed.body));
+    assert.equal(changed.body.error, 'test_required');
+
+    const stage = () => admin('POST', '/api/v1/setup/idp/test', { provider: { id: 'oidc', clientId: 'next-client', issuer: ISSUER }, clientSecret: 'next-secret', returnOrigin: 'https://console.test' }); // secret-scan:allow fixture
+    const s1 = await stage();
+    assert.equal(s1.status, 200, JSON.stringify(s1.body));
+    assert.equal(s1.body.testerEmail, 'owner@example.com');
+    assert.equal(secrets.get('IDP_OIDC_CLIENT_SECRET_NEXT'), 'next-secret', 'the new secret goes in the slot the live provider is not using'); // secret-scan:allow fixture
+    assert.equal(secrets.get('IDP_OIDC_CLIENT_SECRET'), 'setup-secret', 'the live secret is untouched'); // secret-scan:allow fixture
+    assert.ok(!JSON.stringify(s1.body).includes('next-secret')); // secret-scan:allow fixture
+    assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'setup-client', 'nothing live changes before the test');
+
+    const wrong = await followTestLink(port, String(s1.body.startUrl), { email: 'someone@example.com', email_verified: true }, 'next-client');
+    assert.equal(wrong.headers.get('location'), 'https://console.test/?view=sign-in');
+    assert.equal(wrong.headers.get('set-cookie'), null);
+    const after = (await admin('GET', '/api/v1/setup/idp/test')).body;
+    assert.equal((after.lastTest as Record<string, unknown>).outcome, 'mismatch');
+    assert.equal((after.pending as Record<string, unknown>).testerEmail, 'owner@example.com');
+    assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'setup-client');
+
+    const s2 = await stage();
+    const ok = await followTestLink(port, String(s2.body.startUrl), { email: 'owner@example.com', email_verified: true }, 'next-client');
+    assert.equal(ok.headers.get('location'), 'https://console.test/?view=sign-in');
+    assert.equal(lastTokenForm?.get('client_secret'), 'next-secret'); // secret-scan:allow fixture
+    const live = state.idpConfig!.get().providers;
+    assert.deepEqual(live.map((p) => [p.id, p.clientId, p.clientSecretRef]), [['oidc', 'next-client', 'IDP_OIDC_CLIENT_SECRET_NEXT']]); // secret-scan:allow fixture
+    const done = (await admin('GET', '/api/v1/setup/idp/test')).body;
+    assert.equal(done.pending, null);
+    assert.equal((done.lastTest as Record<string, unknown>).outcome, 'ok');
+    assert.ok(state.ledger.query().some((e) => e.action === 'IDP_TEST_PASSED:oidc'));
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false }, 'still locked; no admin was added');
+    assert.equal(activeHumanAdmins(state.grants!).length, 1);
+
+    // The next change goes back to the first slot; cancelling leaves the live provider alone.
+    assert.equal((await stage()).status, 200);
+    assert.equal(secrets.get('IDP_OIDC_CLIENT_SECRET'), 'next-secret'); // secret-scan:allow fixture
+    assert.equal((await admin('DELETE', '/api/v1/setup/idp/test')).body.pending, null);
+    assert.equal(state.idpConfig!.get().providers[0]!.clientSecretRef, 'IDP_OIDC_CLIENT_SECRET_NEXT'); // secret-scan:allow fixture
+  });
+
+  it('#944: refuses a provider list no active admin can sign in with, and a test the admin could not pass', async () => {
+    const { state, port, session } = await lockedFactory();
+    const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
+    const oidc = state.idpConfig!.get().providers[0]!;
+    const entra = { id: 'entra' as const, clientId: 'entra-client', tenant: 'other.org', allowedDomains: ['other.org'] };
+    await state.idpConfig!.put({ providers: [oidc, entra] }, 'test');
+    const lockout = await admin('PUT', '/api/v1/setup/idp', { providers: [entra] });
+    assert.equal(lockout.status, 409);
+    assert.equal(lockout.body.error, 'would_lock_out_admins');
+    assert.equal(state.idpConfig!.get().providers.length, 2);
+    assert.equal((await admin('PUT', '/api/v1/setup/idp', { providers: [oidc] })).status, 200, 'removing a provider nobody needs is fine');
+    const outside = await admin('POST', '/api/v1/setup/idp/test', { provider: entra, clientSecret: 'x' }); // secret-scan:allow fixture
+    assert.equal(outside.status, 400, 'the admin\'s own domain must be allowed, or they could never pass the test');
+    assert.equal((await admin('POST', '/api/v1/setup/idp/test', { provider: { ...entra, allowedDomains: undefined, clientSecretRef: 'factory/prod/X' } })).status, 400, 'no caller-chosen secret names'); // secret-scan:allow fixture
+  });
+
   it('an unverified email never locks setup', async () => {
     const { state, port } = await boot(new Map([['SETUP_CODE_DIGEST', digest()]]));
     const cookie = cookieOf((await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).cookie)!;
-    await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie, body: { provider: { id: 'oidc', clientId: 'setup-client', issuer: ISSUER }, clientSecret: 's', adminEmail: 'owner@example.com' } });
+    await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie, body: { provider: { id: 'oidc', clientId: 'setup-client', issuer: ISSUER }, clientSecret: 's', adminEmail: 'owner@example.com' } }); // secret-scan:allow fixture
     const r = await testSignIn(port, cookie, { email: 'owner@example.com', email_verified: false });
     assert.equal(r.status, 403);
     assert.equal(state.idpConfig!.configured, false);

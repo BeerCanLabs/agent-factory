@@ -7,7 +7,7 @@ import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBacke
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
 import { isSnapshotConflict } from './revocation-set.js';
-import { finishSetupTest, setupPendingProvider, takeSetupTest } from './setup-flow.js';
+import { finishSetupTest, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
 
 export const SESSION_COOKIE = 'factory_session';
 /** Binds an OAuth state to the browser that started it, so nobody can sign a victim in as themselves (login CSRF). */
@@ -36,7 +36,7 @@ export type Session = {
 };
 type StoredSession = Session & { idHash: string };
 export type SessionsDoc = { sessions: StoredSession[] };
-type Pending = { idp: IdpKind | 'cli'; verifier: string; expiresAt: number; cli?: CliLogin; owner?: string; oauthReq?: string; setupTest?: { returnOrigin: string } };
+type Pending = { idp: IdpKind | 'cli'; verifier: string; expiresAt: number; cli?: CliLogin; owner?: string; oauthReq?: string; setupTest?: { returnOrigin: string; mode: SetupTestMode } };
 /** S13: a CLI sign-in in flight: the loopback port, the CLI's own state, and its PKCE challenge for the key exchange. */
 export type CliLogin = { port: number; state: string; challenge: string };
 const CLI_CODE_TTL_MS = 2 * 60 * 1000;
@@ -293,7 +293,7 @@ export class SessionStore {
   }
 
   /** OAuth state: one-time, short-lived, bound to its IdP and PKCE verifier. */
-  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string, setupTest?: { returnOrigin: string }): { state: string; challenge: string } {
+  begin(idp: IdpKind, cli?: CliLogin, oauthReq?: string, setupTest?: { returnOrigin: string; mode: SetupTestMode }): { state: string; challenge: string } {
     for (const [k, p] of this.pending) if (p.expiresAt <= this.now()) this.pending.delete(k);
     const state = b64url(randomBytes(24));
     const verifier = b64url(randomBytes(32));
@@ -301,9 +301,9 @@ export class SessionStore {
     return { state, challenge: b64url(sha256(verifier)) };
   }
   /** #942: whether an OAuth state belongs to a setup test sign-in, without spending it. */
-  peekSetupTest(state: string): boolean {
+  peekSetupTest(state: string): SetupTestMode | undefined {
     const p = this.pending.get(state);
-    return Boolean(p?.setupTest && p.expiresAt > this.now());
+    return p?.setupTest && p.expiresAt > this.now() ? p.setupTest.mode : undefined;
   }
   take(state: string, idp: IdpKind | 'cli'): Pending | undefined {
     const p = this.pending.get(state);
@@ -612,12 +612,12 @@ async function beginSetupTest(state: FactoryState, req: http.IncomingMessage, re
   return beginSignIn(state, req, res, id, undefined, undefined, t);
 }
 
-async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string, setupTest?: { provider: IdpProvider; returnOrigin: string }): Promise<boolean> {
+async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string, setupTest?: { provider: IdpProvider; returnOrigin: string; mode: SetupTestMode }): Promise<boolean> {
   const r = await resolveIdp(state, res, id, setupTest?.provider);
   if (!r) return true;
   const { p, ep } = r;
   {
-    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq, setupTest ? { returnOrigin: setupTest.returnOrigin } : undefined);
+    const { state: st, challenge } = sessions(state).begin(p.id, cli, oauthReq, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined);
     const u = new URL(ep.authorize);
     u.search = new URLSearchParams({ response_type: 'code', client_id: p.clientId, redirect_uri: callbackUrl(state, req, p.id), scope: ep.scope, state: st, code_challenge: challenge, code_challenge_method: 'S256' }).toString();
     res.writeHead(302, { location: u.toString(), 'cache-control': 'no-store', 'set-cookie': `${STATE_COOKIE}=${st}; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth; Max-Age=${STATE_TTL_MS / 1000}` });
@@ -630,8 +630,8 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const q = new URL(req.url ?? '/', 'http://x').searchParams;
   const st = q.get('state') ?? '';
   // #942: a setup test sign-in runs through the pending provider, which is not in the live provider list yet.
-  const testing = Boolean(st) && cookieValue(req, STATE_COOKIE) === st && sessions(state).peekSetupTest(st);
-  const override = testing ? await setupPendingProvider(state, id) : undefined;
+  const testing = st && cookieValue(req, STATE_COOKIE) === st ? sessions(state).peekSetupTest(st) : undefined;
+  const override = testing ? await setupPendingProvider(state, id, testing) : undefined;
   if (testing && !override) return sendLoginPage(state, res, 400, 'Setup changed while you were signing in. Start the test again from the setup page.'), true;
   const r = await resolveIdp(state, res, id, override);
   if (!r) return true;
