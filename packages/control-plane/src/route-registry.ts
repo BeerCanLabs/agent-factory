@@ -1732,6 +1732,7 @@ const SetupTestResponseSchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['startUrl', 'expiresAt'] });
 
 const IdpTestStateSchema: JsonSchemaObject = jsonSchema.object({
+  callbackBase: jsonSchema.string({ description: 'Login host origin; the OAuth redirect URI is <callbackBase>/api/v1/auth/<kind>/callback' }),
   pending: jsonSchema.object({}, { additionalProperties: true, description: 'The provider waiting for a test sign-in, and who must sign in (null when none)' }),
   lastTest: jsonSchema.object({}, { additionalProperties: true, description: 'The outcome of the last provider test (null when none)' }),
 }, { required: ['pending', 'lastTest'] });

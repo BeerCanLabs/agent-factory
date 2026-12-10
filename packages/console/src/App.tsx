@@ -19,6 +19,7 @@ import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
 import { PeopleView } from './views/PeopleView.js';
 import { KeysView } from './views/KeysView.js';
+import { SignInProvidersView } from './views/SignInProvidersView.js';
 import { LegacyCredentialsView } from './views/LegacyCredentialsView.js';
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, holds } from './auth/access-gate.js';
 import { DrainModal } from './components/DrainModal.js';
@@ -44,6 +45,7 @@ function initialLocation(): { screen: ScreenId; agentId?: string } {
       view === 'subscriptions' ||
       view === 'studio' ||
       view === 'keys' ||
+      view === 'sign-in' ||
       view === 'legacy-credentials'
         ? view
         : 'fleet',
@@ -257,6 +259,7 @@ const MainLayout: React.FC = () => {
 
           {currentScreen === 'people' && canManagePeople(whoami) && <PeopleView />}
           {currentScreen === 'keys' && <KeysView />}
+          {currentScreen === 'sign-in' && hasRole('admin') && <SignInProvidersView />}
           {currentScreen === 'legacy-credentials' && holds(whoami, 'ledger.read') && <LegacyCredentialsView />}
           {currentScreen === 'models' && (
             <ExecutiveOfficeView

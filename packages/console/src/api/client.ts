@@ -194,6 +194,13 @@ export const factoryApi = {
   listGrants: () => request<{ grants: GrantView[] }>('/grants'),
   createGrant: (subject: string, role: string, scope: GrantView['scope']) => request<unknown>('/grants', { method: 'POST', body: JSON.stringify({ subject, role, scope }) }),
   revokeGrant: (id: string) => request<unknown>(`/grants/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  // #944: sign-in providers (admin). A new or changed provider goes live only after a test sign-in through it.
+  getIdpConfig: () => request<{ providers: IdpProviderView[] }>('/setup/idp'),
+  putIdpConfig: (providers: IdpProviderView[]) => request<{ providers: IdpProviderView[] }>('/setup/idp', { method: 'PUT', body: JSON.stringify({ providers }) }),
+  getIdpTest: () => request<IdpTestState>('/setup/idp/test'),
+  startIdpTest: (body: { provider: Omit<IdpProviderView, 'clientSecretRef'>; clientSecret?: string; returnOrigin?: string }) =>
+    request<{ startUrl: string; expiresAt: string; testerEmail: string }>('/setup/idp/test', { method: 'POST', body: JSON.stringify(body) }),
+  cancelIdpTest: () => request<IdpTestState>('/setup/idp/test', { method: 'DELETE' }),
   listKeys: () => request<{ keys: KeyView[] }>('/keys'),
   issueKey: (deviceFamily: string) => request<{ key: KeyView; secret: string }>('/keys', { method: 'POST', body: JSON.stringify({ deviceFamily }) }),
   rotateKey: (id: string) => request<{ key: KeyView; secret: string }>(`/keys/${encodeURIComponent(id)}/rotate`, { method: 'POST' }),
@@ -859,3 +866,18 @@ export const factoryApi = {
   },
 };
 
+/** #944: a sign-in provider as the factory stores it (a secret is only ever a reference). */
+export type IdpProviderView = {
+  id: 'google' | 'meta' | 'cloudflare' | 'entra' | 'oidc';
+  clientId: string;
+  issuer?: string;
+  tenant?: string;
+  clientSecretRef?: string;
+  allowedDomains?: string[];
+};
+
+export type IdpTestState = {
+  callbackBase?: string | null;
+  pending: { provider: IdpProviderView; testerEmail: string; setAt: string } | null;
+  lastTest: { at: string; outcome: 'ok' | 'mismatch'; kind: string; message: string } | null;
+};

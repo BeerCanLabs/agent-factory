@@ -76,8 +76,10 @@ export async function finishIdpChangeTest(state: FactoryState, returnOrigin: str
   return { ok: true, location: back };
 }
 
-function pendingView(doc: { idpChange?: { provider: IdpProvider; testerEmail: string; setAt: string }; idpLastTest?: unknown }) {
+function pendingView(state: FactoryState, doc: { idpChange?: { provider: IdpProvider; testerEmail: string; setAt: string }; idpLastTest?: unknown }) {
   return {
+    /** Where providers send people back: register `${callbackBase}/api/v1/auth/<kind>/callback` with the OAuth client. */
+    callbackBase: loginBaseOrigin(state) ?? null,
     pending: doc.idpChange ? { provider: doc.idpChange.provider, testerEmail: doc.idpChange.testerEmail, setAt: doc.idpChange.setAt } : null,
     lastTest: doc.idpLastTest ?? null,
   };
@@ -95,7 +97,7 @@ export async function handleIdpAdminRoutes(state: FactoryState, req: http.Incomi
   const store = await setupStore(state);
   res.setHeader('cache-control', 'no-store');
   if (req.method === 'GET') {
-    json(res, 200, pendingView(store.get()));
+    json(res, 200, pendingView(state, store.get()));
     return true;
   }
   if (req.method === 'DELETE') {
@@ -104,7 +106,7 @@ export async function handleIdpAdminRoutes(state: FactoryState, req: http.Incomi
       await store.put({ ...doc, idpChange: undefined }, principal.actor);
       state.ledger.append({ timestamp: new Date(now()).toISOString(), agentId: 'control-plane', type: 'action', action: `IDP_TEST_CANCELLED:${doc.idpChange.provider.id}`, actor: principal.actor });
     }
-    json(res, 200, pendingView(store.get()));
+    json(res, 200, pendingView(state, store.get()));
     return true;
   }
 

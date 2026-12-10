@@ -345,7 +345,7 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
   it('#944: an admin\'s new or changed provider is pending until they sign in through it as themselves; PUT cannot skip the test', async () => {
     const { state, port, secrets, session } = await lockedFactory();
     const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
-    assert.deepEqual((await admin('GET', '/api/v1/setup/idp/test')).body, { pending: null, lastTest: null });
+    assert.deepEqual((await admin('GET', '/api/v1/setup/idp/test')).body, { callbackBase: 'https://auth.test', pending: null, lastTest: null });
     assert.equal((await call(port, 'GET', '/api/v1/setup/idp/test')).status, 401, 'admin only');
 
     // PUT can no longer add or change a provider once one is live.

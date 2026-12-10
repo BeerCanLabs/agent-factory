@@ -1,0 +1,142 @@
+import React, { useEffect, useState } from 'react';
+import { factoryApi, type IdpProviderView, type IdpTestState } from '../api/client.js';
+import { PROVIDER_KINDS, PROVIDER_LABELS, emptyForm, formFor, providerFromForm, redirectUri, withoutProvider, type ProviderForm, type ProviderKind } from './sign-in-providers-model.js';
+
+const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
+const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
+const input = 'w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950';
+
+/**
+ * #944: admin view of the factory's sign-in providers. Adding or changing one stages it and sends you through a test
+ * sign-in as yourself; it goes live only if that works. Removing one is a plain save that the factory refuses when no
+ * active admin could sign in afterwards.
+ */
+export const SignInProvidersView: React.FC = () => {
+  const [providers, setProviders] = useState<IdpProviderView[]>([]);
+  const [test, setTest] = useState<IdpTestState>({ pending: null, lastTest: null });
+  const [form, setForm] = useState<ProviderForm>(emptyForm());
+  const [clientSecret, setClientSecret] = useState('');
+  const [editing, setEditing] = useState<IdpProviderView['id'] | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const loginBase = test.callbackBase ?? '';
+
+  const load = async () => {
+    try {
+      const [cfg, t] = await Promise.all([factoryApi.getIdpConfig(), factoryApi.getIdpTest()]);
+      setProviders(cfg.providers ?? []);
+      setTest(t);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  useEffect(() => void load(), []);
+
+  const run = async (f: () => Promise<unknown>) => {
+    setError('');
+    setBusy(true);
+    try {
+      await f();
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startTest = async () => {
+    const built = providerFromForm(form);
+    if (!built.ok) return setError(built.error);
+    setError('');
+    setBusy(true);
+    try {
+      const out = await factoryApi.startIdpTest({ provider: built.provider, ...(clientSecret ? { clientSecret } : {}), returnOrigin: window.location.origin });
+      setClientSecret('');
+      window.location.assign(out.startUrl);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setBusy(false);
+    }
+  };
+
+  const remove = (id: IdpProviderView['id']) => {
+    if (!window.confirm(`Remove ${PROVIDER_LABELS[id]}? People who sign in with it will need another provider.`)) return;
+    void run(() => factoryApi.putIdpConfig(withoutProvider(providers, id)));
+  };
+
+  const set = (k: keyof ProviderForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [k]: e.target.value });
+
+  return (
+    <div className="space-y-6 text-sm">
+      <div>
+        <h2 className="text-lg font-semibold">Sign-in providers</h2>
+        <p className="text-slate-500 text-xs mt-1">
+          Who can sign in to this factory, and how. A new or changed provider goes live only after you sign in through it as yourself.
+        </p>
+      </div>
+
+      {error && <div className="rounded border border-rose-300 dark:border-rose-800 p-2 text-rose-700 dark:text-rose-400">{error}</div>}
+
+      {test.lastTest && (
+        <div className={`rounded border p-2 ${test.lastTest.outcome === 'ok' ? 'border-emerald-300 text-emerald-700 dark:text-emerald-400' : 'border-amber-300 text-amber-700 dark:text-amber-400'}`}>
+          {test.lastTest.message}
+        </div>
+      )}
+
+      <table className="w-full text-left">
+        <thead className="text-xs text-slate-500">
+          <tr><th className="py-1">Provider</th><th>Client ID</th><th>Issuer / tenant</th><th>Allowed domains</th><th /></tr>
+        </thead>
+        <tbody>
+          {providers.map((p) => (
+            <tr key={p.id} className="border-t border-slate-200 dark:border-slate-800">
+              <td className="py-1">{PROVIDER_LABELS[p.id]}</td>
+              <td className="font-mono text-xs">{p.clientId}</td>
+              <td className="font-mono text-xs">{p.issuer ?? p.tenant ?? ''}</td>
+              <td className="text-xs">{p.allowedDomains?.join(', ') || 'any verified email'}</td>
+              <td className="text-right space-x-2 whitespace-nowrap">
+                <button className={btn} disabled={busy} onClick={() => { setEditing(p.id); setForm(formFor(p)); setClientSecret(''); }}>Change</button>
+                <button className={dangerBtn} disabled={busy || providers.length < 2} title={providers.length < 2 ? 'Add another provider before removing the last one' : ''} onClick={() => remove(p.id)}>Remove</button>
+              </td>
+            </tr>
+          ))}
+          {providers.length === 0 && <tr><td colSpan={5} className="py-2 text-slate-500">No provider is configured.</td></tr>}
+        </tbody>
+      </table>
+
+      {test.pending && (
+        <div className="rounded border border-slate-300 dark:border-slate-700 p-3 space-y-2">
+          <p>
+            <strong>{PROVIDER_LABELS[test.pending.provider.id]}</strong> is waiting for a test sign-in as {test.pending.testerEmail}. Nothing has changed yet.
+          </p>
+          <button className={btn} disabled={busy} onClick={() => void run(() => factoryApi.cancelIdpTest())}>Cancel the change</button>
+        </div>
+      )}
+
+      <div className="rounded border border-slate-200 dark:border-slate-800 p-3 space-y-2 max-w-xl">
+        <h3 className="font-semibold">{editing ? `Change ${PROVIDER_LABELS[editing]}` : 'Add a provider'}</h3>
+        <label className="block">Provider
+          <select className={input} value={form.kind} disabled={Boolean(editing)} onChange={(e) => setForm(emptyForm(e.target.value as ProviderKind))}>
+            {PROVIDER_KINDS.map((k) => <option key={k} value={k}>{PROVIDER_LABELS[k]}</option>)}
+          </select>
+        </label>
+        {loginBase && <p className="text-xs text-slate-500">Redirect URI for the OAuth client: <code>{redirectUri(loginBase, form.kind)}</code></p>}
+        <label className="block">Client ID<input className={input} value={form.clientId} onChange={set('clientId')} autoComplete="off" /></label>
+        {(form.kind === 'oidc' || form.kind === 'cloudflare') && (
+          <label className="block">{form.kind === 'cloudflare' ? 'Team domain (https URL)' : 'Issuer (https URL)'}<input className={input} value={form.issuer} onChange={set('issuer')} /></label>
+        )}
+        {form.kind === 'entra' && <label className="block">Tenant (directory ID or domain)<input className={input} value={form.tenant} onChange={set('tenant')} /></label>}
+        <label className="block">Client secret {editing && <span className="text-xs text-slate-500">(leave empty to keep the current one)</span>}
+          <input className={input} type="password" value={clientSecret} onChange={(e) => setClientSecret(e.target.value)} autoComplete="new-password" />
+        </label>
+        <label className="block">Allowed email domains <span className="text-xs text-slate-500">(optional, comma-separated)</span><input className={input} value={form.allowedDomains} onChange={set('allowedDomains')} /></label>
+        <div className="space-x-2">
+          <button className={btn} disabled={busy} onClick={() => void startTest()}>Test sign-in and save</button>
+          {editing && <button className={btn} disabled={busy} onClick={() => { setEditing(null); setForm(emptyForm()); setClientSecret(''); }}>Cancel</button>}
+        </div>
+        <p className="text-xs text-slate-500">You will sign in through the provider as yourself. If it works, the provider goes live; if not, nothing changes.</p>
+      </div>
+    </div>
+  );
+};
