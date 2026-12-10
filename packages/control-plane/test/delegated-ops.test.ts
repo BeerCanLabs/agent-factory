@@ -126,6 +126,13 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.equal(agents.status, 403);
   });
 
+  it('the legacy built-in skill-builder id, with no policy grant, passes the gate as before (jury F1)', async () => {
+    assert.equal(state.policies.has('skill-builder') && state.policies.get('skill-builder').delegatedOps !== undefined, false);
+    const run = await openRun('skill-builder');
+    const ran = await post(`/api/v1/runs/${run.runId}/skill-builder`, run.token, { op: 'propose_system', domain: 'api.legacy-builder.io' });
+    assert.equal(ran.status, 201, JSON.stringify(ran.body));
+  });
+
   it('a granted agent reads at once, as the person, and is refused for a cron or system turn', async () => {
     state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'] });
     assert.deepEqual(delegatedOpsOf(state, AGENT), ['skills.build']);
