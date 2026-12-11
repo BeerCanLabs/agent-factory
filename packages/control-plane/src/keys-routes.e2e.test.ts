@@ -161,12 +161,12 @@ describe('S5: factory API keys (#357)', { concurrency: false }, () => {
 
     // Seed baseline principals
     for (const [id, email, name] of [
-      ['user:admin', 'admin@example.com', 'Dale Admin'],
-      ['user:admin2', 'admin2@example.com', 'Backup Admin'],
-      ['user:lead', 'lead@example.com', 'Higgins Lead'],
-      ['user:alice', 'alice@example.com', 'Alice Owner'],
-      ['user:bob', 'bob@example.com', 'Bob Owner'],
-      ['user:op', 'op@example.com', 'Fleet Operator'],
+      ['user:admin', 'admin@beercanlabs.com', 'Dale Admin'],
+      ['user:admin2', 'admin2@beercanlabs.com', 'Backup Admin'],
+      ['user:lead', 'lead@beercanlabs.com', 'Higgins Lead'],
+      ['user:alice', 'alice@beercanlabs.com', 'Alice Owner'],
+      ['user:bob', 'bob@beercanlabs.com', 'Bob Owner'],
+      ['user:op', 'op@beercanlabs.com', 'Fleet Operator'],
     ] as const) {
       await principals.create({ id, displayName: name, emails: [email], by: 'user:admin' });
     }
@@ -386,11 +386,11 @@ describe('S5: factory API keys (#357)', { concurrency: false }, () => {
     });
     assert.equal((await call('GET', '/api/v1/whoami', { token: TOKENS.alice })).body.breakGlassAlert, false);
 
-    // #944: a list no active admin could sign in with (admin@example.com) is refused.
+    // #944: a list no active admin could sign in with (admin@beercanlabs.com) is refused.
     const lockout = await call('PUT', '/api/v1/setup/idp', { token: TOKENS.admin, body: { providers: [{ id: 'google', clientId: 'cid', clientSecretRef: 'factory/prod/GOOGLE_OAUTH', allowedDomains: ['sackrider.org'] }] } }); // secret-scan:allow (test fixture: a secret reference, not a value)
     assert.equal(lockout.status, 409);
     assert.equal(lockout.body.error, 'would_lock_out_admins');
-    const idp = { providers: [{ id: 'google', clientId: 'cid', clientSecretRef: 'factory/prod/GOOGLE_OAUTH', allowedDomains: ['sackrider.org', 'example.com'] }] };
+    const idp = { providers: [{ id: 'google', clientId: 'cid', clientSecretRef: 'factory/prod/GOOGLE_OAUTH', allowedDomains: ['sackrider.org', 'beercanlabs.com'] }] };
     assert.equal((await call('PUT', '/api/v1/setup/idp', { token: TOKENS.alice, body: idp })).status, 403);
     assert.equal((await call('PUT', '/api/v1/setup/idp', { token: TOKENS.admin, body: { providers: [{ id: 'google', clientId: 'x', clientSecret: 'nope' }] } })).status, 400);
     assert.equal((await call('PUT', '/api/v1/setup/idp', { token: TOKENS.admin, body: idp })).status, 200);

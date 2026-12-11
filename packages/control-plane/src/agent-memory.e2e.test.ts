@@ -90,7 +90,7 @@ describe('edge memory append and summary', { concurrency: false }, () => {
       principals,
       knownGroups: (gid) => Boolean(groups.getGroup(gid)),
     });
-    await principals.create({ id: 'user:admin', displayName: 'Admin', emails: ['admin@example.com'], by: 'user:admin' });
+    await principals.create({ id: 'user:admin', displayName: 'Admin', emails: ['admin@beercanlabs.com'], by: 'user:admin' });
     await grants.grant({ subject: 'user:admin', scope: { kind: 'fleet' }, role: 'admin', by: 'user:admin', granterIsAdmin: true });
 
     state = {
