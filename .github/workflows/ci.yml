@@ -20,10 +20,11 @@ jobs:
           python-version: '3.12'
       # npm ci installs exactly the lockfile and never rewrites it (GAP-172).
       - run: npm ci
-      # Terraform for the landing-zone mock-provider tests (main.tf needs >= 1.10.0).
+      # Terraform for the landing-zone mock-provider tests. main.tf only needs >= 1.10.0, but the
+      # tftest files use override_during (added in Terraform 1.11), so CI must run 1.11 or newer.
       - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: 1.10.x
+          terraform_version: 1.12.x
       - name: Landing zone terraform test
         run: |
           terraform -chdir=landing-zones/aws init -backend=false -input=false
