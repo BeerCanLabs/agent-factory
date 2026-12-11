@@ -218,7 +218,8 @@ export function rollEgressIfStale(cfg) {
   if (!vm) return undefined;
   const [, zone, started] = vm.split(/\s+/);
   const since = Date.parse(started);
-  const newest = SERVICE_KEY_SECRETS.map((s) => run('gcloud', ['secrets', 'versions', 'list', `factory-${env}-${s}`, `--project=${p}`, '--limit=1', '--format=value(createTime)'], { capture: true, allowFail: true }).stdout.trim()).map((t) => Date.parse(t)).filter((t) => !Number.isNaN(t));
+  // createTime is asked for in UTC with an explicit Z: gcloud's default value() drops the zone, which Date.parse would read as local time.
+  const newest = SERVICE_KEY_SECRETS.map((s) => run('gcloud', ['secrets', 'versions', 'list', `factory-${env}-${s}`, `--project=${p}`, '--limit=1', "--format=value(createTime.date('%Y-%m-%dT%H:%M:%SZ', tz=UTC))"], { capture: true, allowFail: true }).stdout.trim()).map((t) => Date.parse(t)).filter((t) => !Number.isNaN(t));
   if (!newest.length || !(Math.max(...newest) > since)) return undefined;
   // Stop and start, not reset: a reset does not move lastStartTimestamp, so every later run would reset it again.
   console.log(`Service key is newer than ${name}'s last start: restarting the VM so it reads it.`);

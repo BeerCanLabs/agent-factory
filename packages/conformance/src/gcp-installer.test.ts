@@ -168,7 +168,8 @@ describe('GCP installer provider: deployment record rules', () => {
         `OUT=${out}`,
         'case "$*" in',
         `  "compute instances list"*) echo "factory-dev-gatekeeper-egress us-east1-b ${vmStart}";;`,
-        `  "secrets versions list"*) echo "${keyCreated}";;`,
+        `  "secrets versions list"*"tz=UTC"*) echo "${keyCreated}";;`,
+        '  "secrets versions list"*) echo "2099-01-01T00:00:00";;', // a zone-less time would read as local: the test fails if the UTC format is not asked for
         '  "compute instances stop"*) echo "$*" >> "$OUT/reset";;',
         '  "compute instances start"*) echo "$*" >> "$OUT/reset";;',
         'esac',
@@ -181,10 +182,10 @@ describe('GCP installer provider: deployment record rules', () => {
       try { r = gcp.rollEgressIfStale({ ...base(), gcp: { project_id: 'acme-dev-proj', region: 'us-east1' } }); } finally { process.env.PATH = saved; }
       return { r, reset: existsSync(join(out, 'reset')) ? readFileSync(join(out, 'reset'), 'utf8') : '' };
     };
-    const stale = run('2026-12-11T10:00:00.000-07:00', '2026-12-11T18:00:00+00:00');
+    const stale = run('2026-12-11T10:00:00.000-07:00', '2026-12-11T18:00:00Z');
     assert.equal(stale.r, 'factory-dev-gatekeeper-egress');
     assert.match(stale.reset, /instances stop .*--zone=us-east1-b[\s\S]*instances start .*--zone=us-east1-b/);
-    const fresh = run('2026-12-11T12:00:00.000-07:00', '2026-12-11T18:00:00+00:00');
+    const fresh = run('2026-12-11T12:00:00.000-07:00', '2026-12-11T18:00:00Z');
     assert.equal(fresh.r, undefined);
     assert.equal(fresh.reset, '');
   });
