@@ -403,6 +403,14 @@ resource "aws_iam_role_policy" "gatekeeper_egress" {
           "arn:aws:bedrock:*:${var.account_id}:inference-profile/*",
         ]
       },
+      {
+        # Epic #1002 item 17: the first-login "connect Bedrock" step lists the models this account can call and checks
+        # each one's access, with this same identity. Read-only catalog calls; these actions support no resource scoping.
+        Sid      = "FactoryModelCatalogBedrock"
+        Effect   = "Allow"
+        Action   = ["bedrock:ListFoundationModels", "bedrock:ListInferenceProfiles", "bedrock:GetFoundationModelAvailability"]
+        Resource = "*"
+      },
       local.telemetry_statement,
     ]
   })

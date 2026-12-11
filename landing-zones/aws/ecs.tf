@@ -246,6 +246,8 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
       portMappings = [{ containerPort = 8081 }]
       environment = concat(local.otel_env, [
         { name = "PORT", value = "8081" },
+        # Bedrock calls and the first-login model listing (epic #1002 item 17) sign for this region.
+        { name = "AWS_REGION", value = var.aws_region },
         { name = "FACTORY_URL", value = local.cp_url },
         { name = "FACTORY_CONTROL_PLANE_URL", value = local.cp_url },
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },

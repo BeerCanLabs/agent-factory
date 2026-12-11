@@ -11,9 +11,11 @@ import {
   ArrowRight,
   DollarSign,
   Search,
+  Cloud,
 } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
-import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse } from '../api/types.js';
+import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse, CloudProviderInfo } from '../api/types.js';
+import { recommendedCloudProvider } from '../components/cloud-onboarding-model.js';
 import { OnboardVendorModal } from '../components/OnboardVendorModal.js';
 import { HelperModelsPanel } from '../components/HelperModelsPanel.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
@@ -28,6 +30,9 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isOnboardModalOpen, setIsOnboardModalOpen] = useState(false);
+  // Epic #1002 item 17: the empty state offers the factory's own cloud AI service (Bedrock / Vertex AI) in one click.
+  const [cloudProviders, setCloudProviders] = useState<CloudProviderInfo[]>([]);
+  const [onboardCloud, setOnboardCloud] = useState<CloudProviderInfo['id'] | undefined>(undefined);
   const [search, setSearch] = useState('');
   const [retiringModel, setRetiringModel] = useState<string | null>(null);
   const [settingDefault, setSettingDefault] = useState<string | null>(null);
@@ -48,6 +53,16 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   useEffect(() => {
     void loadCatalog();
   }, []);
+
+  const catalogEmpty = Boolean(catalog) && (catalog?.models ?? []).length === 0;
+  useEffect(() => {
+    if (!catalogEmpty) return;
+    factoryApi
+      .cloudModelProviders()
+      .then((r) => setCloudProviders(r.providers ?? []))
+      .catch(() => setCloudProviders([]));
+  }, [catalogEmpty]);
+  const recommendedCloud = recommendedCloudProvider(cloudProviders);
 
   const handleSetDefault = async (name: string) => {
     setSettingDefault(name);
@@ -215,11 +230,30 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
           <div className="p-8 text-center text-xs text-slate-500 border border-dashed rounded-xl space-y-3" data-testid="catalog-empty">
             <p className="font-semibold text-slate-700 dark:text-slate-200">No models are set up yet.</p>
             <p>Connect an AI provider to discover its models and choose which ones this factory offers.</p>
+            {recommendedCloud && (
+              <div className="space-y-1" data-testid="catalog-empty-cloud">
+                <button
+                  onClick={() => {
+                    setOnboardCloud(recommendedCloud.id);
+                    setIsOnboardModalOpen(true);
+                  }}
+                  className="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+                >
+                  <Cloud className="w-4 h-4" /> Set up {recommendedCloud.name}
+                </button>
+                <p className="text-[11px]">One click, no API key: the factory uses its own {recommendedCloud.cloud === 'aws' ? 'AWS role' : 'Google Cloud service account'}.</p>
+              </div>
+            )}
             <button
-              onClick={() => setIsOnboardModalOpen(true)}
-              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors"
+              onClick={() => {
+                setOnboardCloud(undefined);
+                setIsOnboardModalOpen(true);
+              }}
+              className={`px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 transition-colors ${
+                recommendedCloud ? 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100' : 'bg-purple-600 hover:bg-purple-700 text-white'
+              }`}
             >
-              <Plus className="w-4 h-4" /> Onboard AI Provider
+              <Plus className="w-4 h-4" /> {recommendedCloud ? 'Other providers (API key)' : 'Onboard AI Provider'}
             </button>
           </div>
         ) : filteredOffered.length === 0 ? (
@@ -365,12 +399,17 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       {/* Onboard Vendor Modal */}
       <OnboardVendorModal
         isOpen={isOnboardModalOpen}
-        onClose={() => setIsOnboardModalOpen(false)}
+        onClose={() => {
+          setIsOnboardModalOpen(false);
+          setOnboardCloud(undefined);
+        }}
         onSuccess={() => {
           setSuccessMsg('Successfully onboarded new AI provider and models!');
           void loadCatalog();
         }}
         templates={catalog?.templates ?? {}}
+        existingModelNames={(catalog?.models ?? []).map((m) => m.name)}
+        initialCloudProvider={onboardCloud}
       />
     </div>
   );

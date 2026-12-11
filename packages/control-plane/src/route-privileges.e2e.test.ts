@@ -216,6 +216,8 @@ const ROUTES: RouteRow[] = [
   { method: 'PUT', path: '/api/v1/registry/agents/nope/model', privilege: 'registry.model.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents/nope/models/approve', privilege: 'registry.model.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/models/scan', privilege: 'models.manage', role: 'admin', body: { vendorId: 'openai' } },
+  { method: 'GET', path: '/api/v1/models/cloud-providers', privilege: 'models.manage', role: 'admin' },
+  { method: 'POST', path: '/api/v1/models/cloud-scan', privilege: 'models.manage', role: 'admin', body: { provider: 'vertex' } },
   { method: 'POST', path: '/api/v1/models/probe', privilege: 'models.manage', role: 'admin', body: { model: 'claude-haiku-4-5', kind: 'json' } },
   { method: 'POST', path: '/api/v1/models/admit', privilege: 'models.manage', role: 'admin', body: { name: 'm', provider: 'p', id: 'i' } },
   { method: 'PUT', path: '/api/v1/models/m/pricing', privilege: 'models.manage', role: 'admin', body: { price: { inputPerMTok: 1, outputPerMTok: 2 } } },

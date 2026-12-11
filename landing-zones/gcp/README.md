@@ -125,7 +125,7 @@ Equivalent to the AWS security boundary, GCP isolates agent cartridges from dire
 ## Zero-Trust IAM Model
 
 - **Control plane SA**: can invoke/admin Cloud Run Jobs, trigger Cloud Build, create SAs, read factory secrets.
-- **gatekeeper-egress SA**: reads ONLY provider API-key secrets (Anthropic, OpenAI, etc.) and Discord bot tokens (`DISCORD_BOT_TOKEN`). Cannot read factory tokens.
+- **gatekeeper-egress SA**: reads ONLY provider API-key secrets (Anthropic, OpenAI, etc.) and Discord bot tokens (`DISCORD_BOT_TOKEN`). Cannot read factory tokens. Holds `roles/aiplatform.user`, so **Set up Google Vertex AI** on first login lists and calls Gemini (and Claude on Vertex, once enabled in Model Garden) with no API key; see [docs/guides/cloud-model-providers.md](../../docs/guides/cloud-model-providers.md).
 - **gatekeeper-ingress SA**: reads ONLY the Discord bot token secret (conditional on `discord_secret_name`).
 - **Agent SAs** (one per agent): reads/writes ONLY their own `<agentId>/` prefix in the mind bucket. Reads only their declared `requires` secrets.
 
