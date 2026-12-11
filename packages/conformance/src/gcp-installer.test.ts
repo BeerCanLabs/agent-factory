@@ -160,4 +160,13 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.match(vars, /variable "zone_suffix" \{[^}]*default\s*=\s*""/s);
     assert.equal(gcp.toTfvars(base()).zone_suffix, '');
   });
+  it('the console is told the control plane URL it reads (FACTORY_CONTROL_PLANE_URL) and can reach it over the VPC', () => {
+    const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    const svc = tf.slice(tf.indexOf('resource "google_cloud_run_v2_service" "console"'));
+    const block = svc.slice(0, svc.indexOf('\n}\n'));
+    assert.match(block, /name\s*=\s*"FACTORY_CONTROL_PLANE_URL"\s*\n\s*value\s*=\s*google_cloud_run_v2_service\.control_plane\[0\]\.uri/);
+    assert.match(block, /vpc_access\s*\{/, 'the control plane is internal-and-LB only; the console reaches it through the VPC');
+    const src = readFileSync(new URL('../../../packages/console/server.ts', import.meta.url), 'utf8');
+    assert.match(src, /process\.env\.FACTORY_CONTROL_PLANE_URL/);
+  });
 });

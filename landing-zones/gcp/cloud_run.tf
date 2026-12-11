@@ -361,6 +361,15 @@ resource "google_cloud_run_v2_service" "console" {
       max_instance_count = 2
     }
 
+    # Reaches the control plane's run.app URL over the VPC (private run.app zone), like gatekeeper-ingress does.
+    vpc_access {
+      network_interfaces {
+        network    = google_compute_network.factory.id
+        subnetwork = google_compute_subnetwork.services.id
+      }
+      egress = "PRIVATE_RANGES_ONLY"
+    }
+
     containers {
       image = var.console_image
 
@@ -376,7 +385,7 @@ resource "google_cloud_run_v2_service" "console" {
       }
 
       env {
-        name  = "FACTORY_INTERNAL_URL"
+        name  = "FACTORY_CONTROL_PLANE_URL"
         value = google_cloud_run_v2_service.control_plane[0].uri
       }
       env {
