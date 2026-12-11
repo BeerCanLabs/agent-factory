@@ -45,7 +45,8 @@ test('existing callers: verify(rec, { cluster }) uses the real aws and still run
   writeFileSync(empty, '');
   const r = rec('none');
   r.aws = { ...r.aws, profile: 'no-such-profile-for-test', shared_credentials_file: empty, config_file: empty };
-  assert.throws(() => verify(r, { cluster: CLUSTER }));
+  // Must be the real wrapper's failure (its "aws ..." prefix, or aws missing), not any error.
+  assert.throws(() => verify(r, { cluster: CLUSTER }), /aws(: not installed| ec2 describe-vpcs --filters failed \(\d+\): .*(profile|credentials|Unable to locate|could not be found))/s);
 });
 
 test('single table, dual_homed: one service table with an ENI default route passes', () => {
@@ -54,7 +55,22 @@ test('single table, dual_homed: one service table with an ENI default route pass
   const c = egressCheck(res, 'dual_homed');
   assert.equal(c.ok, true, c.detail);
   assert.equal(c.detail, 'eni-0a1');
-  assert.ok(calls.includes('ec2 describe-subnets'), 'the injected aws was used for every call');
+  assert.ok(calls.includes('ec2 describe-route-tables'), 'the injected aws was used for the route-table check');
+  assert.ok(!calls.includes('ec2 describe-subnets'), 'dual_homed does not count subnets');
+});
+
+test('none and dual_homed never call describe-subnets: a failing call cannot fail the egress check', () => {
+  for (const [mode, route] of [['none', null], ['dual_homed', eniRoute]]) {
+    const { fake, calls } = fakeAws({ tables: [table('rtb-0s0', `${CLUSTER}-service-private`, route ? [local, route] : [local])], subnetCount: 0 });
+    const failingSubnets = (r, args) => {
+      if (args[0] === 'ec2' && args[1] === 'describe-subnets') throw new Error('describe-subnets must not be called');
+      return fake(r, args);
+    };
+    const res = verify(rec(mode), { cluster: CLUSTER, aws: failingSubnets });
+    const c = egressCheck(res, mode);
+    assert.equal(c.ok, true, `${mode}: ${c.detail}`);
+    assert.ok(!calls.includes('ec2 describe-subnets'), `${mode} made a describe-subnets call`);
+  }
 });
 
 test('single table, none: a table with no default route passes', () => {

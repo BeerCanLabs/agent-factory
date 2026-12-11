@@ -39,7 +39,8 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     const tables = rts.filter((r) => /-service-private(-\d+)?$/.test(tagName(r)));
     if (!tables.length) throw new Error('service-private route table missing');
     // nat: one table per service subnet (AZ). dual_homed and none: exactly one table.
-    const subnets = awsImpl(rec, ['ec2', 'describe-subnets', '--filters', ...f, `Name=tag:Name,Values=${cluster}-service-*`]).Subnets || [];
+    // Only nat needs the subnet count; none and dual_homed expect exactly one table and make no extra call.
+    const subnets = mode === 'nat' ? (awsImpl(rec, ['ec2', 'describe-subnets', '--filters', ...f, `Name=tag:Name,Values=${cluster}-service-*`]).Subnets || []) : [];
     if (mode === 'nat' && !subnets.length) throw new Error(`no service subnets tagged ${cluster}-service-*`);
     const expected = mode === 'nat' ? subnets.length : 1;
     const problems = [];
