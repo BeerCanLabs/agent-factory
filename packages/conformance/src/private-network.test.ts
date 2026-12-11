@@ -48,6 +48,36 @@ describe('AWS landing zone private network', () => {
       assert.match(block, /depends_on = \[[^\]]*aws_route_table_association\.service\]/, svc);
     }
   });
+  it('az_count defaults to 2, accepts only 2 or 3, and drives local.azs (S2)', () => {
+    const vars = lz('variables.tf');
+    const az = vars.match(/variable "az_count" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(az, /default\s*=\s*2\b/);
+    assert.match(az, /validation \{\s*condition\s*=\s*contains\(\[2, 3\], var\.az_count\)/);
+    assert.match(az, /error_message\s*=\s*"az_count must be 2 or 3\."/);
+    assert.match(lz('main.tf'), /azs\s*=\s*slice\(data\.aws_availability_zones\.available\.names, 0, var\.az_count\)/);
+  });
+  it('the AZ data source has a postcondition that fails clearly before the slice when the region has too few AZs (S2)', () => {
+    const ds = lz('main.tf').match(/data "aws_availability_zones" "available" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(ds, /postcondition \{\s*condition\s*=\s*length\(self\.names\) >= var\.az_count\s*error_message\s*=\s*"[^"]*az_count/);
+  });
+  it('subnets, route-table associations, ALB subnets, EFS mount targets and interface endpoints scale with az_count (S2)', () => {
+    const net = lz('network.tf');
+    const block = (text: string, header: string) => text.slice(text.indexOf(header)).split(/\nresource |\n(?=data |moved |removed )/)[0];
+    for (const r of ['aws_subnet" "service', 'aws_subnet" "agents', 'aws_subnet" "edge', 'aws_route_table_association" "edge', 'aws_route_table_association" "service', 'aws_route_table_association" "agents']) {
+      assert.match(block(net, `resource "${r}" {`), /count\s*=\s*var\.az_count\b/, r);
+    }
+    assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
+    assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
+    assert.match(lz('alb.tf'), /subnets\s*=\s*aws_subnet\.edge\[\*\]\.id/);
+    assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*aws_subnet\.agents\[\*\]\.id/);
+    assert.match(lz('ecs.tf'), /FACTORY_ECS_SUBNETS", value = join\(",", aws_subnet\.agents\[\*\]\.id\)/);
+  });
+  it('the agents tier keeps one no-egress table for every AZ: no aws_route targets it (S2)', () => {
+    for (const f of ['network.tf', 'egress.tf']) {
+      for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /aws_route_table\.agents\.id/, f);
+    }
+    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*\[\]/);
+  });
   it('egress defaults to dual_homed and no egress needs an explicit acknowledgement', () => {
     const vars = lz('variables.tf');
     assert.match(vars, /variable "egress_mode" \{[\s\S]*?default\s*=\s*"dual_homed"/);

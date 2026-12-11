@@ -18,7 +18,7 @@ resource "aws_internet_gateway" "factory" {
 }
 
 resource "aws_subnet" "service" {
-  count                   = 2
+  count                   = var.az_count
   vpc_id                  = aws_vpc.factory.id
   cidr_block              = cidrsubnet(aws_vpc.factory.cidr_block, 8, count.index)
   availability_zone       = local.azs[count.index]
@@ -27,7 +27,7 @@ resource "aws_subnet" "service" {
 }
 
 resource "aws_subnet" "agents" {
-  count             = 2
+  count             = var.az_count
   vpc_id            = aws_vpc.factory.id
   cidr_block        = cidrsubnet(aws_vpc.factory.cidr_block, 8, 10 + count.index)
   availability_zone = local.azs[count.index]
@@ -37,7 +37,7 @@ resource "aws_subnet" "agents" {
 # Edge subnets (public): only the load balancer and the egress point (the dual-homed gatekeeper-egress host's second
 # interface, or the opt-in NAT gateway) live here. No service task ever gets an interface or a public IP in them.
 resource "aws_subnet" "edge" {
-  count                   = 2
+  count                   = var.az_count
   vpc_id                  = aws_vpc.factory.id
   cidr_block              = cidrsubnet(aws_vpc.factory.cidr_block, 8, 20 + count.index)
   availability_zone       = local.azs[count.index]
@@ -62,7 +62,7 @@ resource "aws_route_table" "edge" {
 }
 
 resource "aws_route_table_association" "edge" {
-  count          = 2
+  count          = var.az_count
   subnet_id      = aws_subnet.edge[count.index].id
   route_table_id = aws_route_table.edge.id
 }
@@ -78,7 +78,7 @@ resource "aws_route_table" "service_private" {
 }
 
 resource "aws_route_table_association" "service" {
-  count          = 2
+  count          = var.az_count
   subnet_id      = aws_subnet.service[count.index].id
   route_table_id = aws_route_table.service_private.id
   # Safe cutover: the service subnets switch tables only once the new table already has its default route (the egress
@@ -98,7 +98,7 @@ resource "aws_route_table" "agents" {
 }
 
 resource "aws_route_table_association" "agents" {
-  count          = 2
+  count          = var.az_count
   subnet_id      = aws_subnet.agents[count.index].id
   route_table_id = aws_route_table.agents.id
 }
