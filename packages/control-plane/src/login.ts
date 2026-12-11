@@ -500,7 +500,7 @@ export function emailVerified(idp: string, info: { email_verified?: unknown }): 
   return (idp === 'cloudflare' || idp === 'entra') && info.email_verified === undefined;
 }
 
-/** FACTORY_LOGIN_ALLOWED_ORIGINS: comma-separated `https://host` origins; anything else is dropped. */
+/** FACTORY_LOGIN_ALLOWED_ORIGINS and FACTORY_CORS_DENIED_ORIGINS: comma-separated `https://host` origins; anything else is dropped. */
 export function parseLoginAllowedOrigins(raw: string | undefined): string[] {
   const out: string[] = [];
   for (const part of (raw ?? '').split(',')) {

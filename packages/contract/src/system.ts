@@ -41,7 +41,7 @@ export const systemCredentialSchema = z
      * `aws-sigv4`: the gatekeeper-egress assumes the role in a JSON secret and SigV4-signs only
      * ce:GetCostAndUsage, ce:GetCostForecast and budgets:DescribeBudgets (S1). `header` is not used.
      * `gcp-sa-jwt`: the gatekeeper-egress mints an access token from a per-agent service-account JSON
-     * secret and injects it only on read-only BigQuery jobs/query for project `submind-matrix`. `header` is not used.
+     * secret and injects it only on read-only BigQuery jobs/query for the deployment's billing project (FACTORY_GCP_BILLING_PROJECT). `header` is not used.
      */
     encoding: z.enum(['basic', 'aws-sigv4', 'gcp-sa-jwt']).optional(),
   })

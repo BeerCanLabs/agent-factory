@@ -1,17 +1,25 @@
 /**
  * GCP service-account JWT billing credentials (S1): the gatekeeper-egress mints an access
  * token from a per-agent JSON key and injects it only on read-only BigQuery jobs/query
- * calls for project `submind-matrix`. Agents never see the key.
+ * calls for the deployment's billing project (FACTORY_GCP_BILLING_PROJECT; unset means no call is allowed). Agents never see the key.
  */
 import { signJwtRs256 } from '@beercanlabs/factory-keymaster';
 
-export const GCP_BILLING_PROJECT = 'submind-matrix';
+/** A GCP project id: 6-30 characters, lowercase letters, digits and hyphens, starting with a letter. */
+const GCP_PROJECT_ID = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+
+/** FACTORY_GCP_BILLING_PROJECT. Unset or malformed gives undefined, and then no BigQuery call is allowed (fail closed). */
+export function gcpBillingProjectFromEnv(raw: string | undefined): string | undefined {
+  const v = (raw ?? '').trim();
+  return GCP_PROJECT_ID.test(v) ? v : undefined;
+}
+
 export const GCP_BIGQUERY_HOST = 'bigquery.googleapis.com';
 export const GCP_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 export const GCP_BIGQUERY_READONLY_SCOPE = 'https://www.googleapis.com/auth/bigquery.readonly';
 
-const QUERY_POST = new RegExp(`^/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries$`);
-const QUERY_GET = new RegExp(`^/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries/[-_A-Za-z0-9]+$`);
+const queryPost = (project: string) => new RegExp(`^/bigquery/v2/projects/${project}/queries$`);
+const queryGet = (project: string) => new RegExp(`^/bigquery/v2/projects/${project}/queries/[-_A-Za-z0-9]+$`);
 
 export type ParsedServiceAccount = {
   clientEmail: string;
@@ -38,13 +46,16 @@ export function gcpBillingActionOf(
   method: string | undefined,
   path: string,
   hosts?: GcpBillingHostOverrides,
+  /** The deployment's billing project. Without a valid one nothing is allowed. */
+  project?: string,
 ): GcpBillingAction {
+  if (!project || !GCP_PROJECT_ID.test(project)) return { ok: false, error: 'action_not_allowed' };
   const verb = (method ?? 'GET').toUpperCase();
   const pathname = pathnameOf(path);
   const search = path.includes('?') ? path.slice(path.indexOf('?')) : '';
   const allowed =
-    (verb === 'POST' && QUERY_POST.test(pathname)) ||
-    (verb === 'GET' && QUERY_GET.test(pathname));
+    (verb === 'POST' && queryPost(project).test(pathname)) ||
+    (verb === 'GET' && queryGet(project).test(pathname));
   if (!allowed) return { ok: false, error: 'action_not_allowed' };
   const override = hosts?.bigquery;
   const dest = override

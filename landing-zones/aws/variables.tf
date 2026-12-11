@@ -484,6 +484,25 @@ variable "factory_login_allowed_origins" {
   default     = []
 }
 
+variable "cors_denied_origins" {
+  description = "Origins the control plane never grants CORS to, even when listed in factory_login_allowed_origins (for example a legacy console host that must stay same-origin). Empty (default): none. Each must be an https origin."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for o in var.cors_denied_origins : can(regex("^https://[a-z0-9.-]+(:[0-9]+)?$", o))])
+    error_message = "cors_denied_origins entries must be https origins such as https://legacy.example.com."
+  }
+}
+variable "gcp_billing_project" {
+  description = "The GCP project whose BigQuery billing export a gcp-sa-jwt egress route may query (read-only jobs/query), for example an agent's GCP spend report. Empty (default): no such call is allowed and those routes answer 503."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.gcp_billing_project == "" || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.gcp_billing_project))
+    error_message = "gcp_billing_project must be empty or a GCP project id (6-30 lowercase letters, digits and hyphens, starting with a letter)."
+  }
+}
+
 variable "buzz_relay_url" {
   description = "WebSocket URL (ws:// or wss://) of the Buzz NIP-29 relay (GAP-304). Empty leaves the gatekeeper-ingress Buzz head sleeping."
   type        = string

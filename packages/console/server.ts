@@ -631,8 +631,10 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
         let api: string;
         try {
           api = neckOrigin(process.env.FACTORY_API_ORIGIN);
+          // The session cookie is host-only, so the neck must be another origin than the page that holds it.
+          if (new URL(api).host === String(req.headers.host ?? '').toLowerCase()) throw new Error('neck origin must differ from the console origin');
         } catch (err) {
-          return sendJsonError(res, 500, 'neck_origin', err instanceof Error ? err.message : 'neck origin refused');
+          return sendJsonError(res, 503, 'neck_origin', err instanceof Error ? err.message : 'neck origin refused');
         }
         const target = new URL('/api/v1/auth/bff/token', cp);
         const headers = forwardHeaders(req, target);

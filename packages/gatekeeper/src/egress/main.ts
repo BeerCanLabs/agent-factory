@@ -8,6 +8,7 @@ import { traceConfigFromEnv } from '@beercanlabs/factory-inspector';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { installGracefulShutdown } from '../shutdown.js';
 import { createBuzzExchangeClient } from '../buzz-exchange.js';
+import { gcpBillingProjectFromEnv } from './gcp-billing.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -245,6 +246,7 @@ const server = createGatekeeperEgress({
   meter: initTelemetry('factory-gatekeeper-egress', '0.1.0').meter,
   modelCatalog,
   defaultModel: process.env.FACTORY_DEFAULT_MODEL || undefined,
+  gcpBillingProject: gcpBillingProjectFromEnv(process.env.FACTORY_GCP_BILLING_PROJECT),
   serviceToken: TOKEN,
   version: process.env.FACTORY_VERSION || '0.1.0',
   // GAP-182: hosts the operator trusts with model provider keys beyond each key's own vendor (comma-separated host[:port]).

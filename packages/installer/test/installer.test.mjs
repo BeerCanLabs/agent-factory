@@ -99,7 +99,7 @@ test('gap 4: the console host the installer routes joins the front door and the 
   assert.equal(installerConsoleHost(r), 'factory.acme.test');
   assert.deepEqual(toTfvars(r).extra_public_hostnames, ['factory.acme.test']);
   assert.deepEqual(certificateNames(r), ['auth.acme.test', 'api.acme.test', 'factory.acme.test']);
-  // Like dalesackrider-prod: the console host is already in extra_public_hostnames, so tfvars stay exactly as listed.
+  // Like an existing deployment: the console host is already in extra_public_hostnames, so tfvars stay exactly as listed.
   const p = rec(); p.network.console_hostname = 'factory.acme.test'; p.network.extra_public_hostnames = ['factory.acme.test', 'other.acme.test'];
   assert.equal(installerConsoleHost(p), undefined);
   assert.deepEqual(toTfvars(p).extra_public_hostnames, ['factory.acme.test', 'other.acme.test']);

@@ -277,6 +277,8 @@ export type GatekeeperEgressOptions = {
   awsBillingHosts?: { ce?: string; budgets?: string };
   /** Tests: send BigQuery jobs/query calls to a local host:port instead of bigquery.googleapis.com. */
   gcpBillingHosts?: { bigquery?: string };
+  /** The deployment's GCP billing project for gcp-sa-jwt routes (FACTORY_GCP_BILLING_PROJECT). Unset: those routes answer 503. */
+  gcpBillingProject?: string;
   /** Tests: token endpoint for gcp-sa-jwt minting (production uses oauth2.googleapis.com/token). */
   gcpTokenUrl?: string;
   /** Tests: replace token-endpoint fetch for gcp-sa-jwt. */
@@ -2861,7 +2863,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return;
       }
       if (isGcpSaJwt(route.credential?.encoding)) {
-        const action = gcpBillingActionOf(req.method, rest, opts.gcpBillingHosts);
+        if (!opts.gcpBillingProject) return deny(res, ctx, route, 503, 'gcp_billing_project_unset');
+        const action = gcpBillingActionOf(req.method, rest, opts.gcpBillingHosts, opts.gcpBillingProject);
         if (!action.ok) return deny(res, ctx, route, 403, 'action_not_allowed');
         const rawSecret = await credential(route, ctx);
         if (!rawSecret) return deny(res, ctx, route, 503, 'credential_unbound');

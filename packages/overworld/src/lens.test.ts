@@ -5,7 +5,7 @@ import { OverworldHttpError, type OverworldApprovalRecord } from './client.js';
 import { bearerFromBff, createLensNeckClient, mountLensOverworld, openQueriedHold, parseHoldQuery } from './lens.js';
 import { createWorld } from './movement.js';
 
-const NECK = 'https://api.dalesackrider.com';
+const NECK = 'https://neck.agents.example.org';
 const HOLD: OverworldApprovalRecord = {
   approvalId: 'HLD-409',
   agentId: 'rosie',
@@ -72,17 +72,17 @@ function canvasHarness() {
 }
 
 describe('Lens Overworld neck and hold (#623)', () => {
-  it('calls only api.dalesackrider.com with the BFF bearer and no cookie', async () => {
+  it('calls only the configured neck with the BFF bearer and no cookie', async () => {
     const prev = process.env.FACTORY_TOKEN;
     process.env.FACTORY_TOKEN = 'privileged-factory-credential'; // secret-scan:allow (test fixture)
     try {
       assert.throws(
-        () => createLensNeckClient({ bearer: 'privileged-factory-credential', forbiddenBearer: process.env.FACTORY_TOKEN }),
+        () => createLensNeckClient({ bearer: 'privileged-factory-credential', apiOrigin: NECK, forbiddenBearer: process.env.FACTORY_TOKEN }),
         /privileged factory credential/,
       );
-      assert.throws(() => createLensNeckClient({ bearer: 'atk', apiOrigin: 'https://factory-dashboard.dalesackrider.com' }), /factory-dashboard/);
+      assert.throws(() => createLensNeckClient({ bearer: 'atk' }), /not configured/);
       const { fetchImpl, seen } = neckFetch();
-      const client = createLensNeckClient({ bearer: 'bff-access-token', fetch: fetchImpl });
+      const client = createLensNeckClient({ bearer: 'bff-access-token', apiOrigin: NECK, fetch: fetchImpl });
       await client.fetchAgents();
       await client.fetchTopology();
       await client.decideHold!('HLD-409', 'approve');
@@ -121,7 +121,7 @@ describe('Lens Overworld neck and hold (#623)', () => {
     const h = canvasHarness();
     try {
       const { fetchImpl } = neckFetch();
-      const client = createLensNeckClient({ bearer: 'bff-access-token', fetch: fetchImpl });
+      const client = createLensNeckClient({ bearer: 'bff-access-token', apiOrigin: NECK, fetch: fetchImpl });
       const mounted = await mountLensOverworld(h.canvas, { client, holdId: 'HLD-409' });
       assert.equal(mounted.paused, false);
       assert.equal(mounted.overlay, null);
@@ -137,7 +137,7 @@ describe('Lens Overworld neck and hold (#623)', () => {
     const h = canvasHarness();
     try {
       const fetchImpl: typeof fetch = async () => jsonResponse({ error: 'unauthorized' }, 401);
-      const client = createLensNeckClient({ bearer: 'bff-access-token', fetch: fetchImpl });
+      const client = createLensNeckClient({ bearer: 'bff-access-token', apiOrigin: NECK, fetch: fetchImpl });
       let expired = 0;
       const mounted = await mountLensOverworld(h.canvas, { client, holdId: 'HLD-409', onSessionExpired: () => expired++ });
       assert.equal(mounted.paused, true);

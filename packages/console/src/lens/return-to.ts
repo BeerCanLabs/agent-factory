@@ -5,9 +5,9 @@
 
 export const LENS_OVERWORLD_PATH = '/lens/overworld';
 export const GARRISON_PATH = '/garrison/';
-export const DEFAULT_NECK_ORIGIN = 'https://api.dalesackrider.com';
 
-const LENS_ORIGIN = 'https://factory.dalesackrider.com';
+/** Only a parsing base so a relative `/lens/` path resolves; it is never a host the factory serves or redirects to. */
+const LENS_ORIGIN = 'https://lens.invalid';
 const HOLD_ID = /^HLD-[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
 /** A same-origin `/lens/` path, optionally `?hold=HLD-…`. Anything else is refused. */
@@ -45,15 +45,23 @@ export function isOverworldShortcut(event: { altKey: boolean; ctrlKey?: boolean;
   return event.key === '3' || event.key === 'Digit3';
 }
 
-/** The neck the Overworld may call. The legacy dashboard host is never that neck. */
+/**
+ * The neck the Overworld may call: the origin this factory is configured with (`FACTORY_API_ORIGIN`, set from the
+ * deployment's api hostname). There is no default, so an unset value refuses instead of naming some other deployment's
+ * host. Any https hostname is accepted (api.<domain> is only the installer's suggestion).
+ */
 export function neckOrigin(raw?: string): string {
-  const value = (raw && raw.trim()) || DEFAULT_NECK_ORIGIN;
-  if (/factory-dashboard/i.test(value)) throw new Error('legacy factory-dashboard host is not the neck');
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('neck origin must be https://api.<domain>');
+  const value = (raw ?? '').trim();
+  if (!value) throw new Error('neck origin is not configured (set FACTORY_API_ORIGIN to https://<your api hostname>)');
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('neck origin must be an https origin such as https://<your api hostname>');
   }
-  if (!url.hostname.startsWith('api.')) throw new Error('neck origin must be https://api.<domain>');
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('neck origin must be an https origin such as https://<your api hostname>');
+  }
   return url.origin;
 }
 

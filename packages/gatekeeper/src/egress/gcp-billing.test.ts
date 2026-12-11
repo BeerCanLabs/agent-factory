@@ -8,8 +8,10 @@ import {
   mintGcpAccessToken,
   parseServiceAccount,
   GCP_BIGQUERY_READONLY_SCOPE,
-  GCP_BILLING_PROJECT,
+  gcpBillingProjectFromEnv,
 } from './gcp-billing.js';
+
+const GCP_BILLING_PROJECT = 'acme-billing-1';
 
 function testKey(): string {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -19,7 +21,7 @@ function testKey(): string {
 const PRIVATE_KEY = testKey();
 const SA = {
   type: 'service_account',
-  client_email: 'sm-finley@submind-matrix.iam.gserviceaccount.com',
+  client_email: 'billing-reader@acme-billing-1.iam.gserviceaccount.com',
   private_key: PRIVATE_KEY,
   private_key_id: 'test-kid-1',
   token_uri: 'https://oauth2.googleapis.com/token',
@@ -50,28 +52,40 @@ describe('gcp-billing parse and allowlist', () => {
     assert.equal(parseServiceAccount(JSON.stringify({ private_key: PRIVATE_KEY })), undefined);
   });
 
-  it('allows only read-only BigQuery jobs/query in project submind-matrix', () => {
-    const post = gcpBillingActionOf('POST', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries`);
+  it('allows only read-only BigQuery jobs/query in project acme-billing-1', () => {
+    const post = gcpBillingActionOf('POST', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries`, undefined, GCP_BILLING_PROJECT);
     assert.equal(post.ok, true);
     if (post.ok) {
       assert.equal(post.dest.href, `https://bigquery.googleapis.com/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries`);
       assert.equal(post.method, 'POST');
     }
-    const get = gcpBillingActionOf('GET', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries/job_abc-1?location=US`);
+    const get = gcpBillingActionOf('GET', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries/job_abc-1?location=US`, undefined, GCP_BILLING_PROJECT);
     assert.equal(get.ok, true);
     if (get.ok) {
       assert.equal(get.dest.search, '?location=US');
       assert.equal(get.method, 'GET');
     }
 
-    assert.equal(gcpBillingActionOf('POST', '/bigquery/v2/projects/other-project/queries').ok, false);
-    assert.equal(gcpBillingActionOf('DELETE', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries/job_abc-1`).ok, false);
-    assert.equal(gcpBillingActionOf('POST', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/datasets`).ok, false);
-    assert.equal(gcpBillingActionOf('GET', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/datasets/gcp_billing_export/tables`).ok, false);
+    assert.equal(gcpBillingActionOf('POST', '/bigquery/v2/projects/other-project/queries', undefined, GCP_BILLING_PROJECT).ok, false);
+    assert.equal(gcpBillingActionOf('DELETE', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries/job_abc-1`, undefined, GCP_BILLING_PROJECT).ok, false);
+    assert.equal(gcpBillingActionOf('POST', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/datasets`, undefined, GCP_BILLING_PROJECT).ok, false);
+    assert.equal(gcpBillingActionOf('GET', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/datasets/gcp_billing_export/tables`, undefined, GCP_BILLING_PROJECT).ok, false);
+  });
+
+  it('names no project by itself: unset or malformed allows nothing, and the env value is validated', () => {
+    const path = `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries`;
+    assert.equal(gcpBillingActionOf('POST', path).ok, false);
+    assert.equal(gcpBillingActionOf('POST', path, undefined, '').ok, false);
+    assert.equal(gcpBillingActionOf('POST', '/bigquery/v2/projects/.*/queries', undefined, '.*').ok, false);
+    assert.equal(gcpBillingProjectFromEnv(undefined), undefined);
+    assert.equal(gcpBillingProjectFromEnv('  '), undefined);
+    assert.equal(gcpBillingProjectFromEnv('Not_A_Project'), undefined);
+    assert.equal(gcpBillingProjectFromEnv(' acme-billing-1 '), 'acme-billing-1');
+    assert.equal(gcpBillingActionOf('POST', path, undefined, 'other-billing-2').ok, false);
   });
 
   it('test host overrides point at a local dest', () => {
-    const ok = gcpBillingActionOf('POST', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries`, { bigquery: '127.0.0.1:9' });
+    const ok = gcpBillingActionOf('POST', `/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries`, { bigquery: '127.0.0.1:9' }, GCP_BILLING_PROJECT);
     assert.equal(ok.ok, true);
     if (ok.ok) assert.equal(ok.dest.href, `http://127.0.0.1:9/bigquery/v2/projects/${GCP_BILLING_PROJECT}/queries`);
   });

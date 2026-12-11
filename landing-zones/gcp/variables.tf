@@ -309,3 +309,13 @@ variable "gatekeeper_egress_prices" {
   type        = string
   default     = ""
 }
+
+variable "gcp_billing_project" {
+  description = "The GCP project whose BigQuery billing export a gcp-sa-jwt egress route may query (read-only jobs/query), for example an agent's GCP spend report. Empty (default): no such call is allowed and those routes answer 503."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.gcp_billing_project == "" || can(regex("^[a-z][a-z0-9-]{4,28}[a-z0-9]$", var.gcp_billing_project))
+    error_message = "gcp_billing_project must be empty or a GCP project id (6-30 lowercase letters, digits and hyphens, starting with a letter)."
+  }
+}

@@ -148,6 +148,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_LOGIN_BASE_URL", value = var.factory_login_base_url },
         # GAP-306: hosts a sign-in may start and finish on (factory., auth.), so the callback follows the host people browse.
         { name = "FACTORY_LOGIN_ALLOWED_ORIGINS", value = join(",", var.factory_login_allowed_origins) },
+        # Origins that never get CORS even when listed above (a legacy host). No built-in names.
+        { name = "FACTORY_CORS_DENIED_ORIGINS", value = join(",", var.cors_denied_origins) },
         { name = "FACTORY_GATEKEEPER_EGRESS_URL", value = local.gatekeeper_egress_url },
         # Where factory-registered agents keep their minds and send logs (aws/ecs.ts registers their task definitions).
         { name = "FACTORY_MIND_BUCKET", value = aws_s3_bucket.mind.bucket },
@@ -251,6 +253,8 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS", value = join(",", local.held_secret_names) },
         # K4 (GAP-067): the only host a sign-in link in an agent's message may point at.
         { name = "FACTORY_PUBLIC_BASE_URL", value = var.factory_public_base_url },
+        # The project a gcp-sa-jwt billing route may query. Empty: those routes answer 503.
+        { name = "FACTORY_GCP_BILLING_PROJECT", value = var.gcp_billing_project },
         { name = "FACTORY_PRICES", value = var.gatekeeper_egress_prices },
         { name = "FACTORY_MODEL_CATALOG", value = jsonencode({ for name, m in var.model_catalog : name => { for k, v in m : k => v if v != null } }) },
         { name = "FACTORY_DEFAULT_MODEL", value = var.default_model },
@@ -487,6 +491,8 @@ resource "aws_ecs_task_definition" "console" {
         { name = "FACTORY_CONSOLE_INTERNAL_HEALTH_PORT", value = "3001" },
         { name = "FACTORY_ENVIRONMENT_LABEL", value = var.environment_label != "" ? var.environment_label : upper("aws ${var.environment}") },
         { name = "FACTORY_CONSOLE_OVERWORLD", value = var.enable_overworld ? "on" : "off" },
+        # The neck the console's Overworld head calls: this deployment's own api host. The console has no built-in default.
+        { name = "FACTORY_API_ORIGIN", value = "https://${var.api_hostname}" },
       ], local.garrison_on ? [{ name = "GARRISON_UPSTREAM", value = "http://garrison.factory.internal:3000" }] : [])
       # §6.12 A2: no secrets. The console forwards each caller's own Access assertion; it holds no factory token.
       logConfiguration = {

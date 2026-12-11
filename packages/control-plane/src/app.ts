@@ -345,9 +345,11 @@ export type FactoryState = {
   loginBaseUrl?: string;
   /** Extra origins a sign-in may start and finish on (`https://factory.<domain>`, `https://auth.<domain>`), so the OAuth state cookie, the IdP callback and the session share the host people browse. Each must be registered at the IdP. */
   loginAllowedOrigins?: string[];
+  /** Origins that never get CORS, even when listed in loginAllowedOrigins (FACTORY_CORS_DENIED_ORIGINS; a legacy console host). Empty by default: no name is built in. */
+  corsDeniedOrigins?: string[];
   /** Front-door Phase 1: primary AS issuer (`https://auth.<domain>`). */
   asIssuer?: string;
-  /** Front-door Phase 1: alias issuers (e.g. `https://factory-dashboard.<domain>`) until Phase 3. */
+  /** Front-door Phase 1: alias issuers (e.g. a legacy host kept as an alias) until Phase 3. */
   asIssuerAliases?: string[];
   /** Front-door Phase 1: ES256 signing keys advertised at /jwks. */
   asKeys?: import('@beercanlabs/factory-auth').AsKeySet;
@@ -3969,12 +3971,13 @@ function advertiseApiProtectedResource(state: FactoryState, req: http.IncomingMe
 
 /**
  * GAP-327 / TSK-416: CORS for browser heads on the factory's own hosts (FACTORY_LOGIN_ALLOWED_ORIGINS, e.g.
- * https://factory.dalesackrider.com) calling the neck (api.) with a Bearer token. Credentials are never allowed
- * cross-origin, so the session cookie stays on its own host; factory-dashboard is never a CORS origin.
+ * https://factory.example.com) calling the neck (api.) with a Bearer token. Credentials are never allowed
+ * cross-origin, so the session cookie stays on its own host. An origin in state.corsDeniedOrigins is never granted.
  */
 export function corsAllowedOrigin(state: FactoryState, req: http.IncomingMessage): string | undefined {
   const origin = req.headers.origin;
-  if (typeof origin !== 'string' || !origin.startsWith('https://') || /factory-dashboard/i.test(origin)) return undefined;
+  if (typeof origin !== 'string' || !origin.startsWith('https://')) return undefined;
+  if ((state.corsDeniedOrigins ?? []).includes(origin)) return undefined;
   return (state.loginAllowedOrigins ?? []).includes(origin) ? origin : undefined;
 }
 
