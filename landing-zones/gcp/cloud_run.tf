@@ -18,6 +18,11 @@ locals {
   # must be in FACTORY_ALLOWED_HOSTS (the control plane 404s any other Host), and computing it avoids a self-reference.
   control_plane_url  = "https://${local.name}-cp-${data.google_project.current.number}.${var.region}.run.app"
   control_plane_host = trimprefix(local.control_plane_url, "https://")
+  # Sign-in hosts (mirrors the AWS landing zone). A sign-in started on the console host finishes there, so its session
+  # cookie lands where people browse; the console proxies /api/v1/* to the control plane.
+  console_origin        = local.console_enabled ? "https://${var.console_hostname}" : ""
+  login_base_url        = var.factory_login_base_url != "" ? var.factory_login_base_url : (local.auth_hostname != "" ? "https://${local.auth_hostname}" : "")
+  login_allowed_origins = length(var.factory_login_allowed_origins) > 0 ? var.factory_login_allowed_origins : compact([local.auth_hostname != "" ? "https://${local.auth_hostname}" : "", local.console_origin])
 }
 
 # ---- control plane -----------------------------------------------------------
@@ -141,6 +146,19 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = local.api_hostname != "" ? "https://${local.api_hostname}" : ""
       }
       env {
+        name  = "FACTORY_LOGIN_BASE_URL"
+        value = local.login_base_url
+      }
+      env {
+        name  = "FACTORY_LOGIN_ALLOWED_ORIGINS"
+        value = join(",", local.login_allowed_origins)
+      }
+      env {
+        # A sign-in that finishes on the console origin lands in the console (#1003); empty keeps the legacy /ui landing.
+        name  = "FACTORY_CONSOLE_BASE_URL"
+        value = local.console_origin
+      }
+      env {
         # Control plane answers only these Host headers; anything else gets 404 (defense in depth behind the LB 404).
         name  = "FACTORY_ALLOWED_HOSTS"
         value = join(",", compact(concat(local.lb_hosts, [local.control_plane_host])))
@@ -218,6 +236,50 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         name  = "FACTORY_LEDGER_RETENTION_DAYS"
         value = tostring(var.ledger_retention_days)
+      }
+
+      # --- Auth state: the ledger lives on /tmp and the control plane keeps its other documents next to the ledger, so
+      # without these URIs first-run setup, identity-provider config, people, grants, keys and sessions vanish on every
+      # restart or new revision and first-run setup reopens. Versioned GCS documents instead. ---
+      env {
+        name  = "FACTORY_PRINCIPALS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/principals"
+      }
+      env {
+        name  = "FACTORY_GRANTS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/grants"
+      }
+      env {
+        name  = "FACTORY_KEYS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/keys"
+      }
+      env {
+        name  = "FACTORY_SPEAK_AS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/speak-as"
+      }
+      env {
+        name  = "FACTORY_IDP_CONFIG_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/idp-config"
+      }
+      env {
+        name  = "FACTORY_SETUP_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/setup"
+      }
+      env {
+        name  = "FACTORY_MCP_OAUTH_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/mcp-oauth"
+      }
+      env {
+        name  = "FACTORY_SESSIONS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/sessions"
+      }
+      env {
+        name  = "FACTORY_REVOCATION_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/revocations"
+      }
+      env {
+        name  = "FACTORY_RECOVERY_OUTBOX_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/recovery-outbox"
       }
 
       # --- Secrets backend (K2-K5) ---
