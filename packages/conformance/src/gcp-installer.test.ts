@@ -181,6 +181,14 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.match(cp, /"FACTORY_LOGIN_ALLOWED_ORIGINS"[\s\S]{0,80}?join\(",", local\.login_allowed_origins\)/);
     // The console host must be among the origins a sign-in may finish on, or the cookie lands on the API host.
     assert.match(tf, /login_allowed_origins\s*=.*local\.console_origin/);
-    assert.doesNotMatch(tf, /dalesackrider|example\.com/, 'no deployment host is baked into the module');
+    // Every origin the control plane is given is computed from variables; a literal https origin must not appear in those locals.
+    assert.doesNotMatch(tf.slice(tf.indexOf('login_base_url ='), tf.indexOf('login_base_url =') + 600).replace(/"https:\/\/\$\{/g, ''), /"https:\/\/[a-z]/, 'no literal host');
+  });
+  it('auth state (setup, identity providers, people, grants, keys, sessions) is durable, not on the /tmp ledger directory', () => {
+    const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    const cp = tf.slice(tf.indexOf('resource "google_cloud_run_v2_service" "control_plane"'), tf.indexOf('resource "google_cloud_run_v2_service" "console"'));
+    for (const name of ['FACTORY_PRINCIPALS_STORE_URI', 'FACTORY_GRANTS_STORE_URI', 'FACTORY_KEYS_STORE_URI', 'FACTORY_SPEAK_AS_STORE_URI', 'FACTORY_IDP_CONFIG_STORE_URI', 'FACTORY_SETUP_STORE_URI', 'FACTORY_MCP_OAUTH_STORE_URI', 'FACTORY_SESSIONS_STORE_URI', 'FACTORY_REVOCATION_STORE_URI', 'FACTORY_RECOVERY_OUTBOX_URI']) {
+      assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"[\\s\\S]{0,80}?value\\s*=\\s*"gcs://\\$\\{google_storage_bucket\\.state\\.name\\}/auth/`), `${name} points at the versioned state bucket`);
+    }
   });
 });

@@ -238,6 +238,50 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = tostring(var.ledger_retention_days)
       }
 
+      # --- Auth state: the ledger lives on /tmp and the control plane keeps its other documents next to the ledger, so
+      # without these URIs first-run setup, identity-provider config, people, grants, keys and sessions vanish on every
+      # restart or new revision and first-run setup reopens. Versioned GCS documents instead. ---
+      env {
+        name  = "FACTORY_PRINCIPALS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/principals"
+      }
+      env {
+        name  = "FACTORY_GRANTS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/grants"
+      }
+      env {
+        name  = "FACTORY_KEYS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/keys"
+      }
+      env {
+        name  = "FACTORY_SPEAK_AS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/speak-as"
+      }
+      env {
+        name  = "FACTORY_IDP_CONFIG_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/idp-config"
+      }
+      env {
+        name  = "FACTORY_SETUP_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/setup"
+      }
+      env {
+        name  = "FACTORY_MCP_OAUTH_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/mcp-oauth"
+      }
+      env {
+        name  = "FACTORY_SESSIONS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/sessions"
+      }
+      env {
+        name  = "FACTORY_REVOCATION_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/revocations"
+      }
+      env {
+        name  = "FACTORY_RECOVERY_OUTBOX_URI"
+        value = "gcs://${google_storage_bucket.state.name}/auth/recovery-outbox"
+      }
+
       # --- Secrets backend (K2-K5) ---
       env {
         name  = "FACTORY_SECRETS_GCP_PROJECT"
