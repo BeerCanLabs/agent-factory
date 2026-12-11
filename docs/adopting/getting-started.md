@@ -58,6 +58,13 @@ Good to know:
 - Sessions last up to 12 hours. **When the factory is updated or restarted, everyone is signed out** and simply signs in again (🛠️ [GAPS.md](GAPS.md) CORE-10).
 - You never need a password for the factory itself; your Google/Microsoft account is your login.
 
+### Set up your first AI models ✅
+
+A new factory has no models. Open **Models & Providers** and click **Set up AWS Bedrock** (factories on AWS) or
+**Set up Google Vertex AI** (factories on Google Cloud). No API key is needed: the factory uses its own cloud identity.
+Pick the models marked **Ready to use** and admit them. Models marked **Needs access** must be turned on in your cloud
+console first; the row links to the right page. Details: [cloud model providers](../guides/cloud-model-providers.md).
+
 ---
 
 ## Step 3. Add your people ✅ (with one manual step)

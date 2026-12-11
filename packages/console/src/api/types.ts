@@ -641,6 +641,40 @@ export interface ScanModelsResponse {
   staged: StagedModel[];
 }
 
+/** Epic #1002 item 17: a cloud model service the factory can use with its own cloud identity (no API key). */
+export interface CloudProviderInfo {
+  id: 'bedrock' | 'vertex';
+  name: string;
+  cloud: 'aws' | 'gcp';
+  native: boolean;
+  configured: boolean;
+  region?: string;
+  project?: string;
+  reason?: string;
+}
+
+export type CloudModelAccess = 'available' | 'needs_access' | 'unavailable' | 'unknown';
+
+export interface CloudModel {
+  id: string;
+  name: string;
+  provider: 'bedrock-converse' | 'vertex-gemini' | 'vertex-anthropic';
+  vendor: string;
+  region: string;
+  access: CloudModelAccess;
+  accessNote?: string;
+  enableUrl?: string;
+  launchStage?: string;
+  suggestedFriendlyName: string;
+  suggestedPrice?: { inputPerMTok: number; outputPerMTok: number };
+}
+
+export interface CloudScanResponse {
+  ok: boolean;
+  provider: CloudProviderInfo;
+  models: CloudModel[];
+}
+
 /** GAP-182, GAP-245: name the vendor or subscription connection; the factory takes provider, endpoint and credential from it. */
 export interface AdmitModelRequest {
   name: string;

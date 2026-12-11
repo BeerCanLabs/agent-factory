@@ -147,6 +147,54 @@ describe('Model Lifecycle & Dynamic Catalog E2E', { concurrency: false }, () => 
     await new Promise<void>((r) => egress.close(() => r()));
   });
 
+  it('2b. cloud providers and cloud scan ask the egress (its cloud identity), and need models.manage', async () => {
+    assert.equal((await call(port, '/api/v1/models/cloud-providers', 'GET', VIEWER)).status, 403);
+    const unconfigured = await call(port, '/api/v1/models/cloud-providers', 'GET', ADMIN);
+    assert.equal(unconfigured.status, 503);
+    assert.equal(unconfigured.body.error, 'discovery_unavailable');
+
+    const asked: unknown[] = [];
+    const egress = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        assert.equal(req.url, '/internal/cloud-models');
+        assert.equal(req.headers.authorization, 'Bearer egress-cloud-token');
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { provider?: string };
+        asked.push(body);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        const vertex = { id: 'vertex', name: 'Google Vertex AI', cloud: 'gcp', native: true, configured: true, project: 'p', region: 'us-east1' };
+        if (!body.provider) {
+          res.end(JSON.stringify({ providers: [vertex, { id: 'bedrock', name: 'AWS Bedrock', cloud: 'aws', native: false, configured: false, reason: 'no AWS identity' }] }));
+        } else {
+          res.end(JSON.stringify({ provider: vertex, models: [{ id: 'gemini-2.5-flash', name: 'gemini-2.5-flash', provider: 'vertex-gemini', vendor: 'Google', region: 'us-east1', access: 'available', suggestedFriendlyName: 'gemini-2.5-flash' }] }));
+        }
+      });
+    });
+    await new Promise<void>((r) => egress.listen(0, '127.0.0.1', r));
+    const addr = egress.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    state.gatekeeperEgressUrl = `http://127.0.0.1:${addr.port}`;
+    state.gatekeeperEgressToken = 'egress-cloud-token';
+
+    const providers = await call(port, '/api/v1/models/cloud-providers', 'GET', ADMIN);
+    assert.equal(providers.status, 200);
+    assert.equal(providers.body.providers[0].id, 'vertex');
+    assert.equal(providers.body.providers[1].configured, false);
+
+    assert.equal((await call(port, '/api/v1/models/cloud-scan', 'POST', ADMIN, { provider: 'azure' })).status, 400);
+    const scan = await call(port, '/api/v1/models/cloud-scan', 'POST', ADMIN, { provider: 'vertex' });
+    assert.equal(scan.status, 200);
+    assert.equal(scan.body.models[0].id, 'gemini-2.5-flash');
+    assert.deepEqual(asked, [{}, { provider: 'vertex' }]);
+    assert.ok(state.ledger.query().some((e: any) => e.action === 'MODEL_CLOUD_SCAN' && e.provider === 'vertex' && e.status === 200));
+
+    // Admission of a pick (provider + region, no vendor) is the 'cloud model service keeps the caller provider and region' case below.
+    state.gatekeeperEgressUrl = undefined;
+    state.gatekeeperEgressToken = undefined;
+    await new Promise<void>((r) => egress.close(() => r()));
+  });
+
   it('3. POST /api/v1/models/admit admits a new model and ledgers it', async () => {
     const admit = await call(port, '/api/v1/models/admit', 'POST', ADMIN, {
       name: 'grok-2',

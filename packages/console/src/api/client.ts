@@ -22,6 +22,8 @@ import type {
   StagedModel,
   ModelsCatalogResponse,
   ScanModelsResponse,
+  CloudProviderInfo,
+  CloudScanResponse,
   AdmitModelRequest,
   AgentModelsState,
   SetAgentModelsInput,
@@ -392,6 +394,15 @@ export const factoryApi = {
       method: 'POST',
       body: JSON.stringify(params),
     });
+  },
+
+  // Epic #1002 item 17: Bedrock / Vertex AI with the factory's own cloud identity (no API key).
+  async cloudModelProviders(): Promise<{ providers: CloudProviderInfo[] }> {
+    return request<{ providers: CloudProviderInfo[] }>('/models/cloud-providers');
+  },
+
+  async scanCloudModels(provider: CloudProviderInfo['id']): Promise<CloudScanResponse> {
+    return request<CloudScanResponse>('/models/cloud-scan', { method: 'POST', body: JSON.stringify({ provider }) });
   },
 
   async admitModel(params: AdmitModelRequest): Promise<{ ok: boolean; model: StoredModel }> {

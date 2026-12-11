@@ -81,3 +81,5 @@ export type { JsonExtraction } from './json.js';
 export { applyMaxTokens, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT } from './capabilities.js';
 export { asText, toProviderContent, fromAnthropicMessages, openAiMessageContent } from './models.js';
 export type { ContentPart, MessageContent } from './models.js';
+export { detectCloudProviders, listBedrockModels, listVertexModels, resolveAwsRegion, bedrockAccess, cloudModelSuggestion, CloudListError } from './cloud-models.js';
+export type { CloudModel, CloudModelAccess, CloudProviderId, CloudProviderInfo } from './cloud-models.js';

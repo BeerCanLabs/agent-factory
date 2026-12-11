@@ -9,7 +9,7 @@ import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
@@ -263,6 +263,19 @@ export type GatekeeperEgressOptions = {
   serviceToken?: string;
   /** Tests: replace the vendor fetch. Production uses discoverVendorModels' own fetch. */
   discoverFetch?: typeof fetch;
+  /**
+   * Cloud model services (epic #1002 item 17): what POST /internal/cloud-models uses to detect and list Bedrock and
+   * Vertex AI with this process's own cloud identity. Tests replace them; production reads process.env and the
+   * runtime's role (ECS task role or GCP service account).
+   */
+  cloudModels?: {
+    env?: Record<string, string | undefined>;
+    fetch?: typeof fetch;
+    awsCredentials?: () => Promise<AwsCredentials>;
+    gcpAccessToken?: () => Promise<string>;
+    bedrockEndpoint?: (region: string) => string;
+    vertexEndpoint?: (location: string) => string;
+  };
   /** Tests: replace the skill-docs GET. Production resolves DNS and uses global fetch. */
   docsFetch?: typeof fetch;
   /** Tests: replace runtime model fetch. Production uses global fetch. */
@@ -2472,6 +2485,54 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         } catch (err) {
           console.error(`[gatekeeper-egress] vendor discovery: ${err instanceof Error ? err.message.replace(bound.env[secretName], '[redacted]') : 'failed'}`);
           return send(res, 502, { error: 'discovery_failed' });
+        }
+      }
+
+      // Epic #1002 item 17: one-click cloud model services. The control plane asks which of Bedrock / Vertex AI this
+      // runtime can use, and which models each offers, answered with the gatekeeper-egress's own cloud identity (the
+      // identity that calls the models). No secret is read and no model is invoked.
+      if (url.split('?')[0] === '/internal/cloud-models' && req.method === 'POST') {
+        if (!opts.serviceToken) return send(res, 404, { error: 'not_found' });
+        const presented = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+        const a = Buffer.from(presented);
+        const b = Buffer.from(opts.serviceToken);
+        if (a.length !== b.length || !timingSafeEqual(a, b)) return send(res, 401, { error: 'unauthorized' });
+        const raw = await new Promise<Buffer>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          let n = 0;
+          req.on('data', (c: Buffer) => {
+            n += c.length;
+            if (n > 1024) reject(new Error('too_large'));
+            else chunks.push(c);
+          });
+          req.on('end', () => resolve(Buffer.concat(chunks)));
+          req.on('error', reject);
+        }).catch(() => undefined);
+        if (!raw) return send(res, 413, { error: 'body_too_large' });
+        let body: { provider?: unknown };
+        try {
+          body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+        } catch {
+          return send(res, 400, { error: 'invalid_json' });
+        }
+        const cm = opts.cloudModels ?? {};
+        const env = cm.env ?? process.env;
+        const providers = await detectCloudProviders(env, cm.fetch ?? fetch);
+        if (body.provider === undefined) return send(res, 200, { providers });
+        const info = providers.find((p) => p.id === body.provider);
+        if (!info) return send(res, 400, { error: 'invalid_provider', message: 'provider must be bedrock or vertex' });
+        if (!info.configured || !info.region) return send(res, 409, { error: 'provider_not_configured', message: info.reason ?? 'not configured' });
+        try {
+          const models =
+            info.id === 'bedrock'
+              ? await listBedrockModels({ region: info.region, ...(cm.awsCredentials ? { credentials: cm.awsCredentials } : {}), ...(cm.bedrockEndpoint ? { endpoint: cm.bedrockEndpoint } : {}), ...(cm.fetch ? { fetch: cm.fetch } : {}) })
+              : await listVertexModels({ project: info.project!, region: info.region, ...(cm.gcpAccessToken ? { accessToken: cm.gcpAccessToken } : {}), ...(cm.vertexEndpoint ? { endpoint: cm.vertexEndpoint } : {}), ...(cm.fetch ? { fetch: cm.fetch } : {}) });
+          return send(res, 200, { provider: info, models });
+        } catch (err) {
+          const status = err instanceof CloudListError ? err.status : 502;
+          const message = err instanceof Error ? err.message.slice(0, 300) : 'listing failed';
+          console.error(`[gatekeeper-egress] cloud model listing (${info.id}): ${message}`);
+          return send(res, status === 403 ? 403 : status === 503 ? 503 : 502, { error: status === 403 ? 'cloud_permission_denied' : 'cloud_listing_failed', message });
         }
       }
 

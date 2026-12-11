@@ -5805,6 +5805,59 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
   }
 
+  // Epic #1002 item 17: one-click cloud model services (AWS Bedrock, Google Vertex AI). The gatekeeper-egress answers
+  // with its own cloud identity, the one that calls the models, so the admin needs no API key. Detection without a
+  // provider; with one, the chat models it offers here and whether each is usable now.
+  if ((path === '/api/v1/models/cloud-providers' && req.method === 'GET') || (path === '/api/v1/models/cloud-scan' && req.method === 'POST')) {
+    const principal = await requirePrivilege(req, res, state, 'models.manage');
+    if (!principal) return;
+    let provider: string | undefined;
+    if (req.method === 'POST') {
+      const body = (await readJson(req)) as { provider?: unknown };
+      if (body.provider !== 'bedrock' && body.provider !== 'vertex') {
+        json(res, 400, { error: 'invalid_request', message: 'provider must be bedrock or vertex' });
+        return;
+      }
+      provider = body.provider;
+    }
+    const base = state.gatekeeperEgressUrl?.replace(/\/$/, '');
+    const token = state.gatekeeperEgressToken;
+    if (!base || !token) {
+      json(res, 503, { error: 'discovery_unavailable', message: 'gatekeeper egress is not configured' });
+      return;
+    }
+    try {
+      const upstream = await fetch(`${base}/internal/cloud-models`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify(provider ? { provider } : {}),
+        signal: AbortSignal.timeout(60_000),
+      });
+      const payload = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
+      if (upstream.status === 404) {
+        // An older gatekeeper-egress without the route: no cloud provider can be offered yet.
+        json(res, 503, { error: 'discovery_unavailable', message: 'this gatekeeper-egress cannot list cloud models; deploy a release with epic #1002 item 17' });
+        return;
+      }
+      if (provider) {
+        state.ledger.append({
+          timestamp: new Date().toISOString(),
+          type: 'action',
+          action: 'MODEL_CLOUD_SCAN',
+          actor: principal.actor,
+          provider,
+          status: upstream.status,
+        });
+      }
+      const status = upstream.ok ? 200 : [400, 403, 409, 503].includes(upstream.status) ? upstream.status : 502;
+      json(res, status, upstream.ok ? { ok: true, ...payload } : { error: typeof payload.error === 'string' ? payload.error : 'cloud_listing_failed', ...(typeof payload.message === 'string' ? { message: payload.message } : {}) });
+      return;
+    } catch {
+      json(res, 502, { error: 'cloud_listing_failed', message: 'the gatekeeper-egress did not answer' });
+      return;
+    }
+  }
+
   // Model admission with token pricing or scoped subscription entry admission (Accountant §6.4, M5(1), GAP-162, GAP-245)
   if (path === '/api/v1/models/admit' && req.method === 'POST') {
     const who = await identify(req, state);

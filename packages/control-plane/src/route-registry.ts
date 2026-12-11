@@ -1168,6 +1168,33 @@ const AgentConvertBodySchema: JsonSchemaObject = jsonSchema.object({
   })),
 });
 
+const CloudProvidersResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ok: jsonSchema.boolean({ description: 'Status' }),
+  providers: jsonSchema.array(jsonSchema.object({
+    id: jsonSchema.string({ description: 'bedrock or vertex' }),
+    name: jsonSchema.string({ description: 'Display name' }),
+    native: jsonSchema.boolean({ description: 'The factory runs on this cloud' }),
+    configured: jsonSchema.boolean({ description: 'A scan can run with the factory identity' }),
+    reason: jsonSchema.string({ description: 'Why it is not configured' }),
+  }), { description: 'Cloud model services, native first' }),
+});
+
+const CloudScanBodySchema: JsonSchemaObject = jsonSchema.object({
+  provider: jsonSchema.string({ description: 'bedrock or vertex' }),
+}, { required: ['provider'] });
+
+const CloudScanResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ok: jsonSchema.boolean({ description: 'Status' }),
+  models: jsonSchema.array(jsonSchema.object({
+    id: jsonSchema.string({ description: 'Upstream model id to admit' }),
+    provider: jsonSchema.string({ description: 'Catalog provider to admit with' }),
+    region: jsonSchema.string({ description: 'Catalog region to admit with' }),
+    access: jsonSchema.string({ description: 'available, needs_access, unavailable or unknown' }),
+    accessNote: jsonSchema.string({ description: 'How to turn the model on, when not available' }),
+    enableUrl: jsonSchema.string({ description: 'Cloud console page to turn it on' }),
+  }), { description: 'Chat models the service offers' }),
+});
+
 const ModelScanBodySchema: JsonSchemaObject = jsonSchema.object({
   vendorId: jsonSchema.string({ description: 'Vendor identifier to scan for new models' }),
 }, { required: ['vendorId'] });
@@ -4015,6 +4042,35 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "models.manage",
     requestBodySchema: ModelScanBodySchema,
     responseSchema: ModelScanResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_cloud_model_providers",
+    method: "GET",
+    pattern: "/api/v1/models/cloud-providers",
+    summary: "Cloud model services this factory can use without an API key",
+    description: "AWS Bedrock and Google Vertex AI, detected from the factory's own cloud identity. The cloud the factory runs on is first (native: true); configured: false carries the reason.",
+    staff: "executive",
+    mcpExposure: "tool",
+    toolset: "models",
+    mcpToolName: "list_cloud_model_providers",
+    privilege: "models.manage",
+    responseSchema: CloudProvidersResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "scan_cloud_models",
+    method: "POST",
+    pattern: "/api/v1/models/cloud-scan",
+    summary: "List a cloud model service's chat models and whether each is usable now",
+    description: "Lists Bedrock (foundation models and inference profiles in the deployment region) or Vertex AI (Gemini and partner publisher models) with the factory's cloud identity, and each model's access status (available, needs_access with how to enable it, unavailable, or unknown). Admit the chosen ones with admit_model (provider and region from this list, no vendor).",
+    staff: "executive",
+    mcpExposure: "tool",
+    toolset: "models",
+    mcpToolName: "scan_cloud_models",
+    privilege: "models.manage",
+    requestBodySchema: CloudScanBodySchema,
+    responseSchema: CloudScanResponseSchema,
     statusCodes: [200],
   },
   {

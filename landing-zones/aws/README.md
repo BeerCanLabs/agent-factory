@@ -78,7 +78,7 @@ terraform apply \
 
 Agents call models at `${FACTORY_MODEL_BASE_URL}/chat/completions` (OpenAI Chat Completions format). The gatekeeper-egress's `models` route translates each call to Bedrock Converse and signs it with the gatekeeper-egress task role, which is allowed `bedrock:InvokeModel` on foundation models and this account's inference profiles; agents hold no AWS credentials.
 
-1. A new install starts with an empty `model_catalog`: the admin connects a provider and admits models on first login. An operator may optionally set `model_catalog` to seed models (for example open-weight Bedrock models, optionally with cheaper `-flex` entries). Enable model access for them in the Bedrock console.
+1. A new install starts with an empty `model_catalog`: the admin connects a provider and admits models on first login. **Set up AWS Bedrock** in the console lists the models this account can call (the egress role also has `bedrock:ListFoundationModels`, `bedrock:ListInferenceProfiles` and `bedrock:GetFoundationModelAvailability`) and shows which need model access first; see [docs/guides/cloud-model-providers.md](../../docs/guides/cloud-model-providers.md). An operator may optionally set `model_catalog` to seed models (for example open-weight Bedrock models, optionally with cheaper `-flex` entries). Enable model access for them in the Bedrock console.
 2. `PUT /api/v1/agents/<id>/policy {"routes":["models"], "models":["minimax-m2.5"], "budgetUsd":{"perDay":5}}`.
 
 ## Who may reach the load balancer (`ingress_mode`)

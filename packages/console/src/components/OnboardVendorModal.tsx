@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Sparkles,
   KeyRound,
@@ -12,15 +12,32 @@ import {
   Cpu,
   Layers,
   RefreshCw,
+  Cloud,
+  ExternalLink,
 } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
-import type { StagedModel, AiProviderTemplate } from '../api/types.js';
+import type { StagedModel, AiProviderTemplate, CloudModel, CloudProviderInfo } from '../api/types.js';
+import {
+  accessBadge,
+  accessCounts,
+  cloudAdmitName,
+  cloudAdmitRequest,
+  cloudProviderIdOf,
+  cloudVendorKey,
+  initialCloudSelection,
+  isCloudModelSelectable,
+  recommendedCloudProvider,
+} from './cloud-onboarding-model.js';
 
 interface OnboardVendorModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
   templates: Record<string, AiProviderTemplate>;
+  /** Catalog names already taken, so cloud picks get a non-colliding name. */
+  existingModelNames?: string[];
+  /** Open straight at this cloud provider's model scan (the empty state's one-click button). */
+  initialCloudProvider?: CloudProviderInfo['id'];
 }
 
 export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
@@ -28,6 +45,8 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
   onClose,
   onSuccess,
   templates,
+  existingModelNames = [],
+  initialCloudProvider,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [vendorId, setVendorId] = useState('openai');
@@ -44,9 +63,71 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  // Epic #1002 item 17: Bedrock / Vertex AI with the factory's own cloud identity (no API key).
+  const [cloudProviders, setCloudProviders] = useState<CloudProviderInfo[]>([]);
+  const [cloudModels, setCloudModels] = useState<CloudModel[]>([]);
+  const [cloudScanInfo, setCloudScanInfo] = useState<CloudProviderInfo | null>(null);
+
+  const runCloudScan = async (provider: CloudProviderInfo['id']) => {
+    setIsScanning(true);
+    setError(null);
+    setCloudModels([]);
+    try {
+      const res = await factoryApi.scanCloudModels(provider);
+      setCloudScanInfo(res.provider);
+      setCloudModels(res.models);
+      setSelectedRawIds(initialCloudSelection(res.models));
+      const prices: Record<string, { input: number; output: number }> = {};
+      for (const m of res.models) {
+        prices[m.id] = { input: m.suggestedPrice?.inputPerMTok ?? 2.0, output: m.suggestedPrice?.outputPerMTok ?? 10.0 };
+      }
+      setAdmittingPrices(prices);
+    } catch (e: any) {
+      setError(`Cloud model scan failed: ${e.message}`);
+    } finally {
+      setIsScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    factoryApi
+      .cloudModelProviders()
+      .then((r) => {
+        if (cancelled) return;
+        const providers = r.providers ?? [];
+        setCloudProviders(providers);
+        // The cloud the factory runs on is the easy default when the admin has not picked a provider yet.
+        const recommended = recommendedCloudProvider(providers);
+        if (!initialCloudProvider && recommended) setVendorId((v) => (v === 'openai' ? cloudVendorKey(recommended.id) : v));
+      })
+      .catch(() => {
+        if (!cancelled) setCloudProviders([]);
+      });
+    // Each opening starts fresh (a finished or cancelled run left its step and picks behind).
+    setError(null);
+    setSelectedRawIds(new Set());
+    if (initialCloudProvider) {
+      setVendorId(cloudVendorKey(initialCloudProvider));
+      setStep(3);
+      void runCloudScan(initialCloudProvider);
+    } else {
+      setStep(1);
+    }
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, initialCloudProvider]);
+
   if (!isOpen) return null;
 
-  const currentTemplate = templates[vendorId];
+  const cloudId = cloudProviderIdOf(vendorId);
+  const isCloud = cloudId !== undefined;
+  const cloudInfo = cloudProviders.find((p) => p.id === cloudId) ?? (cloudScanInfo?.id === cloudId ? cloudScanInfo : undefined);
+
+  const currentTemplate = isCloud ? undefined : templates[vendorId];
   const isCustom = vendorId === 'custom';
   const customId = customName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') || 'custom-provider';
   const systemId = isCustom ? customId : vendorId;
@@ -54,6 +135,12 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
   const handleStep1Next = async () => {
     setError(null);
+    if (cloudId) {
+      // No key to hand the Keymaster: the gatekeeper-egress calls the cloud with its own identity.
+      setStep(3);
+      void runCloudScan(cloudId);
+      return;
+    }
     if (isCustom) {
       if (!customName.trim() || !customUpstream.trim()) {
         setError('Please provide a name and upstream URL for custom endpoint');
@@ -156,6 +243,25 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
   const handleAdmitAll = async () => {
     setIsSubmitting(true);
     setError(null);
+    if (isCloud) {
+      try {
+        const taken = new Set(existingModelNames);
+        for (const rawId of Array.from(selectedRawIds)) {
+          const m = cloudModels.find((x) => x.id === rawId);
+          if (!m) continue;
+          const name = cloudAdmitName(m, taken);
+          taken.add(name);
+          await factoryApi.admitModel(cloudAdmitRequest(m, name, admittingPrices[rawId] ?? { input: 1.0, output: 5.0 }));
+        }
+        onSuccess();
+        onClose();
+      } catch (e: any) {
+        setError(`Model admission failed: ${e.message}`);
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
     try {
       const selected = Array.from(selectedRawIds)
         .map((rawId) => stagedModels.find((m) => m.rawId === rawId))
@@ -231,7 +337,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 2 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">2</span>
-            <span>Keymaster</span>
+            <span>{isCloud ? 'Cloud identity' : 'Keymaster'}</span>
           </div>
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 3 ? 'text-purple-600 dark:text-purple-400 font-semibold' : 'text-slate-400'}`}>
@@ -268,9 +374,48 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 </p>
               </div>
 
+              {cloudProviders.length > 0 && (
+                <div className="space-y-2" data-testid="cloud-providers">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                    <Cloud className="w-3.5 h-3.5 text-sky-600" /> Your cloud's AI service (no API key needed)
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {cloudProviders.map((p) => {
+                      const key = cloudVendorKey(p.id);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          disabled={!p.configured}
+                          onClick={() => setVendorId(key)}
+                          title={p.configured ? undefined : p.reason}
+                          className={`p-3 rounded-xl border text-left flex flex-col gap-1 transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
+                            vendorId === key
+                              ? 'border-sky-600 bg-sky-50/40 dark:bg-sky-950/30 text-sky-900 dark:text-sky-200 ring-2 ring-sky-500/20'
+                              : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          <span className="font-semibold text-xs flex items-center gap-1.5">
+                            {p.name}
+                            {p.native && p.configured && (
+                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/60 text-sky-700 dark:text-sky-300 font-bold uppercase">Recommended</span>
+                            )}
+                          </span>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {p.configured
+                              ? `Uses this factory's ${p.cloud === 'aws' ? 'AWS role' : 'Google Cloud service account'}${p.region ? ` · ${p.region}` : ''}`
+                              : p.reason}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Provider Vendor
+                  {cloudProviders.length > 0 ? 'Or connect a provider with an API key' : 'Provider Vendor'}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {Object.entries(templates).map(([key, t]) => (
@@ -350,8 +495,106 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
             </div>
           )}
 
+          {/* STEP 3 (cloud): the models the factory's cloud identity can see, and which are usable now */}
+          {step === 3 && isCloud && (
+            <div className="space-y-4" data-testid="cloud-scan">
+              <div className="p-4 bg-sky-50/50 dark:bg-sky-950/20 border border-sky-200/60 dark:border-sky-800/60 rounded-xl space-y-1">
+                <p className="text-xs font-semibold text-sky-900 dark:text-sky-300 flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  {cloudInfo?.name ?? 'Cloud AI service'} · no API key
+                </p>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  The factory asked {cloudInfo?.cloud === 'aws' ? 'Bedrock' : 'Vertex AI'} with its own cloud identity
+                  {cloudScanInfo?.region ? ` in ${cloudScanInfo.region}` : ''}. Pick the models this factory offers. Models that need access must be turned on in your cloud console first.
+                </p>
+              </div>
+
+              {isScanning ? (
+                <div className="p-8 text-center space-y-2">
+                  <RefreshCw className="w-6 h-6 animate-spin mx-auto text-sky-600" />
+                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Listing models and checking access...</p>
+                </div>
+              ) : cloudModels.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 border border-dashed rounded-xl">
+                  No models found.
+                  <button
+                    onClick={() => cloudId && void runCloudScan(cloudId)}
+                    className="mt-3 block mx-auto px-3 py-1.5 text-xs bg-sky-600 text-white rounded-lg hover:bg-sky-700"
+                  >
+                    Scan again
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+                  {(() => {
+                    const c = accessCounts(cloudModels);
+                    return (
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+                        <span>
+                          {c.available} ready to use{c.unknown ? ` · ${c.unknown} to check` : ''}{c.needs_access ? ` · ${c.needs_access} need access` : ''}
+                        </span>
+                        <span>{selectedRawIds.size} selected</span>
+                      </div>
+                    );
+                  })()}
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                    {cloudModels.map((m) => {
+                      const selectable = isCloudModelSelectable(m);
+                      const badge = accessBadge(m.access);
+                      const tone =
+                        badge.tone === 'ok'
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                          : badge.tone === 'warn'
+                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300'
+                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400';
+                      return (
+                        <label
+                          key={m.id}
+                          className={`p-3 flex items-start gap-3 ${selectable ? 'hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer' : 'opacity-75 cursor-default'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!selectable}
+                            checked={selectedRawIds.has(m.id)}
+                            onChange={() => handleToggleModel(m.id)}
+                            className="mt-0.5 rounded text-sky-600 focus:ring-sky-500 h-4 w-4"
+                          />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate flex items-center gap-2">
+                              {m.name}
+                              <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${tone}`}>{badge.label}</span>
+                            </p>
+                            <p className="text-[10px] text-slate-500 font-mono truncate">
+                              {m.vendor} · {m.id} · {m.region}
+                            </p>
+                            {m.accessNote && m.access !== 'available' && (
+                              <p className="text-[10px] text-slate-600 dark:text-slate-400 mt-1">
+                                {m.accessNote}{' '}
+                                {m.enableUrl && (
+                                  <a href={m.enableUrl} target="_blank" rel="noreferrer" className="text-sky-600 hover:underline inline-flex items-center gap-0.5">
+                                    How to turn it on <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </p>
+                            )}
+                          </div>
+                          {m.suggestedPrice && (
+                            <div className="text-right text-[10px] text-slate-600 dark:text-slate-400">
+                              <div>${m.suggestedPrice.inputPerMTok.toFixed(2)}/M in</div>
+                              <div>${m.suggestedPrice.outputPerMTok.toFixed(2)}/M out</div>
+                            </div>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* STEP 3: EXECUTIVE */}
-          {step === 3 && (
+          {step === 3 && !isCloud && (
             <div className="space-y-4">
               <div className="p-4 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200/60 dark:border-purple-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-purple-900 dark:text-purple-300 flex items-center gap-2">
@@ -445,7 +688,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
               <div className="space-y-3 max-h-[300px] overflow-y-auto pr-1">
                 {Array.from(selectedRawIds).map((rawId) => {
-                  const staged = stagedModels.find((m) => m.rawId === rawId);
+                  const staged = stagedModels.find((m) => m.rawId === rawId) ?? (() => {
+                    const c = cloudModels.find((m) => m.id === rawId);
+                    return c ? { suggestedFriendlyName: c.suggestedFriendlyName } : undefined;
+                  })();
                   const price = admittingPrices[rawId] ?? { input: 1.0, output: 5.0 };
                   return (
                     <div
@@ -503,7 +749,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
           {step > 1 ? (
             <button
               type="button"
-              onClick={() => setStep((step - 1) as any)}
+              onClick={() => setStep((isCloud && step === 3 ? 1 : step - 1) as any)}
               disabled={isSubmitting}
               className="px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg flex items-center gap-1.5 transition-colors"
             >
@@ -528,7 +774,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 onClick={handleStep1Next}
                 className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex items-center gap-1.5 shadow-sm"
               >
-                Proceed to Keymaster <ArrowRight className="w-3.5 h-3.5" />
+                {isCloud ? 'Scan models (no key needed)' : 'Proceed to Keymaster'} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 
