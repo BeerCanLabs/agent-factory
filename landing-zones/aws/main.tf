@@ -28,6 +28,13 @@ provider "aws" {
 
 data "aws_availability_zones" "available" {
   state = "available"
+  lifecycle {
+    # Fails the plan with a readable message before the slice in local.azs would error on a short list.
+    postcondition {
+      condition     = length(self.names) >= var.az_count
+      error_message = "This region reports ${length(self.names)} available availability zone(s), fewer than az_count = ${var.az_count}. Lower az_count or deploy to a region with enough zones."
+    }
+  }
 }
 
 resource "random_id" "suffix" {
@@ -36,7 +43,7 @@ resource "random_id" "suffix" {
 
 locals {
   name                   = "factory-${var.environment}"
-  azs                    = slice(data.aws_availability_zones.available.names, 0, 2)
+  azs                    = slice(data.aws_availability_zones.available.names, 0, var.az_count)
   images_ready           = var.control_plane_image != "" && var.gatekeeper_ingress_image != "" && var.gatekeeper_egress_image != ""
   ns                     = "factory.internal"
   cp_url                 = "http://control-plane.${local.ns}:8088"

@@ -12,6 +12,16 @@ variable "aws_region" {
   default = "us-east-1"
 }
 
+variable "az_count" {
+  type        = number
+  default     = 2
+  description = "How many availability zones the factory spans (the first N AZs the region reports). Scales the service, agents and edge subnets, their route-table associations, the ALB subnets, the EFS mount targets and the interface endpoint subnets. 2 is the default; 3 adds a third AZ. Lowering it after apply is unsupported: it destroys the subnets and EFS mount targets of the removed zones."
+  validation {
+    condition     = contains([2, 3], var.az_count)
+    error_message = "az_count must be 2 or 3."
+  }
+}
+
 variable "environment" {
   type    = string
   default = "prod"
