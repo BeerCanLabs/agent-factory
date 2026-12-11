@@ -697,6 +697,10 @@ variable "alb_internal" {
   type        = bool
   default     = false
   description = "true makes the load balancer internal (private IPs only). Reach it over VPN, peering or a transit hub; ingress_cidrs must then list the private source ranges."
+  validation {
+    condition     = !var.alb_internal || var.ingress_mode == "cidrs"
+    error_message = "alb_internal = true requires ingress_mode = \"cidrs\", with ingress_cidrs listing the private source ranges that reach the internal load balancer."
+  }
 }
 
 variable "additional_certificate_arns" {

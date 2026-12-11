@@ -57,6 +57,16 @@ describe('AWS landing zone private network', () => {
   it('the control plane is told which hosts it may answer', () => {
     assert.match(lz('ecs.tf'), /FACTORY_ALLOWED_HOSTS/);
   });
+  it('bootstrap keeps the GitHub OIDC provider existing installs already own (count moved, not recreated) (#981)', () => {
+    const bs = lz('bootstrap/main.tf');
+    assert.match(bs, /resource "aws_iam_openid_connect_provider" "github" \{\s*count\s*=/, 'test assumes the provider uses count');
+    assert.match(bs, /moved \{\s*from = aws_iam_openid_connect_provider\.github\s*to\s*= aws_iam_openid_connect_provider\.github\[0\]\s*\}/);
+  });
+  it('an internal load balancer requires ingress_mode cidrs (#981)', () => {
+    const v = lz('variables.tf').match(/variable "alb_internal" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(v, /default\s*=\s*false/);
+    assert.match(v, /validation \{\s*condition\s*=\s*!var\.alb_internal \|\| var\.ingress_mode == "cidrs"/);
+  });
   it('stateful resources are protected from destroy', () => {
     const s = lz('storage.tf');
     for (const r of ['aws_s3_bucket" "mind', 'aws_s3_bucket" "ledger_worm', 'aws_s3_bucket" "config', 'aws_efs_file_system" "ledger', 'aws_ecr_repository" "repo']) {
