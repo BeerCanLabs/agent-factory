@@ -172,8 +172,9 @@ variable "edge_cidr" {
 }
 
 variable "zone_suffix" {
-  type    = string
-  default = "a"
+  description = "Zone letter for the gatekeeper-egress VM (for example b for us-east1-b). Empty (default): the region's first zone that is UP. Not every region has an -a zone (us-east1 starts at -b)."
+  type        = string
+  default     = ""
 }
 
 variable "gatekeeper_egress_machine_type" {
