@@ -5,9 +5,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { files, read } from './support.js';
 
-// Hosts and names that identify one deployment. Docs and the design record may cite BeerCanLabs' own factory as an
+// Hosts, projects and names that identify one deployment (submind-matrix is the GCP billing project of BeerCanLabs' own). Docs and the design record may cite BeerCanLabs' own factory as an
 // example; nothing that runs, plans or tests may depend on them.
-const DEPLOYMENT_SPECIFIC = /dalesackrider|agent-factory\.beercanlabs\.com|factory-dashboard\.(?!example\.)[a-z0-9-]+\.[a-z]{2,}/i;
+const DEPLOYMENT_SPECIFIC = /dalesackrider|submind-matrix|agent-factory\.beercanlabs\.com|factory-dashboard\.(?!example\.)[a-z0-9-]+\.[a-z]{2,}/i;
 
 const SHIPPED_DIRS = ['packages', 'landing-zones', 'blueprints', 'scripts', 'runtimes', 'release', 'agents', 'examples'];
 // These files state the rule itself (they name the host only to assert it is absent).
@@ -37,6 +37,20 @@ describe('domain-neutral install', () => {
   it('each landing zone gives the console its own api hostname as FACTORY_API_ORIGIN', () => {
     assert.match(read('landing-zones/aws/ecs.tf'), /name = "FACTORY_API_ORIGIN", value = "https:\/\/\$\{var\.api_hostname\}"/);
     assert.match(read('landing-zones/gcp/cloud_run.tf'), /name\s+=\s+"FACTORY_API_ORIGIN"\s+value\s+=\s+local\.api_hostname != "" \? "https:\/\/\$\{local\.api_hostname\}" : ""/);
+  });
+
+  it('CORS denials and the GCP billing project come from configuration, empty by default', () => {
+    assert.doesNotMatch(read('packages/control-plane/src/app.ts'), /\/factory-dashboard\/i\.test/, 'no built-in denied host name');
+    assert.match(read('packages/control-plane/src/index.ts'), /corsDeniedOrigins: parseLoginAllowedOrigins\(process\.env\.FACTORY_CORS_DENIED_ORIGINS\)/);
+    assert.match(read('packages/gatekeeper/src/egress/main.ts'), /gcpBillingProject: gcpBillingProjectFromEnv\(process\.env\.FACTORY_GCP_BILLING_PROJECT\)/);
+    assert.doesNotMatch(read('packages/gatekeeper/src/egress/gcp-billing.ts'), /GCP_BILLING_PROJECT\s*=\s*'/, 'no built-in billing project');
+    const defaultOf = (f: string, name: string) => read(f).match(new RegExp(`variable "${name}" \\{[\\s\\S]*?default\\s*=\\s*(\\[\\]|"")`))?.[1];
+    assert.equal(defaultOf('landing-zones/aws/variables.tf', 'cors_denied_origins'), '[]');
+    assert.equal(defaultOf('landing-zones/aws/variables.tf', 'gcp_billing_project'), '""');
+    assert.equal(defaultOf('landing-zones/gcp/variables.tf', 'gcp_billing_project'), '""');
+    assert.match(read('landing-zones/aws/ecs.tf'), /name = "FACTORY_CORS_DENIED_ORIGINS", value = join\(",", var\.cors_denied_origins\)/);
+    assert.match(read('landing-zones/aws/ecs.tf'), /name = "FACTORY_GCP_BILLING_PROJECT", value = var\.gcp_billing_project/);
+    assert.match(read('landing-zones/gcp/egress.tf'), /FACTORY_GCP_BILLING_PROJECT=\$\{var\.gcp_billing_project\}/);
   });
 
   it('landing-zone defaults and the installer propose only generic names (api./auth./factory. under the base domain)', () => {

@@ -369,6 +369,7 @@ const state: FactoryState = {
   publicBaseUrl: process.env.FACTORY_PUBLIC_BASE_URL || undefined,
   loginBaseUrl: process.env.FACTORY_LOGIN_BASE_URL || undefined,
   loginAllowedOrigins: parseLoginAllowedOrigins(process.env.FACTORY_LOGIN_ALLOWED_ORIGINS),
+  corsDeniedOrigins: parseLoginAllowedOrigins(process.env.FACTORY_CORS_DENIED_ORIGINS),
   asIssuer: process.env.FACTORY_AS_ISSUER || undefined,
   asIssuerAliases: parseIssuerAliases(process.env.FACTORY_AS_ISSUER_ALIASES),
   asKeys,

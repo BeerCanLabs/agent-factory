@@ -66,3 +66,13 @@ test('a hostname in another zone the DNS provider controls is accepted; one in n
   writeFileSync(bad, JSON.stringify({ ...answers(), deployment_id: 'corp-bad', network: { ...answers().network, api_hostname: 'mcp.elsewhere.test' } }));
   await assert.rejects(run(['install', '--answers', bad, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), new RegExp(`outside ${BASE.replace(/\./g, '\\.')}`));
 });
+
+test('per-deployment settings (CORS denials, GCP billing project) ride in the record as tfvars, with nothing built in', () => {
+  const none = toTfvars({ ...answers(), network: answers().network }, { planOnly: true });
+  assert.equal('cors_denied_origins' in none || 'gcp_billing_project' in none, false);
+  const r = { ...answers(), tfvars: { cors_denied_origins: ['https://old.example.org'], gcp_billing_project: 'acme-billing-1' } };
+  assert.deepEqual(validate(r), []);
+  const v = toTfvars(r, { planOnly: true });
+  assert.deepEqual(v.cors_denied_origins, ['https://old.example.org']);
+  assert.equal(v.gcp_billing_project, 'acme-billing-1');
+});

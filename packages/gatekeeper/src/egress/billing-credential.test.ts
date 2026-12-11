@@ -20,7 +20,7 @@ const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 const GCP_SECRET = {
   type: 'service_account',
-  client_email: 'sm-finley@submind-matrix.iam.gserviceaccount.com',
+  client_email: 'billing-reader@acme-billing-1.iam.gserviceaccount.com',
   private_key: PRIVATE_KEY,
   private_key_id: 'test-kid-1',
 };
@@ -178,6 +178,7 @@ describe('gatekeeper-egress aws-sigv4 and gcp-sa-jwt billing credentials', { con
       awsBillingHosts: { ce: `127.0.0.1:${cePort}`, budgets: `127.0.0.1:${cePort}` },
       gcpTokenUrl: `http://127.0.0.1:${tokenPort}/token`,
       gcpBillingHosts: { bigquery: `127.0.0.1:${bqPort}` },
+      gcpBillingProject: 'acme-billing-1',
     });
     port = await listen(egress);
 
@@ -311,7 +312,7 @@ describe('gatekeeper-egress aws-sigv4 and gcp-sa-jwt billing credentials', { con
   it('mints a GCP access token and injects it only on the allowlisted BigQuery query path', async () => {
     asFinley();
     bqSeen.length = 0;
-    const res = await call(port, '/gcp-billing/bigquery/v2/projects/submind-matrix/queries', {
+    const res = await call(port, '/gcp-billing/bigquery/v2/projects/acme-billing-1/queries', {
       token: finleyToken,
       body: { query: 'SELECT 1', useLegacySql: false },
     });
@@ -320,13 +321,13 @@ describe('gatekeeper-egress aws-sigv4 and gcp-sa-jwt billing credentials', { con
     assert.equal(bqSeen[0]!.headers.authorization, 'Bearer gcp-test-at');
     assert.ok(!String(bqSeen[0]!.headers.authorization).includes(finleyToken));
     assert.ok(!JSON.stringify(bqSeen[0]!.headers).includes(PRIVATE_KEY.slice(0, 40)));
-    assert.ok(ledger.some((e) => e.action === 'EGRESS' && String(e.gcpAction).includes('/bigquery/v2/projects/submind-matrix/queries')));
+    assert.ok(ledger.some((e) => e.action === 'EGRESS' && String(e.gcpAction).includes('/bigquery/v2/projects/acme-billing-1/queries')));
   });
 
   it('does not let agent authorization headers overwrite the GCP access token', async () => {
     asFinley();
     bqSeen.length = 0;
-    const res = await call(port, '/gcp-billing/bigquery/v2/projects/submind-matrix/queries', {
+    const res = await call(port, '/gcp-billing/bigquery/v2/projects/acme-billing-1/queries', {
       token: finleyToken,
       body: { query: 'SELECT 1', useLegacySql: false },
       headers: {
@@ -342,9 +343,9 @@ describe('gatekeeper-egress aws-sigv4 and gcp-sa-jwt billing credentials', { con
     assert.ok(!JSON.stringify(bqSeen[0]!.headers).includes('spoofed-upstream'));
   });
 
-  it('allows GET of a query job in submind-matrix and refuses any other project or write method', async () => {
+  it('allows GET of a query job in acme-billing-1 and refuses any other project or write method', async () => {
     asFinley();
-    const ok = await call(port, '/gcp-billing/bigquery/v2/projects/submind-matrix/queries/job_abc-1?location=US', {
+    const ok = await call(port, '/gcp-billing/bigquery/v2/projects/acme-billing-1/queries/job_abc-1?location=US', {
       token: finleyToken,
       method: 'GET',
     });
@@ -357,7 +358,7 @@ describe('gatekeeper-egress aws-sigv4 and gcp-sa-jwt billing credentials', { con
     assert.equal(other.status, 403);
     assert.equal(other.json().error, 'action_not_allowed');
 
-    const write = await call(port, '/gcp-billing/bigquery/v2/projects/submind-matrix/datasets', {
+    const write = await call(port, '/gcp-billing/bigquery/v2/projects/acme-billing-1/datasets', {
       token: finleyToken,
       body: {},
     });
@@ -366,7 +367,7 @@ describe('gatekeeper-egress aws-sigv4 and gcp-sa-jwt billing credentials', { con
 
   it('does not fall back to a shared GCP credential for another agent, and never leaks the key', async () => {
     asCastle();
-    const res = await call(port, '/gcp-billing/bigquery/v2/projects/submind-matrix/queries', {
+    const res = await call(port, '/gcp-billing/bigquery/v2/projects/acme-billing-1/queries', {
       token: castleToken,
       body: { query: 'SELECT 1' },
     });

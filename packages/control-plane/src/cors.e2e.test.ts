@@ -12,7 +12,8 @@ import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore, ApiKeyStore, FileDocBackend, GrantStore, PrincipalStore, type GrantsDoc, type PrincipalsDoc } from '@beercanlabs/factory-bouncer';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { createFactoryServer, type FactoryState } from './app.js';
+import { corsAllowedOrigin, createFactoryServer, type FactoryState } from './app.js';
+import { parseLoginAllowedOrigins } from './login.js';
 
 const FACTORY = 'https://factory.example.test';
 
@@ -49,7 +50,8 @@ describe('CORS for Lens heads calling the neck (GAP-327)', { concurrency: false 
       idleMs: 0,
       idleTimers: new Map(),
       publicBaseUrl: 'https://api.example.test',
-      loginAllowedOrigins: [FACTORY, 'https://auth.example.test', 'https://factory-dashboard.example.test'],
+      loginAllowedOrigins: [FACTORY, 'https://auth.example.test', 'https://legacy.example.test'],
+      corsDeniedOrigins: ['https://legacy.example.test'],
     } as unknown as FactoryState;
     state.keys = await ApiKeyStore.open();
     cp = createFactoryServer(state);
@@ -81,14 +83,24 @@ describe('CORS for Lens heads calling the neck (GAP-327)', { concurrency: false 
     assert.equal(res.headers.get('access-control-allow-origin'), FACTORY);
   });
 
-  it('gives other origins, factory-dashboard, and plain http no CORS grant', async () => {
-    for (const origin of ['https://evil.example', 'https://factory-dashboard.example.test', 'http://factory.example.test']) {
+  it('gives other origins, a configured denied origin, and plain http no CORS grant', async () => {
+    for (const origin of ['https://evil.example', 'https://legacy.example.test', 'http://factory.example.test']) {
       const res = await preflight('/api/v1/agents', origin);
       assert.notEqual(res.status, 204, origin);
       assert.equal(res.headers.get('access-control-allow-origin'), null, origin);
     }
     const noOrigin = await req('/api/v1/agents', 'GET', {});
     assert.equal(noOrigin.headers.get('access-control-allow-origin'), null);
+  });
+
+  it('has no built-in denied host: only FACTORY_CORS_DENIED_ORIGINS removes an allowed origin', () => {
+    const fake = (origin: string) => ({ headers: { origin } }) as unknown as import('node:http').IncomingMessage;
+    const o = 'https://factory-dashboard.example.test';
+    const open = { loginAllowedOrigins: [o] } as unknown as FactoryState;
+    assert.equal(corsAllowedOrigin(open, fake(o)), o);
+    const denied = { loginAllowedOrigins: [o], corsDeniedOrigins: parseLoginAllowedOrigins(` ${o}, http://nope.example.test `) } as unknown as FactoryState;
+    assert.deepEqual(denied.corsDeniedOrigins, [o]);
+    assert.equal(corsAllowedOrigin(denied, fake(o)), undefined);
   });
 
   it('only covers /api/v1/*', async () => {
