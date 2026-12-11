@@ -95,4 +95,34 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.deepEqual(gcp.validate(base()), []);
     assert.equal(gcp.toTfvars(base()).ingress_mode, 'cidrs');
   });
+  it('preflight seeds each generated secret with a non-empty value, and completes a secret left without a version', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gcp-preflight-'));
+    const bin = join(dir, 'bin'), out = join(dir, 'out');
+    mkdirSync(bin); mkdirSync(out);
+    // Fake CLIs. FACTORY_TOKEN already exists with no version (an earlier run that failed after create); the rest are new.
+    const gcloud = [
+      '#!/bin/sh',
+      `OUT=${out}`,
+      'case "$*" in',
+      '  "auth list"*) echo op@example.test;;',
+      '  "secrets describe factory-dev-FACTORY_TOKEN"*) exit 0;;',
+      '  "secrets describe"*|"storage buckets describe"*) exit 1;;',
+      '  "secrets versions list"*) exit 0;;',
+      '  "secrets create"*) echo "$3" >> "$OUT/created";;',
+      '  "secrets versions add"*) cat > "$OUT/$4";;',
+      'esac',
+      'exit 0',
+    ].join('\n');
+    writeFileSync(join(bin, 'gcloud'), gcloud); chmodSync(join(bin, 'gcloud'), 0o755);
+    for (const b of ['terraform', 'crane']) { writeFileSync(join(bin, b), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, b), 0o755); }
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try { gcp.preflight({ ...base(), gcp: { project_id: 'acme-dev-proj', region: 'us-east1' } }); } finally { process.env.PATH = saved; }
+    for (const s of gcp.GENERATED_SECRETS as string[]) {
+      const v = readFileSync(join(out, `factory-dev-${s}`), 'utf8');
+      assert.match(v, /^[A-Za-z0-9_-]{43}$/, `${s} got a 32-byte base64url value`);
+    }
+    const created = readFileSync(join(out, 'created'), 'utf8').trim().split('\n');
+    assert.ok(!created.includes('factory-dev-FACTORY_TOKEN'), 'an existing secret is not re-created, only given its missing version');
+  });
 });

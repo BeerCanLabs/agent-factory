@@ -146,7 +146,9 @@ export function statefulDestroys(planJson) {
 
 // ---- standalone runner -----------------------------------------------------------------------
 function run(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, { stdio: opts.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', encoding: 'utf8', input: opts.input, cwd: opts.cwd });
+  // `input` needs a piped stdin: with an inherited stdin spawnSync silently drops it (an empty secret payload).
+  const stdin = opts.input !== undefined ? 'pipe' : opts.capture ? 'ignore' : 'inherit';
+  const r = spawnSync(cmd, args, { stdio: opts.capture ? [stdin, 'pipe', 'pipe'] : [stdin, 'inherit', 'inherit'], encoding: 'utf8', input: opts.input, cwd: opts.cwd });
   if (r.status !== 0 && !opts.allowFail) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} … failed (exit ${r.status})`);
   return r;
 }
@@ -173,8 +175,12 @@ export function preflight(cfg) {
   const prefix = `factory-${cfg.environment ?? 'dev'}-`;
   for (const s of GENERATED_SECRETS) {
     const id = prefix + s;
-    if (ok('gcloud', ['secrets', 'describe', id, `--project=${p}`])) continue;
-    run('gcloud', ['secrets', 'create', id, `--project=${p}`, '--replication-policy=automatic']);
+    // Seeded once: skip only when an enabled version exists, so a run that created the secret but failed before
+    // adding its value is completed on the next run. An existing value is never replaced.
+    if (ok('gcloud', ['secrets', 'describe', id, `--project=${p}`])) {
+      const v = run('gcloud', ['secrets', 'versions', 'list', id, `--project=${p}`, '--filter=state:ENABLED', '--limit=1', '--format=value(name)'], { capture: true });
+      if (v.stdout.trim()) continue;
+    } else run('gcloud', ['secrets', 'create', id, `--project=${p}`, '--replication-policy=automatic']);
     run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: randomBytes(32).toString('base64url') });
   }
 }
