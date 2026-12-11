@@ -72,3 +72,70 @@ run "agents_table_has_no_default_route_az3" {
     error_message = "the agents table must have no inline routes (no default route)"
   }
 }
+
+# Service counts: each count defaults to today's value, so the plan has no count diff. Images are set so the services plan.
+run "service_counts_unchanged_at_defaults" {
+  command = plan
+
+  variables {
+    control_plane_image      = "123456789012.dkr.ecr.us-example-1.amazonaws.com/control-plane:example"
+    gatekeeper_ingress_image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-ingress:example"
+    gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
+    console_image            = "123456789012.dkr.ecr.us-example-1.amazonaws.com/console:example"
+  }
+
+  assert {
+    condition     = aws_ecs_service.console[0].desired_count == 1
+    error_message = "console desired_count must default to 1"
+  }
+  assert {
+    condition     = aws_ecs_service.gatekeeper_egress[0].desired_count == 1
+    error_message = "gatekeeper-egress desired_count must default to 1"
+  }
+  assert {
+    condition     = aws_ecs_service.gatekeeper_ingress[0].desired_count == 1
+    error_message = "gatekeeper-ingress must stay pinned to 1"
+  }
+  assert {
+    condition     = aws_ecs_service.control_plane[0].desired_count == 1
+    error_message = "control plane must stay at 1"
+  }
+}
+
+# dual_homed forces the egress service to 1 task even when the count is raised.
+run "egress_count_forced_to_one_under_dual_homed" {
+  command = plan
+
+  variables {
+    gatekeeper_egress_count  = 3
+    control_plane_image      = "123456789012.dkr.ecr.us-example-1.amazonaws.com/control-plane:example"
+    gatekeeper_ingress_image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-ingress:example"
+    gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
+  }
+
+  assert {
+    condition     = aws_ecs_service.gatekeeper_egress[0].desired_count == 1
+    error_message = "dual_homed must force the egress service to 1 task"
+  }
+}
+
+# A count of 0 is rejected by validation.
+run "console_count_zero_rejected" {
+  command = plan
+
+  variables {
+    console_count = 0
+  }
+
+  expect_failures = [var.console_count]
+}
+
+run "gatekeeper_egress_count_zero_rejected" {
+  command = plan
+
+  variables {
+    gatekeeper_egress_count = 0
+  }
+
+  expect_failures = [var.gatekeeper_egress_count]
+}

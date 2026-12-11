@@ -150,8 +150,23 @@ variable "model_catalog" {
 }
 
 variable "gatekeeper_egress_count" {
-  type    = number
-  default = 1
+  type        = number
+  default     = 1
+  description = "How many gatekeeper-egress tasks run. Honored only when egress_mode is nat or none. With dual_homed the service is forced to 1 task, pinned to service[0] (the gatekeeper-egress host), whatever this is set to. Must be at least 1: 0 would leave the platform with no egress."
+  validation {
+    condition     = var.gatekeeper_egress_count >= 1
+    error_message = "gatekeeper_egress_count must be at least 1."
+  }
+}
+
+variable "console_count" {
+  type        = number
+  default     = 1
+  description = "How many console tasks run behind the load balancer. Raise only while FACTORY_CONSOLE_BEARER is off (the landing-zone default): with it on, console sessions live in task memory and the target group has no stickiness, so sign-in breaks across tasks. Must be at least 1."
+  validation {
+    condition     = var.console_count >= 1
+    error_message = "console_count must be at least 1."
+  }
 }
 
 variable "oidc_issuer" {

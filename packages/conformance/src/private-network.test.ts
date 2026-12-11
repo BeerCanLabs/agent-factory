@@ -199,3 +199,45 @@ describe('landing-zone mock-provider tests run in CI and in the conformance scri
     assert.match(sh, /! (?:command -v|type -P) terraform[^\n]*\n(?:[^\n]*\n)?[^\n]*exit 1/, 'a missing terraform must exit non-zero');
   });
 });
+
+describe('service counts: console scales, capped services stay at 1 (S6)', () => {
+  const variable = (name: string) => lz('variables.tf').match(new RegExp(`variable "${name}" \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '';
+  const service = (svc: string) => lz('ecs.tf').slice(lz('ecs.tf').indexOf(`resource "aws_ecs_service" "${svc}"`)).split(/\nresource /)[0];
+
+  it('console_count is the only console count: one variable, default 1, validated >= 1', () => {
+    assert.equal((lz('variables.tf').match(/variable "console_count"/g) || []).length, 1);
+    const v = variable('console_count');
+    assert.match(v, /type\s*=\s*number/);
+    assert.match(v, /default\s*=\s*1\b/);
+    assert.match(v, /validation \{\s*condition\s*=\s*var\.console_count >= 1/);
+    assert.match(v, /error_message\s*=\s*"console_count must be at least 1\."/);
+  });
+  it('the console service desired_count is console_count', () => {
+    assert.match(service('console'), /desired_count\s*=\s*var\.console_count\b/);
+  });
+  it('the landing zone never sets FACTORY_CONSOLE_BEARER, the state that makes console_count > 1 unsafe', () => {
+    assert.doesNotMatch(lz('ecs.tf'), /FACTORY_CONSOLE_BEARER/);
+  });
+  it('gatekeeper_egress_count defaults to 1 and is validated >= 1; its description names the dual_homed force', () => {
+    const v = variable('gatekeeper_egress_count');
+    assert.match(v, /default\s*=\s*1\b/);
+    assert.match(v, /validation \{\s*condition\s*=\s*var\.gatekeeper_egress_count >= 1/);
+    assert.match(v, /error_message\s*=\s*"gatekeeper_egress_count must be at least 1\."/);
+    assert.match(v, /description\s*=\s*"[^"]*dual_homed[^"]*forced to 1/);
+  });
+  it('gatekeeper-egress desired_count is forced to 1 under dual_homed and otherwise follows gatekeeper_egress_count', () => {
+    assert.match(service('gatekeeper_egress'), /desired_count\s*=\s*var\.egress_mode == "dual_homed" \? 1 : var\.gatekeeper_egress_count/);
+  });
+  it('gatekeeper-ingress and garrison stay hardcoded at 1, with a cap reason comment and no count variable', () => {
+    for (const svc of ['gatekeeper_ingress', 'garrison']) {
+      const b = service(svc);
+      assert.match(b, /# Pinned to 1, not a variable\./, svc);
+      assert.match(b, /desired_count\s*=\s*1\b/, svc);
+      assert.doesNotMatch(lz('variables.tf'), new RegExp(`variable "${svc}_count"`), svc);
+    }
+  });
+  it('control plane stays at 1 and has no count variable', () => {
+    assert.match(service('control_plane'), /desired_count\s*=\s*1\b/);
+    assert.doesNotMatch(lz('variables.tf'), /variable "control_plane_count"/);
+  });
+});
