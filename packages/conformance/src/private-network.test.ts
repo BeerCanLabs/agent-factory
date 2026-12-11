@@ -16,7 +16,7 @@ describe('AWS landing zone private network', () => {
     // aws_route on it may point at an internet gateway.
     assert.doesNotMatch(net.match(/resource "aws_route_table" "service_private" \{[\s\S]*?\n\}/)?.[0] ?? 'x route {', /\broute\s*\{/);
     for (const m of lz('egress.tf').matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /gateway_id\s*=\s*aws_internet_gateway/);
-    assert.match(net, /resource "aws_route_table_association" "service" \{[^}]*aws_route_table\.service_private\.id/);
+    assert.match(net, /resource "aws_route_table_association" "service" \{[^}]*aws_route_table\.service_private\[var\.egress_mode == "nat" \? count\.index : 0\]\.id/);
     assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*\[\]/);
   });
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
@@ -41,7 +41,8 @@ describe('AWS landing zone private network', () => {
     }
     assert.match(net, /removed \{\s*from = aws_vpc_security_group_egress_rule\.service_out\s*lifecycle \{\s*destroy = false/);
     // Ordering: routes before the subnets switch tables, edge associations before the ALB moves, subnets before services roll.
-    assert.match(net, /resource "aws_route_table_association" "service" \{[\s\S]*?depends_on = \[aws_route\.service_default_nat, aws_route\.service_default_dual_homed/);
+    assert.match(net, /resource "aws_route_table_association" "service" \{[\s\S]*?depends_on = \[aws_route\.service_default_nat, aws_route\.service_default_dual_homed, aws_vpc_endpoint\.s3_services, aws_vpc_endpoint\.dynamodb\]/);
+    assert.doesNotMatch(net.match(/resource "aws_route_table_association" "service" \{[\s\S]*?\n\}/)?.[0] ?? '', /depends_on[^\n]*\[(count\.index|\d)\]/, 'whole-resource depends_on, no indexed reference');
     assert.match(alb, /resource "aws_lb" "factory" \{[\s\S]*?depends_on = \[aws_route_table_association\.edge\]/);
     for (const svc of ['control_plane', 'gatekeeper_egress', 'gatekeeper_ingress', 'garrison', 'console']) {
       const block = ecs.slice(ecs.indexOf(`resource "aws_ecs_service" "${svc}"`)).split(/\nresource /)[0];
@@ -118,14 +119,38 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const gw = ['Gate', 'way'].join('');
     assert.match(s3, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*\\[aws_route_table\\.agents\\.id\\]`));
     const s3svc = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3_services"')).split(/\nresource /)[0];
-    assert.match(s3svc, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*\\[aws_route_table\\.service_private\\.id\\]`));
+    assert.match(s3svc, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*aws_route_table\\.service_private\\[\\*\\]\\.id`));
+    const ddb = net.slice(net.indexOf('resource "aws_vpc_endpoint" "dynamodb"')).split(/\nresource /)[0];
+    assert.match(ddb, /route_table_ids\s*=\s*aws_route_table\.service_private\[\*\]\.id/);
     assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "vpc"/, 'the VPC (service and agent subnets) may reach the endpoints on 443');
   });
   it('no NAT gateway unless egress_mode is nat, and exactly one internet gateway (the edge subnets for the load balancer)', () => {
     const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');
     assert.equal((all.match(/resource "aws_internet_gateway"/g) || []).length, 1);
     const nat = lz('egress.tf').slice(lz('egress.tf').indexOf('resource "aws_nat_gateway" "egress"')).split(/\nresource /)[0];
-    assert.match(nat, /count\s*=\s*var\.egress_mode == "nat" \? 1 : 0/);
+    assert.match(nat, /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 0/);
+  });
+  it('nat mode is one table, EIP, NAT gateway and default route per AZ; the old table address moves to [0] (#1009)', () => {
+    const net = lz('network.tf');
+    const eg = lz('egress.tf');
+    const blk = (src: string, head: string) => src.slice(src.indexOf(head)).split(/\n(?:resource|check|moved) /)[0];
+    assert.match(net, /moved \{\s*from = aws_route_table\.service_private\s*to\s*= aws_route_table\.service_private\[0\]\s*\}/);
+    assert.match(blk(net, 'resource "aws_route_table" "service_private"'), /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 1/);
+    assert.match(blk(net, 'resource "aws_route_table" "service_private"'), /count\.index == 0 \? "\$\{local\.name\}-service-private" : "\$\{local\.name\}-service-private-\$\{count\.index\}"/);
+    assert.match(blk(eg, 'resource "aws_eip" "nat"'), /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 0/);
+    const natgw = blk(eg, 'resource "aws_nat_gateway" "egress"');
+    assert.match(natgw, /allocation_id\s*=\s*aws_eip\.nat\[count\.index\]\.id/);
+    assert.match(natgw, /subnet_id\s*=\s*aws_subnet\.edge\[count\.index\]\.id/);
+    const route = blk(eg, 'resource "aws_route" "service_default_nat"');
+    assert.match(route, /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 0/);
+    assert.match(route, /route_table_id\s*=\s*aws_route_table\.service_private\[count\.index\]\.id/);
+    assert.match(route, /nat_gateway_id\s*=\s*aws_nat_gateway\.egress\[count\.index\]\.id/);
+    assert.match(blk(eg, 'resource "aws_route" "service_default_dual_homed"'), /route_table_id\s*=\s*aws_route_table\.service_private\[0\]\.id/);
+  });
+  it('dual_homed with az_count > 2 only warns (non-blocking check) (#1009)', () => {
+    const chk = lz('egress.tf').match(/check "[^"]+" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(chk, /condition\s*=\s*!\(var\.egress_mode == "dual_homed" && var\.az_count > 2\)/);
+    assert.match(chk, /error_message/);
   });
   it('the landing zone owns the private repositories for every mirrored image, including the console and the OTel sidecar', () => {
     const s = lz('storage.tf');

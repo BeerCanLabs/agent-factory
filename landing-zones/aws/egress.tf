@@ -145,27 +145,35 @@ resource "aws_cloudwatch_metric_alarm" "egress_host_recover" {
 # The private service subnets' only default route (none when egress_mode = none).
 resource "aws_route" "service_default_dual_homed" {
   count                  = var.egress_mode == "dual_homed" ? 1 : 0
-  route_table_id         = aws_route_table.service_private.id
+  route_table_id         = aws_route_table.service_private[0].id
   destination_cidr_block = "0.0.0.0/0"
   network_interface_id   = aws_network_interface.egress_private[0].id
 }
 
+# nat mode: one EIP, NAT gateway and default route per AZ. NAT i lives in edge subnet i and serves service table i.
 resource "aws_eip" "nat" {
-  count  = var.egress_mode == "nat" ? 1 : 0
+  count  = var.egress_mode == "nat" ? var.az_count : 0
   domain = "vpc"
-  tags   = { Name = "${local.name}-nat" }
+  tags   = { Name = count.index == 0 ? "${local.name}-nat" : "${local.name}-nat-${count.index}" }
 }
 
 resource "aws_nat_gateway" "egress" {
-  count         = var.egress_mode == "nat" ? 1 : 0
-  allocation_id = aws_eip.nat[0].id
-  subnet_id     = aws_subnet.edge[0].id
-  tags          = { Name = "${local.name}-egress-nat" }
+  count         = var.egress_mode == "nat" ? var.az_count : 0
+  allocation_id = aws_eip.nat[count.index].id
+  subnet_id     = aws_subnet.edge[count.index].id
+  tags          = { Name = count.index == 0 ? "${local.name}-egress-nat" : "${local.name}-egress-nat-${count.index}" }
 }
 
 resource "aws_route" "service_default_nat" {
-  count                  = var.egress_mode == "nat" ? 1 : 0
-  route_table_id         = aws_route_table.service_private.id
+  count                  = var.egress_mode == "nat" ? var.az_count : 0
+  route_table_id         = aws_route_table.service_private[count.index].id
   destination_cidr_block = "0.0.0.0/0"
-  nat_gateway_id         = aws_nat_gateway.egress[0].id
+  nat_gateway_id         = aws_nat_gateway.egress[count.index].id
+}
+
+check "dual_homed_single_egress_host" {
+  assert {
+    condition     = !(var.egress_mode == "dual_homed" && var.az_count > 2)
+    error_message = "egress_mode = dual_homed with az_count > 2: the egress host stays in AZ 0, so the other AZs reach the internet cross-AZ through it (single point of failure plus cross-AZ data transfer). Use egress_mode = nat for per-AZ egress."
+  }
 }
