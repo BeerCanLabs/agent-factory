@@ -58,8 +58,7 @@ export type AgentRecord = {
     | 'RETIRED_PENDING_PURGE'
     | 'PURGED'
     | 'IDLE'
-    | 'TRAINING'
-    | 'OUT_OF_BUDGET';
+    | 'TRAINING';
   category?: AgentCategory;
   isBuiltin?: boolean;
   /**

@@ -22,7 +22,7 @@ import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
-import { FACTORY_SYSTEM_SERVICES, visibleAgents } from '../components/fleet-model.js';
+import { FACTORY_SYSTEM_SERVICES, PLACEMENT_STATE_LABELS, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import {
   budgetFormFromPolicy,
@@ -266,7 +266,21 @@ export const FleetView: React.FC<FleetViewProps> = ({
     }
   };
 
-  const getStateBadge = (state: AgentState) => {
+  const getStateBadge = (agent: AgentRecord) => {
+    // Out of budget outranks every stored state, ERROR included: the factory refuses its wakes until the budget is raised.
+    if (isOutOfBudget(agent)) {
+      return (
+        <span
+          data-budget-badge={agent.id}
+          title={`${PLACEMENT_STATE_LABELS.out_of_budget}. Wakes are refused until the budget is raised. Stored state: ${agent.state}.`}
+          className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800"
+        >
+          <DollarSign className="w-3 h-3 mr-1 text-red-600 dark:text-red-400" />
+          OUT OF BUDGET
+        </span>
+      );
+    }
+    const state = agent.state;
     switch (state) {
       case 'RUNNING':
         return (
@@ -524,7 +538,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 <th className="py-3 px-4">Department</th>
                 <th className="py-3 px-4">State</th>
                 <th className="py-3 px-4">Active Model</th>
-                <th className="py-3 px-4">Spend (24h)</th>
+                <th className="py-3 px-4">Spend</th>
                 <th className="py-3 px-4">Persistence</th>
                 <th className="py-3 px-4 text-right">Quick Controls</th>
               </tr>
@@ -622,7 +636,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     </div>
                   </td>
                   <td className="py-3 px-4 text-slate-700 dark:text-slate-300 font-medium">{agent.domain || 'Core'}</td>
-                  <td className="py-3 px-4">{getStateBadge(agent.state)}</td>
+                  <td className="py-3 px-4">{getStateBadge(agent)}</td>
                   <td className="py-3 px-4">
                     {(() => {
                       const cat = catalogModels.find((m) => m.name === agent.model);
@@ -649,7 +663,14 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     })()}
                   </td>
                   <td className="py-3 px-4">
-                    <div className="font-semibold text-slate-800 dark:text-slate-200">${(agent.currentSpendUsd || 0).toFixed(2)}</div>
+                    {(() => {
+                      const spend = rowSpend(agent);
+                      return (
+                        <div className={`font-semibold ${isOutOfBudget(agent) ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-slate-200'}`}>
+                          ${spend.usd.toFixed(2)} <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{spend.period}</span>
+                        </div>
+                      );
+                    })()}
                     <div className="text-[10px] text-slate-500 dark:text-slate-400">
                       cap: {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
                         ? 'Exempt'
@@ -719,7 +740,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </button>
                       )}
 
-                      {(agent.state === 'ERROR' || agent.state === 'OUT_OF_BUDGET' || agent.state === 'WORKING' || agent.state === 'RUNNING') && (
+                      {(agent.state === 'ERROR' || agent.state === 'WORKING' || agent.state === 'RUNNING') && (
                         <button
                           onClick={() => handleReset(agent)}
                           disabled={!permissions.canReset}

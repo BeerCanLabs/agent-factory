@@ -20,17 +20,17 @@ export function topologyOf(): Topology {
 }
 
 /**
- * Registry state (and the live run's state, when there is one) to the six topology states. A blocked run says why the agent
- * is not working before the stored state does. States the table does not name (drafts, deploys, pauses, retired agents)
- * rest in a bunk, and TRAINING counts as working.
+ * Registry state (and the live run's state, when there is one) to the six topology states. Budget comes first: an agent
+ * whose budget is used up (`budgetExhausted`, the computed standing) or whose live run was stopped for budget stands at
+ * the Treasury whatever its stored state says, because a wake would be refused until the budget is raised. Then a
+ * blocked run says why the agent is not working before the stored state does. States the table does not name (drafts,
+ * deploys, pauses, retired agents) rest in a bunk, and TRAINING counts as working.
  */
-export function topologyStateOf(agentState: string | undefined, runState?: string): TopologyState {
-  if (runState === 'BLOCKED_BUDGET_EXCEEDED') return 'out_of_budget';
+export function topologyStateOf(agentState: string | undefined, runState?: string, budgetExhausted = false): TopologyState {
+  if (budgetExhausted || runState === 'BLOCKED_BUDGET_EXCEEDED') return 'out_of_budget';
   if (runState === 'BLOCKED_UNHEALTHY') return 'unhealthy';
   if (runState === 'BLOCKED_FOR_HUMAN') return 'hold';
   switch (agentState) {
-    case 'OUT_OF_BUDGET':
-      return 'out_of_budget';
     case 'ERROR':
     case 'ISOLATED':
       return 'unhealthy';
@@ -48,6 +48,6 @@ export function topologyStateOf(agentState: string | undefined, runState?: strin
 }
 
 /** The placement of one agent. */
-export function placementOfAgent(agentId: string, agentState: string | undefined, runState?: string): Placement {
-  return placementFor(TOPOLOGY, agentId, topologyStateOf(agentState, runState));
+export function placementOfAgent(agentId: string, agentState: string | undefined, runState?: string, budgetExhausted = false): Placement {
+  return placementFor(TOPOLOGY, agentId, topologyStateOf(agentState, runState, budgetExhausted));
 }

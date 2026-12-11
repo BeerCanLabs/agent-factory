@@ -1,5 +1,5 @@
 // Which agents the console lists. Pure so a test can pin it.
-import type { AgentRecord } from '../api/types.js';
+import type { AgentRecord, PlacementState } from '../api/types.js';
 
 /**
  * The factory's own services that used to be registered as agents (#GAP-114). They are not agents: there is no
@@ -19,3 +19,58 @@ export function isFixtureAgent(agent: Pick<AgentRecord, 'fixture'>): boolean {
 export function visibleAgents(agents: AgentRecord[], showFixtures: boolean): AgentRecord[] {
   return showFixtures ? agents : agents.filter((a) => !isFixtureAgent(a));
 }
+
+/** Plain words for every Overworld placement state (a conformance test checks none is missing). */
+export const PLACEMENT_STATE_LABELS: Record<PlacementState, string> = {
+  sleeping: 'Asleep in the Barracks',
+  idle: 'Idle in the Barracks',
+  working: 'Working in the Factory',
+  hold: 'Waiting on a person',
+  out_of_budget: 'At the Treasury: out of budget',
+  unhealthy: 'In the Infirmary',
+};
+
+type BudgetView = Pick<AgentRecord, 'budget' | 'placement'>;
+
+/**
+ * Out of budget: the factory's computed standing says a wake is refused. It outranks every stored state (ERROR included),
+ * because the agent cannot do anything until its budget is raised.
+ */
+export function isOutOfBudget(agent: BudgetView): boolean {
+  return agent.budget?.standing === 'exhausted' || agent.placement?.state === 'out_of_budget';
+}
+
+type SpendView = Pick<AgentRecord, 'currentSpendUsd' | 'currentSpendMonthlyUsd' | 'spendLimitMonthlyUsd'>;
+
+/** The spend a row shows: month to date when the agent has a monthly cap, else the past 24 hours. */
+export function rowSpend(agent: SpendView): { usd: number; period: 'month to date' | 'past 24h' } {
+  const monthly = Number.isFinite(agent.spendLimitMonthlyUsd) && (agent.spendLimitMonthlyUsd ?? 0) > 0;
+  return monthly
+    ? { usd: agent.currentSpendMonthlyUsd ?? 0, period: 'month to date' }
+    : { usd: agent.currentSpendUsd ?? 0, period: 'past 24h' };
+}
+
+const WINDOW_WORDS: Record<string, string> = { perMonth: 'monthly', perDay: 'daily', perRun: 'per-run' };
+
+/** The detail an out-of-budget agent's banner shows; undefined when the agent is not out of budget. */
+export function outOfBudgetDetail(agent: BudgetView): string | undefined {
+  if (!isOutOfBudget(agent)) return undefined;
+  const b = agent.budget;
+  const used =
+    b && b.limitUsd !== null && b.window && b.window !== 'blocked'
+      ? `It has spent $${b.spentUsd.toFixed(2)} of its $${b.limitUsd.toFixed(2)} ${WINDOW_WORDS[b.window]} budget. `
+      : b?.window === 'blocked'
+        ? 'Its current run was stopped for budget. '
+        : '';
+  return `${used}New wakes and messages are refused until the budget is raised.`;
+}
+
+/**
+ * A FinOps headroom cell is exhausted when the factory says the agent is out of budget, or when the period's spend has
+ * reached its limit (an older factory that sends no standing).
+ */
+export function headroomExhausted(agent: BudgetView, limitUsd: number, spendUsd: number): boolean {
+  return isOutOfBudget(agent) || (limitUsd > 0 && spendUsd >= limitUsd);
+}
+
+export const EXHAUSTED_HEADROOM_LABEL = 'exhausted, wakes refused';

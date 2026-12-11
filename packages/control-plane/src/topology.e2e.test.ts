@@ -9,7 +9,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { createFactoryServer, type FactoryState } from './app.js';
+import { agentBudgetStanding, createFactoryServer, type FactoryState } from './app.js';
 import { topologyOf, topologyStateOf } from './topology.js';
 
 const VIEWER = 'topology-viewer-token';
@@ -25,17 +25,18 @@ const agent = (id: string, state: string) => [id, { id, name: id, repo: `https:/
 describe('topology and placement (#638)', { concurrency: false }, () => {
   let server: http.Server;
   let port = 0;
+  let state: FactoryState;
 
   before(async () => {
-    const state = {
+    state = {
       agents: new Map([
         agent('higgins', 'SLEEPING'),
         agent('rosie', 'IDLE'),
-        agent('donna', 'OUT_OF_BUDGET'),
+        agent('donna', 'ERROR'),
         agent('geordi', 'ERROR'),
         agent('nick', 'BLOCKED_FOR_HUMAN'),
         agent('skippy', 'WORKING'),
-        agent('finley', 'OUT_OF_BUDGET'),
+        agent('finley', 'SLEEPING'),
       ]),
       ledger: new MemoryLedger(),
       policies: new PolicyStore(),
@@ -49,6 +50,12 @@ describe('topology and placement (#638)', { concurrency: false }, () => {
       version: '0.1.0',
       auth: bearerAuth([{ name: 'viewer', token: VIEWER, roles: ['viewer'] }]),
     } as unknown as FactoryState;
+    // Out of budget is computed, never stored: Donna (stored ERROR) and Finley (stored SLEEPING) have used up their caps.
+    state.policies.set('donna', { routes: [], budgetUsd: { perMonth: 30 } });
+    state.spend.add('donna', 'prior-run', 31, new Date().toISOString());
+    state.policies.set('finley', { routes: [], budgetUsd: { perDay: 1, perMonth: 50 } });
+    state.spend.add('finley', 'prior-run', 2, new Date().toISOString());
+    state.policies.set('geordi', { routes: [], budgetUsd: { perMonth: 30 } });
     server = createFactoryServer(state);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const addr = server.address();
@@ -105,6 +112,34 @@ describe('topology and placement (#638)', { concurrency: false }, () => {
     assert.equal(byId.finley.placement.indicator, '$!');
   });
 
+  it('agent records carry a computed budget standing: the used-up window, its spend and its limit', async () => {
+    const res = await call(port, '/api/v1/agents', VIEWER);
+    const byId = Object.fromEntries(res.body.map((a: { id: string }) => [a.id, a]));
+    assert.deepEqual(byId.donna.budget, { standing: 'exhausted', window: 'perMonth', spentUsd: 31, limitUsd: 30 });
+    assert.deepEqual(byId.finley.budget, { standing: 'exhausted', window: 'perDay', spentUsd: 2, limitUsd: 1 });
+    assert.deepEqual(byId.geordi.budget, { standing: 'ok', window: null, spentUsd: 0, limitUsd: 30 });
+    assert.deepEqual(byId.higgins.budget, { standing: 'ok', window: null, spentUsd: 0, limitUsd: null });
+    assert.equal(byId.donna.state, 'ERROR', 'the stored state is left alone; no new state is stored');
+  });
+
+  it('an exhausted budget outranks ERROR: Donna stands at the Treasury, Geordi (ERROR, in budget) at the Infirmary', async () => {
+    const res = await call(port, '/api/v1/agents', VIEWER);
+    const byId = Object.fromEntries(res.body.map((a: { id: string }) => [a.id, a]));
+    assert.deepEqual(byId.donna.placement, { state: 'out_of_budget', building: 'treasury', presence: 'roaming', indicator: '$!' });
+    assert.equal(byId.geordi.placement.state, 'unhealthy');
+  });
+
+  it('a built-in factory actor is exempt from budget', () => {
+    const standing = agentBudgetStanding(state, { id: 'factory-manager', name: 'Factory Manager', isBuiltin: true, state: 'SLEEPING' } as any);
+    assert.deepEqual(standing, { standing: 'exempt', window: null, spentUsd: 0, limitUsd: null });
+  });
+
+  it('a live run stopped for budget reports the blocked window', () => {
+    const standing = agentBudgetStanding(state, state.agents.get('geordi')!, { state: 'BLOCKED_BUDGET_EXCEEDED' });
+    assert.equal(standing.standing, 'exhausted');
+    assert.equal(standing.window, 'blocked');
+  });
+
   it('maps registry and run states to the six topology states', () => {
     assert.equal(topologyStateOf('SLEEPING'), 'sleeping');
     assert.equal(topologyStateOf('PAUSED'), 'sleeping');
@@ -114,6 +149,18 @@ describe('topology and placement (#638)', { concurrency: false }, () => {
     assert.equal(topologyStateOf('RUNNING', 'BLOCKED_UNHEALTHY'), 'unhealthy');
     assert.equal(topologyStateOf('RUNNING', 'BLOCKED_FOR_HUMAN'), 'hold');
     assert.equal(topologyStateOf('ISOLATED'), 'unhealthy');
+    assert.equal(topologyStateOf('ERROR', undefined, true), 'out_of_budget');
+    assert.equal(topologyStateOf('RUNNING', 'BLOCKED_FOR_HUMAN', true), 'out_of_budget');
+    assert.equal(topologyStateOf('SLEEPING', undefined, false), 'sleeping');
+  });
+
+  it('raising the budget clears it on the next read, with nothing stored to reset', async () => {
+    state.policies.set('donna', { routes: [], budgetUsd: { perMonth: 100 } });
+    const res = await call(port, '/api/v1/agents', VIEWER);
+    const donna = res.body.find((a: { id: string }) => a.id === 'donna');
+    assert.equal(donna.budget.standing, 'ok');
+    assert.equal(donna.placement.building, 'infirmary', 'back to what her stored ERROR says');
+    state.policies.set('donna', { routes: [], budgetUsd: { perMonth: 30 } });
   });
 
   it('topologyOf() returns a fresh validated copy so caller mutations do not leak', () => {

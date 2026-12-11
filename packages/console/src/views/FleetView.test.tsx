@@ -32,7 +32,6 @@ describe('#492 fleet quarantine control', () => {
       'TRAINING',
       'BLOCKED_FOR_HUMAN',
       'ERROR',
-      'OUT_OF_BUDGET',
       'RETIRED_PENDING_PURGE',
       'PURGED',
     ];
@@ -109,5 +108,32 @@ describe('test fixtures in the fleet', () => {
   it('no longer lists doctor or coach', () => {
     const html = renderToStaticMarkup(<FleetView agents={[real]} onSelectAgent={() => {}} onRefresh={() => {}} />);
     assert.ok(!/Doctor|Coach/.test(html));
+  });
+});
+
+describe('out of budget on the Fleet view', () => {
+  const flow: AgentRecord = {
+    ...agent('ERROR', 'flow'),
+    spendLimitMonthlyUsd: 30,
+    currentSpendUsd: 0,
+    currentSpendMonthlyUsd: 30.41,
+    budget: { standing: 'exhausted', window: 'perMonth', spentUsd: 30.41, limitUsd: 30 },
+    placement: { state: 'out_of_budget', building: 'treasury', presence: 'roaming', indicator: '$!' },
+  };
+  it('an exhausted agent shows the Out of budget badge, which outranks its stored ERROR', () => {
+    const html = view([flow]);
+    assert.match(html, /data-budget-badge="flow"/);
+    assert.match(html, /OUT OF BUDGET/);
+    assert.doesNotMatch(html, />ERROR</);
+  });
+  it('the spend column shows month-to-date spend against a monthly cap', () => {
+    const html = view([flow]);
+    assert.match(html, /\$30\.41/);
+    assert.match(html, /month to date/);
+  });
+  it('an agent in good standing keeps its state badge', () => {
+    const html = view([{ ...agent('ERROR', 'geordi'), budget: { standing: 'ok', window: null, spentUsd: 1, limitUsd: 30 } }]);
+    assert.doesNotMatch(html, /data-budget-badge/);
+    assert.match(html, />ERROR</);
   });
 });

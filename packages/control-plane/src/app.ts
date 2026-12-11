@@ -23,7 +23,7 @@ import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
 import { redactSecrets, payloadHash, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
-import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type Surface } from '@beercanlabs/factory-contract';
+import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
   AgentRecord,
   registryOf,
@@ -2226,6 +2226,31 @@ export function handoffRefusal(state: FactoryState, agent: AgentRecord): string 
   return standing.inGoodStanding ? undefined : standing.window;
 }
 
+/**
+ * The agent's budget standing for heads to show (console badge, Overworld Treasury). It asks the same Treasurer check a
+ * wake asks (`checkStanding` with the wake's limits: no `perRun`, since a wake has no run yet, and the agent's active
+ * model's $0 exemption), so `exhausted` here means a wake is refused with 402 right now. Computed on every read, never
+ * stored. A live run already stopped for budget reports `blocked`, as the egress does.
+ */
+export function agentBudgetStanding(state: FactoryState, agent: AgentRecord, liveRun?: { state: string; model?: string }): BudgetStanding {
+  const spend = state.spend.get(agent.id, undefined);
+  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
+  if (isBuiltin) return { standing: 'exempt', window: null, spentUsd: round4(spend.month), limitUsd: null };
+  const limits = effectiveAgentBudgetUsd(state, agent, false);
+  // The window shown: the one used up, else the monthly limit when there is one, else the daily one.
+  const shown = (window?: 'perDay' | 'perMonth') => {
+    const w = window ?? (limits?.perMonth === undefined && limits?.perDay !== undefined ? 'perDay' : 'perMonth');
+    const limit = w === 'perDay' ? limits?.perDay : limits?.perMonth;
+    return { spentUsd: round4(w === 'perDay' ? spend.day : spend.month), limitUsd: limit === undefined ? null : Number(limit.toFixed(2)) };
+  };
+  if (liveRun?.state === 'BLOCKED_BUDGET_EXCEEDED') return { standing: 'exhausted', window: 'blocked', ...shown() };
+  const standing = checkStanding({ limits, spend, selectedModelIsZeroPrice: isActiveAgentModelZeroPrice(state, agent.id, liveRun?.model) });
+  if (standing.inGoodStanding) return { standing: 'ok', window: null, ...shown() };
+  return { standing: 'exhausted', window: standing.window, ...shown(standing.window === 'perRun' ? undefined : standing.window) };
+}
+
+const round4 = (n: number) => Number(n.toFixed(4));
+
 export function enrichAgent(state: FactoryState, a: AgentRecord) {
   const { accountableLead: _storedLead, ...baseAgent } = a;
   const kind = effectiveAgentKind(a);
@@ -2236,6 +2261,7 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
   const activeR = activeRun(state, a.id);
   const isBuiltin = Boolean(a.isBuiltin || a.category === 'builtin' || SYSTEM_SERVICE_IDS.has(a.id));
   const category: AgentCategory = isBuiltin ? 'builtin' : (a.category ?? 'user');
+  const budget = agentBudgetStanding(state, a, activeR);
   return {
     ...baseAgent,
     kind,
@@ -2258,8 +2284,10 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     mindPrefix: a.memoryPrefix ? `s3://beercanlabs-minds/${a.memoryPrefix}/` : `s3://beercanlabs-minds/${a.id}/`,
     sqliteSizeKb: (a as any).sqliteSizeKb ?? 0,
     model: pol?.currentModel !== undefined ? pol.currentModel : ((a as any).model ?? null),
+    /** Computed budget standing (never stored): `exhausted` means a wake is refused with 402 until the budget is raised. */
+    budget,
     /** #638: where this agent is in the Overworld, computed once here so heads render it and keep no rule table of their own. */
-    placement: placementOfAgent(a.id, a.state, activeR?.state),
+    placement: placementOfAgent(a.id, a.state, activeR?.state, budget.standing === 'exhausted'),
   };
 }
 

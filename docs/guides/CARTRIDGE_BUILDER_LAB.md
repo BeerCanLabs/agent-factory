@@ -187,8 +187,6 @@ stateDiagram-v2
         IDLE --> SLEEPING: Warm Window Expired
         WORKING --> TRAINING: Benchmark / Gym Invocation
         TRAINING --> SLEEPING: Simulation Completed
-        WORKING --> OUT_OF_BUDGET: Circuit Breaker Tripped
-        OUT_OF_BUDGET --> SLEEPING: Budget Overridden
     }
     
     SLEEPING --> RETIRED_PENDING_PURGE: Stage 1 Soft-Retire (Scream Test)
@@ -196,6 +194,12 @@ stateDiagram-v2
     RETIRED_PENDING_PURGE --> PURGED: Stage 2 Permanent Purge (Holding Expired)
     PURGED --> [*]
 ```
+
+Running out of budget is not a lifecycle state. The control plane computes each agent's budget standing on every read
+(`budget.standing` on the agent record: `ok`, `exhausted` or `exempt`) with the same check a wake uses. While it is
+`exhausted`, wakes are refused with 402 `budget_exceeded`, the agent's `placement.state` is `out_of_budget` (it stands at
+the Treasury whatever its stored state is), and the console shows an **Out of budget** badge. Raising the budget clears it
+on the next read.
 
 ### Lifecycle API Reference:
 
@@ -220,6 +224,6 @@ Garrison does not give agents their own permanent hex tiles. Instead, **your age
 | **`SLEEPING`** | **The Barracks** | `Zzz` floating animated particles above roof | Table view of sleeping fleet with `[Wake]` button |
 | **`IDLE`** | **The Yard** | Avatar standing outside with bored icon | Quick-command / dispatch inspector |
 | **`TRAINING`** | **The Gym** | Avatar in sparring / obstacle ring | Accuracy & cost benchmark scorecards |
-| **`OUT_OF_BUDGET`** | **The Bank** | In line outside bank with broke icon (`💸❌`) | FinOps override & limit inspector |
+| **Out of budget** (`budget.standing: exhausted`, placement `out_of_budget`) | **The Bank** | In line outside bank with broke icon (`💸❌`) | FinOps override & limit inspector |
 | **`WORKING`** | **The Factory** | Active machinery & working animation | Live run duration, goal, and tool stream |
 | **`RETIRED_PENDING_PURGE`** | **The Cemetery** | Tombstone with countdown banner (no avatar) | Purge countdown table with `[Reinstate]` button |

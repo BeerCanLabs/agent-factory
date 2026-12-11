@@ -83,6 +83,14 @@ describe('console mirrors control-plane contracts', () => {
     assert.ok(cp.size > 5, 'could not read control-plane states');
     assert.deepEqual([...cp].filter((s) => !console_.has(s)), []);
   });
+  it('the console covers every placement state the contract names (Overworld topology)', () => {
+    const contract = new Set([...(read('packages/contract/src/topology.ts').match(/TOPOLOGY_STATES = \[[^\]]*\]/)?.[0] ?? '').matchAll(/'([a-z_]+)'/g)].map((m) => m[1]));
+    const union = new Set([...(read('packages/console/src/api/types.ts').match(/export type PlacementState =[\s\S]*?;/)?.[0] ?? '').matchAll(/'([a-z_]+)'/g)].map((m) => m[1]));
+    const labels = new Set([...(read('packages/console/src/components/fleet-model.ts').match(/PLACEMENT_STATE_LABELS[\s\S]*?\n\};/)?.[0] ?? '').matchAll(/^\s+([a-z_]+):/gm)].map((m) => m[1]));
+    assert.ok(contract.size >= 6, 'could not read the contract placement states');
+    assert.deepEqual([...contract].filter((s) => !union.has(s)), [], 'console PlacementState is missing a contract state');
+    assert.deepEqual([...contract].filter((s) => !labels.has(s)), [], 'console PLACEMENT_STATE_LABELS is missing a contract state');
+  });
 });
 
 describe('K1 no hard-coded credentials (GAP-045)', () => {
