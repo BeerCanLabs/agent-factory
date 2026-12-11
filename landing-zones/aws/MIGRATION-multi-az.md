@@ -27,12 +27,12 @@ The NAT gateway itself takes a few minutes to create. It does not affect traffic
 
 ## 3. Safe-cutover order
 
-Terraform builds the order from references and from `depends_on`. This is the order it applies on this branch, for the AZ 1 resources of a `nat` install at `az_count = 2`:
+This is the dependency order for the AZ 1 resources of a `nat` install at `az_count = 2`. Terraform orders the apply by references and `depends_on`. Steps 1 and 2 are independent and may run in parallel. The guarantee is that the association in step 5 waits for steps 1 to 4 through its `depends_on`:
 
 | Step | Resource (address) | What it does | Why it must come first |
 |---|---|---|---|
 | 1 | `aws_eip.nat[1]`, `aws_nat_gateway.egress[1]` | New EIP and NAT gateway in edge subnet 1 | The route in step 3 targets this NAT |
-| 2 | `aws_route_table.service_private[1]` | New service route table for AZ 1 | Needed for the route and the endpoint routes |
+| 2 | `aws_route_table.service_private[1]` | New service route table for AZ 1 | The route in step 3 and the endpoint routes in step 4 target this table |
 | 3 | `aws_route.service_default_nat[1]` | Default route `0.0.0.0/0` on table 1 to NAT 1 | Table 1 must have an egress route before any subnet uses it |
 | 4 | `aws_vpc_endpoint.s3_services`, `aws_vpc_endpoint.dynamodb` (updated) | Their `route_table_ids` now include table 1, so AWS adds the S3 and DynamoDB endpoint routes to it | Table 1 needs its endpoint routes before any subnet uses it |
 | 5 | `aws_route_table_association.service[1]` (updated) | The AZ 1 service subnet moves from table 0 to table 1 | Last. Its `depends_on` lists `aws_route.service_default_nat`, `aws_route.service_default_dual_homed`, `aws_vpc_endpoint.s3_services` and `aws_vpc_endpoint.dynamodb`, so Terraform waits for steps 1 to 4 |
