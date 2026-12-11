@@ -13,7 +13,11 @@ locals {
   # Opt-in extra front-door hosts routed like auth/api (same name and default as AWS); default empty.
   lb_hosts        = distinct(concat(local.core_hosts, var.extra_public_hostnames))
   console_enabled = local.lb_enabled && var.enable_console && var.console_image != "" && var.console_hostname != ""
-  cert_hosts      = compact(concat(local.lb_hosts, [local.console_enabled ? var.console_hostname : ""]))
+  # The certificate covers the console host whenever one is configured, even before its image is pinned: a cert's
+  # host list is immutable, and the old cert cannot be deleted while map entries reference it, so a host list that
+  # followed the image would block the apply that adds or removes the console.
+  console_host = local.lb_enabled && var.enable_console && var.console_hostname != "" ? var.console_hostname : ""
+  cert_hosts   = compact(concat(local.lb_hosts, [local.console_host]))
   # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10. In open mode one
   # rule admits every source ("*" matches IPv4 and IPv6).
   ingress_cidr_chunks = var.ingress_mode == "open" ? [["*"]] : chunklist(var.ingress_cidrs, 10)
@@ -152,18 +156,12 @@ resource "google_certificate_manager_dns_authorization" "front_door" {
   domain   = each.value
 }
 
-# The host list is immutable on a certificate, so a change (renaming an endpoint, adding the console) replaces it.
-# The map entries still reference the old one, so it can only be deleted after its replacement exists: the name
-# carries a hash of the hosts and the replacement is created first.
 resource "google_certificate_manager_certificate" "front_door" {
   count = local.lb_enabled ? 1 : 0
-  name  = "${local.name}-fd-cert-${substr(sha1(join(",", sort(local.cert_hosts))), 0, 8)}"
+  name  = "${local.name}-front-door-cert"
   managed {
     domains            = local.cert_hosts
     dns_authorizations = [for h in local.cert_hosts : google_certificate_manager_dns_authorization.front_door[h].id]
-  }
-  lifecycle {
-    create_before_destroy = true
   }
 }
 
