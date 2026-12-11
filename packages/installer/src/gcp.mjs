@@ -26,7 +26,7 @@ export function toProviderConfig(rec) {
     gcp: {
       project_id: g.project_id,
       region: g.region || 'us-central1',
-      zone_suffix: g.zone_suffix || 'a',
+      zone_suffix: g.zone_suffix || '',
       create_project: g.create_project === true,
       ...(g.billing_account ? { billing_account: g.billing_account } : {}),
       ...(g.project_name ? { project_name: g.project_name } : {}),

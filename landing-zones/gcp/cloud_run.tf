@@ -71,10 +71,7 @@ resource "google_cloud_run_v2_service" "control_plane" {
       }
 
       # --- Factory core config ---
-      env {
-        name  = "PORT"
-        value = "8088"
-      }
+      # PORT is reserved on Cloud Run: it sets PORT from ports.container_port, so the module never passes it.
       env {
         name  = "FACTORY_RUNTIME"
         value = "cloudrun"
@@ -379,10 +376,6 @@ resource "google_cloud_run_v2_service" "console" {
       }
 
       env {
-        name  = "PORT"
-        value = "8080"
-      }
-      env {
         name  = "FACTORY_INTERNAL_URL"
         value = google_cloud_run_v2_service.control_plane[0].uri
       }
@@ -449,10 +442,6 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
         }
       }
 
-      env {
-        name  = "PORT"
-        value = "8090"
-      }
       env {
         name  = "FACTORY_URL"
         value = local.images_ready ? google_cloud_run_v2_service.control_plane[0].uri : ""

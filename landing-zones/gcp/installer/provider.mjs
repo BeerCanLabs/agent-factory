@@ -106,7 +106,7 @@ export function toTfvars(cfg) {
   return {
     project_id: g.project_id,
     region: g.region ?? 'us-central1',
-    zone_suffix: g.zone_suffix ?? 'a',
+    zone_suffix: g.zone_suffix ?? '',
     environment: cfg.environment ?? 'dev',
     base_domain: cfg.base_domain,
     // Hostnames come only from the config store (installer proposes auth./api./factory.<base>; adopter may rename).
