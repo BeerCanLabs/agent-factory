@@ -25,18 +25,18 @@ locals {
         # Factory VPC traffic (callers on services/agents subnets) must return via nic1, not the edge NIC.
         ip route replace ${var.vpc_supernet} via ${local.gw_factory_gw} dev eth1 || true
         %{endif}
-        TOKEN=$(curl -sf -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token | sed -E 's/.*"access_token":"([^"]+)".*/\1/')
+        TOKEN=$(curl -sf -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token | sed -nE 's/.*"access_token":"([^"]+)".*/\1/p')
         umask 077
         : > /run/gw.env
         for s in FACTORY_GATEKEEPER_EGRESS_TOKEN FACTORY_RUN_TOKEN_KEY; do
-          v=$(curl -sf -H "Authorization: Bearer $TOKEN" "https://secretmanager.googleapis.com/v1/projects/${var.project_id}/secrets/${local.secrets_prefix}$s/versions/latest:access" | sed -E 's/.*"data": *"([^"]+)".*/\1/' | base64 -d)
+          v=$(curl -sf -H "Authorization: Bearer $TOKEN" "https://secretmanager.googleapis.com/v1/projects/${var.project_id}/secrets/${local.secrets_prefix}$s/versions/latest:access" | sed -nE 's/.*"data": *"([^"]+)".*/\1/p' | base64 -d)
           printf '%s=%s\n' "$s" "$v" >> /run/gw.env
         done
         HOME=/var/lib/factory docker-credential-gcr configure-docker --registries=${var.region}-docker.pkg.dev
         HOME=/var/lib/factory docker pull ${var.gatekeeper_egress_image}
         docker rm -f gatekeeper-egress 2>/dev/null || true
         HOME=/var/lib/factory exec docker run --name gatekeeper-egress --network host --env-file /run/gw.env \
-          -e PORT=8081 -e FACTORY_GCP_PROJECT=${var.project_id} -e FACTORY_GCP_REGION=${var.region} \
+          -e PORT=8081 -e FACTORY_URL=${local.control_plane_url} -e FACTORY_GCP_PROJECT=${var.project_id} -e FACTORY_GCP_REGION=${var.region} \
           -e FACTORY_SECRETS_GCP_PROJECT=${var.project_id} -e FACTORY_SECRETS_GCP_PREFIX=${local.secrets_prefix} \
           -e FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS=${join(",", var.provider_secret_names)} \
           -e FACTORY_GCP_BILLING_PROJECT=${var.gcp_billing_project} \
@@ -51,7 +51,7 @@ locals {
         After=network-online.target docker.service
         [Service]
         EnvironmentFile=/var/lib/factory/json.env
-        ExecStart=/var/lib/factory/start.sh
+        ExecStart=/bin/bash /var/lib/factory/start.sh
         Restart=always
         RestartSec=5
     - path: /var/lib/factory/json.env
@@ -60,7 +60,7 @@ locals {
         FACTORY_GATEKEEPER_EGRESS_ROUTES=${jsonencode(var.gatekeeper_egress_routes)}
         FACTORY_MODEL_CATALOG=${jsonencode(var.model_catalog)}
         FACTORY_DEFAULT_MODEL=${jsonencode(var.default_model)}
-        FACTORY_PRICES=${jsonencode(var.gatekeeper_egress_prices)}
+        FACTORY_PRICES=${jsonencode(var.gatekeeper_egress_prices == "" ? "{}" : var.gatekeeper_egress_prices)}
     runcmd:
     - systemctl daemon-reload
     - systemctl start gatekeeper-egress.service

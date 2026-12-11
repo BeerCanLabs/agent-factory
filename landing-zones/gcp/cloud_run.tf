@@ -395,6 +395,27 @@ resource "google_cloud_run_v2_service" "control_plane" {
           }
         }
       }
+      # The gatekeepers sign in to this control plane with these two installer-made keys. Registering their hashes at
+      # start (service-key-seed.ts) is what lets /api/v1/gatekeeper-egress/routes and the ingress's calls answer 200
+      # instead of 401. It is idempotent, so a fresh install and every upgrade run it; a revoked key stays revoked.
+      env {
+        name = "FACTORY_SEED_KEY_GATEKEEPER_EGRESS"
+        value_source {
+          secret_key_ref {
+            secret  = "${local.secrets_prefix}FACTORY_GATEKEEPER_EGRESS_TOKEN"
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "FACTORY_SEED_KEY_GATEKEEPER_INGRESS"
+        value_source {
+          secret_key_ref {
+            secret  = "${local.secrets_prefix}GATEKEEPER_INGRESS_OPERATOR_TOKEN"
+            version = "latest"
+          }
+        }
+      }
     }
   }
 
@@ -536,6 +557,12 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
         value = local.secrets_prefix
       }
 
+      # Marks the key format (fk_...) so the revision restarts once when an older install's key is re-issued in that
+      # format; Cloud Run reads a "latest" secret only when an instance starts.
+      env {
+        name  = "FACTORY_SERVICE_KEY_FORMAT"
+        value = "fk"
+      }
       env {
         name = "FACTORY_TOKEN"
         value_source {

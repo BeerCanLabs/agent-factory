@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error untyped ESM helper shipped with the GCP landing zone
@@ -120,10 +120,90 @@ describe('GCP installer provider: deployment record rules', () => {
     try { gcp.preflight({ ...base(), gcp: { project_id: 'acme-dev-proj', region: 'us-east1' } }); } finally { process.env.PATH = saved; }
     for (const s of gcp.GENERATED_SECRETS as string[]) {
       const v = readFileSync(join(out, `factory-dev-${s}`), 'utf8');
-      assert.match(v, /^[A-Za-z0-9_-]{43}$/, `${s} got a 32-byte base64url value`);
+      // The two gatekeeper service keys are machine keys the control plane registers, which need the fk_ shape.
+      if ((gcp.SERVICE_KEY_SECRETS as string[]).includes(s)) assert.match(v, /^fk_[A-Za-z0-9_-]{43}$/, `${s} got an fk_ machine key`);
+      else assert.match(v, /^[A-Za-z0-9_-]{43}$/, `${s} got a 32-byte base64url value`);
     }
     const created = readFileSync(join(out, 'created'), 'utf8').trim().split('\n');
     assert.ok(!created.includes('factory-dev-FACTORY_TOKEN'), 'an existing secret is not re-created, only given its missing version');
+  });
+  it('an upgrade re-issues a service key made before keys needed the fk_ shape, without reading the old value', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gcp-upgrade-'));
+    const bin = join(dir, 'bin'), out = join(dir, 'out');
+    mkdirSync(bin); mkdirSync(out);
+    // Every secret exists with an enabled version. Only GATEKEEPER_INGRESS_OPERATOR_TOKEN already has the label.
+    const gcloud = [
+      '#!/bin/sh',
+      `OUT=${out}`,
+      'echo "$*" >> "$OUT/calls"',
+      'case "$*" in',
+      '  "auth list"*) echo op@example.test;;',
+      '  "secrets describe"*"labels.key-format"*) case "$3" in *OPERATOR_TOKEN) echo fk;; esac;;',
+      '  "secrets describe"*|"storage buckets describe"*) exit 0;;',
+      '  "secrets versions list"*) echo versions/1;;',
+      '  "secrets versions add"*) cat > "$OUT/$4";;',
+      'esac',
+      'exit 0',
+    ].join('\n');
+    writeFileSync(join(bin, 'gcloud'), gcloud); chmodSync(join(bin, 'gcloud'), 0o755);
+    for (const b of ['terraform', 'crane']) { writeFileSync(join(bin, b), '#!/bin/sh\nexit 0\n'); chmodSync(join(bin, b), 0o755); }
+    const saved = process.env.PATH;
+    process.env.PATH = `${bin}:${saved}`;
+    try { gcp.preflight({ ...base(), gcp: { project_id: 'acme-dev-proj', region: 'us-east1' } }); } finally { process.env.PATH = saved; }
+    const v = readFileSync(join(out, 'factory-dev-FACTORY_GATEKEEPER_EGRESS_TOKEN'), 'utf8');
+    assert.match(v, /^fk_[A-Za-z0-9_-]{43}$/);
+    assert.ok(!existsSync(join(out, 'factory-dev-GATEKEEPER_INGRESS_OPERATOR_TOKEN')), 'a key already in the fk_ shape is left alone');
+    assert.ok(!existsSync(join(out, 'factory-dev-FACTORY_TOKEN')), 'other generated secrets are never replaced');
+    const calls = readFileSync(join(out, 'calls'), 'utf8');
+    assert.match(calls, /secrets update factory-dev-FACTORY_GATEKEEPER_EGRESS_TOKEN .*--update-labels=key-format=fk/);
+    assert.doesNotMatch(calls, /versions access|--data-file=\S+ .*access/, 'no secret value is read');
+  });
+  it('resets the egress VM only when a service key is newer than its last start', () => {
+    const run = (vmStart: string, keyCreated: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'gcp-roll-'));
+      const bin = join(dir, 'bin'), out = join(dir, 'out');
+      mkdirSync(bin); mkdirSync(out);
+      const gcloud = [
+        '#!/bin/sh',
+        `OUT=${out}`,
+        'case "$*" in',
+        `  "compute instances list"*) echo "factory-dev-gatekeeper-egress us-east1-b ${vmStart}";;`,
+        `  "secrets versions list"*) echo "${keyCreated}";;`,
+        '  "compute instances reset"*) echo "$*" > "$OUT/reset";;',
+        'esac',
+        'exit 0',
+      ].join('\n');
+      writeFileSync(join(bin, 'gcloud'), gcloud); chmodSync(join(bin, 'gcloud'), 0o755);
+      const saved = process.env.PATH;
+      process.env.PATH = `${bin}:${saved}`;
+      let r: unknown;
+      try { r = gcp.rollEgressIfStale({ ...base(), gcp: { project_id: 'acme-dev-proj', region: 'us-east1' } }); } finally { process.env.PATH = saved; }
+      return { r, reset: existsSync(join(out, 'reset')) ? readFileSync(join(out, 'reset'), 'utf8') : '' };
+    };
+    const stale = run('2026-12-11T10:00:00.000-07:00', '2026-12-11T18:00:00+00:00');
+    assert.equal(stale.r, 'factory-dev-gatekeeper-egress');
+    assert.match(stale.reset, /--zone=us-east1-b/);
+    const fresh = run('2026-12-11T12:00:00.000-07:00', '2026-12-11T18:00:00+00:00');
+    assert.equal(fresh.r, undefined);
+    assert.equal(fresh.reset, '');
+  });
+  it('the control plane seeds the gatekeepers\' keys from the very secrets they present (no 401 from a missing key)', () => {
+    const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    const egressTf = readFileSync(new URL('../../../landing-zones/gcp/egress.tf', import.meta.url), 'utf8');
+    const cp = tf.slice(tf.indexOf('resource "google_cloud_run_v2_service" "control_plane"'), tf.indexOf('resource "google_cloud_run_v2_service" "gatekeeper_ingress"'));
+    const ing = tf.slice(tf.indexOf('resource "google_cloud_run_v2_service" "gatekeeper_ingress"'));
+    const secretOf = (block: string, env: string) => new RegExp(`name = "${env}"\\s+value_source \\{\\s+secret_key_ref \\{\\s+secret\\s+= "\\$\\{local\\.secrets_prefix\\}([A-Z_]+)"`).exec(block)?.[1];
+    // Every key the control plane can seed (service-key-seed.ts) is wired to a secret.
+    const seedEnvs = [...readFileSync(new URL('../../control-plane/src/service-key-seed.ts', import.meta.url), 'utf8').matchAll(/env: '(FACTORY_SEED_KEY_[A-Z_]+)'/g)].map((m) => m[1]);
+    assert.deepEqual(seedEnvs.sort(), ['FACTORY_SEED_KEY_GATEKEEPER_EGRESS', 'FACTORY_SEED_KEY_GATEKEEPER_INGRESS']);
+    // Egress: the VM presents FACTORY_GATEKEEPER_EGRESS_TOKEN (egress.tf reads that secret at boot).
+    assert.equal(secretOf(cp, 'FACTORY_SEED_KEY_GATEKEEPER_EGRESS'), 'FACTORY_GATEKEEPER_EGRESS_TOKEN');
+    assert.match(egressTf, /for s in FACTORY_GATEKEEPER_EGRESS_TOKEN /);
+    // Ingress: it presents FACTORY_TOKEN, mounted from GATEKEEPER_INGRESS_OPERATOR_TOKEN.
+    assert.equal(secretOf(ing, 'FACTORY_TOKEN'), 'GATEKEEPER_INGRESS_OPERATOR_TOKEN');
+    assert.equal(secretOf(cp, 'FACTORY_SEED_KEY_GATEKEEPER_INGRESS'), 'GATEKEEPER_INGRESS_OPERATOR_TOKEN');
+    // Both secrets are the ones the installer issues in the fk_ shape.
+    assert.deepEqual([...(gcp.SERVICE_KEY_SECRETS as string[])].sort(), ['FACTORY_GATEKEEPER_EGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN']);
   });
   it('gatekeeper-ingress can read the secrets it mounts, and the cert host list does not follow the console image', () => {
     const run = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
