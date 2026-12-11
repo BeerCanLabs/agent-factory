@@ -26,7 +26,7 @@ export function toProviderConfig(rec) {
     gcp: {
       project_id: g.project_id,
       region: g.region || 'us-central1',
-      zone_suffix: g.zone_suffix || 'a',
+      zone_suffix: g.zone_suffix || '',
       create_project: g.create_project === true,
       ...(g.billing_account ? { billing_account: g.billing_account } : {}),
       ...(g.project_name ? { project_name: g.project_name } : {}),
@@ -44,7 +44,9 @@ export function toProviderConfig(rec) {
     ingress_cidrs: ingress.mode === 'open' ? [] : ingress.cidrs,
     admin_emails: id.admin_emails || [],
     ...bootstrapTfvars(rec),
-    oidc: { issuer: id.oidc_issuer || `https://${n.auth_hostname}`, audience: id.oidc_audience || '' },
+    // External OIDC is opt-in and needs both values (the control plane refuses to start with only one). A fresh
+    // install signs in through the factory's own auth host and the first-run setup code, same as AWS.
+    oidc: { issuer: id.oidc_issuer || '', audience: id.oidc_audience || '' },
     release: { version: rec.release?.version || 'mirror', images },
     secrets: rec.secrets || {},
   };

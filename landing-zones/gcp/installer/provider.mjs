@@ -56,6 +56,7 @@ export function validate(cfg) {
   try { deploymentId(cfg); } catch (e) { errs.push(e.message); }
   const g = cfg.gcp ?? {};
   if (cfg.cloud !== 'gcp') errs.push('cloud must be "gcp"');
+  if (Boolean(cfg.oidc?.issuer) !== Boolean(cfg.oidc?.audience)) errs.push('oidc.issuer and oidc.audience go together: set both for an external IdP, or neither');
   if (!/^[a-z][a-z0-9-]{4,28}[a-z0-9]$/.test(g.project_id ?? '')) errs.push('gcp.project_id must be a valid 6-30 char project id');
   if (g.create_project && !/^[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}$/.test(g.billing_account ?? '')) errs.push('gcp.billing_account is required to create a project');
   if (!cfg.base_domain || !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(cfg.base_domain)) errs.push('base_domain is required');
@@ -106,7 +107,7 @@ export function toTfvars(cfg) {
   return {
     project_id: g.project_id,
     region: g.region ?? 'us-central1',
-    zone_suffix: g.zone_suffix ?? 'a',
+    zone_suffix: g.zone_suffix ?? '',
     environment: cfg.environment ?? 'dev',
     base_domain: cfg.base_domain,
     // Hostnames come only from the config store (installer proposes auth./api./factory.<base>; adopter may rename).
@@ -125,7 +126,7 @@ export function toTfvars(cfg) {
     admin_emails: (cfg.admin_emails ?? []).join(','),
     bootstrap_token_sha256: cfg.bootstrap_token_sha256 ?? '',
     bootstrap_token_expires_at: cfg.bootstrap_token_expires_at ?? '',
-    oidc_issuer: cfg.oidc?.issuer ?? `https://auth.${cfg.base_domain}`,
+    oidc_issuer: cfg.oidc?.issuer ?? '',
     oidc_audience: cfg.oidc?.audience ?? '',
     control_plane_image: mirroredImage(cfg, 'control_plane'),
     gatekeeper_ingress_image: mirroredImage(cfg, 'gatekeeper_ingress'),
