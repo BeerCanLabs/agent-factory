@@ -216,7 +216,11 @@ describe('service counts: console scales, capped services stay at 1 (S6)', () =>
     assert.match(service('console'), /desired_count\s*=\s*var\.console_count\b/);
   });
   it('the landing zone never sets FACTORY_CONSOLE_BEARER, the state that makes console_count > 1 unsafe', () => {
-    assert.doesNotMatch(lz('ecs.tf'), /FACTORY_CONSOLE_BEARER/);
+    // Quoted form only: an env entry (name = "FACTORY_CONSOLE_BEARER") or any other quoted key. variables.tf mentions
+    // the name in unquoted prose, which is allowed.
+    const tf = files('landing-zones/aws', (rel) => /^landing-zones\/aws\/[^/]+\.tf$/.test(rel));
+    assert.ok(tf.length > 0, 'no landing-zones/aws/*.tf files found');
+    for (const f of tf) assert.doesNotMatch(read(f), /"FACTORY_CONSOLE_BEARER"/, f);
   });
   it('gatekeeper_egress_count defaults to 1 and is validated >= 1; its description names the dual_homed force', () => {
     const v = variable('gatekeeper_egress_count');

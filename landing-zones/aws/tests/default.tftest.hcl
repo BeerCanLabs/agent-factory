@@ -24,6 +24,14 @@ variables {
   api_hostname    = "api.example.com"
 }
 
+# The service subnet id is generated, so a plan leaves it unknown. Pin it so the dual_homed run can assert the egress
+# service's subnet list is exactly service[0].
+override_resource {
+  target          = aws_subnet.service[0]
+  override_during = plan
+  values          = { id = "subnet-svc-0" }
+}
+
 # Defaults: az_count 2, dual_homed, one service table at index 0, no NAT (no plan diff structure at defaults).
 run "defaults" {
   command = plan
@@ -116,6 +124,49 @@ run "egress_count_forced_to_one_under_dual_homed" {
   assert {
     condition     = aws_ecs_service.gatekeeper_egress[0].desired_count == 1
     error_message = "dual_homed must force the egress service to 1 task"
+  }
+  assert {
+    condition     = length(aws_ecs_service.gatekeeper_egress[0].network_configuration[0].subnets) == 1
+    error_message = "dual_homed must pin the egress service to a single subnet"
+  }
+  assert {
+    condition     = toset(aws_ecs_service.gatekeeper_egress[0].network_configuration[0].subnets) == toset([aws_subnet.service[0].id])
+    error_message = "dual_homed must pin the egress service to service[0] (the gatekeeper-egress host's subnet)"
+  }
+}
+
+# nat mode keeps the requested count: with defaults it is 1 task.
+run "nat_egress_count_defaults" {
+  command = plan
+
+  variables {
+    egress_mode              = "nat"
+    control_plane_image      = "123456789012.dkr.ecr.us-example-1.amazonaws.com/control-plane:example"
+    gatekeeper_ingress_image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-ingress:example"
+    gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
+  }
+
+  assert {
+    condition     = aws_ecs_service.gatekeeper_egress[0].desired_count == 1
+    error_message = "nat with the default gatekeeper_egress_count must plan 1 egress task"
+  }
+}
+
+# nat mode honors gatekeeper_egress_count: 3 plans 3 egress tasks.
+run "nat_egress_count_three" {
+  command = plan
+
+  variables {
+    egress_mode              = "nat"
+    gatekeeper_egress_count  = 3
+    control_plane_image      = "123456789012.dkr.ecr.us-example-1.amazonaws.com/control-plane:example"
+    gatekeeper_ingress_image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-ingress:example"
+    gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
+  }
+
+  assert {
+    condition     = aws_ecs_service.gatekeeper_egress[0].desired_count == 3
+    error_message = "nat must plan gatekeeper_egress_count (3) egress tasks"
   }
 }
 
