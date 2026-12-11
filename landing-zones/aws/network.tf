@@ -7,7 +7,7 @@
 #                             (ECR, S3 layers + mind, Secrets Manager, Logs). Only the S3 endpoint's policy is
 #                             locked to this account today; the interface endpoints allow any principal (GAP-264).
 resource "aws_vpc" "factory" {
-  cidr_block           = "10.42.0.0/16"
+  cidr_block           = var.vpc_cidr
   enable_dns_hostnames = true
   enable_dns_support   = true
   tags                 = { Name = local.name }

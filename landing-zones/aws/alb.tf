@@ -1,7 +1,7 @@
 # HTTPS only. Port 80 exists solely to redirect.
 resource "aws_lb" "factory" {
   name                       = local.name
-  internal                   = false
+  internal                   = var.alb_internal
   load_balancer_type         = "application"
   security_groups            = [aws_security_group.alb.id]
   subnets                    = aws_subnet.edge[*].id
@@ -131,6 +131,13 @@ resource "aws_lb_listener_rule" "front_door" {
       values = each.value
     }
   }
+}
+
+# Extra SNI certificates for deployments that serve several hostnames (one ACM cert per host).
+resource "aws_lb_listener_certificate" "extra" {
+  for_each        = toset(var.additional_certificate_arns)
+  listener_arn    = aws_lb_listener.https.arn
+  certificate_arn = each.value
 }
 
 resource "aws_lb_listener" "http_redirect" {
