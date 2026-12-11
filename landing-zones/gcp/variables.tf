@@ -308,7 +308,7 @@ variable "gatekeeper_egress_routes" {
 variable "gatekeeper_egress_prices" {
   description = "JSON price map for budget tracking."
   type        = string
-  default     = ""
+  default     = "{}"
 }
 
 variable "gcp_billing_project" {
