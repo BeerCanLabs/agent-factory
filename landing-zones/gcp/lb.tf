@@ -152,12 +152,18 @@ resource "google_certificate_manager_dns_authorization" "front_door" {
   domain   = each.value
 }
 
+# The host list is immutable on a certificate, so a change (renaming an endpoint, adding the console) replaces it.
+# The map entries still reference the old one, so it can only be deleted after its replacement exists: the name
+# carries a hash of the hosts and the replacement is created first.
 resource "google_certificate_manager_certificate" "front_door" {
   count = local.lb_enabled ? 1 : 0
-  name  = "${local.name}-front-door-cert"
+  name  = "${local.name}-fd-cert-${substr(sha1(join(",", sort(local.cert_hosts))), 0, 8)}"
   managed {
     domains            = local.cert_hosts
     dns_authorizations = [for h in local.cert_hosts : google_certificate_manager_dns_authorization.front_door[h].id]
+  }
+  lifecycle {
+    create_before_destroy = true
   }
 }
 

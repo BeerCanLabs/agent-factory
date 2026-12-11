@@ -221,6 +221,14 @@ resource "google_service_account" "gatekeeper_ingress" {
   display_name = "Factory gatekeeper-ingress"
 }
 
+# The two tokens gatekeeper-ingress mounts as env (cloud_run.tf). Without them Cloud Run refuses the revision.
+resource "google_secret_manager_secret_iam_member" "dm_runtime_secrets" {
+  for_each  = toset(["GATEKEEPER_INGRESS_TOKEN", "GATEKEEPER_INGRESS_OPERATOR_TOKEN"])
+  secret_id = "${local.secrets_prefix}${each.value}"
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.gatekeeper_ingress.email}"
+}
+
 resource "google_secret_manager_secret_iam_member" "dm_discord_token" {
   count     = var.discord_secret_name != "" ? 1 : 0
   secret_id = var.discord_secret_name
