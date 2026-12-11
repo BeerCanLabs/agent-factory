@@ -206,7 +206,7 @@ export function preflight(cfg) {
 
 /**
  * The egress VM reads its service key once, at boot (cloud-init), and Terraform updates a VM's metadata in place
- * without restarting it. So after a service key gets a newer version than the VM's last start, reset the VM: it
+ * without restarting it. So after a service key gets a newer version than the VM's last start, restart the VM: it
  * boots, reads the current key and presents it to the control plane. Idempotent; metadata only, no secret value is
  * read. Returns the VM name when it reset it. Run after apply.
  */
@@ -220,8 +220,10 @@ export function rollEgressIfStale(cfg) {
   const since = Date.parse(started);
   const newest = SERVICE_KEY_SECRETS.map((s) => run('gcloud', ['secrets', 'versions', 'list', `factory-${env}-${s}`, `--project=${p}`, '--limit=1', '--format=value(createTime)'], { capture: true, allowFail: true }).stdout.trim()).map((t) => Date.parse(t)).filter((t) => !Number.isNaN(t));
   if (!newest.length || !(Math.max(...newest) > since)) return undefined;
-  console.log(`Service key is newer than ${name}'s last start: resetting the VM so it reads it.`);
-  run('gcloud', ['compute', 'instances', 'reset', name, `--zone=${zone}`, `--project=${p}`]);
+  // Stop and start, not reset: a reset does not move lastStartTimestamp, so every later run would reset it again.
+  console.log(`Service key is newer than ${name}'s last start: restarting the VM so it reads it.`);
+  run('gcloud', ['compute', 'instances', 'stop', name, `--zone=${zone}`, `--project=${p}`]);
+  run('gcloud', ['compute', 'instances', 'start', name, `--zone=${zone}`, `--project=${p}`]);
   return name;
 }
 
