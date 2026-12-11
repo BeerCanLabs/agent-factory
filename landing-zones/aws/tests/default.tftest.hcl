@@ -59,7 +59,7 @@ run "agents_table_has_no_default_route_az3" {
   command = plan
 
   variables {
-    az_count   = 3
+    az_count    = 3
     egress_mode = "nat"
   }
 
