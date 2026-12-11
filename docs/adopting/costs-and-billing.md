@@ -22,7 +22,7 @@ Every model call is priced from **operations data**: USD per million input and o
 
 Where prices *do* appear:
 
-- The AWS landing zone’s default **factory model catalog** (Bedrock Converse) in `landing-zones/aws/variables.tf` (`model_catalog`):
+- An operator-supplied **factory model catalog** (Bedrock Converse) in `model_catalog` (the landing-zone default is empty; a new install starts with no models). Example prices for the open-weight Bedrock models:
 
   | Factory name | Bedrock model id | Standard (USD / million tokens) | `-flex` entry (USD / million tokens) |
   |---|---|---|---|
