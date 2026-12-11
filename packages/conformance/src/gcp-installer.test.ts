@@ -158,7 +158,7 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.match(calls, /secrets update factory-dev-FACTORY_GATEKEEPER_EGRESS_TOKEN .*--update-labels=key-format=fk/);
     assert.doesNotMatch(calls, /versions access|--data-file=\S+ .*access/, 'no secret value is read');
   });
-  it('resets the egress VM only when a service key is newer than its last start', () => {
+  it('restarts the egress VM only when a service key is newer than its last start', () => {
     const run = (vmStart: string, keyCreated: string) => {
       const dir = mkdtempSync(join(tmpdir(), 'gcp-roll-'));
       const bin = join(dir, 'bin'), out = join(dir, 'out');
@@ -169,7 +169,8 @@ describe('GCP installer provider: deployment record rules', () => {
         'case "$*" in',
         `  "compute instances list"*) echo "factory-dev-gatekeeper-egress us-east1-b ${vmStart}";;`,
         `  "secrets versions list"*) echo "${keyCreated}";;`,
-        '  "compute instances reset"*) echo "$*" > "$OUT/reset";;',
+        '  "compute instances stop"*) echo "$*" >> "$OUT/reset";;',
+        '  "compute instances start"*) echo "$*" >> "$OUT/reset";;',
         'esac',
         'exit 0',
       ].join('\n');
@@ -182,7 +183,7 @@ describe('GCP installer provider: deployment record rules', () => {
     };
     const stale = run('2026-12-11T10:00:00.000-07:00', '2026-12-11T18:00:00+00:00');
     assert.equal(stale.r, 'factory-dev-gatekeeper-egress');
-    assert.match(stale.reset, /--zone=us-east1-b/);
+    assert.match(stale.reset, /instances stop .*--zone=us-east1-b[\s\S]*instances start .*--zone=us-east1-b/);
     const fresh = run('2026-12-11T12:00:00.000-07:00', '2026-12-11T18:00:00+00:00');
     assert.equal(fresh.r, undefined);
     assert.equal(fresh.reset, '');

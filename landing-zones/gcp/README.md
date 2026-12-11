@@ -109,7 +109,7 @@ gatekeeper-egress-token               # gatekeeper-egress bearer token
 
 ### Gatekeeper service keys
 
-The installer creates `FACTORY_GATEKEEPER_EGRESS_TOKEN` and `GATEKEEPER_INGRESS_OPERATOR_TOKEN` as machine keys (`fk_` plus 43 characters). The control plane registers their SHA-256 at start (`FACTORY_SEED_KEY_GATEKEEPER_EGRESS` / `_INGRESS`, same secrets), which is what lets the egress VM and gatekeeper-ingress sign in. A key from an earlier install (no `key-format=fk` label) is re-issued by the next `install` or `upgrade` with a new secret version (the old value is never read), and the egress VM, which reads its key once at boot, is reset after the apply when the key is newer than its last start.
+The installer creates `FACTORY_GATEKEEPER_EGRESS_TOKEN` and `GATEKEEPER_INGRESS_OPERATOR_TOKEN` as machine keys (`fk_` plus 43 characters). The control plane registers their SHA-256 at start (`FACTORY_SEED_KEY_GATEKEEPER_EGRESS` / `_INGRESS`, same secrets), which is what lets the egress VM and gatekeeper-ingress sign in. A key from an earlier install (no `key-format=fk` label) is re-issued by the next `install` or `upgrade` with a new secret version (the old value is never read), and the egress VM, which reads its key once at boot, is restarted (stop and start) after the apply when the key is newer than its last start.
 
 ## Zero-Trust Network Perimeter & Egress Architecture
 
