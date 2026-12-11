@@ -1,3 +1,4 @@
+# Requires Terraform >= 1.11 (override_during in override_data/override_resource blocks); CI pins setup-terraform to 1.12.x.
 # Plan-only tests with mocked providers: no credentials, no network, no live AWS. Values are example values only.
 # Run: terraform init -backend=false && terraform test (scripts/conformance.sh and CI do this).
 mock_provider "aws" {

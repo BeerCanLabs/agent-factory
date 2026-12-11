@@ -178,9 +178,9 @@ describe('egress_mode none is always flagged (CI)', () => {
 });
 
 describe('landing-zone mock-provider tests run in CI and in the conformance script (#1009)', () => {
-  it('ci.yml installs Terraform 1.10.x with setup-terraform and runs init -backend=false then terraform test in landing-zones/aws', () => {
+  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs init -backend=false then terraform test in landing-zones/aws', () => {
     const ci = read('.github/workflows/ci.yml');
-    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@v3[\s\S]{0,120}?terraform_version:\s*['"]?1\.10\.x/);
+    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@v3[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
     assert.match(ci, /terraform -chdir=landing-zones\/aws init -backend=false\b/);
     assert.match(ci, /terraform -chdir=landing-zones\/aws test\b/);
   });
