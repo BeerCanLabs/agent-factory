@@ -394,6 +394,11 @@ resource "google_cloud_run_v2_service" "console" {
         name  = "FACTORY_CONSOLE_OVERWORLD"
         value = var.enable_overworld ? "on" : "off"
       }
+      # The neck the console's Overworld head calls: this deployment's own api host. The console has no built-in default.
+      env {
+        name  = "FACTORY_API_ORIGIN"
+        value = local.api_hostname != "" ? "https://${local.api_hostname}" : ""
+      }
     }
   }
 }

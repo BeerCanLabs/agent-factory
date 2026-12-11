@@ -8,7 +8,6 @@ import { mountOverworld, type OverworldController } from './index.js';
 import type { World } from './movement.js';
 
 export const LENS_OVERWORLD_PATH = '/lens/overworld';
-export const DEFAULT_NECK_ORIGIN = 'https://api.dalesackrider.com';
 const HOLD_ID = /^HLD-[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
 export function parseHoldQuery(search: string): string | undefined {
@@ -16,14 +15,19 @@ export function parseHoldQuery(search: string): string | undefined {
   return hold && HOLD_ID.test(hold) ? hold : undefined;
 }
 
+/** The neck is the origin the console's BFF names (its FACTORY_API_ORIGIN). There is no built-in default. */
 export function neckOrigin(raw?: string): string {
-  const value = (raw && raw.trim()) || DEFAULT_NECK_ORIGIN;
-  if (/factory-dashboard/i.test(value)) throw new Error('legacy factory-dashboard host is not the neck');
-  const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-    throw new Error('neck origin must be https://api.<domain>');
+  const value = (raw ?? '').trim();
+  if (!value) throw new Error('neck origin is not configured (the console names it from FACTORY_API_ORIGIN)');
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error('neck origin must be an https origin such as https://<your api hostname>');
   }
-  if (!url.hostname.startsWith('api.')) throw new Error('neck origin must be https://api.<domain>');
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('neck origin must be an https origin such as https://<your api hostname>');
+  }
   return url.origin;
 }
 
@@ -58,7 +62,7 @@ export function createLensNeckClient(options: LensNeckOptions): OverworldClient 
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const guarded: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (!url.startsWith(`${origin}/`) || /factory-dashboard/i.test(url)) throw new Error('Overworld calls only the neck');
+    if (!url.startsWith(`${origin}/`)) throw new Error('Overworld calls only the neck');
     const headers = new Headers(init?.headers);
     if (headers.has('cookie')) throw new Error('cookies are not sent to the neck');
     headers.set('authorization', `Bearer ${options.bearer}`);

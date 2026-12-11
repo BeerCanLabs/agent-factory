@@ -20,8 +20,8 @@ describe('Lens return_to and Overworld shortcut (#623)', () => {
   it('rejects an outside URL, the legacy dashboard host, and a non-lens path', () => {
     for (const bad of [
       'https://evil.example/phish',
-      'https://factory-dashboard.dalesackrider.com/lens/overworld',
-      'https://factory.dalesackrider.com/lens/overworld',
+      'https://factory-dashboard.example.org/lens/overworld',
+      'https://factory.example.org/lens/overworld',
       '//evil.example/lens/overworld',
       '/garrison/',
       '/login',
@@ -51,11 +51,14 @@ describe('Lens return_to and Overworld shortcut (#623)', () => {
     assert.equal(lensHeadHref('garrison').includes('/login'), false);
   });
 
-  it('names api.dalesackrider.com as the neck and refuses the legacy dashboard host', () => {
-    assert.equal(neckOrigin(), 'https://api.dalesackrider.com');
+  it('takes the neck from configuration only: any https hostname, no built-in default', () => {
+    assert.throws(() => neckOrigin(), /not configured/);
+    assert.throws(() => neckOrigin('  '), /not configured/);
     assert.equal(neckOrigin('https://api.example.test'), 'https://api.example.test');
-    assert.throws(() => neckOrigin('https://factory-dashboard.dalesackrider.com'), /factory-dashboard/);
-    assert.throws(() => neckOrigin('https://factory.dalesackrider.com'), /api\.<domain>/);
-    assert.throws(() => neckOrigin('http://api.dalesackrider.com'), /https/);
+    // Renamed hostnames are fine: the name does not have to start with api.
+    assert.equal(neckOrigin('https://mcp.agents.int.example.org'), 'https://mcp.agents.int.example.org');
+    assert.throws(() => neckOrigin('http://api.example.test'), /https/);
+    assert.throws(() => neckOrigin('https://api.example.test/path'), /https/);
+    assert.throws(() => neckOrigin('not a url'), /https/);
   });
 });

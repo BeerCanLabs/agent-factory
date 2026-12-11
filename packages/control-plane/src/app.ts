@@ -3969,7 +3969,7 @@ function advertiseApiProtectedResource(state: FactoryState, req: http.IncomingMe
 
 /**
  * GAP-327 / TSK-416: CORS for browser heads on the factory's own hosts (FACTORY_LOGIN_ALLOWED_ORIGINS, e.g.
- * https://factory.dalesackrider.com) calling the neck (api.) with a Bearer token. Credentials are never allowed
+ * https://factory.example.com) calling the neck (api.) with a Bearer token. Credentials are never allowed
  * cross-origin, so the session cookie stays on its own host; factory-dashboard is never a CORS origin.
  */
 export function corsAllowedOrigin(state: FactoryState, req: http.IncomingMessage): string | undefined {

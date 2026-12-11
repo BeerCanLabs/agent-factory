@@ -487,6 +487,8 @@ resource "aws_ecs_task_definition" "console" {
         { name = "FACTORY_CONSOLE_INTERNAL_HEALTH_PORT", value = "3001" },
         { name = "FACTORY_ENVIRONMENT_LABEL", value = var.environment_label != "" ? var.environment_label : upper("aws ${var.environment}") },
         { name = "FACTORY_CONSOLE_OVERWORLD", value = var.enable_overworld ? "on" : "off" },
+        # The neck the console's Overworld head calls: this deployment's own api host. The console has no built-in default.
+        { name = "FACTORY_API_ORIGIN", value = "https://${var.api_hostname}" },
       ], local.garrison_on ? [{ name = "GARRISON_UPSTREAM", value = "http://garrison.factory.internal:3000" }] : [])
       # §6.12 A2: no secrets. The console forwards each caller's own Access assertion; it holds no factory token.
       logConfiguration = {

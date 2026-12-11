@@ -338,8 +338,8 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
   it('proxies auth.<domain> OIDC/JWKS endpoints preserving status, headers, JSON, and x-forwarded-host', async () => {
     const seen: Array<{ url?: string; headers: http.IncomingHttpHeaders }> = [];
     const routes: Record<string, unknown> = {
-      '/.well-known/openid-configuration': { issuer: 'https://auth.dalesackrider.com', jwks_uri: 'https://auth.dalesackrider.com/jwks' },
-      '/.well-known/oauth-authorization-server': { issuer: 'https://auth.dalesackrider.com', token_endpoint: 'https://auth.dalesackrider.com/token' },
+      '/.well-known/openid-configuration': { issuer: 'https://auth.example.org', jwks_uri: 'https://auth.example.org/jwks' },
+      '/.well-known/oauth-authorization-server': { issuer: 'https://auth.example.org', token_endpoint: 'https://auth.example.org/token' },
       '/jwks': { keys: [{ kid: 'k1', kty: 'EC' }] },
     };
     const cp = http.createServer((req, res) => {
@@ -355,7 +355,7 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
     const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
     const port = await listen(server);
     try {
-      const oidcRaw = await rawSocket(port, 'GET /.well-known/openid-configuration HTTP/1.1\r\nHost: auth.dalesackrider.com\r\nX-Forwarded-Host: spoofed\r\nConnection: close\r\n\r\n');
+      const oidcRaw = await rawSocket(port, 'GET /.well-known/openid-configuration HTTP/1.1\r\nHost: auth.example.org\r\nX-Forwarded-Host: spoofed\r\nConnection: close\r\n\r\n');
       assert.match(oidcRaw, /^HTTP\/1\.1 200 OK/);
       assert.match(oidcRaw, /x-oidc-upstream: control-plane/i);
       for (const [p, expected] of Object.entries(routes)) {
@@ -365,7 +365,7 @@ describe('#688 auth.<domain> OIDC/JWKS proxy and Garrison 3D /garrison proxy', (
         assert.deepEqual(await r.json(), expected);
       }
       assert.equal((await fetch(`http://127.0.0.1:${port}/.well-known/unknown-doc`)).status, 404);
-      assert.equal(seen[0].headers['x-forwarded-host'], 'auth.dalesackrider.com');
+      assert.equal(seen[0].headers['x-forwarded-host'], 'auth.example.org');
       assert.ok(!JSON.stringify(seen).includes(process.env.FACTORY_TOKEN!));
     } finally {
       server.closeAllConnections();
@@ -542,7 +542,7 @@ describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
       const evil = await fetch(`http://127.0.0.1:${port}/login?return_to=https://evil.example/phish`, { redirect: 'manual' });
       assert.equal(evil.status, 200);
       assert.equal(evil.headers.get('set-cookie'), null);
-      const legacy = await fetch(`http://127.0.0.1:${port}/login?return_to=https://factory-dashboard.dalesackrider.com/lens/overworld`, { redirect: 'manual' });
+      const legacy = await fetch(`http://127.0.0.1:${port}/login?return_to=https://factory-dashboard.example.org/lens/overworld`, { redirect: 'manual' });
       assert.equal(legacy.headers.get('set-cookie'), null);
 
       const planted = await fetch(`http://127.0.0.1:${port}/login?return_to=%2Flens%2Foverworld`, { redirect: 'manual' });
@@ -563,6 +563,7 @@ describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
   });
 
   it('gives a signed-in operator the Overworld shell and Garrison on the same session, with a bearer and no refresh token', async () => {
+    process.env.FACTORY_API_ORIGIN = 'https://neck.agents.example.org';
     const seen: { url?: string; headers: http.IncomingHttpHeaders }[] = [];
     const cp = http.createServer((req, res) => {
       seen.push({ url: req.url, headers: req.headers });
@@ -596,7 +597,7 @@ describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
       const body = (await session.json()) as { access_token: string; token_type: string; api: string; refresh_token?: string };
       assert.equal(body.token_type, 'Bearer');
       assert.equal(body.access_token, 'bff-access-token');
-      assert.equal(body.api, 'https://api.dalesackrider.com');
+      assert.equal(body.api, 'https://neck.agents.example.org', 'the neck is whatever FACTORY_API_ORIGIN names, not an api.<domain> default');
       assert.equal(body.refresh_token, undefined);
       const bffCall = seen.find((row) => row.url === '/api/v1/auth/bff/token');
       assert.ok(bffCall);
@@ -616,6 +617,37 @@ describe('#623 Lens Overworld route, return_to, and BFF bearer', () => {
       server.close();
       cp.close();
       garrison.close();
+      delete process.env.FACTORY_API_ORIGIN;
+    }
+  });
+
+  it('refuses to name a neck when FACTORY_API_ORIGIN is unset or is the console\'s own origin (no built-in host)', async () => {
+    const cp = http.createServer((req, res) => {
+      if (req.url === '/api/v1/whoami') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ actor: 'user:admin', roles: ['admin'] }));
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: 't', token_type: 'Bearer', expires_in: 600 }));
+    });
+    const server = createConsoleServer({ overworld: true, controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
+    const port = await listen(server);
+    const prev = process.env.FACTORY_API_ORIGIN;
+    try {
+      delete process.env.FACTORY_API_ORIGIN;
+      const unset = await fetch(`http://127.0.0.1:${port}/bff/session`, { headers: { cookie: 'factory_session=g' } });
+      assert.equal(unset.status, 503);
+      assert.match(await unset.text(), /not configured/);
+      process.env.FACTORY_API_ORIGIN = `https://127.0.0.1:${port}`;
+      const same = await fetch(`http://127.0.0.1:${port}/bff/session`, { headers: { cookie: 'factory_session=g' } });
+      assert.equal(same.status, 503);
+    } finally {
+      if (prev === undefined) delete process.env.FACTORY_API_ORIGIN;
+      else process.env.FACTORY_API_ORIGIN = prev;
+      server.closeAllConnections();
+      cp.closeAllConnections();
+      server.close();
+      cp.close();
     }
   });
 });

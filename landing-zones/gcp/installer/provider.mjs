@@ -4,8 +4,8 @@
 // (~/.config/beercanlabs-factory/deployments/<id>.json, mode 600, secrets only as references),
 // never from git. The installer CLI calls these exports; `node provider.mjs` is a standalone fallback.
 //
-//   node provider.mjs plan  --deployment dalesackrider-gcp-dev [--module <dir>]
-//   node provider.mjs apply --deployment dalesackrider-gcp-dev [--module <dir>] [--yes]
+//   node provider.mjs plan  --deployment acme-gcp-dev [--module <dir>]
+//   node provider.mjs apply --deployment acme-gcp-dev [--module <dir>] [--yes]
 import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
