@@ -271,7 +271,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       await stream('gcloud', ['auth', 'login']);
     }
     if (!c.adc) {
-      if (!interactive) throw new Error('no gcloud application-default credentials: run `gcloud auth application-default login`');
+      if (!interactive) throw new Error('no gcloud application-default credentials: run `gcloud auth application-default login`, or set GOOGLE_OAUTH_ACCESS_TOKEN on a headless host');
       await stream('gcloud', ['auth', 'application-default', 'login']);
     }
     c = gcloudConnected();

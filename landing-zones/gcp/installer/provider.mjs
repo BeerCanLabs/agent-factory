@@ -156,7 +156,9 @@ export function preflight(cfg) {
   for (const bin of ['gcloud', 'terraform', 'crane']) if (!ok('which', [bin])) throw new Error(`${bin} not found on PATH (brew install --cask google-cloud-sdk; brew install terraform crane)`);
   const acct = run('gcloud', ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'], { capture: true }).stdout.trim();
   if (!acct) throw new Error('No active gcloud account: run `gcloud auth login` and `gcloud auth application-default login`');
-  if (!ok('gcloud', ['auth', 'application-default', 'print-access-token'])) throw new Error('No ADC: run `gcloud auth application-default login`');
+  // GOOGLE_OAUTH_ACCESS_TOKEN (a short-lived user or workload token) stands in for ADC on headless hosts; Terraform's
+  // Google provider reads the same variable. It is never logged or written to disk.
+  if (!process.env.GOOGLE_OAUTH_ACCESS_TOKEN && !ok('gcloud', ['auth', 'application-default', 'print-access-token'])) throw new Error('No ADC: run `gcloud auth application-default login` (or set GOOGLE_OAUTH_ACCESS_TOKEN on a headless host)');
   const p = cfg.gcp.project_id;
   if (!ok('gcloud', ['projects', 'describe', p])) {
     if (!cfg.gcp.create_project) throw new Error(`Project ${p} not found and gcp.create_project is false`);

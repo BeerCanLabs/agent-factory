@@ -139,3 +139,23 @@ test('factory plan on a GCP record does not leave plan-only set for a later comm
     assert.doesNotMatch(out.text, /plan only: nothing applied/);
   } finally { process.env.PATH = savedPath; }
 });
+
+test('a headless host can stand in GOOGLE_OAUTH_ACCESS_TOKEN for ADC (no ADC needed)', async () => {
+  const { mkdtempSync: mk, writeFileSync: wf, chmodSync: ch } = await import('node:fs');
+  const bin = mk(join(tmpdir(), 'fake-gcloud-'));
+  // fake gcloud: an active account, and no application-default credentials
+  wf(join(bin, 'gcloud'), '#!/bin/sh\ncase "$*" in *"auth list"*) echo op@example.test;; *application-default*) exit 1;; esac\n');
+  ch(join(bin, 'gcloud'), 0o755);
+  const { gcloudConnected } = await import('../src/gcp.mjs');
+  const saved = { path: process.env.PATH, tok: process.env.GOOGLE_OAUTH_ACCESS_TOKEN };
+  process.env.PATH = `${bin}:${saved.path}`;
+  try {
+    delete process.env.GOOGLE_OAUTH_ACCESS_TOKEN;
+    assert.deepEqual(gcloudConnected(), { account: 'op@example.test', adc: false, via: 'adc' });
+    process.env.GOOGLE_OAUTH_ACCESS_TOKEN = 'not-a-real-token';
+    assert.deepEqual(gcloudConnected(), { account: 'op@example.test', adc: true, via: 'access-token' });
+  } finally {
+    process.env.PATH = saved.path;
+    if (saved.tok === undefined) delete process.env.GOOGLE_OAUTH_ACCESS_TOKEN; else process.env.GOOGLE_OAUTH_ACCESS_TOKEN = saved.tok;
+  }
+});
