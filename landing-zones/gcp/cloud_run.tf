@@ -18,6 +18,11 @@ locals {
   # must be in FACTORY_ALLOWED_HOSTS (the control plane 404s any other Host), and computing it avoids a self-reference.
   control_plane_url  = "https://${local.name}-cp-${data.google_project.current.number}.${var.region}.run.app"
   control_plane_host = trimprefix(local.control_plane_url, "https://")
+  # Sign-in hosts (mirrors the AWS landing zone). A sign-in started on the console host finishes there, so its session
+  # cookie lands where people browse; the console proxies /api/v1/* to the control plane.
+  console_origin        = local.console_enabled ? "https://${var.console_hostname}" : ""
+  login_base_url        = var.factory_login_base_url != "" ? var.factory_login_base_url : (local.auth_hostname != "" ? "https://${local.auth_hostname}" : "")
+  login_allowed_origins = length(var.factory_login_allowed_origins) > 0 ? var.factory_login_allowed_origins : compact([local.auth_hostname != "" ? "https://${local.auth_hostname}" : "", local.console_origin])
 }
 
 # ---- control plane -----------------------------------------------------------
@@ -139,6 +144,19 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         name  = "FACTORY_PUBLIC_BASE_URL"
         value = local.api_hostname != "" ? "https://${local.api_hostname}" : ""
+      }
+      env {
+        name  = "FACTORY_LOGIN_BASE_URL"
+        value = local.login_base_url
+      }
+      env {
+        name  = "FACTORY_LOGIN_ALLOWED_ORIGINS"
+        value = join(",", local.login_allowed_origins)
+      }
+      env {
+        # A sign-in that finishes on the console origin lands in the console (#1003); empty keeps the legacy /ui landing.
+        name  = "FACTORY_CONSOLE_BASE_URL"
+        value = local.console_origin
       }
       env {
         # Control plane answers only these Host headers; anything else gets 404 (defense in depth behind the LB 404).

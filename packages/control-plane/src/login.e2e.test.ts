@@ -222,6 +222,32 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     }
   });
 
+  it('#1003: a sign-in that finishes on the console origin lands in the console at /, elsewhere on /ui; no console configured keeps /ui', async () => {
+    state.loginBaseUrl = 'https://auth.example.test';
+    state.loginAllowedOrigins = ['https://auth.example.test', 'https://console.example.test'];
+    const landing = async (host: string) => {
+      nextUser = { email: 'stephanie@example.com', email_verified: true };
+      const fwd = { 'x-forwarded-host': host };
+      const start = await get('/api/v1/auth/oidc/start', fwd);
+      const auth = new URL(start.headers.get('location')!);
+      const code = `code-${Math.random().toString(36).slice(2)}`;
+      challenges.set(code, auth.searchParams.get('code_challenge')!);
+      const cb = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(auth.searchParams.get('state')!)}`, { ...fwd, cookie: (start.headers.get('set-cookie') ?? '').split(';')[0] });
+      assert.equal(cb.status, 302);
+      return cb.headers.get('location');
+    };
+    try {
+      assert.equal(await landing('console.example.test'), '/ui', 'no console origin configured: the legacy page, as before');
+      state.consoleBaseUrl = 'https://console.example.test/';
+      assert.equal(await landing('console.example.test'), '/', 'finished on the console origin: the console');
+      assert.equal(await landing('auth.example.test'), '/ui', 'finished on another host: that host has no console');
+    } finally {
+      state.loginBaseUrl = undefined;
+      state.loginAllowedOrigins = undefined;
+      state.consoleBaseUrl = undefined;
+    }
+  });
+
   it('parseLoginAllowedOrigins keeps only https origins, once each', () => {
     assert.deepEqual(parseLoginAllowedOrigins(' https://factory.example.test/ ,http://insecure.test,https://factory.example.test,notaurl, https://auth.example.test '), ['https://factory.example.test', 'https://auth.example.test']);
     assert.deepEqual(parseLoginAllowedOrigins(undefined), []);

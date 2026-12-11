@@ -172,4 +172,15 @@ describe('GCP installer provider: deployment record rules', () => {
     const src = readFileSync(new URL('../../../packages/console/server.ts', import.meta.url), 'utf8');
     assert.match(src, /process\.env\.FACTORY_CONTROL_PLANE_URL/);
   });
+  it('the control plane is told where people sign in and where the console is (mirrors AWS login base and allowed origins)', () => {
+    const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    const cp = tf.slice(tf.indexOf('resource "google_cloud_run_v2_service" "control_plane"'), tf.indexOf('resource "google_cloud_run_v2_service" "console"'));
+    for (const [name, value] of [['FACTORY_LOGIN_BASE_URL', 'local\\.login_base_url'], ['FACTORY_CONSOLE_BASE_URL', 'local\\.console_origin']]) {
+      assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"[\\s\\S]{0,160}?value\\s*=\\s*${value}`), `${name} is passed to the control plane`);
+    }
+    assert.match(cp, /"FACTORY_LOGIN_ALLOWED_ORIGINS"[\s\S]{0,80}?join\(",", local\.login_allowed_origins\)/);
+    // The console host must be among the origins a sign-in may finish on, or the cookie lands on the API host.
+    assert.match(tf, /login_allowed_origins\s*=.*local\.console_origin/);
+    assert.doesNotMatch(tf, /dalesackrider|example\.com/, 'no deployment host is baked into the module');
+  });
 });

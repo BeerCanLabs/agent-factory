@@ -320,3 +320,15 @@ variable "gcp_billing_project" {
     error_message = "gcp_billing_project must be empty or a GCP project id (6-30 lowercase letters, digits and hyphens, starting with a letter)."
   }
 }
+
+variable "factory_login_base_url" {
+  description = "Origin sign-in callbacks default to when a sign-in does not start on one of factory_login_allowed_origins (mirrors AWS). Empty: https://<auth_hostname>."
+  type        = string
+  default     = ""
+}
+
+variable "factory_login_allowed_origins" {
+  description = "Origins a sign-in may start and finish on, so the host-only OAuth state cookie, the IdP callback and the session all share the host people browse (mirrors AWS). Register <origin>/api/v1/auth/<idp>/callback at the IdP for each. Empty: the auth host, plus the console host when the console is enabled."
+  type        = list(string)
+  default     = []
+}

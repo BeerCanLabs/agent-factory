@@ -345,6 +345,8 @@ export type FactoryState = {
   loginBaseUrl?: string;
   /** Extra origins a sign-in may start and finish on (`https://factory.<domain>`, `https://auth.<domain>`), so the OAuth state cookie, the IdP callback and the session share the host people browse. Each must be registered at the IdP. */
   loginAllowedOrigins?: string[];
+  /** The console's origin (FACTORY_CONSOLE_BASE_URL, from the landing zone; never hard-coded). A sign-in that finishes on this origin lands in the console at `/`; elsewhere it lands on the legacy `/ui`. */
+  consoleBaseUrl?: string;
   /** Origins that never get CORS, even when listed in loginAllowedOrigins (FACTORY_CORS_DENIED_ORIGINS; a legacy console host). Empty by default: no name is built in. */
   corsDeniedOrigins?: string[];
   /** Front-door Phase 1: primary AS issuer (`https://auth.<domain>`). */

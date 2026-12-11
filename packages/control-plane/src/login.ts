@@ -527,6 +527,16 @@ export function loginOrigin(state: FactoryState, req: http.IncomingMessage): str
   return candidate && allowed.has(candidate) ? candidate : base;
 }
 
+/**
+ * Where a finished sign-in lands. On the console's own origin (FACTORY_CONSOLE_BASE_URL) that is the console, at `/`,
+ * where the session cookie just set is the credential. On any other host (an API host, or no console configured) it is
+ * the legacy `/ui` page. Always a relative path, so it stays on the host that holds the cookie.
+ */
+export function landingPath(state: FactoryState, req: http.IncomingMessage): string {
+  const consoleOrigin = state.consoleBaseUrl ? safeOrigin(state.consoleBaseUrl) : undefined;
+  return consoleOrigin && loginBase(state) && loginOrigin(state, req) === consoleOrigin ? '/' : '/ui';
+}
+
 const callbackUrl = (state: FactoryState, req: http.IncomingMessage, idp: string) => `${loginOrigin(state, req)}/api/v1/auth/${idp}/callback`;
 
 function ledger(state: FactoryState, action: 'SIGN_IN' | 'SIGN_OUT', email: string, idp: string): void {
@@ -702,7 +712,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     res.end();
     return true;
   }
-  res.writeHead(302, { location: '/ui', 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
+  res.writeHead(302, { location: landingPath(state, req), 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
   res.end();
   return true;
 }
