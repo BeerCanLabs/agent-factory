@@ -6,10 +6,11 @@ This landing zone provisions the reference Agent Factory architecture on AWS ECS
 
 | Tier | Subnets | Route out | Runs |
 |---|---|---|---|
-| Service | public ×2 | IGW | ALB (HTTPS only, :80 redirects), control plane (1 task, the single ledger writer), gatekeeper-egress, gatekeeper-ingress |
-| Agents | private ×2 | **none** — no NAT, no IGW | one Fargate task per run, started by the control plane |
+| Edge | public, one per AZ (`az_count`: 2 or 3, default 2) | IGW | ALB (HTTPS only, :80 redirects), and the egress point (the `dual_homed` host's second interface, or one NAT gateway per AZ in `nat` mode) |
+| Service | private, one per AZ | the egress point: `dual_homed` default route via the gatekeeper-egress host, `nat` one default route per AZ to its own NAT gateway, `none` no route | control plane (1 task, the single ledger writer), gatekeeper-egress, gatekeeper-ingress, console (`console_count`) |
+| Agents | private, one per AZ | **none** — no NAT, no IGW | one Fargate task per run, started by the control plane |
 
-- **Agents' reachable set** is the control plane (`control-plane.factory.internal:8088`), the gatekeeper-egress (`gatekeeper-egress.factory.internal:8081`), and VPC endpoints for ECR, S3 (mind bucket and ECR layers only), Secrets Manager and CloudWatch Logs. Endpoint policies admit only this account's principals, so the endpoints cannot be used to ship data to another account.
+- **Agents' reachable set** is the control plane (`control-plane.factory.internal:8088`), the gatekeeper-egress (`gatekeeper-egress.factory.internal:8081`), the VPC interface endpoints listed in [Interface endpoints and their cost](#interface-endpoints-and-their-cost), and the S3 gateway endpoint (mind bucket and ECR layers only). Only the S3 endpoint policy is locked to this account (`aws:PrincipalAccount`). The interface endpoint policies are not yet (GAP-264), so they do not stop another account's credentials from using them.
 - **IAM:** each agent gets its own task role limited to `s3://<mind>/<agent-id>/*`. The control plane can `RunTask` only `factory-prod-agent-*` definitions in this cluster and is explicitly denied provider keys. Only the gatekeeper-egress role can read provider keys.
 - **Ledger:** EFS (encrypted, uid-1000 access point) holds the hot chain. Checkpoints ship to an S3 bucket with **Object Lock in COMPLIANCE mode** (`ledger_retention_days`). The control plane deploys stop-before-start, so the chain never has two writers.
 - **Metrics:** an ADOT collector next to the control plane and gatekeeper-egress turns OTLP into CloudWatch metrics.
@@ -37,6 +38,98 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 - **Agents Egress:** Strictly bounded to `control_plane` (8088), `gatekeeper_egress` (8081), and VPC endpoints (443). Internet route table entry and NAT gateways are omitted (E1, E6).
 - **Services Egress:** `control_plane`, `gatekeeper_egress`, `gatekeeper_ingress`, and `alb` are permitted outbound `0.0.0.0/0` to reach model providers, Discord gateway, IdPs, and webhook targets.
 
+
+## Resilience and availability
+
+`az_count` (2 or 3, default 2) places the edge, service and agents subnets, the ALB, the EFS mount targets and the interface endpoints across the first N availability zones the region reports. `egress_mode` (default `dual_homed`) decides how many egress points there are. The table says which tiers keep working when one AZ is lost. "Redundant" means a surviving AZ keeps that tier serving without an operator step. The numbers are the defaults unless a row says otherwise.
+
+| Tier | Component | Placement | Redundant? | If one AZ is lost |
+|---|---|---|---|---|
+| Edge | ALB | spans every edge subnet | **Redundant** (AWS-managed) | Keeps serving from the surviving AZs |
+| Edge | Egress point, `dual_homed` (default) | one EC2 host in AZ 0: eth0 in service AZ 0, eth1 in edge AZ 0 with one EIP | **Not redundant** | Platform egress stops. EC2 auto-recovery replaces the hardware in the same AZ; it does not move the host |
+| Edge | NAT gateways, `nat` | one per AZ, each in its edge subnet with its own EIP | **Redundant** | The lost AZ's NAT goes away; each surviving service table routes to its own AZ's NAT |
+| Edge | Egress point, `none` | none | n/a | No egress, by design (`acknowledge_no_egress`) |
+| Service | Control plane | 1 task (`desired_count = 1`) | **Not redundant** (single ledger writer) | Replacement in a surviving AZ. See the failover expectation below |
+| Service | gatekeeper-egress, `dual_homed` | 1 task, pinned to the AZ 0 host (`service[0]`) | **Not redundant** | Agent model and tool calls fail until the task runs again in AZ 0 |
+| Service | gatekeeper-egress, `nat` or `none` | `gatekeeper_egress_count` tasks (default 1) on Fargate Spot, across the service subnets | **Only at a count of 2 or more** | With 1 task, a replacement starts in a surviving AZ. With 2 or more, the survivors keep serving |
+| Service | gatekeeper-ingress | 1 task (fixed) | **Not redundant** | The Discord and Buzz heads stop until the task restarts. Agents do not use this path |
+| Service | Console | `console_count` tasks (default 1) behind the ALB | **Only at a count of 2 or more, with `FACTORY_CONSOLE_BEARER` off** | With bearer sessions on, a second task breaks sign-in, because session state lives in one task's memory |
+| Service | Garrison (opt-in) | 1 task (fixed), FARGATE_SPOT with no on-demand base | **Not redundant** | The UI is offline until the task restarts |
+| Agents | Agent runs | one Fargate task per run, started by the control plane, no service | **Not redundant** | A run in the lost AZ stops. This landing zone does not restart runs |
+| Agents | Interface endpoints | one endpoint network interface per endpoint per agents subnet | **Redundant** (per AZ) | The endpoint interfaces in the surviving AZs keep answering |
+| Data | EFS ledger | one mount target per AZ | **Redundant storage, mountable from every AZ** | A replacement control plane task mounts the same ledger in a surviving AZ. EFS automatic backups (daily, 35-day retention) are a separate restore path |
+| Data | S3 ledger checkpoints (Object Lock), mind bucket, config | regional S3 buckets | AWS-managed regional storage; no cross-region replication is configured | Not affected by an AZ loss |
+
+### Control plane: single ledger writer
+
+The control plane is the only writer of the hot ledger chain, so it runs as one task. Its ECS service sets `deployment_minimum_healthy_percent = 0` and `deployment_maximum_percent = 100`, so the old task stops before the new one starts. Two writers would tear and fork the chain, and the landing zone never runs two. The control plane is not active-active, and multi-region is out of scope.
+
+The task is not tied to one AZ. ECS can place it in any service subnet, and each AZ has an EFS mount target for the ledger, so a replacement mounts the same ledger wherever it lands.
+
+**Failover expectation.** The control plane does not fail over in place. When its AZ is lost, ECS stops the lost task and places a replacement in a surviving service subnet. The replacement waits for the ledger lease, loads configuration and only then listens on its probe port. The landing zone sets a 600-second health-check grace period, and the control plane's own note puts the start at about 60 to 100 seconds (GAP-288). So expect the control plane to be unavailable from the loss until the replacement is healthy: ECS's detection and placement time, plus that start time. This repository does not measure it. Agents in surviving AZs keep running, but they cannot start runs or report results until the control plane is back, and a run in progress can fail to report.
+
+A deploy is the same kind of outage: the old task stops before the new one starts, so the control plane is unavailable for roughly the same start time.
+
+### What is not redundant
+
+- **The control plane.** One task. Availability is a restart, not a failover.
+- **The `dual_homed` egress point and gatekeeper-egress.** Both are in AZ 0. Adding AZs does not add egress redundancy here (see the next section).
+- **gatekeeper-ingress and Garrison.** Each is one task by design. Ingress holds per-task Discord and Buzz sessions. Garrison is Spot with no on-demand base, so its count is capped at 1.
+- **Defaults.** `gatekeeper_egress_count` and `console_count` are 1 until you raise them. Raising `gatekeeper_egress_count` on `nat` puts model and tool traffic on Fargate Spot with no on-demand fallback.
+- **Agent runs.** Each run is a single task.
+- **Cross-region.** Nothing here is multi-region. EFS and S3 are not replicated to another region.
+
+### `dual_homed` pins egress to AZ 0
+
+In `dual_homed`, the egress host, its two interfaces, its EIP and the gatekeeper-egress task all sit in AZ 0, and every service subnet's default route goes through that host. The gatekeeper-egress task is pinned to `service[0]` in this mode whatever `az_count` is.
+
+Other AZs reach the internet across AZs through the AZ 0 host. That is a single point of failure and cross-AZ data transfer. It already happens at `az_count = 2`, because the AZ 1 service subnet also routes through the AZ 0 host. Terraform raises the check `dual_homed_single_egress_host` as a plan warning when `az_count > 2`. The warning does not block the plan. To get per-AZ egress, set `egress_mode = "nat"`.
+
+### Interface endpoints and their cost
+
+The agents' subnets carry these interface endpoints (`aws_vpc_endpoint.interface` in `network.tf`). Each one has a network interface in every agents subnet, so each one costs per AZ it spans.
+
+| Endpoint service (`com.amazonaws.<region>.`) | Type |
+|---|---|
+| `ecr.api` | Interface |
+| `ecr.dkr` | Interface |
+| `secretsmanager` | Interface |
+| `logs` | Interface |
+| `bedrock-runtime` | Interface |
+| `sts` | Interface |
+| `ecs` | Interface |
+| `ssm` | Interface |
+| `monitoring` | Interface |
+| `s3` (mind bucket and ECR layers only) | Gateway endpoint, no hourly charge |
+| `s3` and `dynamodb` for the service tables | Gateway endpoint, no hourly charge |
+
+**Price.** An interface endpoint bills per hour for each AZ it spans, and per GB processed. At an approximate AWS list price of $0.01 per endpoint-hour per AZ (about $7.30 a month), the nine interface endpoints cost about $0.09 an hour, roughly $66 a month, for each AZ they span. Going from 2 AZs to 3 adds that amount plus data processing. These are approximate list prices. They vary by region, so check the AWS pricing page for your region before you budget.
+
+**NAT gateways** (`nat` mode) bill hourly per NAT gateway and per GB processed. Three AZs mean three NAT gateways' hourly charges.
+
+### Cross-AZ data transfer
+
+Traffic between AZs is billed per GB in each direction. The AWS list price is commonly about $0.01 per GB each way, and it varies by region, so verify it. Where it arises here:
+
+- ALB traffic to targets in another AZ.
+- Agent calls to an interface endpoint. Private DNS returns every endpoint interface, so a call can be answered from another AZ.
+- `dual_homed`: every service subnet in another AZ sends its internet traffic through the AZ 0 host.
+
+In `nat` mode each service table routes to the NAT gateway in its own AZ, so egress stays inside the AZ.
+
+### Raising `az_count` to 3
+
+Raising `az_count` from 2 to 3 adds a third edge, service and agents subnet, a third EFS mount target, and a third set of endpoint interfaces. In `nat` mode it also adds a third EIP, NAT gateway and service table.
+
+It also changes `FACTORY_ECS_SUBNETS`, which the control plane receives as the list of agents subnets (`ecs.tf`). That makes the control plane task definition a new revision, so the control plane rolls. It stops before it starts, so expect the outage described above. Treat it as a maintenance step with an outage risk. The [migration runbook](MIGRATION-multi-az.md) has the checks.
+
+### Lowering `az_count` is not supported
+
+The variable accepts 2 or 3, so a plan that lowers 3 to 2 is valid. It destroys the removed AZ's subnets and EFS mount target and, in `nat` mode, its NAT gateway, EIP and service table. No guard blocks this. A `prevent_destroy` would block teardown for every install, so it is not used. Do not lower `az_count` on a live install.
+
+### Migration
+
+Installs at the defaults see no plan change, because the service route table keeps its address (`moved` block). An existing `nat` install gets a single cutover for AZ 1 with a brief egress blip. Raising `az_count` to 3 rolls the control plane. Both are operator deploy points with outage risk. The [migration runbook](MIGRATION-multi-az.md) gives the safe-cutover order and the plan checks.
 
 ## Prerequisites
 
@@ -119,4 +212,4 @@ Every task image comes from a variable (`control_plane_image`, `gatekeeper_egres
 
 ## Cost notes
 
-There are no NAT gateways. Fixed costs are the ALB, the four interface endpoints (billed hourly per AZ, two AZs), EFS, and the always-on control plane, gatekeeper-egress and gatekeeper-ingress tasks. Agents cost nothing while idle.
+At the defaults (`dual_homed`) there are no NAT gateways. Fixed costs are the ALB, the nine interface endpoints (billed hourly per AZ, two AZs; see [Interface endpoints and their cost](#interface-endpoints-and-their-cost)), EFS, and the always-on control plane, gatekeeper-egress and gatekeeper-ingress tasks. Agents cost nothing while idle.
