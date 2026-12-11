@@ -125,6 +125,17 @@ describe('GCP installer provider: deployment record rules', () => {
     const created = readFileSync(join(out, 'created'), 'utf8').trim().split('\n');
     assert.ok(!created.includes('factory-dev-FACTORY_TOKEN'), 'an existing secret is not re-created, only given its missing version');
   });
+  it('a Cloud Run service with always-allocated CPU asks for at least 1 vCPU (the API rejects less)', () => {
+    const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    for (const m of tf.matchAll(/resources \{([^{}]*)limits = \{([^}]*)\}/g)) {
+      if (!/cpu_idle\s*=\s*false/.test(m[1])) continue;
+      const cpu = /cpu\s*=\s*"([0-9.]+)(m?)"/.exec(m[2]);
+      assert.ok(cpu, 'always-allocated service sets a literal cpu limit');
+      const v = cpu[2] === 'm' ? Number(cpu[1]) / 1000 : Number(cpu[1]);
+      assert.ok(v >= 1, `always-allocated cpu ${cpu[0]} must be >= 1`);
+    }
+    assert.match(tf, /resource "google_cloud_run_v2_service" "gatekeeper_ingress"[\s\S]*?cpu_idle = false/);
+  });
   it('Cloud Run services never set reserved env names, and the egress VM zone is not hard-coded to -a', () => {
     const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
     for (const reserved of ['PORT', 'K_SERVICE', 'K_REVISION', 'K_CONFIGURATION']) {

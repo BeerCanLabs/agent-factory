@@ -435,10 +435,13 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
         container_port = 8090
       }
 
+      # Always-allocated CPU: gatekeeper-ingress holds the Discord gateway connection between requests, so it must not
+      # be throttled when idle. Cloud Run requires at least 1 vCPU for always-allocated CPU (the API rejects 500m).
       resources {
+        cpu_idle = false
         limits = {
-          cpu    = "500m"
-          memory = "256Mi"
+          cpu    = "1"
+          memory = "512Mi"
         }
       }
 
