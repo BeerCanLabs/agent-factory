@@ -5,6 +5,7 @@ import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
 import { subscriptionSpendTotals } from './subscriptions-model.js';
+import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
 
 interface FinOpsViewProps {
   agents: AgentRecord[];
@@ -217,6 +218,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                   : (agent.spendLimitUsd || 0);
 
                 const headroom = Math.max(0, currentLimit - currentSpend);
+                const exhausted = headroomExhausted(agent, currentLimit, currentSpend);
                 const isEditing = editingAgentId === agent.id;
 
                 const hasMonthly = Boolean(agent.spendLimitMonthlyUsd && agent.spendLimitMonthlyUsd > 0);
@@ -341,12 +343,12 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-4">
-                      <span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                    <td className="py-3 px-4" data-headroom={agent.id}>
+                      <span className={`font-mono font-semibold ${exhausted ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
                         ${headroom.toFixed(2)}
                       </span>
-                      <div className="text-[10px] text-slate-400 dark:text-slate-500">
-                        remaining
+                      <div className={`text-[10px] ${exhausted ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400 dark:text-slate-500'}`}>
+                        {exhausted ? EXHAUSTED_HEADROOM_LABEL : 'remaining'}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right">

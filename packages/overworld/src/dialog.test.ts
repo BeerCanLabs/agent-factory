@@ -113,7 +113,7 @@ describe('Overworld controls (#622)', () => {
   it('opens Talk and read-only Budget/Infirmary boxes', () => {
     const h = harness();
     try {
-      const ctrl = mountOverworld(h.canvas, { initialSnapshot: { topology, agents: [rec('finley', 'idle', { name: 'Chuck Finley', state: 'IDLE' }), rec('donna', 'out_of_budget', { name: 'Donna', state: 'OUT_OF_BUDGET', currentSpendUsd: 12.5, spendLimitUsd: 10 }), rec('geordi', 'unhealthy', { name: 'Geordi', state: 'ERROR', error: 'Heartbeat timeout' })] } });
+      const ctrl = mountOverworld(h.canvas, { initialSnapshot: { topology, agents: [rec('finley', 'idle', { name: 'Chuck Finley', state: 'IDLE' }), rec('donna', 'out_of_budget', { name: 'Donna', state: 'SLEEPING', currentSpendUsd: 12.5, spendLimitUsd: 10 }), rec('geordi', 'unhealthy', { name: 'Geordi', state: 'ERROR', error: 'Heartbeat timeout' })] } });
       const [fin, don, geo] = ctrl.world.agents;
       ctrl.world.x = fin!.x; ctrl.world.y = fin!.y + 8;
       h.key(' '); assert.equal(ctrl.world.dialog?.kind, 'talk'); h.frame();

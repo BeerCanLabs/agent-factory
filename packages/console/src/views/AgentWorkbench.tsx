@@ -26,6 +26,7 @@ import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
 import { ModelsView } from '../components/ModelsView.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
+import { outOfBudgetDetail, rowSpend } from '../components/fleet-model.js';
 import { OwnersEditor, ACTOR_RE } from '../components/OwnersEditor.js';
 export { ACTOR_RE };
 import { AgentSkillsTab } from './skills/AgentSkillsTab.js';
@@ -439,8 +440,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
           <div className="text-right">
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">24h Spend</div>
-            <div className="font-bold text-slate-900 dark:text-white">${(agent.currentSpendUsd || 0).toFixed(2)}</div>
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend ({rowSpend(agent).period})</div>
+            <div className="font-bold text-slate-900 dark:text-white">${rowSpend(agent).usd.toFixed(2)}</div>
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
           <div className="text-right">
@@ -459,6 +460,22 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Out-of-budget banner: the factory's computed standing (it outranks the stored state). */}
+      {(() => {
+        const detail = outOfBudgetDetail(agent);
+        if (!detail) return null;
+        return (
+          <div
+            role="alert"
+            data-budget-banner={agent.id}
+            className="flex items-start space-x-2 bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-300 rounded-xl px-4 py-3 text-xs"
+          >
+            <span className="font-bold whitespace-nowrap">{agent.name} is out of budget.</span>
+            <span>{detail} Raise it with the budget control on the Fleet or FinOps view.</span>
+          </div>
+        );
+      })()}
 
       {/* Tabs Header */}
       <div className="border-b border-slate-200 dark:border-slate-800 flex space-x-2 text-xs font-semibold">

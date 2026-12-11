@@ -306,7 +306,7 @@ describe('helper-run-ended wakes the parent agent (#481)', { concurrency: false 
   });
 
   it('#490: RESUME is 409 unless the agent is PAUSED or ISOLATED; nothing changes and nothing is ledgered', async () => {
-    const refused = ['SLEEPING', 'WORKING', 'RUNNING', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'ERROR', 'RETIRED_PENDING_PURGE', 'PURGED', 'OUT_OF_BUDGET', 'BLOCKED_FOR_HUMAN', 'TRAINING'];
+    const refused = ['SLEEPING', 'WORKING', 'RUNNING', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'ERROR', 'RETIRED_PENDING_PURGE', 'PURGED', 'BLOCKED_FOR_HUMAN', 'TRAINING'];
     const resumes = () => (state.ledger as MemoryLedger).query({}).filter((e) => e.agentId === 'other' && e.action === 'RESUME').length;
     reset('other');
     const agent = state.agents.get('other')!;

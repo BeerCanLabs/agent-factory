@@ -81,3 +81,18 @@ describe('#782 AgentWorkbench conversation DMs', () => {
     assert.match(html, /2 unread messages from Donna/);
   });
 });
+
+describe('out-of-budget banner on the agent detail', () => {
+  const render = (agent: AgentRecord) =>
+    renderToStaticMarkup(<AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={() => {}} onRefresh={() => {}} unreadCount={0} />);
+  it('shows a banner with the used-up window when the factory says the agent is out of budget', () => {
+    const html = render({ ...donna, state: 'ERROR', budget: { standing: 'exhausted', window: 'perMonth', spentUsd: 30.41, limitUsd: 30 } });
+    assert.match(html, /data-budget-banner="donna"/);
+    assert.match(html, /Donna is out of budget\./);
+    assert.match(html, /spent \$30\.41 of its \$30\.00 monthly budget/);
+  });
+  it('shows no banner for an agent in good standing', () => {
+    const html = render({ ...donna, budget: { standing: 'ok', window: null, spentUsd: 1, limitUsd: 30 } });
+    assert.doesNotMatch(html, /data-budget-banner/);
+  });
+});

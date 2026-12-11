@@ -67,6 +67,20 @@ export type Placement = {
   indicator?: TopologyIndicator;
 };
 
+/**
+ * An agent's budget standing, as the control plane computes it on every read with the same Treasurer check a wake uses
+ * (`checkStanding`). It is never stored: raising the budget changes it on the next read. `exhausted` means a new wake is
+ * refused with 402 `budget_exceeded`; `window` names the limit that is used up (`blocked` when a live run was stopped
+ * for budget). `spentUsd` and `limitUsd` describe that window, or the monthly window (else daily) when the agent is in
+ * good standing. `exempt` is a built-in factory actor that no budget applies to.
+ */
+export type BudgetStanding = {
+  standing: 'ok' | 'exhausted' | 'exempt';
+  window: 'perRun' | 'perDay' | 'perMonth' | 'blocked' | null;
+  spentUsd: number;
+  limitUsd: number | null;
+};
+
 /** The signed-off table (Dale, 2026-11-28) and the two known stations, using the registry ids `finley` and `skippy`. */
 export const DEFAULT_TOPOLOGY: Topology = {
   version: 1,

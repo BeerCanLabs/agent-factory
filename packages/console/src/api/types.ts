@@ -13,9 +13,36 @@ export type AgentState =
   | 'ISOLATED'
   | 'BLOCKED_FOR_HUMAN'
   | 'ERROR'
-  | 'OUT_OF_BUDGET'
   | 'RETIRED_PENDING_PURGE'
   | 'PURGED';
+
+/**
+ * Where an agent is in the Overworld, as the control plane computes it (`placement` on agent records; the contract's
+ * TOPOLOGY_STATES). A conformance test checks this union covers every state the contract names.
+ */
+export type PlacementState =
+  | 'sleeping'
+  | 'idle'
+  | 'working'
+  | 'hold'
+  | 'out_of_budget'
+  | 'unhealthy';
+
+export interface AgentPlacement {
+  state: PlacementState;
+  building: string;
+  presence: string;
+  station?: { role: string; desk: string };
+  indicator?: string;
+}
+
+/** The computed budget standing on agent records (never stored). `exhausted`: wakes are refused with 402. */
+export interface AgentBudgetStanding {
+  standing: 'ok' | 'exhausted' | 'exempt';
+  window: 'perRun' | 'perDay' | 'perMonth' | 'blocked' | null;
+  spentUsd: number;
+  limitUsd: number | null;
+}
 
 export type AgentCategory = 'user' | 'builtin';
 
@@ -45,6 +72,10 @@ export interface AgentRecord {
   currentSpendUsd?: number;
   currentSpendMonthlyUsd?: number;
   budgetUsd?: { perRun?: number; perDay?: number; perMonth?: number };
+  /** Computed by the control plane on every read; absent from an older factory. */
+  budget?: AgentBudgetStanding;
+  /** Computed Overworld placement; absent from an older factory. */
+  placement?: AgentPlacement;
   warmDownSeconds?: number;
   lastRunId?: string;
   lastStateChange?: string;
