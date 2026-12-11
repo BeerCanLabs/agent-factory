@@ -412,6 +412,9 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
   location = var.region
   ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
 
+  # The revision is checked against its secret refs at create time, so the grants must exist first.
+  depends_on = [google_secret_manager_secret_iam_member.dm_runtime_secrets]
+
   template {
     service_account = google_service_account.gatekeeper_ingress.email
 

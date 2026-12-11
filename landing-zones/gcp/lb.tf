@@ -13,7 +13,11 @@ locals {
   # Opt-in extra front-door hosts routed like auth/api (same name and default as AWS); default empty.
   lb_hosts        = distinct(concat(local.core_hosts, var.extra_public_hostnames))
   console_enabled = local.lb_enabled && var.enable_console && var.console_image != "" && var.console_hostname != ""
-  cert_hosts      = compact(concat(local.lb_hosts, [local.console_enabled ? var.console_hostname : ""]))
+  # The certificate covers the console host whenever one is configured, even before its image is pinned: a cert's
+  # host list is immutable, and the old cert cannot be deleted while map entries reference it, so a host list that
+  # followed the image would block the apply that adds or removes the console.
+  console_host = local.lb_enabled && var.enable_console && var.console_hostname != "" ? var.console_hostname : ""
+  cert_hosts   = compact(concat(local.lb_hosts, [local.console_host]))
   # Cloud Armor rules allow up to 10 CIDR ranges per rule; chunk var.ingress_cidrs into groups of 10. In open mode one
   # rule admits every source ("*" matches IPv4 and IPv6).
   ingress_cidr_chunks = var.ingress_mode == "open" ? [["*"]] : chunklist(var.ingress_cidrs, 10)

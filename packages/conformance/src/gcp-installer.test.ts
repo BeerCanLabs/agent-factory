@@ -125,6 +125,21 @@ describe('GCP installer provider: deployment record rules', () => {
     const created = readFileSync(join(out, 'created'), 'utf8').trim().split('\n');
     assert.ok(!created.includes('factory-dev-FACTORY_TOKEN'), 'an existing secret is not re-created, only given its missing version');
   });
+  it('gatekeeper-ingress can read the secrets it mounts, and the cert host list does not follow the console image', () => {
+    const run = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    const iam = readFileSync(new URL('../../../landing-zones/gcp/iam.tf', import.meta.url), 'utf8');
+    const svc = run.slice(run.indexOf('resource "google_cloud_run_v2_service" "gatekeeper_ingress"'));
+    const block = svc.slice(0, svc.indexOf('\n}\n'));
+    const mounted = [...block.matchAll(/secret\s*=\s*"\$\{local\.secrets_prefix\}([A-Z_]+)"/g)].map((m) => m[1]);
+    assert.ok(mounted.length >= 2);
+    const grant = iam.slice(iam.indexOf('"dm_runtime_secrets"'));
+    for (const s of mounted) assert.match(grant.slice(0, grant.indexOf('\n}\n')), new RegExp(`"${s}"`), `gatekeeper-ingress SA must be granted ${s}`);
+    // The cert host list must not follow the console image (adding or dropping the image would replace an in-use cert).
+    const lb = readFileSync(new URL('../../../landing-zones/gcp/lb.tf', import.meta.url), 'utf8');
+    const certHosts = /cert_hosts\s*=\s*(.*)/.exec(lb)?.[1] ?? '';
+    assert.doesNotMatch(certHosts, /console_enabled|console_image/);
+    assert.doesNotMatch(/console_host\s*=\s*(.*)/.exec(lb)?.[1] ?? '', /console_image/);
+  });
   it('a Cloud Run service with always-allocated CPU asks for at least 1 vCPU (the API rejects less)', () => {
     const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
     for (const m of tf.matchAll(/resources \{([^{}]*)limits = \{([^}]*)\}/g)) {
