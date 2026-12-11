@@ -14,6 +14,10 @@ locals {
   # Cloud Run's deterministic URL (https://<service>-<project-number>.<region>.run.app). The control plane forwards
   # api./api/v1/hooks/* to gatekeeper-ingress by this URL; computing it avoids a cp <-> ingress dependency cycle.
   gatekeeper_ingress_url = "https://${local.name}-dm-${data.google_project.current.number}.${var.region}.run.app"
+  # The control plane's deterministic Cloud Run URL: what in-VPC callers (console, gatekeeper-ingress, agents) use. Its host
+  # must be in FACTORY_ALLOWED_HOSTS (the control plane 404s any other Host), and computing it avoids a self-reference.
+  control_plane_url  = "https://${local.name}-cp-${data.google_project.current.number}.${var.region}.run.app"
+  control_plane_host = trimprefix(local.control_plane_url, "https://")
 }
 
 # ---- control plane -----------------------------------------------------------
@@ -139,7 +143,7 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         # Control plane answers only these Host headers; anything else gets 404 (defense in depth behind the LB 404).
         name  = "FACTORY_ALLOWED_HOSTS"
-        value = join(",", compact(local.lb_hosts))
+        value = join(",", compact(concat(local.lb_hosts, [local.control_plane_host])))
       }
       env {
         # Webhook wake path: gatekeeper-ingress is internal only; third-party hooks arrive at api./api/v1/hooks/* and
@@ -361,6 +365,15 @@ resource "google_cloud_run_v2_service" "console" {
       max_instance_count = 2
     }
 
+    # Reaches the control plane's run.app URL over the VPC (private run.app zone), like gatekeeper-ingress does.
+    vpc_access {
+      network_interfaces {
+        network    = google_compute_network.factory.id
+        subnetwork = google_compute_subnetwork.services.id
+      }
+      egress = "PRIVATE_RANGES_ONLY"
+    }
+
     containers {
       image = var.console_image
 
@@ -376,8 +389,8 @@ resource "google_cloud_run_v2_service" "console" {
       }
 
       env {
-        name  = "FACTORY_INTERNAL_URL"
-        value = google_cloud_run_v2_service.control_plane[0].uri
+        name  = "FACTORY_CONTROL_PLANE_URL"
+        value = local.control_plane_url
       }
       env {
         name  = "FACTORY_ENVIRONMENT_LABEL"
@@ -450,7 +463,7 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
 
       env {
         name  = "FACTORY_URL"
-        value = local.images_ready ? google_cloud_run_v2_service.control_plane[0].uri : ""
+        value = local.images_ready ? local.control_plane_url : ""
       }
       env {
         name  = "FACTORY_SECRETS_GCP_PROJECT"
@@ -542,7 +555,7 @@ resource "google_cloud_run_v2_job" "agents" {
         }
         env {
           name  = "FACTORY_URL"
-          value = local.images_ready ? google_cloud_run_v2_service.control_plane[0].uri : ""
+          value = local.images_ready ? local.control_plane_url : ""
         }
 
         dynamic "env" {
