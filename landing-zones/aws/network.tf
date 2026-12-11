@@ -73,14 +73,22 @@ resource "aws_route_table_association" "edge" {
 # next apply put it back, so the private services lost all egress on every other apply (found in the 2026-12-08 rehearsal
 # install; installer `factory status` reports a missing default route as a failure).
 resource "aws_route_table" "service_private" {
+  count  = var.egress_mode == "nat" ? var.az_count : 1
   vpc_id = aws_vpc.factory.id
-  tags   = { Name = "${local.name}-service-private" }
+  tags   = { Name = count.index == 0 ? "${local.name}-service-private" : "${local.name}-service-private-${count.index}" }
+}
+
+# The table used to be a single unindexed resource. nat mode now has one table per AZ (each with its own NAT); dual_homed
+# and none keep exactly one. Existing installs keep their table as index 0, so there is no plan diff.
+moved {
+  from = aws_route_table.service_private
+  to   = aws_route_table.service_private[0]
 }
 
 resource "aws_route_table_association" "service" {
   count          = var.az_count
   subnet_id      = aws_subnet.service[count.index].id
-  route_table_id = aws_route_table.service_private.id
+  route_table_id = aws_route_table.service_private[var.egress_mode == "nat" ? count.index : 0].id
   # Safe cutover: the service subnets switch tables only once the new table already has its default route (the egress
   # point) and its S3/DynamoDB gateway endpoints, so nothing in them is ever without egress.
   depends_on = [aws_route.service_default_nat, aws_route.service_default_dual_homed, aws_vpc_endpoint.s3_services, aws_vpc_endpoint.dynamodb]
@@ -365,7 +373,7 @@ resource "aws_vpc_endpoint" "s3_services" {
   vpc_id            = aws_vpc.factory.id
   service_name      = "com.amazonaws.${var.aws_region}.s3"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.service_private.id]
+  route_table_ids   = aws_route_table.service_private[*].id
   tags              = { Name = "${local.name}-s3-services" }
 }
 
@@ -373,7 +381,7 @@ resource "aws_vpc_endpoint" "dynamodb" {
   vpc_id            = aws_vpc.factory.id
   service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = [aws_route_table.service_private.id]
+  route_table_ids   = aws_route_table.service_private[*].id
   tags              = { Name = "${local.name}-dynamodb" }
 }
 
