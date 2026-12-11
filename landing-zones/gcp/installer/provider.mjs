@@ -19,6 +19,12 @@ export const GENERATED_SECRETS = [
   'FACTORY_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_GATEKEEPER_EGRESS_TOKEN',
   'FACTORY_RUN_TOKEN_KEY', 'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
 ];
+// The gatekeepers sign in to the control plane with these as machine keys (service:gatekeeper-egress / -ingress). The
+// control plane registers their hashes at start (FACTORY_SEED_KEY_*, packages/control-plane/src/service-key-seed.ts),
+// which only accepts `fk_` + 32 or more characters. A secret carries the label key-format=fk once its value has that
+// shape, so an install made before this existed is upgraded without anyone reading a secret value.
+export const SERVICE_KEY_SECRETS = ['FACTORY_GATEKEEPER_EGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN'];
+export const SERVICE_KEY_LABEL = 'key-format=fk';
 export const PLATFORM_IMAGES = ['control_plane', 'gatekeeper_ingress', 'gatekeeper_egress', 'console'];
 export const REQUIRED_APIS = [
   'cloudresourcemanager.googleapis.com', 'serviceusage.googleapis.com', 'cloudbilling.googleapis.com',
@@ -178,14 +184,45 @@ export function preflight(cfg) {
   const prefix = `factory-${cfg.environment ?? 'dev'}-`;
   for (const s of GENERATED_SECRETS) {
     const id = prefix + s;
+    const isKey = SERVICE_KEY_SECRETS.includes(s);
     // Seeded once: skip only when an enabled version exists, so a run that created the secret but failed before
     // adding its value is completed on the next run. An existing value is never replaced.
+    let hasValue = false;
     if (ok('gcloud', ['secrets', 'describe', id, `--project=${p}`])) {
       const v = run('gcloud', ['secrets', 'versions', 'list', id, `--project=${p}`, '--filter=state:ENABLED', '--limit=1', '--format=value(name)'], { capture: true });
-      if (v.stdout.trim()) continue;
+      hasValue = Boolean(v.stdout.trim());
     } else run('gcloud', ['secrets', 'create', id, `--project=${p}`, '--replication-policy=automatic']);
-    run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: randomBytes(32).toString('base64url') });
+    if (hasValue && !isKey) continue;
+    if (hasValue) {
+      // A service key made before keys needed the fk_ shape: its label is missing. Give it a new fk_ version (the old
+      // value is never read), then mark it. Callers pick the new version up when they restart (see rollEgressIfStale).
+      const l = run('gcloud', ['secrets', 'describe', id, `--project=${p}`, '--format=value(labels.key-format)'], { capture: true });
+      if (l.stdout.trim() === 'fk') continue;
+    }
+    run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: (isKey ? 'fk_' : '') + randomBytes(32).toString('base64url') });
+    if (isKey) run('gcloud', ['secrets', 'update', id, `--project=${p}`, `--update-labels=${SERVICE_KEY_LABEL}`]);
   }
+}
+
+/**
+ * The egress VM reads its service key once, at boot (cloud-init), and Terraform updates a VM's metadata in place
+ * without restarting it. So after a service key gets a newer version than the VM's last start, reset the VM: it
+ * boots, reads the current key and presents it to the control plane. Idempotent; metadata only, no secret value is
+ * read. Returns the VM name when it reset it. Run after apply.
+ */
+export function rollEgressIfStale(cfg) {
+  const p = cfg.gcp.project_id;
+  const env = cfg.environment ?? 'dev';
+  const name = `factory-${env}-gatekeeper-egress`;
+  const vm = run('gcloud', ['compute', 'instances', 'list', `--project=${p}`, `--filter=name=${name}`, '--format=value(name,zone.basename(),lastStartTimestamp)'], { capture: true, allowFail: true }).stdout.trim().split('\n')[0];
+  if (!vm) return undefined;
+  const [, zone, started] = vm.split(/\s+/);
+  const since = Date.parse(started);
+  const newest = SERVICE_KEY_SECRETS.map((s) => run('gcloud', ['secrets', 'versions', 'list', `factory-${env}-${s}`, `--project=${p}`, '--limit=1', '--format=value(createTime)'], { capture: true, allowFail: true }).stdout.trim()).map((t) => Date.parse(t)).filter((t) => !Number.isNaN(t));
+  if (!newest.length || !(Math.max(...newest) > since)) return undefined;
+  console.log(`Service key is newer than ${name}'s last start: resetting the VM so it reads it.`);
+  run('gcloud', ['compute', 'instances', 'reset', name, `--zone=${zone}`, `--project=${p}`]);
+  return name;
 }
 
 export function mirrorImages(cfg) {
