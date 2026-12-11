@@ -67,7 +67,23 @@ resource "aws_s3_bucket_public_access_block" "state" {
 }
 
 # GitHub Actions deploys with short-lived OIDC credentials. Only the main branch of this repo can assume it.
+variable "create_github_oidc_provider" {
+  type        = bool
+  default     = true
+  description = "false reuses the account's existing token.actions.githubusercontent.com provider (an account has only one)."
+}
+
+data "aws_iam_openid_connect_provider" "github_existing" {
+  count = var.create_github_oidc_provider ? 0 : 1
+  url   = "https://token.actions.githubusercontent.com"
+}
+
+locals {
+  github_oidc_arn = var.create_github_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github_existing[0].arn
+}
+
 resource "aws_iam_openid_connect_provider" "github" {
+  count          = var.create_github_oidc_provider ? 1 : 0
   url            = "https://token.actions.githubusercontent.com"
   client_id_list = ["sts.amazonaws.com"]
 }
@@ -77,7 +93,7 @@ data "aws_iam_policy_document" "deploy_trust" {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
-      identifiers = [aws_iam_openid_connect_provider.github.arn]
+      identifiers = [local.github_oidc_arn]
     }
     condition {
       test     = "StringEquals"
