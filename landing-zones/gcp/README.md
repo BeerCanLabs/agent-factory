@@ -157,6 +157,7 @@ secret values, only `sm://` references. Start from `installer/deployment.example
 
 ```sh
 gcloud auth login && gcloud auth application-default login     # once
+# Headless host (CI, a remote box): instead of ADC, export GOOGLE_OAUTH_ACCESS_TOKEN="$(gcloud auth print-access-token)" (about 1 hour; re-export for long runs).
 node landing-zones/gcp/installer/provider.mjs validate --deployment <id>
 node landing-zones/gcp/installer/provider.mjs plan     --deployment <id>   # fails if any stateful resource would be deleted/replaced
 node landing-zones/gcp/installer/provider.mjs apply    --deployment <id> --yes

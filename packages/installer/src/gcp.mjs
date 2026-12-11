@@ -68,8 +68,11 @@ export async function loadProvider(moduleDir) {
 /** Signed-in check for the adopter's own gcloud user and ADC (Terraform uses ADC). Never prints a token. */
 export function gcloudConnected() {
   const acct = exec('gcloud', ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'], { allowFail: true });
-  const adc = exec('gcloud', ['auth', 'application-default', 'print-access-token'], { allowFail: true });
-  return { account: acct.code === 0 ? String(acct.out || '').trim() : '', adc: adc.code === 0 };
+  // Headless hosts (CI, a remote operator box) may pass a short-lived token instead of ADC: Terraform's Google
+  // provider and the installer both honor GOOGLE_OAUTH_ACCESS_TOKEN (e.g. `$(gcloud auth print-access-token)`).
+  const token = Boolean(process.env.GOOGLE_OAUTH_ACCESS_TOKEN);
+  const adc = token ? { code: 0 } : exec('gcloud', ['auth', 'application-default', 'print-access-token'], { allowFail: true });
+  return { account: acct.code === 0 ? String(acct.out || '').trim() : '', adc: adc.code === 0, via: token ? 'access-token' : 'adc' };
 }
 
 /** plan (action 'plan') or apply (action 'apply'). Throws STATEFUL_DESTROY-style errors from the provider guard. */
