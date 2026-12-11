@@ -288,7 +288,7 @@ describe('GAP-259 decision holds', { concurrency: false }, () => {
       // Production-shaped: the console signs Dale in as `user:dale.sackrider`; `github:dsackr` is linked to his Cloudflare
       // Access actor, an email the principal store has on that user. Eve is another person on file.
       const principals = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(join(mkdtempSync(join(tmpdir(), 'decision-principals-')), 'principals.json')));
-      await principals.create({ id: 'user:dale.sackrider', displayName: 'Dale', emails: ['dale.sackrider@gmail.com', 'dale@beercanlabs.com'], by: 'user:dale.sackrider' });
+      await principals.create({ id: 'user:dale.sackrider', displayName: 'Dale', emails: ['dale.sackrider@gmail.com', 'dale@example.com'], by: 'user:dale.sackrider' });
       await principals.create({ id: 'user:eve', displayName: 'Eve', emails: ['eve@example.com'], by: 'user:dale.sackrider' });
       state.principals = principals;
       state.identityLinks = new IdentityLinkStore(join(mkdtempSync(join(tmpdir(), 'decision-holds-')), 'links'));
@@ -311,7 +311,7 @@ describe('GAP-259 decision holds', { concurrency: false }, () => {
 
     it('the same person signed in as their factory user decides by the login linked to their Cloudflare actor (REST and MCP)', async () => {
       assert.equal(githubLoginOf(state, 'user:dale.sackrider'), 'dsackr');
-      assert.equal(githubLoginOf(state, 'cloudflare:dale@beercanlabs.com'), 'dsackr', 'another email on the same user');
+      assert.equal(githubLoginOf(state, 'cloudflare:dale@example.com'), 'dsackr', 'another email on the same user');
       const { token } = await liveRun();
       const { body: h } = await call(holdPath(), 'PUT', token, { ...ask, requiresCap: true });
       const viaMcp = await mcpDecide('user:dale.sackrider', h.approvalId);
@@ -408,10 +408,10 @@ describe('GAP-259 decision holds', { concurrency: false }, () => {
       const { token } = await liveRun();
       const { body: h } = await call(holdPath(), 'PUT', token, ask);
       // Two logins on two of Dale's Cloudflare actors, none on `user:dale.sackrider` itself: the alias is ambiguous.
-      state.identityLinks!.link('github', 'dsackr-alt', 'cloudflare:dale@beercanlabs.com', 'admin');
+      state.identityLinks!.link('github', 'dsackr-alt', 'cloudflare:dale@example.com', 'admin');
       assert.equal(githubLoginOf(state, 'user:dale.sackrider'), undefined);
       assert.equal(githubLoginOf(state, 'cloudflare:dale.sackrider@gmail.com'), 'dsackr', 'each Cloudflare actor keeps its exact link');
-      assert.equal(githubLoginOf(state, 'cloudflare:dale@beercanlabs.com'), 'dsackr-alt', 'each Cloudflare actor keeps its exact link');
+      assert.equal(githubLoginOf(state, 'cloudflare:dale@example.com'), 'dsackr-alt', 'each Cloudflare actor keeps its exact link');
       const who = holdDecider(state, state.approvals.get(h.approvalId)!, 'user:dale.sackrider');
       assert.equal(who.ok, false);
       const out = await decideApproval(state, h.approvalId, 'reject', admin('user:dale.sackrider'));

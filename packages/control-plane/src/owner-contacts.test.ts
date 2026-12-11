@@ -107,7 +107,7 @@ describe('ownerContactsFor', () => {
       principals: {
         healthy: true,
         list: () => [
-          { id: 'user:dale.sackrider', displayName: 'Dale', emails: ['dale.sackrider@gmail.com', 'dale@beercanlabs.com'] },
+          { id: 'user:dale.sackrider', displayName: 'Dale', emails: ['dale.sackrider@gmail.com', 'dale@example.com'] },
           { id: 'user:stephaniesackrider', displayName: 'Stephanie', emails: ['stephanie@example.com'] },
           { id: 'user:unrelated.tenant', displayName: 'Unrelated', emails: ['secret@other.org'] },
           { id: 'user:legacy@example.com', displayName: 'LegacyOwner', emails: ['moved@example.com'] },
@@ -128,11 +128,11 @@ describe('ownerContactsFor', () => {
     assert.deepEqual(principalAliasesFor(st, 'donna'), {
       'user:dale.sackrider': [
         'cloudflare:dale.sackrider@gmail.com',
-        'cloudflare:dale@beercanlabs.com',
+        'cloudflare:dale@example.com',
         'oidc:dale.sackrider@gmail.com',
-        'oidc:dale@beercanlabs.com',
+        'oidc:dale@example.com',
         'user:dale.sackrider@gmail.com',
-        'user:dale@beercanlabs.com',
+        'user:dale@example.com',
       ].sort(),
     });
 
