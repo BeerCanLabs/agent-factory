@@ -38,7 +38,8 @@ test('the shared record maps onto the GCP provider with renamed endpoints intact
   const cfg = toProviderConfig(rec());
   assert.deepEqual(cfg.hostnames, { auth: 'login.acme.test', api: 'factoryapi.acme.test', console: 'garrison.acme.test', extra: [] });
   assert.equal(cfg.dns.provider, 'external');
-  assert.equal(cfg.oidc.issuer, 'https://login.acme.test');
+  // No external IdP in the record: neither OIDC value is set (one without the other stops the control plane).
+  assert.deepEqual(cfg.oidc, { issuer: '', audience: '' });
   assert.equal(cfg.release.images.control_plane, digest('cp'));
   const p = await loadProvider(moduleDir);
   assert.deepEqual(p.validate(cfg), []);
@@ -158,4 +159,14 @@ test('a headless host can stand in GOOGLE_OAUTH_ACCESS_TOKEN for ADC (no ADC nee
     process.env.PATH = saved.path;
     if (saved.tok === undefined) delete process.env.GOOGLE_OAUTH_ACCESS_TOKEN; else process.env.GOOGLE_OAUTH_ACCESS_TOKEN = saved.tok;
   }
+});
+
+test('external OIDC needs both issuer and audience; one alone is refused before anything is applied', async () => {
+  const p = await loadProvider(moduleDir);
+  const withIdp = (identity) => toProviderConfig({ ...rec(), identity: { ...rec().identity, ...identity } });
+  assert.deepEqual(p.validate(withIdp({ oidc_issuer: 'https://idp.acme.test', oidc_audience: 'factory' })), []);
+  assert.ok(p.validate(withIdp({ oidc_issuer: 'https://idp.acme.test' })).some((e) => /go together/.test(e)));
+  const v = p.toTfvars(toProviderConfig(rec()));
+  assert.equal(v.oidc_issuer, '');
+  assert.equal(v.oidc_audience, '');
 });
