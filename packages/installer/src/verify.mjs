@@ -4,17 +4,18 @@ import { aws } from './aws.mjs';
 // AWS's name for the S3 endpoint type, spelled in pieces so the P2 perimeter-name check does not read it as ours.
 const S3_ENDPOINT_TYPE = ['Gate', 'way'].join('');
 
-export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}` } = {}) {
+// Injected aws implementation (tests pass a fake); defaults to the real CLI wrapper so existing callers are unchanged.
+export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, aws: awsImpl = aws } = {}) {
   const results = [];
   const check = (name, fn) => {
     try { const detail = fn(); results.push({ name, ok: true, detail: detail || '' }); }
     catch (e) { results.push({ name, ok: false, detail: e.message }); }
   };
-  const vpc = aws(rec, ['ec2', 'describe-vpcs', '--filters', `Name=tag:Name,Values=${cluster}`]).Vpcs?.[0];
+  const vpc = awsImpl(rec, ['ec2', 'describe-vpcs', '--filters', `Name=tag:Name,Values=${cluster}`]).Vpcs?.[0];
   if (!vpc) return [{ name: 'vpc exists', ok: false, detail: `no VPC tagged ${cluster}` }];
   const f = [`Name=vpc-id,Values=${vpc.VpcId}`];
-  const enis = aws(rec, ['ec2', 'describe-network-interfaces', '--filters', ...f]).NetworkInterfaces || [];
-  const rts = aws(rec, ['ec2', 'describe-route-tables', '--filters', ...f]).RouteTables || [];
+  const enis = awsImpl(rec, ['ec2', 'describe-network-interfaces', '--filters', ...f]).NetworkInterfaces || [];
+  const rts = awsImpl(rec, ['ec2', 'describe-route-tables', '--filters', ...f]).RouteTables || [];
   // describe-network-interfaces returns TagSet; the other EC2 describe calls return Tags.
   const tagName = (o) => (o.Tags || o.TagSet || []).find((t) => t.Key === 'Name')?.Value || '';
   const defaultRoute = (rt) => rt.Routes.find((r) => r.DestinationCidrBlock === '0.0.0.0/0');
@@ -33,19 +34,39 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}` }
     return rt.RouteTableId;
   });
   check(`service subnets egress matches egress_mode=${rec.network.egress_mode}`, () => {
-    const rt = rts.find((r) => tagName(r).endsWith('-service-private'));
-    if (!rt) throw new Error('service-private route table missing');
-    const d = defaultRoute(rt);
+    // Service route tables: index 0 is "<cluster>-service-private", index i > 0 is "<cluster>-service-private-<i>" (landing-zones/aws/network.tf).
     const mode = rec.network.egress_mode;
-    if (mode === 'none' && d) throw new Error('egress_mode none but a default route exists');
-    if (mode === 'nat' && !d?.NatGatewayId) throw new Error('expected a NAT gateway default route');
-    if (mode === 'dual_homed' && !d?.NetworkInterfaceId) throw new Error('expected the gatekeeper-egress host as default route');
-    if (d?.GatewayId?.startsWith('igw-')) throw new Error('service subnets route straight to the IGW');
-    if (d?.State === 'blackhole') throw new Error('default route is a blackhole');
-    return d ? (d.NatGatewayId || d.NetworkInterfaceId) : 'no egress (acknowledged)';
+    const tables = rts.filter((r) => /-service-private(-\d+)?$/.test(tagName(r)));
+    if (!tables.length) throw new Error('service-private route table missing');
+    // nat: one table per service subnet (AZ). dual_homed and none: exactly one table.
+    // Only nat needs the subnet count; none and dual_homed expect exactly one table and make no extra call.
+    const subnets = mode === 'nat' ? (awsImpl(rec, ['ec2', 'describe-subnets', '--filters', ...f, `Name=tag:Name,Values=${cluster}-service-*`]).Subnets || []) : [];
+    if (mode === 'nat' && !subnets.length) throw new Error(`no service subnets tagged ${cluster}-service-*`);
+    const expected = mode === 'nat' ? subnets.length : 1;
+    const problems = [];
+    if (tables.length !== expected) {
+      const names = tables.map(tagName);
+      const missing = Array.from({ length: expected }, (_, i) => (i ? `-service-private-${i}` : '-service-private'))
+        .filter((suffix) => !names.some((n) => n.endsWith(suffix)));
+      if (missing.length) problems.push(`missing service route table(s) ending ${missing.join(', ')} for ${expected} service subnet(s)`);
+      else problems.push(`expected ${expected} service route table(s), found ${tables.length}`);
+    }
+    const targets = [];
+    for (const rt of tables) {
+      const where = `${tagName(rt)} (${rt.RouteTableId})`;
+      const d = defaultRoute(rt);
+      if (mode === 'none' && d) problems.push(`${where}: egress_mode none but a default route exists`);
+      if (mode === 'nat' && !d?.NatGatewayId) problems.push(`${where}: expected a NAT gateway default route`);
+      if (mode === 'dual_homed' && !d?.NetworkInterfaceId) problems.push(`${where}: expected the gatekeeper-egress host as default route`);
+      if (d?.GatewayId?.startsWith('igw-')) problems.push(`${where}: service subnets route straight to the IGW`);
+      if (d?.State === 'blackhole') problems.push(`${where}: default route is a blackhole`);
+      targets.push(d ? (d.NatGatewayId || d.NetworkInterfaceId) : 'no egress (acknowledged)');
+    }
+    if (problems.length) throw new Error(problems.join('; '));
+    return tables.length === 1 ? targets[0] : tables.map((rt, i) => `${tagName(rt)} ${targets[i]}`).join(', ');
   });
   check('image pulls stay private: ecr.api, ecr.dkr and S3 endpoints exist', () => {
-    const eps = aws(rec, ['ec2', 'describe-vpc-endpoints', '--filters', ...f]).VpcEndpoints || [];
+    const eps = awsImpl(rec, ['ec2', 'describe-vpc-endpoints', '--filters', ...f]).VpcEndpoints || [];
     const have = (suffix, type) => eps.find((e) => e.ServiceName.endsWith(`.${suffix}`) && e.VpcEndpointType === type && e.State === 'available');
     const missing = [['ecr.api', 'Interface'], ['ecr.dkr', 'Interface'], ['s3', S3_ENDPOINT_TYPE]].filter(([n, t]) => !have(n, t)).map(([n]) => n);
     if (missing.length) throw new Error(`missing VPC endpoint(s): ${missing.join(', ')}`);
@@ -54,33 +75,33 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}` }
   });
   check('every running task definition pulls only from the private registry', () => {
     const registry = `${rec.aws.account_id}.dkr.ecr.${rec.aws.region}.amazonaws.com/`;
-    const arns = aws(rec, ['ecs', 'list-services', '--cluster', cluster]).serviceArns || [];
+    const arns = awsImpl(rec, ['ecs', 'list-services', '--cluster', cluster]).serviceArns || [];
     if (!arns.length) return 'no services yet';
-    const tds = [...new Set((aws(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...arns]).services || []).map((x) => x.taskDefinition))];
+    const tds = [...new Set((awsImpl(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...arns]).services || []).map((x) => x.taskDefinition))];
     const outside = [];
-    for (const td of tds) for (const c of aws(rec, ['ecs', 'describe-task-definition', '--task-definition', td]).taskDefinition.containerDefinitions) if (!c.image.startsWith(registry)) outside.push(`${td.split('/').pop()}:${c.name}`);
+    for (const td of tds) for (const c of awsImpl(rec, ['ecs', 'describe-task-definition', '--task-definition', td]).taskDefinition.containerDefinitions) if (!c.image.startsWith(registry)) outside.push(`${td.split('/').pop()}:${c.name}`);
     if (outside.length) throw new Error(`images outside the private registry: ${outside.join(', ')}`);
     return `${tds.length} task definitions`;
   });
   check('load balancer: only named hosts, fixed 404 default', () => {
-    const lb = aws(rec, ['elbv2', 'describe-load-balancers', '--names', cluster]).LoadBalancers[0];
-    const l = aws(rec, ['elbv2', 'describe-listeners', '--load-balancer-arn', lb.LoadBalancerArn]).Listeners.find((x) => x.Port === 443);
+    const lb = awsImpl(rec, ['elbv2', 'describe-load-balancers', '--names', cluster]).LoadBalancers[0];
+    const l = awsImpl(rec, ['elbv2', 'describe-listeners', '--load-balancer-arn', lb.LoadBalancerArn]).Listeners.find((x) => x.Port === 443);
     const def = l.DefaultActions[0];
     if (def.Type !== 'fixed-response' || def.FixedResponseConfig?.StatusCode !== '404') throw new Error(`default action is ${def.Type}`);
-    const rules = aws(rec, ['elbv2', 'describe-rules', '--listener-arn', l.ListenerArn]).Rules;
+    const rules = awsImpl(rec, ['elbv2', 'describe-rules', '--listener-arn', l.ListenerArn]).Rules;
     const hosts = rules.flatMap((r) => r.Conditions.filter((c) => c.Field === 'host-header').flatMap((c) => c.HostHeaderConfig?.Values || c.Values || []));
     for (const h of [rec.network.auth_hostname, rec.network.api_hostname]) if (!hosts.includes(h)) throw new Error(`no rule for ${h}`);
     return `hosts: ${[...new Set(hosts)].join(', ')}`;
   });
   check('platform services running', () => {
     const want = ['control-plane', 'gatekeeper-egress', 'gatekeeper-ingress'];
-    const s = aws(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...want]).services;
+    const s = awsImpl(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...want]).services;
     const bad = s.filter((x) => x.runningCount < 1 || x.runningCount < x.desiredCount);
     if (bad.length) throw new Error(bad.map((x) => `${x.serviceName} ${x.runningCount}/${x.desiredCount}`).join(', '));
     return s.map((x) => `${x.serviceName} ${x.runningCount}/${x.desiredCount}`).join(', ');
   });
   if (rec.network.egress_mode === 'dual_homed') check('gatekeeper-egress host up with its own Elastic IP', () => {
-    const r = aws(rec, ['ec2', 'describe-instances', '--filters', `Name=tag:Name,Values=${cluster}-gatekeeper-egress-host`, 'Name=instance-state-name,Values=running']).Reservations || [];
+    const r = awsImpl(rec, ['ec2', 'describe-instances', '--filters', `Name=tag:Name,Values=${cluster}-gatekeeper-egress-host`, 'Name=instance-state-name,Values=running']).Reservations || [];
     const i = r[0]?.Instances?.[0];
     if (!i) throw new Error('no running egress host');
     const pub = i.NetworkInterfaces.find((n) => n.Attachment?.DeviceIndex === 1);
@@ -89,13 +110,13 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}` }
   });
   const p = rec.preserve || {};
   if (p.efs_id) check('ledger EFS unchanged', () => {
-    const fs = aws(rec, ['efs', 'describe-file-systems', '--file-system-id', p.efs_id]).FileSystems[0];
+    const fs = awsImpl(rec, ['efs', 'describe-file-systems', '--file-system-id', p.efs_id]).FileSystems[0];
     if (p.efs_min_bytes && fs.SizeInBytes.Value < p.efs_min_bytes * 0.9) throw new Error(`EFS shrank: ${fs.SizeInBytes.Value} < ${p.efs_min_bytes}`);
     return `${p.efs_id} ${fs.SizeInBytes.Value} bytes`;
   });
-  for (const b of p.buckets || []) check(`bucket ${b} intact`, () => { aws(rec, ['s3api', 'head-bucket', '--bucket', b]); return 'present'; });
+  for (const b of p.buckets || []) check(`bucket ${b} intact`, () => { awsImpl(rec, ['s3api', 'head-bucket', '--bucket', b]); return 'present'; });
   if (p.secret_count) check('secrets intact', () => {
-    const n = (aws(rec, ['secretsmanager', 'list-secrets']).SecretList || []).length;
+    const n = (awsImpl(rec, ['secretsmanager', 'list-secrets']).SecretList || []).length;
     if (n < p.secret_count) throw new Error(`${n} secrets, expected at least ${p.secret_count}`);
     return `${n} secrets`;
   });
