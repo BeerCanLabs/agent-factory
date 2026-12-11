@@ -125,4 +125,13 @@ describe('GCP installer provider: deployment record rules', () => {
     const created = readFileSync(join(out, 'created'), 'utf8').trim().split('\n');
     assert.ok(!created.includes('factory-dev-FACTORY_TOKEN'), 'an existing secret is not re-created, only given its missing version');
   });
+  it('Cloud Run services never set reserved env names, and the egress VM zone is not hard-coded to -a', () => {
+    const tf = readFileSync(new URL('../../../landing-zones/gcp/cloud_run.tf', import.meta.url), 'utf8');
+    for (const reserved of ['PORT', 'K_SERVICE', 'K_REVISION', 'K_CONFIGURATION']) {
+      assert.doesNotMatch(tf, new RegExp(`name\\s*=\\s*"${reserved}"`), `${reserved} is reserved on Cloud Run (the API rejects it)`);
+    }
+    const vars = readFileSync(new URL('../../../landing-zones/gcp/variables.tf', import.meta.url), 'utf8');
+    assert.match(vars, /variable "zone_suffix" \{[^}]*default\s*=\s*""/s);
+    assert.equal(gcp.toTfvars(base()).zone_suffix, '');
+  });
 });

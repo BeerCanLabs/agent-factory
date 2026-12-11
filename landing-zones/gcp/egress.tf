@@ -85,7 +85,7 @@ resource "google_project_iam_member" "gw_logs" {
 resource "google_compute_instance" "gatekeeper_egress" {
   count          = local.images_ready ? 1 : 0
   name           = "${local.name}-gatekeeper-egress"
-  zone           = "${var.region}-${var.zone_suffix}"
+  zone           = local.gatekeeper_zone
   machine_type   = var.gatekeeper_egress_machine_type
   can_ip_forward = false
   tags           = ["factory-gatekeeper-egress"]
@@ -152,4 +152,14 @@ output "gatekeeper_egress_url" {
 output "gatekeeper_egress_public_ip" {
   value       = var.egress_mode == "dual_homed" ? google_compute_address.gatekeeper_egress[0].address : (var.egress_mode == "nat" ? "cloud-nat (auto)" : "none")
   description = "The factory's single outbound internet identity"
+}
+
+data "google_compute_zones" "up" {
+  region     = var.region
+  status     = "UP"
+  depends_on = [google_project_service.apis]
+}
+
+locals {
+  gatekeeper_zone = var.zone_suffix != "" ? "${var.region}-${var.zone_suffix}" : sort(data.google_compute_zones.up.names)[0]
 }
