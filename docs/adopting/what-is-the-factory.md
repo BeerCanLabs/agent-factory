@@ -42,7 +42,7 @@ Poor fits (keep a human in charge):
 
 | Piece | What it means for you | Where you see it |
 |---|---|---|
-| **Dashboard** (the "console") | The website where you manage people, agents, approvals and spend. | `https://<your-factory>/ui` (Dale's factory: `https://factory-dashboard.dalesackrider.com/ui`) |
+| **Dashboard** (the "console") | The website where you manage people, agents, approvals and spend. | `https://<your-factory>/ui` |
 | **Agents** | Your AI staff. | Dashboard → *Fleet Command* and *Agent Workbench* |
 | **People & Access** | Who can sign in and what they may do. | Dashboard → *People & Access* (admins only) |
 | **Approvals** | Things an agent wants to do that need a person's OK first. | Dashboard → *Approvals* |

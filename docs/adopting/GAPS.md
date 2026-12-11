@@ -104,7 +104,7 @@ Format: ID · Severity · What the adopter is trying to do · Why it fails today
 
 #### CORE-1 · Blocker · No self-serve organization (tenant); one factory = one organization
 - **Trying to:** Sign up "Grace Church" or "SHP Chapter #123" and get their own space.
-- **Why it fails:** There is no tenant/organization concept anywhere in the control plane (no `org`/`tenant` in `packages/control-plane/src`; principals, grants, agents, spend and ledger are all factory-global). The only running factory (factory-dashboard.dalesackrider.com) is Dale's. An org would either share Dale's factory (every admin sees every agent, ledger and spend) or need its own deployment.
+- **Why it fails:** There is no tenant/organization concept anywhere in the control plane (no `org`/`tenant` in `packages/control-plane/src`; principals, grants, agents, spend and ledger are all factory-global). The only running factory is Dale's. An org would either share Dale's factory (every admin sees every agent, ledger and spend) or need its own deployment.
 - **Fix:** Either (a) a hosted multi-tenant mode with `orgId` on principals, grants, agents, spend, ledger and connections, plus org-scoped admin; or (b) a supported "one factory per org" managed offering run by the factory team. Until then, adoption requires the factory team to host.
 
 #### CORE-2 · Blocker · Standing up a factory needs cloud/infra skills
@@ -203,7 +203,7 @@ Each gap states what the adopter wants, why it fails today (with a repo citation
 
 **Wanted:** a church secretary or chapter president signs up, names the organization, invites two staff, and gets a dashboard.
 
-**Why it fails today:** the product is a deployable stack, not a signup service. There is no organization resource, no public registration API, and no “create tenant” path. The live dashboard at `https://factory-dashboard.dalesackrider.com/ui` is one already-provisioned factory. Landing-zone bring-up is Terraform (`landing-zones/aws/README.md`: AWS account, ACM certificate, private ops repo, `terraform apply`). Login and IdP setup (`GET`/`PUT /api/v1/setup/idp`, `packages/control-plane/src/idp-config.ts`; `packages/control-plane/src/login.ts`) only work after a factory exists and an operator can already authenticate.
+**Why it fails today:** the product is a deployable stack, not a signup service. There is no organization resource, no public registration API, and no “create tenant” path. The live BeerCanLabs dashboard is one already-provisioned factory. Landing-zone bring-up is Terraform (`landing-zones/aws/README.md`: AWS account, ACM certificate, private ops repo, `terraform apply`). Login and IdP setup (`GET`/`PUT /api/v1/setup/idp`, `packages/control-plane/src/idp-config.ts`; `packages/control-plane/src/login.ts`) only work after a factory exists and an operator can already authenticate.
 
 **Suggested fix:** offer a **hosted dedicated factory** playbook (operator provisions, customer only signs in) as a near-term service; separately, design an Organization resource and a self-serve create flow if the product should become multi-customer SaaS.
 
@@ -560,7 +560,7 @@ Format for each item: what they are trying to do, why it fails today (with a fil
 #### CHURCH-1 · Blocker · No dedicated, no-IT factory for the church
 
 - **Trying to do:** "Sign our church up and give Maria, the church administrator, a dashboard."
-- **Why it fails today:** There is no organization or tenant in the control plane. Principals, grants, agents, spend, connections, and the ledger are factory-global. The running dashboard at factory-dashboard.dalesackrider.com is one organization's factory. Putting Grace Church on it would let that factory's administrators see the church's agents, spend, and ledger. The other official path is to deploy a landing zone (`landing-zones/PATTERNS.md`, `landing-zones/aws`, `landing-zones/gcp`): cloud accounts, DNS, identity, ingress CIDRs that may not be `0.0.0.0/0` (`landing-zones/aws/variables.tf`). A church with no IT staff cannot do that.
+- **Why it fails today:** There is no organization or tenant in the control plane. Principals, grants, agents, spend, connections, and the ledger are factory-global. The running BeerCanLabs dashboard is one organization's factory. Putting Grace Church on it would let that factory's administrators see the church's agents, spend, and ledger. The other official path is to deploy a landing zone (`landing-zones/PATTERNS.md`, `landing-zones/aws`, `landing-zones/gcp`): cloud accounts, DNS, identity, ingress CIDRs that may not be `0.0.0.0/0` (`landing-zones/aws/variables.tf`). A church with no IT staff cannot do that.
 - **Suggested fix:** A factory-team-hosted "one factory per church" offering (or real multi-tenant isolation with `orgId` on principals, grants, agents, spend, ledger, and connections). The first login the church sees should be "Sign in with Google / Microsoft" at *their* URL.
 
 #### CHURCH-2 · Blocker · No church or preschool connectors on the shelf

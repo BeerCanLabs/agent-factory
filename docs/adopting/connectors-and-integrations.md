@@ -75,7 +75,7 @@ The console renders steps without provider-specific UI code: paste a secret, or 
 
 These are easy to confuse.
 
-- `https://factory-dashboard.dalesackrider.com/mcp` is the **factory control plane** MCP (tools such as `whoami`, waking agents, grants). That is how a client such as Higgins talks *to the factory*. See `packages/control-plane/src/mcp.ts`. **Status: works today** on a running factory, for a signed-in or API-key principal.
+- `https://<your-api-host>/mcp` is the **factory control plane** MCP (tools such as `whoami`, waking agents, grants). That is how a client such as Higgins talks *to the factory*. See `packages/control-plane/src/mcp.ts`. **Status: works today** on a running factory, for a signed-in or API-key principal.
 - An *agent* can be allowed to call an **external MCP server** if an approved system of `kind: 'mcp'` exists. The gatekeeper-egress implements that kind (`packages/gatekeeper/src/egress/gatekeeper-egress.ts`). The AWS `systems_import` list does not include any MCP systems. **Status: needs the factory team** to propose and approve each external MCP server. There is no self-serve “add this MCP URL” wizard for a non-technical user.
 
 ### 2.5 Where credentials live

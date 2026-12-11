@@ -35,10 +35,10 @@ The old JSON notebooks are not read by the shared runtime, so `factory` CLI chat
 
 ## Setup
 
-Use the admin's own signed-in session (`factory login --url https://auth.dalesackrider.com`). Never print the token.
+Use the admin's own signed-in session (`factory login --url https://auth.<your-domain>`; use your own hostnames in place of `example.com` below). Never print the token.
 
 ```bash
-export API=https://api.dalesackrider.com
+export API=https://api.example.com
 export TOKEN=...            # the admin session bearer; do not echo it
 api() { curl -fsS -X "$1" "$API$2" -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' -H "x-change-reason: staff pack migration (#966)" ${3:+--data "$3"}; }
 PACK=agents/staff-pack       # from a checkout of the merged commit

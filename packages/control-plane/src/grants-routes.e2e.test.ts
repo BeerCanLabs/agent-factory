@@ -162,12 +162,12 @@ describe('S3: Principals & Grants API, admin act-as, private skill assignment, a
 
     // Seed baseline principals
     for (const [id, email, name] of [
-      ['user:admin', 'admin@beercanlabs.com', 'Dale Admin'],
-      ['user:admin2', 'admin2@beercanlabs.com', 'Backup Admin'],
-      ['user:lead', 'lead@beercanlabs.com', 'Higgins Lead'],
-      ['user:alice', 'alice@beercanlabs.com', 'Alice Owner'],
-      ['user:bob', 'bob@beercanlabs.com', 'Bob Owner'],
-      ['user:op', 'op@beercanlabs.com', 'Fleet Operator'],
+      ['user:admin', 'admin@example.com', 'Dale Admin'],
+      ['user:admin2', 'admin2@example.com', 'Backup Admin'],
+      ['user:lead', 'lead@example.com', 'Higgins Lead'],
+      ['user:alice', 'alice@example.com', 'Alice Owner'],
+      ['user:bob', 'bob@example.com', 'Bob Owner'],
+      ['user:op', 'op@example.com', 'Fleet Operator'],
     ] as const) {
       await principals.create({ id, displayName: name, emails: [email], by: 'user:admin' });
     }
@@ -343,7 +343,7 @@ describe('S3: Principals & Grants API, admin act-as, private skill assignment, a
     assert.equal((await call('PATCH', '/api/v1/principals/user:stephanie', { token: TOKENS.bob, body: { displayName: 'Mallory' } })).status, 403, 'only grants.manage may rename');
 
     // Removing the last remaining email on a single-email principal returns 409 last_principal_email
-    const rmLast = await call('DELETE', '/api/v1/principals/user:alice/emails/alice%40beercanlabs.com', {
+    const rmLast = await call('DELETE', '/api/v1/principals/user:alice/emails/alice%40example.com', {
       token: TOKENS.admin,
     });
     assert.equal(rmLast.status, 409);
@@ -424,11 +424,11 @@ describe('S3: Principals & Grants API, admin act-as, private skill assignment, a
     }
     assert.equal(principals.list().length, principalsBefore);
 
-    // 2. Admin grants fleet 'viewer' to domain:beercanlabs.com
+    // 2. Admin grants fleet 'viewer' to domain:example.com
     const domGrant = await call('POST', '/api/v1/grants', {
       token: TOKENS.admin,
       body: {
-        subject: 'domain:beercanlabs.com',
+        subject: 'domain:example.com',
         scope: { kind: 'fleet' },
         role: 'viewer',
       },
@@ -438,34 +438,34 @@ describe('S3: Principals & Grants API, admin act-as, private skill assignment, a
     const principalsBeforeDomainLogin = principals.list().length;
     const ledgerBeforePreflight = ledger.query().length;
 
-    // 3. Preflight authz/check for unseen newdev@beercanlabs.com evaluates domain grant WITHOUT materializing or ledgering!
+    // 3. Preflight authz/check for unseen newdev@example.com evaluates domain grant WITHOUT materializing or ledgering!
     const preflightAllowed = await call('GET', '/api/v1/authz/check?privilege=agents.read', {
-      cfEmail: 'newdev@beercanlabs.com',
+      cfEmail: 'newdev@example.com',
     });
     assert.equal(preflightAllowed.status, 200);
     assert.deepEqual(preflightAllowed.body, { allowed: true, requiredRole: null });
 
     const preflightDenied = await call('GET', '/api/v1/authz/check?privilege=grants.manage', {
-      cfEmail: 'newdev@beercanlabs.com',
+      cfEmail: 'newdev@example.com',
     });
     assert.equal(preflightDenied.status, 200);
     assert.equal(preflightDenied.body.allowed, false);
     assert.equal(preflightDenied.body.requiredRole, 'admin');
 
-    assert.equal(principals.findByEmail('newdev@beercanlabs.com'), undefined, 'authz/check must never materialize principals');
+    assert.equal(principals.findByEmail('newdev@example.com'), undefined, 'authz/check must never materialize principals');
     assert.equal(principals.list().length, principalsBeforeDomainLogin);
     assert.equal(ledger.query().length, ledgerBeforePreflight, 'authz/check must never emit AUTHZ_DENIED');
 
-    // 4. First verified GET /api/v1/whoami materializes newdev@beercanlabs.com and ledgers PRINCIPAL_CREATED
-    const devWho = await call('GET', '/api/v1/whoami', { cfEmail: 'newdev@beercanlabs.com' });
+    // 4. First verified GET /api/v1/whoami materializes newdev@example.com and ledgers PRINCIPAL_CREATED
+    const devWho = await call('GET', '/api/v1/whoami', { cfEmail: 'newdev@example.com' });
     assert.equal(devWho.status, 200);
     assert.equal(devWho.body.materialized, true);
     assert.ok(devWho.body.principal.startsWith('user:'));
     assert.ok(devWho.body.privileges.fleet.includes('agents.read'));
-    assert.ok(principals.findByEmail('newdev@beercanlabs.com'));
+    assert.ok(principals.findByEmail('newdev@example.com'));
     assert.ok(
       ledger.query().some(
-        (e) => e.action === 'PRINCIPAL_CREATED' && e.actor === 'domain:beercanlabs.com' && e.subject === devWho.body.principal,
+        (e) => e.action === 'PRINCIPAL_CREATED' && e.actor === 'domain:example.com' && e.subject === devWho.body.principal,
       ),
     );
   });

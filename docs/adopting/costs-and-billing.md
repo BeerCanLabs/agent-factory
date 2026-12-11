@@ -99,7 +99,7 @@ Those line items are not priced in the repo. Using commonly published AWS *list*
 - A **domain** (for example `factory.yourchurch.org`) is a registrar fee, typically on the order of $10–20/year. Not a factory feature.
 - The AWS landing zone expects an **ACM TLS certificate** in `us-east-1` (`landing-zones/aws/README.md`). ACM certificates themselves are not charged; the ALB is.
 - **Cloudflare** can front the factory (`landing-zones/aws/cloudflare.tf`): Access applications, webhook bypass, and API-key bypass for `fk_` Bearer tokens on `/api/v1` and `/mcp`. Cloudflare DNS on the Free plan is commonly $0. **Cloudflare Zero Trust Access** is a separate product; its current paid thresholds are not in the repo. Check [Cloudflare’s pricing](https://www.cloudflare.com/plans/) before assuming Access is free for every staff account.
-- The live BeerCanLabs dashboard at `https://factory-dashboard.dalesackrider.com` is one existing deployment. It is not a billing portal for other organizations.
+- BeerCanLabs' own dashboard is one existing deployment. It is not a billing portal for other organizations.
 
 **Status: needs the factory team** (and a domain owner) to set DNS and Access. **Not possible yet** for an adopter to self-serve a hostname on someone else’s factory.
 
