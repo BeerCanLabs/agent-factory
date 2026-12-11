@@ -93,7 +93,7 @@ The repo is explicit: if you are an implementing AI (or engineer), start with `A
 
 Then, still before anyone “uses agents”:
 
-- Fill provider keys in Secrets Manager (for example `factory/prod/ANTHROPIC_API_KEY`) or enable Bedrock model access in the Bedrock console and rely on the default `model_catalog`
+- Fill provider keys in Secrets Manager (for example `factory/prod/ANTHROPIC_API_KEY`) or enable Bedrock model access in the Bedrock console and admit the models the admin chooses (a new install's `model_catalog` starts empty)
 - Set prices; unpriced models are refused
 - Configure operator identity (below)
 - Import/approve systems (`FACTORY_SYSTEMS_IMPORT` is applied on control-plane boot)
