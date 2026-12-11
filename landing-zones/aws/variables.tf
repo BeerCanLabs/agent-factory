@@ -692,3 +692,25 @@ variable "seed_service_keys" {
   default     = false
   description = "Fresh install: give the control plane the gatekeepers' service keys as FACTORY_SEED_KEY_* so it registers their hashes as machine keys at startup (idempotent). false (default) changes nothing on an existing deployment."
 }
+
+variable "alb_internal" {
+  type        = bool
+  default     = false
+  description = "true makes the load balancer internal (private IPs only). Reach it over VPN, peering or a transit hub; ingress_cidrs must then list the private source ranges."
+}
+
+variable "additional_certificate_arns" {
+  type        = list(string)
+  default     = []
+  description = "Extra ACM certificates added to the HTTPS listener (SNI), one per additional hostname. certificate_arn stays the default certificate."
+}
+
+variable "vpc_cidr" {
+  type        = string
+  default     = "10.42.0.0/16"
+  description = "VPC CIDR. Must be a /16 (subnets are carved as /24s) and must not overlap networks that route to an internal ALB."
+  validation {
+    condition     = can(cidrhost(var.vpc_cidr, 0)) && endswith(var.vpc_cidr, "/16")
+    error_message = "vpc_cidr must be an IPv4 /16."
+  }
+}
