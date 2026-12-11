@@ -3,11 +3,15 @@
 # (needs the adopter's cloud credentials and the factory installer).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-npx tsx --test packages/conformance/src/private-network.test.ts packages/conformance/src/egress.test.ts
-if command -v terraform >/dev/null; then
-  terraform -chdir=landing-zones/aws init -backend=false -input=false >/dev/null
-  terraform -chdir=landing-zones/aws validate
+# Terraform is required, never skipped: a missing binary must fail the gate, not silently drop the mock-provider tests.
+if ! type -P terraform >/dev/null; then
+  echo "conformance: terraform is not installed or not on PATH; it is required to validate and test the landing zone (install Terraform >= 1.10)" >&2
+  exit 1
 fi
+npx tsx --test packages/conformance/src/private-network.test.ts packages/conformance/src/egress.test.ts
+terraform -chdir=landing-zones/aws init -backend=false -input=false >/dev/null
+terraform -chdir=landing-zones/aws validate
+terraform -chdir=landing-zones/aws test
 # egress_mode = none must never be committed without the explicit acknowledgement, and is always flagged.
 flag=0
 while IFS= read -r f; do

@@ -2,7 +2,7 @@
 // front-door hosts reach a service, an explicit egress mode, and stateful resources that Terraform may never destroy.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { read } from './support.js';
+import { files, read } from './support.js';
 
 const lz = (f: string) => read(`landing-zones/aws/${f}`);
 
@@ -174,5 +174,28 @@ describe('egress_mode none is always flagged (CI)', () => {
     });
     for (const f of tracked.filter((f) => /egress_mode"?\s*[=:]\s*"none"/.test(read(f)))) console.warn(`::warning file=${f}::egress_mode none (no platform egress)`);
     assert.deepEqual(bad, []);
+  });
+});
+
+describe('landing-zone mock-provider tests run in CI and in the conformance script (#1009)', () => {
+  it('ci.yml installs Terraform 1.12.x (tests need >= 1.11 for override_during) with setup-terraform and runs init -backend=false then terraform test in landing-zones/aws', () => {
+    const ci = read('.github/workflows/ci.yml');
+    assert.match(ci, /uses:\s*hashicorp\/setup-terraform@v3[\s\S]{0,120}?terraform_version:\s*['"]?1\.12\.x/);
+    assert.match(ci, /terraform -chdir=landing-zones\/aws init -backend=false\b/);
+    assert.match(ci, /terraform -chdir=landing-zones\/aws test\b/);
+  });
+
+  it('landing-zones/aws/tests holds the tftest files for defaults, nat and the egress modes', () => {
+    const found = files('landing-zones/aws/tests', (f) => f.endsWith('.tftest.hcl')).map((f) => f.split('/').pop());
+    for (const want of ['default.tftest.hcl', 'nat.tftest.hcl', 'egress_modes.tftest.hcl']) assert.ok(found.includes(want), `missing landing-zones/aws/tests/${want}`);
+    assert.match(read('landing-zones/aws/tests/nat.tftest.hcl'), /mock_provider "aws"/);
+  });
+
+  it('conformance.sh runs init -backend=false and terraform test, and has no skip guard when terraform is absent', () => {
+    const sh = read('scripts/conformance.sh');
+    assert.match(sh, /terraform -chdir=landing-zones\/aws init -backend=false/);
+    assert.match(sh, /terraform -chdir=landing-zones\/aws test/);
+    assert.doesNotMatch(sh, /if\s+command -v terraform/, 'a `command -v terraform` guard would skip the tests when terraform is missing');
+    assert.match(sh, /! (?:command -v|type -P) terraform[^\n]*\n(?:[^\n]*\n)?[^\n]*exit 1/, 'a missing terraform must exit non-zero');
   });
 });
