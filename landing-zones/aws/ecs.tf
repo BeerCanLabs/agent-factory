@@ -365,7 +365,10 @@ resource "aws_ecs_service" "gatekeeper_ingress" {
   name            = "gatekeeper-ingress"
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.gatekeeper_ingress[0].arn
-  desired_count   = 1
+  # Pinned to 1, not a variable. Each task opens its own chat-platform sessions and keeps per-process dedupe and turn
+  # state, and control-plane callbacks reach a single task through DNS, so a second task would duplicate sessions and
+  # split that state. Raising it needs a shared owner for those sessions first.
+  desired_count = 1
   # On-demand, not Spot: this one task holds every agent's Discord presence, so a Spot reclaim would drop all of them
   # at once (a reclaim killed it during a deploy on 2026-09-30).
   launch_type = "FARGATE"
@@ -415,7 +418,9 @@ resource "aws_ecs_service" "garrison" {
   name            = "garrison"
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.garrison[0].arn
-  desired_count   = 1
+  # Pinned to 1, not a variable. Its state model is not verified for more than one task, and this service runs only on
+  # FARGATE_SPOT with no on-demand base, so extra tasks would be Spot capacity with no fallback.
+  desired_count = 1
   capacity_provider_strategy {
     capacity_provider = "FARGATE_SPOT"
     weight            = 1
@@ -514,7 +519,7 @@ resource "aws_ecs_service" "console" {
   name            = "console"
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.console[0].arn
-  desired_count   = 1
+  desired_count   = var.console_count
   launch_type     = "FARGATE"
 
   network_configuration {
