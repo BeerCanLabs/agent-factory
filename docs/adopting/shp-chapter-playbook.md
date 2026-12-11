@@ -12,7 +12,7 @@ This is a planning draft. It does not change the factory, and it is not an offic
 - **Needs the factory team** — the idea fits the factory, but BeerCanLabs still has to build a connector, a skill, a template, or a hosted setup before a volunteer chapter can use it.
 - **Not possible yet** — it cannot be done with what exists now, or it would break SHP's own way of working.
 
-The live BeerCanLabs dashboard is at [https://factory-dashboard.dalesackrider.com/ui](https://factory-dashboard.dalesackrider.com/ui), with the MCP address at `https://factory-dashboard.dalesackrider.com/mcp`. That instance is BeerCanLabs' own factory, not a chapter's. A chapter should not sign into it or put family information there.
+BeerCanLabs runs its own factory; it is not a chapter's. A chapter should not sign into it or put family information there.
 
 ---
 

@@ -6,7 +6,7 @@ This is a planning and how-to guide. It does not change the factory, and it is n
 
 **Who this is written for.** Pastors, church administrators, treasurers, elders or a board, a preschool director, and ministry coordinators. You do not need an IT department to *read* this guide or to *use* agents once they are set up. You do need the factory team to stand the factory up and to connect your church software. That is not optional today. See [What you can do without IT](#what-you-can-do-without-it) and the companion file `GAPS-church.md`.
 
-Live reference factory (BeerCanLabs' own, not yours): the dashboard is [factory-dashboard.dalesackrider.com/ui](https://factory-dashboard.dalesackrider.com/ui), and the machine address for technical tools is `https://factory-dashboard.dalesackrider.com/mcp`. An adopting church should receive **its own** dashboard address. Do not sign church staff, volunteers, or families into someone else's factory.
+BeerCanLabs runs its own factory; it is not yours. An adopting church should receive **its own** dashboard address. Do not sign church staff, volunteers, or families into someone else's factory.
 
 ---
 

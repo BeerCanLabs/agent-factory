@@ -14,7 +14,7 @@
 
 The Agent Factory is **not a multi-tenant SaaS you can sign up for**. It is software you (or someone you trust) **deploy as a complete stack** into a cloud account or onto a single host. One deployment is one factory: one control plane, one ledger, one systems catalog, one set of API keys, one dashboard.
 
-The running dashboard at [https://factory-dashboard.dalesackrider.com/ui](https://factory-dashboard.dalesackrider.com/ui) (MCP at `/mcp`, health at `/api/v1/health`) is **BeerCanLabs’ own factory**. It is not an enrollment portal for a church or a SIP chapter.
+BeerCanLabs’ running dashboard (MCP at `/mcp`, health at `/api/v1/health`) is **BeerCanLabs’ own factory**. It is not an enrollment portal for a church or a SIP chapter.
 
 **Can these two organizations stand one up themselves?** No. The documented AWS path requires an AWS account, Terraform, a domain and ACM certificate, a private ops GitHub repo, IAM, and usually Cloudflare Access (`landing-zones/aws/README.md`). That is professional engineering work. **Status: needs the factory team** to have a factory at all. **Status: not possible yet** as self-serve org creation.
 
@@ -144,7 +144,7 @@ Variables that must be set correctly:
 - `admin_emails` — verified emails that receive admin roles; everyone else is a viewer; empty means **no admins through Access**
 - Access service tokens authenticate as `cloudflare-service:<name>` **with no roles**
 
-**Status: works today** on a factory the team has wired this way (the live `factory-dashboard.dalesackrider.com` deployment is an example of that shape). **Status: needs the factory team** to create the zone, Access app, allowed-email list, and Terraform values. A church administrator cannot be asked to “just add Cloudflare Access.”
+**Status: works today** on a factory the team has wired this way (BeerCanLabs' own deployment is an example of that shape). **Status: needs the factory team** to create the zone, Access app, allowed-email list, and Terraform values. A church administrator cannot be asked to “just add Cloudflare Access.”
 
 ### 5.3 Built-in login and IdP configuration
 
@@ -225,7 +225,7 @@ For a SIP chapter or a pilot, an operator might run **Compose (or a small VM) pe
 ## 7. Recommended path for the two organizations (planning only)
 
 1. **Do not** ask either org to deploy from this repo.
-2. **Do not** onboard them onto the existing `factory-dashboard.dalesackrider.com` factory.
+2. **Do not** onboard them onto BeerCanLabs' existing factory.
 3. Treat adoption as a **hosted dedicated factory** (or decline until a multi-tenant product exists).
 4. Start only with Google-workspace orgs (Gmail, Calendar, Drive) until Microsoft, Sheets, SMS, and ChMS gaps are closed ([GAPS.md](GAPS.md)).
 5. Budget for the infrastructure floor or for a subsidized pilot; set agent caps on day one.

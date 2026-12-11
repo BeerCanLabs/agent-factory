@@ -9,7 +9,7 @@ Whether you are building manually, instructing an AI assistant (Antigravity `agy
 ## 1. Architectural Philosophy: The Cartridge Pattern
 
 In the Agent Factory ecosystem:
-* **The Cartridge is Independent:** An agent never lives inside the Factory repository. Each agent lives in its own standalone repository (e.g. `github.com/dalesackrider/SM-donna` or `github.com/dalesackrider/SM-finley`).
+* **The Cartridge is Independent:** An agent never lives inside the Factory repository. Each agent lives in its own standalone repository (e.g. `github.com/<your-org>/SM-donna` or `github.com/<your-org>/SM-finley`).
 * **The Factory is the Host Platform:** The Factory handles RBAC, cryptographic ledgering (WORM), BYO secrets injection, egress metering/FinOps, gatekeeper-ingress presence, and automated cloud provisioning.
 * **Scale-to-Zero:** Agents do not hold open 24/7 WebSockets or idle compute. gatekeeper-ingress maintains presence (Discord, Slack) and wakes the agent on demand.
 * **Declarative Manifest:** The agent's identity, triggers, compute requirements, and secrets are declared in a root [`cartridge.yaml`](#2-the-cartridgeyaml-specification).
@@ -138,14 +138,14 @@ You can register your cartridge through two avenues:
 You can instruct your AI assistant or run `curl` to register your repository:
 
 ```bash
-curl -X POST https://agent-factory.beercanlabs.com/api/v1/registry/agents \
+curl -X POST https://api.example.com/api/v1/registry/agents \
   -H "Authorization: Bearer $FACTORY_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "id": "sm-researcher",
     "name": "Deep Researcher",
     "role": "Autonomous Technical Research Specialist",
-    "repo": "https://github.com/dalesackrider/SM-researcher",
+    "repo": "https://github.com/<your-org>/SM-researcher",
     "secrets": ["RESEARCH_API_READ_KEY"]
   }'
 ```
@@ -157,7 +157,7 @@ curl -X POST https://agent-factory.beercanlabs.com/api/v1/registry/agents \
   "name": "Deep Researcher",
   "role": "Autonomous Technical Research Specialist",
   "state": "PENDING_BUDGET",
-  "artifact": "https://github.com/dalesackrider/SM-researcher",
+  "artifact": "https://github.com/<your-org>/SM-researcher",
   "requires": ["RESEARCH_API_READ_KEY"]
 }
 ```

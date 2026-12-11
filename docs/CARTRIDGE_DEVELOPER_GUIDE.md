@@ -606,7 +606,7 @@ The Cartridge model handles any autonomous agent workload. Here is how four prod
 
 ### Case Study 2: Higgins (Real Estate Operations Manager)
 * **Mission:** Manages weekly contact outreach for Stephanie's real estate business.
-* **Triggers:** Weekly cron (Monday at 7:00 AM), Discord (`@Higgins`), webhook from web app (`cc.dalesackrider.com`).
+* **Triggers:** Weekly cron (Monday at 7:00 AM), Discord (`@Higgins`), webhook from web app (`app.example.com`).
 * **Secrets:** `CRM_API_KEY`, `WEBAPP_API_TOKEN`, `PRINTER_IP`, `HASS_TOKEN`.
 * **Toolbox:** 
   - CRM lead algorithm tool to pull 25 contacts.
