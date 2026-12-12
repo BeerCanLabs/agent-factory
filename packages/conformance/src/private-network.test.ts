@@ -126,7 +126,11 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
   it('the ecr.api and ecr.dkr interface endpoints exist with private DNS, and the S3 gateway endpoints cover the service and agent route tables', () => {
     const net = lz('network.tf');
     const iface = net.slice(net.indexOf('resource "aws_vpc_endpoint" "interface"')).split(/\nresource /)[0];
-    assert.match(iface, /for_each\s*=\s*toset\(\[[^\]]*"ecr\.api"[^\]]*"ecr\.dkr"/);
+    assert.match(iface, /for_each\s*=\s*toset\(local\.interface_endpoint_services\)/);
+    // The service list is a local: the default-mode list and the existing-VPC (island) list both carry ecr.api, ecr.dkr and logs.
+    const svc = net.slice(net.indexOf('interface_endpoint_services = ')).split(/\n}\n/)[0];
+    assert.equal((svc.match(/"ecr\.api",\s*"ecr\.dkr"/g) || []).length, 2, 'ecr.api and ecr.dkr in both the default and island lists');
+    assert.equal((svc.match(/"logs"/g) || []).length, 2, 'logs in both lists');
     assert.match(iface, /private_dns_enabled\s*=\s*true/);
     assert.match(iface, /vpc_endpoint_type\s*=\s*"Interface"/);
     const s3 = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3"')).split(/\nresource /)[0];
