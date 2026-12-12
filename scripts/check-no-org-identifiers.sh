@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fails if text carries an organization-specific identifier. Only the documented example values are allowed.
-#   Account id   a 12-digit number other than 123456789012 (or the fake placeholders 000000000000 and 111111111111)
+#   Account id   a 12-digit run (not touching another digit) other than 123456789012 or an obvious placeholder (one digit
+#                repeated, or zero-padded such as 000000000001). Hex digests and /<id>-Title URL ids are skipped
 #   ARN          arn:aws...:<12-digit account> with an account other than the allowed ones above
 #   Hostname     <host>.internal.<domain> unless the label after .internal is "example" (for example host.internal.example.com)
 #   VPC id       vpc- followed by 8 or more hex digits
@@ -13,9 +14,9 @@
 set -euo pipefail
 
 EXAMPLE_ACCOUNT=123456789012
-# Obvious fake placeholders (all zeros, all ones) that existing tests use as stand-in account ids. They name no real
-# account, so they are allowed alongside the example account.
-PLACEHOLDER_ACCOUNTS='000000000000|111111111111'
+# Obvious fake placeholders: one digit repeated twelve times (000000000000, 111111111111, ...) and zero-padded small
+# counters (000000000001). They name no real account, so they are allowed alongside the example account.
+PLACEHOLDER_ACCOUNTS='0{12}|1{12}|2{12}|3{12}|4{12}|5{12}|6{12}|7{12}|8{12}|9{12}|0{6}[0-9]{6}'
 ALLOWED_ACCOUNTS="${EXAMPLE_ACCOUNT}|${PLACEHOLDER_ACCOUNTS}"
 usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
@@ -73,14 +74,16 @@ report() { # report <rule> <regex> [<allowed-token-regex>]
   done < <(grep -noE -- "$re" "$text" || true)
 }
 
-# 12-digit numbers standing alone (not inside a longer digit run or identifier). The match is trimmed to the digits below.
+# 12-digit runs not touching another digit, so tfstate-<id>, x_<id> and <id>-us all count. Two shapes are not account
+# ids and are blanked first: hex digests (a run of 32 or more hex characters) and help-article URL ids (/<id>-Title).
+sed -E 's/[0-9A-Fa-f]{32,}//g; s#/[0-9]{12}-[A-Za-z]#/-#g' "$text" >"$tmp/text.ids"
 while IFS=: read -r n tok; do
   [ -n "$n" ] || continue
   digits=$(printf '%s' "$tok" | grep -oE '[0-9]{12}')
   printf '%s\n' "$digits" | grep -Eqx "$ALLOWED_ACCOUNTS" && continue
   printf '%s: account-id: %s\n' "$(sed -n "${n}p" "$meta")" "$digits"
   fail=1
-done < <(grep -noE '(^|[^0-9A-Za-z_.-])[0-9]{12}([^0-9A-Za-z_-]|$)' "$text" || true)
+done < <(grep -noE '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$tmp/text.ids" || true)
 
 report arn 'arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:[0-9]{12}:' "^arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:(${ALLOWED_ACCOUNTS}):\$"
 report internal-hostname '[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.internal\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*' '\.internal\.example([.-]|$)'
