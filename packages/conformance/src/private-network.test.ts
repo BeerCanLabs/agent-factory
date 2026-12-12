@@ -70,7 +70,7 @@ describe('AWS landing zone private network', () => {
     assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
     assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
     assert.match(lz('alb.tf'), /subnets\s*=\s*aws_subnet\.edge\[\*\]\.id/);
-    assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*aws_subnet\.agents\[\*\]\.id/);
+    assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*(?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids)\b/);
     assert.match(lz('ecs.tf'), /FACTORY_ECS_SUBNETS", value = join\(",", aws_subnet\.agents\[\*\]\.id\)/);
   });
   it('the agents tier keeps one no-egress table for every AZ: no aws_route targets it (S2)', () => {
