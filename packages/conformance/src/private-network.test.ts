@@ -70,7 +70,7 @@ describe('AWS landing zone private network', () => {
     assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
     assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
     assert.match(lz('alb.tf'), /subnets\s*=\s*aws_subnet\.edge\[\*\]\.id/);
-    assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*aws_subnet\.agents\[\*\]\.id/);
+    assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*(?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids)\b/);
     assert.match(lz('ecs.tf'), /FACTORY_ECS_SUBNETS", value = join\(",", aws_subnet\.agents\[\*\]\.id\)/);
   });
   it('the agents tier keeps one no-egress table for every AZ: no aws_route targets it (S2)', () => {
@@ -122,7 +122,9 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.match(s3svc, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*aws_route_table\\.service_private\\[\\*\\]\\.id`));
     const ddb = net.slice(net.indexOf('resource "aws_vpc_endpoint" "dynamodb"')).split(/\nresource /)[0];
     assert.match(ddb, /route_table_ids\s*=\s*aws_route_table\.service_private\[\*\]\.id/);
-    assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "vpc"/, 'the VPC (service and agent subnets) may reach the endpoints on 443');
+    assert.match(net, /cidr_ipv4\s*=\s*each\.value\[2\] == "agents_vpc" \? local\.agents_vpc_cidr : null/, 'ep_from_vpc takes the agents tier CIDR, not the service tier CIDR');
+    assert.doesNotMatch(net, /each\.value\[2\] == "agents_vpc" \? local\.service_vpc_cidr/);
+    assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "agents_vpc"/, 'the agents tier VPC (service and agent subnets) may reach the endpoints on 443');
   });
   it('no NAT gateway unless egress_mode is nat, and exactly one internet gateway (the edge subnets for the load balancer)', () => {
     const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');

@@ -91,7 +91,7 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     assert.ok(sg, 'agent security group not found');
     const rules = [...sg.matchAll(/\n {2}egress \{([\s\S]*?)\n {2}\}/g)].map((m) => m[1]);
     assert.ok(rules.length > 0, 'agent egress must be declared inline');
-    const allowedCidrs = new Set(['"${cidrhost(aws_vpc.factory.cidr_block, 2)}/32"', '"169.254.170.2/32"']);
+    const allowedCidrs = new Set(['"${cidrhost(local.agents_vpc_cidr, 2)}/32"', '"169.254.170.2/32"']);
     const allowedGroups = new Set(['aws_security_group.control_plane.id', 'aws_security_group.gatekeeper_egress.id', 'aws_security_group.endpoints.id']);
     for (const r of rules) {
       assert.doesNotMatch(r, /0\.0\.0\.0\/0|::\/0|ipv6_cidr_blocks|self\s*=\s*true/, r);

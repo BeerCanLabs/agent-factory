@@ -13,14 +13,34 @@ resource "aws_vpc" "factory" {
   tags                 = { Name = local.name }
 }
 
+# Per-tier network handles. Today every tier resolves to the single factory VPC and its factory subnets, so resolved
+# values are identical to the direct references they replace. Everything else in this file reads these locals.
+locals {
+  edge_vpc_id    = aws_vpc.factory.id
+  service_vpc_id = aws_vpc.factory.id
+  agents_vpc_id  = aws_vpc.factory.id
+
+  edge_vpc_cidr    = aws_vpc.factory.cidr_block
+  service_vpc_cidr = aws_vpc.factory.cidr_block
+  agents_vpc_cidr  = aws_vpc.factory.cidr_block
+
+  edge_subnet_ids    = aws_subnet.edge[*].id
+  service_subnet_ids = aws_subnet.service[*].id
+  agents_subnet_ids  = aws_subnet.agents[*].id
+
+  edge_subnet_cidrs    = aws_subnet.edge[*].cidr_block
+  service_subnet_cidrs = aws_subnet.service[*].cidr_block
+  agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
+}
+
 resource "aws_internet_gateway" "factory" {
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.edge_vpc_id
 }
 
 resource "aws_subnet" "service" {
   count                   = var.az_count
-  vpc_id                  = aws_vpc.factory.id
-  cidr_block              = cidrsubnet(aws_vpc.factory.cidr_block, 8, count.index)
+  vpc_id                  = local.service_vpc_id
+  cidr_block              = cidrsubnet(local.service_vpc_cidr, 8, count.index)
   availability_zone       = local.azs[count.index]
   map_public_ip_on_launch = false
   tags                    = { Name = "${local.name}-service-${count.index}" }
@@ -28,8 +48,8 @@ resource "aws_subnet" "service" {
 
 resource "aws_subnet" "agents" {
   count             = var.az_count
-  vpc_id            = aws_vpc.factory.id
-  cidr_block        = cidrsubnet(aws_vpc.factory.cidr_block, 8, 10 + count.index)
+  vpc_id            = local.agents_vpc_id
+  cidr_block        = cidrsubnet(local.agents_vpc_cidr, 8, 10 + count.index)
   availability_zone = local.azs[count.index]
   tags              = { Name = "${local.name}-agents-${count.index}" }
 }
@@ -38,8 +58,8 @@ resource "aws_subnet" "agents" {
 # interface, or the opt-in NAT gateway) live here. No service task ever gets an interface or a public IP in them.
 resource "aws_subnet" "edge" {
   count                   = var.az_count
-  vpc_id                  = aws_vpc.factory.id
-  cidr_block              = cidrsubnet(aws_vpc.factory.cidr_block, 8, 20 + count.index)
+  vpc_id                  = local.edge_vpc_id
+  cidr_block              = cidrsubnet(local.edge_vpc_cidr, 8, 20 + count.index)
   availability_zone       = local.azs[count.index]
   map_public_ip_on_launch = false
   tags                    = { Name = "${local.name}-edge-${count.index}" }
@@ -53,7 +73,7 @@ moved {
 }
 
 resource "aws_route_table" "edge" {
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.edge_vpc_id
   route {
     cidr_block = "0.0.0.0/0"
     gateway_id = aws_internet_gateway.factory.id
@@ -63,7 +83,7 @@ resource "aws_route_table" "edge" {
 
 resource "aws_route_table_association" "edge" {
   count          = var.az_count
-  subnet_id      = aws_subnet.edge[count.index].id
+  subnet_id      = local.edge_subnet_ids[count.index]
   route_table_id = aws_route_table.edge.id
 }
 
@@ -74,7 +94,7 @@ resource "aws_route_table_association" "edge" {
 # install; installer `factory status` reports a missing default route as a failure).
 resource "aws_route_table" "service_private" {
   count  = var.egress_mode == "nat" ? var.az_count : 1
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.service_vpc_id
   tags   = { Name = count.index == 0 ? "${local.name}-service-private" : "${local.name}-service-private-${count.index}" }
 }
 
@@ -87,7 +107,7 @@ moved {
 
 resource "aws_route_table_association" "service" {
   count          = var.az_count
-  subnet_id      = aws_subnet.service[count.index].id
+  subnet_id      = local.service_subnet_ids[count.index]
   route_table_id = aws_route_table.service_private[var.egress_mode == "nat" ? count.index : 0].id
   # Safe cutover: the service subnets switch tables only once the new table already has its default route (the egress
   # point) and its S3/DynamoDB gateway endpoints, so nothing in them is ever without egress.
@@ -100,14 +120,14 @@ resource "aws_route_table_association" "service" {
 # added here by hand. The provider ignores the `local` route and S3 endpoint routes (the S3 endpoint below adds
 # its own route through `route_table_ids`), so those stay.
 resource "aws_route_table" "agents" {
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.agents_vpc_id
   route  = []
   tags   = { Name = "${local.name}-agents-no-egress" }
 }
 
 resource "aws_route_table_association" "agents" {
   count          = var.az_count
-  subnet_id      = aws_subnet.agents[count.index].id
+  subnet_id      = local.agents_subnet_ids[count.index]
   route_table_id = aws_route_table.agents.id
 }
 
@@ -115,22 +135,22 @@ resource "aws_route_table_association" "agents" {
 
 resource "aws_security_group" "alb" {
   name   = "${local.name}-alb"
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.edge_vpc_id
 }
 
 resource "aws_security_group" "control_plane" {
   name   = "${local.name}-control-plane"
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.service_vpc_id
 }
 
 resource "aws_security_group" "gatekeeper_egress" {
   name   = "${local.name}-gatekeeper-egress"
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.service_vpc_id
 }
 
 resource "aws_security_group" "gatekeeper_ingress" {
   name   = "${local.name}-gatekeeper-ingress"
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.service_vpc_id
 }
 
 # E1/E6: the agents' egress is declared inline, so Terraform owns the group's whole egress list. Any rule added by
@@ -140,7 +160,7 @@ resource "aws_security_group" "gatekeeper_ingress" {
 # metadata/credentials address. Nothing else, and never the internet.
 resource "aws_security_group" "agents" {
   name   = "${local.name}-agents"
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.agents_vpc_id
 
   egress {
     protocol        = "tcp"
@@ -171,7 +191,7 @@ resource "aws_security_group" "agents" {
     protocol    = "udp"
     from_port   = 53
     to_port     = 53
-    cidr_blocks = ["${cidrhost(aws_vpc.factory.cidr_block, 2)}/32"]
+    cidr_blocks = ["${cidrhost(local.agents_vpc_cidr, 2)}/32"]
     description = ""
   }
   # DNS falls back to TCP when a UDP answer is truncated. Only the VPC resolver.
@@ -179,7 +199,7 @@ resource "aws_security_group" "agents" {
     protocol    = "tcp"
     from_port   = 53
     to_port     = 53
-    cidr_blocks = ["${cidrhost(aws_vpc.factory.cidr_block, 2)}/32"]
+    cidr_blocks = ["${cidrhost(local.agents_vpc_cidr, 2)}/32"]
     description = "VPC resolver, TCP fallback"
   }
   # ECS task metadata and IAM task role credentials (link-local, never routed off the host).
@@ -194,12 +214,12 @@ resource "aws_security_group" "agents" {
 
 resource "aws_security_group" "endpoints" {
   name   = "${local.name}-endpoints"
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.agents_vpc_id
 }
 
 resource "aws_security_group" "efs" {
   name   = "${local.name}-efs"
-  vpc_id = aws_vpc.factory.id
+  vpc_id = local.service_vpc_id
 }
 
 locals {
@@ -218,7 +238,7 @@ locals {
     gw_from_cp        = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.control_plane.id, "control plane model discovery"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]
-    ep_from_vpc       = [aws_security_group.endpoints.id, 443, "vpc", "AWS APIs via endpoints"]
+    ep_from_vpc       = [aws_security_group.endpoints.id, 443, "agents_vpc", "AWS APIs via endpoints"]
   }
 }
 
@@ -228,8 +248,9 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   ip_protocol                  = "tcp"
   from_port                    = each.value[1]
   to_port                      = each.value[1]
-  referenced_security_group_id = each.value[2] == "vpc" ? null : each.value[2]
-  cidr_ipv4                    = each.value[2] == "vpc" ? aws_vpc.factory.cidr_block : null
+  referenced_security_group_id = each.value[2] == "agents_vpc" ? null : each.value[2]
+  # The only CIDR source is the endpoints SG, which lives in the agents tier, so it takes the agents tier CIDR.
+  cidr_ipv4                    = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
   description                  = each.value[3]
 }
 
@@ -240,9 +261,9 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
 # Discord and Buzz. Agents have no internet egress at all (E6).
 locals {
   service_egress = merge(
-    { alb_vpc = [aws_security_group.alb.id, "-1", null, aws_vpc.factory.cidr_block] },
+    { alb_vpc = [aws_security_group.alb.id, "-1", null, local.edge_vpc_cidr] },
     merge([for k, sg in { cp = aws_security_group.control_plane.id, gw = aws_security_group.gatekeeper_egress.id, dm = aws_security_group.gatekeeper_ingress.id } : {
-      "${k}_vpc"             = [sg, "-1", null, aws_vpc.factory.cidr_block]
+      "${k}_vpc"             = [sg, "-1", null, local.service_vpc_cidr]
       "${k}_https"           = [sg, "tcp", 443, "0.0.0.0/0"]
       "${k}_http"            = [sg, "tcp", 80, "0.0.0.0/0"]
     }]...)
@@ -322,10 +343,10 @@ data "aws_iam_policy_document" "endpoint_same_account" {
 
 resource "aws_vpc_endpoint" "interface" {
   for_each            = toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring"])
-  vpc_id              = aws_vpc.factory.id
+  vpc_id              = local.agents_vpc_id
   service_name        = "com.amazonaws.${var.aws_region}.${each.key}"
   vpc_endpoint_type   = "Interface"
-  subnet_ids          = aws_subnet.agents[*].id
+  subnet_ids          = local.agents_subnet_ids
   security_group_ids  = [aws_security_group.endpoints.id]
   private_dns_enabled = true
   policy              = data.aws_iam_policy_document.endpoint_same_account.json
@@ -360,7 +381,7 @@ data "aws_iam_policy_document" "s3_endpoint" {
 }
 
 resource "aws_vpc_endpoint" "s3" {
-  vpc_id            = aws_vpc.factory.id
+  vpc_id            = local.agents_vpc_id
   service_name      = "com.amazonaws.${var.aws_region}.s3"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.agents.id]
@@ -370,7 +391,7 @@ resource "aws_vpc_endpoint" "s3" {
 # The private service subnets reach S3 and DynamoDB through gateway endpoints (free, no egress host needed). Their own
 # endpoint, so the agents' S3 endpoint keeps its mind-bucket-only policy.
 resource "aws_vpc_endpoint" "s3_services" {
-  vpc_id            = aws_vpc.factory.id
+  vpc_id            = local.service_vpc_id
   service_name      = "com.amazonaws.${var.aws_region}.s3"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = aws_route_table.service_private[*].id
@@ -378,7 +399,7 @@ resource "aws_vpc_endpoint" "s3_services" {
 }
 
 resource "aws_vpc_endpoint" "dynamodb" {
-  vpc_id            = aws_vpc.factory.id
+  vpc_id            = local.service_vpc_id
   service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = aws_route_table.service_private[*].id
@@ -389,7 +410,7 @@ resource "aws_vpc_endpoint" "dynamodb" {
 
 resource "aws_service_discovery_private_dns_namespace" "factory" {
   name = local.ns
-  vpc  = aws_vpc.factory.id
+  vpc  = local.service_vpc_id
 }
 
 resource "aws_service_discovery_service" "svc" {
