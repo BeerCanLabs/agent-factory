@@ -43,6 +43,13 @@ locals {
   edge_subnet_cidrs    = var.existing_vpc_id == null ? aws_subnet.edge[*].cidr_block : data.aws_subnet.existing_edge[*].cidr_block
   service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : data.aws_subnet.existing_service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
+
+  # Every CIDR of the VPC holding the service and edge tiers (primary and secondary associations in existing-VPC mode).
+  # Only associations in state "associated" count. Default mode is the single factory CIDR, so its rule keys and plans are unchanged.
+  service_vpc_cidrs = var.existing_vpc_id == null ? [local.service_vpc_cidr] : distinct(concat(
+    [data.aws_vpc.existing[0].cidr_block],
+    [for a in data.aws_vpc.existing[0].cidr_block_associations : a.cidr_block if a.state == "associated"],
+  ))
 }
 
 # Island VPC (existing-VPC mode only): holds the agents. No IGW, NAT or TGW is ever attached to it; its only way out is
@@ -264,14 +271,17 @@ resource "aws_security_group" "agents" {
     protocol        = "tcp"
     from_port       = 8088
     to_port         = 8088
-    security_groups = [aws_security_group.control_plane.id]
-    description     = ""
+    security_groups = var.existing_vpc_id == null ? [aws_security_group.control_plane.id] : []
+    # Existing-VPC mode: the control plane is across the peering, where a group reference cannot resolve; use the service subnets.
+    cidr_blocks = var.existing_vpc_id == null ? [] : local.service_subnet_cidrs
+    description = ""
   }
   egress {
     protocol        = "tcp"
     from_port       = 8081
     to_port         = 8081
-    security_groups = [aws_security_group.gatekeeper_egress.id]
+    security_groups = var.existing_vpc_id == null ? [aws_security_group.gatekeeper_egress.id] : []
+    cidr_blocks     = var.existing_vpc_id == null ? [] : local.service_subnet_cidrs
     description     = ""
   }
   # One block for both 443 destinations (the interface endpoints and S3 through the gateway endpoint), because
@@ -321,7 +331,8 @@ resource "aws_security_group" "efs" {
 }
 
 locals {
-  # [sg, port, source sg or "vpc", description]. Load balancer ingress is in alb.tf (§6.12 A1).
+  # [sg, port, source sg or "agents_vpc", description]. In existing-VPC mode the agents are across the peering, so their
+  # sources are the island CIDR, not a group reference. Load balancer ingress is in alb.tf (§6.12 A1).
   ingress = {
     cp_from_alb       = [aws_security_group.control_plane.id, 8088, aws_security_group.alb.id, "API via ALB"]
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
@@ -329,10 +340,10 @@ locals {
     garrison_from_cp  = [aws_security_group.control_plane.id, 3000, aws_security_group.control_plane.id, "Garrison from console"]
     console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
     cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
-    cp_from_ag        = [aws_security_group.control_plane.id, 8088, aws_security_group.agents.id, "run input/result/heartbeat"]
+    cp_from_ag        = [aws_security_group.control_plane.id, 8088, var.existing_vpc_id == null ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
     cp_from_gw        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_egress.id, "gatekeeper-egress run context + ledger"]
     cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "gatekeeper-ingress wake/handoff"]
-    gw_from_ag        = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.agents.id, "agent egress"]
+    gw_from_ag        = [aws_security_group.gatekeeper_egress.id, 8081, var.existing_vpc_id == null ? aws_security_group.agents.id : "agents_vpc", "agent egress"]
     gw_from_cp        = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.control_plane.id, "control plane model discovery"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]
@@ -347,9 +358,9 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   from_port                    = each.value[1]
   to_port                      = each.value[1]
   referenced_security_group_id = each.value[2] == "agents_vpc" ? null : each.value[2]
-  # The only CIDR source is the endpoints SG, which lives in the agents tier, so it takes the agents tier CIDR.
-  cidr_ipv4                    = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
-  description                  = each.value[3]
+  # The CIDR sources are the agents tier (the endpoints SG and, in existing-VPC mode, cp_from_ag and gw_from_ag).
+  cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
+  description = each.value[3]
 }
 
 # Platform egress, tightened (private network). The ALB reaches only targets inside the VPC. The control plane,
@@ -359,12 +370,14 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
 # Discord and Buzz. Agents have no internet egress at all (E6).
 locals {
   service_egress = merge(
-    { alb_vpc = [aws_security_group.alb.id, "-1", null, local.edge_vpc_cidr] },
-    merge([for k, sg in { cp = aws_security_group.control_plane.id, gw = aws_security_group.gatekeeper_egress.id, dm = aws_security_group.gatekeeper_ingress.id } : {
-      "${k}_vpc"             = [sg, "-1", null, local.service_vpc_cidr]
-      "${k}_https"           = [sg, "tcp", 443, "0.0.0.0/0"]
-      "${k}_http"            = [sg, "tcp", 80, "0.0.0.0/0"]
-    }]...)
+    # One rule per VPC CIDR. Index 0 keeps the original key, so default-mode addresses are unchanged; the others are keyed by CIDR so reordering does not churn rules.
+    { for i, c in local.service_vpc_cidrs : i == 0 ? "alb_vpc" : "alb_vpc_${replace(replace(c, ".", "_"), "/", "_")}" => [aws_security_group.alb.id, "-1", null, c] },
+    merge([for k, sg in { cp = aws_security_group.control_plane.id, gw = aws_security_group.gatekeeper_egress.id, dm = aws_security_group.gatekeeper_ingress.id } : merge({
+      for i, c in local.service_vpc_cidrs : i == 0 ? "${k}_vpc" : "${k}_vpc_${replace(replace(c, ".", "_"), "/", "_")}" => [sg, "-1", null, c]
+      }, {
+      "${k}_https" = [sg, "tcp", 443, "0.0.0.0/0"]
+      "${k}_http"  = [sg, "tcp", 80, "0.0.0.0/0"]
+    })]...)
   )
 }
 
