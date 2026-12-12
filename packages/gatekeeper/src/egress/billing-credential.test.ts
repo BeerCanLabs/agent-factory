@@ -11,7 +11,7 @@ const tokens = new RunTokens('billing-credential-test-run-token-key-0123456789')
 const AWS_SECRET = {
   access_key_id: 'TESTACCESSKEY01XXXX',
   secret_access_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
-  role_arn: 'arn:aws:iam::566332862296:role/ChuckFinleyBillingReadOnly',
+  role_arn: 'arn:aws:iam::123456789012:role/ChuckFinleyBillingReadOnly',
   region: 'us-east-1',
   note: 'keep $& braces {} intact',
 };

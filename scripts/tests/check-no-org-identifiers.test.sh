@@ -31,6 +31,7 @@ expect pass "example internal hostname" "$(mkfile p3 "host crm.internal.example.
 expect pass "factory namespace"         "$(mkfile p4 "control-plane.factory.internal:8088")"
 expect pass "short vpc-like word"       "$(mkfile p5 "vpc-endpoint and vpc-0123")"
 expect pass "longer digit run is not an account id" "$(mkfile p6 "ts=1${digits12}9")"
+expect pass "placeholder accounts"       "$(mkfile p7 "a 000000000000 b 111111111111 ${arn_pre}000000000000:role/x")"
 expect fail "non-example account id"    "$(mkfile f1 "account_id = \"$digits12\"")"
 expect fail "non-example arn"           "$(mkfile f2 "role ${arn_pre}${digits12}:role/ops")"
 expect fail "non-example internal host" "$(mkfile f3 "host db.inter""nal.corp.net")"

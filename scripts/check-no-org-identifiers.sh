@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails if text carries an organization-specific identifier. Only the documented example values are allowed.
-#   Account id   a 12-digit number other than 123456789012
-#   ARN          arn:aws...:<12-digit account> with an account other than 123456789012
+#   Account id   a 12-digit number other than 123456789012 (or the fake placeholders 000000000000 and 111111111111)
+#   ARN          arn:aws...:<12-digit account> with an account other than the allowed ones above
 #   Hostname     <host>.internal.<domain> unless the label after .internal is "example" (for example host.internal.example.com)
 #   VPC id       vpc- followed by 8 or more hex digits
 #
@@ -13,6 +13,10 @@
 set -euo pipefail
 
 EXAMPLE_ACCOUNT=123456789012
+# Obvious fake placeholders (all zeros, all ones) that existing tests use as stand-in account ids. They name no real
+# account, so they are allowed alongside the example account.
+PLACEHOLDER_ACCOUNTS='000000000000|111111111111'
+ALLOWED_ACCOUNTS="${EXAMPLE_ACCOUNT}|${PLACEHOLDER_ACCOUNTS}"
 usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 [ "$#" -ge 1 ] || usage
@@ -73,12 +77,12 @@ report() { # report <rule> <regex> [<allowed-token-regex>]
 while IFS=: read -r n tok; do
   [ -n "$n" ] || continue
   digits=$(printf '%s' "$tok" | grep -oE '[0-9]{12}')
-  [ "$digits" = "$EXAMPLE_ACCOUNT" ] && continue
+  printf '%s\n' "$digits" | grep -Eqx "$ALLOWED_ACCOUNTS" && continue
   printf '%s: account-id: %s\n' "$(sed -n "${n}p" "$meta")" "$digits"
   fail=1
 done < <(grep -noE '(^|[^0-9A-Za-z_.-])[0-9]{12}([^0-9A-Za-z_-]|$)' "$text" || true)
 
-report arn 'arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:[0-9]{12}:' "^arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:${EXAMPLE_ACCOUNT}:\$"
+report arn 'arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:[0-9]{12}:' "^arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:(${ALLOWED_ACCOUNTS}):\$"
 report internal-hostname '[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.internal\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*' '\.internal\.example([.-]|$)'
 report vpc-id 'vpc-[0-9a-f]{8,}'
 

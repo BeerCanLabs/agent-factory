@@ -55,6 +55,8 @@ function emptyCe() {
   };
 }
 
+// An example account id: the data-export code and Terraform must never hardcode an account number.
+const EXAMPLE_ACCOUNT = '123456789012';
 const location = { bucket: 'factory-data-exports', prefix: 'exports/' };
 
 describe('Data Export location', () => {
@@ -68,7 +70,7 @@ describe('Data Export location', () => {
     assert.equal(bad.ok, false);
     assert.match(bad.ok ? '' : (bad.error ?? ''), /s3:\/\/bucket\/prefix/);
     assert.equal(dataExportLocationFromEnv({ FACTORY_AWS_DATA_EXPORT_URI: 's3://bucket/../exports' }).ok, false);
-    assert.equal(JSON.stringify(bad).includes('566332862296'), false);
+    assert.equal(JSON.stringify(bad).includes(EXAMPLE_ACCOUNT), false);
   });
 
   it('keeps a billing-period file and drops parquet, manifests, and other months', () => {
@@ -218,7 +220,7 @@ describe('accountant IAM stays a read of the export prefix (#457, GAP-265)', () 
     const paas = block(iam, 'resource "aws_iam_role_policy" "control_plane_paas"');
     assert.equal(paas.includes('data_exports'), false);
     assert.equal(paas.includes('bcm-data-exports'), false);
-    assert.equal(iam.includes('566332862296'), false);
+    assert.equal(iam.includes(EXAMPLE_ACCOUNT), false);
   });
 
   it('the delivery bucket lets Data Exports put objects and nothing else, and the control plane is pointed at the prefix', () => {
@@ -232,7 +234,7 @@ describe('accountant IAM stays a read of the export prefix (#457, GAP-265)', () 
     assert.match(policy, /\$\{aws_s3_bucket\.data_exports\.arn\}\/\*/);
     assert.match(storage, /sse_algorithm = "AES256"/);
     assert.match(storage, /object_ownership = "BucketOwnerEnforced"/);
-    assert.equal(storage.includes('566332862296'), false);
+    assert.equal(storage.includes(EXAMPLE_ACCOUNT), false);
     const ecs = tf('ecs.tf');
     assert.match(ecs, /\{ name = "FACTORY_AWS_DATA_EXPORT_URI", value = "s3:\/\/\$\{aws_s3_bucket\.data_exports\.bucket\}\/exports" \}/);
     assert.match(tf('outputs.tf'), /output "data_export_uri"/);
