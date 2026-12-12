@@ -46,6 +46,23 @@ override_resource {
   override_during = plan
   values          = { id = "subnet-agents0" }
 }
+override_resource {
+  target          = aws_subnet.edge[1]
+  override_during = plan
+  values          = { id = "subnet-edge1" }
+}
+override_resource {
+  target          = aws_subnet.service[1]
+  override_during = plan
+  values          = { id = "subnet-service1" }
+}
+override_resource {
+  target          = aws_subnet.agents[1]
+  override_during = plan
+  values          = { id = "subnet-agents1" }
+}
+
+
 
 run "tier_locals_resolve_to_factory_vpc" {
   command = plan
@@ -168,5 +185,60 @@ run "optional_target_groups_resolve_to_factory_vpc" {
       aws_lb_target_group.console[0].vpc_id == "vpc-example0",
     ])
     error_message = "garrison and console target groups must resolve to the factory VPC via the service tier local"
+  }
+}
+
+# S2 plan identity: the ALB, ECS and egress user_data consumers read the tier locals, so their resolved ids and values pin to
+# the factory subnets (the second-AZ subnet ids are pinned above so every id is known at plan time). A direct aws_subnet or aws_vpc reference would not change
+# these default-mode values, so each assertion names the resolved id, not the resource it came from.
+run "alb_ecs_and_egress_user_data_resolve_through_locals" {
+  command = plan
+
+  variables {
+    control_plane_image      = "123456789012.dkr.ecr.us-example-1.amazonaws.com/control-plane:example"
+    gatekeeper_ingress_image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-ingress:example"
+    gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
+  }
+
+  assert {
+    condition     = aws_lb.factory.subnets == toset(["subnet-edge0", "subnet-edge1"]) && local.edge_subnet_ids == ["subnet-edge0", "subnet-edge1"]
+    error_message = "ALB subnets must resolve to the edge tier local"
+  }
+  assert {
+    condition = alltrue([
+      aws_ecs_service.control_plane[0].network_configuration[0].subnets == toset(["subnet-service0", "subnet-service1"]),
+      aws_ecs_service.gatekeeper_egress[0].network_configuration[0].subnets == toset(["subnet-service0"]),
+      local.service_subnet_ids == ["subnet-service0", "subnet-service1"],
+    ])
+    error_message = "ECS services must resolve to the service tier local"
+  }
+  # FACTORY_ECS_SUBNETS is join(",", local.agents_subnet_ids); the task definition JSON is not known at plan time under the
+  # mocked provider, so the local it reads is pinned instead.
+  assert {
+    condition     = local.agents_subnet_ids == ["subnet-agents0", "subnet-agents1"] && join(",", local.agents_subnet_ids) == "subnet-agents0,subnet-agents1"
+    error_message = "FACTORY_ECS_SUBNETS must be built from the agents tier local"
+  }
+  assert {
+    condition = alltrue([
+      strcontains(aws_instance.egress_host[0].user_data, "ip route replace 10.42.0.0/16 via 10.42.0.1 dev"),
+      strcontains(aws_instance.egress_host[0].user_data, "ip route replace default via 10.42.20.1 dev"),
+      local.service_vpc_cidr == var.vpc_cidr,
+      local.service_subnet_cidrs[0] == "10.42.0.0/24",
+      local.edge_subnet_cidrs[0] == "10.42.20.0/24",
+    ])
+    error_message = "egress user_data vpc_cidr, private_gw and public_gw must come from the tier locals"
+  }
+}
+
+run "nat_gateway_resolves_to_edge_subnet" {
+  command = plan
+
+  variables {
+    egress_mode = "nat"
+  }
+
+  assert {
+    condition     = aws_nat_gateway.egress[0].subnet_id == "subnet-edge0"
+    error_message = "NAT gateway must sit in the resolved edge subnet"
   }
 }
