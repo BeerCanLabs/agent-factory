@@ -30,7 +30,7 @@ describe('AWS landing zone private network', () => {
     assert.doesNotMatch(net.match(/resource "aws_route_table" "service_private" \{[\s\S]*?\n\}/)?.[0] ?? 'x route {', /\broute\s*\{/);
     for (const m of lz('egress.tf').matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /gateway_id\s*=\s*aws_internet_gateway/);
     assert.match(net, /resource "aws_route_table_association" "service" \{[^}]*aws_route_table\.service_private\[var\.egress_mode == "nat" \? count\.index : 0\]\.id/);
-    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*\[\]/);
+    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes/);
   });
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
     const alb = lz('alb.tf');
@@ -90,7 +90,7 @@ describe('AWS landing zone private network', () => {
     for (const f of ['network.tf', 'egress.tf']) {
       for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /aws_route_table\.agents\.id/, f);
     }
-    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*\[\]/);
+    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes/);
   });
   it('egress defaults to dual_homed and no egress needs an explicit acknowledgement', () => {
     const vars = lz('variables.tf');

@@ -18,11 +18,13 @@ resource "aws_vpc" "factory" {
 locals {
   edge_vpc_id    = aws_vpc.factory.id
   service_vpc_id = aws_vpc.factory.id
-  agents_vpc_id  = aws_vpc.factory.id
+  # Existing-VPC mode: agents move to the island VPC. The island is count 1 only there, so default mode still resolves
+  # to the factory VPC (plans unchanged), and nothing agent-tier references aws_vpc.factory in the mode.
+  agents_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory.id : aws_vpc.island[0].id
 
   edge_vpc_cidr    = aws_vpc.factory.cidr_block
   service_vpc_cidr = aws_vpc.factory.cidr_block
-  agents_vpc_cidr  = aws_vpc.factory.cidr_block
+  agents_vpc_cidr  = var.existing_vpc_id == null ? aws_vpc.factory.cidr_block : aws_vpc.island[0].cidr_block
 
   edge_subnet_ids    = aws_subnet.edge[*].id
   service_subnet_ids = aws_subnet.service[*].id
@@ -31,6 +33,48 @@ locals {
   edge_subnet_cidrs    = aws_subnet.edge[*].cidr_block
   service_subnet_cidrs = aws_subnet.service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
+}
+
+# Island VPC (existing-VPC mode only): holds the agents. No IGW, NAT or TGW is ever attached to it; its only way out is
+# the peering connection below, to the existing VPC's service subnets.
+resource "aws_vpc" "island" {
+  count                = var.existing_vpc_id == null ? 0 : 1
+  cidr_block           = var.island_vpc_cidr
+  enable_dns_hostnames = true
+  enable_dns_support   = true
+  tags                 = { Name = "${local.name}-island" }
+}
+
+# Same account and region, so the request is accepted in place. No peering DNS options: agents resolve the factory's
+# private names through the hosted-zone association, not through peering DNS resolution.
+resource "aws_vpc_peering_connection" "island" {
+  count       = var.existing_vpc_id == null ? 0 : 1
+  vpc_id      = aws_vpc.island[0].id
+  peer_vpc_id = var.existing_vpc_id
+  auto_accept = true
+  tags        = { Name = "${local.name}-island" }
+}
+
+locals {
+  # The island's only routes: one per existing service subnet CIDR, via the peering. Empty in default mode. Never
+  # 0.0.0.0/0, and never an internet, NAT or transit gateway. Every field of the provider's route object is listed.
+  agents_peering_routes = var.existing_vpc_id == null ? [] : [
+    for c in data.aws_subnet.existing_service[*].cidr_block : {
+      cidr_block                 = c
+      vpc_peering_connection_id  = aws_vpc_peering_connection.island[0].id
+      ipv6_cidr_block            = null
+      carrier_gateway_id         = null
+      core_network_arn           = null
+      destination_prefix_list_id = null
+      egress_only_gateway_id     = null
+      gateway_id                 = null
+      local_gateway_id           = null
+      nat_gateway_id             = null
+      network_interface_id       = null
+      transit_gateway_id         = null
+      vpc_endpoint_id            = null
+    }
+  ]
 }
 
 resource "aws_internet_gateway" "factory" {
@@ -114,14 +158,15 @@ resource "aws_route_table_association" "service" {
   depends_on = [aws_route.service_default_nat, aws_route.service_default_dual_homed, aws_vpc_endpoint.s3_services, aws_vpc_endpoint.dynamodb]
 }
 
-# E6: `route = []` makes Terraform authoritative for this table's routes. Without it, a `route` block deleted from
+# E6: assigning the `route` list (not blocks) makes Terraform authoritative for this table's routes. Without it, a `route` block deleted from
 # the config is left behind in AWS: the IGW default route that 6f61937 added (applied 2026-09-20) and 85e4ac3 deleted
 # from the code stayed live until this change. With `route = []`, every apply removes any default, NAT or other route
-# added here by hand. The provider ignores the `local` route and S3 endpoint routes (the S3 endpoint below adds
+# added here by hand. In default mode the list is empty (`[]`); in existing-VPC mode it holds only the peering routes,
+# declared inline because a separate aws_route on a table whose routes are assigned flaps. The provider ignores the `local` route and S3 endpoint routes (the S3 endpoint below adds
 # its own route through `route_table_ids`), so those stay.
 resource "aws_route_table" "agents" {
   vpc_id = local.agents_vpc_id
-  route  = []
+  route  = local.agents_peering_routes
   tags   = { Name = "${local.name}-agents-no-egress" }
 }
 

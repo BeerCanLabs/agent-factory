@@ -61,9 +61,18 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     const table = network.match(/resource "aws_route_table" "agents" \{[\s\S]*?\n\}/)?.[0] ?? '';
     assert.ok(table, 'agent route table not found');
     assert.doesNotMatch(table, /\broute\s*\{/);
-    // Without `route = []` a route added by hand, or left behind when a `route` block is deleted, stays live
-    // (the IGW route applied 2026-09-20 survived its removal from the code that way).
-    assert.match(table, /\n\s*route\s*=\s*\[\]\s*\n/);
+    // Without an assigned `route` list a route added by hand, or left behind when a `route` block is deleted, stays
+    // live (the IGW route applied 2026-09-20 survived its removal from the code that way). The list is assigned, never
+    // a dynamic block: in default mode it is the empty list, in existing-VPC mode only the island's peering routes.
+    assert.match(table, /\n\s*route\s*=\s*local\.agents_peering_routes\s*\n/);
+    assert.doesNotMatch(table, /dynamic\s+"route"/);
+    const routes = network.match(/agents_peering_routes\s*=\s*var\.existing_vpc_id == null \? \[\] : \[[\s\S]*?\n  \]\n/)?.[0] ?? '';
+    assert.ok(routes, 'agents_peering_routes must be empty in default mode');
+    assert.match(routes, /vpc_peering_connection_id\s*=\s*aws_vpc_peering_connection\.island\[0\]\.id/);
+    for (const f of ['gateway_id', 'nat_gateway_id', 'transit_gateway_id', 'egress_only_gateway_id', 'carrier_gateway_id', 'vpc_endpoint_id', 'network_interface_id']) {
+      assert.match(routes, new RegExp(`\\b${f}\\s*=\\s*null`), `${f} must stay null on the agent routes`);
+    }
+    assert.doesNotMatch(routes, /0\.0\.0\.0\/0/);
     assert.doesNotMatch(network, /resource "aws_route" /);
     assert.doesNotMatch(network, /route_table_id\s*=\s*aws_route_table\.agents\.id[\s\S]{0,200}(gateway_id|nat_gateway_id)/);
   });
