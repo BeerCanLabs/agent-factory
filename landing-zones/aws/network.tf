@@ -158,12 +158,13 @@ resource "aws_route_table_association" "service" {
   depends_on = [aws_route.service_default_nat, aws_route.service_default_dual_homed, aws_vpc_endpoint.s3_services, aws_vpc_endpoint.dynamodb]
 }
 
-# E6: assigning the `route` list (not blocks) makes Terraform authoritative for this table's routes. Without it, a `route` block deleted from
-# the config is left behind in AWS: the IGW default route that 6f61937 added (applied 2026-09-20) and 85e4ac3 deleted
-# from the code stayed live until this change. With `route = []`, every apply removes any default, NAT or other route
-# added here by hand. In default mode the list is empty (`[]`); in existing-VPC mode it holds only the peering routes,
-# declared inline because a separate aws_route on a table whose routes are assigned flaps. The provider ignores the `local` route and S3 endpoint routes (the S3 endpoint below adds
-# its own route through `route_table_ids`), so those stay.
+# E6: assigning the `route` list (not blocks) makes Terraform authoritative for this table's routes. Without it, a
+# `route` block deleted from the config is left behind in AWS: the IGW default route that 6f61937 added (applied
+# 2026-09-20) and 85e4ac3 deleted from the code stayed live until this change. With `route = []`, every apply removes
+# any default, NAT or other route added here by hand. In default mode the list is empty (`[]`); in existing-VPC mode
+# it holds only the peering routes, declared inline because a separate aws_route on a table whose routes are
+# assigned flaps. The provider ignores the `local` route and S3 endpoint routes (the S3 endpoint below adds its own
+# route through `route_table_ids`), so those stay.
 resource "aws_route_table" "agents" {
   vpc_id = local.agents_vpc_id
   route  = local.agents_peering_routes

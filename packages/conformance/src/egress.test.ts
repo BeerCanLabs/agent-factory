@@ -69,7 +69,7 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     const routes = network.match(/agents_peering_routes\s*=\s*var\.existing_vpc_id == null \? \[\] : \[[\s\S]*?\n  \]\n/)?.[0] ?? '';
     assert.ok(routes, 'agents_peering_routes must be empty in default mode');
     assert.match(routes, /vpc_peering_connection_id\s*=\s*aws_vpc_peering_connection\.island\[0\]\.id/);
-    for (const f of ['gateway_id', 'nat_gateway_id', 'transit_gateway_id', 'egress_only_gateway_id', 'carrier_gateway_id', 'vpc_endpoint_id', 'network_interface_id']) {
+    for (const f of ['gateway_id', 'nat_gateway_id', 'transit_gateway_id', 'egress_only_gateway_id', 'carrier_gateway_id', 'core_network_arn', 'local_gateway_id', 'vpc_endpoint_id', 'network_interface_id']) {
       assert.match(routes, new RegExp(`\\b${f}\\s*=\\s*null`), `${f} must stay null on the agent routes`);
     }
     assert.doesNotMatch(routes, /0\.0\.0\.0\/0/);
