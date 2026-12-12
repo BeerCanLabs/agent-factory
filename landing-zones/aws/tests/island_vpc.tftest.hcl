@@ -73,7 +73,7 @@ override_resource {
   values          = { id = "pcx-example0" }
 }
 override_resource {
-  target          = aws_vpc.factory
+  target          = aws_vpc.factory[0]
   override_during = plan
   values          = { id = "vpc-factory0" }
 }

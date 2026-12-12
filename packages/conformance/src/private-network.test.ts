@@ -12,7 +12,8 @@ describe('AWS landing zone private network', () => {
     const hits: string[] = [];
     for (const f of files('landing-zones/aws', (x) => /^landing-zones\/aws\/[^/]+\.tf$/.test(x))) {
       const name = f.split('/').pop() as string;
-      let text = read(f);
+      // moved blocks only name addresses for state; they are not references (S6 gating keeps default addresses stable).
+      let text = read(f).replace(/\nmoved \{[^}]*\}/g, '');
       if (name === 'network.tf') text = text.replace(/# Per-tier network handles[\s\S]*?\nlocals \{[\s\S]*?\n\}\n/, '');
       text.split('\n').forEach((l, i) => {
         if (/aws_vpc\.factory\b|(?<!data\.)aws_subnet\./.test(l.replace(/#.*/, ''))) hits.push(`${name}:${i + 1}: ${l.trim()}`);
@@ -78,7 +79,7 @@ describe('AWS landing zone private network', () => {
     const net = lz('network.tf');
     const block = (text: string, header: string) => text.slice(text.indexOf(header)).split(/\nresource |\n(?=data |moved |removed )/)[0];
     for (const r of ['aws_subnet" "service', 'aws_subnet" "agents', 'aws_subnet" "edge', 'aws_route_table_association" "edge', 'aws_route_table_association" "service', 'aws_route_table_association" "agents']) {
-      assert.match(block(net, `resource "${r}" {`), /count\s*=\s*var\.az_count\b/, r);
+      assert.match(block(net, `resource "${r}" {`), /count\s*=\s*(?:var\.existing_vpc_id == null \? )?var\.az_count(?: : 0)?\b/, r);
     }
     assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
     assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
@@ -150,14 +151,14 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const eg = lz('egress.tf');
     const blk = (src: string, head: string) => src.slice(src.indexOf(head)).split(/\n(?:resource|check|moved) /)[0];
     assert.match(net, /moved \{\s*from = aws_route_table\.service_private\s*to\s*= aws_route_table\.service_private\[0\]\s*\}/);
-    assert.match(blk(net, 'resource "aws_route_table" "service_private"'), /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 1/);
+    assert.match(blk(net, 'resource "aws_route_table" "service_private"'), /count\s*=\s*var\.existing_vpc_id != null \? 0 : var\.egress_mode == "nat" \? var\.az_count : 1/);
     assert.match(blk(net, 'resource "aws_route_table" "service_private"'), /count\.index == 0 \? "\$\{local\.name\}-service-private" : "\$\{local\.name\}-service-private-\$\{count\.index\}"/);
     assert.match(blk(eg, 'resource "aws_eip" "nat"'), /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 0/);
     const natgw = blk(eg, 'resource "aws_nat_gateway" "egress"');
     assert.match(natgw, /allocation_id\s*=\s*aws_eip\.nat\[count\.index\]\.id/);
     assert.match(natgw, /subnet_id\s*=\s*(?:aws_subnet\.edge\[count\.index\]\.id|local\.edge_subnet_ids\[count\.index\])/);
     const route = blk(eg, 'resource "aws_route" "service_default_nat"');
-    assert.match(route, /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 0/);
+    assert.match(route, /count\s*=\s*var\.existing_vpc_id == null && var\.egress_mode == "nat" \? var\.az_count : 0/);
     assert.match(route, /route_table_id\s*=\s*aws_route_table\.service_private\[count\.index\]\.id/);
     assert.match(route, /nat_gateway_id\s*=\s*aws_nat_gateway\.egress\[count\.index\]\.id/);
     assert.match(blk(eg, 'resource "aws_route" "service_default_dual_homed"'), /route_table_id\s*=\s*aws_route_table\.service_private\[0\]\.id/);

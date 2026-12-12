@@ -27,7 +27,7 @@ variables {
 # S1 locals refactor: every tier local (edge/service/agents) resolves to the factory VPC and factory subnets, so each
 # consumer in network.tf still points at them. Ids are pinned so plan-time values can be compared.
 override_resource {
-  target          = aws_vpc.factory
+  target          = aws_vpc.factory[0]
   override_during = plan
   values          = { id = "vpc-example0" }
 }
@@ -69,9 +69,9 @@ run "tier_locals_resolve_to_factory_vpc" {
 
   assert {
     condition = alltrue([
-      aws_internet_gateway.factory.vpc_id == "vpc-example0",
+      aws_internet_gateway.factory[0].vpc_id == "vpc-example0",
       aws_subnet.edge[0].vpc_id == "vpc-example0",
-      aws_route_table.edge.vpc_id == "vpc-example0",
+      aws_route_table.edge[0].vpc_id == "vpc-example0",
       aws_security_group.alb.vpc_id == "vpc-example0",
     ])
     error_message = "edge tier must resolve to the factory VPC"
@@ -84,8 +84,8 @@ run "tier_locals_resolve_to_factory_vpc" {
       aws_security_group.gatekeeper_egress.vpc_id == "vpc-example0",
       aws_security_group.gatekeeper_ingress.vpc_id == "vpc-example0",
       aws_security_group.efs.vpc_id == "vpc-example0",
-      aws_vpc_endpoint.s3_services.vpc_id == "vpc-example0",
-      aws_vpc_endpoint.dynamodb.vpc_id == "vpc-example0",
+      aws_vpc_endpoint.s3_services[0].vpc_id == "vpc-example0",
+      aws_vpc_endpoint.dynamodb[0].vpc_id == "vpc-example0",
       aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-example0",
     ])
     error_message = "service tier must resolve to the factory VPC"
@@ -201,14 +201,14 @@ run "alb_ecs_and_egress_user_data_resolve_through_locals" {
   }
 
   assert {
-    condition     = aws_lb.factory.subnets == toset(["subnet-edge0", "subnet-edge1"]) && local.edge_subnet_ids == ["subnet-edge0", "subnet-edge1"]
+    condition     = aws_lb.factory.subnets == toset(["subnet-edge0", "subnet-edge1"]) && local.edge_subnet_ids == tolist(["subnet-edge0", "subnet-edge1"])
     error_message = "ALB subnets must resolve to the edge tier local"
   }
   assert {
     condition = alltrue([
       aws_ecs_service.control_plane[0].network_configuration[0].subnets == toset(["subnet-service0", "subnet-service1"]),
       aws_ecs_service.gatekeeper_egress[0].network_configuration[0].subnets == toset(["subnet-service0"]),
-      local.service_subnet_ids == ["subnet-service0", "subnet-service1"],
+      local.service_subnet_ids == tolist(["subnet-service0", "subnet-service1"]),
     ])
     error_message = "ECS services must resolve to the service tier local"
   }

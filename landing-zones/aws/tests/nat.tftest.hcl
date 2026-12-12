@@ -132,11 +132,11 @@ run "nat_az2" {
     error_message = "service subnet i associates with service table i"
   }
   assert {
-    condition     = toset(aws_vpc_endpoint.s3_services.route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.s3_services.route_table_ids) == 2
+    condition     = toset(aws_vpc_endpoint.s3_services[0].route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.s3_services[0].route_table_ids) == 2
     error_message = "the S3 endpoint covers all 2 service tables"
   }
   assert {
-    condition     = toset(aws_vpc_endpoint.dynamodb.route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.dynamodb.route_table_ids) == 2
+    condition     = toset(aws_vpc_endpoint.dynamodb[0].route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.dynamodb[0].route_table_ids) == 2
     error_message = "the DynamoDB endpoint covers all 2 service tables"
   }
   assert {
@@ -166,11 +166,11 @@ run "nat_az3" {
     error_message = "NAT i lives in edge subnet i"
   }
   assert {
-    condition     = toset(aws_vpc_endpoint.s3_services.route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.s3_services.route_table_ids) == 3
+    condition     = toset(aws_vpc_endpoint.s3_services[0].route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.s3_services[0].route_table_ids) == 3
     error_message = "the S3 endpoint covers all 3 service tables"
   }
   assert {
-    condition     = toset(aws_vpc_endpoint.dynamodb.route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.dynamodb.route_table_ids) == 3
+    condition     = toset(aws_vpc_endpoint.dynamodb[0].route_table_ids) == toset(aws_route_table.service_private[*].id) && length(aws_vpc_endpoint.dynamodb[0].route_table_ids) == 3
     error_message = "the DynamoDB endpoint covers all 3 service tables"
   }
   assert {
