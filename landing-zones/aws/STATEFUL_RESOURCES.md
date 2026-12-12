@@ -16,6 +16,10 @@ They carry `prevent_destroy` (or live outside the module), `factory plan` fails 
 | `agent-factory-tfstate-<account>` | Terraform state | outside the module; versioned |
 | Deployment-specific DynamoDB tables / buckets | e.g. add-on data | outside the module |
 
+## Existing-VPC mode is greenfield only
+
+Setting `existing_vpc_id` on an install that already runs in the factory-managed VPC is not supported. The factory VPC, its subnets and route tables are not created in that mode, so the plan would destroy them, and the stateful resources above (the ledger EFS mount targets in particular) sit in those subnets. `factory plan` fails if a plan would delete or replace one. Use the mode for a new install only. See the Existing-VPC mode section of [README.md](README.md).
+
 ## Before any infrastructure change
 
 1. On-demand AWS Backup of the ledger EFS into a dedicated vault (`aws backup start-backup-job`); wait for `COMPLETED`.

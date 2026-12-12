@@ -43,6 +43,24 @@ jobs:
       - run: (cd agents/staff/personal-trainer && python3 -m unittest discover -s tests)
       - run: (cd runtimes/agent-runtime && python3 -m unittest discover -s tests)
 
+  no-org-identifiers:
+    # Pull requests may add only the example account (123456789012) and example.* hosts: no organization account ids,
+    # ARNs, internal hostnames or VPC ids. Scans the lines the PR adds.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Script tests
+        run: bash scripts/tests/check-no-org-identifiers.test.sh
+      - name: Scan added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/check-no-org-identifiers.sh --diff "$BASE_SHA"
+      - name: Scan the whole tree
+        run: bash scripts/check-no-org-identifiers.sh --all
+
   compose-proof:
     # Proves the paper's claims against real containers: network isolation, run tokens, gatekeeper-egress
     # metering and budget, harness, kill switch, ledger chain + WORM anchor, tamper refusal.

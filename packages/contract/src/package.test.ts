@@ -335,7 +335,7 @@ describe('Skill Package Specification & Validator (A1, A19, A22, H7)', () => {
 
     it('refuses B3: NUL before digits (\\0 followed by 00000002000)', async () => {
       const rawSize = Buffer.alloc(12, 0);
-      rawSize.write('\x000000002000', 0, 'ascii');
+      rawSize.write('\x00' + '0000002000', 0, 'ascii');
       const header = createTarHeader({ name: 'entry.py', rawSize });
       const tar = makeTarball([{ header }]);
       const gz = zlib.gzipSync(tar);

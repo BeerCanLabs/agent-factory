@@ -322,7 +322,7 @@ The console “Immutable Ledger” view can verify the hash chain (`packages/con
 - **What it is.** A U.S. federal rule (15 U.S.C. §§ 6501–6506; 16 C.F.R. Part 312) for operators of websites or online services that are **directed to children under 13**, or that have **actual knowledge** they are collecting personal information from a child under 13.
 - **Why it might matter.** If a preschool or church puts a child in front of an agent, or enrolls a child as a speak-as speaker, you are likely in “actual knowledge” territory. Collection includes prompting a child to submit information and keeping chat logs. The rule generally requires a clear notice, **verifiable parental consent** before collection/use/disclosure, a way for a parent to review and request deletion, and reasonable security. An amended COPPA Rule has a general compliance date of 22 April 2026 (90 Fed. Reg. 16918).
 - **Factory status.** No parental-consent flow, no parent review/delete portal, no “this is a child” data path that stays off third-party models (**not possible yet**).
-- **Sources.** [16 C.F.R. Part 312 (eCFR)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312); FTC rulemaking and compliance date on [Federal Register / regulations.gov, FTC-2024-0003](https://www.regulations.gov/document/FTC-2024-0003-0281).
+- **Sources.** [16 C.F.R. Part 312 (eCFR)](https://www.ecfr.gov/current/title-16/chapter-I/subchapter-C/part-312); FTC rulemaking and compliance date in the Federal Register and on [regulations.gov](https://www.regulations.gov/) (search for the FTC's 2024 request for comment on this rule).
 
 ### FERPA (education records) and private preschools
 
