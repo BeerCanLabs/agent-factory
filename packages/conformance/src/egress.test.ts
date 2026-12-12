@@ -73,7 +73,10 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
       assert.match(routes, new RegExp(`\\b${f}\\s*=\\s*null`), `${f} must stay null on the agent routes`);
     }
     assert.doesNotMatch(routes, /0\.0\.0\.0\/0/);
-    assert.doesNotMatch(network, /resource "aws_route" /);
+    // S9: the only aws_route allowed in network.tf is the service-side return route (it edits the operator's service
+    // tables, never the agents table, which keeps its inline routes). Any other aws_route here still fails.
+    assert.deepEqual([...network.matchAll(/resource "aws_route" "([^"]+)"/g)].map((m) => m[1]), ['service_to_island']);
+    assert.doesNotMatch(network.match(/resource "aws_route" "service_to_island" \{[\s\S]*?\n\}/)?.[0] ?? '', /aws_route_table\.agents/);
     assert.doesNotMatch(network, /route_table_id\s*=\s*aws_route_table\.agents\.id[\s\S]{0,200}(gateway_id|nat_gateway_id)/);
   });
   it('the service route table lets aws_route own its default route, with no inline `route = []` (AWS)', () => {

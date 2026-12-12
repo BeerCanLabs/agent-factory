@@ -114,6 +114,7 @@ run "edge_list_length_rejected" {
     existing_edge_subnet_ids         = ["subnet-0e1"]
     existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
     existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    island_vpc_cidr                  = "10.99.0.0/16"
   }
 
   expect_failures = [var.existing_edge_subnet_ids]
@@ -129,6 +130,7 @@ run "service_list_length_rejected" {
     existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
     existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2", "subnet-0s3"]
     existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    island_vpc_cidr                  = "10.99.0.0/16"
   }
 
   expect_failures = [var.existing_service_subnet_ids]
@@ -144,6 +146,7 @@ run "route_table_list_length_rejected" {
     existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
     existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
     existing_service_route_table_ids = ["rtb-0s1"]
+    island_vpc_cidr                  = "10.99.0.0/16"
   }
 
   expect_failures = [var.existing_service_route_table_ids]

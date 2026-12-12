@@ -131,6 +131,10 @@ The variable accepts 2 or 3, so a plan that lowers 3 to 2 is valid. It destroys 
 
 Installs at the defaults see no plan change, because the service route table keeps its address (`moved` block). An existing `nat` install gets a single cutover for AZ 1 with a brief egress blip. Raising `az_count` to 3 rolls the control plane. Both are operator deploy points with outage risk. The [migration runbook](MIGRATION-multi-az.md) gives the safe-cutover order and the plan checks.
 
+### Existing-VPC mode: route53 permissions
+
+In existing-VPC mode the island VPC is associated with the factory namespace's private hosted zone. The principal that runs the deploy needs these route53 actions: `route53:AssociateVPCWithHostedZone`, `route53:DisassociateVPCFromHostedZone`, `route53:GetHostedZone` and `route53:ListHostedZonesByVPC`. The bootstrap IAM in `bootstrap/main.tf` is unchanged, because the deploy role already holds `AdministratorAccess`. A deploy through a narrower role must add these four actions to it.
+
 ## Prerequisites
 
 1. An AWS account with permissions to provision VPC, ECS, S3, Secrets Manager, and IAM roles.
