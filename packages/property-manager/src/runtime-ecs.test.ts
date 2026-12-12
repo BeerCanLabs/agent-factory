@@ -405,6 +405,20 @@ t2('Property Manager refuses agent subnets with an IGW or NAT route and accepts 
   await assert2.rejects(checkNoEgressSubnets(cliWith([{ NatGatewayId: 'nat-1' }]), ['subnet-a']), /nat-1/);
 });
 
+t2('Property Manager accepts a peering-only agent route table and still refuses an added NAT or IGW route', async () => {
+  const cliWith = (routes: object[]) => async (args: string[]) => args[1] === 'describe-subnets'
+    ? JSON.stringify({ Subnets: [{ SubnetId: 'subnet-a', VpcId: 'vpc-1' }] })
+    : JSON.stringify({ RouteTables: [{ VpcId: 'vpc-1', Associations: [{ SubnetId: 'subnet-a' }], Routes: routes }] });
+  const peering = [
+    { GatewayId: 'local', DestinationCidrBlock: '10.99.0.0/16' },
+    { VpcPeeringConnectionId: 'pcx-0example', DestinationCidrBlock: '10.0.1.0/24' },
+    { VpcPeeringConnectionId: 'pcx-0example', DestinationCidrBlock: '10.0.2.0/24' },
+  ];
+  await checkNoEgressSubnets(cliWith(peering), ['subnet-a']);
+  await assert2.rejects(checkNoEgressSubnets(cliWith([...peering, { NatGatewayId: 'nat-0example', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /nat-0example/);
+  await assert2.rejects(checkNoEgressSubnets(cliWith([...peering, { GatewayId: 'igw-0example', DestinationCidrBlock: '0.0.0.0/0' }]), ['subnet-a']), /igw-0example/);
+});
+
 t2('a subnet with no explicit association is checked against its own VPC main route table (review F3 on #858)', async () => {
   const calls: string[][] = [];
   const cli = (mainRoutes: object[], otherVpcRoutes: object[] = []) => async (args: string[]) => {

@@ -1,5 +1,5 @@
 # S6: factory network gating in existing-VPC mode. Plan-only, mocked providers, example values only.
-# Mode runs set existing_vpc_preview = true (and existing_vpc_id) so the not-yet-supported guard is bypassed.
+# Mode runs set existing_vpc_id.
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = {
@@ -22,7 +22,6 @@ variables {
   auth_hostname                    = "auth.example.com"
   api_hostname                     = "api.example.com"
   egress_mode                      = "nat"
-  existing_vpc_preview             = true
   existing_vpc_id                  = "vpc-0example"
   existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
   existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]

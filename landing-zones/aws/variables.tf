@@ -651,14 +651,6 @@ variable "vpc_cidr" {
 }
 
 # ---- existing-VPC (bring your own VPC) mode -----------------------------------------------------------------------
-# Not yet functional: setting existing_vpc_id fails a guard (data.tf) unless existing_vpc_preview = true.
-
-variable "existing_vpc_preview" {
-  type        = bool
-  default     = false
-  description = "Internal development switch. Existing-VPC mode is not yet supported; while this is false, setting existing_vpc_id fails a precondition. Tests set it to true to exercise the mode inputs. Removed when the mode is complete."
-}
-
 variable "existing_vpc_id" {
   type        = string
   default     = null
