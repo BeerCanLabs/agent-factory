@@ -12,6 +12,7 @@
 # Every other count that mentions existing_vpc_id, or mentions a local whose value (transitively) mentions it, needs a
 # moved block. Anything before the ternary (&&, a leading ternary, parentheses) is not exempt. Limit: only locals in
 # the same directory are resolved; indirection through module outputs, data sources or other attributes is not seen.
+# Single-line blocks (`resource "t" "n" { count = ... }`, and one-line moved and locals) are parsed the same way.
 # `to = <addr>[0]` is not checked (the story only requires a moved block from the un-indexed address).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -45,30 +46,42 @@ for d in "${dirs[@]}"; do
       else if (kind == "moved" && capname == "from") mv[++nm] = v
       capname = ""
     }
+    function attr(l,   nm_, rest) {   # start capturing a relevant "name = value" attribute found in l
+      if (match(l, /^[[:space:]]*[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=[^=]/)) {
+        nm_ = l; sub(/^[[:space:]]*/, "", nm_); sub(/[[:space:]]*=.*$/, "", nm_)
+        if ((kind == "resource" && nm_ == "count") || kind == "locals" || (kind == "moved" && nm_ == "from")) {
+          capname = nm_; cap = l; sub(/^[^=]*=[[:space:]]*/, "", cap)
+          rest = l; sub(/^[^=]*=/, "", rest); rest = nobq(rest)
+          capbal = count(rest, "[\\(\\[\\{]") - count(rest, "[\\)\\]\\}]")
+          if (capbal <= 0) finish()
+        }
+      }
+    }
     BEGIN { depth = 0; kind = ""; capname = "" }
     {
       line = strip($0)
       plain = nobq(line)
       db = count(plain, "\\{") - count(plain, "\\}")
       if (depth == 0) {
-        if (line ~ /^resource[[:space:]]+"/) { split(line, p, "\""); addr = p[2] "." p[4]; kind = "resource" }
-        else if (line ~ /^locals[[:space:]]*\{/) kind = "locals"
-        else if (line ~ /^moved[[:space:]]*\{/) kind = "moved"
+        body = ""
+        if (line ~ /^resource[[:space:]]+"/) {
+          split(line, p, "\""); addr = p[2] "." p[4]; kind = "resource"
+          if (match(line, /^resource[[:space:]]+"[^"]*"[[:space:]]+"[^"]*"[[:space:]]*\{/)) body = substr(line, RLENGTH + 1)
+        }
+        else if (line ~ /^locals[[:space:]]*\{/) { kind = "locals"; match(line, /^locals[[:space:]]*\{/); body = substr(line, RLENGTH + 1) }
+        else if (line ~ /^moved[[:space:]]*\{/) { kind = "moved"; match(line, /^moved[[:space:]]*\{/); body = substr(line, RLENGTH + 1) }
         else kind = ""
+        # Single-line block: the attribute sits on the opening line, so read it from the text after the brace.
+        if (kind != "" && body ~ /[^[:space:]]/) {
+          if (db == 0) sub(/[[:space:]]*\}[[:space:]]*$/, "", body)
+          attr(body)
+        }
       } else if (capname != "") {
         cap = cap " " line
         capbal += count(plain, "[\\(\\[\\{]") - count(plain, "[\\)\\]\\}]")
         if (capbal <= 0) finish()
       } else if (depth == 1 && kind != "") {
-        if (match(line, /^[[:space:]]*[A-Za-z_][A-Za-z0-9_-]*[[:space:]]*=[^=]/)) {
-          nm_ = line; sub(/^[[:space:]]*/, "", nm_); sub(/[[:space:]]*=.*$/, "", nm_)
-          if ((kind == "resource" && nm_ == "count") || kind == "locals" || (kind == "moved" && nm_ == "from")) {
-            capname = nm_; cap = line; sub(/^[^=]*=[[:space:]]*/, "", cap)
-            rest = line; sub(/^[^=]*=/, "", rest); rest = nobq(rest)
-            capbal = count(rest, "[\\(\\[\\{]") - count(rest, "[\\)\\]\\}]")
-            if (capbal <= 0) finish()
-          }
-        }
+        attr(line)
       }
       depth += db
       if (depth <= 0) { depth = 0; if (capname != "") finish(); kind = "" }

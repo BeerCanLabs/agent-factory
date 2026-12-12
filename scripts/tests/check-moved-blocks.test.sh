@@ -16,11 +16,15 @@ expect_fail() { # fixture, resource address that must be named
 expect_pass ok
 expect_pass ok-forms
 expect_pass ok-moved-comment
+expect_pass ok-oneline
+expect_pass ok-oneline-moved
 expect_fail missing aws_vpc.factory
 expect_fail fail-loose-and aws_vpc.loose
 expect_fail fail-nested-ternary aws_vpc.nested
 expect_fail fail-local aws_vpc.viaLocal
 expect_fail fail-multiline aws_vpc.multi
 expect_fail fail-not-null-nested aws_vpc.notnull
+expect_fail fail-oneline aws_vpc.oneline
+expect_fail fail-oneline aws_subnet.viaOnelineLocal
 [ "$bad" = 0 ] && echo "check-moved-blocks self-test: ok"
 exit "$bad"
