@@ -131,6 +131,71 @@ The variable accepts 2 or 3, so a plan that lowers 3 to 2 is valid. It destroys 
 
 Installs at the defaults see no plan change, because the service route table keeps its address (`moved` block). An existing `nat` install gets a single cutover for AZ 1 with a brief egress blip. Raising `az_count` to 3 rolls the control plane. Both are operator deploy points with outage risk. The [migration runbook](MIGRATION-multi-az.md) gives the safe-cutover order and the plan checks.
 
+## Existing-VPC mode (island agents)
+
+Existing-VPC mode runs the factory's edge and service tiers in a VPC you already own, and puts the agents in a new island VPC that this landing zone creates. Set `existing_vpc_id` to enter it. Leave it unset (the default) and nothing here applies: default-mode plans are unchanged. No separate preview flag is needed.
+
+> **Greenfield only.** Use this mode for a new install. Do not set `existing_vpc_id` on a live install that already has the factory-managed VPC: the factory VPC, its subnets, route tables and egress resources are not created in this mode, so the plan would destroy them and the stateful resources that depend on them. See [STATEFUL_RESOURCES.md](STATEFUL_RESOURCES.md). There is no in-place migration between the two modes.
+
+```
+ existing VPC (yours: example 10.0.0.0/16)                      island VPC (created here: example 10.100.0.0/16)
+ +------------------------------------------+                  +-------------------------------------+
+ | edge subnets (ALB), one per AZ           |                  | agents subnets, one per AZ          |
+ | service subnets, one per AZ              |<== peering ======| island agents SG                    |
+ |   control plane :8088                    |  routes only to  | interface endpoints: ecr.api,       |
+ |   gatekeeper-egress :8081                |  the service     |   ecr.dkr, logs, secretsmanager*    |
+ |   service route tables (yours) --> NAT   |  subnet CIDRs    | S3 gateway endpoint on the          |
+ +------------------------------------------+                  |   agents route table                |
+          ^ private zone factory.internal                      | no internet, NAT or transit route   |
+          +---------------- zone association -----------------> +-------------------------------------+
+ * only when an agent defines secrets
+```
+
+### Inputs
+
+All values below are examples.
+
+| Input | Example | Notes |
+|---|---|---|
+| `existing_vpc_id` | `vpc-example` | Enters the mode. Default `null`. |
+| `egress_mode` | `"nat"` | **Required.** `dual_homed` and `none` are rejected with an existing VPC. |
+| `az_count` | `2` | 2 or 3. Every list below must have exactly this many entries. |
+| `existing_edge_subnet_ids` | `["subnet-example-a", "subnet-example-b"]` | One ALB subnet per AZ, in distinct AZs. |
+| `existing_service_subnet_ids` | `["subnet-example-c", "subnet-example-d"]` | One private subnet per AZ, in distinct AZs. |
+| `existing_service_route_table_ids` | `["rtb-example-a", "rtb-example-b"]` | **Explicit.** The route table of each service subnet, one per subnet, never the VPC main table. |
+| `island_vpc_cidr` | `"10.100.0.0/16"` | An IPv4 /16 that does not overlap any CIDR of the existing VPC. `vpc_cidr` is ignored. |
+
+Terraform checks these at plan time: the DNS support and hostnames flags on the existing VPC, no CIDR overlap, distinct AZs, and that each listed route table is not the main table and has a `0.0.0.0/0` route whose target is not an internet gateway (a NAT gateway, transit gateway, firewall endpoint or NAT instance).
+
+### What you must provide
+
+- **Egress.** `egress_mode = "nat"` is required, but this landing zone creates no NAT in this mode. Your service route tables must already carry the default route out, as above. The factory only adds one route to each listed table: the island CIDR, via the peering.
+- **Network ACLs.** The factory creates none. If your edge or service subnets use custom network ACLs, allow the island CIDR to reach the service subnets on TCP 8088 (control plane) and 8081 (gatekeeper-egress), and allow the return traffic on ephemeral ports.
+- **Route propagation.** The island CIDR route in each service route table is static. If a route table has propagated routes (a VPN or transit attachment), none may cover or be more specific than the island CIDR, or replies will leave by the wrong path. Pick an `island_vpc_cidr` that no propagated route covers.
+
+### What the island holds
+
+- Agents subnets (one per AZ) with one route table whose only routes are to the service subnet CIDRs through the peering, and the S3 gateway endpoint route.
+- The island agents security group: egress to the service subnets on 8088 and 8081, and to the endpoints on 443.
+- Interface endpoints `ecr.api`, `ecr.dkr` and `logs`, plus `secretsmanager` only when some agent defines secrets. The other endpoints in the table above are not created in the island.
+- An S3 gateway endpoint on the agents route table, with the mind-bucket policy.
+- An association of the island VPC with the factory namespace's private hosted zone, so agents resolve the factory's private names.
+
+### Resources not created in this mode
+
+These are gated off when `existing_vpc_id` is set (default mode keeps them, with `moved` blocks so its plans are unchanged): the factory VPC, its internet gateway, the edge and service subnets, the edge and service route tables and their associations, the NAT gateways and their EIPs (`aws_nat_gateway.egress`, `aws_eip.nat`), the default routes (`aws_route.service_default_nat`, `aws_route.service_default_dual_homed`), and the S3 and DynamoDB gateway endpoints for the service tables.
+
+### Manual check after apply
+
+Terraform cannot test DNS from inside the island, so check it once by hand. From a task in an agents subnet (for example with ECS Exec on a short-lived run, or a one-off task using the island agents security group), resolve both names:
+
+```bash
+nslookup control-plane.factory.internal
+nslookup gatekeeper-egress.factory.internal
+```
+
+Each must return the private address of a service-subnet task. If one does not resolve, check the zone association and that the existing VPC has DNS support and DNS hostnames on.
+
 ### Existing-VPC mode: route53 permissions
 
 In existing-VPC mode the island VPC is associated with the factory namespace's private hosted zone. The principal that runs the deploy needs these route53 actions: `route53:AssociateVPCWithHostedZone`, `route53:DisassociateVPCFromHostedZone`, `route53:GetHostedZone` and `route53:ListHostedZonesByVPC`. The bootstrap IAM in `bootstrap/main.tf` is unchanged, because the deploy role already holds `AdministratorAccess`. A deploy through a narrower role must add these four actions to it.
