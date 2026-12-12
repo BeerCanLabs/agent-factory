@@ -4,7 +4,7 @@ resource "aws_lb" "factory" {
   internal                   = var.alb_internal
   load_balancer_type         = "application"
   security_groups            = [aws_security_group.alb.id]
-  subnets                    = aws_subnet.edge[*].id
+  subnets                    = local.edge_subnet_ids
   drop_invalid_header_fields = true
   idle_timeout               = 300
   # Safe cutover: the edge subnets reach the internet (their route table association exists) before the load balancer
@@ -44,7 +44,7 @@ resource "aws_lb_target_group" "control" {
   name        = "${local.name}-cp"
   port        = 8088
   protocol    = "HTTP"
-  vpc_id      = aws_vpc.factory.id
+  vpc_id      = local.service_vpc_id
   target_type = "ip"
   # GAP-176: a stopped control plane gets SIGTERM only after draining. With the 300 s default it kept running, unreachable
   # by agents, and halted every live run for a lost heartbeat. Agents' long polls retry, so a short drain is enough.
@@ -69,7 +69,7 @@ resource "aws_lb_target_group" "garrison" {
   name        = "${local.name}-garrison"
   port        = 3000
   protocol    = "HTTP"
-  vpc_id      = aws_vpc.factory.id
+  vpc_id      = local.service_vpc_id
   target_type = "ip"
   health_check {
     path                = "/api/v1/health"
@@ -159,7 +159,7 @@ resource "aws_lb_target_group" "console" {
   name        = "${local.name}-console"
   port        = 3000
   protocol    = "HTTP"
-  vpc_id      = aws_vpc.factory.id
+  vpc_id      = local.service_vpc_id
   target_type = "ip"
   # Front-door Phase 0 (R17): probe the console's private listener, which only the ALB can reach, so the public
   # health endpoints can refuse anonymous callers (FACTORY_CONSOLE_ANON_LIVENESS=off).

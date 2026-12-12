@@ -131,3 +131,42 @@ run "vpc_cidr_consumers_unchanged" {
     error_message = "ep_from_vpc must use the agents tier CIDR and the agents tier endpoints SG"
   }
 }
+
+# S2: the remaining consumers (alb, ecs, egress, observability, storage) read the tier locals and still resolve to the
+# factory VPC and subnets, so default-mode plans are unchanged.
+run "remaining_consumers_resolve_to_factory_network" {
+  command = plan
+
+  assert {
+    condition = alltrue([
+      aws_lb_target_group.control.vpc_id == "vpc-example0",
+      aws_efs_mount_target.ledger[0].subnet_id == "subnet-service0",
+      aws_security_group.egress_host[0].vpc_id == "vpc-example0",
+      aws_security_group.egress_edge[0].vpc_id == "vpc-example0",
+      aws_network_interface.egress_private[0].subnet_id == "subnet-service0",
+      aws_network_interface.egress_public[0].subnet_id == "subnet-edge0",
+      aws_flow_log.vpc[0].vpc_id == "vpc-example0",
+    ])
+    error_message = "alb, egress, observability and storage must resolve to the factory network via tier locals"
+  }
+}
+
+# S2: the optional garrison and console target groups also read the service tier VPC local.
+run "optional_target_groups_resolve_to_factory_vpc" {
+  command = plan
+
+  variables {
+    enable_garrison   = true
+    garrison_image    = "123456789012.dkr.ecr.us-example-1.amazonaws.com/garrison:example"
+    garrison_hostname = "garrison.example.com"
+    console_image     = "123456789012.dkr.ecr.us-example-1.amazonaws.com/console:example"
+  }
+
+  assert {
+    condition = alltrue([
+      aws_lb_target_group.garrison[0].vpc_id == "vpc-example0",
+      aws_lb_target_group.console[0].vpc_id == "vpc-example0",
+    ])
+    error_message = "garrison and console target groups must resolve to the factory VPC via the service tier local"
+  }
+}
