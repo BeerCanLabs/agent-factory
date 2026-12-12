@@ -13,7 +13,8 @@ describe('AWS landing zone private network', () => {
     for (const f of files('landing-zones/aws', (x) => /^landing-zones\/aws\/[^/]+\.tf$/.test(x))) {
       const name = f.split('/').pop() as string;
       // moved blocks only name addresses for state; they are not references (S6 gating keeps default addresses stable).
-      let text = read(f).replace(/\nmoved \{[^}]*\}/g, '');
+      // Each block is blanked to the newlines it spanned (not deleted) so the reported line numbers match the file.
+      let text = read(f).replace(/\nmoved \{[^}]*\}/g, (m) => m.replace(/[^\n]/g, ''));
       if (name === 'network.tf') text = text.replace(/# Per-tier network handles[\s\S]*?\nlocals \{[\s\S]*?\n\}\n/, '');
       text.split('\n').forEach((l, i) => {
         if (/aws_vpc\.factory\b|(?<!data\.)aws_subnet\./.test(l.replace(/#.*/, ''))) hits.push(`${name}:${i + 1}: ${l.trim()}`);
