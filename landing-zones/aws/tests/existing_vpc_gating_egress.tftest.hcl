@@ -1,6 +1,5 @@
 # S7: egress gating in existing-VPC mode. Plan-only, mocked providers, example values only.
 # Mode runs set existing_vpc_preview = true (and existing_vpc_id) so the not-yet-supported guard is bypassed.
-# Mode runs set existing_vpc_preview = true (and existing_vpc_id) so the not-yet-supported guard is bypassed.
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = {
@@ -91,8 +90,8 @@ run "mode_skips_nat_eip_egress_host_and_factory_flow_log" {
     error_message = "no NAT gateway, EIP or egress host is planned in the mode"
   }
   assert {
-    condition     = alltrue([for f in aws_flow_log.vpc : f.vpc_id != var.existing_vpc_id])
-    error_message = "no flow log covers the operator VPC; the only flow log targets the island"
+    condition     = length(aws_flow_log.vpc) == 1 && aws_flow_log.vpc[0].vpc_id == "vpc-island0" && aws_flow_log.vpc[0].vpc_id != var.existing_vpc_id
+    error_message = "exactly one flow log is planned and it targets the island VPC, not the operator VPC"
   }
 }
 
