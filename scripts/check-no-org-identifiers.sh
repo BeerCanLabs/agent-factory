@@ -4,7 +4,8 @@
 #                repeated, or zero-padded counters up to 999, such as 000000000001)
 #   Hostname     <host>.internal.<domain> unless the label after .internal is exactly "example" with at most one more label
 #                (host.internal.example, host.internal.example.com), after the first .internal, case-insensitively
-#   Grouped id   three groups of four digits joined by single hyphens or spaces (console format), always a finding
+#   Grouped id   three groups of four digits joined by one hyphen, space or underscore (console format), always a
+#                finding; UUIDs are exempt. Not caught: dot or multi-character separators, and a group split across lines
 #   VPC id       vpc- followed by 8 or more hex digits
 # Account ids are found token by token: a line is split on every character that is not a letter or digit, and each token
 # is tested alone. A token is skipped only if it equals a line of scripts/check-no-org-identifiers.allowlist exactly
@@ -19,7 +20,7 @@
 set -euo pipefail
 
 EXAMPLE_ACCOUNT=123456789012
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 [ "$#" -ge 1 ] || usage
 mode=$1
@@ -76,18 +77,34 @@ report() { # report <rule> <regex> [<allowed-token-regex>]
 }
 
 allowlist=${CHECK_ORG_ALLOWLIST:-$(dirname "$0")/check-no-org-identifiers.allowlist}
-# Console-style grouped ids (three groups of four digits, hyphen or space joined) would be split by the tokenizer below, so they are found
-# first. The grouped form is never the example id, so every one is a finding.
-while IFS=: read -r n grp; do
-  [ -n "$n" ] || continue
+# Console-style grouped ids (three groups of four digits, each pair joined by one hyphen, space or underscore) would be
+# split by the tokenizer below, so they are found first. The grouped form is never the example id, so each is a
+# finding. Every occurrence is judged by its own neighbours: it counts unless a digit touches that occurrence. UUIDs
+# (8-4-4-4-12 hex) are blanked first, since their middle groups look like this. Known gaps: other separators (dot,
+# two or more characters) are not matched, and a group split across two lines is not seen.
+awk '
+  BEGIN {
+    h = "[0-9A-Fa-f]"; h2 = h h; h4 = h2 h2; h8 = h4 h4; h12 = h8 h4
+    uuid = h8 "-" h4 "-" h4 "-" h4 "-" h12
+  }
+  {
+    line = $0
+    while (match(line, uuid)) line = substr(line, 1, RSTART - 1) "UUIDUUIDUUIDUUIDUUIDUUIDUUIDUUIDUUIDUUID" substr(line, RSTART + RLENGTH)
+    off = 1
+    while (off <= length(line)) {
+      rest = substr(line, off)
+      if (!match(rest, /[0-9][0-9][0-9][0-9][-_ ][0-9][0-9][0-9][0-9][-_ ][0-9][0-9][0-9][0-9]/)) break
+      st = off + RSTART - 1; en = st + RLENGTH - 1
+      grp = substr(line, st, RLENGTH)
+      before = (st > 1) ? substr(line, st - 1, 1) : ""; after = substr(line, en + 1, 1)
+      if (before !~ /[0-9]/ && after !~ /[0-9]/) { print NR "\t" grp; off = en + 1 } else off = st + 1
+    }
+  }
+' "$text" >"$tmp/grouped"
+while IFS=$'\t' read -r n grp; do
   printf '%s: account-id-grouped: %s\n' "$(sed -n "${n}p" "$meta")" "$grp"
   fail=1
-done < <(grep -noE '[0-9]{4}[- ][0-9]{4}[- ][0-9]{4}' "$text" | while IFS=: read -r n g; do
-  # a group inside a longer digit run is not an id: check the characters around it
-  line=$(sed -n "${n}p" "$text")
-  case "$line" in *[0-9]"$g"* | *"$g"[0-9]*) continue ;; esac
-  printf '%s:%s\n' "$n" "$g"
-done || true)
+done <"$tmp/grouped"
 
 # Token pass in one awk run. Prints "<line number>\t<12 digits>" for every maximal 12-digit run, in a token that is not an
 # exact allowlist entry, whose value is not allowed. Maximal means not touching another digit, so tfstate-<id>, x_<id>,
