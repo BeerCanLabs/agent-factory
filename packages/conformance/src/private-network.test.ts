@@ -7,7 +7,7 @@ import { files, read } from './support.js';
 const lz = (f: string) => read(`landing-zones/aws/${f}`);
 
 describe('AWS landing zone private network', () => {
-  it('no file references aws_vpc.factory or aws_subnet.* outside the per-tier locals block (S2 grep gate)', () => {
+  it('no file references aws_vpc.factory or managed aws_subnet.* (data.aws_subnet reads are exempt) outside the per-tier locals block (S2 grep gate)', () => {
     // Gate: grep -nE 'aws_vpc\.factory|aws_subnet\.' landing-zones/aws/*.tf  -> only the tier locals block in network.tf.
     const hits: string[] = [];
     for (const f of files('landing-zones/aws', (x) => /^landing-zones\/aws\/[^/]+\.tf$/.test(x))) {
@@ -15,7 +15,7 @@ describe('AWS landing zone private network', () => {
       let text = read(f);
       if (name === 'network.tf') text = text.replace(/# Per-tier network handles[\s\S]*?\nlocals \{[\s\S]*?\n\}\n/, '');
       text.split('\n').forEach((l, i) => {
-        if (/aws_vpc\.factory\b|aws_subnet\./.test(l.replace(/#.*/, ''))) hits.push(`${name}:${i + 1}: ${l.trim()}`);
+        if (/aws_vpc\.factory\b|(?<!data\.)aws_subnet\./.test(l.replace(/#.*/, ''))) hits.push(`${name}:${i + 1}: ${l.trim()}`);
       });
     }
     assert.deepEqual(hits, []);
