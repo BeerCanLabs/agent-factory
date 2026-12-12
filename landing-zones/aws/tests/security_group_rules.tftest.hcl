@@ -167,13 +167,51 @@ run "mode_vpc_rules_cover_primary_and_secondary_cidrs" {
   assert {
     condition = alltrue([for k in ["alb", "cp", "gw", "dm"] : (
       aws_vpc_security_group_egress_rule.service["${k}_vpc"].cidr_ipv4 == "10.0.0.0/16" &&
-      aws_vpc_security_group_egress_rule.service["${k}_vpc_1"].cidr_ipv4 == "10.50.0.0/16"
+      aws_vpc_security_group_egress_rule.service["${k}_vpc_10_50_0_0_16"].cidr_ipv4 == "10.50.0.0/16"
     )])
     error_message = "alb, cp, gw and dm *_vpc rules cover both existing VPC CIDRs"
   }
   assert {
-    condition     = !contains(keys(aws_vpc_security_group_egress_rule.service), "cp_vpc_2")
+    condition     = length([for k in keys(aws_vpc_security_group_egress_rule.service) : k if startswith(k, "cp_vpc")]) == 2
     error_message = "the primary CIDR listed again as an association is not duplicated"
+  }
+  assert {
+    condition = alltrue([for k, sg in {
+      alb = "sg-alb0", cp = "sg-control_plane0", gw = "sg-gatekeeper_egress0", dm = "sg-gatekeeper_ingress0"
+    } : aws_vpc_security_group_egress_rule.service["${k}_vpc"].security_group_id == sg && aws_vpc_security_group_egress_rule.service["${k}_vpc_10_50_0_0_16"].security_group_id == sg])
+    error_message = "each *_vpc egress rule targets its own tier's security group"
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.rules["cp_from_ag"].security_group_id == "sg-control_plane0" && aws_vpc_security_group_ingress_rule.rules["gw_from_ag"].security_group_id == "sg-gatekeeper_egress0"
+    error_message = "cp_from_ag targets the control plane SG and gw_from_ag the gatekeeper-egress SG"
+  }
+}
+
+run "mode_non_associated_cidr_gets_no_rule" {
+  command = plan
+
+  override_data {
+    target = data.aws_vpc.existing[0]
+    values = {
+      cidr_block = "10.0.0.0/16"
+      cidr_block_associations = [
+        { association_id = "a-0", cidr_block = "10.0.0.0/16", state = "associated" },
+        { association_id = "a-1", cidr_block = "10.50.0.0/16", state = "associated" },
+        { association_id = "a-2", cidr_block = "10.60.0.0/16", state = "disassociating" },
+        { association_id = "a-3", cidr_block = "10.70.0.0/16", state = "failed" },
+      ]
+      enable_dns_support   = true
+      enable_dns_hostnames = true
+    }
+  }
+
+  assert {
+    condition     = toset([for k, r in aws_vpc_security_group_egress_rule.service : r.cidr_ipv4 if endswith(k, "_vpc") || strcontains(k, "_vpc_")]) == toset(["10.0.0.0/16", "10.50.0.0/16"])
+    error_message = "only associated CIDRs produce *_vpc rules"
+  }
+  assert {
+    condition     = length([for k in keys(aws_vpc_security_group_egress_rule.service) : k if endswith(k, "_vpc") || strcontains(k, "_vpc_")]) == 8
+    error_message = "four tiers times two associated CIDRs"
   }
 }
 

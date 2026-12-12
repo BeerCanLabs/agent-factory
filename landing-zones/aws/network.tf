@@ -45,8 +45,11 @@ locals {
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
 
   # Every CIDR of the VPC holding the service and edge tiers (primary and secondary associations in existing-VPC mode).
-  # Default mode is the single factory CIDR, so its rule keys and plans are unchanged.
-  service_vpc_cidrs = var.existing_vpc_id == null ? [local.service_vpc_cidr] : distinct(local.existing_vpc_cidrs)
+  # Only associations in state "associated" count. Default mode is the single factory CIDR, so its rule keys and plans are unchanged.
+  service_vpc_cidrs = var.existing_vpc_id == null ? [local.service_vpc_cidr] : distinct(concat(
+    [data.aws_vpc.existing[0].cidr_block],
+    [for a in data.aws_vpc.existing[0].cidr_block_associations : a.cidr_block if a.state == "associated"],
+  ))
 }
 
 # Island VPC (existing-VPC mode only): holds the agents. No IGW, NAT or TGW is ever attached to it; its only way out is
@@ -356,8 +359,8 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   to_port                      = each.value[1]
   referenced_security_group_id = each.value[2] == "agents_vpc" ? null : each.value[2]
   # The CIDR sources are the agents tier (the endpoints SG and, in existing-VPC mode, cp_from_ag and gw_from_ag).
-  cidr_ipv4                    = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
-  description                  = each.value[3]
+  cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
+  description = each.value[3]
 }
 
 # Platform egress, tightened (private network). The ALB reaches only targets inside the VPC. The control plane,
@@ -367,10 +370,10 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
 # Discord and Buzz. Agents have no internet egress at all (E6).
 locals {
   service_egress = merge(
-    # One rule per VPC CIDR. Index 0 keeps the original key, so default-mode addresses are unchanged.
-    { for i, c in local.service_vpc_cidrs : i == 0 ? "alb_vpc" : "alb_vpc_${i}" => [aws_security_group.alb.id, "-1", null, c] },
+    # One rule per VPC CIDR. Index 0 keeps the original key, so default-mode addresses are unchanged; the others are keyed by CIDR so reordering does not churn rules.
+    { for i, c in local.service_vpc_cidrs : i == 0 ? "alb_vpc" : "alb_vpc_${replace(replace(c, ".", "_"), "/", "_")}" => [aws_security_group.alb.id, "-1", null, c] },
     merge([for k, sg in { cp = aws_security_group.control_plane.id, gw = aws_security_group.gatekeeper_egress.id, dm = aws_security_group.gatekeeper_ingress.id } : merge({
-      for i, c in local.service_vpc_cidrs : i == 0 ? "${k}_vpc" : "${k}_vpc_${i}" => [sg, "-1", null, c]
+      for i, c in local.service_vpc_cidrs : i == 0 ? "${k}_vpc" : "${k}_vpc_${replace(replace(c, ".", "_"), "/", "_")}" => [sg, "-1", null, c]
       }, {
       "${k}_https" = [sg, "tcp", 443, "0.0.0.0/0"]
       "${k}_http"  = [sg, "tcp", 80, "0.0.0.0/0"]
