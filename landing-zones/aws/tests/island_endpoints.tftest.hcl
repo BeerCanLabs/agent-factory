@@ -21,7 +21,6 @@ variables {
   auth_hostname                    = "auth.example.com"
   api_hostname                     = "api.example.com"
   egress_mode                      = "nat"
-  existing_vpc_preview             = true
   existing_vpc_id                  = "vpc-0example"
   existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
   existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
@@ -187,7 +186,6 @@ run "default_s3_endpoint_policy_matches" {
   command = plan
 
   variables {
-    existing_vpc_preview             = false
     existing_vpc_id                  = null
     existing_edge_subnet_ids         = []
     existing_service_subnet_ids      = []
@@ -223,7 +221,6 @@ run "default_endpoints_and_agent_tier_unchanged" {
   command = plan
 
   variables {
-    existing_vpc_preview             = false
     existing_vpc_id                  = null
     existing_edge_subnet_ids         = []
     existing_service_subnet_ids      = []
@@ -245,7 +242,6 @@ run "default_endpoints_unchanged_with_agent_secrets" {
   command = plan
 
   variables {
-    existing_vpc_preview             = false
     existing_vpc_id                  = null
     existing_edge_subnet_ids         = []
     existing_service_subnet_ids      = []
