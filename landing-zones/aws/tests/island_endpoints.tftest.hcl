@@ -138,15 +138,6 @@ run "mode_endpoint_set_adds_secretsmanager_when_secrets_defined" {
   }
 }
 
-run "mode_excludes_out_of_scope_endpoints" {
-  command = plan
-
-  assert {
-    condition     = length(setintersection(toset(keys(aws_vpc_endpoint.interface)), toset(["ecs", "ssm", "monitoring", "bedrock-runtime", "sts", "dynamodb"]))) == 0
-    error_message = "no ecs, ssm, monitoring, bedrock-runtime, sts or dynamodb interface endpoint in the island"
-  }
-}
-
 run "mode_launch_wiring_resolves_to_island" {
   command = plan
 
@@ -226,7 +217,9 @@ run "default_s3_endpoint_policy_matches" {
   }
 }
 
-run "default_endpoints_and_agent_env_unchanged" {
+# The literal FACTORY_ECS_* env entries in ecs.tf are pinned by packages/conformance (private-network.test.ts); this run
+# pins the default-mode endpoint set and the agents tier the env values read.
+run "default_endpoints_and_agent_tier_unchanged" {
   command = plan
 
   variables {
@@ -245,5 +238,26 @@ run "default_endpoints_and_agent_env_unchanged" {
   assert {
     condition     = join(",", local.agents_subnet_ids) == "subnet-agents0,subnet-agents1" && alltrue([for s in aws_subnet.agents : s.vpc_id == "vpc-factory0"]) && aws_security_group.agents.vpc_id == "vpc-factory0"
     error_message = "default mode agent subnets and security group stay in the factory VPC"
+  }
+}
+
+run "default_endpoints_unchanged_with_agent_secrets" {
+  command = plan
+
+  variables {
+    existing_vpc_preview             = false
+    existing_vpc_id                  = null
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
+    agents = {
+      keyed = { image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/keyed:example", secrets = ["EXAMPLE_TOKEN"] }
+    }
+  }
+
+  assert {
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring"])
+    error_message = "default mode keeps all nine interface endpoints when an agent defines secrets"
   }
 }

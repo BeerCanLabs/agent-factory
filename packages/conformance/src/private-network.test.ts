@@ -122,15 +122,32 @@ describe('AWS landing zone private network', () => {
   });
 });
 
+describe('agent launch wiring (S12 AC2): the control plane launches agents in the agents tier, with no public IP', () => {
+  it('ecs.tf pins FACTORY_ECS_SUBNETS, FACTORY_ECS_SECURITY_GROUPS and FACTORY_ECS_ASSIGN_PUBLIC_IP to the agents tier values', () => {
+    const ecs = lz('ecs.tf');
+    assert.match(ecs, /\{ name = "FACTORY_ECS_SUBNETS", value = join\(",", local\.agents_subnet_ids\) \}/);
+    assert.match(ecs, /\{ name = "FACTORY_ECS_SECURITY_GROUPS", value = aws_security_group\.agents\.id \}/);
+    assert.match(ecs, /\{ name = "FACTORY_ECS_ASSIGN_PUBLIC_IP", value = "false" \}/);
+    assert.equal((ecs.match(/name = "FACTORY_ECS_ASSIGN_PUBLIC_IP"/g) || []).length, 1);
+  });
+});
+
 describe('AWS tasks pull their images from the private registry only (mirrored by the installer)', () => {
   it('the ecr.api and ecr.dkr interface endpoints exist with private DNS, and the S3 gateway endpoints cover the service and agent route tables', () => {
     const net = lz('network.tf');
     const iface = net.slice(net.indexOf('resource "aws_vpc_endpoint" "interface"')).split(/\nresource /)[0];
     assert.match(iface, /for_each\s*=\s*toset\(local\.interface_endpoint_services\)/);
-    // The service list is a local: the default-mode list and the existing-VPC (island) list both carry ecr.api, ecr.dkr and logs.
-    const svc = net.slice(net.indexOf('interface_endpoint_services = ')).split(/\n}\n/)[0];
-    assert.equal((svc.match(/"ecr\.api",\s*"ecr\.dkr"/g) || []).length, 2, 'ecr.api and ecr.dkr in both the default and island lists');
-    assert.equal((svc.match(/"logs"/g) || []).length, 2, 'logs in both lists');
+    // The service list is a local with two branches. Slice to its own definition, then split on the ternary so each
+    // expectation is tied to its branch: default keeps all nine, the island carries ecr.api, ecr.dkr, logs (+ secretsmanager).
+    const svc = net.slice(net.indexOf('interface_endpoint_services = ')).split(/\n  \)\n/)[0];
+    const [defBranch, islandBranch] = svc.split('] : concat(');
+    assert.ok(islandBranch, 'the local has a default list and an island concat branch');
+    for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs', 'ssm', 'monitoring']) {
+      assert.match(defBranch, new RegExp(`"${n.replace('.', '\\.')}"`), `default list keeps ${n}`);
+    }
+    assert.match(islandBranch, /\["ecr\.api", "ecr\.dkr", "logs"\]/, 'island base list is exactly ecr.api, ecr.dkr, logs');
+    assert.match(islandBranch, /anytrue\(\[for a in var\.agents : length\(a\.secrets\) > 0\]\) \? \["secretsmanager"\] : \[\]/, 'secretsmanager only when an agent defines secrets');
+    assert.doesNotMatch(islandBranch, /"(ecs|ssm|monitoring|bedrock-runtime|sts)"/, 'island omits out-of-scope endpoints');
     assert.match(iface, /private_dns_enabled\s*=\s*true/);
     assert.match(iface, /vpc_endpoint_type\s*=\s*"Interface"/);
     const s3 = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3"')).split(/\nresource /)[0];
