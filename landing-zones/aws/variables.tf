@@ -649,3 +649,62 @@ variable "vpc_cidr" {
     error_message = "vpc_cidr must be an IPv4 /16."
   }
 }
+
+# ---- existing-VPC (bring your own VPC) mode -----------------------------------------------------------------------
+# Not yet functional: setting existing_vpc_id fails a guard (data.tf) unless existing_vpc_preview = true.
+
+variable "existing_vpc_preview" {
+  type        = bool
+  default     = false
+  description = "Internal development switch. Existing-VPC mode is not yet supported; while this is false, setting existing_vpc_id fails a precondition. Tests set it to true to exercise the mode inputs. Removed when the mode is complete."
+}
+
+variable "existing_vpc_id" {
+  type        = string
+  default     = null
+  description = "Reuse this VPC for every tier except agents (which run in an island VPC peered to it). null (default) keeps the factory-managed VPC. Requires egress_mode = nat."
+  validation {
+    condition     = var.existing_vpc_id == null || var.egress_mode == "nat"
+    error_message = "existing_vpc_id requires egress_mode = nat: set egress_mode = \"nat\" (dual_homed and none are not supported with an existing VPC)."
+  }
+}
+
+variable "existing_edge_subnet_ids" {
+  type        = list(string)
+  default     = []
+  description = "Existing-VPC mode: one edge (ALB) subnet per AZ, in distinct AZs. Length must equal az_count."
+  validation {
+    condition     = var.existing_vpc_id == null || length(var.existing_edge_subnet_ids) == var.az_count
+    error_message = "existing_edge_subnet_ids must have exactly az_count entries when existing_vpc_id is set."
+  }
+}
+
+variable "existing_service_subnet_ids" {
+  type        = list(string)
+  default     = []
+  description = "Existing-VPC mode: one private service subnet per AZ, in distinct AZs. Length must equal az_count."
+  validation {
+    condition     = var.existing_vpc_id == null || length(var.existing_service_subnet_ids) == var.az_count
+    error_message = "existing_service_subnet_ids must have exactly az_count entries when existing_vpc_id is set."
+  }
+}
+
+variable "existing_service_route_table_ids" {
+  type        = list(string)
+  default     = []
+  description = "Existing-VPC mode: the route table of each service subnet (one per service subnet, never the VPC main table). Length must equal az_count."
+  validation {
+    condition     = var.existing_vpc_id == null || length(var.existing_service_route_table_ids) == var.az_count
+    error_message = "existing_service_route_table_ids must have exactly az_count entries when existing_vpc_id is set."
+  }
+}
+
+variable "island_vpc_cidr" {
+  type        = string
+  default     = null
+  description = "Existing-VPC mode: CIDR of the island VPC that holds the agents. Must be an IPv4 /16 (subnets are carved as /24s) and must not overlap the existing VPC. vpc_cidr is ignored in this mode."
+  validation {
+    condition     = var.island_vpc_cidr == null || (can(cidrhost(var.island_vpc_cidr, 0)) && endswith(var.island_vpc_cidr, "/16"))
+    error_message = "island_vpc_cidr must be an IPv4 /16."
+  }
+}
