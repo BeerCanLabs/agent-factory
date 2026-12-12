@@ -5,6 +5,15 @@ mock_provider "aws" {
       names = ["us-example-1a", "us-example-1b", "us-example-1c"]
     }
   }
+  mock_data "aws_vpc" {
+    defaults = { cidr_block = "10.0.0.0/16", enable_dns_support = true, enable_dns_hostnames = true }
+  }
+  mock_data "aws_route_table" {
+    defaults = {
+      associations = []
+      routes       = [{ cidr_block = "0.0.0.0/0", gateway_id = "", nat_gateway_id = "nat-0example" }]
+    }
+  }
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
