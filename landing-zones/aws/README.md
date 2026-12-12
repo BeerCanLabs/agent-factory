@@ -33,7 +33,7 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 | `gw_from_cp` | `gatekeeper_egress` | 8081 | `control_plane` | Control plane model discovery (`/internal/vendor-models`) |
 | `dm_from_cp` | `gatekeeper_ingress` | 8090 | `control_plane` | Typing activity indicator & presence |
 | `efs_from_cp` | `efs` | 2049 | `control_plane` | EFS ledger volume mount |
-| `ep_from_vpc` | `endpoints` | 443 | VPC CIDR | AWS PrivateLink VPC endpoints |
+| `ep_from_vpc` | `endpoints` | 443 | Agents tier VPC CIDR | AWS PrivateLink VPC endpoints |
 
 - **Agents Egress:** Strictly bounded to `control_plane` (8088), `gatekeeper_egress` (8081), and VPC endpoints (443). Internet route table entry and NAT gateways are omitted (E1, E6).
 - **Services Egress:** `control_plane`, `gatekeeper_egress`, `gatekeeper_ingress`, and `alb` are permitted outbound `0.0.0.0/0` to reach model providers, Discord gateway, IdPs, and webhook targets.

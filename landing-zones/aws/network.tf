@@ -238,7 +238,7 @@ locals {
     gw_from_cp        = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.control_plane.id, "control plane model discovery"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]
-    ep_from_vpc       = [aws_security_group.endpoints.id, 443, "vpc", "AWS APIs via endpoints"]
+    ep_from_vpc       = [aws_security_group.endpoints.id, 443, "agents_vpc", "AWS APIs via endpoints"]
   }
 }
 
@@ -248,8 +248,9 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   ip_protocol                  = "tcp"
   from_port                    = each.value[1]
   to_port                      = each.value[1]
-  referenced_security_group_id = each.value[2] == "vpc" ? null : each.value[2]
-  cidr_ipv4                    = each.value[2] == "vpc" ? local.service_vpc_cidr : null
+  referenced_security_group_id = each.value[2] == "agents_vpc" ? null : each.value[2]
+  # The only CIDR source is the endpoints SG, which lives in the agents tier, so it takes the agents tier CIDR.
+  cidr_ipv4                    = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
   description                  = each.value[3]
 }
 

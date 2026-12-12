@@ -122,7 +122,9 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.match(s3svc, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*aws_route_table\\.service_private\\[\\*\\]\\.id`));
     const ddb = net.slice(net.indexOf('resource "aws_vpc_endpoint" "dynamodb"')).split(/\nresource /)[0];
     assert.match(ddb, /route_table_ids\s*=\s*aws_route_table\.service_private\[\*\]\.id/);
-    assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "vpc"/, 'the VPC (service and agent subnets) may reach the endpoints on 443');
+    assert.match(net, /cidr_ipv4\s*=\s*each\.value\[2\] == "agents_vpc" \? local\.agents_vpc_cidr : null/, 'ep_from_vpc takes the agents tier CIDR, not the service tier CIDR');
+    assert.doesNotMatch(net, /each\.value\[2\] == "agents_vpc" \? local\.service_vpc_cidr/);
+    assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "agents_vpc"/, 'the agents tier VPC (service and agent subnets) may reach the endpoints on 443');
   });
   it('no NAT gateway unless egress_mode is nat, and exactly one internet gateway (the edge subnets for the load balancer)', () => {
     const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');

@@ -122,4 +122,12 @@ run "vpc_cidr_consumers_unchanged" {
     ])
     error_message = "rules that name the VPC CIDR must be unchanged"
   }
+  # ep_from_vpc sits on the endpoints SG (agents tier), so it must resolve the agents tier CIDR, not the service tier's.
+  assert {
+    condition = alltrue([
+      aws_vpc_security_group_ingress_rule.rules["ep_from_vpc"].cidr_ipv4 == local.agents_vpc_cidr,
+      aws_security_group.endpoints.vpc_id == local.agents_vpc_id,
+    ])
+    error_message = "ep_from_vpc must use the agents tier CIDR and the agents tier endpoints SG"
+  }
 }
