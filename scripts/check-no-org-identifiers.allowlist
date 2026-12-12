@@ -1,11 +1,9 @@
 # Exact tokens that contain a 12-digit run but are not account ids. A line is split on every non-alphanumeric character
-# and a token is skipped only when it equals a line here exactly; there is no shape rule. This file is not scanned
-# itself. Add a token only after confirming it is not an account number.
+# and a token is skipped only when it equals a line here exactly; there is no shape rule. A bare 12-digit token is never skipped,
+# so it cannot be listed, and this file is scanned like any other. Add a token only after confirming it is not an account number.
 # Git commit digests and a key-prefix constant in docs and source.
 0f04367c2915208707216619eeea981114799088
 bec68b29b18d3f0fb1938739e241006960168c748166d0370111bdc730979584
 d149472357224bcfb962f93c715aee9edec613b9
 # A hex constant (PKCS8 key prefix).
 302e020100300506032b657004220420
-# The article number in a TechSoup help URL cited in the adoption docs (the hyphenated slug splits into this token).
-360055217213

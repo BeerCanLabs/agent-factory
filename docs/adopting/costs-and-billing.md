@@ -251,7 +251,7 @@ This program lowers the cost of **the church’s email and Drive**, not the fact
 
 ### 5.4 TechSoup
 
-- Join (US): [https://support.techsoup.org/hc/en-us/articles/360055217213-How-to-Join-TechSoup-U-S](https://support.techsoup.org/hc/en-us/articles/360055217213-How-to-Join-TechSoup-U-S)
+- Join (US): the TechSoup help-center article "How to Join TechSoup U.S." (support.techsoup.org)
 - TechSoup US eligibility is **IRS-recognized 501(c)(3) public charities** (and some group-exemption subordinates). TechSoup’s own article states that other tax-exempt types **and religious organizations as such** (citing IRS Publication 1828) are **not currently eligible** for TechSoup or many partner programs, unless the organization is a 501(c)(3) public charity.
 - **This is a hard practical gate:** a church that is not a 501(c)(3) public charity may be unable to request the AWS credit *through TechSoup*. A SIP chapter should confirm whether it has its own 501(c)(3) or is covered by the national organization’s group exemption in a way TechSoup will accept.
 - Microsoft cloud offers can also be requested through TechSoup ([cloud subscriptions article](https://support.techsoup.org/hc/en-us/articles/28638323879835-How-to-Request-Microsoft-Cloud-CSP-Subscriptions-Through-TechSoup)), or directly from Microsoft.

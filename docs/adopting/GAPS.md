@@ -335,7 +335,7 @@ Each gap states what the adopter wants, why it fails today (with a repo citation
 
 **Wanted:** “We’re a church / a SIP chapter; the cloud should be free or cheap.”
 
-**Why it fails today:** nothing in the factory applies Google, Microsoft, or AWS nonprofit programs. AWS credit is up to $5,000 via TechSoup ([AWS program](https://aws.amazon.com/government-education/nonprofits/nonprofit-credit-program/)). TechSoup US is aimed at 501(c)(3) public charities and states that religious organizations *as such* are not eligible ([TechSoup join article](https://support.techsoup.org/hc/en-us/articles/360055217213-How-to-Join-TechSoup-U-S)). Google excludes fiscally sponsored orgs ([Google for Nonprofits FAQ](https://www.google.com/nonprofits/resources/faq/)). Factory budgets ignore credits (`cloud.ts`), so FinOps can disagree with the cash bill.
+**Why it fails today:** nothing in the factory applies Google, Microsoft, or AWS nonprofit programs. AWS credit is up to $5,000 via TechSoup ([AWS program](https://aws.amazon.com/government-education/nonprofits/nonprofit-credit-program/)). TechSoup US is aimed at 501(c)(3) public charities and states that religious organizations *as such* are not eligible (the TechSoup help-center article "How to Join TechSoup U.S."). Google excludes fiscally sponsored orgs ([Google for Nonprofits FAQ](https://www.google.com/nonprofits/resources/faq/)). Factory budgets ignore credits (`cloud.ts`), so FinOps can disagree with the cash bill.
 
 **Suggested fix:** an adoption checklist for legal structure (own 501(c)(3), group exemption, fiscal sponsor, school-like preschool) before promising credits. In FinOps, show gross, credit, and net side by side (the Accountant already computes them) in language a treasurer trusts.
 

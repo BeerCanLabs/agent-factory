@@ -2,11 +2,13 @@
 # Fails if text carries an organization-specific identifier. Only the documented example values are allowed.
 #   Account id   a run of exactly 12 digits (also inside an ARN) other than 123456789012 or an obvious placeholder (one digit
 #                repeated, or zero-padded counters up to 999, such as 000000000001)
-#   Hostname     <host>.internal.<domain> unless the label after .internal is "example" (for example host.internal.example.com)
+#   Hostname     <host>.internal.<domain> unless the label after .internal is exactly "example" with at most one more label
+#                (host.internal.example, host.internal.example.com); matched case-insensitively
 #   VPC id       vpc- followed by 8 or more hex digits
 # Account ids are found token by token: a line is split on every character that is not a letter or digit, and each token
 # is tested alone. A token is skipped only if it equals a line of scripts/check-no-org-identifiers.allowlist exactly
-# (CHECK_ORG_ALLOWLIST overrides the path). Nothing is skipped by shape. The allowlist file itself is not scanned.
+# (CHECK_ORG_ALLOWLIST overrides the path). A bare 12-digit token is never skipped. Nothing is skipped by shape. The
+# allowlist file is scanned like any other file, so a bare id or a stray number in it fails.
 #
 # Usage:
 #   check-no-org-identifiers.sh --diff [BASE]   scan only lines added since the merge base with BASE (default origin/main)
@@ -16,7 +18,7 @@
 set -euo pipefail
 
 EXAMPLE_ACCOUNT=123456789012
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 
 [ "$#" -ge 1 ] || usage
 mode=$1
@@ -73,7 +75,6 @@ report() { # report <rule> <regex> [<allowed-token-regex>]
 }
 
 allowlist=${CHECK_ORG_ALLOWLIST:-$(dirname "$0")/check-no-org-identifiers.allowlist}
-self_path=scripts/check-no-org-identifiers.allowlist
 # Token pass in one awk run. Prints "<line number>\t<12 digits>" for every maximal 12-digit run, in a token that is not an
 # exact allowlist entry, whose value is not allowed. Maximal means not touching another digit, so tfstate-<id>, x_<id>,
 # <id>-us and abc<id>def all count, while a 13-digit number does not.
@@ -88,7 +89,7 @@ awk -v allow="$allowlist" -v ex="$EXAMPLE_ACCOUNT" '
     n = split($0, tok, /[^A-Za-z0-9]+/)
     for (i = 1; i <= n; i++) {
       t = tok[i]
-      if (t == "" || (t in listed)) continue
+      if (t == "" || (length(t) != 12 && (t in listed))) continue
       while (match(t, /[0-9]+/)) {
         r = substr(t, RSTART, RLENGTH); t = substr(t, RSTART + RLENGTH)
         if (length(r) == 12 && !placeholder(r)) print NR "\t" r
@@ -98,12 +99,13 @@ awk -v allow="$allowlist" -v ex="$EXAMPLE_ACCOUNT" '
 ' "$text" >"$tmp/ids"
 while IFS=$'\t' read -r n digits; do
   where=$(sed -n "${n}p" "$meta")
-  [ "${where%:*}" = "$self_path" ] && continue
   printf '%s: account-id: %s\n' "$where" "$digits"
   fail=1
 done <"$tmp/ids"
 
-report internal-hostname '[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.internal\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*' '\.internal\.example([.-]|$)'
+# Hostnames match case-insensitively. Exempt only when the label after .internal is exactly "example", with at most one
+# more (TLD) label: host.internal.example, host.internal.example.com.
+report internal-hostname '[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.[Ii][Nn][Tt][Ee][Rr][Nn][Aa][Ll]\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*' '\.[Ii][Nn][Tt][Ee][Rr][Nn][Aa][Ll]\.[Ee][Xx][Aa][Mm][Pp][Ll][Ee](\.[A-Za-z]+)?$'
 report vpc-id 'vpc-[0-9a-f]{8,}'
 
 if [ "$fail" -ne 0 ]; then

@@ -58,6 +58,8 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: bash scripts/check-no-org-identifiers.sh --diff "$BASE_SHA"
+      - name: Scan the whole tree
+        run: bash scripts/check-no-org-identifiers.sh --all
 
   compose-proof:
     # Proves the paper's claims against real containers: network isolation, run tokens, gatekeeper-egress
