@@ -29,6 +29,11 @@ jobs:
         run: |
           terraform -chdir=landing-zones/aws init -backend=false -input=false
           terraform -chdir=landing-zones/aws test
+      # Every count-gated (existing_vpc_id) resource needs a moved block, or default-mode plans destroy it.
+      - name: Moved-block check
+        run: |
+          bash scripts/tests/check-moved-blocks.test.sh
+          bash scripts/check-moved-blocks.sh
       - run: npm test
       - run: npm run validate
       - run: (cd agents/examples/starter-python && python3 -m unittest discover -s tests)
