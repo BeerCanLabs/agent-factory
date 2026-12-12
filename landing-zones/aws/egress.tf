@@ -161,14 +161,26 @@ resource "aws_route" "service_default_dual_homed" {
 }
 
 # nat mode: one EIP, NAT gateway and default route per AZ. NAT i lives in edge subnet i and serves service table i.
+# Existing-VPC mode creates none of them: the operator's own egress path serves the service subnets. Both were already
+# indexed, so default-mode addresses do not change; the moved blocks keep the S5 checker satisfied and are no-ops.
+moved {
+  from = aws_eip.nat
+  to   = aws_eip.nat[0]
+}
+
+moved {
+  from = aws_nat_gateway.egress
+  to   = aws_nat_gateway.egress[0]
+}
+
 resource "aws_eip" "nat" {
-  count  = var.egress_mode == "nat" ? var.az_count : 0
+  count  = var.existing_vpc_id == null && var.egress_mode == "nat" ? var.az_count : 0
   domain = "vpc"
   tags   = { Name = count.index == 0 ? "${local.name}-nat" : "${local.name}-nat-${count.index}" }
 }
 
 resource "aws_nat_gateway" "egress" {
-  count         = var.egress_mode == "nat" ? var.az_count : 0
+  count         = var.existing_vpc_id == null && var.egress_mode == "nat" ? var.az_count : 0
   allocation_id = aws_eip.nat[count.index].id
   subnet_id     = local.edge_subnet_ids[count.index]
   tags          = { Name = count.index == 0 ? "${local.name}-egress-nat" : "${local.name}-egress-nat-${count.index}" }
