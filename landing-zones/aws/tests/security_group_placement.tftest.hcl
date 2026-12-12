@@ -73,7 +73,7 @@ override_resource {
   values          = { id = "pcx-example0" }
 }
 override_resource {
-  target          = aws_vpc.factory
+  target          = aws_vpc.factory[0]
   override_during = plan
   values          = { id = "vpc-factory0" }
 }
@@ -97,8 +97,8 @@ run "mode_other_sgs_stay_in_existing_vpc" {
       aws_security_group.gatekeeper_egress,
       aws_security_group.gatekeeper_ingress,
       aws_security_group.efs,
-    ] : sg.vpc_id == "vpc-factory0"])
-    error_message = "alb, control_plane, gatekeeper_* and efs SGs stay in the existing (service/edge) VPC"
+    ] : sg.vpc_id == "vpc-0example"])
+    error_message = "alb, control_plane, gatekeeper_* and efs SGs stay in the existing VPC"
   }
   assert {
     condition     = aws_security_group.alb.vpc_id == local.edge_vpc_id && aws_security_group.control_plane.vpc_id == local.service_vpc_id && aws_security_group.efs.vpc_id == local.service_vpc_id
@@ -127,7 +127,7 @@ run "default_all_sgs_in_factory_vpc" {
     error_message = "default mode keeps every SG in the factory VPC"
   }
   assert {
-    condition     = local.agents_vpc_id == aws_vpc.factory.id && local.agents_vpc_cidr == var.vpc_cidr
+    condition     = local.agents_vpc_id == aws_vpc.factory[0].id && local.agents_vpc_cidr == var.vpc_cidr
     error_message = "default-mode agents resolve to the factory VPC and CIDR, so rules are unchanged"
   }
 }
