@@ -452,8 +452,20 @@ data "aws_iam_policy_document" "endpoint_same_account" {
   }
 }
 
+locals {
+  # Default mode keeps the full historical set. Existing-VPC mode (island) gets only what a task needs to start: ECR
+  # (api, dkr) and logs, plus secretsmanager only when some agent declares secrets. The rest (ecs, ssm, monitoring,
+  # bedrock-runtime, sts) is not created in the island by this story.
+  interface_endpoint_services = var.existing_vpc_id == null ? [
+    "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
+    ] : concat(
+    ["ecr.api", "ecr.dkr", "logs"],
+    anytrue([for a in var.agents : length(a.secrets) > 0]) ? ["secretsmanager"] : [],
+  )
+}
+
 resource "aws_vpc_endpoint" "interface" {
-  for_each            = toset(["ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring"])
+  for_each            = toset(local.interface_endpoint_services)
   vpc_id              = local.agents_vpc_id
   service_name        = "com.amazonaws.${var.aws_region}.${each.key}"
   vpc_endpoint_type   = "Interface"
