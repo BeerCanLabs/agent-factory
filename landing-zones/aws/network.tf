@@ -356,8 +356,8 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   to_port                      = each.value[1]
   referenced_security_group_id = each.value[2] == "agents_vpc" ? null : each.value[2]
   # The CIDR sources are the agents tier (the endpoints SG and, in existing-VPC mode, cp_from_ag and gw_from_ag).
-  cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
-  description = each.value[3]
+  cidr_ipv4                    = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
+  description                  = each.value[3]
 }
 
 # Platform egress, tightened (private network). The ALB reaches only targets inside the VPC. The control plane,

@@ -81,6 +81,43 @@ override_resource {
   values          = { id = "vpc-factory0" }
 }
 
+# Known group ids at plan time, so each ingress rule's source (CIDR or group reference) resolves and can be asserted.
+override_resource {
+  target          = aws_security_group.alb
+  override_during = plan
+  values          = { id = "sg-alb0" }
+}
+override_resource {
+  target          = aws_security_group.control_plane
+  override_during = plan
+  values          = { id = "sg-control_plane0" }
+}
+override_resource {
+  target          = aws_security_group.gatekeeper_egress
+  override_during = plan
+  values          = { id = "sg-gatekeeper_egress0" }
+}
+override_resource {
+  target          = aws_security_group.gatekeeper_ingress
+  override_during = plan
+  values          = { id = "sg-gatekeeper_ingress0" }
+}
+override_resource {
+  target          = aws_security_group.agents
+  override_during = plan
+  values          = { id = "sg-agents0" }
+}
+override_resource {
+  target          = aws_security_group.endpoints
+  override_during = plan
+  values          = { id = "sg-endpoints0" }
+}
+override_resource {
+  target          = aws_security_group.efs
+  override_during = plan
+  values          = { id = "sg-efs0" }
+}
+
 run "mode_ingress_from_agents_uses_island_cidr" {
   command = plan
 
@@ -97,8 +134,6 @@ run "mode_ingress_from_agents_uses_island_cidr" {
 run "mode_agent_egress_uses_service_subnet_cidrs" {
   command = plan
 
-  # Ingress sources are plan-time unknown group ids here, so the ingress side is covered by the mode runs above plus the
-  # unchanged default plan; the agents egress block below is fully known.
   assert {
     condition     = alltrue([for p in [8088, 8081] : anytrue([for e in aws_security_group.agents.egress : e.from_port == p && toset(coalesce(e.cidr_blocks, [])) == toset(["10.0.0.0/24", "10.0.1.0/24"]) && length(coalesce(e.security_groups, [])) == 0])])
     error_message = "agent egress to 8088 and 8081 is the service subnet CIDRs, not group references"
@@ -121,8 +156,8 @@ run "mode_endpoints_and_resolver_use_island_cidr" {
     error_message = "the resolver rule is the island CIDR's .2 address"
   }
   assert {
-    condition     = alltrue([for k in ["cp_from_ag", "gw_from_ag", "ep_from_vpc"] : aws_vpc_security_group_ingress_rule.rules[k].cidr_ipv4 != "0.0.0.0/0"]) && alltrue([for r in aws_vpc_security_group_ingress_rule.alb_from_proxy : r.cidr_ipv4 == "192.0.2.0/24"])
-    error_message = "no CIDR ingress rule is 0.0.0.0/0: the agent-sourced rules are the island CIDR and the ALB rules are the allowed source"
+    condition     = alltrue([for k, r in aws_vpc_security_group_ingress_rule.rules : r.cidr_ipv4 != "0.0.0.0/0"]) && alltrue([for r in aws_vpc_security_group_ingress_rule.alb_from_proxy : r.cidr_ipv4 == "192.0.2.0/24"])
+    error_message = "no ingress rule allows 0.0.0.0/0: every platform ingress rule is a group reference or the island CIDR, and the ALB rules are the allowed source"
   }
 }
 
@@ -155,6 +190,13 @@ run "default_rules_use_security_group_references" {
     island_vpc_cidr                  = null
   }
 
+  assert {
+    condition = alltrue([for k in ["cp_from_ag", "gw_from_ag"] : (
+      aws_vpc_security_group_ingress_rule.rules[k].cidr_ipv4 == null &&
+      aws_vpc_security_group_ingress_rule.rules[k].referenced_security_group_id == "sg-agents0"
+    )])
+    error_message = "default mode cp_from_ag and gw_from_ag keep the agents SG reference and no CIDR"
+  }
   assert {
     condition     = alltrue([for p in [8088, 8081] : anytrue([for e in aws_security_group.agents.egress : e.from_port == p && length(coalesce(e.security_groups, [])) == 1 && length(coalesce(e.cidr_blocks, [])) == 0])])
     error_message = "default mode agent egress to 8088 and 8081 keeps SG references"
