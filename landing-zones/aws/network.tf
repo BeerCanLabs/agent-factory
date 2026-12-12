@@ -6,7 +6,16 @@
 #                             control plane, the gatekeeper-egress, and the AWS endpoints needed to start a task
 #                             (ECR, S3 layers + mind, Secrets Manager, Logs). Only the S3 endpoint's policy is
 #                             locked to this account today; the interface endpoints allow any principal (GAP-264).
+# Existing-VPC mode (existing_vpc_id set) does not create the factory VPC, its internet gateway, edge or service
+# subnets, route tables, or the service-tier gateway endpoints: the operator's VPC and subnets are used instead. The
+# moved blocks below map each now-counted resource's old address to [0], so default mode plans no change.
+moved {
+  from = aws_vpc.factory
+  to   = aws_vpc.factory[0]
+}
+
 resource "aws_vpc" "factory" {
+  count                = var.existing_vpc_id == null ? 1 : 0
   cidr_block           = var.vpc_cidr
   enable_dns_hostnames = true
   enable_dns_support   = true
@@ -16,22 +25,23 @@ resource "aws_vpc" "factory" {
 # Per-tier network handles. Today every tier resolves to the single factory VPC and its factory subnets, so resolved
 # values are identical to the direct references they replace. Everything else in this file reads these locals.
 locals {
-  edge_vpc_id    = aws_vpc.factory.id
-  service_vpc_id = aws_vpc.factory.id
+  # Existing-VPC mode: the edge and service tiers are the operator's VPC and subnets (S1 locals select them).
+  edge_vpc_id    = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_id
+  service_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_id
   # Existing-VPC mode: agents move to the island VPC. The island is count 1 only there, so default mode still resolves
   # to the factory VPC (plans unchanged), and nothing agent-tier references aws_vpc.factory in the mode.
-  agents_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory.id : aws_vpc.island[0].id
+  agents_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : aws_vpc.island[0].id
 
-  edge_vpc_cidr    = aws_vpc.factory.cidr_block
-  service_vpc_cidr = aws_vpc.factory.cidr_block
-  agents_vpc_cidr  = var.existing_vpc_id == null ? aws_vpc.factory.cidr_block : aws_vpc.island[0].cidr_block
+  edge_vpc_cidr    = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : data.aws_vpc.existing[0].cidr_block
+  service_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : data.aws_vpc.existing[0].cidr_block
+  agents_vpc_cidr  = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
 
-  edge_subnet_ids    = aws_subnet.edge[*].id
-  service_subnet_ids = aws_subnet.service[*].id
+  edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
+  service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_service_subnet_ids
   agents_subnet_ids  = aws_subnet.agents[*].id
 
-  edge_subnet_cidrs    = aws_subnet.edge[*].cidr_block
-  service_subnet_cidrs = aws_subnet.service[*].cidr_block
+  edge_subnet_cidrs    = var.existing_vpc_id == null ? aws_subnet.edge[*].cidr_block : data.aws_subnet.existing_edge[*].cidr_block
+  service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : data.aws_subnet.existing_service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
 }
 
@@ -77,12 +87,23 @@ locals {
   ]
 }
 
+moved {
+  from = aws_internet_gateway.factory
+  to   = aws_internet_gateway.factory[0]
+}
+
 resource "aws_internet_gateway" "factory" {
+  count  = var.existing_vpc_id == null ? 1 : 0
   vpc_id = local.edge_vpc_id
 }
 
+moved {
+  from = aws_subnet.service
+  to   = aws_subnet.service[0]
+}
+
 resource "aws_subnet" "service" {
-  count                   = var.az_count
+  count                   = var.existing_vpc_id == null ? var.az_count : 0
   vpc_id                  = local.service_vpc_id
   cidr_block              = cidrsubnet(local.service_vpc_cidr, 8, count.index)
   availability_zone       = local.azs[count.index]
@@ -100,8 +121,13 @@ resource "aws_subnet" "agents" {
 
 # Edge subnets (public): only the load balancer and the egress point (the dual-homed gatekeeper-egress host's second
 # interface, or the opt-in NAT gateway) live here. No service task ever gets an interface or a public IP in them.
+moved {
+  from = aws_subnet.edge
+  to   = aws_subnet.edge[0]
+}
+
 resource "aws_subnet" "edge" {
-  count                   = var.az_count
+  count                   = var.existing_vpc_id == null ? var.az_count : 0
   vpc_id                  = local.edge_vpc_id
   cidr_block              = cidrsubnet(local.edge_vpc_cidr, 8, 20 + count.index)
   availability_zone       = local.azs[count.index]
@@ -116,19 +142,30 @@ moved {
   to   = aws_route_table.edge
 }
 
+moved {
+  from = aws_route_table.edge
+  to   = aws_route_table.edge[0]
+}
+
 resource "aws_route_table" "edge" {
+  count  = var.existing_vpc_id == null ? 1 : 0
   vpc_id = local.edge_vpc_id
   route {
     cidr_block = "0.0.0.0/0"
-    gateway_id = aws_internet_gateway.factory.id
+    gateway_id = aws_internet_gateway.factory[0].id
   }
   tags = { Name = "${local.name}-edge" }
 }
 
+moved {
+  from = aws_route_table_association.edge
+  to   = aws_route_table_association.edge[0]
+}
+
 resource "aws_route_table_association" "edge" {
-  count          = var.az_count
+  count          = var.existing_vpc_id == null ? var.az_count : 0
   subnet_id      = local.edge_subnet_ids[count.index]
-  route_table_id = aws_route_table.edge.id
+  route_table_id = aws_route_table.edge[0].id
 }
 
 # Private service subnets. The default route is its own resource (aws_route.service_default_dual_homed / _nat in egress.tf,
@@ -137,7 +174,7 @@ resource "aws_route_table_association" "edge" {
 # next apply put it back, so the private services lost all egress on every other apply (found in the 2026-12-08 rehearsal
 # install; installer `factory status` reports a missing default route as a failure).
 resource "aws_route_table" "service_private" {
-  count  = var.egress_mode == "nat" ? var.az_count : 1
+  count  = var.existing_vpc_id != null ? 0 : var.egress_mode == "nat" ? var.az_count : 1
   vpc_id = local.service_vpc_id
   tags   = { Name = count.index == 0 ? "${local.name}-service-private" : "${local.name}-service-private-${count.index}" }
 }
@@ -149,8 +186,13 @@ moved {
   to   = aws_route_table.service_private[0]
 }
 
+moved {
+  from = aws_route_table_association.service
+  to   = aws_route_table_association.service[0]
+}
+
 resource "aws_route_table_association" "service" {
-  count          = var.az_count
+  count          = var.existing_vpc_id == null ? var.az_count : 0
   subnet_id      = local.service_subnet_ids[count.index]
   route_table_id = aws_route_table.service_private[var.egress_mode == "nat" ? count.index : 0].id
   # Safe cutover: the service subnets switch tables only once the new table already has its default route (the egress
@@ -436,7 +478,13 @@ resource "aws_vpc_endpoint" "s3" {
 
 # The private service subnets reach S3 and DynamoDB through gateway endpoints (free, no egress host needed). Their own
 # endpoint, so the agents' S3 endpoint keeps its mind-bucket-only policy.
+moved {
+  from = aws_vpc_endpoint.s3_services
+  to   = aws_vpc_endpoint.s3_services[0]
+}
+
 resource "aws_vpc_endpoint" "s3_services" {
+  count             = var.existing_vpc_id == null ? 1 : 0
   vpc_id            = local.service_vpc_id
   service_name      = "com.amazonaws.${var.aws_region}.s3"
   vpc_endpoint_type = "Gateway"
@@ -444,7 +492,13 @@ resource "aws_vpc_endpoint" "s3_services" {
   tags              = { Name = "${local.name}-s3-services" }
 }
 
+moved {
+  from = aws_vpc_endpoint.dynamodb
+  to   = aws_vpc_endpoint.dynamodb[0]
+}
+
 resource "aws_vpc_endpoint" "dynamodb" {
+  count             = var.existing_vpc_id == null ? 1 : 0
   vpc_id            = local.service_vpc_id
   service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
   vpc_endpoint_type = "Gateway"

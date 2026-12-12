@@ -143,8 +143,18 @@ resource "aws_cloudwatch_metric_alarm" "egress_host_recover" {
 }
 
 # The private service subnets' only default route (none when egress_mode = none).
+moved {
+  from = aws_route.service_default_dual_homed
+  to   = aws_route.service_default_dual_homed[0]
+}
+
+moved {
+  from = aws_route.service_default_nat
+  to   = aws_route.service_default_nat[0]
+}
+
 resource "aws_route" "service_default_dual_homed" {
-  count                  = var.egress_mode == "dual_homed" ? 1 : 0
+  count                  = var.existing_vpc_id == null && var.egress_mode == "dual_homed" ? 1 : 0
   route_table_id         = aws_route_table.service_private[0].id
   destination_cidr_block = "0.0.0.0/0"
   network_interface_id   = aws_network_interface.egress_private[0].id
@@ -165,7 +175,7 @@ resource "aws_nat_gateway" "egress" {
 }
 
 resource "aws_route" "service_default_nat" {
-  count                  = var.egress_mode == "nat" ? var.az_count : 0
+  count                  = var.existing_vpc_id == null && var.egress_mode == "nat" ? var.az_count : 0
   route_table_id         = aws_route_table.service_private[count.index].id
   destination_cidr_block = "0.0.0.0/0"
   nat_gateway_id         = aws_nat_gateway.egress[count.index].id
