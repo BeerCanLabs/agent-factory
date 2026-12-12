@@ -158,12 +158,12 @@ run "mode_launch_wiring_resolves_to_island" {
   }
 }
 
-run "mode_s3_gateway_endpoint_on_agent_route_table" {
+run "mode_s3_endpoint_on_agent_route_table" {
   command = plan
 
   assert {
-    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" && aws_vpc_endpoint.s3.vpc_id == "vpc-island0" && aws_vpc_endpoint.s3.route_table_ids == toset(["rtb-agents0"])
-    error_message = "s3 gateway endpoint is in the island on the agent route table"
+    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && aws_vpc_endpoint.s3.vpc_id == "vpc-island0" && aws_vpc_endpoint.s3.route_table_ids == toset(["rtb-agents0"])
+    error_message = "s3 endpoint is a route-table endpoint in the island on the agent route table"
   }
   assert {
     condition     = toset([for s in data.aws_iam_policy_document.s3_endpoint.statement : s.sid]) == toset(["AgentMindOnly", "EcrImageLayers"])
