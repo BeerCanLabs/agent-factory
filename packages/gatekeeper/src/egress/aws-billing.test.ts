@@ -8,7 +8,7 @@ import type { AwsCredentials } from '@beercanlabs/factory-executive';
 const SECRET = {
   access_key_id: 'TESTACCESSKEY01XXXX',
   secret_access_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
-  role_arn: 'arn:aws:iam::566332862296:role/ChuckFinleyBillingReadOnly',
+  role_arn: 'arn:aws:iam::123456789012:role/ChuckFinleyBillingReadOnly',
   region: 'us-east-1',
 };
 
@@ -40,7 +40,7 @@ describe('aws-billing parse and allowlist', () => {
 
   it('rejects a missing field, a bad role ARN, or a bad region', () => {
     assert.equal(parseBillingSecret('not-json'), undefined);
-    assert.equal(parseBillingSecret(JSON.stringify({ ...SECRET, role_arn: 'arn:aws:iam::566332862296:user/x' })), undefined);
+    assert.equal(parseBillingSecret(JSON.stringify({ ...SECRET, role_arn: 'arn:aws:iam::123456789012:user/x' })), undefined);
     assert.equal(parseBillingSecret(JSON.stringify({ ...SECRET, region: 'us-east-1;evil' })), undefined);
     const { role_arn: _, ...rest } = SECRET;
     assert.equal(parseBillingSecret(JSON.stringify(rest)), undefined);

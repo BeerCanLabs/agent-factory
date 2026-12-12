@@ -27,7 +27,7 @@ describe('S6 lockout recovery, bootstrap and IdP config (#359)', () => {
     console.log = (...x: unknown[]) => void logs.push(x.join(' '));
     let out;
     try {
-      out = await recoverLockout({ ...s, operator: 'arn:aws:iam::566332862296:role/ops', email: 'Recovery@Example.com', reseedBreakGlass: true, writeSecret: async (p) => void written.push(p) });
+      out = await recoverLockout({ ...s, operator: 'arn:aws:iam::123456789012:role/ops', email: 'Recovery@Example.com', reseedBreakGlass: true, writeSecret: async (p) => void written.push(p) });
     } finally {
       console.log = orig;
     }

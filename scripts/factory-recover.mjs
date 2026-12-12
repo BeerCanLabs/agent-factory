@@ -3,7 +3,7 @@
 // when an admin grant exists but nobody can reach it. Prints ids only; the break-glass plaintext goes straight to
 // PutSecretValue through breakGlassSecretWriter (the same writer as online rotation) and is never printed.
 //
-//   node scripts/factory-recover.mjs --account 566332862296 [--email someone@example.com] [--reseed-break-glass]
+//   node scripts/factory-recover.mjs --account 123456789012 [--email someone@example.com] [--reseed-break-glass]
 //        [--secret-id factory/prod/BREAK_GLASS_KEY]
 //
 // Store locations come from the same env as the control plane: FACTORY_PRINCIPALS_STORE_URI, FACTORY_GRANTS_STORE_URI,
