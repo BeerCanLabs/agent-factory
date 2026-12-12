@@ -19,7 +19,7 @@ resource "aws_security_group" "egress_host" {
   count       = var.egress_mode == "dual_homed" ? 1 : 0
   name        = "${local.name}-egress-host"
   description = "gatekeeper-egress host eth0: forwarded platform traffic from the private service subnets"
-  vpc_id      = aws_vpc.factory.id
+  vpc_id      = local.service_vpc_id
   ingress {
     protocol        = "-1"
     from_port       = 0
@@ -39,7 +39,7 @@ resource "aws_security_group" "egress_edge" {
   count       = var.egress_mode == "dual_homed" ? 1 : 0
   name        = "${local.name}-egress-edge"
   description = "gatekeeper-egress host eth1 (public): no inbound"
-  vpc_id      = aws_vpc.factory.id
+  vpc_id      = local.edge_vpc_id
   egress {
     protocol    = "-1"
     from_port   = 0
@@ -50,7 +50,7 @@ resource "aws_security_group" "egress_edge" {
 
 resource "aws_network_interface" "egress_private" {
   count             = var.egress_mode == "dual_homed" ? 1 : 0
-  subnet_id         = aws_subnet.service[0].id
+  subnet_id         = local.service_subnet_ids[0]
   security_groups   = [aws_security_group.egress_host[0].id]
   source_dest_check = false
   tags              = { Name = "${local.name}-egress-eth0" }
@@ -58,7 +58,7 @@ resource "aws_network_interface" "egress_private" {
 
 resource "aws_network_interface" "egress_public" {
   count             = var.egress_mode == "dual_homed" ? 1 : 0
-  subnet_id         = aws_subnet.edge[0].id
+  subnet_id         = local.edge_subnet_ids[0]
   security_groups   = [aws_security_group.egress_edge[0].id]
   source_dest_check = false
   tags              = { Name = "${local.name}-egress-eth1" }
@@ -116,9 +116,9 @@ resource "aws_instance" "egress_host" {
   }
   user_data = templatefile("${path.module}/egress-host.sh.tpl", {
     cluster    = local.name
-    vpc_cidr   = aws_vpc.factory.cidr_block
-    private_gw = cidrhost(aws_subnet.service[0].cidr_block, 1)
-    public_gw  = cidrhost(aws_subnet.edge[0].cidr_block, 1)
+    vpc_cidr   = local.service_vpc_cidr
+    private_gw = cidrhost(local.service_subnet_cidrs[0], 1)
+    public_gw  = cidrhost(local.edge_subnet_cidrs[0], 1)
   })
   user_data_replace_on_change = true
   tags                        = { Name = "${local.name}-gatekeeper-egress-host" }
@@ -160,7 +160,7 @@ resource "aws_eip" "nat" {
 resource "aws_nat_gateway" "egress" {
   count         = var.egress_mode == "nat" ? var.az_count : 0
   allocation_id = aws_eip.nat[count.index].id
-  subnet_id     = aws_subnet.edge[count.index].id
+  subnet_id     = local.edge_subnet_ids[count.index]
   tags          = { Name = count.index == 0 ? "${local.name}-egress-nat" : "${local.name}-egress-nat-${count.index}" }
 }
 

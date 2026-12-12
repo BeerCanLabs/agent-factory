@@ -111,7 +111,7 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_REPOSITORY_AGENT_IDS", value = var.repository_agent_ids },
         { name = "FACTORY_RUNTIME", value = "ecs" },
         { name = "FACTORY_ECS_CLUSTER", value = aws_ecs_cluster.factory.name },
-        { name = "FACTORY_ECS_SUBNETS", value = join(",", aws_subnet.agents[*].id) },
+        { name = "FACTORY_ECS_SUBNETS", value = join(",", local.agents_subnet_ids) },
         { name = "FACTORY_ECS_SECURITY_GROUPS", value = aws_security_group.agents.id },
         { name = "FACTORY_ECS_ASSIGN_PUBLIC_IP", value = "false" },
         # Private network: the control plane answers only the hosts this deployment names (plus internal names).
@@ -212,7 +212,7 @@ resource "aws_ecs_service" "control_plane" {
   # (28 Nov 2026: b94d9b8 rolled twice and failed ELB health checks; the same image served traffic in between).
   health_check_grace_period_seconds = 600
   network_configuration {
-    subnets          = aws_subnet.service[*].id
+    subnets          = local.service_subnet_ids
     security_groups  = [aws_security_group.control_plane.id]
     assign_public_ip = false
   }
@@ -300,7 +300,7 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   deployment_minimum_healthy_percent = var.egress_mode == "dual_homed" ? 0 : 100
   deployment_maximum_percent         = var.egress_mode == "dual_homed" ? 100 : 200
   network_configuration {
-    subnets          = var.egress_mode == "dual_homed" ? [aws_subnet.service[0].id] : aws_subnet.service[*].id
+    subnets          = var.egress_mode == "dual_homed" ? [local.service_subnet_ids[0]] : local.service_subnet_ids
     security_groups  = [aws_security_group.gatekeeper_egress.id]
     assign_public_ip = false
   }
@@ -373,7 +373,7 @@ resource "aws_ecs_service" "gatekeeper_ingress" {
   # at once (a reclaim killed it during a deploy on 2026-09-30).
   launch_type = "FARGATE"
   network_configuration {
-    subnets          = aws_subnet.service[*].id
+    subnets          = local.service_subnet_ids
     security_groups  = [aws_security_group.gatekeeper_ingress.id]
     assign_public_ip = false
   }
@@ -426,7 +426,7 @@ resource "aws_ecs_service" "garrison" {
     weight            = 1
   }
   network_configuration {
-    subnets          = aws_subnet.service[*].id
+    subnets          = local.service_subnet_ids
     security_groups  = [aws_security_group.control_plane.id]
     assign_public_ip = false
   }
@@ -523,7 +523,7 @@ resource "aws_ecs_service" "console" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = aws_subnet.service[*].id
+    subnets          = local.service_subnet_ids
     security_groups  = [aws_security_group.control_plane.id]
     assign_public_ip = false
   }

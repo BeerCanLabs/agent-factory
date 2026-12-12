@@ -7,6 +7,19 @@ import { files, read } from './support.js';
 const lz = (f: string) => read(`landing-zones/aws/${f}`);
 
 describe('AWS landing zone private network', () => {
+  it('no file references aws_vpc.factory or aws_subnet.* outside the per-tier locals block (S2 grep gate)', () => {
+    // Gate: grep -nE 'aws_vpc\.factory|aws_subnet\.' landing-zones/aws/*.tf  -> only the tier locals block in network.tf.
+    const hits: string[] = [];
+    for (const f of files('landing-zones/aws', (x) => /^landing-zones\/aws\/[^/]+\.tf$/.test(x))) {
+      const name = f.split('/').pop() as string;
+      let text = read(f);
+      if (name === 'network.tf') text = text.replace(/# Per-tier network handles[\s\S]*?\nlocals \{[\s\S]*?\n\}\n/, '');
+      text.split('\n').forEach((l, i) => {
+        if (/aws_vpc\.factory\b|aws_subnet\./.test(l.replace(/#.*/, ''))) hits.push(`${name}:${i + 1}: ${l.trim()}`);
+      });
+    }
+    assert.deepEqual(hits, []);
+  });
   it('no ECS service gets a public IP', () => {
     assert.doesNotMatch(lz('ecs.tf'), /assign_public_ip\s*=\s*true/);
   });
@@ -21,7 +34,7 @@ describe('AWS landing zone private network', () => {
   });
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
     const alb = lz('alb.tf');
-    assert.match(alb, /subnets\s*=\s*aws_subnet\.edge\[\*\]\.id/);
+    assert.match(alb, /subnets\s*=\s*(?:aws_subnet\.edge\[\*\]\.id|local\.edge_subnet_ids)\b/);
     assert.match(alb, /resource "aws_lb_listener" "https" \{[\s\S]*?dynamic "default_action" \{\s*for_each = var\.unmatched_host_action == "not_found"[\s\S]*?type = "fixed-response"[\s\S]*?status_code\s*=\s*"404"/);
     assert.match(lz('variables.tf'), /variable "unmatched_host_action" \{[\s\S]*?default\s*=\s*"not_found"/);
     assert.doesNotMatch(alb, /dalesackrider|beercanlabs\.com/, 'no deployment hostnames in the module');
@@ -69,9 +82,9 @@ describe('AWS landing zone private network', () => {
     }
     assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
     assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
-    assert.match(lz('alb.tf'), /subnets\s*=\s*aws_subnet\.edge\[\*\]\.id/);
+    assert.match(lz('alb.tf'), /subnets\s*=\s*(?:aws_subnet\.edge\[\*\]\.id|local\.edge_subnet_ids)\b/);
     assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*(?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids)\b/);
-    assert.match(lz('ecs.tf'), /FACTORY_ECS_SUBNETS", value = join\(",", aws_subnet\.agents\[\*\]\.id\)/);
+    assert.match(lz('ecs.tf'), /FACTORY_ECS_SUBNETS", value = join\(",", (?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids)\)/);
   });
   it('the agents tier keeps one no-egress table for every AZ: no aws_route targets it (S2)', () => {
     for (const f of ['network.tf', 'egress.tf']) {
@@ -142,7 +155,7 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.match(blk(eg, 'resource "aws_eip" "nat"'), /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 0/);
     const natgw = blk(eg, 'resource "aws_nat_gateway" "egress"');
     assert.match(natgw, /allocation_id\s*=\s*aws_eip\.nat\[count\.index\]\.id/);
-    assert.match(natgw, /subnet_id\s*=\s*aws_subnet\.edge\[count\.index\]\.id/);
+    assert.match(natgw, /subnet_id\s*=\s*(?:aws_subnet\.edge\[count\.index\]\.id|local\.edge_subnet_ids\[count\.index\])/);
     const route = blk(eg, 'resource "aws_route" "service_default_nat"');
     assert.match(route, /count\s*=\s*var\.egress_mode == "nat" \? var\.az_count : 0/);
     assert.match(route, /route_table_id\s*=\s*aws_route_table\.service_private\[count\.index\]\.id/);

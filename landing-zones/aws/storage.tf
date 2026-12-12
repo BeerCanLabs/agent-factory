@@ -259,7 +259,7 @@ resource "aws_efs_backup_policy" "ledger" {
 resource "aws_efs_mount_target" "ledger" {
   count           = var.az_count
   file_system_id  = aws_efs_file_system.ledger.id
-  subnet_id       = aws_subnet.service[count.index].id
+  subnet_id       = local.service_subnet_ids[count.index]
   security_groups = [aws_security_group.efs.id]
 }
 
