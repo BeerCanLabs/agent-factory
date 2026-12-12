@@ -26,7 +26,8 @@ resource "aws_iam_role_policy" "flow_logs" {
 
 resource "aws_flow_log" "vpc" {
   count           = var.enable_flow_logs ? 1 : 0
-  vpc_id          = local.service_vpc_id
+  # Default mode: the factory VPC (as before). Existing-VPC mode: the island only, never the operator's VPC.
+  vpc_id          = local.agents_vpc_id
   traffic_type    = "ALL"
   log_destination = aws_cloudwatch_log_group.flow_logs[0].arn
   iam_role_arn    = aws_iam_role.flow_logs[0].arn
