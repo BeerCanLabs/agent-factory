@@ -1,0 +1,11 @@
+# Exact tokens (whole, as they appear) that contain a 12-digit run but are not account ids. check-no-org-identifiers.sh
+# skips an id only when its whole token matches a line here exactly; there is no shape rule. This file is not scanned
+# itself. Add a token only after confirming it is not an account number.
+# Git commit digests and a key-prefix constant in docs and source.
+0f04367c2915208707216619eeea981114799088
+bec68b29b18d3f0fb1938739e241006960168c748166d0370111bdc730979584
+d149472357224bcfb962f93c715aee9edec613b9
+# A hex constant (PKCS8 key prefix).
+302e020100300506032b657004220420
+# A TechSoup help-article URL slug cited in the adoption docs.
+360055217213-How-to-Join-TechSoup-U-S

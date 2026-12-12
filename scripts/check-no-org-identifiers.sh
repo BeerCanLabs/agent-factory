@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails if text carries an organization-specific identifier. Only the documented example values are allowed.
 #   Account id   a 12-digit run (not touching another digit) other than 123456789012 or an obvious placeholder (one digit
-#                repeated, or zero-padded counters up to 999, such as 000000000001). Whole hex digests (32, 40, 56, 64, 96 or 128 characters) and https://host/.../articles/<id>-Title URLs are skipped
+#                repeated, or zero-padded counters up to 999, such as 000000000001). Nothing is skipped by shape; exact tokens may be listed whole in scripts/check-no-org-identifiers.allowlist (--all, --diff)
 #   ARN          arn:aws...:<12-digit account> with an account other than the allowed ones above
 #   Hostname     <host>.internal.<domain> unless the label after .internal is "example" (for example host.internal.example.com)
 #   VPC id       vpc- followed by 8 or more hex digits
@@ -74,18 +74,31 @@ report() { # report <rule> <regex> [<allowed-token-regex>]
   done < <(grep -noE -- "$re" "$text" || true)
 }
 
-# 12-digit runs not touching another digit, so tfstate-<id>, x_<id> and <id>-us all count. Two shapes are not account
-# ids and are blanked first: hex digests (a whole hex token of a digest length: 32, 40, 56, 64, 96 or 128) and help-article URL ids (https://host/.../articles/<id>-Title); both must stand alone, so an id glued to hex is still caught.
-sed -E 's#(https?://[^ /]+/([^ /()]+/)*articles/)[0-9]{12}-[A-Z]#\1-#g' "$text" |
-  sed -E 's/(^|[^0-9A-Za-z])([0-9A-Fa-f]{32}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{56}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{96}|[0-9A-Fa-f]{128})([^0-9A-Za-z]|$)/\1\3/g' |
-  sed -E 's/(^|[^0-9A-Za-z])([0-9A-Fa-f]{32}|[0-9A-Fa-f]{40}|[0-9A-Fa-f]{56}|[0-9A-Fa-f]{64}|[0-9A-Fa-f]{96}|[0-9A-Fa-f]{128})([^0-9A-Za-z]|$)/\1\3/g' >"$tmp/text.ids"
+allowlist=${CHECK_ORG_ALLOWLIST:-$(dirname "$0")/check-no-org-identifiers.allowlist}
+self_path=scripts/check-no-org-identifiers.allowlist
+# skip_listed <path:line> <line-number-in-text> <digits>: true when the id sits in a token listed whole in the allowlist,
+# or when the hit is in the allowlist file itself (it holds those tokens).
+skip_listed() {
+  [ "${1%:*}" = "$self_path" ] && return 0
+  [ -f "$allowlist" ] || return 1
+  local w
+  while IFS= read -r w; do
+    [ -n "$w" ] && grep -Fxq -- "$w" "$allowlist" && return 0
+  done < <(sed -n "${2}p" "$text" | grep -oE "[A-Za-z0-9_-]*$3[A-Za-z0-9_-]*" || true)
+  return 1
+}
+
+# 12-digit runs not touching another digit, so tfstate-<id>, x_<id> and <id>-us all count. Nothing is skipped by shape:
+# a legitimate token that trips this (a digest, a help-article URL id) is listed whole in the allowlist file.
 while IFS=: read -r n tok; do
   [ -n "$n" ] || continue
   digits=$(printf '%s' "$tok" | grep -oE '[0-9]{12}')
   printf '%s\n' "$digits" | grep -Eqx "$ALLOWED_ACCOUNTS" && continue
-  printf '%s: account-id: %s\n' "$(sed -n "${n}p" "$meta")" "$digits"
+  where=$(sed -n "${n}p" "$meta")
+  skip_listed "$where" "$n" "$digits" && continue
+  printf '%s: account-id: %s\n' "$where" "$digits"
   fail=1
-done < <(grep -noE '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$tmp/text.ids" || true)
+done < <(grep -noE '(^|[^0-9])[0-9]{12}([^0-9]|$)' "$text" || true)
 
 report arn 'arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:[0-9]{12}:' "^arn:aws[a-z-]*:[A-Za-z0-9-]*:[A-Za-z0-9-]*:(${ALLOWED_ACCOUNTS}):\$"
 report internal-hostname '[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.internal\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*' '\.internal\.example([.-]|$)'
