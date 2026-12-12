@@ -87,6 +87,16 @@ locals {
   ]
 }
 
+# Return path (existing-VPC mode only): each operator service route table gets one route back to the island CIDR via the
+# peering, so replies from the service tier reach the agents. distinct() keeps one route per unique table even if the
+# operator lists a table twice. Only the listed tables are touched; no other route or table is edited.
+resource "aws_route" "service_to_island" {
+  for_each                  = var.existing_vpc_id == null ? toset([]) : toset(distinct(var.existing_service_route_table_ids))
+  route_table_id            = each.value
+  destination_cidr_block    = var.island_vpc_cidr
+  vpc_peering_connection_id = aws_vpc_peering_connection.island[0].id
+}
+
 moved {
   from = aws_internet_gateway.factory
   to   = aws_internet_gateway.factory[0]
@@ -511,6 +521,15 @@ resource "aws_vpc_endpoint" "dynamodb" {
 resource "aws_service_discovery_private_dns_namespace" "factory" {
   name = local.ns
   vpc  = local.service_vpc_id
+}
+
+# Existing-VPC mode: the namespace zone is created in the existing VPC, so the island VPC is associated with it for the
+# agents to resolve the factory's private names. depends_on orders the association after both ends exist.
+resource "aws_route53_zone_association" "island" {
+  count      = var.existing_vpc_id == null ? 0 : 1
+  zone_id    = aws_service_discovery_private_dns_namespace.factory.hosted_zone
+  vpc_id     = aws_vpc.island[0].id
+  depends_on = [aws_service_discovery_private_dns_namespace.factory, aws_vpc.island]
 }
 
 resource "aws_service_discovery_service" "svc" {
