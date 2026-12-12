@@ -3,7 +3,8 @@
 #   Account id   a run of exactly 12 digits (also inside an ARN) other than 123456789012 or an obvious placeholder (one digit
 #                repeated, or zero-padded counters up to 999, such as 000000000001)
 #   Hostname     <host>.internal.<domain> unless the label after .internal is exactly "example" with at most one more label
-#                (host.internal.example, host.internal.example.com); matched case-insensitively
+#                (host.internal.example, host.internal.example.com), after the first .internal, case-insensitively
+#   Grouped id   three groups of four digits joined by single hyphens or spaces (console format), always a finding
 #   VPC id       vpc- followed by 8 or more hex digits
 # Account ids are found token by token: a line is split on every character that is not a letter or digit, and each token
 # is tested alone. A token is skipped only if it equals a line of scripts/check-no-org-identifiers.allowlist exactly
@@ -75,6 +76,19 @@ report() { # report <rule> <regex> [<allowed-token-regex>]
 }
 
 allowlist=${CHECK_ORG_ALLOWLIST:-$(dirname "$0")/check-no-org-identifiers.allowlist}
+# Console-style grouped ids (three groups of four digits, hyphen or space joined) would be split by the tokenizer below, so they are found
+# first. The grouped form is never the example id, so every one is a finding.
+while IFS=: read -r n grp; do
+  [ -n "$n" ] || continue
+  printf '%s: account-id-grouped: %s\n' "$(sed -n "${n}p" "$meta")" "$grp"
+  fail=1
+done < <(grep -noE '[0-9]{4}[- ][0-9]{4}[- ][0-9]{4}' "$text" | while IFS=: read -r n g; do
+  # a group inside a longer digit run is not an id: check the characters around it
+  line=$(sed -n "${n}p" "$text")
+  case "$line" in *[0-9]"$g"* | *"$g"[0-9]*) continue ;; esac
+  printf '%s:%s\n' "$n" "$g"
+done || true)
+
 # Token pass in one awk run. Prints "<line number>\t<12 digits>" for every maximal 12-digit run, in a token that is not an
 # exact allowlist entry, whose value is not allowed. Maximal means not touching another digit, so tfstate-<id>, x_<id>,
 # <id>-us and abc<id>def all count, while a 13-digit number does not.
@@ -103,9 +117,17 @@ while IFS=$'\t' read -r n digits; do
   fail=1
 done <"$tmp/ids"
 
-# Hostnames match case-insensitively. Exempt only when the label after .internal is exactly "example", with at most one
-# more (TLD) label: host.internal.example, host.internal.example.com.
-report internal-hostname '[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.[Ii][Nn][Tt][Ee][Rr][Nn][Aa][Ll]\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*' '\.[Ii][Nn][Tt][Ee][Rr][Nn][Aa][Ll]\.[Ee][Xx][Aa][Mm][Pp][Ll][Ee](\.[A-Za-z]+)?$'
+# Hostnames match case-insensitively. The label right after the FIRST ".internal." must be exactly "example", with at
+# most one more (TLD) label: host.internal.example and host.internal.example.com pass; a host with a second
+# .internal label, example-corp and example plus two more labels all fail.
+while IFS=: read -r n host; do
+  [ -n "$n" ] || continue
+  lower=$(printf '%s' "$host" | tr 'A-Z' 'a-z')
+  rest=${lower#*.internal.}
+  if printf '%s\n' "$rest" | grep -Eqx 'example(\.[a-z]+)?'; then continue; fi
+  printf '%s: internal-hostname: %s\n' "$(sed -n "${n}p" "$meta")" "$host"
+  fail=1
+done < <(grep -noiE '[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.internal\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*' "$text" || true)
 report vpc-id 'vpc-[0-9a-f]{8,}'
 
 if [ "$fail" -ne 0 ]; then
