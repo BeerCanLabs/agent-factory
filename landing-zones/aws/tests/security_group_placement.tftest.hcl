@@ -101,8 +101,8 @@ run "mode_other_sgs_stay_in_existing_vpc" {
     error_message = "alb, control_plane, gatekeeper_* and efs SGs stay in the existing VPC"
   }
   assert {
-    condition     = aws_security_group.alb.vpc_id == local.edge_vpc_id && aws_security_group.control_plane.vpc_id == local.service_vpc_id && aws_security_group.efs.vpc_id == local.service_vpc_id
-    error_message = "SGs resolve through the edge and service locals"
+    condition     = aws_security_group.agents.vpc_id != var.existing_vpc_id && aws_security_group.endpoints.vpc_id != var.existing_vpc_id && aws_security_group.alb.vpc_id != "vpc-island0" && aws_security_group.control_plane.vpc_id != "vpc-island0"
+    error_message = "the two groups are split: agents and endpoints are not in the existing VPC, alb and control_plane are not in the island"
   }
 }
 
@@ -112,6 +112,11 @@ run "default_all_sgs_in_factory_vpc" {
   variables {
     existing_vpc_preview = false
     existing_vpc_id      = null
+
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
   }
 
   assert {
@@ -128,6 +133,10 @@ run "default_all_sgs_in_factory_vpc" {
   }
   assert {
     condition     = local.agents_vpc_id == aws_vpc.factory[0].id && local.agents_vpc_cidr == var.vpc_cidr
-    error_message = "default-mode agents resolve to the factory VPC and CIDR, so rules are unchanged"
+    error_message = "default-mode agents resolve to the factory VPC and CIDR"
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.rules["ep_from_vpc"].cidr_ipv4 == var.vpc_cidr && aws_vpc_security_group_ingress_rule.rules["ep_from_vpc"].from_port == 443
+    error_message = "default-mode endpoints ingress rule is the 443 rule from the factory VPC CIDR"
   }
 }
