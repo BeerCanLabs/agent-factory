@@ -353,7 +353,7 @@ describe('ECS services on the island (S11): service subnets by placement, gateke
     const net = lz('network.tf');
     assert.match(net, /service_subnet_ids\s*=[^\n]*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_ids :/);
     assert.match(net, /service_subnet_cidrs\s*=[^\n]*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_cidrs :/);
-    assert.match(net, /gatekeeper_egress_subnet_ids\s*=\s*local\.island_own_nat \? local\.island_egress_task_subnet_ids : local\.service_subnet_ids/);
+    assert.match(net, /gatekeeper_egress_subnet_ids\s*=\s*local\.island_own_nat \? local\.island_egress_task_subnet_ids : local\.island_option_b \? local\.egress_subnet_ids : local\.service_subnet_ids/);
   });
   it('only the gatekeeper-egress service reads the egress-task handle; every other service reads the service subnets', () => {
     const ecs = lz('ecs.tf');

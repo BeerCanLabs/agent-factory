@@ -124,6 +124,19 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
       }
     }
   });
+  it('option B (S24): the island-side rule to the egress subnet CIDRs is on the control plane only, 8081 only; the agents allowlist is not widened (AWS)', () => {
+    // Explicit exemption: the island service tier (control plane) may reach the operator egress subnet CIDRs on 8081 under
+    // option B. The agents group keeps its inline list (the two CIDRs above, no 0.0.0.0/0) and gets no such rule.
+    const rule = network.match(/resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egress" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.ok(rule, 'control_plane_to_gatekeeper_egress not found');
+    assert.match(rule, /security_group_id\s*=\s*aws_security_group\.control_plane\.id/);
+    assert.match(rule, /from_port\s*=\s*8081\s*\n\s*to_port\s*=\s*8081/);
+    assert.match(rule, /cidr_ipv4\s*=\s*each\.value/);
+    assert.doesNotMatch(rule, /0\.0\.0\.0\/0|aws_security_group\.agents/);
+    assert.match(network, /control_plane_to_gw_8081\s*=\s*local\.island_option_b \? \{ for i, c in local\.island_egress_subnet_cidrs/);
+    const sg = network.match(/resource "aws_security_group" "agents" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.doesNotMatch(sg, /island_egress_subnet_cidrs|gatekeeper_egress_subnet_cidrs|existing_egress/);
+  });
   it('GCP: no Cloud NAT except an egress_mode = "nat" NAT scoped to the gatekeeper-egress subnet only', () => {
     const gcpNet = read('landing-zones/gcp/network.tf');
     const nats = gcpNet.match(/resource "google_compute_router_nat" "\w+" \{[\s\S]*?\n\}/g) ?? [];

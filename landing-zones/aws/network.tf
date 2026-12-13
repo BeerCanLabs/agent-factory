@@ -312,9 +312,11 @@ locals {
   island_public_subnet_ids       = aws_subnet.island_public[*].id
   island_egress_task_subnet_ids  = aws_subnet.island_egress_task[*].id
 
-  # gatekeeper-egress runs in the egress-task subnets under option A (the only island tier with a NAT route); every other
-  # mode and placement keeps it in the service tier.
-  gatekeeper_egress_subnet_ids = local.island_own_nat ? local.island_egress_task_subnet_ids : local.service_subnet_ids
+  # gatekeeper-egress runs in the egress-task subnets under option A (the only island tier with a NAT route) and in the
+  # operator's egress subnets under option B; every other mode and placement keeps it in the service tier.
+  gatekeeper_egress_subnet_ids = local.island_own_nat ? local.island_egress_task_subnet_ids : local.island_option_b ? local.egress_subnet_ids : local.service_subnet_ids
+  # Under option B its security group is in the operator VPC with those subnets (an SG cannot be in another VPC than its ENIs).
+  gatekeeper_egress_vpc_id = local.island_option_b ? var.existing_vpc_id : local.service_vpc_id
 }
 
 resource "aws_route_table" "island_front_door" {
@@ -395,7 +397,7 @@ resource "aws_security_group" "control_plane" {
 
 resource "aws_security_group" "gatekeeper_egress" {
   name   = "${local.name}-gatekeeper-egress"
-  vpc_id = local.service_vpc_id
+  vpc_id = local.gatekeeper_egress_vpc_id
 }
 
 resource "aws_security_group" "gatekeeper_ingress" {
@@ -479,7 +481,7 @@ locals {
   # [sg, port, source sg or "agents_vpc", description]. Under placement existing the agents are across the peering, so their
   # sources are the island CIDR, not a group reference. Under island placement (and default mode) the agents share the
   # services' VPC, so cp_from_ag and gw_from_ag reference the agents security group. Load balancer ingress is in alb.tf (§6.12 A1).
-  ingress = {
+  ingress = merge({
     cp_from_alb       = [aws_security_group.control_plane.id, 8088, aws_security_group.alb.id, "API via ALB"]
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
     garrison_from_alb = [aws_security_group.control_plane.id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
@@ -489,12 +491,13 @@ locals {
     cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
     cp_from_gw        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_egress.id, "gatekeeper-egress run context + ledger"]
     cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "gatekeeper-ingress wake/handoff"]
-    gw_from_ag        = [aws_security_group.gatekeeper_egress.id, 8081, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "agent egress"]
-    gw_from_cp        = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.control_plane.id, "control plane model discovery"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]
     ep_from_vpc       = [aws_security_group.endpoints.id, 443, "agents_vpc", "AWS APIs via endpoints"]
-  }
+    }, local.island_option_b ? {} : {
+    gw_from_ag = [aws_security_group.gatekeeper_egress.id, 8081, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "agent egress"]
+    gw_from_cp = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.control_plane.id, "control plane model discovery"]
+  })
 }
 
 resource "aws_vpc_security_group_ingress_rule" "rules" {
@@ -507,6 +510,38 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   # The CIDR sources are the agents tier (the endpoints SG and, under placement existing only, cp_from_ag and gw_from_ag; island placement uses the agents SG reference).
   cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
   description = each.value[3]
+}
+
+# Option B (operator_nat): gatekeeper-egress is in the operator VPC, so its 8081 ingress cannot name island security groups
+# (a reference does not cross the peering). Each island source is a CIDR: the agent subnets and the island service subnets
+# (control plane model discovery). Island CIDRs only; nothing else reaches 8081. The island control plane's matching
+# egress is one 8081 rule per operator egress subnet CIDR. The agents' own egress list is inline and is not touched here.
+locals {
+  gw_8081_sources = local.island_option_b ? merge(
+    { for i, c in local.agents_subnet_cidrs : "gw_from_ag_${i}" => [c, "agent egress"] },
+    { for i, c in local.island_service_subnet_cidrs : "gw_from_cp_${i}" => [c, "control plane model discovery"] },
+  ) : {}
+  control_plane_to_gw_8081 = local.island_option_b ? { for i, c in local.island_egress_subnet_cidrs : "cp_to_gw_${i}" => c } : {}
+}
+
+resource "aws_vpc_security_group_ingress_rule" "gatekeeper_egress_cidr" {
+  for_each          = local.gw_8081_sources
+  security_group_id = aws_security_group.gatekeeper_egress.id
+  ip_protocol       = "tcp"
+  from_port         = 8081
+  to_port           = 8081
+  cidr_ipv4         = each.value[0]
+  description       = each.value[1]
+}
+
+resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egress" {
+  for_each          = local.control_plane_to_gw_8081
+  security_group_id = aws_security_group.control_plane.id
+  ip_protocol       = "tcp"
+  from_port         = 8081
+  to_port           = 8081
+  cidr_ipv4         = each.value
+  description       = "gatekeeper-egress in the operator egress subnets"
 }
 
 # Platform egress, tightened (private network). The ALB reaches only targets inside the VPC. The control plane,
