@@ -1,7 +1,7 @@
 # DESIGN_AUTHORITY.md §6.12 (A1, A2) & plans/factory-auth.md (D9, D18, D22, D23, S5b):
 # Cloudflare edge configuration for the factory's public front door.
 #
-# Edge enforcement model when var.cloudflare_zone_id is set:
+# Edge enforcement model when var.cloudflare_zone_id is set (never in island placement):
 #   1. Root Access Application (`/*`) gates all paths by default (`decision = "allow"` for verified identities;
 #      optional `decision = "non_identity"` for transitional service tokens per D9; never `everyone` or `bypass`).
 #      Non-`fk_` traffic on `/api/v1*` and `/mcp` (keyless browsers, OAuth callbacks, `/ui` MCP sessions, future

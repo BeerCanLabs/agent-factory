@@ -152,6 +152,10 @@ run "island_plans_no_cloudflare_resource" {
 run "existing_placement_keeps_cloudflare_baseline" {
   command = plan
 
+  variables {
+    ingress_mode = "cloudflare"
+  }
+
   assert {
     condition     = local.cloudflare_enabled == true
     error_message = "existing placement with cloudflare_zone_id keeps Cloudflare enabled"
