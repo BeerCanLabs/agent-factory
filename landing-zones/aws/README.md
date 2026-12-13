@@ -201,7 +201,7 @@ These are gated off when `existing_vpc_id` is set (default mode keeps them, with
 
 ### Manual check after apply
 
-Terraform cannot test DNS from inside the island, so check it once by hand. From a task in an agents subnet (for example with ECS Exec on a short-lived run, or a one-off task using the island agents security group), resolve both names:
+Terraform cannot test DNS from inside the island, so check it once by hand. From a task in an agents subnet (a one-off task in an agents subnet, with the agents security group, that runs the commands and writes their output to its CloudWatch log), resolve both names:
 
 ```bash
 nslookup control-plane.factory.internal
@@ -294,6 +294,50 @@ The landing zone does not create public or operator DNS records. After apply, re
 | `api.internal.example` | CNAME or alias | the same name |
 
 The three hostnames must match `ui_hostname`, `auth_hostname` and `api_hostname`, because the ALB routes by Host header and answers every other host with a fixed 404. The endpoint and its DNS name are in your VPC, so a client must resolve and reach them from a CIDR listed in `ingress_cidrs`. TLS ends at the ALB, so the certificate must cover the three names (use `certificate_domains` to catch a gap at plan time).
+
+### Manual checks after apply (island placement)
+
+Terraform and CI cannot test these paths, so run them once by hand after the first apply. All hostnames and addresses below are examples. Replace them with your own values. These checks are not automated.
+
+#### 1. DNS from an island task
+
+Run from a task in an island agents subnet (a one-off task in an agents subnet, with the agents security group, that runs the commands and writes their output to its CloudWatch log), not from your own VPC:
+
+```bash
+nslookup control-plane.factory.internal
+nslookup gatekeeper-egress.factory.internal
+```
+
+Expected: each name returns one or more private A records, for example `10.100.2.17`. Under option A the gatekeeper-egress address is in an island egress-task subnet. Under option B it is in one of your `existing_egress_subnet_ids` subnets. An `NXDOMAIN` or timeout means the namespace zone is not visible from the island VPC, or the service has no healthy task registered.
+
+#### 2. Curl with each Host header through the endpoint
+
+Run from a host in your existing VPC whose address is inside `ingress_cidrs`. Read the endpoint name with the `island_endpoint_dns_names` output, then send one request per front-door hostname. `--resolve` pins each hostname to the endpoint while keeping the Host header and TLS name correct:
+
+```bash
+EP=vpce-0example.vpce-svc-0example.us-east-1.vpce.example
+EP_IP=$(getent hosts "$EP" | awk 'NR==1{print $1}')   # or: dig +short "$EP" | head -1
+
+for h in app.internal.example auth.internal.example api.internal.example; do
+  curl -sS -o /dev/null -w "$h %{http_code}\n" --resolve "$h:443:$EP_IP" "https://$h/"
+done
+
+# A name that is not one of the three must be refused by the ALB
+curl -sS -o /dev/null -w "other %{http_code}\n" --resolve "other.internal.example:443:$EP_IP" "https://other.internal.example/"
+```
+
+Expected: the TLS handshake succeeds with no certificate warning for all three names. Each of `app`, `auth` and `api` returns a normal application status (a `200`, or a `301` or `302` redirect to sign-in), never `404`. The `other` host returns the ALB's fixed `404`. A `404` for a real hostname means it does not match `ui_hostname`, `auth_hostname` or `api_hostname`. A hang means the client address is outside `ingress_cidrs` or the edge subnets cannot reach the endpoint. A certificate error means `certificate_domains` does not cover that name.
+
+#### 3. Option B: Cloud Map registration of the gatekeeper-egress
+
+Only for `island_egress = "operator_nat"`. The gatekeeper-egress runs in your egress subnets but must still register in the factory Cloud Map namespace, so the island control plane can find it. From the same island task as check 1:
+
+```bash
+nslookup gatekeeper-egress.factory.internal
+curl -sS -m 5 -o /dev/null -w "%{http_code}\n" "http://gatekeeper-egress.factory.internal:8081/healthz"
+```
+
+Expected: the lookup returns the private address of the task in one of your egress subnets, for example `10.0.8.21` (an address in your VPC range, not in `island_vpc_cidr`). There is one address per running task (`gatekeeper_egress_count`, default 1). The curl reaches the gatekeeper-egress over the peering connection and needs no token. It must print `200`. A connection timeout means there is no network path. If the name does not resolve, confirm the egress service is running and healthy. If it resolves but times out, check the peering routes, the egress route tables, any network ACLs (see [Option B](#option-b-island_egress--operator_nat)) the gatekeeper-egress TCP 8081 ingress rule from the agents subnet CIDRs (`gatekeeper_egress_cidr`), and the agents security group's TCP 8081 egress rule.
 
 ### Endpoint IPs and cost
 
