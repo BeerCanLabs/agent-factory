@@ -360,26 +360,29 @@ const subnetsOf = (src: string, expr: string): string[] => [...new Set([...expan
 // file. `unresolved` lists what the analyzer cannot attribute: a route expression that is no local and no literal, and a
 // default aws_route whose route_table_id names no table. Both are violations, never skipped.
 // Fail closed on destinations: every route destination on an island table must be a literal non-default CIDR (or null, an unused
-// field of the provider's route object). A non-literal destination (a variable, a loop value) is only accepted when the route's
-// target is a VPC peering connection, which cannot reach the internet. The default literals are handled by the exemption list.
+// field of the provider's route object). The one exception is a table whose whole route expression is exactly the single
+// reference local.agents_peering_routes (per-CIDR peering routes, built from the operator's subnet CIDRs); nothing else may
+// carry a non-literal destination, whatever its target. Comments are stripped first so a commented-out line proves nothing.
+const stripComments = (s: string): string => s.replace(/(^|[ \t])#[^\n]*/g, '$1');
 const nonLiteralDestination = (text: string): boolean =>
   [...text.matchAll(/\b(destination_cidr_block|destination_ipv6_cidr_block|destination_prefix_list_id|cidr_block|ipv6_cidr_block)\s*=\s*([^\n]+)/g)].some((m) => !/^null\b|^"[0-9a-f:./]+"/.test(m[2].trim()));
-const peeringTarget = (text: string): boolean => /vpc_peering_connection_id\s*=\s*aws_vpc_peering_connection\./.test(text);
-const analyzeRoutes = (src: string): { tables: string[]; unresolved: string[]; opaque: { tables: string[]; msg: string }[] } => {
+const onlyAgentsPeeringRoutes = (tableText: string): boolean => /^\s*route\s*=\s*local\.agents_peering_routes\s*$/m.test(tableText) && (tableText.match(/\broute\b/g) ?? []).length === 1;
+const analyzeRoutes = (source: string): { tables: string[]; unresolved: string[]; opaque: { tables: string[]; msg: string }[] } => {
+  const src = stripComments(source);
   const tables = new Set<string>();
   const unresolved: string[] = [];
   const opaque: { tables: string[]; msg: string }[] = [];
   for (const t of resourceBlocks(src, 'aws_route_table')) {
     if (DEFAULT_DEST.test(expand(src, t.text))) tables.add(t.name);
     const ex = expand(src, t.text);
-    if (isIslandTable(t.name) && nonLiteralDestination(ex) && !peeringTarget(ex)) opaque.push({ tables: [t.name], msg: `aws_route_table.${t.name}: non-literal route destination` });
+    if (isIslandTable(t.name) && nonLiteralDestination(ex) && !onlyAgentsPeeringRoutes(t.text)) opaque.push({ tables: [t.name], msg: `aws_route_table.${t.name}: non-literal route destination` });
     const expr = t.text.match(/\broute\s*=\s*([^\n]+)/)?.[1]?.trim();
     if (expr !== undefined && !/^\[\s*\]$/.test(expr) && !/\blocal\.[a-z_]+/.test(expr) && !/cidr_block|\[\s*\{/.test(expr)) unresolved.push(`aws_route_table.${t.name}: route expression ${expr} is no local and no literal`);
     for (const m of expr?.matchAll(/\blocal\.([a-z_]+)/g) ?? []) if (!localDef(src, m[1]).trim()) unresolved.push(`aws_route_table.${t.name}: local.${m[1]} has no definition`);
   }
   for (const r of resourceBlocks(src, 'aws_route')) {
     const names = tablesOf(src, r.text.match(/route_table_id\s*=\s*([^\n]+)/)?.[1] ?? '');
-    if (names.some(isIslandTable) && nonLiteralDestination(r.text) && !peeringTarget(r.text)) opaque.push({ tables: names.filter(isIslandTable), msg: `aws_route.${r.name}: non-literal route destination` });
+    if (names.some(isIslandTable) && nonLiteralDestination(r.text)) opaque.push({ tables: names.filter(isIslandTable), msg: `aws_route.${r.name}: non-literal route destination` });
     if (!DEFAULT_DEST.test(expand(src, r.text))) continue;
     if (names.length === 0) unresolved.push(`aws_route.${r.name}: default route whose route_table_id names no route table`);
     for (const n of names) tables.add(n);
@@ -455,7 +458,7 @@ describe('island subnets carry no default route (S21)', () => {
     const agentsRoute = 'route  = local.agents_peering_routes';
     assert.ok(all.includes(agentsRoute), 'fixture anchor present');
     const concatDefault = `${all.replace(agentsRoute, 'route  = concat(local.agents_peering_routes, local.extra)')}\nlocals {\n  extra = [{ cidr_block = "0.0.0.0/0" }]\n}\n`;
-    assert.deepEqual(violations(concatDefault, OPTION_A_EXEMPT), ['agents'], 'second local in concat(...)');
+    assert.deepEqual(violations(concatDefault, OPTION_A_EXEMPT), ['agents', 'aws_route_table.agents: non-literal route destination'], 'second local in concat(...); the concat also forfeits the peering allowance');
     const chained = `${all.replace(agentsRoute, 'route  = local.extra')}\nlocals {\n  extra = local.more\n  more  = [{ cidr_block = "::/0" }]\n}\n`;
     assert.deepEqual(violations(chained, OPTION_A_EXEMPT), ['agents'], 'a local that reads another local');
     const dynamic = all.replace(agentsRoute, 'dynamic "route" {\n    for_each = [1]\n    content {\n      cidr_block = "0.0.0.0/0"\n      gateway_id = "igw-example"\n    }\n  }');
@@ -464,6 +467,15 @@ describe('island subnets carry no default route (S21)', () => {
     assert.deepEqual(violations(opaque, OPTION_A_EXEMPT), ['aws_route_table.agents: route expression var.routes is no local and no literal']);
     const missingLocal = all.replace(agentsRoute, 'route  = local.nowhere');
     assert.deepEqual(violations(missingLocal, OPTION_A_EXEMPT), ['aws_route_table.agents: local.nowhere has no definition']);
+    // R4: the peering allowance is exactly route = local.agents_peering_routes, nothing wider.
+    const igwProbe = all.replace(agentsRoute, 'route  = concat(local.agents_peering_routes, [{ cidr_block = var.x, gateway_id = "igw-1" }])');
+    assert.deepEqual(violations(igwProbe, OPTION_A_EXEMPT), ['aws_route_table.agents: non-literal route destination'], 'concat with an extra non-literal igw entry');
+    const peerProbe = 'resource "aws_route" "p" {\n  route_table_id = aws_route_table.island_service[0].id\n  destination_cidr_block = var.x\n  vpc_peering_connection_id = aws_vpc_peering_connection.island[0].id\n}\n';
+    assert.deepEqual(violations(`${all}\n${peerProbe.replace('var.x', '"0.0.0.0/0"')}`, OPTION_A_EXEMPT), ['island_service'], 'literal /0 over a peering target');
+    assert.deepEqual(violations(`${all}\n${peerProbe}`, OPTION_A_EXEMPT), ['aws_route.p: non-literal route destination'], 'variable destination over a peering target');
+    const commented = all.replace(agentsRoute, '# route = local.agents_peering_routes\n  route  = [{ cidr_block = var.x }]');
+    assert.deepEqual(violations(commented, OPTION_A_EXEMPT), ['aws_route_table.agents: non-literal route destination'], 'a commented-out exact line does not satisfy the rule');
+    assert.deepEqual(violations(all, OPTION_A_EXEMPT), [], 'the exact route = local.agents_peering_routes still passes');
     // R3-2: fail closed on a non-literal destination; literal non-default CIDRs still pass.
     const varDest = 'resource "aws_route" "v" {\n  route_table_id = aws_route_table.island_service[0].id\n  destination_cidr_block = var.x\n  nat_gateway_id = "nat-example"\n}\n';
     assert.deepEqual(violations(`${all}\n${varDest}`, OPTION_A_EXEMPT), ['aws_route.v: non-literal route destination'], 'aws_route with destination_cidr_block = var.x');
