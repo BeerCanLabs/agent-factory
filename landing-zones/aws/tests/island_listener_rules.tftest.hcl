@@ -1,5 +1,5 @@
-# S9: the ALB on the island is internal, in the front-door subnets, with an SG that admits only those subnets.
-# Plan-only, mocked providers, example values only.
+# S13: island listener rules for the ui, auth and api hostnames, the fixed 404 default action for every other host, and
+# certificate coverage of the three hostnames. Plan-only, mocked providers, example values only.
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = {
