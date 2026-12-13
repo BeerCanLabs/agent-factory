@@ -185,7 +185,7 @@ The gatekeeper-egress allowlist follows the enabled features and never adds a ho
 | GitHub | `enable_github_egress` | `api.github.com` |
 | Google sign-in | `signin_egress_providers = ["google"]` | `accounts.google.com`, `oauth2.googleapis.com` |
 
-All are off by default, so the allowlist equals `gatekeeper_egress_routes`. Any other sign-in provider or host is unsupported behind the gatekeeper-egress in island placement (S1): `signin_egress_providers` rejects it, and a new host needs a new catalog entry in `iam.tf` first.
+All are off by default, so the allowlist equals `gatekeeper_egress_routes`. Any other sign-in provider or host is unsupported behind the gatekeeper-egress in island placement (S1): `signin_egress_providers` rejects it, and a new host needs a new catalog entry in `iam.tf` first. Google sign-in in the control plane also calls `openidconnect.googleapis.com`, which no flag allowlists.
 
 ### What the island holds
 
@@ -224,14 +224,15 @@ Island placement is a second shape of existing-VPC mode. The agents, the control
 flowchart LR
   user[Operator clients<br/>ingress_cidrs] --> dns[Operator DNS alias<br/>app.internal.example]
   subgraph opvpc[Existing VPC - vpc-example]
-    dns --> epc[Interface endpoint<br/>one IP per edge subnet and AZ]
+    epc[Interface endpoint<br/>one IP per edge subnet and AZ]
     egs[Option B only: gatekeeper-egress in<br/>operator NAT subnets<br/>existing_egress_subnet_ids]
   end
+  dns --> epc
   epc -->|PrivateLink| svc[Endpoint service]
   subgraph island[Island VPC - island_vpc_cidr]
     svc --> nlb[Internal NLB<br/>TCP 443 passthrough]
     nlb --> alb[Internal ALB<br/>TLS ends here]
-    alb --> cp[Control plane :8088<br/>console, gatekeeper-ingress]
+    alb --> cp[Control plane :8088, console and gatekeeper-ingress]
     cp -->|TCP 8081 only| gke[gatekeeper-egress, option A]
     agents[Agents] --> cp
     vpce[Interface endpoints: ecr.api, ecr.dkr,<br/>logs, ecs, sts, secretsmanager, ec2<br/>S3 and DynamoDB gateway endpoints]
@@ -312,7 +313,8 @@ Third-party hosts the control plane calls and how each is reached:
 |---|---|---|---|
 | `discord.com` | Discord app and messages | `enable_discord_egress = true` | Unsupported for the control plane's own calls |
 | `api.github.com` | GitHub app and API | `enable_github_egress = true` | Unsupported for the control plane's own calls |
-| `accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com` | Google sign-in (the token exchange runs on the server, S1 (c)) | `signin_egress_providers = ["google"]` | Unsupported for the control plane's own calls |
+| `accounts.google.com`, `oauth2.googleapis.com` | Google sign-in (the token exchange runs on the server, S1 (c)) | `signin_egress_providers = ["google"]` | Unsupported for the control plane's own calls |
+| `openidconnect.googleapis.com` | Google sign-in userinfo (`packages/control-plane/src/login.ts`) | None | Unsupported (not in the allowlist catalog) |
 | Any other sign-in provider host | Sign-in | None | Unsupported: `signin_egress_providers` rejects it |
 | `auth.x.ai`, `auth.openai.com` | Keymaster subscription OAuth (defined in `packages/contract/src/system.ts`) | None | Unsupported |
 | `bigquery.googleapis.com`, `iamcredentials.googleapis.com`, `run.googleapis.com` | GCP accountant only (`packages/control-plane/src/gcp/accountant.ts`), wired only when `FACTORY_GCP_PROJECT` is set and no AWS accountant role is set. Not used by the AWS landing zone | None | Unsupported |
