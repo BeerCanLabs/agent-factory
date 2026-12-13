@@ -40,7 +40,10 @@ describe('AWS landing zone private network', () => {
   it('the island tier tables carry an empty inline route list and no aws_route targets them (S6)', () => {
     const net = lz('network.tf');
     for (const t of ['island_front_door', 'island_service']) {
-      assert.match(net.match(new RegExp(`resource "aws_route_table" "${t}" \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '', /route\s*=\s*\[\]/, t);
+      // The front-door table is always empty. The service table is empty or, under option B only, exactly the shared
+      // peering list local.agents_peering_routes (S25); nothing else may be assigned to either.
+      const routeLine = t === 'island_service' ? /\broute\s*=\s*(\[\]|local\.agents_peering_routes)\s*\n/ : /\broute\s*=\s*\[\]\s*\n/;
+      assert.match(net.match(new RegExp(`resource "aws_route_table" "${t}" \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '', routeLine, t);
       for (const f of ['network.tf', 'egress.tf']) {
         for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], new RegExp(`aws_route_table\\.${t}\\b`), `${f} ${t}`);
       }
@@ -483,7 +486,8 @@ describe('island subnets carry no default route (S21)', () => {
     assert.deepEqual(violations(inline, OPTION_A_EXEMPT), ['agents'], 'inline default route on the agents table');
     const viaLocal = all.replace('cidr_block                 = c\n', 'cidr_block                 = "0.0.0.0/0"\n');
     assert.notEqual(viaLocal, all, 'fixture edit applied');
-    assert.deepEqual(violations(viaLocal, OPTION_A_EXEMPT), ['agents'], 'default smuggled into agents_peering_routes');
+    // S25: the island service table shares local.agents_peering_routes, so a default smuggled into it now flags both tables.
+    assert.deepEqual(violations(viaLocal, OPTION_A_EXEMPT).sort(), ['agents', 'island_service'], 'default smuggled into agents_peering_routes');
     // A default aws_route in any other file, or one that names its table through a local, is flagged too.
     const otherFile = 'resource "aws_route" "sneaky" {\n  route_table_id = aws_route_table.island_service[0].id\n  destination_cidr_block = "0.0.0.0/0"\n}\n';
     assert.deepEqual(violations(`${all}\n${otherFile}`, OPTION_A_EXEMPT), ['island_service'], 'aws_route in a file other than network.tf and egress.tf');

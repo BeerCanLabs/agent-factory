@@ -329,8 +329,11 @@ resource "aws_route_table" "island_front_door" {
 resource "aws_route_table" "island_service" {
   count  = var.existing_vpc_service_placement == "island" ? 1 : 0
   vpc_id = aws_vpc.island[0].id
-  route  = []
-  tags   = { Name = "${local.name}-island-service-no-egress" }
+  # Option B (operator_nat): the control plane reaches gatekeeper-egress (8081) in the operator's egress subnets over the
+  # peering, so this table carries the same per-egress-subnet peering routes as the agents table. Empty under option A and
+  # whenever there is no peering (the list is empty). Never 0.0.0.0/0.
+  route = local.agents_peering_routes
+  tags  = { Name = "${local.name}-island-service-no-egress" }
 }
 
 # Only internet gateway on the island, and only under option A. Its one route is on the public egress table.
