@@ -1,0 +1,73 @@
+# Island PrivateLink investigation (E0, issue #1060)
+
+Scope: reading only. Findings (a) to (d) from the island plan, the final endpoint set for E4, and whether the conditional proxy story (S20) is needed. Values are examples only (account `123456789012`, `example.*`, `vpc-example`). Paths are relative to the repository root.
+
+## (a) Outbound HTTPS proxy support
+
+**No.** The control plane has no proxy support.
+
+- No `HTTPS_PROXY`, `ProxyAgent`, `NodeHttpHandler` or dispatcher setting exists under `packages/control-plane/src`.
+- Third-party calls use the global `fetch`: `workload-identity.ts:314` (`defaultStsTransport`), `github-app-install.ts:130-233`, `github-app-setup.ts:127,283`, `discord-app-setup.ts:88`, `dm-surfaces.ts:125-154`, `skill-builder.ts:787`.
+- Sign-in calls go through `fetcher(state)` (`login.ts:423`), which is `state.oauthFetch ?? fetch`. `login.ts:436,450,662,669`.
+- AWS SDK clients are built with only region and credentials, so they use the SDK default handler with no proxy: `aws/accountant.ts:45,87,159`, `aws/s3-reader.ts:24`, `aws/data-export.ts:136`, `aws/skill-checker.ts:15`, `aws/sdk-cli.ts:100-102`, `packages/secrets-bind/src/index.ts:242,262`.
+- Calls to the gatekeeper-egress (`app.ts:3555,5763,5858`, `ingress-hooks.ts:51`, `progress-routes.ts:114`) are plain `fetch` to an internal base URL. They are internal calls, not proxy use.
+
+Smallest change (S20, default off): a config-gated undici `ProxyAgent` installed as the global fetch dispatcher, plus the same proxy URL given to the SDK clients through a request handler. Off by default, so today's behaviour is unchanged. Do not proxy the internal gatekeeper URLs (a no-proxy list). The AWS SDK clients would only need it for any endpoint not served privately.
+
+**S20 is needed** if the island control plane must reach third-party hosts (sign-in provider, GitHub, Discord) through gatekeeper-egress as plan E4 requires.
+
+## (b) AWS endpoints the control plane calls
+
+Per client in code (feature-gated unless noted):
+
+| Service | Where | Notes |
+| --- | --- | --- |
+| sts | `aws/accountant.ts:27,45`; `workload-identity.ts:26,314` | AssumeRole for cost and compute reads; plus a presigned GetCallerIdentity request that the server fetches from the regional or global `sts` host (checked by `STS_HOST`, `workload-identity.ts:26`) |
+| ecs | `aws/accountant.ts:26,159` | ListTasks and DescribeTasks for compute cost |
+| ce (Cost Explorer) | `aws/accountant.ts:13,87` | Fixed to `us-east-1`; no interface endpoint is in the plan |
+| s3 | `aws/s3-reader.ts:9,24`, `aws/data-export.ts:8,136`, `aws/sdk-cli.ts:25,100` | Gateway endpoint (planned) |
+| sqs, events | `aws/sdk-cli.ts:26-27,101-102` | Used by the SDK CLI helper; not in the plan set |
+| codebuild | `aws/skill-checker.ts:1,15` | Skill checking feature; not in the plan set |
+| secretsmanager | `packages/secrets-bind/src/index.ts:6-10,313,601` | Via `@beercanlabs/factory-secrets-bind` (workspace package `packages/secrets-bind`), enabled by `FACTORY_SECRETS_AWS_PREFIX` |
+
+Bedrock is not called by the control plane directly; model listing goes to the gatekeeper-egress (`app.ts:3488,5836`). DynamoDB: no client found in control-plane code.
+
+### Final endpoint set (E4 upper bound: ecr.api, ecr.dkr, logs, ecs, sts, secretsmanager, monitoring, ssm)
+
+| Endpoint | Decision | Reason |
+| --- | --- | --- |
+| ecr.api | keep | ECS itself needs it for image pulls; control-plane code does not call it |
+| ecr.dkr | keep | Same |
+| logs | keep | ECS itself delivers task logs; control-plane code does not call it |
+| ecs | keep | `accountant.ts:159` |
+| sts | keep | `accountant.ts:45` and the STS exchange host |
+| secretsmanager | keep | `secrets-bind/src/index.ts:313` |
+| monitoring | drop | No CloudWatch metrics client or `PutMetricData` found in control-plane code; no evidence of need |
+| ssm | drop | No SSM client or parameter read found; no evidence of need (an ECS exec feature would justify adding it) |
+
+Not in the plan set and flagged for E4 to justify or drop: `ce`, `sqs`, `events`, `codebuild`. Today the existing-VPC set is `ecr.api`, `ecr.dkr`, `logs` plus `secretsmanager` when an agent declares secrets (`landing-zones/aws/network.tf:459-464`); the full historical set at line 460 is default mode only. The island set therefore adds `ecs` and `sts` and keeps six of the eight.
+
+## (c) Where sign-in token exchange runs
+
+**On the server.** `login.ts:660-662` builds a `grant_type=authorization_code` form with the PKCE `code_verifier` (and `client_secret` when configured) and POSTs it from the control plane to the IdP token endpoint. `login.ts:669` then fetches the userinfo. The browser only carries the redirect. `mcp-oauth.ts:2168-2182` also handles RFC 8693 token exchange for workload identity, using `defaultStsTransport` (`workload-identity.ts:311`). So the control plane needs an outbound route to the IdP token and userinfo hosts, which is why a proxy or gatekeeper route is required.
+
+## (d) NLB targeting the ALB and its health check
+
+Present today (`landing-zones/aws/alb.tf`): an application load balancer `aws_lb.factory` (line 2-5), target groups of `target_type = "ip"` with matcher `200` (lines 48-59, 73-76, 163-169), a 443 listener whose default action is the fixed 404 `not found` when `unmatched_host_action = "not_found"` (lines 88-99), and a port 80 listener redirecting with `HTTP_301` (lines 146-155). There is no NLB or endpoint service in the repository yet.
+
+Planned (plan.md, E3), recorded here as the E0(d) answer:
+
+- An NLB target group of target type `alb` registers the ALB as the target (supported for an internal NLB in front of an ALB). TLS is TCP passthrough; the ALB terminates it.
+- The NLB health check is **HTTP on port 80** with matcher **200-399**, because the port 80 listener answers 301.
+- A **443 probe without a valid Host header gets the fixed 404** and so would be unhealthy. It must not be used as the health check.
+- `preserve_client_ip = false` is set explicitly. The ALB security group admits the NLB subnets on 443 and 80.
+- Open point: the matcher and 404 behaviour are as documented by the platform; nothing was probed live. Confirm in the first apply (manual `curl` with each Host header).
+
+## Summary
+
+| Question | Answer |
+| --- | --- |
+| Proxy support | No; S20 needed |
+| Endpoint set | ecr.api, ecr.dkr, logs, ecs, sts, secretsmanager; drop monitoring, ssm |
+| Sign-in exchange on server | Yes |
+| NLB to ALB | target type `alb`, HTTP 80 check, matcher 200-399, 443 without Host gets fixed 404 |
