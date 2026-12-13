@@ -259,7 +259,8 @@ resource "aws_lb_target_group" "island_nlb_alb" {
   name               = "${local.name}-nlb-alb"
   port               = 443
   protocol           = "TCP"
-  vpc_id             = local.edge_vpc_id
+  # The ALB and NLB sit in the island VPC; an alb-type target group must be in the ALB's VPC.
+  vpc_id             = aws_vpc.island[0].id
   target_type        = "alb"
   preserve_client_ip = "false"
 }

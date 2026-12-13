@@ -109,6 +109,12 @@ override_resource {
   }
 }
 
+override_resource {
+  target          = aws_lb.factory
+  override_during = plan
+  values          = { arn = "arn:aws:elasticloadbalancing:us-example-1:123456789012:loadbalancer/app/factory/example" }
+}
+
 run "existing_placement_has_no_nlb" {
   command = plan
 
@@ -167,5 +173,13 @@ run "island_nlb_targets_alb_on_443_without_client_ip" {
   assert {
     condition     = aws_lb_target_group_attachment.island_nlb_alb[0].port == 443
     error_message = "island: the ALB is registered on 443"
+  }
+  assert {
+    condition     = aws_lb_target_group_attachment.island_nlb_alb[0].target_id == "arn:aws:elasticloadbalancing:us-example-1:123456789012:loadbalancer/app/factory/example"
+    error_message = "island: the registered target is the ALB"
+  }
+  assert {
+    condition     = aws_lb_target_group.island_nlb_alb[0].vpc_id == "vpc-island0"
+    error_message = "island: the NLB target group is in the island VPC, with the ALB"
   }
 }
