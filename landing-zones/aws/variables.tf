@@ -733,7 +733,7 @@ variable "island_egress" {
   default     = null
   description = "Island placement only: how the island reaches the internet. own_nat: a NAT gateway in the island VPC. operator_nat: the operator's existing NAT, reached over the peering. Required when existing_vpc_service_placement is island; null otherwise."
   validation {
-    condition     = var.island_egress == null || contains(["own_nat", "operator_nat"], coalesce(var.island_egress, "own_nat"))
+    condition     = var.island_egress == null ? true : contains(["own_nat", "operator_nat"], var.island_egress)
     error_message = "island_egress must be own_nat or operator_nat."
   }
   validation {

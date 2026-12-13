@@ -97,6 +97,23 @@ run "island_egress_unknown_value_rejected" {
   expect_failures = [var.island_egress]
 }
 
+run "island_egress_empty_string_rejected" {
+  command = plan
+
+  variables {
+    existing_vpc_service_placement   = "island"
+    island_egress                    = ""
+    egress_mode                      = "nat"
+    existing_vpc_id                  = "vpc-0example"
+    existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
+    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
+    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    island_vpc_cidr                  = "10.99.0.0/16"
+  }
+
+  expect_failures = [var.island_egress]
+}
+
 # AC2: island placement without existing_vpc_id fails.
 run "island_without_existing_vpc_rejected" {
   command = plan
@@ -153,17 +170,24 @@ run "island_with_open_ingress_rejected" {
 run "island_without_island_vpc_cidr_rejected" {
   command = plan
 
-  # Without island_vpc_cidr the existing-VPC resources cannot plan, so existing_vpc_id stays unset: the validation still fires.
+  # Everything else is valid; only island_vpc_cidr is omitted. aws_route.service_to_island takes island_vpc_cidr as its
+  # destination, so a null CIDR with a route table fails the provider schema check before the test can assert on it. The
+  # route table list is therefore empty, which trips only its own length rule (also expected).
   variables {
-    existing_vpc_service_placement = "island"
-    island_egress                  = "own_nat"
-    egress_mode                    = "nat"
+    existing_vpc_service_placement   = "island"
+    island_egress                    = "own_nat"
+    egress_mode                      = "nat"
+    existing_vpc_id                  = "vpc-0example"
+    existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
+    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
+    existing_service_route_table_ids = []
   }
 
-  expect_failures = [var.existing_vpc_service_placement]
+  expect_failures = [var.existing_vpc_service_placement, var.existing_service_route_table_ids]
 }
 
-# Island placement requires egress_mode = nat.
+# Island placement requires egress_mode = nat. existing_vpc_id is left unset: with it set, its own egress_mode = nat rule
+# fails first and Terraform skips the placement validations that depend on it, so that rule could not be asserted.
 run "island_with_dual_homed_rejected" {
   command = plan
 
