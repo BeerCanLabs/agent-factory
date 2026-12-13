@@ -1,0 +1,66 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { getGlobalDispatcher, fetch as undiciFetch } from 'undici';
+import { OUTBOUND_PROXY_ENV, createOutboundProxyDispatcher, installOutboundProxy, parseOutboundProxy } from './outbound-proxy.js';
+
+const EXAMPLE = 'http://proxy.example.internal:8081';
+
+test('flag unset: no proxy, nothing installed, global dispatcher unchanged', () => {
+  const before = getGlobalDispatcher();
+  assert.equal(parseOutboundProxy({}), undefined);
+  assert.equal(parseOutboundProxy({ [OUTBOUND_PROXY_ENV]: '   ' }), undefined);
+  const lines: string[] = [];
+  assert.equal(installOutboundProxy({}, (l) => lines.push(l)), undefined);
+  assert.equal(getGlobalDispatcher(), before);
+  assert.deepEqual(lines, []);
+});
+
+test('flag set to the example proxy URL parses', () => {
+  const url = parseOutboundProxy({ [OUTBOUND_PROXY_ENV]: EXAMPLE });
+  assert.equal(url?.host, 'proxy.example.internal:8081');
+});
+
+test('flag malformed: a clear error that never echoes the value', () => {
+  for (const bad of ['not a url', 'ftp://proxy.example.internal:8081', 'http://', 'http://user:s3cret@proxy.example.internal:8081/path', 'socks5://u:s3cret@proxy.example.internal:1080']) {
+    assert.throws(
+      () => parseOutboundProxy({ [OUTBOUND_PROXY_ENV]: bad }),
+      (err: Error) => err.name === 'OutboundProxyConfigError' && err.message.includes(OUTBOUND_PROXY_ENV) && !err.message.includes('s3cret') && !err.message.includes('user:'),
+      bad,
+    );
+  }
+  assert.throws(() => installOutboundProxy({ [OUTBOUND_PROXY_ENV]: 'nonsense' }), /FACTORY_OUTBOUND_HTTPS_PROXY is invalid/);
+});
+
+test('flag set: an https call goes via the proxy (CONNECT), plain http stays direct; no credentials are logged', async () => {
+  const connects: string[] = [];
+  const proxy = net.createServer((sock) => {
+    sock.once('data', (buf) => {
+      connects.push(buf.toString().split('\r\n')[0]);
+      sock.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n');
+    });
+  });
+  const direct = http.createServer((_req, res) => res.end('direct-ok'));
+  await Promise.all([new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r)), new Promise<void>((r) => direct.listen(0, '127.0.0.1', r))]);
+  const proxyPort = (proxy.address() as AddressInfo).port;
+  const directPort = (direct.address() as AddressInfo).port;
+  const logged: string[] = [];
+  try {
+    const url = parseOutboundProxy({ [OUTBOUND_PROXY_ENV]: `http://user:s3cret@127.0.0.1:${proxyPort}` });
+    assert.ok(url);
+    const dispatcher = createOutboundProxyDispatcher(url);
+    logged.push(JSON.stringify(installOutboundProxy({ [OUTBOUND_PROXY_ENV]: `http://user:s3cret@127.0.0.1:${proxyPort}` }, (l) => logged.push(l))?.host));
+    await assert.rejects(undiciFetch('https://third-party.example/v1/thing', { dispatcher }));
+    assert.deepEqual(connects, ['CONNECT third-party.example:443 HTTP/1.1']);
+    const res = await undiciFetch(`http://127.0.0.1:${directPort}/`, { dispatcher });
+    assert.equal(await res.text(), 'direct-ok');
+    assert.equal(connects.length, 1);
+    assert.ok(!logged.join('\n').includes('s3cret'));
+    await dispatcher.close();
+  } finally {
+    proxy.close();
+    direct.close();
+  }
+});
