@@ -85,6 +85,11 @@ override_resource {
 }
 
 override_resource {
+  target          = aws_security_group.agents
+  override_during = plan
+  values          = { id = "sg-agents0" }
+}
+override_resource {
   target          = aws_subnet.island_service[0]
   override_during = plan
   values          = { id = "subnet-svc0", cidr_block = "10.99.0.0/24" }
@@ -142,7 +147,11 @@ run "option_a_services_on_island" {
     error_message = "the service security groups are in the island VPC"
   }
   assert {
-    condition     = aws_vpc_security_group_ingress_rule.rules["gw_from_cp"].from_port == 8081 && aws_vpc_security_group_ingress_rule.rules["gw_from_ag"].cidr_ipv4 == "10.99.0.0/16"
-    error_message = "8081 into gatekeeper-egress is open to the control plane (group reference) and the agents (island CIDR)"
+    condition     = local.agents_same_vpc_as_services && local.service_subnet_cidrs == tolist(["10.99.0.0/24", "10.99.1.0/24"])
+    error_message = "option A: the agents SG reaches services by group reference and gains no egress-task CIDR"
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.rules["gw_from_cp"].from_port == 8081 && local.ingress["gw_from_ag"][2] == "sg-agents0" && local.ingress["cp_from_ag"][2] == "sg-agents0"
+    error_message = "8081 into gatekeeper-egress is limited by security group reference to the control plane and the agents"
   }
 }

@@ -38,6 +38,10 @@ locals {
   service_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].cidr_block : data.aws_vpc.existing[0].cidr_block
   agents_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
 
+  # Agents and services share one VPC (default mode and island placement), so security groups can reference each other.
+  # Placement existing puts them across the peering, where a group reference cannot resolve and CIDRs are used.
+  agents_same_vpc_as_services = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island"
+
   edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
   service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_vpc_service_placement == "island" ? local.island_service_subnet_ids : var.existing_service_subnet_ids
   agents_subnet_ids  = aws_subnet.agents[*].id
@@ -45,9 +49,8 @@ locals {
   egress_subnet_ids = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? var.existing_egress_subnet_ids : []
 
   edge_subnet_cidrs    = var.existing_vpc_id == null ? aws_subnet.edge[*].cidr_block : data.aws_subnet.existing_edge[*].cidr_block
-  # Island placement: the island service subnets, plus the option A egress-task subnets that host gatekeeper-egress, so the
-  # agents' existing 8088/8081 egress CIDRs (unchanged) reach both tiers.
-  service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : var.existing_vpc_service_placement == "island" ? concat(local.island_service_subnet_cidrs, local.island_egress_task_subnet_cidrs) : data.aws_subnet.existing_service[*].cidr_block
+  # Island placement: the island service subnets.
+  service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : var.existing_vpc_service_placement == "island" ? local.island_service_subnet_cidrs : data.aws_subnet.existing_service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
 
   # Every CIDR of the VPC holding the service tier (primary and secondary associations in existing-VPC mode).
@@ -302,13 +305,12 @@ resource "aws_subnet" "island_egress_task" {
 
 # Island tier handles: the only place the island subnets are referenced; every other file and resource reads these locals.
 locals {
-  island_front_door_subnet_ids    = aws_subnet.island_front_door[*].id
-  island_front_door_subnet_cidrs  = aws_subnet.island_front_door[*].cidr_block
-  island_service_subnet_ids       = aws_subnet.island_service[*].id
-  island_service_subnet_cidrs     = aws_subnet.island_service[*].cidr_block
-  island_public_subnet_ids        = aws_subnet.island_public[*].id
-  island_egress_task_subnet_ids   = aws_subnet.island_egress_task[*].id
-  island_egress_task_subnet_cidrs = aws_subnet.island_egress_task[*].cidr_block
+  island_front_door_subnet_ids   = aws_subnet.island_front_door[*].id
+  island_front_door_subnet_cidrs = aws_subnet.island_front_door[*].cidr_block
+  island_service_subnet_ids      = aws_subnet.island_service[*].id
+  island_service_subnet_cidrs    = aws_subnet.island_service[*].cidr_block
+  island_public_subnet_ids       = aws_subnet.island_public[*].id
+  island_egress_task_subnet_ids  = aws_subnet.island_egress_task[*].id
 
   # gatekeeper-egress runs in the egress-task subnets under option A (the only island tier with a NAT route); every other
   # mode and placement keeps it in the service tier.
@@ -414,17 +416,17 @@ resource "aws_security_group" "agents" {
     protocol        = "tcp"
     from_port       = 8088
     to_port         = 8088
-    security_groups = var.existing_vpc_id == null ? [aws_security_group.control_plane.id] : []
-    # Existing-VPC mode: the control plane is across the peering, where a group reference cannot resolve; use the service subnets.
-    cidr_blocks = var.existing_vpc_id == null ? [] : local.service_subnet_cidrs
+    security_groups = local.agents_same_vpc_as_services ? [aws_security_group.control_plane.id] : []
+    # Placement existing: the control plane is across the peering, where a group reference cannot resolve; use the service subnets.
+    cidr_blocks = local.agents_same_vpc_as_services ? [] : local.service_subnet_cidrs
     description = ""
   }
   egress {
     protocol        = "tcp"
     from_port       = 8081
     to_port         = 8081
-    security_groups = var.existing_vpc_id == null ? [aws_security_group.gatekeeper_egress.id] : []
-    cidr_blocks     = var.existing_vpc_id == null ? [] : local.service_subnet_cidrs
+    security_groups = local.agents_same_vpc_as_services ? [aws_security_group.gatekeeper_egress.id] : []
+    cidr_blocks     = local.agents_same_vpc_as_services ? [] : local.service_subnet_cidrs
     description     = ""
   }
   # One block for both 443 destinations (the interface endpoints and S3 through the gateway endpoint), because
@@ -483,10 +485,10 @@ locals {
     garrison_from_cp  = [aws_security_group.control_plane.id, 3000, aws_security_group.control_plane.id, "Garrison from console"]
     console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
     cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
-    cp_from_ag        = [aws_security_group.control_plane.id, 8088, var.existing_vpc_id == null ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
+    cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
     cp_from_gw        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_egress.id, "gatekeeper-egress run context + ledger"]
     cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "gatekeeper-ingress wake/handoff"]
-    gw_from_ag        = [aws_security_group.gatekeeper_egress.id, 8081, var.existing_vpc_id == null ? aws_security_group.agents.id : "agents_vpc", "agent egress"]
+    gw_from_ag        = [aws_security_group.gatekeeper_egress.id, 8081, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "agent egress"]
     gw_from_cp        = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.control_plane.id, "control plane model discovery"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]

@@ -151,7 +151,7 @@ describe('AWS landing zone private network', () => {
 describe('agent launch wiring (S12 AC2): the control plane launches agents in the agents tier, with no public IP', () => {
   it('ecs.tf pins FACTORY_ECS_SUBNETS, FACTORY_ECS_SECURITY_GROUPS and FACTORY_ECS_ASSIGN_PUBLIC_IP to the agents tier values', () => {
     const ecs = lz('ecs.tf');
-    assert.match(ecs, /\{ name = "FACTORY_ECS_SUBNETS", value = join\(",", local\.(?:agents_subnet_ids|island_agents_subnet_ids)\) \}/);
+    assert.match(ecs, /\{ name = "FACTORY_ECS_SUBNETS", value = join\(",", local\.agents_subnet_ids\) \}/);
     assert.match(ecs, /\{ name = "FACTORY_ECS_SECURITY_GROUPS", value = aws_security_group\.agents\.id \}/);
     assert.match(ecs, /\{ name = "FACTORY_ECS_ASSIGN_PUBLIC_IP", value = "false" \}/);
     assert.equal((ecs.match(/name = "FACTORY_ECS_ASSIGN_PUBLIC_IP"/g) || []).length, 1);
@@ -352,7 +352,7 @@ describe('ECS services on the island (S11): service subnets by placement, gateke
   it('service_subnet_ids and service_subnet_cidrs select the island service tier under placement island', () => {
     const net = lz('network.tf');
     assert.match(net, /service_subnet_ids\s*=[^\n]*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_ids :/);
-    assert.match(net, /service_subnet_cidrs\s*=[^\n]*var\.existing_vpc_service_placement == "island" \? concat\(local\.island_service_subnet_cidrs, local\.island_egress_task_subnet_cidrs\) :/);
+    assert.match(net, /service_subnet_cidrs\s*=[^\n]*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_cidrs :/);
     assert.match(net, /gatekeeper_egress_subnet_ids\s*=\s*local\.island_own_nat \? local\.island_egress_task_subnet_ids : local\.service_subnet_ids/);
   });
   it('only the gatekeeper-egress service reads the egress-task handle; every other service reads the service subnets', () => {
