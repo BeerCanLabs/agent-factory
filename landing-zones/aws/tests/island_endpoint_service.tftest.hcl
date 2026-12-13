@@ -127,6 +127,12 @@ override_resource {
 }
 
 override_resource {
+  target          = aws_security_group.island_consumer_endpoint[0]
+  override_during = plan
+  values          = { id = "sg-example-island-consumer" }
+}
+
+override_resource {
   target          = aws_vpc_endpoint.island_consumer[0]
   override_during = plan
   values          = { dns_entry = [{ dns_name = "vpce-0example-a.vpce-svc-0example.us-example-1.vpce.example.com", hosted_zone_id = "Z0EXAMPLE" }, { dns_name = "vpce-0example-b.vpce-svc-0example.us-example-1.vpce.example.com", hosted_zone_id = "Z0EXAMPLE" }] }
@@ -198,6 +204,14 @@ run "island_consumer_endpoint_in_edge_subnets_with_scoped_sg" {
   assert {
     condition     = toset(keys(aws_vpc_security_group_ingress_rule.island_consumer_endpoint_https)) == toset(var.ingress_cidrs)
     error_message = "island: one 443 ingress rule per ingress_cidrs entry, nothing else"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.island_consumer[0].security_group_ids == toset(["sg-example-island-consumer"])
+    error_message = "island: the endpoint uses exactly the island consumer endpoint SG"
+  }
+  assert {
+    condition     = alltrue([for k, r in aws_vpc_security_group_ingress_rule.island_consumer_endpoint_https : r.cidr_ipv4 == k])
+    error_message = "island: each endpoint SG rule admits the CIDR it is keyed by"
   }
   assert {
     condition     = alltrue([for r in aws_vpc_security_group_ingress_rule.island_consumer_endpoint_https : r.from_port == 443 && r.to_port == 443 && r.ip_protocol == "tcp"])
