@@ -127,6 +127,28 @@ variable "gatekeeper_egress_routes" {
 }
 
 
+variable "enable_discord_egress" {
+  description = "Add the Discord route (discord.com) to the gatekeeper-egress allowlist. Off by default; the allowlist adds no host for a disabled feature."
+  type        = bool
+  default     = false
+}
+
+variable "enable_github_egress" {
+  description = "Add the GitHub route (api.github.com) to the gatekeeper-egress allowlist. Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "signin_egress_providers" {
+  description = "Sign-in providers whose hosts the gatekeeper-egress may reach. Only google is supported (accounts.google.com, oauth2.googleapis.com); any other provider is unsupported behind the gatekeeper-egress in island placement. Empty by default."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for p in var.signin_egress_providers : contains(["google"], p)])
+    error_message = "signin_egress_providers supports only: google."
+  }
+}
+
 variable "gatekeeper_egress_prices" {
   description = "JSON object of model -> USD per million tokens. Unpriced models are refused."
   type        = string
