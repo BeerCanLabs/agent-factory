@@ -591,10 +591,31 @@ locals {
   # bedrock-runtime, sts) is not created in the island by this story.
   interface_endpoint_services = var.existing_vpc_id == null ? [
     "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
-    ] : concat(
+    ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(
     ["ecr.api", "ecr.dkr", "logs"],
     anytrue([for a in var.agents : length(a.secrets) > 0]) ? ["secretsmanager"] : [],
   )
+
+  # Island placement (S17): the E0-final set from docs/island-privatelink-investigation.md. secretsmanager is
+  # unconditional (the control plane needs it); ec2 is added for property-manager; monitoring and ssm are dropped.
+  # iam goes through egress and codebuild is not decided there, so neither is an endpoint here.
+  island_interface_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "ecs", "sts", "secretsmanager", "ec2"]
+
+  # The endpoints serve the island agent subnets, plus the island service subnets under island placement.
+  interface_endpoint_subnet_ids = var.existing_vpc_service_placement == "island" ? distinct(concat(local.island_service_subnet_ids, local.agents_subnet_ids)) : local.agents_subnet_ids
+}
+
+# Island placement only: the endpoints SG also admits 443 from each island service subnet (the agents tier CIDR rule
+# above already covers the island VPC; this names the service tier explicitly, using the same cidrsubnet as
+# aws_subnet.island_service so no managed subnet is referenced here).
+resource "aws_vpc_security_group_ingress_rule" "ep_from_island_service" {
+  count             = var.existing_vpc_service_placement == "island" ? var.az_count : 0
+  security_group_id = aws_security_group.endpoints.id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = cidrsubnet(var.island_vpc_cidr, 8, count.index)
+  description       = "AWS APIs via endpoints (island service subnet ${count.index})"
 }
 
 resource "aws_vpc_endpoint" "interface" {
@@ -602,7 +623,7 @@ resource "aws_vpc_endpoint" "interface" {
   vpc_id              = local.agents_vpc_id
   service_name        = "com.amazonaws.${var.aws_region}.${each.key}"
   vpc_endpoint_type   = "Interface"
-  subnet_ids          = local.agents_subnet_ids
+  subnet_ids          = local.interface_endpoint_subnet_ids
   security_group_ids  = [aws_security_group.endpoints.id]
   private_dns_enabled = true
   policy              = data.aws_iam_policy_document.endpoint_same_account.json
