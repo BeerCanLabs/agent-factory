@@ -60,7 +60,7 @@ describe('AWS landing zone private network', () => {
   });
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
     const alb = lz('alb.tf');
-    assert.match(alb, /subnets\s*=\s*(?:aws_subnet\.edge\[\*\]\.id|local\.edge_subnet_ids)\b/);
+    assert.match(alb, /subnets\s*=\s*(?:aws_subnet\.edge\[\*\]\.id|(?:var\.existing_vpc_service_placement == "island" \? local\.island_front_door_subnet_ids : )?local\.edge_subnet_ids)\b/);
     assert.match(alb, /resource "aws_lb_listener" "https" \{[\s\S]*?dynamic "default_action" \{\s*for_each = var\.unmatched_host_action == "not_found"[\s\S]*?type = "fixed-response"[\s\S]*?status_code\s*=\s*"404"/);
     assert.match(lz('variables.tf'), /variable "unmatched_host_action" \{[\s\S]*?default\s*=\s*"not_found"/);
     assert.doesNotMatch(alb, /dalesackrider|beercanlabs\.com/, 'no deployment hostnames in the module');
@@ -109,7 +109,7 @@ describe('AWS landing zone private network', () => {
     }
     assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
     assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
-    assert.match(lz('alb.tf'), /subnets\s*=\s*(?:aws_subnet\.edge\[\*\]\.id|local\.edge_subnet_ids)\b/);
+    assert.match(lz('alb.tf'), /subnets\s*=\s*(?:aws_subnet\.edge\[\*\]\.id|(?:var\.existing_vpc_service_placement == "island" \? local\.island_front_door_subnet_ids : )?local\.edge_subnet_ids)\b/);
     assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*(?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids|local\.interface_endpoint_subnet_ids)\b/);
     assert.match(net, /interface_endpoint_subnet_ids\s*=\s*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_ids : local\.agents_subnet_ids/);
     assert.match(lz('ecs.tf'), /FACTORY_ECS_SUBNETS", value = join\(",", (?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids)\)/);
