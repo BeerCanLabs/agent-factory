@@ -183,3 +183,52 @@ run "island_nlb_targets_alb_on_443_without_client_ip" {
     error_message = "island: the NLB target group is in the island VPC, with the ALB"
   }
 }
+
+# S15: the NLB health check is HTTP on port 80 with matcher 200-399 (docs/island-privatelink-investigation.md, E0(d)), never 443.
+run "island_nlb_health_check_is_http_80_200_399" {
+  command = plan
+
+  variables {
+    existing_vpc_service_placement   = "island"
+    island_egress                    = "own_nat"
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+  }
+
+  assert {
+    condition     = aws_lb_target_group.island_nlb_alb[0].health_check[0].protocol == "HTTP"
+    error_message = "island: the NLB health check protocol is HTTP"
+  }
+  assert {
+    condition     = aws_lb_target_group.island_nlb_alb[0].health_check[0].port == "80"
+    error_message = "island: the NLB health check port is 80, not 443"
+  }
+  assert {
+    condition     = aws_lb_target_group.island_nlb_alb[0].health_check[0].matcher == "200-399"
+    error_message = "island: the NLB health check matcher is 200-399"
+  }
+}
+
+run "island_alb_port_80_is_open_to_front_door_subnets_only" {
+  command = plan
+
+  variables {
+    existing_vpc_service_placement   = "island"
+    island_egress                    = "own_nat"
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.alb_from_proxy) == 0 && length(aws_vpc_security_group_ingress_rule.alb_from_proxy_v6) == 0
+    error_message = "island: no ALB ingress rule from the client CIDRs or the internet"
+  }
+  assert {
+    condition     = alltrue([for k, r in aws_vpc_security_group_ingress_rule.alb_from_island_front_door : r.from_port == 443 || r.from_port == 80])
+    error_message = "island: the ALB admits only 443 and 80, from the front-door subnets"
+  }
+  assert {
+    condition     = length([for k, r in aws_vpc_security_group_ingress_rule.alb_from_island_front_door : r if r.from_port == 80]) == length(local.island_front_door_subnet_cidrs)
+    error_message = "island: one port 80 rule per front-door subnet"
+  }
+}
