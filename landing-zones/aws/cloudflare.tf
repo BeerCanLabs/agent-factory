@@ -32,7 +32,8 @@ data "cloudflare_zone" "factory" {
 }
 
 locals {
-  cloudflare_enabled      = var.cloudflare_zone_id != ""
+  # Island placement is never fronted by Cloudflare (ingress_mode must be cidrs there), so no edge resource is planned.
+  cloudflare_enabled      = var.cloudflare_zone_id != "" && var.existing_vpc_service_placement != "island"
   cloudflare_account_id   = var.cloudflare_account_id != "" ? var.cloudflare_account_id : (local.cloudflare_enabled ? data.cloudflare_zone.factory[0].account.id : "")
   cloudflare_derived_host = lower(try(regex("^https://([A-Za-z0-9.-]+)(?::[0-9]+)?(?:/.*)?$", var.factory_public_base_url)[0], ""))
   cloudflare_host         = var.cloudflare_hostname != "" ? lower(var.cloudflare_hostname) : local.cloudflare_derived_host
