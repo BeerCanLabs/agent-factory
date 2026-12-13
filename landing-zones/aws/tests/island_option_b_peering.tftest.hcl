@@ -133,7 +133,7 @@ run "option_b_return_routes_on_egress_tables" {
   }
 }
 
-# AC2: an egress table with an { cidr_block = "0.0.0.0/0", gateway_id = "igw-0example", nat_gateway_id = "", transit_gateway_id = "", vpc_endpoint_id = "", network_interface_id = "", vpc_peering_connection_id = "", egress_only_gateway_id = "", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", ipv6_cidr_block = "", local_gateway_id = "", instance_id = "" } default route fails the precondition.
+# AC2: an egress table with an IGW default route fails the precondition.
 run "egress_table_with_igw_default_route_fails" {
   command = plan
 
@@ -168,7 +168,7 @@ run "option_a_has_no_peering_routes" {
   }
 
   assert {
-    condition     = length(aws_route_table.agents.route) == 0 && length(aws_route.island_egress_return) == 0 && length(terraform_data.island_egress_route_check) == 0
+    condition     = length(aws_vpc_peering_connection.island) == 0 && length(aws_route_table.agents.route) == 0 && length(aws_route.island_egress_return) == 0 && length(terraform_data.island_egress_route_check) == 0
     error_message = "option A plans no egress peering routes, return routes or egress precondition"
   }
 }

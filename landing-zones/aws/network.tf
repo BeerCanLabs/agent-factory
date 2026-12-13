@@ -58,7 +58,8 @@ locals {
 }
 
 # Island VPC (existing-VPC mode only): holds the agents. No IGW, NAT or TGW is ever attached to it; its only way out is
-# the peering connection below, to the existing VPC's service subnets.
+# the peering connection below, to the existing VPC's service subnets (or, with island egress option B, the operator's egress
+# subnets). Island placement with own_nat (option A) has no peering at all.
 resource "aws_vpc" "island" {
   count                = var.existing_vpc_id == null ? 0 : 1
   cidr_block           = var.island_vpc_cidr
@@ -70,7 +71,7 @@ resource "aws_vpc" "island" {
 # Same account and region, so the request is accepted in place. No peering DNS options: agents resolve the factory's
 # private names through the hosted-zone association, not through peering DNS resolution.
 resource "aws_vpc_peering_connection" "island" {
-  count       = var.existing_vpc_id == null ? 0 : 1
+  count       = var.existing_vpc_id == null || (var.existing_vpc_service_placement == "island" && var.island_egress == "own_nat") ? 0 : 1
   vpc_id      = aws_vpc.island[0].id
   peer_vpc_id = var.existing_vpc_id
   auto_accept = true
