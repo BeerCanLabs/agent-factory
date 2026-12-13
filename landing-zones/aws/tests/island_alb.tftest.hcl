@@ -107,6 +107,10 @@ run "existing_placement_alb_is_baseline" {
     condition     = length(aws_vpc_security_group_ingress_rule.alb_from_proxy) == 2 && length(aws_vpc_security_group_ingress_rule.alb_from_island_front_door) == 0
     error_message = "placement existing: the ingress_cidrs rules (443 and 80) are unchanged and no island rule exists"
   }
+  assert {
+    condition     = aws_security_group.alb.vpc_id == "vpc-0example"
+    error_message = "placement existing: the ALB SG stays in the existing VPC"
+  }
 }
 
 run "island_alb_internal_in_front_door_subnets" {
@@ -122,6 +126,10 @@ run "island_alb_internal_in_front_door_subnets" {
   assert {
     condition     = aws_lb.factory.internal == true
     error_message = "island: the ALB is internal"
+  }
+  assert {
+    condition     = aws_security_group.alb.vpc_id == "vpc-island0"
+    error_message = "island: the ALB SG is in the island VPC"
   }
   assert {
     condition     = toset(aws_lb.factory.subnets) == toset(["subnet-fd0", "subnet-fd1"])

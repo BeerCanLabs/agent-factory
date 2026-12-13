@@ -373,8 +373,9 @@ resource "aws_route_table_association" "island_service" {
 # ---- security groups -----------------------------------------------------------------------
 
 resource "aws_security_group" "alb" {
-  name   = "${local.name}-alb"
-  vpc_id = local.edge_vpc_id
+  name = "${local.name}-alb"
+  # Island placement: the ALB sits in the island front-door subnets, so its SG is in the island VPC.
+  vpc_id = var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].id : local.edge_vpc_id
 }
 
 resource "aws_security_group" "control_plane" {
