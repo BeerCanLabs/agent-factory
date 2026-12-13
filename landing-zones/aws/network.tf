@@ -57,8 +57,9 @@ locals {
   ))
 }
 
-# Island VPC (existing-VPC mode only): holds the agents. No IGW, NAT or TGW is ever attached to it; its only way out is
-# the peering connection below, to the existing VPC's service subnets.
+# Island VPC (existing-VPC mode only): holds the agents. No TGW is ever attached to it. Under option B (operator_nat) it has
+# no IGW or NAT either, and its only way out is the peering connection below, to the existing VPC's service subnets. Under
+# option A (own_nat) no peering is planned; its egress is its own IGW and NAT, in the public and egress-task tiers below.
 resource "aws_vpc" "island" {
   count                = var.existing_vpc_id == null ? 0 : 1
   cidr_block           = var.island_vpc_cidr
@@ -70,7 +71,7 @@ resource "aws_vpc" "island" {
 # Same account and region, so the request is accepted in place. No peering DNS options: agents resolve the factory's
 # private names through the hosted-zone association, not through peering DNS resolution.
 resource "aws_vpc_peering_connection" "island" {
-  count       = var.existing_vpc_id == null ? 0 : 1
+  count       = var.existing_vpc_id == null || local.island_own_nat ? 0 : 1
   vpc_id      = aws_vpc.island[0].id
   peer_vpc_id = var.existing_vpc_id
   auto_accept = true
@@ -258,7 +259,7 @@ resource "aws_route_table_association" "agents" {
 # Island tiers (placement island only). The agent tier is aws_subnet.agents above (already on the island VPC, one per AZ,
 # in the no-egress agents table). The front-door (NLB and ALB) and service tiers are added here, one subnet per AZ each.
 # Neither table has a default route: `route = []` makes the inline list authoritative (and empty), and no aws_route targets
-# either table. Option A's public and egress-task tiers (which do route out) are S7, not here.
+# either table. Option A's public and egress-task tiers (which do route out) are declared after the tier handles below.
 resource "aws_subnet" "island_front_door" {
   count             = var.existing_vpc_service_placement == "island" ? var.az_count : 0
   vpc_id            = aws_vpc.island[0].id
@@ -275,10 +276,34 @@ resource "aws_subnet" "island_service" {
   tags              = { Name = "${local.name}-island-service-${count.index}" }
 }
 
+# Option A (island_egress = own_nat) only: the public egress tier (IGW default route, hosts the NAT gateways) and the
+# egress-task tier (default route to its AZ's NAT, in egress.tf). These are the island's only internet routes.
+locals {
+  island_own_nat = var.existing_vpc_service_placement == "island" && var.island_egress == "own_nat"
+}
+
+resource "aws_subnet" "island_public" {
+  count             = local.island_own_nat ? var.az_count : 0
+  vpc_id            = aws_vpc.island[0].id
+  cidr_block        = cidrsubnet(aws_vpc.island[0].cidr_block, 8, 40 + count.index)
+  availability_zone = local.azs[count.index]
+  tags              = { Name = "${local.name}-island-public-${count.index}" }
+}
+
+resource "aws_subnet" "island_egress_task" {
+  count             = local.island_own_nat ? var.az_count : 0
+  vpc_id            = aws_vpc.island[0].id
+  cidr_block        = cidrsubnet(aws_vpc.island[0].cidr_block, 8, 50 + count.index)
+  availability_zone = local.azs[count.index]
+  tags              = { Name = "${local.name}-island-egress-task-${count.index}" }
+}
+
 # Island tier handles: the only place the island subnets are referenced; every other file and resource reads these locals.
 locals {
-  island_front_door_subnet_ids = aws_subnet.island_front_door[*].id
-  island_service_subnet_ids    = aws_subnet.island_service[*].id
+  island_front_door_subnet_ids  = aws_subnet.island_front_door[*].id
+  island_service_subnet_ids     = aws_subnet.island_service[*].id
+  island_public_subnet_ids      = aws_subnet.island_public[*].id
+  island_egress_task_subnet_ids = aws_subnet.island_egress_task[*].id
 }
 
 resource "aws_route_table" "island_front_door" {
@@ -293,6 +318,43 @@ resource "aws_route_table" "island_service" {
   vpc_id = aws_vpc.island[0].id
   route  = []
   tags   = { Name = "${local.name}-island-service-no-egress" }
+}
+
+# Only internet gateway on the island, and only under option A. Its one route is on the public egress table.
+resource "aws_internet_gateway" "island" {
+  count  = local.island_own_nat ? 1 : 0
+  vpc_id = aws_vpc.island[0].id
+  tags   = { Name = "${local.name}-island" }
+}
+
+resource "aws_route_table" "island_public" {
+  count  = local.island_own_nat ? 1 : 0
+  vpc_id = aws_vpc.island[0].id
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.island[0].id
+  }
+  tags = { Name = "${local.name}-island-public" }
+}
+
+# One table per AZ (each has its own NAT). The default route is a separate aws_route in egress.tf; no inline routes here.
+resource "aws_route_table" "island_egress_task" {
+  count  = local.island_own_nat ? var.az_count : 0
+  vpc_id = aws_vpc.island[0].id
+  tags   = { Name = "${local.name}-island-egress-task-${count.index}" }
+}
+
+resource "aws_route_table_association" "island_public" {
+  count          = local.island_own_nat ? var.az_count : 0
+  subnet_id      = local.island_public_subnet_ids[count.index]
+  route_table_id = aws_route_table.island_public[0].id
+}
+
+resource "aws_route_table_association" "island_egress_task" {
+  count          = local.island_own_nat ? var.az_count : 0
+  subnet_id      = local.island_egress_task_subnet_ids[count.index]
+  route_table_id = aws_route_table.island_egress_task[count.index].id
+  depends_on     = [aws_route.island_egress_default]
 }
 
 resource "aws_route_table_association" "island_front_door" {
