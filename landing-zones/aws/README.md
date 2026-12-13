@@ -214,6 +214,112 @@ Each must return the private address of a service-subnet task. If one does not r
 
 In existing-VPC mode the island VPC is associated with the factory namespace's private hosted zone. The principal that runs the deploy needs these route53 actions: `route53:AssociateVPCWithHostedZone`, `route53:DisassociateVPCFromHostedZone`, `route53:GetHostedZone` and `route53:ListHostedZonesByVPC`. The bootstrap IAM in `bootstrap/main.tf` is unchanged, because the deploy role already holds `AdministratorAccess`. A deploy through a narrower role must add these four actions to it.
 
+## Island placement (services in the island)
+
+Island placement is a second shape of existing-VPC mode. The agents, the control plane, the gatekeepers, the console and the internal front door all run in the island VPC this landing zone creates. Your existing VPC holds only an interface endpoint to the front door, in your edge subnets. Set `existing_vpc_service_placement = "island"` to enter it. The default, `"existing"`, is the mode described in the previous section, and its plans do not change.
+
+> **Greenfield only.** The same warning as for existing-VPC mode applies. Do not switch a live install between placements.
+
+```mermaid
+flowchart LR
+  user[Operator clients<br/>ingress_cidrs] --> dns[Operator DNS alias<br/>app.example.internal]
+  subgraph opvpc[Existing VPC - vpc-example]
+    dns --> epc[Interface endpoint<br/>one IP per edge subnet and AZ]
+    egs[Option B only:<br/>operator NAT subnets<br/>existing_egress_subnet_ids]
+  end
+  epc -->|PrivateLink| svc[Endpoint service]
+  subgraph island[Island VPC - island_vpc_cidr]
+    svc --> nlb[Internal NLB<br/>TCP 443 passthrough]
+    nlb --> alb[Internal ALB<br/>TLS ends here]
+    alb --> cp[Control plane :8088<br/>console, gatekeepers]
+    cp -->|TCP 8081 only| gke[gatekeeper-egress]
+    agents[Agents] --> cp
+    vpce[Interface endpoints: ecr.api, ecr.dkr,<br/>logs, ecs, sts, secretsmanager, ec2<br/>S3 and DynamoDB gateway endpoints]
+    cp --> vpce
+    gke -->|Option A: own NAT per AZ| net1((Internet))
+  end
+  gke -.->|Option B: peering to operator NAT| egs
+  egs -.-> net2((Internet))
+```
+
+Ingress is one path only: operator client, your DNS alias, the interface endpoint in your VPC, PrivateLink, the NLB, the ALB. The control plane has no `0.0.0.0/0` egress on 443 or 80. Its only way out to third parties is TCP 8081 to the gatekeeper-egress (see [Control plane egress and the allowlist](#control-plane-egress-and-the-allowlist-island-placement)).
+
+### Inputs common to both egress options
+
+All values are examples.
+
+| Input | Example | Notes |
+|---|---|---|
+| `existing_vpc_id` | `vpc-example` | Required. |
+| `existing_vpc_service_placement` | `"island"` | Enters island placement. Default `"existing"`. |
+| `island_vpc_cidr` | `"10.100.0.0/16"` | Required. An IPv4 /16 that does not overlap the existing VPC. |
+| `egress_mode` | `"nat"` | Required. |
+| `island_egress` | `"own_nat"` or `"operator_nat"` | Required. Picks option A or B below. |
+| `az_count` | `2` | 2 or 3. |
+| `existing_edge_subnet_ids` | `["subnet-example-a", "subnet-example-b"]` | The interface endpoint's subnets, one per AZ, in distinct AZs matching the island AZs. |
+| `existing_service_subnet_ids`, `existing_service_route_table_ids` | `[]` | Must be empty: the services run in the island. |
+| `ingress_mode` | `"cidrs"` | Required. Never `cloudflare` or `open` in this placement. |
+| `ingress_cidrs` | `["10.0.0.0/16"]` | Required and non-empty. Only these CIDRs reach the endpoint on 443. Start with the sandbox VPC range and add your VPN or proxy range after the first connect. |
+| `ui_hostname` | `"app.example.internal"` | Required. With `auth_hostname` and `api_hostname` it makes the three front-door hostnames. |
+| `certificate_domains` | `["*.internal.example"]` | Optional. When set, planning fails unless the UI, auth and API hostnames are each covered by an exact name or a one-label wildcard. Empty skips the check. |
+| `control_plane_outbound_https_proxy` | `"http://proxy.example.internal:8081"` | Optional. Empty (default) keeps direct connections. A URL with no credentials and no path. It reaches the control plane as `FACTORY_OUTBOUND_HTTPS_PROXY`. Ignored outside island placement. |
+| `enable_discord_egress`, `enable_github_egress`, `signin_egress_providers` | `false`, `false`, `[]` | Add hosts to the gatekeeper-egress allowlist. See the allowlist table above. |
+
+### Option A: `island_egress = "own_nat"`
+
+The island has its own way out. It creates a public tier with an internet gateway route and one NAT gateway with its own EIP per AZ, and an egress-task tier per AZ whose default route goes to its AZ's NAT. The gatekeeper-egress runs in the egress-task tier. No peering to your VPC is created. The only routes to the internet are those public and egress-task tiers. The service and agents tiers have no default route. The control plane reaches the gatekeeper-egress by security group reference.
+
+Option A needs no further inputs. `existing_egress_subnet_ids` and `existing_egress_route_table_ids` must be empty. Cost to plan for: a NAT gateway per AZ bills hourly and per GB processed (see [Interface endpoints and their cost](#interface-endpoints-and-their-cost)).
+
+### Option B: `island_egress = "operator_nat"`
+
+The island has no internet gateway and no NAT. The gatekeeper-egress runs in your existing egress subnets and reaches the internet through the NAT you already operate. A peering connection joins the island VPC to your VPC, and the factory adds routes only for the island CIDR (in each listed egress route table) and for each egress subnet's CIDR (in the island tables). It never adds `0.0.0.0/0`. The control plane reaches the gatekeeper-egress on 8081 through one CIDR rule per egress subnet.
+
+| Input | Example | Notes |
+|---|---|---|
+| `existing_egress_subnet_ids` | `["subnet-example-e", "subnet-example-f"]` | Your egress (NAT-routed) subnet in each AZ, one per AZ, in distinct AZs. Length equals `az_count`. |
+| `existing_egress_route_table_ids` | `["rtb-example-e", "rtb-example-f"]` | The route table of each egress subnet, one per AZ. Never the VPC main table. Length equals `az_count`. |
+
+Each egress route table must already carry the default route out through your NAT. If your egress subnets use custom network ACLs, allow the island CIDR on TCP 8081 and the return traffic. Do not choose an `island_vpc_cidr` that a propagated route in those tables covers.
+
+### DNS is your responsibility
+
+The landing zone does not create public or operator DNS records. After apply, read the endpoint DNS name from the output `island_endpoint_dns_names` (and the endpoint service name from `island_endpoint_service_name`). Then create a record in your own DNS for each front-door hostname that points at that name, for example:
+
+| Record | Type | Target |
+|---|---|---|
+| `app.example.internal` | CNAME or alias | the first value of `island_endpoint_dns_names`, such as `vpce-0example.vpce-svc-0example.us-east-1.vpce.example` |
+| `auth.example.internal` | CNAME or alias | the same name |
+| `api.example.internal` | CNAME or alias | the same name |
+
+The three hostnames must match `ui_hostname`, `auth_hostname` and `api_hostname`, because the ALB routes by Host header and answers every other host with a fixed 404. The endpoint and its DNS name are in your VPC, so a client must resolve and reach them from a CIDR listed in `ingress_cidrs`. TLS ends at the ALB, so the certificate must cover the three names (use `certificate_domains` to catch a gap at plan time).
+
+### Endpoint IPs and cost
+
+The operator-side interface endpoint places one network interface, and so one private IP, in each subnet of `existing_edge_subnet_ids`. With `az_count = 2` that is two IPs from your edge subnets, and three with `az_count = 3`. Each IP is taken from the subnet's address space for the life of the endpoint, so size the edge subnets with room for it.
+
+The cost is per endpoint per AZ, plus per GB processed. This README's price note gives an approximate list price of $0.01 per endpoint-hour per AZ (about $7.30 a month); see [Interface endpoints and their cost](#interface-endpoints-and-their-cost). Prices vary by region, so check the AWS price list for yours. The island also bills the same way for its own interface endpoints (`ecr.api`, `ecr.dkr`, `logs`, `ecs`, `sts`, `secretsmanager`, `ec2`) in each AZ, for the NLB and ALB, and under option A for the NAT gateways. The S3 and DynamoDB gateway endpoints have no hourly charge.
+
+### Unsupported hosts
+
+This list comes from the S1 findings in [island-privatelink-investigation.md](../../docs/island-privatelink-investigation.md). In island placement the control plane has no direct path to the internet, and the gatekeeper-egress forwards only the hosts of features you enable. The control plane has no outbound proxy support in code today (S1 (a)); `control_plane_outbound_https_proxy` hands it a proxy URL, but this README does not promise that every call below honours it.
+
+Third-party hosts the control plane calls and how each is reached:
+
+| Host | Used for | Reached through gatekeeper-egress | Status |
+|---|---|---|---|
+| `discord.com` | Discord app and messages | `enable_discord_egress = true` | Supported |
+| `api.github.com` | GitHub app and API | `enable_github_egress = true` | Supported |
+| `accounts.google.com`, `oauth2.googleapis.com` | Google sign-in (the token exchange runs on the server, S1 (c)) | `signin_egress_providers = ["google"]` | Supported |
+| Any other sign-in provider host | Sign-in | None | Unsupported: `signin_egress_providers` rejects it |
+| Hosts of other imported systems (for example `api.notion.com`, `api.usemotion.com`, `api.linkedin.com`, the other Google API hosts in `systems_import`) | Agent tools, not the control plane's own calls | None by default: the gatekeeper-egress receives none of `systems_import` | Unsupported until a route for the host is added in `iam.tf` |
+| `sts.amazonaws.com` (global STS host) | Presigned workload-identity exchange | None | Unsupported. Only the regional host is served, by the `sts` interface endpoint. Presign against the regional host. |
+| `iam.amazonaws.com` | Deploy and admission paths in property-manager | None. IAM has no regional interface endpoint | Unsupported behind gatekeeper-egress. Feature gating was not verified in S1. |
+| `ce.us-east-1.amazonaws.com` (Cost Explorer) | Cost reads | None. No interface endpoint | Unsupported |
+| CodeBuild, SQS and EventBridge hosts | Build strategy, skill checking, SDK CLI helper | None. No interface endpoint | Unsupported |
+
+AWS hosts the island does serve privately are the interface endpoints `ecr.api`, `ecr.dkr`, `logs`, `ecs`, `sts`, `secretsmanager` and `ec2`, and the S3 and DynamoDB gateway endpoints. Anything not on either list is unsupported until a route or endpoint is added.
+
 ## Prerequisites
 
 1. An AWS account with permissions to provision VPC, ECS, S3, Secrets Manager, and IAM roles.
