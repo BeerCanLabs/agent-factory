@@ -18,7 +18,7 @@ describe('AWS landing zone existing-VPC association and return routes', () => {
   });
   it('return routes are one per unique listed table, to the island CIDR via the peering, and absent in default mode', () => {
     const b = block('aws_route', 'service_to_island');
-    assert.match(b, /for_each\s*=\s*var\.existing_vpc_id == null \? toset\(\[\]\) : toset\(distinct\(var\.existing_service_route_table_ids\)\)/);
+    assert.match(b, /for_each\s*=\s*!local\.service_in_existing_vpc \? toset\(\[\]\) : toset\(distinct\(var\.existing_service_route_table_ids\)\)/);
     assert.match(b, /destination_cidr_block\s*=\s*var\.island_vpc_cidr/);
     assert.match(b, /vpc_peering_connection_id\s*=\s*aws_vpc_peering_connection\.island\[0\]\.id/);
     assert.doesNotMatch(b, /gateway_id|0\.0\.0\.0\/0/);
