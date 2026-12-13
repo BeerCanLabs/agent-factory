@@ -178,6 +178,20 @@ run "existing_placement_keeps_cloudflare_baseline" {
   }
 }
 
+# Baseline for the zone-lookup branch: existing placement with an empty account id still plans the lookup.
+run "existing_placement_keeps_zone_lookup" {
+  command = plan
+
+  variables {
+    cloudflare_account_id = ""
+  }
+
+  assert {
+    condition     = length(data.cloudflare_zone.factory) == 1
+    error_message = "existing placement with an empty cloudflare_account_id still plans the zone lookup"
+  }
+}
+
 run "island_with_cloudflare_ingress_rejected" {
   command = plan
 
