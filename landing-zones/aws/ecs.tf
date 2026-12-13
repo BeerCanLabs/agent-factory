@@ -300,7 +300,7 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   deployment_minimum_healthy_percent = var.egress_mode == "dual_homed" ? 0 : 100
   deployment_maximum_percent         = var.egress_mode == "dual_homed" ? 100 : 200
   network_configuration {
-    subnets          = var.egress_mode == "dual_homed" ? [local.service_subnet_ids[0]] : local.service_subnet_ids
+    subnets          = var.egress_mode == "dual_homed" ? [local.gatekeeper_egress_subnet_ids[0]] : local.gatekeeper_egress_subnet_ids
     security_groups  = [aws_security_group.gatekeeper_egress.id]
     assign_public_ip = false
   }
