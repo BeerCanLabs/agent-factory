@@ -53,6 +53,14 @@ override_data {
   values = { availability_zone = "us-example-1b", cidr_block = "10.0.1.0/24" }
 }
 override_data {
+  target = data.aws_subnet.existing_egress[0]
+  values = { availability_zone = "us-example-1a", cidr_block = "10.99.200.0/24" }
+}
+override_data {
+  target = data.aws_subnet.existing_egress[1]
+  values = { availability_zone = "us-example-1b", cidr_block = "10.99.201.0/24" }
+}
+override_data {
   target = data.aws_route_table.existing_service[0]
   values = { associations = [{ main = false, route_table_association_id = "a-1", subnet_id = "subnet-0s1", gateway_id = "" }], routes = [{ cidr_block = "0.0.0.0/0", gateway_id = "", nat_gateway_id = "nat-0example", transit_gateway_id = "", vpc_endpoint_id = "", network_interface_id = "", vpc_peering_connection_id = "", egress_only_gateway_id = "", carrier_gateway_id = "", core_network_arn = "", destination_prefix_list_id = "", ipv6_cidr_block = "", local_gateway_id = "", instance_id = "" }] }
 }
