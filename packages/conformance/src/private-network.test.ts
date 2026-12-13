@@ -348,6 +348,29 @@ describe('service counts: console scales, capped services stay at 1 (S6)', () =>
   });
 });
 
+describe('ECS services on the island (S11): service subnets by placement, gatekeeper-egress in the egress-task subnets under option A', () => {
+  it('service_subnet_ids and service_subnet_cidrs select the island service tier under placement island', () => {
+    const net = lz('network.tf');
+    assert.match(net, /service_subnet_ids\s*=[^\n]*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_ids :/);
+    assert.match(net, /service_subnet_cidrs\s*=[^\n]*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_cidrs :/);
+    assert.match(net, /gatekeeper_egress_subnet_ids\s*=\s*local\.island_own_nat \? local\.island_egress_task_subnet_ids : local\.service_subnet_ids/);
+  });
+  it('only the gatekeeper-egress service reads the egress-task handle; every other service reads the service subnets', () => {
+    const ecs = lz('ecs.tf');
+    assert.match(ecs.slice(ecs.indexOf('resource "aws_ecs_service" "gatekeeper_egress"')).split(/\nresource /)[0], /local\.gatekeeper_egress_subnet_ids/);
+    assert.equal((ecs.match(/local\.gatekeeper_egress_subnet_ids\[0\]/g) || []).length, 1);
+    assert.equal((ecs.match(/subnets\s*=\s*local\.service_subnet_ids\b/g) || []).length, 4);
+  });
+  it('every ECS service waits for the service route tables, the island associations and the S3 gateway endpoint (S11)', () => {
+    const ecs = lz('ecs.tf');
+    const deps = ecs.match(/depends_on = \[[^\]]*aws_route_table_association\.service[^\]]*\]/g) ?? [];
+    assert.equal(deps.length, 5);
+    for (const d of deps) {
+      assert.match(d, /aws_route_table_association\.island_service, aws_route_table_association\.island_egress_task, aws_vpc_endpoint\.s3_services, aws_route_table_association\.service\]/);
+    }
+  });
+});
+
 // S21: no default route on the front-door, service or agent island subnets. Static analysis of the landing zone source,
 // so a plan that adds a default route to any island tier fails here. Option A (own_nat) public and egress-task tiers are
 // the only exemptions, and they are tested explicitly below.
