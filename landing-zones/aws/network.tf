@@ -78,10 +78,14 @@ resource "aws_vpc_peering_connection" "island" {
 }
 
 locals {
-  # The island's only routes: one per existing service subnet CIDR, via the peering. Empty in default mode, and also empty under
-  # island placement because data.aws_subnet.existing_service has count 0 there. Never 0.0.0.0/0, and never an internet, NAT or transit gateway. Every field of the provider's route object is listed.
+  # Option B (operator_nat) only: the CIDRs of the operator's egress subnets. Empty otherwise (the data source has count 0).
+  island_egress_subnet_cidrs = data.aws_subnet.existing_egress[*].cidr_block
+
+  # The island's only routes: one per existing service subnet CIDR (placement existing) or per egress subnet CIDR (option B,
+  # island placement), via the peering. Empty in default mode, and under island placement without option B (both data sources
+  # have count 0). Never 0.0.0.0/0, and never an internet, NAT or transit gateway. Every field of the provider's route object is listed.
   agents_peering_routes = var.existing_vpc_id == null ? [] : [
-    for c in data.aws_subnet.existing_service[*].cidr_block : {
+    for c in concat(data.aws_subnet.existing_service[*].cidr_block, local.island_egress_subnet_cidrs) : {
       cidr_block                 = c
       vpc_peering_connection_id  = aws_vpc_peering_connection.island[0].id
       ipv6_cidr_block            = null
@@ -104,6 +108,16 @@ locals {
 # operator lists a table twice. Only the listed tables are touched; no other route or table is edited.
 resource "aws_route" "service_to_island" {
   for_each                  = !local.service_in_existing_vpc ? toset([]) : toset(distinct(var.existing_service_route_table_ids))
+  route_table_id            = each.value
+  destination_cidr_block    = var.island_vpc_cidr
+  vpc_peering_connection_id = aws_vpc_peering_connection.island[0].id
+}
+
+# Option B return path: each operator egress route table gets one route back to the island CIDR via the peering, so replies
+# from the operator's NAT reach the island. Count-gated on option B (existing_egress_route_table_ids is empty otherwise).
+# Only the listed tables are touched.
+resource "aws_route" "island_egress_return" {
+  for_each                  = local.island_option_b ? toset(distinct(var.existing_egress_route_table_ids)) : toset([])
   route_table_id            = each.value
   destination_cidr_block    = var.island_vpc_cidr
   vpc_peering_connection_id = aws_vpc_peering_connection.island[0].id
