@@ -601,13 +601,16 @@ locals {
   # iam goes through egress and codebuild is not decided there, so neither is an endpoint here.
   island_interface_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "ecs", "sts", "secretsmanager", "ec2"]
 
-  # The endpoints serve the island agent subnets, plus the island service subnets under island placement.
-  interface_endpoint_subnet_ids = var.existing_vpc_service_placement == "island" ? distinct(concat(local.island_service_subnet_ids, local.agents_subnet_ids)) : local.agents_subnet_ids
+  # One endpoint subnet per AZ: AWS rejects two subnets in the same AZ on one interface endpoint
+  # (DuplicateSubnetsInSameZone), and aws_subnet.island_service[i] and aws_subnet.agents[i] share local.azs[i]. Under
+  # island placement the endpoints therefore sit in the island service tier only. Agents still reach them because the
+  # agents VPC is the island VPC and the ep_from_vpc rule admits it on 443. Every other placement keeps the agents tier.
+  interface_endpoint_subnet_ids = var.existing_vpc_service_placement == "island" ? local.island_service_subnet_ids : local.agents_subnet_ids
 }
 
-# Island placement only: the endpoints SG also admits 443 from each island service subnet (the agents tier CIDR rule
-# above already covers the island VPC; this names the service tier explicitly, using the same cidrsubnet as
-# aws_subnet.island_service so no managed subnet is referenced here).
+# Island placement only: an explicit island-only rule admitting 443 from each island service subnet. ep_from_vpc already
+# covers the island VPC today; this rule survives a later tightening of ep_from_vpc. It uses the same cidrsubnet as
+# aws_subnet.island_service so no managed subnet is referenced here.
 resource "aws_vpc_security_group_ingress_rule" "ep_from_island_service" {
   count             = var.existing_vpc_service_placement == "island" ? var.az_count : 0
   security_group_id = aws_security_group.endpoints.id

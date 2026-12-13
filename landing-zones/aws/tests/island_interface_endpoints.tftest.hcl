@@ -121,8 +121,12 @@ run "island_endpoint_set_is_e0_final" {
     error_message = "every island interface endpoint is private-DNS enabled and in the island VPC"
   }
   assert {
-    condition     = alltrue([for k, e in aws_vpc_endpoint.interface : toset(e.subnet_ids) == toset(["subnet-agents0", "subnet-agents1", "subnet-isvc0", "subnet-isvc1"])])
-    error_message = "island interface endpoints sit in the service and agent subnets"
+    condition     = alltrue([for k, e in aws_vpc_endpoint.interface : toset(e.subnet_ids) == toset(["subnet-isvc0", "subnet-isvc1"])])
+    error_message = "island interface endpoints sit in the island service subnets only"
+  }
+  assert {
+    condition     = alltrue([for k, e in aws_vpc_endpoint.interface : length(e.subnet_ids) == var.az_count && length(toset(e.subnet_ids)) == var.az_count])
+    error_message = "each AZ appears exactly once per endpoint (AWS rejects two subnets in one AZ: DuplicateSubnetsInSameZone)"
   }
   assert {
     condition     = aws_security_group.endpoints.vpc_id == "vpc-island0" && alltrue([for k, e in aws_vpc_endpoint.interface : length(e.security_group_ids) == 1])
@@ -131,6 +135,10 @@ run "island_endpoint_set_is_e0_final" {
   assert {
     condition     = length(aws_vpc_security_group_ingress_rule.ep_from_island_service) == 2 && aws_vpc_security_group_ingress_rule.rules["ep_from_vpc"].cidr_ipv4 == "10.99.0.0/16"
     error_message = "the endpoints SG admits 443 from the island VPC and from each island service subnet"
+  }
+  assert {
+    condition     = [for r in aws_vpc_security_group_ingress_rule.ep_from_island_service : r.cidr_ipv4] == ["10.99.0.0/24", "10.99.1.0/24"]
+    error_message = "the island service rules cover 10.99.0.0/24 and 10.99.1.0/24"
   }
   assert {
     condition     = alltrue([for r in aws_vpc_security_group_ingress_rule.ep_from_island_service : r.from_port == 443 && r.to_port == 443 && r.ip_protocol == "tcp"])
