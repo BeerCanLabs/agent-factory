@@ -263,6 +263,14 @@ resource "aws_lb_target_group" "island_nlb_alb" {
   vpc_id             = aws_vpc.island[0].id
   target_type        = "alb"
   preserve_client_ip = "false"
+  # Health check is HTTP 80, not 443: a 443 probe carries no valid Host header and gets the ALB's fixed 404. The port 80
+  # listener answers 301, hence 200-399. The ALB security group admits port 80 from the front-door subnets only.
+  health_check {
+    protocol = "HTTP"
+    port     = "80"
+    path     = "/"
+    matcher  = "200-399"
+  }
 }
 
 resource "aws_lb_target_group_attachment" "island_nlb_alb" {
