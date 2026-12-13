@@ -23,8 +23,8 @@ variables {
   egress_mode                      = "nat"
   existing_vpc_id                  = "vpc-example"
   existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
-  existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
-  existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+  existing_service_subnet_ids      = []
+  existing_service_route_table_ids = []
   island_vpc_cidr                  = "10.99.0.0/16"
   existing_vpc_service_placement   = "island"
 }
@@ -136,7 +136,9 @@ run "placement_existing_with_egress_ids_rejected" {
   command = plan
 
   variables {
-    existing_vpc_service_placement  = "existing"
+    existing_vpc_service_placement   = "existing"
+    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
+    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
     existing_egress_subnet_ids      = ["subnet-0n1", "subnet-0n2"]
     existing_egress_route_table_ids = ["rtb-0n1", "rtb-0n2"]
   }
@@ -183,7 +185,9 @@ run "defaults_have_no_egress_lookups" {
   command = plan
 
   variables {
-    existing_vpc_service_placement = "existing"
+    existing_vpc_service_placement   = "existing"
+    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
+    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
   }
 
   assert {

@@ -679,6 +679,10 @@ variable "existing_service_subnet_ids" {
     condition     = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" || length(var.existing_service_subnet_ids) == var.az_count
     error_message = "existing_service_subnet_ids must have exactly az_count entries when existing_vpc_id is set and existing_vpc_service_placement is existing."
   }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || length(var.existing_service_subnet_ids) == 0
+    error_message = "existing_service_subnet_ids must be empty when existing_vpc_service_placement = \"island\" (the services run in the island VPC)."
+  }
 }
 
 variable "existing_service_route_table_ids" {
@@ -688,6 +692,10 @@ variable "existing_service_route_table_ids" {
   validation {
     condition     = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" || length(var.existing_service_route_table_ids) == var.az_count
     error_message = "existing_service_route_table_ids must have exactly az_count entries when existing_vpc_id is set and existing_vpc_service_placement is existing."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || length(var.existing_service_route_table_ids) == 0
+    error_message = "existing_service_route_table_ids must be empty when existing_vpc_service_placement = \"island\" (the services run in the island VPC)."
   }
 }
 

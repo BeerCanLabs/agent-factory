@@ -79,8 +79,8 @@ run "island_without_island_egress_rejected" {
     egress_mode                      = "nat"
     existing_vpc_id                  = "vpc-0example"
     existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
-    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
-    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
     island_vpc_cidr                  = "10.99.0.0/16"
   }
 
@@ -106,8 +106,8 @@ run "island_egress_empty_string_rejected" {
     egress_mode                      = "nat"
     existing_vpc_id                  = "vpc-0example"
     existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
-    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
-    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
     island_vpc_cidr                  = "10.99.0.0/16"
   }
 
@@ -139,8 +139,8 @@ run "island_with_cloudflare_ingress_rejected" {
     egress_mode                      = "nat"
     existing_vpc_id                  = "vpc-0example"
     existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
-    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
-    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
     island_vpc_cidr                  = "10.99.0.0/16"
   }
 
@@ -158,8 +158,8 @@ run "island_with_open_ingress_rejected" {
     egress_mode                      = "nat"
     existing_vpc_id                  = "vpc-0example"
     existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
-    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
-    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
     island_vpc_cidr                  = "10.99.0.0/16"
   }
 
@@ -179,7 +179,7 @@ run "island_without_island_vpc_cidr_rejected" {
     egress_mode                      = "nat"
     existing_vpc_id                  = "vpc-0example"
     existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
-    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
+    existing_service_subnet_ids      = []
     existing_service_route_table_ids = []
   }
 
@@ -208,4 +208,39 @@ run "unknown_placement_rejected" {
   }
 
   expect_failures = [var.existing_vpc_service_placement]
+}
+
+# S4 send-back R1-4: island placement rejects non-empty existing_service_* lists instead of silently ignoring them.
+run "island_with_service_subnet_ids_rejected" {
+  command = plan
+
+  variables {
+    existing_vpc_service_placement   = "island"
+    island_egress                    = "own_nat"
+    egress_mode                      = "nat"
+    existing_vpc_id                  = "vpc-0example"
+    existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
+    existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = "10.99.0.0/16"
+  }
+
+  expect_failures = [var.existing_service_subnet_ids]
+}
+
+run "island_with_service_route_table_ids_rejected" {
+  command = plan
+
+  variables {
+    existing_vpc_service_placement   = "island"
+    island_egress                    = "own_nat"
+    egress_mode                      = "nat"
+    existing_vpc_id                  = "vpc-0example"
+    existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
+    island_vpc_cidr                  = "10.99.0.0/16"
+  }
+
+  expect_failures = [var.existing_service_route_table_ids]
 }

@@ -103,6 +103,22 @@ run "island_with_empty_service_lists" {
     condition     = length(local.service_subnet_ids) == var.az_count && length(local.egress_subnet_ids) == 0
     error_message = "island placement: one service subnet id per AZ, no operator egress subnets for own_nat"
   }
+  assert {
+    condition     = local.service_vpc_cidr == "10.99.0.0/16"
+    error_message = "island placement: service tier CIDR is the island VPC CIDR, not the existing VPC's"
+  }
+  assert {
+    condition     = length(local.service_vpc_cidrs) == 1 && local.service_vpc_cidrs[0] == "10.99.0.0/16"
+    error_message = "island placement: service tier CIDR list is the island VPC CIDR only"
+  }
+  assert {
+    condition     = aws_lb_target_group.control.vpc_id == "vpc-0example"
+    error_message = "island placement: the control target group sits in the edge VPC with the ALB"
+  }
+  assert {
+    condition     = aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-0example" && length(aws_route53_zone_association.island) == 1
+    error_message = "island placement: the namespace zone lives in the edge VPC and the island VPC is associated with it"
+  }
 }
 
 # AC2: placement existing keeps the baseline reads and resources.
@@ -130,6 +146,10 @@ run "existing_placement_baseline" {
     condition     = local.service_vpc_id == "vpc-0example" && join(",", local.service_subnet_ids) == "subnet-0s1,subnet-0s2" && length(local.agents_peering_routes) == 2 && length(local.egress_subnet_ids) == 0
     error_message = "placement existing: service tier is the operator's VPC and subnets"
   }
+  assert {
+    condition     = aws_lb_target_group.control.vpc_id == "vpc-0example" && aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-0example"
+    error_message = "placement existing: target groups and the namespace stay in the operator's VPC"
+  }
 }
 
 # AC3: default mode plans the baseline counts.
@@ -147,5 +167,9 @@ run "default_mode_baseline" {
   assert {
     condition     = local.service_vpc_id == "vpc-factory0" && length(local.agents_peering_routes) == 0
     error_message = "default mode: service tier is the factory VPC"
+  }
+  assert {
+    condition     = aws_lb_target_group.control.vpc_id == "vpc-factory0" && aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-factory0"
+    error_message = "default mode: target groups and the namespace stay in the factory VPC"
   }
 }
