@@ -300,10 +300,11 @@ resource "aws_subnet" "island_egress_task" {
 
 # Island tier handles: the only place the island subnets are referenced; every other file and resource reads these locals.
 locals {
-  island_front_door_subnet_ids  = aws_subnet.island_front_door[*].id
-  island_service_subnet_ids     = aws_subnet.island_service[*].id
-  island_public_subnet_ids      = aws_subnet.island_public[*].id
-  island_egress_task_subnet_ids = aws_subnet.island_egress_task[*].id
+  island_front_door_subnet_ids   = aws_subnet.island_front_door[*].id
+  island_front_door_subnet_cidrs = aws_subnet.island_front_door[*].cidr_block
+  island_service_subnet_ids      = aws_subnet.island_service[*].id
+  island_public_subnet_ids       = aws_subnet.island_public[*].id
+  island_egress_task_subnet_ids  = aws_subnet.island_egress_task[*].id
 }
 
 resource "aws_route_table" "island_front_door" {

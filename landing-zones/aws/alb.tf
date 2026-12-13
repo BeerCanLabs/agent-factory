@@ -1,10 +1,10 @@
 # HTTPS only. Port 80 exists solely to redirect.
 resource "aws_lb" "factory" {
   name                       = local.name
-  internal                   = var.alb_internal
+  internal                   = var.existing_vpc_service_placement == "island" ? true : var.alb_internal
   load_balancer_type         = "application"
   security_groups            = [aws_security_group.alb.id]
-  subnets                    = local.edge_subnet_ids
+  subnets                    = var.existing_vpc_service_placement == "island" ? local.island_front_door_subnet_ids : local.edge_subnet_ids
   drop_invalid_header_fields = true
   idle_timeout               = 300
   # Safe cutover: the edge subnets reach the internet (their route table association exists) before the load balancer
@@ -15,13 +15,14 @@ resource "aws_lb" "factory" {
 # §6.12 A1: the load balancer accepts only the sources chosen by var.ingress_mode (443, and 80 which only redirects).
 # cloudflare and cidrs admit var.ingress_cidrs; open admits any source. ::/0 is inert while the load balancer is IPv4 only.
 locals {
-  alb_sources_v4 = var.ingress_mode == "open" ? ["0.0.0.0/0"] : var.ingress_cidrs
-  alb_sources_v6 = var.ingress_mode == "open" ? ["::/0"] : []
+  # Island placement: the ALB is internal and admits only the NLB's front-door subnets; client CIDRs are enforced at the endpoint SG.
+  alb_sources_v4 = var.existing_vpc_service_placement == "island" ? local.island_front_door_subnet_cidrs : var.ingress_mode == "open" ? ["0.0.0.0/0"] : var.ingress_cidrs
+  alb_sources_v6 = var.existing_vpc_service_placement == "island" ? [] : var.ingress_mode == "open" ? ["::/0"] : []
   alb_source_tag = var.ingress_mode == "cidrs" ? "allowed source" : var.ingress_mode == "open" ? "any source" : "identity-aware proxy"
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy" {
-  for_each          = { for p in setproduct([443, 80], local.alb_sources_v4) : "${p[0]} ${p[1]}" => p }
+  for_each          = var.existing_vpc_service_placement == "island" ? {} : { for p in setproduct([443, 80], local.alb_sources_v4) : "${p[0]} ${p[1]}" => p }
   security_group_id = aws_security_group.alb.id
   ip_protocol       = "tcp"
   from_port         = each.value[0]
@@ -31,13 +32,24 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy_v6" {
-  for_each          = { for p in setproduct([443, 80], local.alb_sources_v6) : "${p[0]} ${p[1]}" => p }
+  for_each          = var.existing_vpc_service_placement == "island" ? {} : { for p in setproduct([443, 80], local.alb_sources_v6) : "${p[0]} ${p[1]}" => p }
   security_group_id = aws_security_group.alb.id
   ip_protocol       = "tcp"
   from_port         = each.value[0]
   to_port           = each.value[0]
   cidr_ipv6         = each.value[1]
   description       = local.alb_source_tag
+}
+
+# Island placement: 443 and 80 from the front-door subnet CIDRs (the NLB's), one rule per subnet and port.
+resource "aws_vpc_security_group_ingress_rule" "alb_from_island_front_door" {
+  for_each          = var.existing_vpc_service_placement == "island" ? { for p in setproduct([443, 80], local.alb_sources_v4) : "${p[0]} ${p[1]}" => p } : {}
+  security_group_id = aws_security_group.alb.id
+  ip_protocol       = "tcp"
+  from_port         = each.value[0]
+  to_port           = each.value[0]
+  cidr_ipv4         = each.value[1]
+  description       = "front-door subnet"
 }
 
 resource "aws_lb_target_group" "control" {
