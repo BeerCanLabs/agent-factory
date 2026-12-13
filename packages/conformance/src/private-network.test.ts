@@ -6,21 +6,45 @@ import { files, read } from './support.js';
 
 const lz = (f: string) => read(`landing-zones/aws/${f}`);
 
+// Lines of one .tf file that reference aws_vpc.factory or a managed aws_subnet.*, after dropping the sanctioned blocks:
+// moved blocks (state addresses, not references) and, in network.tf only, the two marked locals blocks (the per-tier
+// handles and the island tier handles). Each dropped block is blanked to the newlines it spanned so line numbers match.
+const blank = (m: string) => m.replace(/[^\n]/g, '');
+const subnetGateHits = (name: string, source: string): string[] => {
+  let text = source.replace(/\nmoved \{[^}]*\}/g, blank);
+  if (name === 'network.tf') {
+    text = text.replace(/# Per-tier network handles[\s\S]*?\nlocals \{[\s\S]*?\n\}\n/, blank);
+    text = text.replace(/# Island tier handles[\s\S]*?\nlocals \{[\s\S]*?\n\}\n/, blank);
+  }
+  const hits: string[] = [];
+  text.split('\n').forEach((l, i) => {
+    if (/aws_vpc\.factory\b|(?<!data\.)aws_subnet\./.test(l.replace(/#.*/, ''))) hits.push(`${name}:${i + 1}: ${l.trim()}`);
+  });
+  return hits;
+};
+
 describe('AWS landing zone private network', () => {
-  it('no file references aws_vpc.factory or managed aws_subnet.* (data.aws_subnet reads are exempt) outside the per-tier locals block (S2 grep gate)', () => {
-    // Gate: grep -nE 'aws_vpc\.factory|aws_subnet\.' landing-zones/aws/*.tf  -> only the tier locals block in network.tf.
+  it('no file references aws_vpc.factory or managed aws_subnet.* (data.aws_subnet reads are exempt) outside the per-tier and island tier locals blocks (S2 grep gate)', () => {
+    // Gate: grep -nE 'aws_vpc\.factory|aws_subnet\.' landing-zones/aws/*.tf  -> only the marked locals blocks in network.tf.
     const hits: string[] = [];
-    for (const f of files('landing-zones/aws', (x) => /^landing-zones\/aws\/[^/]+\.tf$/.test(x))) {
-      const name = f.split('/').pop() as string;
-      // moved blocks only name addresses for state; they are not references (S6 gating keeps default addresses stable).
-      // Each block is blanked to the newlines it spanned (not deleted) so the reported line numbers match the file.
-      let text = read(f).replace(/\nmoved \{[^}]*\}/g, (m) => m.replace(/[^\n]/g, ''));
-      if (name === 'network.tf') text = text.replace(/# Per-tier network handles[\s\S]*?\nlocals \{[\s\S]*?\n\}\n/, '');
-      text.split('\n').forEach((l, i) => {
-        if (/aws_vpc\.factory\b|(?<!data\.)aws_subnet\./.test(l.replace(/#.*/, ''))) hits.push(`${name}:${i + 1}: ${l.trim()}`);
-      });
-    }
+    for (const f of files('landing-zones/aws', (x) => /^landing-zones\/aws\/[^/]+\.tf$/.test(x))) hits.push(...subnetGateHits(f.split('/').pop() as string, read(f)));
     assert.deepEqual(hits, []);
+  });
+  it('the subnet gate still fails for a managed aws_subnet reference outside the sanctioned locals blocks (S6)', () => {
+    const island = 'x\n# Island tier handles: ids.\nlocals {\n  a = aws_subnet.island_service[*].id\n}\n';
+    assert.deepEqual(subnetGateHits('network.tf', island), [], 'sanctioned island block is stripped');
+    assert.equal(subnetGateHits('network.tf', `${island}resource "r" "x" {\n  subnet_id = aws_subnet.island_service[0].id\n}\n`).length, 1, 'same file, outside the block');
+    assert.equal(subnetGateHits('ecs.tf', island).length, 1, 'the island block is only sanctioned in network.tf');
+    assert.equal(subnetGateHits('network.tf', 'locals {\n  a = aws_subnet.agents[*].id\n}\n').length, 1, 'an unmarked locals block is not sanctioned');
+  });
+  it('the island tier tables carry an empty inline route list and no aws_route targets them (S6)', () => {
+    const net = lz('network.tf');
+    for (const t of ['island_front_door', 'island_service']) {
+      assert.match(net.match(new RegExp(`resource "aws_route_table" "${t}" \\{[\\s\\S]*?\\n\\}`))?.[0] ?? '', /route\s*=\s*\[\]/, t);
+      for (const f of ['network.tf', 'egress.tf']) {
+        for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], new RegExp(`aws_route_table\\.${t}\\b`), `${f} ${t}`);
+      }
+    }
   });
   it('no ECS service gets a public IP', () => {
     assert.doesNotMatch(lz('ecs.tf'), /assign_public_ip\s*=\s*true/);
@@ -79,8 +103,9 @@ describe('AWS landing zone private network', () => {
   it('subnets, route-table associations, ALB subnets, EFS mount targets and interface endpoints scale with az_count (S2)', () => {
     const net = lz('network.tf');
     const block = (text: string, header: string) => text.slice(text.indexOf(header)).split(/\nresource |\n(?=data |moved |removed )/)[0];
-    for (const r of ['aws_subnet" "service', 'aws_subnet" "agents', 'aws_subnet" "edge', 'aws_route_table_association" "edge', 'aws_route_table_association" "service', 'aws_route_table_association" "agents']) {
-      assert.match(block(net, `resource "${r}" {`), /count\s*=\s*(?:var\.existing_vpc_id == null \? )?var\.az_count(?: : 0)?\b/, r);
+    for (const r of ['aws_subnet" "service', 'aws_subnet" "agents', 'aws_subnet" "edge', 'aws_route_table_association" "edge', 'aws_route_table_association" "service', 'aws_route_table_association" "agents',
+      'aws_subnet" "island_front_door', 'aws_subnet" "island_service', 'aws_route_table_association" "island_front_door', 'aws_route_table_association" "island_service']) {
+      assert.match(block(net, `resource "${r}" {`), /count\s*=\s*(?:var\.existing_vpc_id == null \? |var\.existing_vpc_service_placement == "island" \? )?var\.az_count(?: : 0)?\b/, r);
     }
     assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
     assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
