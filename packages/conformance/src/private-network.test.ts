@@ -345,39 +345,56 @@ const resourceBlocks = (src: string, type: string): { name: string; text: string
 const isIslandTable = (t: string) => t === 'agents' || t.startsWith('island_');
 // The text of one locals entry (`  name = ...`), up to the next entry or the closing brace of its locals block.
 const localDef = (src: string, name: string): string => src.match(new RegExp(`\\n  ${name}\\s*=\\s*([\\s\\S]*?)(?=\\n  [a-z_]+\\s*=|\\n\\}\\n)`))?.[1] ?? '';
-// Route tables an expression names: aws_route_table.<name> directly, or through the locals it reads (resolved recursively).
-const tablesOf = (src: string, expr: string, depth = 0): string[] => {
-  const out = new Set([...expr.matchAll(/aws_route_table\.([a-z_]+)/g)].map((m) => m[1]));
-  if (depth < 5) for (const m of expr.matchAll(/\blocal\.([a-z_]+)/g)) for (const n of tablesOf(src, localDef(src, m[1]), depth + 1)) out.add(n);
-  return [...out];
+// Every local.* an expression reads, resolved recursively (locals that read other locals included): the concatenated text.
+const expand = (src: string, expr: string, depth = 0): string => {
+  let out = expr;
+  if (depth < 6) for (const m of expr.matchAll(/\blocal\.([a-z_]+)/g)) out += `\n${expand(src, localDef(src, m[1]), depth + 1)}`;
+  return out;
 };
-// Names of route tables that carry a default route (0.0.0.0/0 or ::/0), inline or via a separate aws_route, over the
-// concatenation of every landing-zones/aws/*.tf file. An inline `route = local.X` is resolved to the locals definition of X,
-// and an aws_route's route_table_id is resolved through the locals that name the table.
-const defaultRouteTables = (src: string): string[] => {
-  const found = new Set<string>();
+// Route tables an expression names: aws_route_table.<name> directly, or through the locals it reads.
+const tablesOf = (src: string, expr: string): string[] => [...new Set([...expand(src, expr).matchAll(/aws_route_table\.([a-z_]+)/g)].map((m) => m[1]))];
+// Managed subnets an expression names (data.aws_subnet reads excluded), directly or through the locals it reads.
+const subnetsOf = (src: string, expr: string): string[] => [...new Set([...expand(src, expr).matchAll(/(?<!data\.)aws_subnet\.([a-z_]+)/g)].map((m) => m[1]))];
+// Route tables with a default route (0.0.0.0/0 or ::/0), inline (route blocks, dynamic route blocks, `route = <expr>` with every
+// local.* in it resolved recursively) or via a separate aws_route, over the concatenation of every landing-zones/aws/*.tf
+// file. `unresolved` lists what the analyzer cannot attribute: a route expression that is no local and no literal, and a
+// default aws_route whose route_table_id names no table. Both are violations, never skipped.
+const analyzeRoutes = (src: string): { tables: string[]; unresolved: string[] } => {
+  const tables = new Set<string>();
+  const unresolved: string[] = [];
   for (const t of resourceBlocks(src, 'aws_route_table')) {
-    const local = t.text.match(/\broute\s*=\s*local\.([a-z_]+)/)?.[1];
-    if (DEFAULT_DEST.test(t.text) || (local && DEFAULT_DEST.test(localDef(src, local)))) found.add(t.name);
+    if (DEFAULT_DEST.test(expand(src, t.text))) tables.add(t.name);
+    const expr = t.text.match(/\broute\s*=\s*([^\n]+)/)?.[1]?.trim();
+    if (expr !== undefined && !/^\[\s*\]$/.test(expr) && !/\blocal\.[a-z_]+/.test(expr) && !/cidr_block|\[\s*\{/.test(expr)) unresolved.push(`aws_route_table.${t.name}: route expression ${expr} is no local and no literal`);
+    for (const m of expr?.matchAll(/\blocal\.([a-z_]+)/g) ?? []) if (!localDef(src, m[1]).trim()) unresolved.push(`aws_route_table.${t.name}: local.${m[1]} has no definition`);
   }
   for (const r of resourceBlocks(src, 'aws_route')) {
-    if (!DEFAULT_DEST.test(r.text)) continue;
-    for (const n of tablesOf(src, r.text.match(/route_table_id\s*=\s*([^\n]+)/)?.[1] ?? '')) found.add(n);
+    if (!DEFAULT_DEST.test(expand(src, r.text))) continue;
+    const names = tablesOf(src, r.text.match(/route_table_id\s*=\s*([^\n]+)/)?.[1] ?? '');
+    if (names.length === 0) unresolved.push(`aws_route.${r.name}: default route whose route_table_id names no route table`);
+    for (const n of names) tables.add(n);
   }
-  return [...found].sort();
+  return { tables: [...tables].sort(), unresolved };
 };
+const defaultRouteTables = (src: string): string[] => analyzeRoutes(src).tables;
 const islandDefaultRouteTables = (src: string): string[] => defaultRouteTables(src).filter(isIslandTable);
-const violations = (src: string, exempt: string[]) => islandDefaultRouteTables(src).filter((t) => !exempt.includes(t));
-// The three guarded tiers' subnet handles, and the associations that bind them to a route table. Returns one entry per
-// association of a guarded subnet whose table carries a default route (or names no table at all).
-const GUARDED_SUBNETS = ['island_front_door_subnet_ids', 'island_service_subnet_ids', 'agents_subnet_ids'];
-const guardedAssociations = (src: string) => resourceBlocks(src, 'aws_route_table_association').filter((a) => {
-  const sub = a.text.match(/subnet_id\s*=\s*([^\n]+)/)?.[1] ?? '';
-  return GUARDED_SUBNETS.some((s) => new RegExp(`\\blocal\\.${s}\\b`).test(sub)) || /aws_subnet\.(island_front_door|island_service|agents)\b/.test(sub);
-});
+const violations = (src: string, exempt: string[]) => [...islandDefaultRouteTables(src).filter((t) => !exempt.includes(t)), ...analyzeRoutes(src).unresolved];
+// The guarded tiers are the front-door, service and agent subnets. An association is guarded when its subnet_id resolves
+// (through locals, recursively) to one of their aws_subnet resources.
+const GUARDED_SUBNETS = ['island_front_door', 'island_service', 'agents'];
+// Default-mode-only associations (count gated on var.existing_vpc_id == null) cannot see island placement, which needs an
+// existing VPC, so the island branch of a shared subnet local (service_subnet_ids) never reaches them.
+const defaultModeOnly = (a: { text: string }) => /\bcount\s*=\s*var\.existing_vpc_id == null \?[^\n]*:\s*0\b/.test(a.text);
+const subnetOf = (a: { text: string }) => a.text.match(/subnet_id\s*=\s*([^\n]+)/)?.[1] ?? '';
+const guardedAssociations = (src: string) => resourceBlocks(src, 'aws_route_table_association').filter((a) => !defaultModeOnly(a) && subnetsOf(src, subnetOf(a)).some((s) => GUARDED_SUBNETS.includes(s)));
+// One entry per association of a guarded subnet whose table carries a default route or names no table, and per association
+// whose subnet_id resolves to no managed subnet.
 const associationViolations = (src: string): string[] => {
   const dflt = defaultRouteTables(src);
-  return guardedAssociations(src).flatMap((a) => {
+  return resourceBlocks(src, 'aws_route_table_association').filter((a) => !defaultModeOnly(a)).flatMap((a) => {
+    const subs = subnetsOf(src, subnetOf(a));
+    if (subs.length === 0) return [`${a.name}: subnet_id resolves to no subnet`];
+    if (!subs.some((s) => GUARDED_SUBNETS.includes(s))) return [];
     const tabs = tablesOf(src, a.text.match(/route_table_id\s*=\s*([^\n]+)/)?.[1] ?? '');
     return tabs.length === 0 ? [`${a.name}: names no route table`] : tabs.filter((x) => dflt.includes(x)).map((x) => `${a.name} -> ${x}`);
   });
@@ -420,6 +437,22 @@ describe('island subnets carry no default route (S21)', () => {
     assert.deepEqual(violations(`${all}\n${otherFile}`, OPTION_A_EXEMPT), ['island_service'], 'aws_route in a file other than network.tf and egress.tf');
     const named = 'locals {\n  svc_table = aws_route_table.island_service[0].id\n}\nresource "aws_route" "sneaky" {\n  route_table_id = local.svc_table\n  destination_cidr_block = "0.0.0.0/0"\n}\n';
     assert.deepEqual(violations(`${all}\n${named}`, OPTION_A_EXEMPT), ['island_service'], 'route_table_id resolved through a local');
+    // R2-1: a default aws_route whose route_table_id resolves to no table is a violation, never skipped.
+    const eachValue = 'resource "aws_route" "z" {\n  for_each = toset(aws_route_table.island_service[*].id)\n  route_table_id = each.value\n  destination_cidr_block = "0.0.0.0/0"\n}\n';
+    assert.deepEqual(violations(`${all}\n${eachValue}`, OPTION_A_EXEMPT), ['aws_route.z: default route whose route_table_id names no route table']);
+    // R2-2: every local in a route expression is resolved, recursively; dynamic route blocks count; an unresolvable expression fails.
+    const agentsRoute = 'route  = local.agents_peering_routes';
+    assert.ok(all.includes(agentsRoute), 'fixture anchor present');
+    const concatDefault = `${all.replace(agentsRoute, 'route  = concat(local.agents_peering_routes, local.extra)')}\nlocals {\n  extra = [{ cidr_block = "0.0.0.0/0" }]\n}\n`;
+    assert.deepEqual(violations(concatDefault, OPTION_A_EXEMPT), ['agents'], 'second local in concat(...)');
+    const chained = `${all.replace(agentsRoute, 'route  = local.extra')}\nlocals {\n  extra = local.more\n  more  = [{ cidr_block = "::/0" }]\n}\n`;
+    assert.deepEqual(violations(chained, OPTION_A_EXEMPT), ['agents'], 'a local that reads another local');
+    const dynamic = all.replace(agentsRoute, 'dynamic "route" {\n    for_each = [1]\n    content {\n      cidr_block = "0.0.0.0/0"\n      gateway_id = "igw-example"\n    }\n  }');
+    assert.deepEqual(violations(dynamic, OPTION_A_EXEMPT), ['agents'], 'dynamic route block with a default CIDR');
+    const opaque = all.replace(agentsRoute, 'route  = var.routes');
+    assert.deepEqual(violations(opaque, OPTION_A_EXEMPT), ['aws_route_table.agents: route expression var.routes is no local and no literal']);
+    const missingLocal = all.replace(agentsRoute, 'route  = local.nowhere');
+    assert.deepEqual(violations(missingLocal, OPTION_A_EXEMPT), ['aws_route_table.agents: local.nowhere has no definition']);
     assert.deepEqual(violations(all, []), OPTION_A_EXEMPT, 'without the exemption the option A tiers are flagged, so the exemption list is what lets them through');
   });
 
@@ -436,6 +469,13 @@ describe('island subnets carry no default route (S21)', () => {
     assert.deepEqual(associationViolations(toAgentsNat), ['agents -> island_egress_task']);
     const viaLocal = `${all.replace('route_table_id = aws_route_table.island_front_door[0].id', 'route_table_id = local.fd_table')}\nlocals {\n  fd_table = aws_route_table.island_public[0].id\n}\n`;
     assert.deepEqual(associationViolations(viaLocal), ['island_front_door -> island_public'], 'table named through a local');
+    // R2-3: a subnet local that resolves to a guarded subnet is guarded; the default-mode-only service association is the one exemption.
+    const svcLocal = 'resource "aws_route_table_association" "x" {\n  count          = var.az_count\n  subnet_id      = local.service_subnet_ids[count.index]\n  route_table_id = aws_route_table.island_public[0].id\n}\n';
+    assert.deepEqual(associationViolations(`${all}\n${svcLocal}`), ['x -> island_public'], 'island placement without the existing_vpc_id == null gate is flagged');
+    assert.deepEqual(associationViolations(`${all}\n${svcLocal.replace('count          = var.az_count', 'count          = var.existing_vpc_id == null ? var.az_count : 0')}`), [], 'the default-mode gate exempts it');
+    const noSubnet = 'resource "aws_route_table_association" "y" {\n  subnet_id      = var.some_subnet\n  route_table_id = aws_route_table.island_public[0].id\n}\n';
+    assert.deepEqual(associationViolations(`${all}\n${noSubnet}`), ['y: subnet_id resolves to no subnet'], 'a subnet_id that resolves to nothing is a violation');
+    assert.ok(!guardedAssociations(all).some((a) => a.name === 'service'), 'the default-mode service association is not guarded');
   });
 
   it('option A: the public tier (IGW default) and egress-task tier (NAT default) are the only exempt tables, and both exist only under own_nat', () => {
