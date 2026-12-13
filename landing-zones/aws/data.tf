@@ -34,6 +34,9 @@ data "aws_route_table" "existing_egress" {
 }
 
 locals {
+  # True only for island placement with island_egress = operator_nat (option B).
+  island_option_b = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat"
+
   # True only in existing-VPC mode with placement existing: the one case that reads existing_service_* inputs.
   service_in_existing_vpc = var.existing_vpc_id != null && var.existing_vpc_service_placement == "existing"
 
@@ -128,6 +131,27 @@ resource "terraform_data" "island_egress_az_check" {
     precondition {
       condition     = length(distinct(data.aws_subnet.existing_egress[*].availability_zone)) == length(data.aws_subnet.existing_egress)
       error_message = "The existing_egress_subnet_ids must be in distinct AZs."
+    }
+  }
+}
+
+# Option B: the operator's egress route tables must not be the VPC main table and must not send 0.0.0.0/0 to an internet
+# IGW (that would make the egress tier a public route for the island). Applies to the egress tables only.
+resource "terraform_data" "island_egress_route_check" {
+  count = local.island_option_b ? 1 : 0
+  lifecycle {
+    precondition {
+      condition = alltrue([
+        for rt in data.aws_route_table.existing_egress :
+        alltrue([for r in rt.routes : r.cidr_block != "0.0.0.0/0" || !startswith(r.gateway_id == null ? "" : r.gateway_id, "igw-")])
+      ])
+      error_message = "Every existing_egress_route_table_ids entry must not have a 0.0.0.0/0 route to an internet gateway (use a NAT gateway, transit gateway, firewall endpoint or NAT instance)."
+    }
+    precondition {
+      condition = !anytrue([
+        for rt in data.aws_route_table.existing_egress : anytrue([for a in rt.associations : a.main])
+      ])
+      error_message = "existing_egress_route_table_ids must not include the VPC main route table; use a dedicated table."
     }
   }
 }

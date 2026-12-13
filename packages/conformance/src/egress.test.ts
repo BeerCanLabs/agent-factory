@@ -73,9 +73,14 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
       assert.match(routes, new RegExp(`\\b${f}\\s*=\\s*null`), `${f} must stay null on the agent routes`);
     }
     assert.doesNotMatch(routes, /0\.0\.0\.0\/0/);
-    // S9: the only aws_route allowed in network.tf is the service-side return route (it edits the operator's service
-    // tables, never the agents table, which keeps its inline routes). Any other aws_route here still fails.
-    assert.deepEqual([...network.matchAll(/resource "aws_route" "([^"]+)"/g)].map((m) => m[1]), ['service_to_island']);
+    // S8: option B peering route destinations are the operator's egress subnet CIDRs only, never a default route.
+    assert.match(routes, /concat\(data\.aws_subnet\.existing_service\[\*\]\.cidr_block,\s*local\.island_egress_subnet_cidrs\)/);
+    assert.match(network, /island_egress_subnet_cidrs\s*=\s*data\.aws_subnet\.existing_egress\[\*\]\.cidr_block/);
+    // S9, S8: the only aws_route allowed in network.tf are the return routes (they edit the operator's service tables, and
+    // under option B the operator's egress tables, never the agents table, which keeps its inline routes).
+    assert.deepEqual([...network.matchAll(/resource "aws_route" "([^"]+)"/g)].map((m) => m[1]), ['service_to_island', 'island_egress_return']);
+    assert.match(network.match(/resource "aws_route" "island_egress_return" \{[\s\S]*?\n\}/)?.[0] ?? '', /for_each\s*=\s*local\.island_option_b \?[^\n]*existing_egress_route_table_ids/);
+    assert.doesNotMatch(network.match(/resource "aws_route" "island_egress_return" \{[\s\S]*?\n\}/)?.[0] ?? '', /aws_route_table\.agents/);
     assert.doesNotMatch(network.match(/resource "aws_route" "service_to_island" \{[\s\S]*?\n\}/)?.[0] ?? '', /aws_route_table\.agents/);
     assert.doesNotMatch(network, /route_table_id\s*=\s*aws_route_table\.agents\.id[\s\S]{0,200}(gateway_id|nat_gateway_id)/);
   });
