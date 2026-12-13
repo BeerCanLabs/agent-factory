@@ -645,18 +645,57 @@ resource "aws_vpc_endpoint" "s3" {
 }
 
 # The private service subnets reach S3 and DynamoDB through gateway endpoints (free, no egress host needed). Their own
-# endpoint, so the agents' S3 endpoint keeps its mind-bucket-only policy.
+# endpoint, so the agents' S3 endpoint keeps its mind-bucket-only policy. Default mode attaches them to the service private
+# tables; island placement attaches them to the island service table (its subnets have no other path to either service).
+# Placement existing creates neither (the operator's VPC already has its own).
+locals {
+  service_endpoint_count        = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" ? 1 : 0
+  service_endpoint_route_tables = var.existing_vpc_id == null ? aws_route_table.service_private[*].id : aws_route_table.island_service[*].id
+}
+
+# Island only: the services' S3 endpoint is limited to the buckets the service tier uses plus the ECR layer bucket. Default
+# mode keeps its existing unrestricted endpoint policy (no policy argument) so that plan is unchanged.
+data "aws_iam_policy_document" "s3_services_endpoint" {
+  count = var.existing_vpc_service_placement == "island" ? 1 : 0
+  statement {
+    sid       = "ServiceBucketsOnly"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:PutObjectRetention", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListBucket"]
+    resources = flatten([for b in [aws_s3_bucket.mind, aws_s3_bucket.ledger_worm, aws_s3_bucket.config, aws_s3_bucket.skill_packages, aws_s3_bucket.data_exports] : [b.arn, "${b.arn}/*"]])
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:PrincipalAccount"
+      values   = [var.account_id]
+    }
+  }
+  statement {
+    sid       = "EcrImageLayers"
+    effect    = "Allow"
+    actions   = ["s3:GetObject"]
+    resources = ["arn:aws:s3:::prod-${var.aws_region}-starport-layer-bucket/*"]
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
+  }
+}
+
 moved {
   from = aws_vpc_endpoint.s3_services
   to   = aws_vpc_endpoint.s3_services[0]
 }
 
 resource "aws_vpc_endpoint" "s3_services" {
-  count             = var.existing_vpc_id == null ? 1 : 0
+  count             = local.service_endpoint_count
   vpc_id            = local.service_vpc_id
   service_name      = "com.amazonaws.${var.aws_region}.s3"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = aws_route_table.service_private[*].id
+  route_table_ids   = local.service_endpoint_route_tables
+  policy            = var.existing_vpc_service_placement == "island" ? data.aws_iam_policy_document.s3_services_endpoint[0].json : null
   tags              = { Name = "${local.name}-s3-services" }
 }
 
@@ -666,11 +705,11 @@ moved {
 }
 
 resource "aws_vpc_endpoint" "dynamodb" {
-  count             = var.existing_vpc_id == null ? 1 : 0
+  count             = local.service_endpoint_count
   vpc_id            = local.service_vpc_id
   service_name      = "com.amazonaws.${var.aws_region}.dynamodb"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = aws_route_table.service_private[*].id
+  route_table_ids   = local.service_endpoint_route_tables
   tags              = { Name = "${local.name}-dynamodb" }
 }
 
