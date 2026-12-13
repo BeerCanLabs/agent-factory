@@ -795,3 +795,47 @@ removed {
     destroy = false
   }
 }
+
+# ---- island front door: VPC endpoint service and the operator-side consumer endpoint (S16) -----------------------------
+# Island placement only. The island NLB is published as an endpoint service; the operator VPC reaches it through an
+# interface endpoint whose ENIs sit in existing_edge_subnet_ids (one per AZ, matching the island AZs). This is the only
+# ingress path into the island from the operator VPC. Scope: the allowed principal is this account's root and the
+# endpoint SG admits only ingress_cidrs on 443. Operator DNS records are out of scope here.
+data "aws_caller_identity" "current" {
+  count = var.existing_vpc_service_placement == "island" ? 1 : 0
+}
+
+resource "aws_vpc_endpoint_service" "island" {
+  count                      = var.existing_vpc_service_placement == "island" ? 1 : 0
+  acceptance_required        = false
+  network_load_balancer_arns = [aws_lb.island_nlb[0].arn]
+  allowed_principals         = ["arn:aws:iam::${data.aws_caller_identity.current[0].account_id}:root"]
+}
+
+resource "aws_security_group" "island_consumer_endpoint" {
+  count       = var.existing_vpc_service_placement == "island" ? 1 : 0
+  name        = "${local.name}-island-consumer-endpoint"
+  description = "Operator-side endpoint to the island front door: 443 from ingress_cidrs only"
+  vpc_id      = var.existing_vpc_id
+}
+
+resource "aws_vpc_security_group_ingress_rule" "island_consumer_endpoint_https" {
+  for_each          = var.existing_vpc_service_placement == "island" ? toset(var.ingress_cidrs) : toset([])
+  security_group_id = aws_security_group.island_consumer_endpoint[0].id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = each.value
+  description       = "HTTPS to the island front door from ${each.value}"
+}
+
+resource "aws_vpc_endpoint" "island_consumer" {
+  count              = var.existing_vpc_service_placement == "island" ? 1 : 0
+  vpc_id             = var.existing_vpc_id
+  service_name       = aws_vpc_endpoint_service.island[0].service_name
+  vpc_endpoint_type  = "Interface"
+  subnet_ids         = var.existing_edge_subnet_ids
+  security_group_ids = [aws_security_group.island_consumer_endpoint[0].id]
+  # The service must exist and allow this principal before the endpoint connection is requested.
+  depends_on = [aws_vpc_endpoint_service.island]
+}
