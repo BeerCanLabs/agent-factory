@@ -265,8 +265,8 @@ resource "aws_lb_listener_rule" "control_plane_hosts" {
 
 # ---- island front door: internal NLB in front of the ALB ---------------------------------------------------------------
 # Island placement only. The NLB carries TCP 443 passthrough (TLS ends at the ALB) and has no security group. It targets the
-# ALB with preserve_client_ip off, so the ALB sees the NLB's address, never a client IP. Health check tuning is S15 and the
-# endpoint service is S16.
+# ALB with preserve_client_ip off, so the ALB sees the NLB's address, never a client IP. Health check tuning is S15; the
+# endpoint service that fronts this NLB is in network.tf (S16).
 resource "aws_lb" "island_nlb" {
   count              = var.existing_vpc_service_placement == "island" ? 1 : 0
   name               = "${local.name}-nlb"
@@ -284,6 +284,14 @@ resource "aws_lb_target_group" "island_nlb_alb" {
   vpc_id             = aws_vpc.island[0].id
   target_type        = "alb"
   preserve_client_ip = "false"
+  # Health check is HTTP 80, not 443: a 443 probe carries no valid Host header and gets the ALB's fixed 404. The port 80
+  # listener answers 301, hence 200-399. The ALB security group admits port 80 from the front-door subnets only.
+  health_check {
+    protocol = "HTTP"
+    port     = "80"
+    path     = "/"
+    matcher  = "200-399"
+  }
 }
 
 resource "aws_lb_target_group_attachment" "island_nlb_alb" {

@@ -280,7 +280,7 @@ resource "aws_ecs_service" "gatekeeper_egress" {
   cluster         = aws_ecs_cluster.factory.id
   task_definition = aws_ecs_task_definition.gatekeeper_egress[0].arn
   # dual_homed: one task on the gatekeeper-egress host (egress.tf), in that host's AZ; nat/none: Fargate Spot in the
-  # private service subnets. Either way the task has no public IP.
+  # private service subnets, or the egress subnets under island option B (operator VPC, see network.tf). Either way the task has no public IP.
   desired_count = var.egress_mode == "dual_homed" ? 1 : var.gatekeeper_egress_count
   launch_type   = var.egress_mode == "dual_homed" ? "EC2" : null
   dynamic "capacity_provider_strategy" {
