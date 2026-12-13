@@ -111,6 +111,9 @@ run "island_plans_no_cloudflare_resource" {
   variables {
     existing_vpc_service_placement = "island"
     island_egress                  = "own_nat"
+    # S4 requires the existing_service lists to be empty under island placement.
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
     # Cleared so the zone lookup (count needs an empty account id) would be planned if the gate were missing.
     cloudflare_account_id = ""
   }
@@ -203,6 +206,9 @@ run "island_with_cloudflare_ingress_rejected" {
     existing_vpc_service_placement = "island"
     island_egress                  = "own_nat"
     ingress_mode                   = "cloudflare"
+    # S4 requires the existing_service lists to be empty under island placement.
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
   }
 
   expect_failures = [var.existing_vpc_service_placement]
