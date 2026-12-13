@@ -231,14 +231,14 @@ flowchart LR
   subgraph island[Island VPC - island_vpc_cidr]
     svc --> nlb[Internal NLB<br/>TCP 443 passthrough]
     nlb --> alb[Internal ALB<br/>TLS ends here]
-    alb --> cp[Control plane :8088<br/>console, gatekeepers]
+    alb --> cp[Control plane :8088<br/>console, gatekeeper-ingress]
     cp -->|TCP 8081 only| gke[gatekeeper-egress, option A]
     agents[Agents] --> cp
     vpce[Interface endpoints: ecr.api, ecr.dkr,<br/>logs, ecs, sts, secretsmanager, ec2<br/>S3 and DynamoDB gateway endpoints]
     cp --> vpce
     gke -->|Option A: own NAT per AZ| net1((Internet))
   end
-  gke -.->|Option B: peering to operator NAT| egs
+  cp -.->|Option B: TCP 8081 over peering| egs
   egs -.-> net2((Internet))
 ```
 
@@ -312,10 +312,10 @@ Third-party hosts the control plane calls and how each is reached:
 |---|---|---|---|
 | `discord.com` | Discord app and messages | `enable_discord_egress = true` | Unsupported for the control plane's own calls |
 | `api.github.com` | GitHub app and API | `enable_github_egress = true` | Unsupported for the control plane's own calls |
-| `accounts.google.com`, `oauth2.googleapis.com` | Google sign-in (the token exchange runs on the server, S1 (c)) | `signin_egress_providers = ["google"]` | Unsupported for the control plane's own calls |
+| `accounts.google.com`, `oauth2.googleapis.com`, `openidconnect.googleapis.com` | Google sign-in (the token exchange runs on the server, S1 (c)) | `signin_egress_providers = ["google"]` | Unsupported for the control plane's own calls |
 | Any other sign-in provider host | Sign-in | None | Unsupported: `signin_egress_providers` rejects it |
 | `auth.x.ai`, `auth.openai.com` | Keymaster subscription OAuth (defined in `packages/contract/src/system.ts`) | None | Unsupported |
-| `bigquery.googleapis.com` | GCP billing reads (`packages/control-plane/src/gcp/accountant.ts`) | None | Unsupported |
+| `bigquery.googleapis.com`, `iamcredentials.googleapis.com`, `run.googleapis.com` | GCP accountant only (`packages/control-plane/src/gcp/accountant.ts`), wired only when `FACTORY_GCP_PROJECT` is set and no AWS accountant role is set. Not used by the AWS landing zone | None | Unsupported |
 | Hosts of other imported systems (for example `api.notion.com`, `api.usemotion.com`, `api.linkedin.com`, the other Google API hosts in `systems_import`) | Agent tools, not the control plane's own calls | Out of scope here: agent-tool hosts follow the systems store, which the gatekeeper-egress refreshes from the control plane at runtime | Not a control-plane call |
 | `sts.amazonaws.com` (global STS host) | Presigned workload-identity exchange | None | Unsupported. Only the regional host is served, by the `sts` interface endpoint. Presign against the regional host. |
 | `iam.amazonaws.com` | Deploy and admission paths in property-manager | None. IAM has no regional interface endpoint | Unsupported behind gatekeeper-egress. Feature gating was not verified in S1. |
