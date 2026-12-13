@@ -413,6 +413,9 @@ resource "aws_security_group" "gatekeeper_ingress" {
 resource "aws_security_group" "agents" {
   name   = "${local.name}-agents"
   vpc_id = local.agents_vpc_id
+  # Under option B the 8081 egress references the gatekeeper-egress group in the operator VPC, which resolves only once the
+  # peering exists. Count-gated resource, so an empty list in every other mode (no new dependency there).
+  depends_on = [aws_vpc_peering_connection.island]
 
   egress {
     protocol        = "tcp"
@@ -480,7 +483,8 @@ resource "aws_security_group" "efs" {
 locals {
   # [sg, port, source sg or "agents_vpc", description]. Under placement existing the agents are across the peering, so their
   # sources are the island CIDR, not a group reference. Under island placement (and default mode) the agents share the
-  # services' VPC, so cp_from_ag and gw_from_ag reference the agents security group. Load balancer ingress is in alb.tf (§6.12 A1).
+  # services' VPC, so cp_from_ag and gw_from_ag reference the agents security group, except gw_from_ag and cp_from_gw under
+  # option B (operator_nat), which are removed here and replaced by the CIDR rules below (the gatekeeper-egress is in the operator VPC). Load balancer ingress is in alb.tf (§6.12 A1).
   ingress = merge({
     cp_from_alb       = [aws_security_group.control_plane.id, 8088, aws_security_group.alb.id, "API via ALB"]
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
@@ -489,12 +493,12 @@ locals {
     console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
     cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
     cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
-    cp_from_gw        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_egress.id, "gatekeeper-egress run context + ledger"]
     cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "gatekeeper-ingress wake/handoff"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]
     ep_from_vpc       = [aws_security_group.endpoints.id, 443, "agents_vpc", "AWS APIs via endpoints"]
     }, local.island_option_b ? {} : {
+    cp_from_gw = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_egress.id, "gatekeeper-egress run context + ledger"]
     gw_from_ag = [aws_security_group.gatekeeper_egress.id, 8081, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "agent egress"]
     gw_from_cp = [aws_security_group.gatekeeper_egress.id, 8081, aws_security_group.control_plane.id, "control plane model discovery"]
   })
@@ -507,7 +511,7 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   from_port                    = each.value[1]
   to_port                      = each.value[1]
   referenced_security_group_id = each.value[2] == "agents_vpc" ? null : each.value[2]
-  # The CIDR sources are the agents tier (the endpoints SG and, under placement existing only, cp_from_ag and gw_from_ag; island placement uses the agents SG reference).
+  # The CIDR sources are the agents tier (the endpoints SG and, under placement existing only, cp_from_ag and gw_from_ag; island placement uses the agents SG reference, except gw_from_ag under option B, which has CIDR rules in gatekeeper_egress_cidr).
   cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
   description = each.value[3]
 }
@@ -521,6 +525,8 @@ locals {
     { for i, c in local.agents_subnet_cidrs : "gw_from_ag_${i}" => [c, "agent egress"] },
     { for i, c in local.island_service_subnet_cidrs : "gw_from_cp_${i}" => [c, "control plane model discovery"] },
   ) : {}
+  # Control plane 8088 from gatekeeper-egress: the operator egress subnet CIDRs under option B (cp_from_gw is dropped there).
+  cp_8088_from_gw          = local.island_option_b ? { for i, c in local.island_egress_subnet_cidrs : "cp_from_gw_${i}" => c } : {}
   control_plane_to_gw_8081 = local.island_option_b ? { for i, c in local.island_egress_subnet_cidrs : "cp_to_gw_${i}" => c } : {}
 }
 
@@ -532,6 +538,16 @@ resource "aws_vpc_security_group_ingress_rule" "gatekeeper_egress_cidr" {
   to_port           = 8081
   cidr_ipv4         = each.value[0]
   description       = each.value[1]
+}
+
+resource "aws_vpc_security_group_ingress_rule" "control_plane_from_gatekeeper_egress" {
+  for_each          = local.cp_8088_from_gw
+  security_group_id = aws_security_group.control_plane.id
+  ip_protocol       = "tcp"
+  from_port         = 8088
+  to_port           = 8088
+  cidr_ipv4         = each.value
+  description       = "gatekeeper-egress run context + ledger"
 }
 
 resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egress" {

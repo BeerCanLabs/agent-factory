@@ -157,3 +157,17 @@ run "option_b_island_side_egress_to_egress_subnet_cidrs" {
     error_message = "the agents security group has no egress CIDR to the egress subnets or the internet"
   }
 }
+
+# 8088 from gatekeeper-egress into the control plane is CIDR-based under option B (no cross-VPC group reference).
+run "option_b_control_plane_8088_from_egress_subnet_cidrs" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_gw")
+    error_message = "the group-reference cp_from_gw rule is not created under option B"
+  }
+  assert {
+    condition     = toset([for r in values(aws_vpc_security_group_ingress_rule.control_plane_from_gatekeeper_egress) : r.cidr_ipv4]) == toset(["10.0.30.0/24", "10.0.31.0/24"]) && alltrue([for r in values(aws_vpc_security_group_ingress_rule.control_plane_from_gatekeeper_egress) : r.from_port == 8088 && r.referenced_security_group_id == null])
+    error_message = "8088 into the control plane comes from the egress subnet CIDRs only"
+  }
+}
