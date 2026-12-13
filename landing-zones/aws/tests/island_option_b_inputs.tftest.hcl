@@ -139,8 +139,8 @@ run "placement_existing_with_egress_ids_rejected" {
     existing_vpc_service_placement   = "existing"
     existing_service_subnet_ids      = ["subnet-0s1", "subnet-0s2"]
     existing_service_route_table_ids = ["rtb-0s1", "rtb-0s2"]
-    existing_egress_subnet_ids      = ["subnet-0n1", "subnet-0n2"]
-    existing_egress_route_table_ids = ["rtb-0n1", "rtb-0n2"]
+    existing_egress_subnet_ids       = ["subnet-0n1", "subnet-0n2"]
+    existing_egress_route_table_ids  = ["rtb-0n1", "rtb-0n2"]
   }
 
   expect_failures = [var.existing_egress_subnet_ids, var.existing_egress_route_table_ids]

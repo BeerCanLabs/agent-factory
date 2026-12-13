@@ -36,7 +36,7 @@ locals {
 
   edge_vpc_cidr    = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : data.aws_vpc.existing[0].cidr_block
   service_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].cidr_block : data.aws_vpc.existing[0].cidr_block
-  agents_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
+  agents_vpc_cidr  = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
 
   edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
   service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_vpc_service_placement == "island" ? aws_subnet.agents[*].id : var.existing_service_subnet_ids
