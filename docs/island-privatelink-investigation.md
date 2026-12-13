@@ -1,6 +1,6 @@
 # Island PrivateLink investigation (E0, issue #1060)
 
-Scope: reading only. Findings (a) to (d) from the island plan, the final endpoint set for E4, and whether the conditional proxy story (S20) is needed. Values are examples only (account `123456789012`, `example.*`, `vpc-example`). Paths are relative to the repository root.
+Scope: reading only. Findings (a) to (d) from the island plan, the final endpoint set for E4, and whether the conditional proxy story (S20) is needed. Values are examples only (account `123456789012`, `example.*`, `vpc-example`). Paths: `landing-zones/...`, `packages/...` and `scripts/...` are from the repository root. Bare names such as `login.ts`, `app.ts` and `aws/accountant.ts` are under `packages/control-plane/src`. Property-manager citations carry the full `packages/property-manager/src` path.
 
 ## (a) Outbound HTTPS proxy support
 
@@ -10,14 +10,14 @@ Scope: reading only. Findings (a) to (d) from the island plan, the final endpoin
 - Third-party calls use the global `fetch`: `workload-identity.ts:314` (the fetch inside `defaultStsTransport`, declared at `:311`; citations in this doc use `:314` for the fetch), `github-app-install.ts:130-233`, `github-app-setup.ts:127,283`, `discord-app-setup.ts:88`, `dm-surfaces.ts:125-154`.
 - Sign-in calls go through `fetcher(state)` (`login.ts:423`), which is `state.oauthFetch ?? fetch`. `login.ts:436,450,662,669`.
 - AWS SDK clients are built with only region and credentials, so they use the SDK default handler with no proxy: `aws/accountant.ts:45,87,159`, `aws/s3-reader.ts:24`, `aws/data-export.ts:136`, `aws/skill-checker.ts:15`, `aws/sdk-cli.ts:100-102`, `packages/secrets-bind/src/index.ts:242,262`.
-- The control plane also runs `@beercanlabs/factory-property-manager` in-process: `index.ts:25,399` (`ecsRuntime`) and `index.ts:205` (`awsDeployProvider`). The landing zone sets `FACTORY_RUNTIME=ecs` on the task (`landing-zones/aws/ecs.tf:112`), so both are active. Its clients use the default handler: EC2 (`runtime-ecs.ts:53`), ECS (`runtime-ecs.ts:66`, `aws/ecs.ts:15,139`), ECR (`aws/ecr.ts:13`), IAM (`aws/iam.ts:204,282,389,402,415`), CodeBuild (`aws/codebuild.ts:82,174,217`), CloudWatch Logs (`aws/ecs.ts:202`, `aws/codebuild.ts:250`), Secrets Manager (`aws/ecs.ts:16`), plus S3 and ECS probes (`aws/iam.ts:101,118`). S20's request-handler scope must cover these too, including IAM's global host (IAM has no regional interface endpoint in the plan set).
+- The control plane also runs `@beercanlabs/factory-property-manager` in-process: `index.ts:25,399` (`ecsRuntime`) and `index.ts:205` (`awsDeployProvider`). The landing zone sets `FACTORY_RUNTIME=ecs` on the task (`landing-zones/aws/ecs.tf:112`), so both are active. Its clients use the default handler: EC2 (`packages/property-manager/src/runtime-ecs.ts:53`), ECS (`packages/property-manager/src/runtime-ecs.ts:66`, `packages/property-manager/src/aws/ecs.ts:15,139`), ECR (`packages/property-manager/src/aws/ecr.ts:13`), IAM (`packages/property-manager/src/aws/iam.ts:204,282,389,402,415`), CodeBuild (`packages/property-manager/src/aws/codebuild.ts:82,174,217`), CloudWatch Logs (`packages/property-manager/src/aws/ecs.ts:202`, `packages/property-manager/src/aws/codebuild.ts:250`), Secrets Manager (`packages/property-manager/src/aws/ecs.ts:16`), plus S3 and ECS probes (`packages/property-manager/src/aws/iam.ts:101,118`). S20's request-handler scope must cover these too, including IAM's global host (IAM has no regional interface endpoint in the plan set).
 - Calls to the gatekeeper-egress (`app.ts:3555,5763,5858`, `skill-builder.ts:785-787` (`${base}/skill-docs`), base `gatekeeperEgressUrl`, `app.ts:395`) and the gatekeeper-ingress (`ingress-hooks.ts:51`, `progress-routes.ts:114`, base `gatekeeperIngressUrl`, `app.ts:401`) are plain `fetch` to internal base URLs. They are internal calls, not proxy use.
 
 Smallest change (S20, default off): a config-gated undici `ProxyAgent` installed as the global fetch dispatcher, plus the same proxy URL given to the SDK clients through a request handler. Off by default, so today's behaviour is unchanged. Do not proxy the internal gatekeeper URLs (a no-proxy list naming both `gatekeeperEgressUrl` and `gatekeeperIngressUrl`). The AWS SDK clients would only need it for any endpoint not served privately.
 
-Env-only option: Node 22 can route global `fetch` through a proxy with `NODE_USE_ENV_PROXY` plus `HTTPS_PROXY` and `NO_PROXY` (`packages/control-plane/Dockerfile` uses `node:22-alpine`). It depends on a Node 22 patch release that was not verified here. `NO_PROXY` would cover both internal gatekeeper URLs. It does not cover the AWS SDK clients, which need a request handler. The code change above is preferred only if the env option is unavailable on the pinned image. Open question: does the pinned Node 22 patch release support it?
+Env-only option: Node 22 can route global `fetch` through a proxy with `NODE_USE_ENV_PROXY` plus `HTTPS_PROXY` and `NO_PROXY` (`packages/control-plane/Dockerfile` uses `node:22-alpine`). It depends on a Node 22 patch release that was not verified here. `NO_PROXY` would cover both internal gatekeeper URLs. It does not cover the AWS SDK clients, which need a request handler. The code change above is preferred only if the env option is unavailable on the pinned image. Open question: does the pinned Node 22 patch release support it? Whichever fetch option is chosen, an SDK request handler is still needed for AWS calls that have no VPC endpoint or that go through egress (`iam`, `ce`, `codebuild`).
 
-**S20 is needed** if the island control plane must reach third-party hosts (sign-in provider, GitHub, Discord) through gatekeeper-egress as plan E4 requires.
+**S20 is needed** if the island control plane must reach third-party hosts (sign-in provider, GitHub, Discord) through gatekeeper-egress as plan E4 requires, or must reach AWS services without a VPC endpoint (`iam`, `ce`, `codebuild` unless E4 adds endpoints for them) through egress.
 
 ## (b) AWS endpoints the control plane calls
 
@@ -39,15 +39,15 @@ Bedrock is not called by the control plane directly; model listing goes to the g
 
 | Endpoint | Decision | Reason |
 | --- | --- | --- |
-| ecr.api | keep | ECS needs it for image pulls, and the control plane calls ECR through property-manager (`aws/ecr.ts:13`) |
+| ecr.api | keep | ECS needs it for image pulls, and the control plane calls ECR through property-manager (`packages/property-manager/src/aws/ecr.ts:13`) |
 | ecr.dkr | keep | ECS image pulls (registry traffic); not called by control-plane code directly |
-| logs | keep | ECS task log delivery, and the control plane reads logs through property-manager (`aws/ecs.ts:202`, `aws/codebuild.ts:250`) |
-| ec2 | add (new) | `runtime-ecs.ts:53` (DescribeSubnets, DescribeRouteTables) is on the `FACTORY_RUNTIME=ecs` path, so it runs at runtime; it is outside the plan's eight, so E4 must add `ec2` or route it through egress |
-| iam | route through egress (or document unsupported) | `aws/iam.ts` calls IAM, which is a global service with no regional interface endpoint, so a VPC endpoint cannot serve it. Only needed when those deploy and admission paths run; feature gating not verified |
-| codebuild | add or route (E4 decides) | `aws/codebuild.ts:82,174,217` and `aws/skill-checker.ts:15`; feature-gated (build strategy and skill checking), gating not verified |
+| logs | keep | ECS task log delivery, and the control plane reads logs through property-manager (`packages/property-manager/src/aws/ecs.ts:202`, `packages/property-manager/src/aws/codebuild.ts:250`) |
+| ec2 | add (new) | `packages/property-manager/src/runtime-ecs.ts:53` (DescribeSubnets, DescribeRouteTables) is on the `FACTORY_RUNTIME=ecs` path, so it runs at runtime; it is outside the plan's eight, so E4 must add `ec2` or route it through egress |
+| iam | route through egress (or document unsupported) | `packages/property-manager/src/aws/iam.ts` calls IAM, which is a global service with no regional interface endpoint, so a VPC endpoint cannot serve it. Only needed when those deploy and admission paths run; feature gating not verified |
+| codebuild | add or route (E4 decides) | `packages/property-manager/src/aws/codebuild.ts:82,174,217` and `aws/skill-checker.ts:15`; feature-gated (build strategy and skill checking), gating not verified |
 | ecs | keep | `accountant.ts:159` |
 | sts | keep | `accountant.ts:45` (AssumeRole). The presigned exchange is a separate matter, see the STS host note below |
-| secretsmanager | keep | `secrets-bind/src/index.ts:313`; needed by the control plane unconditionally whenever the prefix is set |
+| secretsmanager | keep | `packages/secrets-bind/src/index.ts:313`; needed by the control plane unconditionally whenever the prefix is set |
 | monitoring | drop | No CloudWatch metrics client or `PutMetricData` found in control-plane code; no evidence of need |
 | ssm | drop | No SSM client or parameter read found; no evidence of need (an ECS exec feature would justify adding it) |
 
