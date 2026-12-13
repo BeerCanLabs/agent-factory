@@ -649,7 +649,7 @@ resource "aws_vpc_endpoint" "s3" {
 # tables; island placement attaches them to the island service table (its subnets have no other path to either service).
 # Placement existing creates neither (the operator's VPC already has its own).
 locals {
-  service_endpoint_count   = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" ? 1 : 0
+  service_endpoint_count        = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" ? 1 : 0
   service_endpoint_route_tables = var.existing_vpc_id == null ? aws_route_table.service_private[*].id : aws_route_table.island_service[*].id
 }
 
@@ -658,9 +658,9 @@ locals {
 data "aws_iam_policy_document" "s3_services_endpoint" {
   count = var.existing_vpc_service_placement == "island" ? 1 : 0
   statement {
-    sid     = "ServiceBucketsOnly"
-    effect  = "Allow"
-    actions = ["s3:GetObject", "s3:PutObject", "s3:PutObjectRetention", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListBucket"]
+    sid       = "ServiceBucketsOnly"
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:PutObjectRetention", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListBucket"]
     resources = flatten([for b in [aws_s3_bucket.mind, aws_s3_bucket.ledger_worm, aws_s3_bucket.config, aws_s3_bucket.skill_packages, aws_s3_bucket.data_exports] : [b.arn, "${b.arn}/*"]])
     principals {
       type        = "*"

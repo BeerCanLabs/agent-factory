@@ -139,7 +139,15 @@ run "island_service_endpoints" {
     error_message = "both endpoints are in the island VPC"
   }
   assert {
-    condition = toset(data.aws_iam_policy_document.s3_services_endpoint[0].statement[0].resources) == toset([
+    condition     = length(data.aws_iam_policy_document.s3_services_endpoint) == 1
+    error_message = "the services S3 endpoint policy document exists in island mode"
+  }
+  assert {
+    condition     = toset([for s in data.aws_iam_policy_document.s3_services_endpoint[0].statement : s.sid]) == toset(["ServiceBucketsOnly", "EcrImageLayers"])
+    error_message = "the policy has exactly the ServiceBucketsOnly and EcrImageLayers statements"
+  }
+  assert {
+    condition = toset({ for s in data.aws_iam_policy_document.s3_services_endpoint[0].statement : s.sid => s }["ServiceBucketsOnly"].resources) == toset([
       "arn:aws:s3:::example-mind", "arn:aws:s3:::example-mind/*",
       "arn:aws:s3:::example-ledger_worm", "arn:aws:s3:::example-ledger_worm/*",
       "arn:aws:s3:::example-config", "arn:aws:s3:::example-config/*",
@@ -149,8 +157,16 @@ run "island_service_endpoints" {
     error_message = "the services endpoint policy names exactly the five service buckets"
   }
   assert {
-    condition     = length(data.aws_iam_policy_document.s3_services_endpoint[0].statement) == 2 && toset(data.aws_iam_policy_document.s3_services_endpoint[0].statement[1].resources) == toset(["arn:aws:s3:::prod-${var.aws_region}-starport-layer-bucket/*"])
-    error_message = "the only other allowed object is the ECR layer bucket"
+    condition     = toset({ for s in data.aws_iam_policy_document.s3_services_endpoint[0].statement : s.sid => s }["ServiceBucketsOnly"].actions) == toset(["s3:GetObject", "s3:PutObject", "s3:PutObjectRetention", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListBucket"])
+    error_message = "ServiceBucketsOnly allows exactly the object and list actions"
+  }
+  assert {
+    condition     = [for c in { for s in data.aws_iam_policy_document.s3_services_endpoint[0].statement : s.sid => s }["ServiceBucketsOnly"].condition : "${c.test}|${c.variable}|${join(",", c.values)}"] == ["StringEquals|aws:PrincipalAccount|${var.account_id}"]
+    error_message = "ServiceBucketsOnly is locked to this account"
+  }
+  assert {
+    condition     = toset({ for s in data.aws_iam_policy_document.s3_services_endpoint[0].statement : s.sid => s }["EcrImageLayers"].resources) == toset(["arn:aws:s3:::prod-${var.aws_region}-starport-layer-bucket/*"]) && toset({ for s in data.aws_iam_policy_document.s3_services_endpoint[0].statement : s.sid => s }["EcrImageLayers"].actions) == toset(["s3:GetObject"])
+    error_message = "the only other allowed object is read of the ECR layer bucket"
   }
 }
 
@@ -194,5 +210,19 @@ run "existing_placement_creates_no_service_endpoints" {
   assert {
     condition     = length(aws_vpc_endpoint.s3_services) == 0 && length(aws_vpc_endpoint.dynamodb) == 0
     error_message = "no service endpoints under placement existing"
+  }
+}
+
+# Default mode: the services S3 endpoint has no policy document (the no-op default), so its policy argument is null.
+run "default_mode_services_endpoint_has_no_policy" {
+  command = plan
+
+  variables {
+    egress_mode = "nat"
+  }
+
+  assert {
+    condition     = length(data.aws_iam_policy_document.s3_services_endpoint) == 0 && length(aws_vpc_endpoint.s3_services) == 1
+    error_message = "default mode keeps the services S3 endpoint with no policy document"
   }
 }
