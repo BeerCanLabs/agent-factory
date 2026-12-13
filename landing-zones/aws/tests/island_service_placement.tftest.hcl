@@ -110,6 +110,9 @@ override_resource {
   values          = { id = "subnet-egr1", cidr_block = "10.99.51.0/24" }
 }
 
+# Note: a resource's depends_on is not exposed in a plan, so the S11 ordering of the ECS services after the island route
+# table associations and the S3 gateway endpoint (ecs.tf) is covered by the private-network conformance test instead.
+
 # AC1: option A. Services use the island service subnets, gatekeeper-egress the egress-task subnets, all in the island VPC.
 run "option_a_services_on_island" {
   command = plan
@@ -148,7 +151,7 @@ run "option_a_services_on_island" {
   }
   assert {
     condition     = local.agents_same_vpc_as_services && local.service_subnet_cidrs == tolist(["10.99.0.0/24", "10.99.1.0/24"])
-    error_message = "option A: the agents SG reaches services by group reference and gains no egress-task CIDR"
+    error_message = "option A: agents and services share a VPC (group references apply) and the service CIDR local lists only the island service subnets"
   }
   assert {
     condition     = aws_vpc_security_group_ingress_rule.rules["gw_from_cp"].from_port == 8081 && local.ingress["gw_from_ag"][2] == "sg-agents0" && local.ingress["cp_from_ag"][2] == "sg-agents0"

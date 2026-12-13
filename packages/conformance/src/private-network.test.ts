@@ -361,4 +361,12 @@ describe('ECS services on the island (S11): service subnets by placement, gateke
     assert.equal((ecs.match(/local\.gatekeeper_egress_subnet_ids\[0\]/g) || []).length, 1);
     assert.equal((ecs.match(/subnets\s*=\s*local\.service_subnet_ids\b/g) || []).length, 4);
   });
+  it('every ECS service waits for the service route tables, the island associations and the S3 gateway endpoint (S11)', () => {
+    const ecs = lz('ecs.tf');
+    const deps = ecs.match(/depends_on = \[[^\]]*aws_route_table_association\.service[^\]]*\]/g) ?? [];
+    assert.equal(deps.length, 5);
+    for (const d of deps) {
+      assert.match(d, /aws_route_table_association\.island_service, aws_route_table_association\.island_egress_task, aws_vpc_endpoint\.s3_services, aws_route_table_association\.service\]/);
+    }
+  });
 });
