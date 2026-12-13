@@ -244,8 +244,8 @@ resource "aws_lb_listener_rule" "control_plane_hosts" {
 
 # ---- island front door: internal NLB in front of the ALB ---------------------------------------------------------------
 # Island placement only. The NLB carries TCP 443 passthrough (TLS ends at the ALB) and has no security group. It targets the
-# ALB with preserve_client_ip off, so the ALB sees the NLB's address, never a client IP. Health check tuning is S15 and the
-# endpoint service is S16.
+# ALB with preserve_client_ip off, so the ALB sees the NLB's address, never a client IP. Health check tuning is S15; the
+# endpoint service that fronts this NLB is in network.tf (S16).
 resource "aws_lb" "island_nlb" {
   count              = var.existing_vpc_service_placement == "island" ? 1 : 0
   name               = "${local.name}-nlb"

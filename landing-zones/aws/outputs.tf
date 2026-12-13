@@ -51,3 +51,13 @@ output "cloudflare_access_aud" {
   description = "Generated Cloudflare Access root application audience tag (empty when cloudflare_zone_id is unset or placement is island)."
   value       = local.cloudflare_enabled ? cloudflare_zero_trust_access_application.factory[0].aud : ""
 }
+
+output "island_endpoint_dns_names" {
+  description = "Island placement: DNS names of the operator-VPC interface endpoint to the island front door (empty otherwise). Operator DNS records point here."
+  value       = var.existing_vpc_service_placement == "island" ? [for e in aws_vpc_endpoint.island_consumer[0].dns_entry : e.dns_name] : []
+}
+
+output "island_endpoint_service_name" {
+  description = "Island placement: the endpoint service name (empty otherwise)."
+  value       = var.existing_vpc_service_placement == "island" ? aws_vpc_endpoint_service.island[0].service_name : ""
+}
