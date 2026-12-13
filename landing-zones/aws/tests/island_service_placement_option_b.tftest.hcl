@@ -171,3 +171,16 @@ run "option_b_control_plane_8088_from_egress_subnet_cidrs" {
     error_message = "8088 into the control plane comes from the egress subnet CIDRs only"
   }
 }
+
+run "option_b_island_service_table_routes_to_egress_subnets_over_the_peering" {
+  command = plan
+
+  assert {
+    condition     = toset([for r in aws_route_table.island_service[0].route : r.cidr_block]) == toset(["10.0.30.0/24", "10.0.31.0/24"]) && alltrue([for r in aws_route_table.island_service[0].route : r.vpc_peering_connection_id != null && r.gateway_id == null && r.nat_gateway_id == null])
+    error_message = "S25: under option B the island service table routes only to the egress subnet CIDRs, over the peering (so the control plane reaches gatekeeper-egress)"
+  }
+  assert {
+    condition     = !contains([for r in aws_route_table.island_service[0].route : r.cidr_block], "0.0.0.0/0") && length(aws_route_table.island_front_door[0].route) == 0
+    error_message = "S25: no default route on the service table and no routes on the front-door table"
+  }
+}
