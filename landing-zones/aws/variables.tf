@@ -700,3 +700,44 @@ variable "island_vpc_cidr" {
     error_message = "island_vpc_cidr must be an IPv4 /16."
   }
 }
+
+# ---- island placement (existing-VPC mode) ---------------------------------------------------------------------------
+variable "existing_vpc_service_placement" {
+  type        = string
+  default     = "existing"
+  description = "Existing-VPC mode: where the platform services run. existing (default): in the existing VPC's service subnets, today's behaviour. island: in the island VPC with the agents; requires existing_vpc_id, island_vpc_cidr, egress_mode = nat, island_egress, ingress_mode = cidrs and a non-empty ingress_cidrs."
+  validation {
+    condition     = contains(["existing", "island"], var.existing_vpc_service_placement)
+    error_message = "existing_vpc_service_placement must be existing or island."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || var.existing_vpc_id != null
+    error_message = "existing_vpc_service_placement = \"island\" requires existing_vpc_id (island placement is an existing-VPC mode)."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || var.island_vpc_cidr != null
+    error_message = "existing_vpc_service_placement = \"island\" requires island_vpc_cidr."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || var.egress_mode == "nat"
+    error_message = "existing_vpc_service_placement = \"island\" requires egress_mode = \"nat\"."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || (var.ingress_mode == "cidrs" && length(var.ingress_cidrs) > 0)
+    error_message = "existing_vpc_service_placement = \"island\" requires ingress_mode = \"cidrs\" with a non-empty ingress_cidrs (never cloudflare or open)."
+  }
+}
+
+variable "island_egress" {
+  type        = string
+  default     = null
+  description = "Island placement only: how the island reaches the internet. own_nat: a NAT gateway in the island VPC. operator_nat: the operator's existing NAT, reached over the peering. Required when existing_vpc_service_placement is island; ignored when it is existing."
+  validation {
+    condition     = var.island_egress == null ? true : contains(["own_nat", "operator_nat"], var.island_egress)
+    error_message = "island_egress must be own_nat or operator_nat."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || var.island_egress != null
+    error_message = "island_egress is required (own_nat or operator_nat) when existing_vpc_service_placement = \"island\"."
+  }
+}
