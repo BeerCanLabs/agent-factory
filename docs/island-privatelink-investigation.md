@@ -7,12 +7,14 @@ Scope: reading only. Findings (a) to (d) from the island plan, the final endpoin
 **No.** The control plane has no proxy support.
 
 - No `HTTPS_PROXY`, `ProxyAgent`, `NodeHttpHandler` or dispatcher setting exists under `packages/control-plane/src`.
-- Third-party calls use the global `fetch`: `workload-identity.ts:314` (`defaultStsTransport`), `github-app-install.ts:130-233`, `github-app-setup.ts:127,283`, `discord-app-setup.ts:88`, `dm-surfaces.ts:125-154`, `skill-builder.ts:787`.
+- Third-party calls use the global `fetch`: `workload-identity.ts:314` (`defaultStsTransport`), `github-app-install.ts:130-233`, `github-app-setup.ts:127,283`, `discord-app-setup.ts:88`, `dm-surfaces.ts:125-154`.
 - Sign-in calls go through `fetcher(state)` (`login.ts:423`), which is `state.oauthFetch ?? fetch`. `login.ts:436,450,662,669`.
 - AWS SDK clients are built with only region and credentials, so they use the SDK default handler with no proxy: `aws/accountant.ts:45,87,159`, `aws/s3-reader.ts:24`, `aws/data-export.ts:136`, `aws/skill-checker.ts:15`, `aws/sdk-cli.ts:100-102`, `packages/secrets-bind/src/index.ts:242,262`.
-- Calls to the gatekeeper-egress (`app.ts:3555,5763,5858`, base `gatekeeperEgressUrl`, `app.ts:395`) and the gatekeeper-ingress (`ingress-hooks.ts:51`, `progress-routes.ts:114`, base `gatekeeperIngressUrl`, `app.ts:401`) are plain `fetch` to internal base URLs. They are internal calls, not proxy use.
+- Calls to the gatekeeper-egress (`app.ts:3555,5763,5858`, `skill-builder.ts:785-787` (`${base}/skill-docs`), base `gatekeeperEgressUrl`, `app.ts:395`) and the gatekeeper-ingress (`ingress-hooks.ts:51`, `progress-routes.ts:114`, base `gatekeeperIngressUrl`, `app.ts:401`) are plain `fetch` to internal base URLs. They are internal calls, not proxy use.
 
 Smallest change (S20, default off): a config-gated undici `ProxyAgent` installed as the global fetch dispatcher, plus the same proxy URL given to the SDK clients through a request handler. Off by default, so today's behaviour is unchanged. Do not proxy the internal gatekeeper URLs (a no-proxy list naming both `gatekeeperEgressUrl` and `gatekeeperIngressUrl`). The AWS SDK clients would only need it for any endpoint not served privately.
+
+Env-only option: Node 22 can route global `fetch` through a proxy with `NODE_USE_ENV_PROXY` plus `HTTPS_PROXY` and `NO_PROXY` (`packages/control-plane/Dockerfile` uses `node:22-alpine`). It depends on a Node 22 patch release that was not verified here. `NO_PROXY` would cover both internal gatekeeper URLs. It does not cover the AWS SDK clients, which need a request handler. The code change above is preferred only if the env option is unavailable on the pinned image. Open question: does the pinned Node 22 patch release support it?
 
 **S20 is needed** if the island control plane must reach third-party hosts (sign-in provider, GitHub, Discord) through gatekeeper-egress as plan E4 requires.
 
@@ -28,7 +30,7 @@ Per client in code (feature-gated unless noted):
 | s3 | `aws/s3-reader.ts:9,24`, `aws/data-export.ts:8,136`, `aws/sdk-cli.ts:25,100` | Gateway endpoint (planned) |
 | sqs, events | `aws/sdk-cli.ts:26-27,101-102` | Used by the SDK CLI helper; not in the plan set |
 | codebuild | `aws/skill-checker.ts:1,15` | Skill checking feature; not in the plan set |
-| secretsmanager | `packages/secrets-bind/src/index.ts:6-10,313,601` | Via `@beercanlabs/factory-secrets-bind` (workspace package `packages/secrets-bind`), enabled by `FACTORY_SECRETS_AWS_PREFIX` |
+| secretsmanager | `packages/secrets-bind/src/index.ts:6-10,313,601` | Via `@beercanlabs/factory-secrets-bind` (workspace package `packages/secrets-bind`). The landing zone always sets `FACTORY_SECRETS_AWS_PREFIX` on the control-plane task (`landing-zones/aws/ecs.tf:142`) and `index.ts:296` calls `providersFromEnv()` at startup, which registers the provider (`secrets-bind/src/index.ts:601`) |
 
 Bedrock is not called by the control plane directly; model listing goes to the gatekeeper-egress (`app.ts:3488,5836`). DynamoDB: no client found in control-plane code.
 
@@ -41,11 +43,11 @@ Bedrock is not called by the control plane directly; model listing goes to the g
 | logs | keep | ECS itself delivers task logs; control-plane code does not call it |
 | ecs | keep | `accountant.ts:159` |
 | sts | keep | `accountant.ts:45` (AssumeRole). The presigned exchange is a separate matter, see the STS host note below |
-| secretsmanager | keep | `secrets-bind/src/index.ts:313` |
+| secretsmanager | keep | `secrets-bind/src/index.ts:313`; needed by the control plane unconditionally whenever the prefix is set |
 | monitoring | drop | No CloudWatch metrics client or `PutMetricData` found in control-plane code; no evidence of need |
 | ssm | drop | No SSM client or parameter read found; no evidence of need (an ECS exec feature would justify adding it) |
 
-Not in the plan set and flagged for E4 to justify or drop: `ce`, `sqs`, `events`, `codebuild`. Today the existing-VPC set is `ecr.api`, `ecr.dkr`, `logs` plus `secretsmanager` when an agent declares secrets (`landing-zones/aws/network.tf:459-464`); the full historical set at line 460 is default mode only. The island set therefore adds `ecs` and `sts` and keeps six of the eight.
+Not in the plan set and flagged for E4 to justify or drop: `ce`, `sqs`, `events`, `codebuild`. Today the existing-VPC set is `ecr.api`, `ecr.dkr`, `logs` plus `secretsmanager` only when an agent declares secrets (`landing-zones/aws/network.tf:459-464`). That gating is for agent secrets; the control plane needs `secretsmanager` regardless, so E4 must not inherit it for the island set; the full historical set at line 460 is default mode only. The island set therefore adds `ecs` and `sts` and keeps six of the eight.
 
 STS host note: `STS_HOST` (`workload-identity.ts:26`) accepts the global host `sts.amazonaws.com` as well as regional hosts, and `defaultStsTransport` (`workload-identity.ts:314`) fetches the presigned URL exactly as the workload sent it. An STS interface endpoint helps only if the URL names the regional host. The plan assumes island workloads presign against the regional STS host, so the `sts` endpoint covers it. This is an assumption to confirm: either enforce regional presigning, or give the global host an egress route. How the global host resolves inside the island was not verified here.
 
