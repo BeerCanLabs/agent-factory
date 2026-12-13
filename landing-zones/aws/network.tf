@@ -27,26 +27,31 @@ resource "aws_vpc" "factory" {
 locals {
   # Existing-VPC mode: the edge and service tiers are the operator's VPC and subnets (S1 locals select them).
   edge_vpc_id    = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_id
-  service_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_id
+  # Service tier by placement: default mode the factory VPC, placement existing the operator's VPC, placement island the
+  # island VPC (E2 adds island service subnets; until then island services share the agents subnets).
+  service_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].id : var.existing_vpc_id
   # Existing-VPC mode: agents move to the island VPC. The island is count 1 only there, so default mode still resolves
   # to the factory VPC (plans unchanged), and nothing agent-tier references aws_vpc.factory in the mode.
   agents_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : aws_vpc.island[0].id
 
   edge_vpc_cidr    = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : data.aws_vpc.existing[0].cidr_block
-  service_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : data.aws_vpc.existing[0].cidr_block
-  agents_vpc_cidr  = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
+  service_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].cidr_block : data.aws_vpc.existing[0].cidr_block
+  agents_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
 
   edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
-  service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_service_subnet_ids
+  service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_vpc_service_placement == "island" ? aws_subnet.agents[*].id : var.existing_service_subnet_ids
   agents_subnet_ids  = aws_subnet.agents[*].id
+  # Option B (operator_nat) egress subnets are the operator's; every other mode and placement has none.
+  egress_subnet_ids = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? var.existing_egress_subnet_ids : []
 
   edge_subnet_cidrs    = var.existing_vpc_id == null ? aws_subnet.edge[*].cidr_block : data.aws_subnet.existing_edge[*].cidr_block
-  service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : data.aws_subnet.existing_service[*].cidr_block
+  service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : var.existing_vpc_service_placement == "island" ? aws_subnet.agents[*].cidr_block : data.aws_subnet.existing_service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
 
-  # Every CIDR of the VPC holding the service and edge tiers (primary and secondary associations in existing-VPC mode).
+  # Every CIDR of the VPC holding the service tier (primary and secondary associations in existing-VPC mode).
   # Only associations in state "associated" count. Default mode is the single factory CIDR, so its rule keys and plans are unchanged.
-  service_vpc_cidrs = var.existing_vpc_id == null ? [local.service_vpc_cidr] : distinct(concat(
+  # Island placement: the service tier is the island VPC, which has only its single CIDR (no secondary associations).
+  service_vpc_cidrs = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" ? [local.service_vpc_cidr] : distinct(concat(
     [data.aws_vpc.existing[0].cidr_block],
     [for a in data.aws_vpc.existing[0].cidr_block_associations : a.cidr_block if a.state == "associated"],
   ))
@@ -73,8 +78,8 @@ resource "aws_vpc_peering_connection" "island" {
 }
 
 locals {
-  # The island's only routes: one per existing service subnet CIDR, via the peering. Empty in default mode. Never
-  # 0.0.0.0/0, and never an internet, NAT or transit gateway. Every field of the provider's route object is listed.
+  # The island's only routes: one per existing service subnet CIDR, via the peering. Empty in default mode, and also empty under
+  # island placement because data.aws_subnet.existing_service has count 0 there. Never 0.0.0.0/0, and never an internet, NAT or transit gateway. Every field of the provider's route object is listed.
   agents_peering_routes = var.existing_vpc_id == null ? [] : [
     for c in data.aws_subnet.existing_service[*].cidr_block : {
       cidr_block                 = c
@@ -98,7 +103,7 @@ locals {
 # peering, so replies from the service tier reach the agents. distinct() keeps one route per unique table even if the
 # operator lists a table twice. Only the listed tables are touched; no other route or table is edited.
 resource "aws_route" "service_to_island" {
-  for_each                  = var.existing_vpc_id == null ? toset([]) : toset(distinct(var.existing_service_route_table_ids))
+  for_each                  = !local.service_in_existing_vpc ? toset([]) : toset(distinct(var.existing_service_route_table_ids))
   route_table_id            = each.value
   destination_cidr_block    = var.island_vpc_cidr
   vpc_peering_connection_id = aws_vpc_peering_connection.island[0].id
@@ -545,11 +550,13 @@ resource "aws_vpc_endpoint" "dynamodb" {
 
 resource "aws_service_discovery_private_dns_namespace" "factory" {
   name = local.ns
-  vpc  = local.service_vpc_id
+  # The zone lives in the edge VPC (the factory VPC in default mode, the existing VPC otherwise), never the island VPC, so
+  # the island association below does not duplicate the zone's own VPC. Under placement existing, edge equals service.
+  vpc = local.edge_vpc_id
 }
 
-# Existing-VPC mode: the namespace zone is created in the existing VPC, so the island VPC is associated with it for the
-# agents to resolve the factory's private names. depends_on orders the association after both ends exist.
+# Existing-VPC mode: the namespace zone is created in the existing (edge) VPC, so the island VPC is associated with it for
+# the agents and, under island placement, the services to resolve the factory's private names. depends_on orders the association after both ends exist.
 resource "aws_route53_zone_association" "island" {
   count      = var.existing_vpc_id == null ? 0 : 1
   zone_id    = aws_service_discovery_private_dns_namespace.factory.hosted_zone
