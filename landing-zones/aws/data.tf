@@ -113,11 +113,11 @@ resource "terraform_data" "island_edge_az_check" {
   lifecycle {
     precondition {
       condition = (
-        length(data.aws_subnet.existing_edge) == length(local.front_door_azs) &&
-        length(distinct(data.aws_subnet.existing_edge[*].availability_zone)) == length(local.front_door_azs) &&
-        toset(data.aws_subnet.existing_edge[*].availability_zone) == toset(local.front_door_azs)
+        length(data.aws_subnet.existing_edge) == length(local.azs) &&
+        length(distinct(data.aws_subnet.existing_edge[*].availability_zone)) == length(local.azs) &&
+        toset(data.aws_subnet.existing_edge[*].availability_zone) == toset(local.azs)
       )
-      error_message = "The edge subnets must be in distinct AZs that exactly match the island AZs (${join(", ", local.front_door_azs)}), one subnet per AZ."
+      error_message = "The edge subnets must be in distinct AZs that exactly match the island AZs (${join(", ", local.azs)}), one subnet per AZ."
     }
   }
 }

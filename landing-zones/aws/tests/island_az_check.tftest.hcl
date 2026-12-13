@@ -49,7 +49,7 @@ override_resource {
   values          = { id = "pcx-example0" }
 }
 
-# AC2: edge subnets in distinct AZs matching local.azs plan cleanly, and the front-door AZ local is local.azs.
+# AC2: edge subnets in distinct AZs matching local.azs plan cleanly with the check planned.
 run "edge_azs_match" {
   command = plan
 
@@ -63,8 +63,8 @@ run "edge_azs_match" {
   }
 
   assert {
-    condition     = local.front_door_azs == local.azs && length(terraform_data.island_edge_az_check) == 1
-    error_message = "front-door tier uses exactly local.azs and the check is planned"
+    condition     = length(terraform_data.island_edge_az_check) == 1 && toset(data.aws_subnet.existing_edge[*].availability_zone) == toset(local.azs)
+    error_message = "the check is planned and passes when the edge AZs equal local.azs"
   }
 }
 
