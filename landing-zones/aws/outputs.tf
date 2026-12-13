@@ -48,6 +48,6 @@ output "data_export_uri" {
 }
 
 output "cloudflare_access_aud" {
-  description = "Generated Cloudflare Access root application audience tag (empty when cloudflare_zone_id is unset)."
+  description = "Generated Cloudflare Access root application audience tag (empty when cloudflare_zone_id is unset or placement is island)."
   value       = local.cloudflare_enabled ? cloudflare_zero_trust_access_application.factory[0].aud : ""
 }
