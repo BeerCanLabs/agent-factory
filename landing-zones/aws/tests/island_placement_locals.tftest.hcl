@@ -117,8 +117,8 @@ run "island_with_empty_service_lists" {
     error_message = "island placement: the control target group sits in the edge VPC with the ALB"
   }
   assert {
-    condition     = aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-0example" && length(aws_route53_zone_association.island) == 1
-    error_message = "island placement: the namespace zone lives in the edge VPC and the island VPC is associated with it"
+    condition     = aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-island0" && length(aws_route53_zone_association.island) == 0
+    error_message = "island placement: the namespace zone lives in the island VPC and no zone association exists (S14)"
   }
 }
 

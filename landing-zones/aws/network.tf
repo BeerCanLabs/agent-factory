@@ -806,15 +806,16 @@ resource "aws_vpc_endpoint" "dynamodb" {
 
 resource "aws_service_discovery_private_dns_namespace" "factory" {
   name = local.ns
-  # The zone lives in the edge VPC (the factory VPC in default mode, the existing VPC otherwise), never the island VPC, so
-  # the island association below does not duplicate the zone's own VPC. Under placement existing, edge equals service.
-  vpc = local.edge_vpc_id
+  # Island placement (S14): the zone lives in the island VPC, where the services and agents run, so no association is needed.
+  # Otherwise it lives in the edge VPC (the factory VPC in default mode, the existing VPC under placement existing).
+  vpc = var.existing_vpc_id != null && var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].id : local.edge_vpc_id
 }
 
-# Existing-VPC mode: the namespace zone is created in the existing (edge) VPC, so the island VPC is associated with it for
-# the agents and, under island placement, the services to resolve the factory's private names. depends_on orders the association after both ends exist.
+# Placement existing only: the namespace zone is created in the existing (edge) VPC, so the island VPC is associated with it
+# for the agents to resolve the factory's private names. Gated off under island placement (zone already in the island VPC).
+# depends_on orders the association after both ends exist.
 resource "aws_route53_zone_association" "island" {
-  count      = var.existing_vpc_id == null ? 0 : 1
+  count      = var.existing_vpc_id != null && var.existing_vpc_service_placement == "existing" ? 1 : 0
   zone_id    = aws_service_discovery_private_dns_namespace.factory.hosted_zone
   vpc_id     = aws_vpc.island[0].id
   depends_on = [aws_service_discovery_private_dns_namespace.factory, aws_vpc.island]
