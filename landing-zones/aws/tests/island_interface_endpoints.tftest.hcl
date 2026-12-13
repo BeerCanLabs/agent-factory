@@ -1,4 +1,4 @@
-# S17: interface endpoints for the island service and agent subnets (placement island), baseline kept for existing.
+# S17: interface endpoints for the island service subnets (placement island; agents reach them via ep_from_vpc), baseline kept for existing.
 # Plan-only, mocked providers, example values only.
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
@@ -101,7 +101,7 @@ override_resource {
   values          = { id = "subnet-isvc1" }
 }
 
-# AC1: island placement plans exactly the E0-final set, in the service and agent subnets, with the SG covering both.
+# AC1: island placement plans exactly the E0-final set, in the island service subnets (agents reach them via ep_from_vpc), with the SG covering both.
 run "island_endpoint_set_is_e0_final" {
   command = plan
 

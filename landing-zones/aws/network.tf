@@ -586,9 +586,10 @@ data "aws_iam_policy_document" "endpoint_same_account" {
 }
 
 locals {
-  # Default mode keeps the full historical set. Existing-VPC mode (island) gets only what a task needs to start: ECR
-  # (api, dkr) and logs, plus secretsmanager only when some agent declares secrets. The rest (ecs, ssm, monitoring,
-  # bedrock-runtime, sts) is not created in the island by this story.
+  # Three branches. Default (no existing VPC): the full historical set in the agents subnets (ECR, logs, secretsmanager,
+  # bedrock-runtime, sts, ecs, ssm, monitoring). Island placement (S17): the E0-final set from
+  # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: unchanged, only what a
+  # task needs to start: ECR (api, dkr) and logs, plus secretsmanager only when some agent declares secrets.
   interface_endpoint_services = var.existing_vpc_id == null ? [
     "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
     ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(
