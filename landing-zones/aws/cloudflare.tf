@@ -1,7 +1,7 @@
 # DESIGN_AUTHORITY.md §6.12 (A1, A2) & plans/factory-auth.md (D9, D18, D22, D23, S5b):
 # Cloudflare edge configuration for the factory's public front door.
 #
-# Edge enforcement model when var.cloudflare_zone_id is set:
+# Edge enforcement model when var.cloudflare_zone_id is set (never in island placement):
 #   1. Root Access Application (`/*`) gates all paths by default (`decision = "allow"` for verified identities;
 #      optional `decision = "non_identity"` for transitional service tokens per D9; never `everyone` or `bypass`).
 #      Non-`fk_` traffic on `/api/v1*` and `/mcp` (keyless browsers, OAuth callbacks, `/ui` MCP sessions, future
@@ -32,7 +32,8 @@ data "cloudflare_zone" "factory" {
 }
 
 locals {
-  cloudflare_enabled      = var.cloudflare_zone_id != ""
+  # Island placement is never fronted by Cloudflare (ingress_mode must be cidrs there), so no edge resource is planned.
+  cloudflare_enabled      = var.cloudflare_zone_id != "" && var.existing_vpc_service_placement != "island"
   cloudflare_account_id   = var.cloudflare_account_id != "" ? var.cloudflare_account_id : (local.cloudflare_enabled ? data.cloudflare_zone.factory[0].account.id : "")
   cloudflare_derived_host = lower(try(regex("^https://([A-Za-z0-9.-]+)(?::[0-9]+)?(?:/.*)?$", var.factory_public_base_url)[0], ""))
   cloudflare_host         = var.cloudflare_hostname != "" ? lower(var.cloudflare_hostname) : local.cloudflare_derived_host
