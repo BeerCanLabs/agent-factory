@@ -201,7 +201,7 @@ These are gated off when `existing_vpc_id` is set (default mode keeps them, with
 
 ### Manual check after apply
 
-Terraform cannot test DNS from inside the island, so check it once by hand. From a task in an agents subnet (for example with ECS Exec on a short-lived run, or a one-off task using the island agents security group), resolve both names:
+Terraform cannot test DNS from inside the island, so check it once by hand. From a task in an agents subnet (a one-off task in an agents subnet, with the agents security group, that runs the commands and writes their output to its CloudWatch log), resolve both names:
 
 ```bash
 nslookup control-plane.factory.internal
@@ -301,7 +301,7 @@ Terraform and CI cannot test these paths, so run them once by hand after the fir
 
 #### 1. DNS from an island task
 
-Run from a task in an island agents subnet (ECS Exec on a short-lived run, or a one-off task that uses the island agents security group), not from your own VPC:
+Run from a task in an island agents subnet (a one-off task in an agents subnet, with the agents security group, that runs the commands and writes their output to its CloudWatch log), not from your own VPC:
 
 ```bash
 nslookup control-plane.factory.internal
@@ -334,10 +334,10 @@ Only for `island_egress = "operator_nat"`. The gatekeeper-egress runs in your eg
 
 ```bash
 nslookup gatekeeper-egress.factory.internal
-curl -sS -m 5 -o /dev/null -w "%{http_code}\n" "http://gatekeeper-egress.factory.internal:8081/"
+curl -sS -m 5 -o /dev/null -w "%{http_code}\n" "http://gatekeeper-egress.factory.internal:8081/healthz"
 ```
 
-Expected: the lookup returns the private address of the task in one of your egress subnets, for example `10.0.8.21` (an address in your VPC range, not in `island_vpc_cidr`). With one egress task per AZ there are `az_count` addresses. The curl reaches the gatekeeper-egress over the peering connection: any HTTP status (including `400` or `401`) proves the path works, and a connection timeout does not. If the name does not resolve, confirm the egress service is running and healthy. If it resolves but times out, check the peering routes, the egress route tables, any network ACLs (see [Option B](#option-b-island_egress--operator_nat)) and the control plane's TCP 8081 rule for each egress subnet CIDR.
+Expected: the lookup returns the private address of the task in one of your egress subnets, for example `10.0.8.21` (an address in your VPC range, not in `island_vpc_cidr`). There is one address per running task (`gatekeeper_egress_count`, default 1). The curl reaches the gatekeeper-egress over the peering connection and needs no token. It must print `200`. A connection timeout means there is no network path. If the name does not resolve, confirm the egress service is running and healthy. If it resolves but times out, check the peering routes, the egress route tables, any network ACLs (see [Option B](#option-b-island_egress--operator_nat)) the gatekeeper-egress TCP 8081 ingress rule from the agents subnet CIDRs (`gatekeeper_egress_cidr`), and the agents security group's TCP 8081 egress rule.
 
 ### Endpoint IPs and cost
 
