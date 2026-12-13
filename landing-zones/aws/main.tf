@@ -56,7 +56,7 @@ locals {
   setup_code_arn        = "${local.secret_arn}/SETUP_CODE-??????"
   setup_code_digest_arn = "${local.secret_arn}/SETUP_CODE_DIGEST-??????"
   agent_images          = { for id, a in var.agents : id => a.image if a.image != "" }
-  front_door_hosts      = distinct(compact(concat([var.auth_hostname, var.api_hostname], var.extra_public_hostnames)))
+  front_door_hosts      = distinct(compact(concat([var.auth_hostname, var.api_hostname, var.ui_hostname], var.extra_public_hostnames)))
   # The control plane rejects any other Host (internal names, IPs and localhost are always accepted).
   allowed_hosts = distinct(concat(local.front_door_hosts, var.control_plane_hostnames))
   # Listener-rule priorities for the front door and the control-plane hosts: the next free ones from

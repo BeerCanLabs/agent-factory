@@ -20,6 +20,7 @@ variables {
   certificate_arn                  = "arn:aws:acm:us-example-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
   auth_hostname                    = "auth.example.com"
   api_hostname                     = "api.example.com"
+  ui_hostname                      = "app.example.com"
   egress_mode                      = "nat"
   existing_vpc_id                  = "vpc-0example"
   existing_edge_subnet_ids         = ["subnet-0e1", "subnet-0e2"]

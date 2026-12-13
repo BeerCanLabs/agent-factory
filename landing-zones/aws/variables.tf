@@ -533,6 +533,26 @@ variable "api_hostname" {
   }
 }
 
+variable "ui_hostname" {
+  type        = string
+  default     = ""
+  description = "Public UI host (e.g. app.example.com), routed like auth/api. Empty adds no rule. On the island it is the third front-door hostname."
+  validation {
+    condition     = var.ui_hostname == "" || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.ui_hostname))
+    error_message = "ui_hostname must be empty or a fully qualified lowercase hostname."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || var.ui_hostname != ""
+    error_message = "ui_hostname is required when existing_vpc_service_placement = \"island\" (the front door serves the UI, auth and API hostnames)."
+  }
+}
+
+variable "certificate_domains" {
+  type        = list(string)
+  default     = []
+  description = "Names (exact or one-label wildcard such as *.internal.example) the listener certificates cover. Island placement only: when set, planning fails unless the ui, auth and api hostnames are each covered. Empty skips the check."
+}
+
 variable "extra_public_hostnames" {
   type        = list(string)
   default     = []

@@ -32,6 +32,7 @@ variables {
   certificate_arn = "arn:aws:acm:us-example-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
   auth_hostname   = "auth.example.com"
   api_hostname    = "api.example.com"
+  ui_hostname     = "app.example.com"
 }
 
 # Existing-VPC reads: two subnets per tier in distinct AZs, so only the validation under test fails.
