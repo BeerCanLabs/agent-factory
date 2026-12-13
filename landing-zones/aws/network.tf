@@ -568,17 +568,47 @@ resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egres
 # the internet only on 443 (and 80 for redirects/OCSP), through the egress point egress_mode declares (egress.tf).
 # Keymaster reaches auth.x.ai / auth.openai.com, gatekeeper-egress the model and tool APIs, gatekeeper-ingress
 # Discord and Buzz. Agents have no internet egress at all (E6).
+# S19: under island placement the control plane gets no 443/80 rule to the internet. Its only way out is 8081 to the
+# gatekeeper-egress (the SG rule below, or the CIDR rules under option B), which holds the feature-driven allowlist (iam.tf).
 locals {
   service_egress = merge(
     # One rule per VPC CIDR. Index 0 keeps the original key, so default-mode addresses are unchanged; the others are keyed by CIDR so reordering does not churn rules.
     { for i, c in local.service_vpc_cidrs : i == 0 ? "alb_vpc" : "alb_vpc_${replace(replace(c, ".", "_"), "/", "_")}" => [aws_security_group.alb.id, "-1", null, c] },
     merge([for k, sg in { cp = aws_security_group.control_plane.id, gw = aws_security_group.gatekeeper_egress.id, dm = aws_security_group.gatekeeper_ingress.id } : merge({
       for i, c in local.service_vpc_cidrs : i == 0 ? "${k}_vpc" : "${k}_vpc_${replace(replace(c, ".", "_"), "/", "_")}" => [sg, "-1", null, c]
-      }, {
+      }, k == "cp" && var.existing_vpc_service_placement == "island" ? {} : {
       "${k}_https" = [sg, "tcp", 443, "0.0.0.0/0"]
       "${k}_http"  = [sg, "tcp", 80, "0.0.0.0/0"]
     })]...)
   )
+}
+
+# S19: island placement without option B, the control plane reaches the gatekeeper-egress (same VPC) by security group
+# reference on 8081. Option B uses the CIDR rules above (control_plane_to_gatekeeper_egress). Absent in default mode.
+resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egress_sg" {
+  count                        = var.existing_vpc_service_placement == "island" && !local.island_option_b ? 1 : 0
+  security_group_id            = aws_security_group.control_plane.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8081
+  to_port                      = 8081
+  referenced_security_group_id = aws_security_group.gatekeeper_egress.id
+  description                  = "gatekeeper-egress, the control plane's only egress path"
+}
+
+# S19: the control plane's 443 to the internet is gone under island placement, so S3 (ledger, config) and DynamoDB are
+# reached through the island service gateway endpoints, by prefix list. Nothing else is added here; IAM, CodeBuild and the
+# Keymaster/OIDC hosts are deferred to S20 (docs/island-privatelink-investigation.md). Absent in default mode.
+resource "aws_vpc_security_group_egress_rule" "control_plane_to_s3_dynamodb" {
+  for_each = var.existing_vpc_service_placement == "island" ? {
+    s3       = aws_vpc_endpoint.s3_services[0].prefix_list_id
+    dynamodb = aws_vpc_endpoint.dynamodb[0].prefix_list_id
+  } : {}
+  security_group_id = aws_security_group.control_plane.id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  prefix_list_id    = each.value
+  description       = "${each.key} gateway endpoint"
 }
 
 resource "aws_vpc_security_group_egress_rule" "service" {

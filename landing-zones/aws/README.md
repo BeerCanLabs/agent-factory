@@ -173,6 +173,20 @@ Terraform checks these at plan time: the DNS support and hostnames flags on the 
 - **Network ACLs.** The factory creates none. If your edge or service subnets use custom network ACLs, allow the island CIDR to reach the service subnets on TCP 8088 (control plane) and 8081 (gatekeeper-egress), and allow the return traffic on ephemeral ports.
 - **Route propagation.** The island CIDR route in each service route table is static. If a route table has propagated routes (a VPN or transit attachment), none may cover or be more specific than the island CIDR, or replies will leave by the wrong path. Pick an `island_vpc_cidr` that no propagated route covers.
 
+### Control plane egress and the allowlist (island placement)
+
+Under island placement the control plane security group has no `0.0.0.0/0` egress on 443 or 80. Its only path out is TCP 8081 to the gatekeeper-egress (a security group reference under option A, one CIDR rule per operator egress subnet under option B). Default mode keeps its baseline rules.
+
+The gatekeeper-egress allowlist follows the enabled features and never adds a host beyond the routes this module already declares:
+
+| Feature | Variable | Hosts added |
+|---|---|---|
+| Discord | `enable_discord_egress` | `discord.com` |
+| GitHub | `enable_github_egress` | `api.github.com` |
+| Google sign-in | `signin_egress_providers = ["google"]` | `accounts.google.com`, `oauth2.googleapis.com` |
+
+All are off by default, so the allowlist equals `gatekeeper_egress_routes`. Any other sign-in provider or host is unsupported behind the gatekeeper-egress in island placement (S1): `signin_egress_providers` rejects it, and a new host needs a new catalog entry in `iam.tf` first.
+
 ### What the island holds
 
 - Agents subnets (one per AZ) with one route table whose only routes are to the service subnet CIDRs through the peering, and the S3 gateway endpoint route.
