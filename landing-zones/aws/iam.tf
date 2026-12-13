@@ -52,20 +52,22 @@ locals {
   # Gatekeeper-egress routes from variables (model routes only per E10; non-model routes are resolved dynamically via Control Plane)
   gatekeeper_egress_routes = var.gatekeeper_egress_routes
   # S19: the allowlist (what the gatekeeper-egress task receives) follows the enabled features. Each feature adds only
-  # the hosts of routes this module already declares (systems_import), never a new host; a disabled feature adds nothing. With every feature off the value is
+  # routes already declared in systems_import, never a new host; a disabled feature adds nothing. With every feature off the value is
   # gatekeeper_egress_routes unchanged, byte for byte, so default mode is unchanged. Hosts of any other feature are
   # unsupported behind the gatekeeper-egress in island placement until a route is added here (README, island egress).
-  feature_route_catalog = {
-    discord = [{ id = "discord", kind = "http", upstream = "https://discord.com/api/v10", credential = { secret = "{agent}_DISCORD_BOT_TOKEN", header = "authorization", format = "Bot {}" } }]
-    github  = [{ id = "github", kind = "http", upstream = "https://api.github.com", credential = { secret = "{agent}_GITHUB_TOKEN", header = "authorization", format = "Bearer {}", fallback = false } }]
-    google  = [{ id = "google", kind = "http", upstream = "https://accounts.google.com" }, { id = "google-oauth", kind = "http", upstream = "https://oauth2.googleapis.com" }]
+  feature_route_ids = {
+    discord = ["discord"]
+    github  = ["github"]
+    google  = ["google", "google-oauth"]
   }
   enabled_features = concat(
     var.enable_discord_egress ? ["discord"] : [],
     var.enable_github_egress ? ["github"] : [],
     distinct(var.signin_egress_providers),
   )
-  feature_routes              = flatten([for f in local.enabled_features : local.feature_route_catalog[f]])
+  # Filtered from systems_import by id, so each route matches it exactly and no host systems_import does not list can appear.
+  feature_route_id_set        = toset(flatten([for f in local.enabled_features : local.feature_route_ids[f]]))
+  feature_routes              = [for r in jsondecode(var.systems_import) : r if contains(local.feature_route_id_set, r.id)]
   gatekeeper_egress_allowlist = length(local.feature_routes) == 0 ? local.gatekeeper_egress_routes : jsonencode(concat(jsondecode(local.gatekeeper_egress_routes), local.feature_routes))
   # §6.11 K1/K3, §6.9 M5: OAuth grants (connections/*), factory subscription grants (shared/<provider>/subscription/*),
   # and personal Owner BYOM subscription grants (users/<principalKey>/<provider>/subscription/*) and the app credentials

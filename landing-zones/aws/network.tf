@@ -592,6 +592,22 @@ resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egres
   description                  = "gatekeeper-egress, the control plane's only egress path"
 }
 
+# S19: the control plane's 443 to the internet is gone under island placement, so S3 (ledger, config) and DynamoDB are
+# reached through the island service gateway endpoints, by prefix list. Nothing else is added here; IAM, CodeBuild and the
+# Keymaster/OIDC hosts are deferred to S20 (docs/island-privatelink-investigation.md). Absent in default mode.
+resource "aws_vpc_security_group_egress_rule" "control_plane_to_s3_dynamodb" {
+  for_each = var.existing_vpc_service_placement == "island" ? {
+    s3       = aws_vpc_endpoint.s3_services[0].prefix_list_id
+    dynamodb = aws_vpc_endpoint.dynamodb[0].prefix_list_id
+  } : {}
+  security_group_id = aws_security_group.control_plane.id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  prefix_list_id    = each.value
+  description       = "${each.key} gateway endpoint"
+}
+
 resource "aws_vpc_security_group_egress_rule" "service" {
   for_each          = local.service_egress
   security_group_id = each.value[0]

@@ -1,5 +1,4 @@
 # S19: control plane egress under island placement (8081 to gatekeeper-egress, no 443/80 to the internet) and the feature-driven gatekeeper-egress allowlist. Plan-only, mocked providers, example values only.
-# Plan-only, mocked providers, example values only.
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = {
@@ -110,6 +109,10 @@ run "island_option_a_control_plane_egress" {
     error_message = "island option A: the control plane has one 8081 egress rule to the gatekeeper-egress security group"
   }
   assert {
+    condition     = length(aws_vpc_security_group_egress_rule.control_plane_to_s3_dynamodb) == 2 && alltrue([for r in aws_vpc_security_group_egress_rule.control_plane_to_s3_dynamodb : r.from_port == 443 && r.to_port == 443 && r.cidr_ipv4 == null])
+    error_message = "island: the control plane has 443 egress to the S3 and DynamoDB prefix lists only, no CIDR"
+  }
+  assert {
     condition     = contains(keys(aws_vpc_security_group_egress_rule.service), "gw_https") && contains(keys(aws_vpc_security_group_egress_rule.service), "dm_https")
     error_message = "island: the gatekeeper-egress and gatekeeper-ingress keep their own 443 egress"
   }
@@ -156,6 +159,10 @@ run "default_mode_baseline_unchanged" {
     error_message = "default mode adds no 8081 control plane egress rule"
   }
   assert {
+    condition     = length(aws_vpc_security_group_egress_rule.control_plane_to_s3_dynamodb) == 0
+    error_message = "default mode adds no gateway endpoint egress rule"
+  }
+  assert {
     condition     = local.gatekeeper_egress_allowlist == var.gatekeeper_egress_routes
     error_message = "default mode: the allowlist is the baseline routes, byte for byte"
   }
@@ -186,6 +193,10 @@ run "discord_only" {
   assert {
     condition     = strcontains(local.gatekeeper_egress_allowlist, "discord.com") && !strcontains(local.gatekeeper_egress_allowlist, "api.github.com") && !strcontains(local.gatekeeper_egress_allowlist, "google")
     error_message = "discord enabled: discord.com is present, github and google hosts are absent"
+  }
+  assert {
+    condition     = one([for r in jsondecode(local.gatekeeper_egress_allowlist) : r if r.id == "discord"]).stripSignInLinks == true && one([for r in jsondecode(local.gatekeeper_egress_allowlist) : r if r.id == "discord"]).maxContentChars == 2000
+    error_message = "the discord route matches systems_import, including stripSignInLinks and maxContentChars"
   }
 }
 
