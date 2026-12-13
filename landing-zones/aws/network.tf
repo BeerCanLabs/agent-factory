@@ -27,7 +27,9 @@ resource "aws_vpc" "factory" {
 locals {
   # Existing-VPC mode: the edge and service tiers are the operator's VPC and subnets (S1 locals select them).
   edge_vpc_id    = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_id
-  service_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_id
+  # Service tier by placement: default mode the factory VPC, placement existing the operator's VPC, placement island the
+  # island VPC (E2 adds island service subnets; until then island services share the agents subnets).
+  service_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].id : var.existing_vpc_id
   # Existing-VPC mode: agents move to the island VPC. The island is count 1 only there, so default mode still resolves
   # to the factory VPC (plans unchanged), and nothing agent-tier references aws_vpc.factory in the mode.
   agents_vpc_id = var.existing_vpc_id == null ? aws_vpc.factory[0].id : aws_vpc.island[0].id
@@ -37,11 +39,13 @@ locals {
   agents_vpc_cidr  = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
 
   edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
-  service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_service_subnet_ids
+  service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_vpc_service_placement == "island" ? aws_subnet.agents[*].id : var.existing_service_subnet_ids
   agents_subnet_ids  = aws_subnet.agents[*].id
+  # Option B (operator_nat) egress subnets are the operator's; every other mode and placement has none.
+  egress_subnet_ids = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? var.existing_egress_subnet_ids : []
 
   edge_subnet_cidrs    = var.existing_vpc_id == null ? aws_subnet.edge[*].cidr_block : data.aws_subnet.existing_edge[*].cidr_block
-  service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : data.aws_subnet.existing_service[*].cidr_block
+  service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : var.existing_vpc_service_placement == "island" ? aws_subnet.agents[*].cidr_block : data.aws_subnet.existing_service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
 
   # Every CIDR of the VPC holding the service and edge tiers (primary and secondary associations in existing-VPC mode).
@@ -98,7 +102,7 @@ locals {
 # peering, so replies from the service tier reach the agents. distinct() keeps one route per unique table even if the
 # operator lists a table twice. Only the listed tables are touched; no other route or table is edited.
 resource "aws_route" "service_to_island" {
-  for_each                  = var.existing_vpc_id == null ? toset([]) : toset(distinct(var.existing_service_route_table_ids))
+  for_each                  = !local.service_in_existing_vpc ? toset([]) : toset(distinct(var.existing_service_route_table_ids))
   route_table_id            = each.value
   destination_cidr_block    = var.island_vpc_cidr
   vpc_peering_connection_id = aws_vpc_peering_connection.island[0].id

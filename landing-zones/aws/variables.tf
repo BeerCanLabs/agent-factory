@@ -676,8 +676,8 @@ variable "existing_service_subnet_ids" {
   default     = []
   description = "Existing-VPC mode: one private service subnet per AZ, in distinct AZs. Length must equal az_count."
   validation {
-    condition     = var.existing_vpc_id == null || length(var.existing_service_subnet_ids) == var.az_count
-    error_message = "existing_service_subnet_ids must have exactly az_count entries when existing_vpc_id is set."
+    condition     = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" || length(var.existing_service_subnet_ids) == var.az_count
+    error_message = "existing_service_subnet_ids must have exactly az_count entries when existing_vpc_id is set and existing_vpc_service_placement is existing."
   }
 }
 
@@ -686,8 +686,8 @@ variable "existing_service_route_table_ids" {
   default     = []
   description = "Existing-VPC mode: the route table of each service subnet (one per service subnet, never the VPC main table). Length must equal az_count."
   validation {
-    condition     = var.existing_vpc_id == null || length(var.existing_service_route_table_ids) == var.az_count
-    error_message = "existing_service_route_table_ids must have exactly az_count entries when existing_vpc_id is set."
+    condition     = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island" || length(var.existing_service_route_table_ids) == var.az_count
+    error_message = "existing_service_route_table_ids must have exactly az_count entries when existing_vpc_id is set and existing_vpc_service_placement is existing."
   }
 }
 

@@ -170,9 +170,9 @@ run "island_with_open_ingress_rejected" {
 run "island_without_island_vpc_cidr_rejected" {
   command = plan
 
-  # Everything else is valid; only island_vpc_cidr is omitted. aws_route.service_to_island takes island_vpc_cidr as its
-  # destination, so a null CIDR with a route table fails the provider schema check before the test can assert on it. The
-  # route table list is therefore empty, which trips only its own length rule (also expected).
+  # Everything else is valid; only island_vpc_cidr is omitted. The existing service route table list is empty on purpose:
+  # in island placement the service-tier length rules are skipped (the operator's service tier is not used), so the
+  # empty list no longer trips a rule of its own and only the island_vpc_cidr rule is expected to fail.
   variables {
     existing_vpc_service_placement   = "island"
     island_egress                    = "own_nat"
@@ -183,7 +183,7 @@ run "island_without_island_vpc_cidr_rejected" {
     existing_service_route_table_ids = []
   }
 
-  expect_failures = [var.existing_vpc_service_placement, var.existing_service_route_table_ids]
+  expect_failures = [var.existing_vpc_service_placement]
 }
 
 # Island placement requires egress_mode = nat. existing_vpc_id is left unset: with it set, its own egress_mode = nat rule

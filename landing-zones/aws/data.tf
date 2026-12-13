@@ -5,8 +5,10 @@ data "aws_vpc" "existing" {
   id    = var.existing_vpc_id
 }
 
+# existing_service_* inputs are read only when the services run in the existing VPC (placement existing). Under island
+# placement both lists may be empty and nothing is read.
 data "aws_route_table" "existing_service" {
-  count          = var.existing_vpc_id == null ? 0 : length(var.existing_service_route_table_ids)
+  count          = local.service_in_existing_vpc ? length(var.existing_service_route_table_ids) : 0
   route_table_id = var.existing_service_route_table_ids[count.index]
 }
 
@@ -16,7 +18,7 @@ data "aws_subnet" "existing_edge" {
 }
 
 data "aws_subnet" "existing_service" {
-  count = var.existing_vpc_id == null ? 0 : length(var.existing_service_subnet_ids)
+  count = local.service_in_existing_vpc ? length(var.existing_service_subnet_ids) : 0
   id    = var.existing_service_subnet_ids[count.index]
 }
 
@@ -32,6 +34,9 @@ data "aws_route_table" "existing_egress" {
 }
 
 locals {
+  # True only in existing-VPC mode with placement existing: the one case that reads existing_service_* inputs.
+  service_in_existing_vpc = var.existing_vpc_id != null && var.existing_vpc_service_placement == "existing"
+
   existing_vpc_cidrs = var.existing_vpc_id == null ? [] : concat(
     [data.aws_vpc.existing[0].cidr_block],
     [for a in data.aws_vpc.existing[0].cidr_block_associations : a.cidr_block],
@@ -71,7 +76,7 @@ resource "terraform_data" "existing_vpc_dns_check" {
 # Intent: each service subnet needs a default route to a NAT gateway, transit gateway, firewall endpoint or NAT instance
 # (anything but an internet gateway). A route to an IGW would make the service tier public.
 resource "terraform_data" "existing_vpc_route_check" {
-  count = var.existing_vpc_id == null ? 0 : 1
+  count = local.service_in_existing_vpc ? 1 : 0
   lifecycle {
     precondition {
       condition = alltrue([
