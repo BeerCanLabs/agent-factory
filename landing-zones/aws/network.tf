@@ -476,8 +476,9 @@ resource "aws_security_group" "efs" {
 }
 
 locals {
-  # [sg, port, source sg or "agents_vpc", description]. In existing-VPC mode the agents are across the peering, so their
-  # sources are the island CIDR, not a group reference. Load balancer ingress is in alb.tf (§6.12 A1).
+  # [sg, port, source sg or "agents_vpc", description]. Under placement existing the agents are across the peering, so their
+  # sources are the island CIDR, not a group reference. Under island placement (and default mode) the agents share the
+  # services' VPC, so cp_from_ag and gw_from_ag reference the agents security group. Load balancer ingress is in alb.tf (§6.12 A1).
   ingress = {
     cp_from_alb       = [aws_security_group.control_plane.id, 8088, aws_security_group.alb.id, "API via ALB"]
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
@@ -503,7 +504,7 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   from_port                    = each.value[1]
   to_port                      = each.value[1]
   referenced_security_group_id = each.value[2] == "agents_vpc" ? null : each.value[2]
-  # The CIDR sources are the agents tier (the endpoints SG and, in existing-VPC mode, cp_from_ag and gw_from_ag).
+  # The CIDR sources are the agents tier (the endpoints SG and, under placement existing only, cp_from_ag and gw_from_ag; island placement uses the agents SG reference).
   cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
   description = each.value[3]
 }
