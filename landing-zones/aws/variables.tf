@@ -741,3 +741,32 @@ variable "island_egress" {
     error_message = "island_egress is required (own_nat or operator_nat) when existing_vpc_service_placement = \"island\"."
   }
 }
+
+# ---- island egress, option B (operator_nat) -------------------------------------------------------------------------
+variable "existing_egress_subnet_ids" {
+  type        = list(string)
+  default     = []
+  description = "Island placement with island_egress = operator_nat only: the operator's existing egress (NAT) subnet in each AZ, one per AZ, in distinct AZs. Length must equal az_count. Must be empty otherwise."
+  validation {
+    condition     = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? length(var.existing_egress_subnet_ids) == var.az_count : true
+    error_message = "existing_egress_subnet_ids must have exactly az_count entries when existing_vpc_service_placement = \"island\" and island_egress = \"operator_nat\"."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? true : length(var.existing_egress_subnet_ids) == 0
+    error_message = "existing_egress_subnet_ids must be empty unless existing_vpc_service_placement = \"island\" and island_egress = \"operator_nat\"."
+  }
+}
+
+variable "existing_egress_route_table_ids" {
+  type        = list(string)
+  default     = []
+  description = "Island placement with island_egress = operator_nat only: the route table of each existing egress subnet, one per AZ (never the VPC main table). Length must equal az_count. Must be empty otherwise."
+  validation {
+    condition     = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? length(var.existing_egress_route_table_ids) == var.az_count : true
+    error_message = "existing_egress_route_table_ids must have exactly az_count entries when existing_vpc_service_placement = \"island\" and island_egress = \"operator_nat\"."
+  }
+  validation {
+    condition     = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? true : length(var.existing_egress_route_table_ids) == 0
+    error_message = "existing_egress_route_table_ids must be empty unless existing_vpc_service_placement = \"island\" and island_egress = \"operator_nat\"."
+  }
+}

@@ -20,6 +20,17 @@ data "aws_subnet" "existing_service" {
   id    = var.existing_service_subnet_ids[count.index]
 }
 
+# Island egress option B (operator_nat): the operator's egress subnets and their route tables. Count 0 otherwise.
+data "aws_subnet" "existing_egress" {
+  count = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? length(var.existing_egress_subnet_ids) : 0
+  id    = var.existing_egress_subnet_ids[count.index]
+}
+
+data "aws_route_table" "existing_egress" {
+  count          = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? length(var.existing_egress_route_table_ids) : 0
+  route_table_id = var.existing_egress_route_table_ids[count.index]
+}
+
 locals {
   existing_vpc_cidrs = var.existing_vpc_id == null ? [] : concat(
     [data.aws_vpc.existing[0].cidr_block],
@@ -87,6 +98,16 @@ resource "terraform_data" "existing_vpc_az_check" {
         length(distinct(data.aws_subnet.existing_service[*].availability_zone)) == length(data.aws_subnet.existing_service)
       )
       error_message = "The edge subnets must be in distinct AZs, and the service subnets must be in distinct AZs."
+    }
+  }
+}
+
+resource "terraform_data" "island_egress_az_check" {
+  count = length(data.aws_subnet.existing_egress) == 0 ? 0 : 1
+  lifecycle {
+    precondition {
+      condition     = length(distinct(data.aws_subnet.existing_egress[*].availability_zone)) == length(data.aws_subnet.existing_egress)
+      error_message = "The existing_egress_subnet_ids must be in distinct AZs."
     }
   }
 }
