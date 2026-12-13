@@ -586,15 +586,40 @@ data "aws_iam_policy_document" "endpoint_same_account" {
 }
 
 locals {
-  # Default mode keeps the full historical set. Existing-VPC mode (island) gets only what a task needs to start: ECR
-  # (api, dkr) and logs, plus secretsmanager only when some agent declares secrets. The rest (ecs, ssm, monitoring,
-  # bedrock-runtime, sts) is not created in the island by this story.
+  # Three branches. Default (no existing VPC): the full historical set in the agents subnets (ECR, logs, secretsmanager,
+  # bedrock-runtime, sts, ecs, ssm, monitoring). Island placement (S17): the E0-final set from
+  # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: unchanged, only what a
+  # task needs to start: ECR (api, dkr) and logs, plus secretsmanager only when some agent declares secrets.
   interface_endpoint_services = var.existing_vpc_id == null ? [
     "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
-    ] : concat(
+    ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(
     ["ecr.api", "ecr.dkr", "logs"],
     anytrue([for a in var.agents : length(a.secrets) > 0]) ? ["secretsmanager"] : [],
   )
+
+  # Island placement (S17): the E0-final set from docs/island-privatelink-investigation.md. secretsmanager is
+  # unconditional (the control plane needs it); ec2 is added for property-manager; monitoring and ssm are dropped.
+  # iam goes through egress and codebuild is not decided there, so neither is an endpoint here.
+  island_interface_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "ecs", "sts", "secretsmanager", "ec2"]
+
+  # One endpoint subnet per AZ: AWS rejects two subnets in the same AZ on one interface endpoint
+  # (DuplicateSubnetsInSameZone), and aws_subnet.island_service[i] and aws_subnet.agents[i] share local.azs[i]. Under
+  # island placement the endpoints therefore sit in the island service tier only. Agents still reach them because the
+  # agents VPC is the island VPC and the ep_from_vpc rule admits it on 443. Every other placement keeps the agents tier.
+  interface_endpoint_subnet_ids = var.existing_vpc_service_placement == "island" ? local.island_service_subnet_ids : local.agents_subnet_ids
+}
+
+# Island placement only: an explicit island-only rule admitting 443 from each island service subnet. ep_from_vpc already
+# covers the island VPC today; this rule survives a later tightening of ep_from_vpc. It uses the same cidrsubnet as
+# aws_subnet.island_service so no managed subnet is referenced here.
+resource "aws_vpc_security_group_ingress_rule" "ep_from_island_service" {
+  count             = var.existing_vpc_service_placement == "island" ? var.az_count : 0
+  security_group_id = aws_security_group.endpoints.id
+  ip_protocol       = "tcp"
+  from_port         = 443
+  to_port           = 443
+  cidr_ipv4         = cidrsubnet(var.island_vpc_cidr, 8, count.index)
+  description       = "AWS APIs via endpoints (island service subnet ${count.index})"
 }
 
 resource "aws_vpc_endpoint" "interface" {
@@ -602,7 +627,7 @@ resource "aws_vpc_endpoint" "interface" {
   vpc_id              = local.agents_vpc_id
   service_name        = "com.amazonaws.${var.aws_region}.${each.key}"
   vpc_endpoint_type   = "Interface"
-  subnet_ids          = local.agents_subnet_ids
+  subnet_ids          = local.interface_endpoint_subnet_ids
   security_group_ids  = [aws_security_group.endpoints.id]
   private_dns_enabled = true
   policy              = data.aws_iam_policy_document.endpoint_same_account.json

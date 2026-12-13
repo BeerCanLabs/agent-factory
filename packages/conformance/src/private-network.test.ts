@@ -110,7 +110,8 @@ describe('AWS landing zone private network', () => {
     assert.equal((net.match(/count\s*=\s*2\b/g) || []).length, 0, 'no hard-coded AZ count left in network.tf');
     assert.match(lz('storage.tf'), /resource "aws_efs_mount_target" "ledger" \{\s*count\s*=\s*var\.az_count\b/);
     assert.match(lz('alb.tf'), /subnets\s*=\s*(?:aws_subnet\.edge\[\*\]\.id|local\.edge_subnet_ids)\b/);
-    assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*(?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids)\b/);
+    assert.match(net, /resource "aws_vpc_endpoint" "interface" \{[\s\S]*?subnet_ids\s*=\s*(?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids|local\.interface_endpoint_subnet_ids)\b/);
+    assert.match(net, /interface_endpoint_subnet_ids\s*=\s*var\.existing_vpc_service_placement == "island" \? local\.island_service_subnet_ids : local\.agents_subnet_ids/);
     assert.match(lz('ecs.tf'), /FACTORY_ECS_SUBNETS", value = join\(",", (?:aws_subnet\.agents\[\*\]\.id|local\.agents_subnet_ids)\)/);
   });
   it('the agents tier keeps one no-egress table for every AZ: no aws_route targets it (S2)', () => {
@@ -164,9 +165,17 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.match(iface, /for_each\s*=\s*toset\(local\.interface_endpoint_services\)/);
     // The service list is a local with two branches. Slice to its own definition, then split on the ternary so each
     // expectation is tied to its branch: default keeps all nine, the island carries ecr.api, ecr.dkr, logs (+ secretsmanager).
-    const svc = net.slice(net.indexOf('interface_endpoint_services = ')).split(/\n  \)\n/)[0];
-    const [defBranch, islandBranch] = svc.split('] : concat(');
+    const svc = net.slice(net.indexOf('\n  interface_endpoint_services = ')).split(/\n  \)\n/)[0];
+    // S17: placement island takes its own list between the two, so split on the island ternary first.
+    const [defBranch, islandBranch] = svc.split('] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(');
     assert.ok(islandBranch, 'the local has a default list and an island concat branch');
+    // Anchor on the real, two-space-indented definition (a commented copy starts with '#', so it cannot match).
+    const islandDef = '\n  island_interface_endpoint_services = [';
+    const islandAt = net.indexOf(islandDef);
+    assert.notEqual(islandAt, -1, 'island service list is defined (uncommented)');
+    assert.equal(net.split(islandDef).length - 1, 1, 'one island service list definition');
+    const islandList = net.slice(islandAt + islandDef.length).split(']')[0];
+    assert.deepEqual([...islandList.matchAll(/"([^"]+)"/g)].map((m) => m[1]), ['ecr.api', 'ecr.dkr', 'logs', 'ecs', 'sts', 'secretsmanager', 'ec2'], 'placement island carries the E0-final set (S17)');
     for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs', 'ssm', 'monitoring']) {
       assert.match(defBranch, new RegExp(`"${n.replace('.', '\\.')}"`), `default list keeps ${n}`);
     }
@@ -188,6 +197,9 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.match(net, /cidr_ipv4\s*=\s*each\.value\[2\] == "agents_vpc" \? local\.agents_vpc_cidr : null/, 'ep_from_vpc takes the agents tier CIDR, not the service tier CIDR');
     assert.doesNotMatch(net, /each\.value\[2\] == "agents_vpc" \? local\.service_vpc_cidr/);
     assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "agents_vpc"/, 'the agents tier VPC (service and agent subnets) may reach the endpoints on 443');
+    const epSvc = net.slice(net.indexOf('resource "aws_vpc_security_group_ingress_rule" "ep_from_island_service"')).split(/\nresource /)[0];
+    assert.match(epSvc, /count\s*=\s*var\.existing_vpc_service_placement == "island" \? var\.az_count : 0/, 'island service subnets reach the endpoints only under island placement (S17)');
+    assert.match(epSvc, /cidr_ipv4\s*=\s*cidrsubnet\(var\.island_vpc_cidr, 8, count\.index\)/);
   });
   it('no NAT gateway unless egress_mode is nat; one default-mode IGW plus one island IGW gated on island_egress own_nat (S7)', () => {
     const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');
