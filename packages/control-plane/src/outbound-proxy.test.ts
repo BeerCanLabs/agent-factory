@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
@@ -47,6 +48,7 @@ test('flag set: an https call goes via the proxy (CONNECT), plain http stays dir
   const proxyPort = (proxy.address() as AddressInfo).port;
   const directPort = (direct.address() as AddressInfo).port;
   const logged: string[] = [];
+  const globalBefore = getGlobalDispatcher();
   try {
     const url = parseOutboundProxy({ [OUTBOUND_PROXY_ENV]: `http://user:s3cret@127.0.0.1:${proxyPort}` });
     assert.ok(url);
@@ -60,6 +62,7 @@ test('flag set: an https call goes via the proxy (CONNECT), plain http stays dir
     assert.ok(!logged.join('\n').includes('s3cret'));
     await dispatcher.close();
   } finally {
+    setGlobalDispatcher(globalBefore);
     proxy.close();
     direct.close();
   }
@@ -87,4 +90,17 @@ test('installOutboundProxy changes the global fetch the control plane uses', { s
     setGlobalDispatcher(before);
     proxy.close();
   }
+});
+
+test('flag unset: loading the module and installing leaves the undici global dispatcher slot empty', () => {
+  const code = `
+    const m = await import(${JSON.stringify(new URL('./outbound-proxy.ts', import.meta.url).href)});
+    m.installOutboundProxy({}, () => {});
+    console.log(JSON.stringify({ slot: typeof globalThis[Symbol.for('undici.globalDispatcher.1')] }));
+  `;
+  const env = { ...process.env };
+  delete env[OUTBOUND_PROXY_ENV];
+  const run = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { env, encoding: 'utf8', cwd: new URL('..', import.meta.url) });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout.trim().split('\n').pop() as string), { slot: 'undefined' });
 });
