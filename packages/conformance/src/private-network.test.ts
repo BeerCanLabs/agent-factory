@@ -180,9 +180,11 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const gw = ['Gate', 'way'].join('');
     assert.match(s3, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*\\[aws_route_table\\.agents\\.id\\]`));
     const s3svc = net.slice(net.indexOf('resource "aws_vpc_endpoint" "s3_services"')).split(/\nresource /)[0];
-    assert.match(s3svc, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*aws_route_table\\.service_private\\[\\*\\]\\.id`));
+    assert.match(s3svc, new RegExp(`vpc_endpoint_type\\s*=\\s*"${gw}"[\\s\\S]*route_table_ids\\s*=\\s*local\\.service_endpoint_route_tables\\b`));
     const ddb = net.slice(net.indexOf('resource "aws_vpc_endpoint" "dynamodb"')).split(/\nresource /)[0];
-    assert.match(ddb, /route_table_ids\s*=\s*aws_route_table\.service_private\[\*\]\.id/);
+    assert.match(ddb, /route_table_ids\s*=\s*local\.service_endpoint_route_tables\b/);
+    assert.match(net, /service_endpoint_route_tables\s*=\s*var\.existing_vpc_id == null \? aws_route_table\.service_private\[\*\]\.id : aws_route_table\.island_service\[\*\]\.id/, 'default mode keeps the service private tables, island uses the island service table');
+    assert.match(net, /service_endpoint_count\s*=\s*var\.existing_vpc_id == null \|\| var\.existing_vpc_service_placement == "island" \? 1 : 0/);
     assert.match(net, /cidr_ipv4\s*=\s*each\.value\[2\] == "agents_vpc" \? local\.agents_vpc_cidr : null/, 'ep_from_vpc takes the agents tier CIDR, not the service tier CIDR');
     assert.doesNotMatch(net, /each\.value\[2\] == "agents_vpc" \? local\.service_vpc_cidr/);
     assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "agents_vpc"/, 'the agents tier VPC (service and agent subnets) may reach the endpoints on 443');
