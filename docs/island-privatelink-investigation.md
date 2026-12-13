@@ -10,9 +10,9 @@ Scope: reading only. Findings (a) to (d) from the island plan, the final endpoin
 - Third-party calls use the global `fetch`: `workload-identity.ts:314` (`defaultStsTransport`), `github-app-install.ts:130-233`, `github-app-setup.ts:127,283`, `discord-app-setup.ts:88`, `dm-surfaces.ts:125-154`, `skill-builder.ts:787`.
 - Sign-in calls go through `fetcher(state)` (`login.ts:423`), which is `state.oauthFetch ?? fetch`. `login.ts:436,450,662,669`.
 - AWS SDK clients are built with only region and credentials, so they use the SDK default handler with no proxy: `aws/accountant.ts:45,87,159`, `aws/s3-reader.ts:24`, `aws/data-export.ts:136`, `aws/skill-checker.ts:15`, `aws/sdk-cli.ts:100-102`, `packages/secrets-bind/src/index.ts:242,262`.
-- Calls to the gatekeeper-egress (`app.ts:3555,5763,5858`, `ingress-hooks.ts:51`, `progress-routes.ts:114`) are plain `fetch` to an internal base URL. They are internal calls, not proxy use.
+- Calls to the gatekeeper-egress (`app.ts:3555,5763,5858`, base `gatekeeperEgressUrl`, `app.ts:395`) and the gatekeeper-ingress (`ingress-hooks.ts:51`, `progress-routes.ts:114`, base `gatekeeperIngressUrl`, `app.ts:401`) are plain `fetch` to internal base URLs. They are internal calls, not proxy use.
 
-Smallest change (S20, default off): a config-gated undici `ProxyAgent` installed as the global fetch dispatcher, plus the same proxy URL given to the SDK clients through a request handler. Off by default, so today's behaviour is unchanged. Do not proxy the internal gatekeeper URLs (a no-proxy list). The AWS SDK clients would only need it for any endpoint not served privately.
+Smallest change (S20, default off): a config-gated undici `ProxyAgent` installed as the global fetch dispatcher, plus the same proxy URL given to the SDK clients through a request handler. Off by default, so today's behaviour is unchanged. Do not proxy the internal gatekeeper URLs (a no-proxy list naming both `gatekeeperEgressUrl` and `gatekeeperIngressUrl`). The AWS SDK clients would only need it for any endpoint not served privately.
 
 **S20 is needed** if the island control plane must reach third-party hosts (sign-in provider, GitHub, Discord) through gatekeeper-egress as plan E4 requires.
 
@@ -40,12 +40,14 @@ Bedrock is not called by the control plane directly; model listing goes to the g
 | ecr.dkr | keep | Same |
 | logs | keep | ECS itself delivers task logs; control-plane code does not call it |
 | ecs | keep | `accountant.ts:159` |
-| sts | keep | `accountant.ts:45` and the STS exchange host |
+| sts | keep | `accountant.ts:45` (AssumeRole). The presigned exchange is a separate matter, see the STS host note below |
 | secretsmanager | keep | `secrets-bind/src/index.ts:313` |
 | monitoring | drop | No CloudWatch metrics client or `PutMetricData` found in control-plane code; no evidence of need |
 | ssm | drop | No SSM client or parameter read found; no evidence of need (an ECS exec feature would justify adding it) |
 
 Not in the plan set and flagged for E4 to justify or drop: `ce`, `sqs`, `events`, `codebuild`. Today the existing-VPC set is `ecr.api`, `ecr.dkr`, `logs` plus `secretsmanager` when an agent declares secrets (`landing-zones/aws/network.tf:459-464`); the full historical set at line 460 is default mode only. The island set therefore adds `ecs` and `sts` and keeps six of the eight.
+
+STS host note: `STS_HOST` (`workload-identity.ts:26`) accepts the global host `sts.amazonaws.com` as well as regional hosts, and `defaultStsTransport` (`workload-identity.ts:314`) fetches the presigned URL exactly as the workload sent it. An STS interface endpoint helps only if the URL names the regional host. The plan assumes island workloads presign against the regional STS host, so the `sts` endpoint covers it. This is an assumption to confirm: either enforce regional presigning, or give the global host an egress route. How the global host resolves inside the island was not verified here.
 
 ## (c) Where sign-in token exchange runs
 
@@ -61,7 +63,7 @@ Planned (plan.md, E3), recorded here as the E0(d) answer:
 - The NLB health check is **HTTP on port 80** with matcher **200-399**, because the port 80 listener answers 301.
 - A **443 probe without a valid Host header gets the fixed 404** and so would be unhealthy. It must not be used as the health check.
 - `preserve_client_ip = false` is set explicitly. The ALB security group admits the NLB subnets on 443 and 80.
-- Open point: the matcher and 404 behaviour are as documented by the platform; nothing was probed live. Confirm in the first apply (manual `curl` with each Host header).
+- Change against the plan: plan.md says E0(d) confirms this behaviour before E3 merges. This doc is read-only and nothing was probed live, so the confirmation moves to the first apply (manual `curl` with each Host header, and the NLB target health). The E3 health-check story should record that it relies on this unconfirmed behaviour.
 
 ## Summary
 
