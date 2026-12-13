@@ -255,10 +255,10 @@ resource "aws_lb" "island_nlb" {
 }
 
 resource "aws_lb_target_group" "island_nlb_alb" {
-  count              = var.existing_vpc_service_placement == "island" ? 1 : 0
-  name               = "${local.name}-nlb-alb"
-  port               = 443
-  protocol           = "TCP"
+  count    = var.existing_vpc_service_placement == "island" ? 1 : 0
+  name     = "${local.name}-nlb-alb"
+  port     = 443
+  protocol = "TCP"
   # The ALB and NLB sit in the island VPC; an alb-type target group must be in the ALB's VPC.
   vpc_id             = aws_vpc.island[0].id
   target_type        = "alb"
