@@ -21,6 +21,19 @@ locals {
   alb_source_tag = var.ingress_mode == "cidrs" ? "allowed source" : var.ingress_mode == "open" ? "any source" : "identity-aware proxy"
 }
 
+# Island front-door hostnames: ui, auth and api. The front_door rule routes all three (to the console, or the control plane
+# without a console image); everything else gets the listener's fixed 404.
+locals {
+  island_placement        = var.existing_vpc_service_placement == "island"
+  island_front_door_hosts = compact([var.ui_hostname, var.auth_hostname, var.api_hostname])
+  # A name is covered by an exact entry or by a one-label wildcard entry (*.internal.example covers a.internal.example only).
+  island_certificate_covers_hosts = !local.island_placement || length(var.certificate_domains) == 0 || alltrue([
+    for h in local.island_front_door_hosts : anytrue([
+      for d in var.certificate_domains : d == h || (startswith(d, "*.") && endswith(h, substr(d, 1, -1)) && length(split(".", h)) == length(split(".", d)))
+    ])
+  ])
+}
+
 resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy" {
   for_each          = var.existing_vpc_service_placement == "island" ? {} : { for p in setproduct([443, 80], local.alb_sources_v4) : "${p[0]} ${p[1]}" => p }
   security_group_id = aws_security_group.alb.id
@@ -100,9 +113,10 @@ resource "aws_lb_listener" "https" {
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
   certificate_arn   = var.certificate_arn
   # Private network: a host the deployment did not name gets a fixed 404, never a fall-through to the control plane.
-  # unmatched_host_action = "control_plane" keeps an older deployment's fall-through while it cuts over.
+  # unmatched_host_action = "control_plane" keeps an older deployment's fall-through while it cuts over. Island placement
+  # is new, so it always gets the 404: an unknown Host header never reaches a target group.
   dynamic "default_action" {
-    for_each = var.unmatched_host_action == "not_found" ? [1] : []
+    for_each = var.unmatched_host_action == "not_found" || local.island_placement ? [1] : []
     content {
       type = "fixed-response"
       fixed_response {
@@ -112,8 +126,15 @@ resource "aws_lb_listener" "https" {
       }
     }
   }
+  # Island placement: the certificates must cover the ui, auth and api hostnames (checked when certificate_domains is set).
+  lifecycle {
+    precondition {
+      condition     = local.island_certificate_covers_hosts
+      error_message = "certificate_domains does not cover every island front-door hostname (ui_hostname, auth_hostname, api_hostname)."
+    }
+  }
   dynamic "default_action" {
-    for_each = var.unmatched_host_action == "control_plane" ? [1] : []
+    for_each = var.unmatched_host_action == "control_plane" && !local.island_placement ? [1] : []
     content {
       type             = "forward"
       target_group_arn = aws_lb_target_group.control.arn
