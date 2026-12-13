@@ -193,6 +193,30 @@ resource "aws_route" "service_default_nat" {
   nat_gateway_id         = aws_nat_gateway.egress[count.index].id
 }
 
+# Option A island egress (island_egress = own_nat): one EIP, NAT gateway and default route per AZ. NAT i sits in public
+# egress subnet i and serves egress-task table i. The only internet routes on the island are the public table's IGW route
+# (network.tf) and these; service, agent and front-door tables never get one.
+resource "aws_eip" "island_nat" {
+  count  = local.island_own_nat ? var.az_count : 0
+  domain = "vpc"
+  tags   = { Name = "${local.name}-island-nat-${count.index}" }
+}
+
+resource "aws_nat_gateway" "island_egress" {
+  count         = local.island_own_nat ? var.az_count : 0
+  allocation_id = aws_eip.island_nat[count.index].id
+  subnet_id     = local.island_public_subnet_ids[count.index]
+  tags          = { Name = "${local.name}-island-egress-nat-${count.index}" }
+  depends_on    = [aws_internet_gateway.island]
+}
+
+resource "aws_route" "island_egress_default" {
+  count                  = local.island_own_nat ? var.az_count : 0
+  route_table_id         = aws_route_table.island_egress_task[count.index].id
+  destination_cidr_block = "0.0.0.0/0"
+  nat_gateway_id         = aws_nat_gateway.island_egress[count.index].id
+}
+
 check "dual_homed_single_egress_host" {
   assert {
     condition     = !(var.egress_mode == "dual_homed" && var.az_count > 2)

@@ -49,7 +49,7 @@ describe('AWS landing zone private network', () => {
   it('no ECS service gets a public IP', () => {
     assert.doesNotMatch(lz('ecs.tf'), /assign_public_ip\s*=\s*true/);
   });
-  it('the service subnets have no IGW route; only the edge table does', () => {
+  it('the service subnets have no IGW route; only the edge table does (and the island public table, S7)', () => {
     const net = lz('network.tf');
     // No inline routes on the service table (its default route is a separate aws_route, see egress.test.ts), and no
     // aws_route on it may point at an internet gateway.
@@ -187,11 +187,36 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.doesNotMatch(net, /each\.value\[2\] == "agents_vpc" \? local\.service_vpc_cidr/);
     assert.match(net, /ep_from_vpc\s*=\s*\[aws_security_group\.endpoints\.id, 443, "agents_vpc"/, 'the agents tier VPC (service and agent subnets) may reach the endpoints on 443');
   });
-  it('no NAT gateway unless egress_mode is nat, and exactly one internet gateway (the edge subnets for the load balancer)', () => {
+  it('no NAT gateway unless egress_mode is nat; one default-mode IGW plus one island IGW gated on island_egress own_nat (S7)', () => {
     const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');
-    assert.equal((all.match(/resource "aws_internet_gateway"/g) || []).length, 1);
+    assert.deepEqual([...all.matchAll(/resource "aws_internet_gateway" "([^"]+)"/g)].map((m) => m[1]), ['factory', 'island']);
+    const blk = (src: string, head: string) => src.slice(src.indexOf(head)).split(/\nresource /)[0];
+    assert.match(blk(lz('network.tf'), 'resource "aws_internet_gateway" "factory"'), /count\s*=\s*var\.existing_vpc_id == null \? 1 : 0/);
+    assert.match(blk(lz('network.tf'), 'resource "aws_internet_gateway" "island"'), /count\s*=\s*local\.island_own_nat \? 1 : 0/);
+    assert.match(lz('network.tf'), /island_own_nat\s*=\s*var\.existing_vpc_service_placement == "island" && var\.island_egress == "own_nat"/);
     const nat = lz('egress.tf').slice(lz('egress.tf').indexOf('resource "aws_nat_gateway" "egress"')).split(/\nresource /)[0];
     assert.match(nat, /count\s*=\s*var\.existing_vpc_id == null && var\.egress_mode == "nat" \? var\.az_count : 0/);
+    const inat = blk(lz('egress.tf'), 'resource "aws_nat_gateway" "island_egress"');
+    assert.match(inat, /count\s*=\s*local\.island_own_nat \? var\.az_count : 0/);
+    assert.match(inat, /subnet_id\s*=\s*local\.island_public_subnet_ids\[count\.index\]/);
+    assert.equal((all.match(/resource "aws_nat_gateway"/g) || []).length, 2, 'exactly the default-mode NAT and the island NAT');
+  });
+  it('the island service and agent tables have no aws_route to an internet gateway; only the public table has an IGW route and egress-task tables route to a NAT (S7)', () => {
+    const net = lz('network.tf');
+    const eg = lz('egress.tf');
+    const blk = (src: string, head: string) => src.slice(src.indexOf(head)).split(/\nresource /)[0];
+    for (const t of ['island_service', 'island_front_door', 'agents']) {
+      for (const f of ['network.tf', 'egress.tf']) {
+        for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], new RegExp(`aws_route_table\\.${t}\\b`), `${f} ${t}`);
+      }
+    }
+    assert.match(blk(net, 'resource "aws_route_table" "island_public"'), /gateway_id\s*=\s*aws_internet_gateway\.island\[0\]\.id/);
+    assert.doesNotMatch(blk(net, 'resource "aws_route_table" "island_egress_task"'), /\broute\s*(=|\{)/, 'egress-task default route is a separate aws_route');
+    const r = blk(eg, 'resource "aws_route" "island_egress_default"');
+    assert.match(r, /route_table_id\s*=\s*aws_route_table\.island_egress_task\[count\.index\]\.id/);
+    assert.match(r, /nat_gateway_id\s*=\s*aws_nat_gateway\.island_egress\[count\.index\]\.id/);
+    assert.doesNotMatch(r, /gateway_id\s*=\s*aws_internet_gateway/);
+    assert.match(blk(net, 'resource "aws_vpc_peering_connection" "island"'), /count\s*=\s*var\.existing_vpc_id == null \|\| local\.island_own_nat \? 0 : 1/, 'no peering in option A');
   });
   it('nat mode is one table, EIP, NAT gateway and default route per AZ; the old table address moves to [0] (#1009)', () => {
     const net = lz('network.tf');
