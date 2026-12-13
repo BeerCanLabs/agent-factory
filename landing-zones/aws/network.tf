@@ -57,8 +57,9 @@ locals {
   ))
 }
 
-# Island VPC (existing-VPC mode only): holds the agents. No IGW, NAT or TGW is ever attached to it; its only way out is
-# the peering connection below, to the existing VPC's service subnets.
+# Island VPC (existing-VPC mode only): holds the agents. No TGW is ever attached to it. Under option B (operator_nat) it has
+# no IGW or NAT either, and its only way out is the peering connection below, to the existing VPC's service subnets. Under
+# option A (own_nat) no peering is planned; its egress is its own IGW and NAT, in the public and egress-task tiers below.
 resource "aws_vpc" "island" {
   count                = var.existing_vpc_id == null ? 0 : 1
   cidr_block           = var.island_vpc_cidr
