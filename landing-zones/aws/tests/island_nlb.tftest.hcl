@@ -231,4 +231,8 @@ run "island_alb_port_80_is_open_to_front_door_subnets_only" {
     condition     = length([for k, r in aws_vpc_security_group_ingress_rule.alb_from_island_front_door : r if r.from_port == 80]) == length(local.island_front_door_subnet_cidrs)
     error_message = "island: one port 80 rule per front-door subnet"
   }
+  assert {
+    condition     = alltrue([for k, r in aws_vpc_security_group_ingress_rule.alb_from_island_front_door : contains(local.island_front_door_subnet_cidrs, r.cidr_ipv4)])
+    error_message = "island: every ALB ingress rule admits only a front-door subnet CIDR"
+  }
 }
