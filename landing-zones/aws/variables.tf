@@ -541,6 +541,10 @@ variable "ui_hostname" {
     condition     = var.ui_hostname == "" || can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.ui_hostname))
     error_message = "ui_hostname must be empty or a fully qualified lowercase hostname."
   }
+  validation {
+    condition     = var.existing_vpc_service_placement != "island" || var.ui_hostname != ""
+    error_message = "ui_hostname is required when existing_vpc_service_placement = \"island\" (the front door serves the UI, auth and API hostnames)."
+  }
 }
 
 variable "certificate_domains" {
