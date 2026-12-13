@@ -168,7 +168,7 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "MEMORY_STORE_DIR", value = "/tmp/mind" },
         { name = "MEMORY_EPHEMERAL_DIR", value = "/tmp/ephemeral" },
         { name = "FACTORY_IDLE_MS", value = "3600000" },
-        ], var.shared_runtime_image == "" ? [] : [
+        ], local.control_plane_outbound_proxy_env, var.shared_runtime_image == "" ? [] : [
         # RT1, CF6: the pinned shared runtime new agents run on. Unset, POST /api/v1/agents answers 503.
         { name = "FACTORY_RUNTIME_IMAGE", value = var.shared_runtime_image },
         { name = "FACTORY_RUNTIME_COMMIT", value = var.shared_runtime_commit },
@@ -534,4 +534,12 @@ resource "aws_ecs_service" "console" {
   }
   # Safe cutover: new tasks (no public IP) start only after the service subnets route through the egress point.
   depends_on = [aws_route_table_association.island_service, aws_route_table_association.island_egress_task, aws_vpc_endpoint.s3_services, aws_route_table_association.service]
+}
+
+# S20: opt-in outbound HTTPS proxy for the control plane's own third-party calls. Island placement only, and only when set;
+# otherwise no variable is added and the control plane connects directly as before.
+locals {
+  control_plane_outbound_proxy_env = var.existing_vpc_service_placement == "island" && var.control_plane_outbound_https_proxy != "" ? [
+    { name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = var.control_plane_outbound_https_proxy },
+  ] : []
 }

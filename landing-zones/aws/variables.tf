@@ -820,3 +820,13 @@ variable "existing_egress_route_table_ids" {
     error_message = "existing_egress_route_table_ids must be empty unless existing_vpc_service_placement = \"island\" and island_egress = \"operator_nat\"."
   }
 }
+
+variable "control_plane_outbound_https_proxy" {
+  type        = string
+  default     = ""
+  description = "Island placement only: an outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Ignored outside island placement. Do not put credentials in the URL; this value appears in the task definition."
+  validation {
+    condition     = var.control_plane_outbound_https_proxy == "" || can(regex("^https?://[^/@:\\s]+(:[0-9]+)?/?$", var.control_plane_outbound_https_proxy))
+    error_message = "control_plane_outbound_https_proxy must be empty or an http:// or https:// URL with a host, optional port and no credentials or path."
+  }
+}

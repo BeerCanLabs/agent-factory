@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
+import { installOutboundProxy } from './outbound-proxy.js';
 import { handleAuthMigration } from './auth-migration.js';
 import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
 import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
@@ -3891,6 +3892,8 @@ import { UI_HTML } from './ui.js';
 import { getOpenApiDocument, getMcpSchemaCatalog } from './route-registry.js';
 
 export function createFactoryServer(state: FactoryState): http.Server {
+  // Opt-in outbound HTTPS proxy (FACTORY_OUTBOUND_HTTPS_PROXY). Unset: nothing happens. Malformed: start-up fails here.
+  installOutboundProxy();
   wireGrantStoreKindLookup(state);
   tapActAsLedger(state);
   wireSubscriptionRuntime(state);
