@@ -222,17 +222,17 @@ Island placement is a second shape of existing-VPC mode. The agents, the control
 
 ```mermaid
 flowchart LR
-  user[Operator clients<br/>ingress_cidrs] --> dns[Operator DNS alias<br/>app.example.internal]
+  user[Operator clients<br/>ingress_cidrs] --> dns[Operator DNS alias<br/>app.internal.example]
   subgraph opvpc[Existing VPC - vpc-example]
     dns --> epc[Interface endpoint<br/>one IP per edge subnet and AZ]
-    egs[Option B only:<br/>operator NAT subnets<br/>existing_egress_subnet_ids]
+    egs[Option B only: gatekeeper-egress in<br/>operator NAT subnets<br/>existing_egress_subnet_ids]
   end
   epc -->|PrivateLink| svc[Endpoint service]
   subgraph island[Island VPC - island_vpc_cidr]
     svc --> nlb[Internal NLB<br/>TCP 443 passthrough]
     nlb --> alb[Internal ALB<br/>TLS ends here]
     alb --> cp[Control plane :8088<br/>console, gatekeepers]
-    cp -->|TCP 8081 only| gke[gatekeeper-egress]
+    cp -->|TCP 8081 only| gke[gatekeeper-egress, option A]
     agents[Agents] --> cp
     vpce[Interface endpoints: ecr.api, ecr.dkr,<br/>logs, ecs, sts, secretsmanager, ec2<br/>S3 and DynamoDB gateway endpoints]
     cp --> vpce
@@ -260,7 +260,7 @@ All values are examples.
 | `existing_service_subnet_ids`, `existing_service_route_table_ids` | `[]` | Must be empty: the services run in the island. |
 | `ingress_mode` | `"cidrs"` | Required. Never `cloudflare` or `open` in this placement. |
 | `ingress_cidrs` | `["10.0.0.0/16"]` | Required and non-empty. Only these CIDRs reach the endpoint on 443. Start with the sandbox VPC range and add your VPN or proxy range after the first connect. |
-| `ui_hostname` | `"app.example.internal"` | Required. With `auth_hostname` and `api_hostname` it makes the three front-door hostnames. |
+| `ui_hostname` | `"app.internal.example"` | Required. With `auth_hostname` and `api_hostname` it makes the three front-door hostnames. |
 | `certificate_domains` | `["*.internal.example"]` | Optional. When set, planning fails unless the UI, auth and API hostnames are each covered by an exact name or a one-label wildcard. Empty skips the check. |
 | `control_plane_outbound_https_proxy` | `"http://proxy.example.internal:8081"` | Optional. Empty (default) keeps direct connections. A URL with no credentials and no path. It reaches the control plane as `FACTORY_OUTBOUND_HTTPS_PROXY`. Ignored outside island placement. |
 | `enable_discord_egress`, `enable_github_egress`, `signin_egress_providers` | `false`, `false`, `[]` | Add hosts to the gatekeeper-egress allowlist. See the allowlist table above. |
@@ -280,7 +280,7 @@ The island has no internet gateway and no NAT. The gatekeeper-egress runs in you
 | `existing_egress_subnet_ids` | `["subnet-example-e", "subnet-example-f"]` | Your egress (NAT-routed) subnet in each AZ, one per AZ, in distinct AZs. Length equals `az_count`. |
 | `existing_egress_route_table_ids` | `["rtb-example-e", "rtb-example-f"]` | The route table of each egress subnet, one per AZ. Never the VPC main table. Length equals `az_count`. |
 
-Each egress route table must already carry the default route out through your NAT. If your egress subnets use custom network ACLs, allow the island CIDR on TCP 8081 and the return traffic. Do not choose an `island_vpc_cidr` that a propagated route in those tables covers.
+Each egress route table must already carry the default route out through your NAT. If your egress subnets use custom network ACLs, allow the island CIDR to reach the egress subnets on TCP 8081, and allow outbound TCP 8088 from the egress subnets to the island CIDR (the gatekeeper-egress calls the control plane there, which is why the control plane admits 8088 from each egress subnet CIDR). Allow the return traffic on ephemeral ports in both directions. Do not choose an `island_vpc_cidr` that a propagated route in those tables covers.
 
 ### DNS is your responsibility
 
@@ -288,9 +288,9 @@ The landing zone does not create public or operator DNS records. After apply, re
 
 | Record | Type | Target |
 |---|---|---|
-| `app.example.internal` | CNAME or alias | the first value of `island_endpoint_dns_names`, such as `vpce-0example.vpce-svc-0example.us-east-1.vpce.example` |
-| `auth.example.internal` | CNAME or alias | the same name |
-| `api.example.internal` | CNAME or alias | the same name |
+| `app.internal.example` | CNAME or alias | the first value of `island_endpoint_dns_names`, such as `vpce-0example.vpce-svc-0example.us-east-1.vpce.example` |
+| `auth.internal.example` | CNAME or alias | the same name |
+| `api.internal.example` | CNAME or alias | the same name |
 
 The three hostnames must match `ui_hostname`, `auth_hostname` and `api_hostname`, because the ALB routes by Host header and answers every other host with a fixed 404. The endpoint and its DNS name are in your VPC, so a client must resolve and reach them from a CIDR listed in `ingress_cidrs`. TLS ends at the ALB, so the certificate must cover the three names (use `certificate_domains` to catch a gap at plan time).
 
@@ -302,17 +302,21 @@ The cost is per endpoint per AZ, plus per GB processed. This README's price note
 
 ### Unsupported hosts
 
-This list comes from the S1 findings in [island-privatelink-investigation.md](../../docs/island-privatelink-investigation.md). In island placement the control plane has no direct path to the internet, and the gatekeeper-egress forwards only the hosts of features you enable. The control plane has no outbound proxy support in code today (S1 (a)); `control_plane_outbound_https_proxy` hands it a proxy URL, but this README does not promise that every call below honours it.
+This list comes from the S1 findings in [island-privatelink-investigation.md](../../docs/island-privatelink-investigation.md). In island placement the control plane has no direct path to the internet, and the gatekeeper-egress forwards only the hosts of features you enable, for agent-tool routes. S20 added the opt-in `control_plane_outbound_https_proxy` input, which sets `FACTORY_OUTBOUND_HTTPS_PROXY` on the control plane. It routes the control plane's undici `fetch` calls through that proxy, not its AWS SDK calls. It does not make the hosts below reachable by itself: the control-plane proxy sends no proxy credential, and the gatekeeper-egress CONNECT handler answers 401 without a live agent run token.
+
+The allowlist flags (`enable_discord_egress`, `enable_github_egress`, `signin_egress_providers`) only add routes that agent tools reach through the gatekeeper-egress. They do not give the control plane's own calls a working path today, so those rows are unsupported for the control plane.
 
 Third-party hosts the control plane calls and how each is reached:
 
 | Host | Used for | Reached through gatekeeper-egress | Status |
 |---|---|---|---|
-| `discord.com` | Discord app and messages | `enable_discord_egress = true` | Supported |
-| `api.github.com` | GitHub app and API | `enable_github_egress = true` | Supported |
-| `accounts.google.com`, `oauth2.googleapis.com` | Google sign-in (the token exchange runs on the server, S1 (c)) | `signin_egress_providers = ["google"]` | Supported |
+| `discord.com` | Discord app and messages | `enable_discord_egress = true` | Unsupported for the control plane's own calls |
+| `api.github.com` | GitHub app and API | `enable_github_egress = true` | Unsupported for the control plane's own calls |
+| `accounts.google.com`, `oauth2.googleapis.com` | Google sign-in (the token exchange runs on the server, S1 (c)) | `signin_egress_providers = ["google"]` | Unsupported for the control plane's own calls |
 | Any other sign-in provider host | Sign-in | None | Unsupported: `signin_egress_providers` rejects it |
-| Hosts of other imported systems (for example `api.notion.com`, `api.usemotion.com`, `api.linkedin.com`, the other Google API hosts in `systems_import`) | Agent tools, not the control plane's own calls | None by default: the gatekeeper-egress receives none of `systems_import` | Unsupported until a route for the host is added in `iam.tf` |
+| `auth.x.ai`, `auth.openai.com` | Keymaster subscription OAuth (defined in `packages/contract/src/system.ts`) | None | Unsupported |
+| `bigquery.googleapis.com` | GCP billing reads (`packages/control-plane/src/gcp/accountant.ts`) | None | Unsupported |
+| Hosts of other imported systems (for example `api.notion.com`, `api.usemotion.com`, `api.linkedin.com`, the other Google API hosts in `systems_import`) | Agent tools, not the control plane's own calls | Out of scope here: agent-tool hosts follow the systems store, which the gatekeeper-egress refreshes from the control plane at runtime | Not a control-plane call |
 | `sts.amazonaws.com` (global STS host) | Presigned workload-identity exchange | None | Unsupported. Only the regional host is served, by the `sts` interface endpoint. Presign against the regional host. |
 | `iam.amazonaws.com` | Deploy and admission paths in property-manager | None. IAM has no regional interface endpoint | Unsupported behind gatekeeper-egress. Feature gating was not verified in S1. |
 | `ce.us-east-1.amazonaws.com` (Cost Explorer) | Cost reads | None. No interface endpoint | Unsupported |
