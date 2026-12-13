@@ -111,6 +111,8 @@ run "island_plans_no_cloudflare_resource" {
   variables {
     existing_vpc_service_placement = "island"
     island_egress                  = "own_nat"
+    # Cleared so the zone lookup (count needs an empty account id) would be planned if the gate were missing.
+    cloudflare_account_id = ""
   }
 
   assert {
@@ -138,6 +140,12 @@ run "island_plans_no_cloudflare_resource" {
   assert {
     condition     = length(cloudflare_workers_script.api_keys_bypass_strip) == 0 && length(cloudflare_workers_route.api_keys_bypass_strip) == 0 && length(data.cloudflare_zone.factory) == 0
     error_message = "no Worker, route or zone lookup is planned in island placement"
+  }
+  # FACTORY_ACCESS_AUD (ecs.tf) sits in the task definition JSON, which is unknown at plan under the mocked provider, so
+  # only the gated output that shares its cloudflare_enabled condition is asserted.
+  assert {
+    condition     = output.cloudflare_access_aud == ""
+    error_message = "cloudflare_access_aud is empty in island placement"
   }
 }
 
