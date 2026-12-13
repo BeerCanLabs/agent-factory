@@ -39,7 +39,7 @@ locals {
   agents_vpc_cidr = var.existing_vpc_id == null ? aws_vpc.factory[0].cidr_block : aws_vpc.island[0].cidr_block
 
   # Agents and services share one VPC (default mode and island placement), so security groups can reference each other.
-  # Placement existing puts them across the peering, where a group reference cannot resolve and CIDRs are used.
+  # Placement existing puts them across the peering, where CIDR rules are used by design (one rule shape for both sides, no peer-group references).
   agents_same_vpc_as_services = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island"
 
   edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
@@ -419,7 +419,7 @@ resource "aws_security_group" "agents" {
     from_port       = 8088
     to_port         = 8088
     security_groups = local.agents_same_vpc_as_services ? [aws_security_group.control_plane.id] : []
-    # Placement existing: the control plane is across the peering, where a group reference cannot resolve; use the service subnets.
+    # Placement existing: the control plane is across the peering; CIDR rules to the service subnets are the deliberate choice.
     cidr_blocks = local.agents_same_vpc_as_services ? [] : local.service_subnet_cidrs
     description = ""
   }
@@ -512,8 +512,8 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   description = each.value[3]
 }
 
-# Option B (operator_nat): gatekeeper-egress is in the operator VPC, so its 8081 ingress cannot name island security groups
-# (a reference does not cross the peering). Each island source is a CIDR: the agent subnets and the island service subnets
+# Option B (operator_nat): gatekeeper-egress is in the operator VPC, and its 8081 ingress deliberately uses CIDR rules
+# rather than peer security-group references, so the allowed sources are explicit island ranges. Each island source is a CIDR: the agent subnets and the island service subnets
 # (control plane model discovery). Island CIDRs only; nothing else reaches 8081. The island control plane's matching
 # egress is one 8081 rule per operator egress subnet CIDR. The agents' own egress list is inline and is not touched here.
 locals {
