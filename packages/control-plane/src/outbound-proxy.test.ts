@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
-import { getGlobalDispatcher, fetch as undiciFetch } from 'undici';
+import { getGlobalDispatcher, setGlobalDispatcher, fetch as undiciFetch } from 'undici';
 import { OUTBOUND_PROXY_ENV, createOutboundProxyDispatcher, installOutboundProxy, parseOutboundProxy } from './outbound-proxy.js';
 
 const EXAMPLE = 'http://proxy.example.internal:8081';
@@ -62,5 +62,29 @@ test('flag set: an https call goes via the proxy (CONNECT), plain http stays dir
   } finally {
     proxy.close();
     direct.close();
+  }
+});
+
+// Depends on the node 22 runtime image (node:22-alpine, built-in undici 6): global fetch dispatches through the
+// Symbol.for('undici.globalDispatcher.1') slot that undici 6's setGlobalDispatcher sets. Newer Node lines (built-in undici 8)
+// read a different slot, so the test is skipped there; revisit the dependency when the runtime image moves past node 22.
+const builtInUndiciMajor = Number((process.versions as Record<string, string>).undici?.split('.')[0]);
+test('installOutboundProxy changes the global fetch the control plane uses', { skip: builtInUndiciMajor > 6 && `built-in undici ${process.versions.undici} does not read undici 6's global dispatcher slot` }, async () => {
+  const connects: string[] = [];
+  const proxy = net.createServer((sock) => {
+    sock.once('data', (buf) => {
+      connects.push(buf.toString().split('\r\n')[0]);
+      sock.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n');
+    });
+  });
+  await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+  const before = getGlobalDispatcher();
+  try {
+    installOutboundProxy({ [OUTBOUND_PROXY_ENV]: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}` }, () => {});
+    await assert.rejects(globalThis.fetch('https://third-party.example/v1/thing'));
+    assert.deepEqual(connects, ['CONNECT third-party.example:443 HTTP/1.1']);
+  } finally {
+    setGlobalDispatcher(before);
+    proxy.close();
   }
 });

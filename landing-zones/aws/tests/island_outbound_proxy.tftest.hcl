@@ -145,3 +145,14 @@ run "malformed_proxy_input_is_rejected" {
 
   expect_failures = [var.control_plane_outbound_https_proxy]
 }
+
+run "proxy_input_without_host_is_rejected" {
+  command = plan
+
+  variables {
+    egress_mode                        = "nat"
+    control_plane_outbound_https_proxy = "http://:8081"
+  }
+
+  expect_failures = [var.control_plane_outbound_https_proxy]
+}

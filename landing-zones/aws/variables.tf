@@ -826,7 +826,7 @@ variable "control_plane_outbound_https_proxy" {
   default     = ""
   description = "Island placement only: an outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Ignored outside island placement. Do not put credentials in the URL; this value appears in the task definition."
   validation {
-    condition     = var.control_plane_outbound_https_proxy == "" || can(regex("^https?://[^/@\\s]+(:[0-9]+)?/?$", var.control_plane_outbound_https_proxy))
+    condition     = var.control_plane_outbound_https_proxy == "" || can(regex("^https?://[^/@:\\s]+(:[0-9]+)?/?$", var.control_plane_outbound_https_proxy))
     error_message = "control_plane_outbound_https_proxy must be empty or an http:// or https:// URL with a host, optional port and no credentials or path."
   }
 }
