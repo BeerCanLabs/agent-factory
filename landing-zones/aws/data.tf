@@ -107,6 +107,21 @@ resource "terraform_data" "existing_vpc_az_check" {
   }
 }
 
+# S5: under island placement the edge subnets must cover exactly the island AZs (same set, same count), so endpoint coverage is never silently single-AZ.
+resource "terraform_data" "island_edge_az_check" {
+  count = var.existing_vpc_id != null && var.existing_vpc_service_placement == "island" ? 1 : 0
+  lifecycle {
+    precondition {
+      condition = (
+        length(data.aws_subnet.existing_edge) == length(local.front_door_azs) &&
+        length(distinct(data.aws_subnet.existing_edge[*].availability_zone)) == length(local.front_door_azs) &&
+        toset(data.aws_subnet.existing_edge[*].availability_zone) == toset(local.front_door_azs)
+      )
+      error_message = "The edge subnets must be in distinct AZs that exactly match the island AZs (${join(", ", local.front_door_azs)}), one subnet per AZ."
+    }
+  }
+}
+
 resource "terraform_data" "island_egress_az_check" {
   count = length(data.aws_subnet.existing_egress) == 0 ? 0 : 1
   lifecycle {

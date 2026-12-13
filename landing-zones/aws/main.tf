@@ -44,6 +44,7 @@ resource "random_id" "suffix" {
 locals {
   name                   = "factory-${var.environment}"
   azs                    = slice(data.aws_availability_zones.available.names, 0, var.az_count)
+  front_door_azs         = local.azs
   images_ready           = var.control_plane_image != "" && var.gatekeeper_ingress_image != "" && var.gatekeeper_egress_image != ""
   ns                     = "factory.internal"
   cp_url                 = "http://control-plane.${local.ns}:8088"
