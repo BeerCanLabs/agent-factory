@@ -242,6 +242,49 @@ resource "aws_lb_listener_rule" "control_plane_hosts" {
   }
 }
 
+# ---- island front door: internal NLB in front of the ALB ---------------------------------------------------------------
+# Island placement only. The NLB carries TCP 443 passthrough (TLS ends at the ALB) and has no security group. It targets the
+# ALB with preserve_client_ip off, so the ALB sees the NLB's address, never a client IP. Health check tuning is S15 and the
+# endpoint service is S16.
+resource "aws_lb" "island_nlb" {
+  count              = var.existing_vpc_service_placement == "island" ? 1 : 0
+  name               = "${local.name}-nlb"
+  internal           = true
+  load_balancer_type = "network"
+  subnets            = local.island_front_door_subnet_ids
+}
+
+resource "aws_lb_target_group" "island_nlb_alb" {
+  count    = var.existing_vpc_service_placement == "island" ? 1 : 0
+  name     = "${local.name}-nlb-alb"
+  port     = 443
+  protocol = "TCP"
+  # The ALB and NLB sit in the island VPC; an alb-type target group must be in the ALB's VPC.
+  vpc_id             = aws_vpc.island[0].id
+  target_type        = "alb"
+  preserve_client_ip = "false"
+}
+
+resource "aws_lb_target_group_attachment" "island_nlb_alb" {
+  count            = var.existing_vpc_service_placement == "island" ? 1 : 0
+  target_group_arn = aws_lb_target_group.island_nlb_alb[0].arn
+  target_id        = aws_lb.factory.arn
+  port             = 443
+  # The ALB must have its 443 listener before it can be registered as a target.
+  depends_on = [aws_lb_listener.https]
+}
+
+resource "aws_lb_listener" "island_nlb_tcp" {
+  count             = var.existing_vpc_service_placement == "island" ? 1 : 0
+  load_balancer_arn = aws_lb.island_nlb[0].arn
+  port              = 443
+  protocol          = "TCP"
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.island_nlb_alb[0].arn
+  }
+}
+
 # ---- safe cutover from the older two-tier landing zone ----------------------------------------------------------
 # The older console_extra_hosts rule becomes the first front-door rule: one in-place update (hosts and priority), so
 # its hosts are never without a rule. Dropping a rule from the configuration would otherwise delete it in parallel with
