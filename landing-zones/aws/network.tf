@@ -241,6 +241,58 @@ resource "aws_route_table_association" "agents" {
   route_table_id = aws_route_table.agents.id
 }
 
+# Island tiers (placement island only). The agent tier is aws_subnet.agents above (already on the island VPC, one per AZ,
+# in the no-egress agents table). The front-door (NLB and ALB) and service tiers are added here, one subnet per AZ each.
+# Neither table has a default route: `route = []` makes the inline list authoritative (and empty), and no aws_route targets
+# either table. Option A's public and egress-task tiers (which do route out) are S7, not here.
+resource "aws_subnet" "island_front_door" {
+  count             = var.existing_vpc_service_placement == "island" ? var.az_count : 0
+  vpc_id            = aws_vpc.island[0].id
+  cidr_block        = cidrsubnet(aws_vpc.island[0].cidr_block, 8, 30 + count.index)
+  availability_zone = local.azs[count.index]
+  tags              = { Name = "${local.name}-island-front-door-${count.index}" }
+}
+
+resource "aws_subnet" "island_service" {
+  count             = var.existing_vpc_service_placement == "island" ? var.az_count : 0
+  vpc_id            = aws_vpc.island[0].id
+  cidr_block        = cidrsubnet(aws_vpc.island[0].cidr_block, 8, count.index)
+  availability_zone = local.azs[count.index]
+  tags              = { Name = "${local.name}-island-service-${count.index}" }
+}
+
+# Island tier handles: the only place the island subnets are referenced; every other file and resource reads these locals.
+locals {
+  island_front_door_subnet_ids = aws_subnet.island_front_door[*].id
+  island_service_subnet_ids    = aws_subnet.island_service[*].id
+}
+
+resource "aws_route_table" "island_front_door" {
+  count  = var.existing_vpc_service_placement == "island" ? 1 : 0
+  vpc_id = aws_vpc.island[0].id
+  route  = []
+  tags   = { Name = "${local.name}-island-front-door-no-egress" }
+}
+
+resource "aws_route_table" "island_service" {
+  count  = var.existing_vpc_service_placement == "island" ? 1 : 0
+  vpc_id = aws_vpc.island[0].id
+  route  = []
+  tags   = { Name = "${local.name}-island-service-no-egress" }
+}
+
+resource "aws_route_table_association" "island_front_door" {
+  count          = var.existing_vpc_service_placement == "island" ? var.az_count : 0
+  subnet_id      = local.island_front_door_subnet_ids[count.index]
+  route_table_id = aws_route_table.island_front_door[0].id
+}
+
+resource "aws_route_table_association" "island_service" {
+  count          = var.existing_vpc_service_placement == "island" ? var.az_count : 0
+  subnet_id      = local.island_service_subnet_ids[count.index]
+  route_table_id = aws_route_table.island_service[0].id
+}
+
 # ---- security groups -----------------------------------------------------------------------
 
 resource "aws_security_group" "alb" {
