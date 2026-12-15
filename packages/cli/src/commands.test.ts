@@ -175,3 +175,10 @@ describe('E1-S3 no submind and no cloudflare: prompt in the CLI or its docs', ()
     assert.match(text, /`cloudflare:<email>` and `oidc:<email>`[^.]*keep resolving/);
   });
 });
+
+describe('E1-S3 the command help never asks for user:<id>', () => {
+  it('commandHelp and every command definition avoid user:<id>', () => {
+    const text = [commandHelp(), ...COMMANDS.map((c) => JSON.stringify(c, (_k, v) => (typeof v === 'function' ? undefined : v)))].join('\n');
+    assert.doesNotMatch(text, /user:<id>/);
+  });
+});

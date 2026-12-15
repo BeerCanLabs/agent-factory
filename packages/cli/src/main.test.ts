@@ -484,3 +484,31 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
     }
   });
 });
+
+describe('E1-S3 usage strings ask for user:<email>, never user:<id>', () => {
+  it('the --as usage error and the help line say user:<email>', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'cli-main-'));
+    const bad = await factory(home, ['--as', 'nobody', 'whoami']);
+    assert.match(bad.err, /usage: --as user:<email>/);
+    assert.doesNotMatch(bad.err, /user:<id>/);
+    const help = (await factory(home, ['--help'])).out;
+    assert.match(help, /--as user:<email>/);
+    assert.doesNotMatch(help, /user:<id>/);
+  });
+
+  it('speak-as grant, enroll and unenroll usage errors say user:<email>', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'cli-main-'));
+    await factory(home, ['config', 'set', 'address', 'agent-factory.example.com']);
+    await factory(home, ['config', 'set', 'auth', 'cloudflare-access']);
+    for (const [args, re] of [
+      [['speak-as', 'grant'], /--member user:<email>/],
+      [['speak-as', 'enroll'], /--member user:<email>/],
+      [['speak-as', 'unenroll'], /--member user:<email>/],
+    ] as const) {
+      const r = await factory(home, [...args]);
+      assert.match(r.err, /usage: factory speak-as/, args.join(' '));
+      assert.match(r.err, re, args.join(' '));
+      assert.doesNotMatch(r.err, /user:<id>/, args.join(' '));
+    }
+  });
+});

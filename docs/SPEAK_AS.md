@@ -183,13 +183,13 @@ CLI (signed in as an admin):
 factory speak-as grant --client agent:rosie --member user:dale.sackrider --alias dale --relationship owner --days 90 --purpose "household voice and errands"
 factory speak-as list --client agent:rosie
 factory speak-as show sag_...
-factory speak-as enroll sag_... --member user:<id> --alias <shortname> --agents higgins --relationship family
-factory speak-as enroll sag_... --member user:<id> --alias <shortname> --agents rosie --relationship child
-factory speak-as unenroll sag_... --member user:<id>
+factory speak-as enroll sag_... --member user:<email> --alias <shortname> --agents higgins --relationship family
+factory speak-as enroll sag_... --member user:<email> --alias <shortname> --agents rosie --relationship child
+factory speak-as unenroll sag_... --member user:<email>
 factory speak-as revoke sag_...
 ```
 
-To enroll another household member later (for example to talk to Higgins), run `factory speak-as enroll` with their real `user:<id>`, an alias they will assert as `speaker`, and `--agents` if they should only reach some agents. Do not invent a name or email; create the principal first if they are not already in the factory directory.
+To enroll another household member later (for example to talk to Higgins), run `factory speak-as enroll` with their real `user:<email>`, an alias they will assert as `speaker`, and `--agents` if they should only reach some agents. Do not invent a name or email; create the principal first if they are not already in the factory directory.
 
 ## Agent-bound keys
 
