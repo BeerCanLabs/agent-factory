@@ -41,10 +41,22 @@ removed {
 # E4: credentials of systems an admin adds at runtime live under one reserved prefix, so adding a system needs no
 # Terraform change. The control plane writes them (write-only); only the gatekeeper-egress reads them (its existing
 # allow on the factory prefix). iam.tf denies every other reader. The held-secret NAME list (held_secret_names) is
-# unchanged; the prefix-aware check in code is a later story.
+# unchanged; the prefix-aware check in code (gatekeeper-held.ts, E4-S3) holds anything under the prefix too.
 locals {
   runtime_secret_prefix = "factory/${var.environment}/${var.runtime_secret_prefix}/"
   runtime_secret_arns   = "${local.secret_arn}/${var.runtime_secret_prefix}/*"
+  # S1, E4-S3: the secrets an agent task definition may carry. Held names and anything under the reserved runtime prefix
+  # (written in full, or relative to factory/<env>/ as "<prefix>/NAME") are skipped. The relative form is the prefix minus
+  # factory/<env>/, the same rule as isUnderRuntimePrefix in gatekeeper-held.ts (var.runtime_secret_prefix is one segment).
+  # AC4: with no prefix (blank), the prefix conditions are skipped, never matched against an empty string, so only the
+  # held name list applies. (The variable's validation rejects blank today; this guard keeps the filter correct if that changes.)
+  runtime_secret_prefix_set = trimspace(var.runtime_secret_prefix) != ""
+  agent_container_secrets = {
+    for k, a in var.agents : k => [
+      for name in a.secrets : { name = name, valueFrom = "${local.secret_arn}/${name}" }
+      if !contains(local.held_secret_names, name) && (!local.runtime_secret_prefix_set || !(startswith(name, local.runtime_secret_prefix) || startswith(name, "${var.runtime_secret_prefix}/")))
+    ]
+  }
   # The one new task-definition entry, shared by the control plane and the gatekeeper-egress.
   runtime_secret_prefix_env = { name = "FACTORY_RUNTIME_SECRET_PREFIX", value = local.runtime_secret_prefix }
   # The statements, as locals so the Terraform tests can read them at plan time (the rendered policies depend on

@@ -171,4 +171,43 @@ describe('E9 held requests in the control plane', { concurrency: false }, () => 
     assert.equal(bad.status, 400);
     assert.equal((await decide('missing', 'maybe')).status, 400);
   });
+
+  it('E4-S3 a run never binds a secret under the reserved runtime prefix, and the name list still applies', async () => {
+    const asked: string[] = [];
+    const prevProviders = state.providers;
+    state.providers = [{ name: 'probe', async get(n: string) { asked.push(n); return 'example-value'; } }];
+    state.secretCache = new Map();
+    state.runtimeSecretPrefix = 'factory/stage/runtime/';
+    state.gatekeeperEgressHeldSecrets = new Set(['NOTION_API_KEY']);
+    const agent = state.agents.get('castle') as unknown as { ungated: string[] };
+    const prevUngated = agent.ungated;
+    agent.ungated = ['factory/stage/runtime/SLACK_TOKEN', 'NOTION_API_KEY', 'ARCHIE_TOKEN'];
+    try {
+      const res = await call(port, '/api/v1/agents/castle/wake', 'POST', APPROVER, {});
+      assert.equal(res.status, 202, JSON.stringify(res.body));
+      assert.deepEqual(asked, ['ARCHIE_TOKEN'], 'only the unheld secret is read');
+      // Prefix unset: only the name list applies.
+      asked.length = 0;
+      state.secretCache = new Map();
+      state.runtimeSecretPrefix = undefined;
+      const again = await call(port, '/api/v1/agents/castle/wake', 'POST', APPROVER, {});
+      assert.equal(again.status, 202, JSON.stringify(again.body));
+      assert.deepEqual(asked.sort(), ['ARCHIE_TOKEN', 'factory/stage/runtime/SLACK_TOKEN']);
+    } finally {
+      agent.ungated = prevUngated;
+      state.providers = prevProviders;
+      state.runtimeSecretPrefix = undefined;
+      state.gatekeeperEgressHeldSecrets = undefined;
+      state.secretCache = new Map();
+    }
+  });
+
+  it('E4-S3 index.ts wires runtimeSecretPrefix from FACTORY_RUNTIME_SECRET_PREFIX', async () => {
+    const { runtimeSecretPrefix } = await import('@beercanlabs/factory-property-manager');
+    assert.equal(runtimeSecretPrefix({ FACTORY_RUNTIME_SECRET_PREFIX: 'factory/stage/runtime/' }), 'factory/stage/runtime/');
+    assert.equal(runtimeSecretPrefix({}), undefined);
+    const { readFileSync } = await import('node:fs');
+    const index = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    assert.match(index, /runtimeSecretPrefix: runtimeSecretPrefix\(\)/, 'the boot state takes the prefix from the process env');
+  });
 });
