@@ -7,6 +7,9 @@
 //   PUT    /api/v1/identity-links/:provider/:id      `{ actor }` or `{ principalName }`: link, or replace the link (admin; ledgered)
 //   DELETE /api/v1/identity-links/:provider/:id      unlink (admin; ledgered)
 //
+// E6-S3: sign-in links the person's `webui` identity to their own principal (`built_in: true`). A built-in link is listed
+// and viewed, and PUT on it is refused (403 built_in_link).
+//
 // `actor` is the legacy IdP string (`cloudflare:`, `oidc:`, `token:`, `user:`) and is stored as given.
 // `principalName` is the factory person's friendly name (#439). The stored actor is that principal's id.
 import type http from 'node:http';
@@ -125,6 +128,11 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   const store = state.identityLinks;
   if (!store) return json(res, 503, { error: 'identity_links_unavailable' }), true;
   const [provider, rawId] = [decodeURIComponent(one[1]), decodeURIComponent(one[2])];
+  // E6-S3: a link the factory made itself (built in) is viewed, never edited. Checked before the id rules, so it
+  // is refused whatever the id looks like. The person's own sign-in is what keeps it right.
+  if (req.method === 'PUT' && store.resolveLink(provider, rawId)?.built_in) {
+    return json(res, 403, { error: 'built_in_link', message: 'this link is built in: it is made at sign-in and cannot be edited' }), true;
+  }
   let id = rawId;
   if (provider === 'buzz') {
     // S1: a private key is never an identity id, and is never echoed back. An npub or hex pubkey is stored as canonical hex.
@@ -295,4 +303,30 @@ export function proveSelfServiceChannel(
     // The 403 below is the answer either way.
   }
   return { ok: false, status: result.status, body: { error: result.error, message: result.message } };
+}
+
+/**
+ * E6-S3: at sign-in, link the person's web console identity (`webui`) to their own principal. The session is the proof
+ * (proveSelfServiceChannel), the id is the person's own principal, so nobody can be linked to someone else. Idempotent:
+ * a second sign-in changes nothing and writes no ledger row. Best effort: a failure never blocks the sign-in.
+ */
+export function linkWebuiAtSignIn(state: FactoryState, principalActor: string): void {
+  const store = state.identityLinks;
+  if (!store || !principalActor.startsWith('user:')) return;
+  try {
+    const proof = proveSelfServiceChannel(state, { channel: 'webui', subject: principalActor, externalId: principalActor, session: { actor: principalActor } });
+    if (!proof.ok) return;
+    const { changed } = store.link('webui', principalActor, principalActor, 'system', { builtIn: true });
+    if (!changed) return;
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: 'factory',
+      type: 'action',
+      action: 'IDENTITY_LINKED',
+      actor: principalActor,
+      payloadSha256: payloadHash({ provider: 'webui', id: principalActor, actor: principalActor }),
+    });
+  } catch (err) {
+    console.error(`[identity-links] webui link at sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }

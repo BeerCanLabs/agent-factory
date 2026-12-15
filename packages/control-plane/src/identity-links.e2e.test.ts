@@ -143,6 +143,31 @@ describe('identity links (TSK-107)', { concurrency: false }, () => {
     }
   });
 
+  it('E6-S3 AC3: a built-in link is listed flagged built_in and cannot be edited', async () => {
+    const ME = 'user:erin';
+    state.identityLinks!.link('webui', ME, ME, 'system', { builtIn: true });
+    const listed = await call('/api/v1/identity-links', 'GET', ADMIN);
+    const row = (listed.body.links as Array<{ provider: string; id: string; built_in?: boolean }>).find((l) => l.provider === 'webui' && l.id === ME);
+    assert.equal(row?.built_in, true);
+    for (const body of [{ actor: 'token:someone-else' }, { actor: 'user:erin', name: 'Renamed' }, { actor: 'user:erin' }]) {
+      const res = await call(`/api/v1/identity-links/webui/${encodeURIComponent(ME)}`, 'PUT', ADMIN, body);
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      assert.equal(res.body.error, 'built_in_link');
+    }
+    assert.equal(state.identityLinks!.resolve('webui', ME), ME, 'the link is unchanged');
+  });
+
+  it('E6-S3: linking built in twice is idempotent (store unit)', () => {
+    const store = new IdentityLinkStore();
+    const first = store.link('webui', 'user:fay', 'user:fay', 'system', { builtIn: true });
+    const again = store.link('webui', 'user:fay', 'user:fay', 'system', { builtIn: true });
+    assert.equal(first.changed, true);
+    assert.equal(again.changed, false);
+    assert.equal(store.list().length, 1);
+    assert.equal(again.link.built_in, true);
+    assert.equal(store.link('discord', '1', 'user:fay', 'user:admin').link.built_in, undefined, 'a typed link is not built in');
+  });
+
   it('IDENTITY_LINKED ledger hash changes when roles or name change', async () => {
     const before = ledger.query({ agentId: 'factory' }).length;
     await call('/api/v1/identity-links/discord/hash-test', 'PUT', ADMIN, {
