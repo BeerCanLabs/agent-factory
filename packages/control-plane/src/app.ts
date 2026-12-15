@@ -133,7 +133,7 @@ import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
-import { consoleAliasesFor, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
+import { consoleReaderAliases, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
@@ -5528,8 +5528,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (repliesMatch && req.method === 'GET') {
     const principal = await requirePrivilege(req, res, state, 'agents.converse', { agentId: repliesMatch[1] });
     if (!principal) return;
-    const effectivePerson = principal.onBehalfOf ?? principal.actor;
-    const aliases = consoleAliasesFor(effectivePerson, state.principals);
+    const aliases = consoleReaderAliases(state, principal);
     const url = new URL(req.url ?? '/', 'http://factory.local');
     const after = Number(url.searchParams.get('after') ?? 0) || 0;
     const conversationId = url.searchParams.get('conversationId') ?? undefined;

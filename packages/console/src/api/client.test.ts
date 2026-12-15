@@ -339,3 +339,24 @@ it('#782: factoryApi.unread and factoryApi.replies use /me/unread and /agents/:i
     globalThis.fetch = previousFetch;
   }
 });
+
+it('E5-S1: factoryApi.converse posts the text as `content` and returns the turn id the tab waits on', async () => {
+  const calls: Array<{ url: string; method?: string; body?: string }> = [];
+  const previousFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method, body: init?.body as string });
+      return new Response(JSON.stringify({ ok: true, woke: true, runId: 'run-1', turnId: 'turn-1' }), {
+        status: 202,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+    const out = await factoryApi.converse('donna', 'Hello Donna');
+    assert.equal(out.turnId, 'turn-1');
+    assert.equal(calls[0].url, '/api/v1/agents/donna/conversation');
+    assert.equal(calls[0].method, 'POST');
+    assert.deepEqual(JSON.parse(calls[0].body ?? '{}'), { content: 'Hello Donna' });
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
