@@ -807,6 +807,19 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       assert.equal(events('IDENTITY_LINK_REFUSED').length, before + 2);
     });
 
+    it('add webui own id: a ledger that throws still answers 403 channel_proof_unavailable and links nothing', async () => {
+      const original = ledger.append.bind(ledger);
+      ledger.append = (() => { throw new Error('ledger down'); }) as typeof ledger.append;
+      try {
+        const r = await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'webui', id: 'token:operator' });
+        assert.equal(r.status, 403, JSON.stringify(r.body));
+        assert.equal(r.body.error, 'channel_proof_unavailable');
+        assert.equal(state.identityLinks!.resolveLink('webui', 'token:operator'), undefined);
+      } finally {
+        ledger.append = original;
+      }
+    });
+
     it('add: a bad provider or id is a 400', async () => {
       assert.equal((await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'nope', id: 'x' })).status, 400);
       assert.equal((await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'discord', id: 'a b' })).status, 400);

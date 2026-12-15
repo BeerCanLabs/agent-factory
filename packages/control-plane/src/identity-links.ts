@@ -382,7 +382,13 @@ export async function handleMyIdentities(state: FactoryState, req: http.Incoming
     const proof = proveSelfServiceChannel(state, { channel: provider, subject, externalId: id, session: { actor: caller } });
     // E6-S3 owns the webui link at sign-in. Until a proof flow exists, this route links nothing for any channel and
     // every refusal reads channel_proof_unavailable, whatever the proof registry said (it has already ledgered a refusal).
-    if (proof.ok) ledgerSelf(state, 'IDENTITY_LINK_REFUSED', caller, { provider, id, reason: 'channel_proof_unavailable' });
+    if (proof.ok) {
+      try {
+        ledgerSelf(state, 'IDENTITY_LINK_REFUSED', caller, { provider, id, reason: 'channel_proof_unavailable' });
+      } catch {
+        // Nothing is linked either way: the 403 below is the answer.
+      }
+    }
     return json(res, 403, { error: 'channel_proof_unavailable', message: `there is no way yet to prove you own a ${provider} identity; ask an admin to link it` }), true;
   }
 
