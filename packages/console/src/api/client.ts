@@ -890,5 +890,5 @@ export type IdpProviderView = {
 export type IdpTestState = {
   callbackBase?: string | null;
   pending: { provider: IdpProviderView; testerEmail: string; setAt: string } | null;
-  lastTest: { at: string; outcome: 'ok' | 'mismatch'; kind: string; message: string } | null;
+  lastTest: { at: string; outcome: 'ok' | 'mismatch' | 'failed'; kind: string; message: string; cause?: string; host?: string } | null;
 };

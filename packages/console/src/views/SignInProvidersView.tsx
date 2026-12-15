@@ -8,7 +8,7 @@ const input = 'w-full px-2 py-1 rounded border border-slate-300 dark:border-slat
 
 /**
  * #944: admin view of the factory's sign-in providers. Adding or changing one stages it and sends you through a test
- * sign-in as yourself; it goes live only if that works. Removing one is a plain save that the factory refuses when no
+ * sign-in; it goes live only if that works. Removing one is a plain save that the factory refuses when no
  * active admin could sign in afterwards.
  */
 export const SignInProvidersView: React.FC = () => {
@@ -72,7 +72,7 @@ export const SignInProvidersView: React.FC = () => {
       <div>
         <h2 className="text-lg font-semibold">Sign-in providers</h2>
         <p className="text-slate-500 text-xs mt-1">
-          Who can sign in to this factory, and how. A new or changed provider goes live only after you sign in through it as yourself.
+          Who can sign in to this factory, and how. A new or changed provider goes live only after a test sign-in through it works. Whoever completes that sign-in needs a verified email the provider accepts (its allowed domains); it does not have to be yours.
         </p>
       </div>
 
@@ -81,6 +81,7 @@ export const SignInProvidersView: React.FC = () => {
       {test.lastTest && (
         <div className={`rounded border p-2 ${test.lastTest.outcome === 'ok' ? 'border-emerald-300 text-emerald-700 dark:text-emerald-400' : 'border-amber-300 text-amber-700 dark:text-amber-400'}`}>
           {test.lastTest.message}
+          {test.lastTest.cause && <span className="block text-xs mt-1">Cause: <code>{test.lastTest.cause}</code>{test.lastTest.host && <> (host <code>{test.lastTest.host}</code>)</>}</span>}
         </div>
       )}
 
@@ -108,7 +109,7 @@ export const SignInProvidersView: React.FC = () => {
       {test.pending && (
         <div className="rounded border border-slate-300 dark:border-slate-700 p-3 space-y-2">
           <p>
-            <strong>{PROVIDER_LABELS[test.pending.provider.id]}</strong> is waiting for a test sign-in as {test.pending.testerEmail}. Nothing has changed yet.
+            <strong>{PROVIDER_LABELS[test.pending.provider.id]}</strong> is waiting for a test sign-in (started by {test.pending.testerEmail}). Nothing has changed yet.
           </p>
           <button className={btn} disabled={busy} onClick={() => void run(() => factoryApi.cancelIdpTest())}>Cancel the change</button>
         </div>
@@ -135,7 +136,7 @@ export const SignInProvidersView: React.FC = () => {
           <button className={btn} disabled={busy} onClick={() => void startTest()}>Test sign-in and save</button>
           {editing && <button className={btn} disabled={busy} onClick={() => { setEditing(null); setForm(emptyForm()); setClientSecret(''); }}>Cancel</button>}
         </div>
-        <p className="text-xs text-slate-500">You will sign in through the provider as yourself. If it works, the provider goes live; if not, nothing changes.</p>
+        <p className="text-xs text-slate-500">The test sign-in can be completed by anyone whose verified email the provider accepts. If it works, the provider goes live and the ledger records who completed it; if not, nothing changes.</p>
       </div>
     </div>
   );

@@ -131,12 +131,27 @@ A typo in the admin email or a wrong client setting must not lock everyone out, 
   command that reads the code; `identity.idps` in the answers file is no longer needed. The admin is not created until
   a person has completed the test sign-in.
 
+#### Why a test sign-in failed (E3-S1)
+
+A failed test sign-in is named by one of five causes (`packages/control-plane/src/sign-in-causes.ts`), kept as `lastTest`
+(setup) or `lastTest` on `GET /api/v1/setup/idp/test` (admin) with `cause`, a plain `message` and, for an egress refusal,
+the refused `host`: `provider_host_refused`, `consent_needed`, `token_exchange_failed`, `email_unverified`,
+`email_outside_allowed_domains`. The setup page and the Sign-in providers view show them. The ledger gets only the cause
+code (`SETUP_TEST_FAILED:<provider>:<cause>` for first-run setup, `IDP_TEST_FAILED:<provider>:<cause>` for an admin's provider test); no token, code or secret is stored or echoed.
+
+The unauthenticated, non-test sign-in start also returns `cause`, `host` and `message` in its 502 body when provider discovery is refused by the gatekeeper-egress.
+
 ### 5. After lock: provider management is admin-only
 
 - A **Sign-in providers** page under admin settings in the console reads and edits the same document through
   `GET`/`PUT /api/v1/setup/idp` (privilege `grants.manage`, re-authentication within the last 10 minutes).
-- Adding or changing a provider uses the same test-before-save step: the change is pending until an admin (or the person
-  it is meant for) completes a test sign-in through it.
+- Adding or changing a provider uses the same test-before-save step: the change is pending until a test sign-in
+  through it succeeds. The admin who starts the test may be signed in through any provider with any email, and the test
+  does not need to return their email. The person who completes the test sign-in needs a verified email the new
+  provider accepts (its allowed domains; the tenant is checked by the token). The factory ledgers who completed it
+  (`IDP_TEST_PASSED`) and shows them in the result. If the email is outside the allowed domains, or the provider fails
+  the code exchange or returns an unverified email, nothing changes and the result says why. The test link is
+  one-use, and the lockout rule below still applies.
 - The factory refuses to remove or break the last provider that an active admin can sign in with.
 - Every change is ledgered (`IDP_CONFIG_SET:...`), as today.
 - There is no anonymous route to providers after lock.
