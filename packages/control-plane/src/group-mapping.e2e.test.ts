@@ -186,6 +186,16 @@ describe('E2-S3: groups claim to role mapping (#1122)', { concurrency: false }, 
     assert.deepEqual(state.idpConfig!.groupMappings('oidc'), [{ group: 'g1', role: 'admin' }]);
   });
 
+  it('ledger rows name the real provider, not oidc', async () => {
+    await state.idpConfig!.setGroupMappings('entra', [{ group: 'g1', role: 'operator' }], 'user:admin');
+    const { applyGroupRoles } = await import('./idp-group-mappings.js');
+    const out = await applyGroupRoles(state, { provider: 'entra', email: 'carol@example.com', groups: ['g1'] });
+    assert.deepEqual(out.granted, ['operator']);
+    assert.ok(rows().some((r) => r.action === 'GROUP_MAPPING_ROLE_GRANTED' && r.actor === 'idp-group-mapping:entra' && r.subject === 'entra:carol@example.com'));
+    await applyGroupRoles(state, { provider: 'entra', email: 'carol@example.com', groups: [] });
+    assert.ok(rows().some((r) => r.action === 'GROUP_MAPPING_ROLE_REVOKED' && r.subject === 'entra:carol@example.com'));
+  });
+
   it('the groups claim is read from an Entra id_token too', async () => {
     const { entraIdTokenClaims } = await import('./login.js');
     const payload = Buffer.from(JSON.stringify({ iss: 'https://login.example.test/t/v2.0', aud: 'cid', exp: 4102444800, email: 'a@example.com', groups: ['g1'] })).toString('base64url');

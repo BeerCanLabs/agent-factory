@@ -85,7 +85,7 @@ export async function applyGroupRoles(
   const by = `idp-group-mapping:${input.provider}`;
   const email = input.email.trim().toLowerCase();
   const note = (action: string, role: MappableRole, extra: Record<string, unknown> = {}) =>
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action, actor: by, subject: `oidc:${email}`, scope: { kind: 'fleet' }, role, ...extra });
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action, actor: by, subject: `${input.provider}:${email}`, scope: { kind: 'fleet' }, role, ...extra });
   try {
     const desired = new Set(evaluateGroupMappings(state.idpConfig.groupMappings(input.provider), input.groups));
     const principal = state.principals?.findByEmail(email);
@@ -111,7 +111,7 @@ export async function applyGroupRoles(
       }
     }
   } catch (err) {
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action: 'GROUP_MAPPING_APPLY_FAILED', actor: by, subject: `oidc:${email}`, reason: err instanceof Error ? err.name : 'error' });
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action: 'GROUP_MAPPING_APPLY_FAILED', actor: by, subject: `${input.provider}:${email}`, reason: err instanceof Error ? err.name : 'error' });
   }
   return result;
 }
