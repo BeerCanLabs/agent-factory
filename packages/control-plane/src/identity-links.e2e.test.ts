@@ -750,6 +750,39 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       assert.equal((await call('/api/v1/me/identities/webui/token%3Aoperator', 'DELETE', OPERATOR)).status, 200);
     });
 
+    it('unverified oidc email principal: refused on list, add and unlink, ledgered, and the owner links are untouched (#527)', async () => {
+      const real = state.auth;
+      state.auth = {
+        name: 'test',
+        async verify(a?: string) {
+          if (a === 'Bearer oidc-unverified') return { ok: true, principal: { actor: 'oidc:alice@example.com', roles: ['operator'] } };
+          if (a === 'Bearer oidc-verified') return { ok: true, principal: { actor: 'oidc:alice@example.com', roles: ['operator'], emailVerified: true } };
+          return real.verify(a);
+        },
+      } as typeof state.auth;
+      try {
+        await link('discord', MINE, 'user:alice@example.com');
+        const before = events('IDENTITY_SELF_REFUSED').length;
+        const list = await call('/api/v1/me/identities', 'GET', 'oidc-unverified');
+        assert.equal(list.status, 403, JSON.stringify(list.body));
+        assert.ok(!JSON.stringify(list.body).includes(MINE));
+        const add = await call('/api/v1/me/identities', 'POST', 'oidc-unverified', { provider: 'webui', id: 'oidc:alice@example.com' });
+        assert.equal(add.status, 403);
+        assert.equal(state.identityLinks!.resolveLink('webui', 'oidc:alice@example.com'), undefined);
+        const del = await call(`/api/v1/me/identities/discord/${MINE}`, 'DELETE', 'oidc-unverified');
+        assert.equal(del.status, 403);
+        assert.equal(state.identityLinks!.resolve('discord', MINE), 'user:alice@example.com');
+        assert.equal(events('IDENTITY_SELF_REFUSED').length, before + 3);
+        // The same actor with an attested email is the person, and keeps working.
+        const ok = await call('/api/v1/me/identities', 'GET', 'oidc-verified');
+        assert.equal(ok.status, 200, JSON.stringify(ok.body));
+        assert.deepEqual(ok.body.identities.map((i: { id: string }) => i.id), [MINE]);
+      } finally {
+        state.auth = real;
+        await call(`/api/v1/identity-links/discord/${MINE}`, 'DELETE', ADMIN);
+      }
+    });
+
     it('add: a bad provider or id is a 400', async () => {
       assert.equal((await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'nope', id: 'x' })).status, 400);
       assert.equal((await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'discord', id: 'a b' })).status, 400);

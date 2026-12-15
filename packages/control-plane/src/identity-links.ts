@@ -26,7 +26,7 @@ import {
   type IdentityLink,
   type IdentityProvider,
 } from '@beercanlabs/factory-bouncer';
-import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
+import { requirePrivilege, json, readJson, unverifiedOidcEmailPrincipal, type FactoryState } from './app.js';
 import { effectiveRoles } from './agent-settings.js';
 import { proveChannel, type ChannelProofRequest } from './identity-proof.js';
 
@@ -344,6 +344,16 @@ export async function handleMyIdentities(state: FactoryState, req: http.Incoming
   const store = state.identityLinks;
   if (!store) return json(res, 503, { error: 'identity_links_unavailable' }), true;
   const caller = principal.actor;
+  // #527: an `oidc:<email>` actor whose email the IdP did not attest must not be joined to the person who owns that
+  // email. Fail closed before any ownership check or store read, for list, add and unlink alike.
+  if (unverifiedOidcEmailPrincipal(principal)) {
+    try {
+      ledgerSelf(state, 'IDENTITY_SELF_REFUSED', caller, { method: req.method, reason: 'unverified_email' });
+    } catch {
+      // The 403 is the answer either way.
+    }
+    return json(res, 403, { error: 'email_unverified', message: 'your identity provider has not verified this email, so it cannot be matched to a person' }), true;
+  }
 
   if (collection && req.method === 'GET') {
     const links = store.list().filter((l) => linkBelongsTo(state, l, caller));
