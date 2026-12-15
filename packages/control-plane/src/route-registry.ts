@@ -6242,6 +6242,16 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "list_system_templates",
+    method: "GET",
+    pattern: "/api/v1/system-templates",
+    summary: "List the built-in system templates",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.decide",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "propose_system",
     method: "POST",
     pattern: "/api/v1/systems",

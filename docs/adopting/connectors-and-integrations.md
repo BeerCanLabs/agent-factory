@@ -26,6 +26,8 @@ What exists is a **systems catalog** plus a **Keymaster** that stores secrets an
 
 The AWS landing zone seeds a useful starter set of **Google**, **Discord**, **GitHub**, **Notion**, **LinkedIn**, and **Motion** routes once, from `FACTORY_SYSTEMS_IMPORT` (`landing-zones/aws/variables.tf`, variable `systems_import`). It does **not** seed Microsoft 365, Slack as a system, SMS, Google Sheets, or any church-management or preschool product.
 
+The control plane also carries a built-in **system template library** (Notion, Discord, GitHub and Motion), listed for an admin at `GET /api/v1/system-templates`. Each template names its hosts, exactly one credential and its agent base URL variable (`<SYSTEM>_BASE_URL`). The library only lists templates; adding a system from one is a later change.
+
 **Can a non-technical person do this themselves?**
 
 - **Paste a token or click Connect for a system that is already approved, after the factory’s OAuth app is configured:** **works today** in the dashboard, with on-screen instructions.
