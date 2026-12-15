@@ -27,6 +27,15 @@ describe('E1-S3 docs and CLI strings match the accepted principal forms', () => 
     });
   }
 
+  for (const doc of ['../../../docs/SPEAK_AS.md', '../../../docs/CLI.md', '../../../docs/registrar-roadmap.md', '../../../docs/engagement-rules.md']) {
+    it(`${doc} uses submind only as part of the repository name submind-aws`, () => {
+      for (const line of lines(read(doc))) {
+        const rest = line.replace(/submind-aws/gi, '');
+        assert.doesNotMatch(rest, /submind/i, `submind outside submind-aws: ${line.slice(0, 120)}`);
+      }
+    });
+  }
+
   it('docs/SPEAK_AS.md says user:<slug> is accepted and user:<email> is the form to type', () => {
     const doc = read('../../../docs/SPEAK_AS.md');
     assert.match(doc, /accepts `user:<slug>` as well as `user:<email>`/);
