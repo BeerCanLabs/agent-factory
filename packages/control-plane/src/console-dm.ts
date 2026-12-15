@@ -197,8 +197,9 @@ export function consoleAliasesFor(actor: string, principals?: FactoryState['prin
 /**
  * The actors a signed-in person's console replies and DMs are filed under. A verified sign-in reads under every alias of
  * the person. A bearer `oidc:<email>` whose provider did not attest `email_verified` is recorded on a turn as
- * `oidc-unverified:<email>` (directCaller), so it reads exactly that and its own actor, and is never joined to a
- * principal-store user's replies (E5-S1, #527).
+ * `oidc-unverified:<email>` (directCaller), so it reads ONLY that form: never the raw `oidc:<email>` (a verified
+ * person's) and never a principal-store user's replies (E5-S1, #527). Every writer of a console turn files it under
+ * the caller's actor, so no other stored form is kept.
  */
 export function consoleReaderAliases(
   state: FactoryState,
