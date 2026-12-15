@@ -709,9 +709,11 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const entra = p.id === 'entra' ? (ep.issuer ? entraIdTokenClaims(tokBody?.id_token, { issuer: ep.issuer, clientId: p.clientId }) : undefined) : undefined;
   if (p.id === 'entra' && !entra) return failSignIn(state, res, p, test, failure('token_exchange_failed'), 401, 'The identity provider refused the sign-in.');
   const ui = await fetcher(state)(ep.userinfo, { headers: { authorization: `Bearer ${access}`, accept: 'application/json' } }).catch(() => undefined);
-  if (test && ui && !ui.ok) {
-    const f = await failureOf(ui, 'userinfo');
+  if (test && !ui?.ok) {
+    // A refusal is named; any other userinfo failure (401, 5xx, network) is the provider's answer failing, not an unverified email.
+    const f = ui ? await failureOf(ui, 'userinfo') : undefined;
     if (f?.cause === 'provider_host_refused') return failSignIn(state, res, p, test, f, 502, f.message);
+    if (!entra?.email) return failSignIn(state, res, p, test, failure('token_exchange_failed'), 401, 'The identity provider refused the sign-in.');
   }
   const info = ui?.ok ? ((await ui.json()) as { email?: unknown; email_verified?: unknown }) : {};
   const email = typeof info.email === 'string' ? info.email.trim().toLowerCase() : (entra?.email ?? '');

@@ -461,12 +461,13 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
   });
 
   it('a gatekeeper-egress refusal at the token endpoint names the refused host', async () => {
-    const { port, cookie } = await staged();
+    const { state, port, cookie } = await staged();
     hook = (u) => (u.pathname === '/token' ? new Response(JSON.stringify({ ok: false, error: 'host_not_allowed', host: 'example.com' }), { status: 403, headers: { 'content-type': 'application/json' } }) : undefined);
     await testSignIn(port, cookie, { email: 'owner@example.com', email_verified: true });
     const t = await lastTest(port, cookie);
     assert.deepEqual([t.cause, t.host], ['provider_host_refused', 'example.com']);
     assert.match(t.message, /example\.com/);
+    assert.deepEqual(state.ledger.query().filter((e) => e.action.startsWith('SETUP_TEST_FAILED')).map((e) => e.action), ['SETUP_TEST_FAILED:oidc:provider_host_refused'], 'the ledger names the cause, not the host');
   });
 
   it('a refusal of the provider discovery host is named when the test starts', async () => {
@@ -488,9 +489,44 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
         ? new Response(JSON.stringify({ error: 'invalid_grant', error_description: 'bad code', access_token: 'leaked-access-token', id_token: 'leaked-id-token' }), { status: 400, headers: { 'content-type': 'application/json' } }) // secret-scan:allow fixture
         : undefined;
     const r = await testSignIn(port, cookie, { email: 'owner@example.com', email_verified: true });
+    const code = lastTokenForm!.get('code')!;
     const s = await call(port, 'GET', '/api/v1/setup/session', { cookie });
     const all = JSON.stringify([s.body, state.ledger.query(), r.headers.get('location'), await r.text()]);
-    for (const bad of ['leaked-access-token', 'leaked-id-token', 'setup-secret-value', 'code-', 'bad code']) assert.ok(!all.includes(bad), `${bad} leaked`);
+    for (const bad of ['leaked-access-token', 'leaked-id-token', 'setup-secret-value', code, lastTokenForm!.get('code_verifier')!]) assert.ok(!all.includes(bad), `${bad} leaked`);
+    const failed = state.ledger.query().filter((e) => e.action.startsWith('SETUP_TEST_FAILED'));
+    assert.deepEqual(failed.map((e) => e.action), ['SETUP_TEST_FAILED:oidc:token_exchange_failed'], 'the ledger row holds the provider and cause code only');
     assert.ok(state.ledger.query().some((e) => e.action === 'SETUP_TEST_FAILED:oidc:token_exchange_failed'));
+  });
+
+  it('a userinfo failure (401 or 5xx) is token_exchange_failed, never email_unverified', async () => {
+    for (const status of [401, 503]) {
+      const { port, cookie } = await staged();
+      hook = (u) => (u.pathname === '/userinfo' ? new Response(JSON.stringify({ error: 'server_error' }), { status, headers: { 'content-type': 'application/json' } }) : undefined);
+      await testSignIn(port, cookie, { email: 'owner@example.com', email_verified: true });
+      const t = await lastTest(port, cookie);
+      assert.equal(t.cause, 'token_exchange_failed', `status ${status}`);
+      assert.notEqual(t.cause, 'email_unverified');
+      server?.close();
+      hook = undefined;
+    }
+  });
+
+  it('an admin provider test that fails is recorded for the Sign-in providers view with its cause and host', async () => {
+    const { state, port, session } = await lockedFactory();
+    const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
+    const s1 = await admin('POST', '/api/v1/setup/idp/test', { provider: { id: 'oidc', clientId: 'next-client', issuer: ISSUER }, clientSecret: 'next-secret', returnOrigin: 'https://console.test' }); // secret-scan:allow fixture
+    assert.equal(s1.status, 200, JSON.stringify(s1.body));
+    hook = (u) => (u.pathname === '/token' ? new Response(JSON.stringify({ ok: false, error: 'host_not_allowed', host: 'example.com' }), { status: 403, headers: { 'content-type': 'application/json' } }) : undefined);
+    const r = await followTestLink(port, String(s1.body.startUrl), { email: 'owner@example.com', email_verified: true }, 'next-client');
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), 'https://console.test/?view=sign-in');
+    assert.equal(r.headers.get('set-cookie'), null);
+    const last = (await admin('GET', '/api/v1/setup/idp/test')).body.lastTest as Record<string, unknown>;
+    assert.deepEqual([last.outcome, last.cause, last.host], ['failed', 'provider_host_refused', 'example.com']);
+    assert.match(String(last.message), /example\.com/);
+    assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'setup-client', 'nothing live changed');
+    const rows = state.ledger.query().filter((e) => e.action.startsWith('IDP_TEST_FAILED'));
+    assert.deepEqual(rows.map((e) => e.action), ['IDP_TEST_FAILED:oidc:provider_host_refused']);
+    assert.ok(!JSON.stringify(rows).includes('example.com'));
   });
 });
