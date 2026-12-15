@@ -261,6 +261,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/connections/castle/p/import', privilege: 'connections.import', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/systems/nope/approve', privilege: 'systems.decide', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/systems/nope/reject', privilege: 'systems.decide', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/systems/from-template', privilege: 'systems.decide', role: 'admin', body: {} },
   { method: 'POST', path: `/api/v1/registry/skills/${SKILL}/versions/1/approve`, privilege: 'skills.decide', role: 'admin', alsoRole: 'approver', body: {} },
   // S4, D27: content admission; denials name admin because the route falls back to `skills.decide`.
   { method: 'POST', path: `/api/v1/registry/skills/${SKILL}/versions/1/approve`, privilege: 'content.admit', role: 'admin', alsoRole: 'approver', body: {} },

@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentContainerSecrets, isHeldSecret, isUnderRuntimePrefix, runtimeSecretPrefix, secretName } from './gatekeeper-held.js';
+import { agentContainerSecrets, isHeldSecret, isUnderRuntimePrefix, runtimeSecretName, runtimeSecretPrefix, secretName } from './gatekeeper-held.js';
 
 describe('S1 gatekeeper-held secrets never reach an agent container', () => {
   const env = { FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS: 'ANTHROPIC_API_KEY, OPENAI_API_KEY,NOTION_API_KEY' };
@@ -71,5 +71,14 @@ describe('S1 gatekeeper-held secrets never reach an agent container', () => {
       assert.equal(isUnderRuntimePrefix('factory/stage/runtime/X', undefined), false);
       assert.deepEqual(agentContainerSecrets(['factory/stage/runtime/X', 'NOTION_API_KEY'], env), ['factory/stage/runtime/X']);
     });
+  });
+});
+
+describe('E4-S4 runtimeSecretName', () => {
+  it('names a runtime credential relative to factory/<env>/, which the held check recognizes', () => {
+    const prefix = 'factory/stage/runtime/';
+    assert.equal(runtimeSecretName(prefix, 'NOTION_API_KEY'), 'runtime/NOTION_API_KEY');
+    assert.equal(isHeldSecret(runtimeSecretName(prefix, 'NOTION_API_KEY')!, new Set(), prefix), true);
+    assert.equal(runtimeSecretName(undefined, 'NOTION_API_KEY'), undefined, 'no prefix, no runtime name');
   });
 });

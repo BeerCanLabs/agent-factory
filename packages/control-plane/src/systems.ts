@@ -13,6 +13,7 @@
  *
  *   GET  /api/v1/systems                                  viewer: list systems & current status
  *   GET  /api/v1/system-templates                         admin: the built-in library of system templates
+ *   POST /api/v1/systems/from-template                    admin: add a system from a template with its one credential (write-only)
  *   GET  /api/v1/systems/:id                              viewer: system details & version history
  *   POST /api/v1/systems                                  viewer/admin: propose a new system or edit
  *   POST /api/v1/systems/:id/approve                      admin: approve a system definition version
@@ -20,10 +21,33 @@
  *   GET  /api/v1/gatekeeper-egress/routes                 gatekeeper-egress: active routes derived from approved systems
  */
 import http from 'node:http';
-import { validateSystemProposal, SYSTEM_TEMPLATES } from '@beercanlabs/factory-contract';
+import { validateSystemProposal, SYSTEM_TEMPLATES, type SystemProposal, type SystemTemplate } from '@beercanlabs/factory-contract';
+import { runtimeSecretName } from '@beercanlabs/factory-property-manager';
 import { connectionProviderFromSystem, type ConnectionProvider } from '@beercanlabs/factory-keymaster';
 import { SystemsStore as RegistrarSystemsStore } from '@beercanlabs/factory-registrar';
-import { requirePrivilege, json, readJson, relinkVendorModels, type FactoryState } from './app.js';
+import { requirePrivilege, json, readBody, readJson, relinkVendorModels, type FactoryState } from './app.js';
+import { CREDENTIAL_VALUE_BOUNDS, writeRuntimeCredential } from './credentials.js';
+
+/**
+ * E4-S4: a template's routes. The system definition a template expands to: the upstream, the credential's header and
+ * format, and the credential's secret name, which is the one place a value is bound (a name only, never a value, S1).
+ */
+export function templateToProposal(template: SystemTemplate, secretName: string): SystemProposal {
+  const [credential] = template.credentials;
+  return {
+    id: template.id,
+    name: template.name,
+    description: template.description,
+    kind: template.kind,
+    upstream: template.upstream,
+    credential: { secret: secretName, header: credential.header, ...(credential.format ? { format: credential.format } : {}) },
+  };
+}
+
+/** The ids of the systems that have a gatekeeper-egress route: the catalog an agent's `<SYSTEM>_BASE_URL` follows (E4-S4). */
+export function systemCatalogIds(store: SystemsStore): ReadonlySet<string> {
+  return new Set(store.activeRoutes().map((r) => r.id));
+}
 
 /** The Registrar's systems store, plus the connection providers the Keymaster derives from its OAuth systems. */
 export class SystemsStore extends RegistrarSystemsStore {
@@ -68,6 +92,14 @@ export async function handleSystems(
   if (path === '/api/v1/system-templates' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'systems.decide'))) return true;
     json(res, 200, { templates: SYSTEM_TEMPLATES });
+    return true;
+  }
+
+  // Add a system from a template with its one credential (E4-S4). Admin only; the credential is write-only.
+  if (path === '/api/v1/systems/from-template' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'systems.decide');
+    if (!principal) return true;
+    await addFromTemplate(state, req, res, principal.actor);
     return true;
   }
 
@@ -168,4 +200,66 @@ export async function handleSystems(
   }
 
   return false;
+}
+
+function noStore(res: http.ServerResponse, status: number, payload: unknown) {
+  res.setHeader('Cache-Control', 'no-store');
+  json(res, status, payload);
+}
+
+/**
+ * E4-S4: the value exists only in `value` below. It goes to the secret manager (under the reserved runtime prefix, where
+ * the held-secret check keeps it from every agent) and the redaction set, and nowhere else. The response and the ledger
+ * carry the system, the template, the secret's name and the actor. Bad JSON is reported without quoting the body.
+ */
+async function addFromTemplate(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, actor: string) {
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('not an object');
+  } catch {
+    return noStore(res, 400, { error: 'json_required', message: 'send {"template": "<id>", "value": "<credential>"}' });
+  }
+  const template = SYSTEM_TEMPLATES.find((t) => t.id === body.template);
+  if (!template) return noStore(res, 404, { error: 'template_not_found', template: typeof body.template === 'string' ? body.template.slice(0, 64) : null });
+  const value = typeof body.value === 'string' ? body.value.trim() : '';
+  if (!value) return noStore(res, 400, { error: 'value_required', message: 'send the credential as "value"' });
+  if (value.length < CREDENTIAL_VALUE_BOUNDS.min || value.length > CREDENTIAL_VALUE_BOUNDS.max) {
+    return noStore(res, 400, { error: 'value_invalid', message: `a value is ${CREDENTIAL_VALUE_BOUNDS.min} to ${CREDENTIAL_VALUE_BOUNDS.max} characters` });
+  }
+  const [credential] = template.credentials;
+  if (credential.name.includes('{')) {
+    return noStore(res, 409, { error: 'template_credential_per_agent', template: template.id, message: 'this template names one credential per agent, so it cannot take a single credential' });
+  }
+  // Without a reserved prefix the held-secret check would not keep the value from agents, so nothing is written (fail closed).
+  const secretName = runtimeSecretName(state.runtimeSecretPrefix, credential.name);
+  if (!secretName) return noStore(res, 503, { error: 'runtime_secret_prefix_unconfigured', message: 'FACTORY_RUNTIME_SECRET_PREFIX is not set, so a credential cannot be stored for a system added at runtime' });
+  const store = systemsStore(state);
+  if (store.history(template.id).length > 0) return noStore(res, 409, { error: 'system_exists', system: template.id });
+  const owner = store.findActiveByCredentialSecret(secretName, template.id);
+  if (owner) return noStore(res, 409, { error: 'credential_name_taken', name: secretName, system: owner.id });
+
+  const proposal = validateSystemProposal(templateToProposal(template, secretName));
+  if (!proposal.ok) return noStore(res, 500, { error: 'template_invalid', template: template.id });
+
+  const written = await writeRuntimeCredential(state, secretName, value);
+  if (written === 'no_writable_secrets_backend') return noStore(res, 503, { error: 'no_writable_secrets_backend' });
+  if (written === 'write_failed') return noStore(res, 502, { error: 'write_failed', name: secretName });
+
+  // The admin adding it is the approval: the system and its routes exist as soon as this returns.
+  await store.propose(proposal.proposal, actor);
+  const def = await store.approve(template.id, undefined, actor, `added from the ${template.id} template`);
+  state.gatekeeperEgressHeldSecrets = new Set(store.platformCredentialNames());
+  relinkVendorModels(state);
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: `system:${template.id}@${def.version}`,
+    type: 'action',
+    action: 'SYSTEM_ADDED_FROM_TEMPLATE',
+    actor,
+    route: template.id,
+    // The credential's declared name (the ledger takes ENV-style names only); where it is stored is the system's definition.
+    credential: credential.name,
+  });
+  noStore(res, 201, { system: def, credential: { name: secretName, status: 'present' }, baseUrlVariable: template.baseUrlVariable });
 }
