@@ -103,7 +103,6 @@ resource "aws_ecs_task_definition" "control_plane" {
         # §6.12 A2: identity only from the proxy's verified assertion; empty disables it.
         { name = "FACTORY_ACCESS_TEAM_DOMAIN", value = var.access_team_domain },
         { name = "FACTORY_ACCESS_AUD", value = var.access_aud != "" ? var.access_aud : (local.cloudflare_enabled && var.access_team_domain != "" ? cloudflare_zero_trust_access_application.factory[0].aud : "") },
-        { name = "FACTORY_ADMIN_EMAILS", value = var.admin_emails },
         # #865: first-admin setup. Only the digest and expiry of the installer's one-time token; both empty once an admin exists.
         { name = "FACTORY_BOOTSTRAP_TOKEN_SHA256", value = var.bootstrap_token_sha256 },
         { name = "FACTORY_BOOTSTRAP_TOKEN_EXPIRES_AT", value = var.bootstrap_token_expires_at },
