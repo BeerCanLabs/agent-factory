@@ -2454,7 +2454,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/setup/idp/test",
     summary: "Test a new or changed sign-in provider",
-    description: "Stage a provider and return a one-use link to sign in through it; it goes live only when you sign in as yourself (#944)",
+    description: "Stage a provider and return a one-use link to sign in through it; it goes live only when a test sign-in through it succeeds (#944, #1185)",
     staff: "bouncer",
     mcpExposure: "internal",
     privilege: "grants.manage",
