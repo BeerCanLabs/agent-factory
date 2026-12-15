@@ -171,9 +171,9 @@ Run the self-contained tests locally or in CI without network access or live sec
 # CLI & helper unit tests (keygen, NIP-98 claim-invite, NIP-42 join/say/listen --once)
 node --test scripts/buzz-agent.test.mjs
 
-# Full multi-fleet E2E (human + 2 hosted cartridges + 1 self-held external agent,
-# presence transitions, hop cap + single system-notice, human reset, !stop, and ledger S1/E3 audit)
-npm exec -w @beercanlabs/factory-gatekeeper -- tsx --test src/buzz-a2a.e2e.test.ts
+# The gatekeeper Buzz head tests (src/ingress/buzz.test.ts) and the multi-fleet A2A E2E
+# (src/buzz-a2a.e2e.test.ts) were removed until Buzz is deployed; they live in git history
+# and are to be re-added with the Buzz work.
 
 # Full repository suite & conformance checks
 ./scripts/conformance.sh && npm run validate && npm test

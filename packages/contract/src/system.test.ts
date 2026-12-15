@@ -8,6 +8,9 @@ import {
   subscriptionTemplateIssue,
   subscriptionTemplateHosts,
   subscriptionDefaultHeaders,
+  SYSTEM_TEMPLATES,
+  systemTemplateSchema,
+  systemBaseUrlVariable,
   type SubscriptionTemplate,
 } from './system.js';
 
@@ -447,5 +450,42 @@ describe('subscription credential mode (M5)', () => {
       assert.equal(r.success, false);
       if (!r.success) assert.ok(r.error.issues.some((i) => /subscription_not_permitted/.test(i.message)));
     }
+  });
+});
+
+describe('system templates library (E4-S1)', () => {
+  const notion = SYSTEM_TEMPLATES.find((t) => t.id === 'notion')!;
+
+  it('ships Notion first, each template valid and each with exactly one credential', () => {
+    assert.equal(SYSTEM_TEMPLATES[0].id, 'notion');
+    for (const t of SYSTEM_TEMPLATES) {
+      assert.equal(systemTemplateSchema.safeParse(t).success, true, t.id);
+      assert.equal(t.credentials.length, 1, t.id);
+    }
+  });
+
+  it('declares exactly one credential for Notion, with its hosts and base URL variable', () => {
+    assert.deepEqual(notion.credentials.map((c) => c.name), ['NOTION_API_KEY']);
+    assert.deepEqual(notion.hosts, ['api.notion.com']);
+    assert.equal(notion.baseUrlVariable, 'NOTION_BASE_URL');
+  });
+
+  it('refuses a template with zero or two credentials', () => {
+    const c = notion.credentials[0];
+    assert.equal(systemTemplateSchema.safeParse({ ...notion, credentials: [] }).success, false);
+    assert.equal(systemTemplateSchema.safeParse({ ...notion, credentials: [c, { ...c, name: 'OTHER' }] }).success, false);
+  });
+
+  it('requires an agent environment variable of the form <SYSTEM>_BASE_URL', () => {
+    assert.equal(systemBaseUrlVariable('google-calendar'), 'GOOGLE_CALENDAR_BASE_URL');
+    for (const t of SYSTEM_TEMPLATES) assert.equal(t.baseUrlVariable, systemBaseUrlVariable(t.id));
+    for (const bad of ['NOTION_URL', 'notion_base_url', 'NOTION_BASE_URL_X', 'GITHUB_BASE_URL', '_BASE_URL']) {
+      assert.equal(systemTemplateSchema.safeParse({ ...notion, baseUrlVariable: bad }).success, false, bad);
+    }
+  });
+
+  it('refuses a template whose hosts omit its upstream host, or whose upstream is not https', () => {
+    assert.equal(systemTemplateSchema.safeParse({ ...notion, hosts: ['example.com'] }).success, false);
+    assert.equal(systemTemplateSchema.safeParse({ ...notion, upstream: 'http://api.notion.com' }).success, false);
   });
 });

@@ -626,7 +626,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
                           ) : (
                             <span
                               className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400 border border-slate-700"
-                              title="No explicit roles assigned to this link. If the person's email is in FACTORY_ADMIN_EMAILS, admin access is resolved at runtime."
+                              title="No explicit roles assigned to this link. Roles come from the person's role assignments."
                             >
                               <span>No explicit roles</span>
                             </span>

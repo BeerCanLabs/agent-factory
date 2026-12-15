@@ -12,6 +12,7 @@
  * a system's OAuth description into a Keymaster connection provider, so the Registrar does not depend on the Keymaster.
  *
  *   GET  /api/v1/systems                                  viewer: list systems & current status
+ *   GET  /api/v1/system-templates                         admin: the built-in library of system templates
  *   GET  /api/v1/systems/:id                              viewer: system details & version history
  *   POST /api/v1/systems                                  viewer/admin: propose a new system or edit
  *   POST /api/v1/systems/:id/approve                      admin: approve a system definition version
@@ -19,7 +20,7 @@
  *   GET  /api/v1/gatekeeper-egress/routes                 gatekeeper-egress: active routes derived from approved systems
  */
 import http from 'node:http';
-import { validateSystemProposal } from '@beercanlabs/factory-contract';
+import { validateSystemProposal, SYSTEM_TEMPLATES } from '@beercanlabs/factory-contract';
 import { connectionProviderFromSystem, type ConnectionProvider } from '@beercanlabs/factory-keymaster';
 import { SystemsStore as RegistrarSystemsStore } from '@beercanlabs/factory-registrar';
 import { requirePrivilege, json, readJson, relinkVendorModels, type FactoryState } from './app.js';
@@ -60,6 +61,13 @@ export async function handleSystems(
     if (!(await requirePrivilege(req, res, state, 'egress.routes.read'))) return true;
     const store = systemsStore(state);
     json(res, 200, { routes: store.activeRoutes(), platformCredentials: store.platformCredentialNames(), platformCredentialHosts: store.platformCredentialHosts() });
+    return true;
+  }
+
+  // Built-in system template library (E4): data, not stored; reading it changes nothing.
+  if (path === '/api/v1/system-templates' && req.method === 'GET') {
+    if (!(await requirePrivilege(req, res, state, 'systems.decide'))) return true;
+    json(res, 200, { templates: SYSTEM_TEMPLATES });
     return true;
   }
 

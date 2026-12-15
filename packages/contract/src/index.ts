@@ -100,6 +100,10 @@ export {
   AI_PROVIDER_TEMPLATES,
   SUBSCRIPTION_TEMPLATES,
   subscriptionDefaultHeaders,
+  SYSTEM_TEMPLATES,
+  systemTemplateSchema,
+  systemTemplateCredentialSchema,
+  systemBaseUrlVariable,
 } from './system.js';
 export type {
   SystemCredential,
@@ -112,6 +116,7 @@ export type {
   SystemIssue,
   SystemValidation,
   AiProviderConfig,
+  SystemTemplate,
   SubscriptionTemplate,
   SubscriptionHeader,
   SubscriptionErrorRecogniser,

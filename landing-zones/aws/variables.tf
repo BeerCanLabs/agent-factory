@@ -98,6 +98,16 @@ variable "provider_secret_names" {
   default     = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "NOTION_API_KEY", "MOTION_API_KEY"]
 }
 
+variable "runtime_secret_prefix" {
+  description = "Reserved name segment for the credentials of systems an admin adds at runtime (E4). Secrets live under factory/<environment>/<this>/. The control plane and the Keymaster share one IAM role, which may write the prefix (create and put) but is explicitly denied reading it; the Keymaster's wildcard allow has no read action. The execution role and the agent role boundary explicitly deny both reading and creating. Only the gatekeeper-egress reads them. Changing it later orphans the secrets already stored under the old value."
+  type        = string
+  default     = "runtime"
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,30}$", var.runtime_secret_prefix))
+    error_message = "runtime_secret_prefix is one lowercase segment (letters, digits and dashes, at most 31 characters, no slash)."
+  }
+}
+
 variable "extra_provider_secret_names" {
   description = "Deployment-specific gatekeeper-held secrets (e.g. a private service's API token), merged with provider_secret_names. Same rules: only the gatekeeper-egress reads them, never an agent task definition. Until the Keymaster names every entry (TSK-071, GAP-073)."
   type        = list(string)

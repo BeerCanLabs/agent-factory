@@ -7,6 +7,10 @@
 //   PUT    /api/v1/identity-links/:provider/:id      `{ actor }` or `{ principalName }`: link, or replace the link (admin; ledgered)
 //   DELETE /api/v1/identity-links/:provider/:id      unlink (admin; ledgered)
 //
+// E6-S3: sign-in links the person's `webui` identity to their own principal (`built_in: true`). A built-in link is listed
+// and viewed, and PUT or DELETE on it is refused (403 built_in_link). Operator note: nobody types this link. It is
+// made at every sign-in, so it cannot drift; to remove a person's console chat identity, remove the person.
+//
 // `actor` is the legacy IdP string (`cloudflare:`, `oidc:`, `token:`, `user:`) and is stored as given.
 // `principalName` is the factory person's friendly name (#439). The stored actor is that principal's id.
 import type http from 'node:http';
@@ -28,6 +32,7 @@ import {
 } from '@beercanlabs/factory-bouncer';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { effectiveRoles } from './agent-settings.js';
+import { proveChannel, type ChannelProofRequest } from './identity-proof.js';
 
 export {
   IdentityLinkStore,
@@ -124,6 +129,11 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   const store = state.identityLinks;
   if (!store) return json(res, 503, { error: 'identity_links_unavailable' }), true;
   const [provider, rawId] = [decodeURIComponent(one[1]), decodeURIComponent(one[2])];
+  // E6-S3: a link the factory made itself (built in) is viewed, never edited or unlinked (PUT and DELETE both 403). Checked before the id rules, so it
+  // is refused whatever the id looks like. The person's own sign-in is what keeps it right.
+  if ((req.method === 'PUT' || req.method === 'DELETE') && store.resolveLink(provider, rawId)?.built_in) {
+    return json(res, 403, { error: 'built_in_link', message: 'this link is built in: it is made at sign-in and cannot be edited or unlinked' }), true;
+  }
   let id = rawId;
   if (provider === 'buzz') {
     // S1: a private key is never an identity id, and is never echoed back. An npub or hex pubkey is stored as canonical hex.
@@ -268,4 +278,67 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   if (changed) ledger('IDENTITY_LINKED', actor, { name: link.name, roles: link.roles, agentRoles: link.agentRoles });
   json(res, 200, link);
   return true;
+}
+
+/**
+ * E6-S1: the gate every self-service link goes through. A channel without a proof flow, or a proof for someone else's
+ * principal, is refused and ledgered. No route calls it yet: E6-S2 wires it in and passes externalId through (IDENTITY_LINK_REFUSED, a hash only: never the external id).
+ */
+export function proveSelfServiceChannel(
+  state: FactoryState,
+  req: ChannelProofRequest & { externalId: string },
+): { ok: true } | { ok: false; status: number; body: Record<string, unknown> } {
+  const result = proveChannel(req);
+  if (result.ok) return { ok: true };
+  // Every refusal is ledgered. If the ledger cannot be written the refusal still stands (fail closed).
+  try {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: 'factory',
+      type: 'action',
+      action: 'IDENTITY_LINK_REFUSED',
+      actor: req.session?.actor ?? req.subject,
+      payloadSha256: payloadHash({ provider: req.channel, id: req.externalId, actor: req.subject, reason: result.error }),
+    });
+  } catch {
+    // The 403 below is the answer either way.
+  }
+  return { ok: false, status: result.status, body: { error: result.error, message: result.message } };
+}
+
+/**
+ * E6-S3: at sign-in, link the person's web console identity (`webui`) to their own principal. The session is the proof:
+ * the caller passes the session's actor (the principal resolved from the IdP-verified email) and the principal to link;
+ * proveSelfServiceChannel refuses (and ledgers IDENTITY_LINK_REFUSED) unless both are the same person, so nobody is
+ * linked to someone else. The real guarantee is that login.ts passes only the email-resolved principal for both.
+ * Idempotent: a second sign-in changes nothing and writes no ledger row. An existing link for this id keeps its name,
+ * roles and agentRoles when it is upgraded to built in (a hand-made one cannot normally exist, because the API rejects
+ * ids with a colon, but a link file can). Best effort: a failure never blocks the sign-in.
+ */
+export function linkWebuiAtSignIn(state: FactoryState, sessionActor: string, principalActor = sessionActor): void {
+  const store = state.identityLinks;
+  if (!store || !principalActor.startsWith('user:')) return;
+  try {
+    const proof = proveSelfServiceChannel(state, { channel: 'webui', subject: principalActor, externalId: principalActor, session: { actor: sessionActor } });
+    if (!proof.ok) return;
+    const held = store.resolveLink('webui', principalActor);
+    if (held && held.actor !== principalActor) return; // never re-point another person's link
+    const { changed } = store.link('webui', principalActor, principalActor, 'system', {
+      builtIn: true,
+      ...(held?.name ? { name: held.name } : {}),
+      ...(held?.roles ? { roles: held.roles } : {}),
+      ...(held?.agentRoles ? { agentRoles: held.agentRoles } : {}),
+    });
+    if (!changed) return;
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: 'factory',
+      type: 'action',
+      action: 'IDENTITY_LINKED',
+      actor: principalActor,
+      payloadSha256: payloadHash({ provider: 'webui', id: principalActor, actor: principalActor }),
+    });
+  } catch (err) {
+    console.error(`[identity-links] webui link at sign-in failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
