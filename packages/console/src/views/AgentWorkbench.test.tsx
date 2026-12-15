@@ -114,7 +114,7 @@ describe('E5-S2 conversation tab names why no reply can arrive', () => {
     const html = render('no_agent_running');
     assert.match(html, /data-reply-cause="no_agent_running"/);
     assert.match(html, /No agent is running/);
-    assert.match(html, /Deploy|Start/);
+    assert.match(html, /Lifecycle/);
   });
 
   it('AC b: no model route shows that sentence and a next action', () => {

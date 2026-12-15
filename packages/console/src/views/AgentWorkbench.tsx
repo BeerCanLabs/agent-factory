@@ -20,7 +20,7 @@ import {
   Puzzle,
   Sparkles,
 } from 'lucide-react';
-import type { AgentRecord, ConsoleReplyItem, OfferedModel } from '../api/types.js';
+import type { AgentRecord, ConsoleReplyCause, ConsoleReplyItem, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -42,6 +42,25 @@ import {
 
 type WorkbenchTab = 'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle';
 
+/** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
+const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string) => string; action: string; tab: WorkbenchTab }> = {
+  no_agent_running: {
+    sentence: (name) => `No agent is running: ${name} is not deployed or has been stopped, so it cannot answer.`,
+    action: 'Open Lifecycle to deploy or start it',
+    tab: 'lifecycle',
+  },
+  no_model_route: {
+    sentence: (name) => `There is no model route for ${name}, so it has nothing to think with.`,
+    action: 'Open Models to choose a model',
+    tab: 'models',
+  },
+  agent_unreachable: {
+    sentence: (name) => `${name} is unreachable: it received the message but did not answer in time.`,
+    action: 'Open Runtime to check the run, then send again',
+    tab: 'runtime',
+  },
+};
+
 interface AgentWorkbenchProps {
   agent: AgentRecord;
   agents: AgentRecord[];
@@ -53,6 +72,8 @@ interface AgentWorkbenchProps {
   openConversationSignal?: number;
   initialTab?: WorkbenchTab;
   initialReplies?: ReadonlyArray<ConsoleReplyItem>;
+  /** E5-S2: a cause already known when the tab opens (tests). */
+  initialCause?: ConsoleReplyCause;
 }
 
 export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
@@ -66,6 +87,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   openConversationSignal = 0,
   initialTab,
   initialReplies = [],
+  initialCause,
 }) => {
   const permissions = usePermissions();
   const normalizedUnread = normalizeUnreadCount(unreadCount);
@@ -81,6 +103,9 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       agent.name,
     ),
   }));
+  // E5-S2: why no reply can arrive, per agent; cleared when the person sends again or a reply lands.
+  const [causeByAgent, setCauseByAgent] = useState<Record<string, ConsoleReplyCause | undefined>>(() => (initialCause ? { [agent.id]: initialCause } : {}));
+  const setCause = (agentId: string, cause: ConsoleReplyCause | undefined) => setCauseByAgent((prev) => (prev[agentId] === cause ? prev : { ...prev, [agentId]: cause }));
   const latestSeqByAgent = useRef(new Map<string, number>());
   const onDmsReadRef = useRef(onDmsRead);
   const unreadCountRef = useRef(normalizedUnread);
@@ -111,6 +136,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     setIsSendingConvo(true);
     const now = new Date().toISOString();
     const baselineSeq = latestSeqByAgent.current.get(agent.id) ?? 0;
+    setCause(agent.id, undefined);
     appendLocalEntry(agent.id, agent.name, agent.state, {
       kind: 'operator',
       at: now,
@@ -130,8 +156,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       });
       setConvoPrompt('');
       onRefresh();
+      if (out.cause) setCause(agent.id, out.cause);
       if (out.turnId) awaitReply(out.turnId);
     } catch (err: any) {
+      if (err?.body?.cause) setCause(agent.id, err.body.cause);
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
@@ -241,8 +269,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
       busy = true;
       try {
-        const { replies } = await factoryApi.replies(agentId, replyCursor.current.get(agentId) ?? 0);
+        const { replies, cause } = await factoryApi.replies(agentId, replyCursor.current.get(agentId) ?? 0);
         if (stopped) return; // the agent on screen changed while this was in flight
+        if (cause) setCause(agentId, cause);
+        else if (replies.some((r) => !isDmReplyItem(r))) setCause(agentId, undefined);
         const transcriptItems: ConsoleReplyItem[] = [];
         let maxSeq = latestSeqByAgent.current.get(agentId) ?? 0;
         for (const r of replies) {
@@ -584,6 +614,26 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             </div>
             <span className="text-slate-400 dark:text-slate-500 font-mono text-[10px]">Pipes: stdout/stderr & mailbox</span>
           </div>
+
+          {causeByAgent[agent.id] && (() => {
+            const notice = REPLY_CAUSE_NOTICES[causeByAgent[agent.id]!];
+            return (
+              <div
+                role="alert"
+                data-reply-cause={causeByAgent[agent.id]}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
+              >
+                <span>{notice.sentence(agent.name)}</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab(notice.tab)}
+                  className="font-semibold underline hover:no-underline"
+                >
+                  {notice.action}
+                </button>
+              </div>
+            );
+          })()}
 
           <div className="bg-slate-900 dark:bg-slate-950 border border-slate-700 dark:border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-300 h-64 overflow-y-auto space-y-1.5">
             {currentEntries.map((entry) => {

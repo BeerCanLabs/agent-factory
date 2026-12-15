@@ -134,7 +134,7 @@ import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
-import { consoleReaderAliases, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
+import { consoleReaderAliases, consoleSendCause, consoleFeedCause, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
@@ -5422,6 +5422,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const answerable = shaped?.turnId === turnId ? { turnId, ...(conversationId ? { conversationId } : {}), ...(delivered ? { caller: delivered } : {}) } : {};
     if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, agent.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId });
 
+    // E5-S2: read before the hand-off, which may start a run that did not exist when the person sent the turn.
+    const causeBeforeSend = consoleSendCause(state, agent.id);
     const handed = await handOff(state, agent, principal.actor, payload, { requestedBy, caller });
 
     let replyText: string | undefined;
@@ -5442,7 +5444,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
 
     const replyBody = replyText !== undefined ? { reply: replyText, status: 'completed' } : { status: 'queued' };
-    json(res, handed.status, handed.status >= 300 ? handed.body : { ...handed.body, ...answerable, ...replyBody });
+    // E5-S2: say why no reply can arrive, instead of leaving the console silent.
+    const sendCause = replyText === undefined ? causeBeforeSend : undefined;
+    const causeBody = sendCause ? { cause: sendCause } : {};
+    json(res, handed.status, handed.status >= 300 ? { ...handed.body, ...causeBody } : { ...handed.body, ...answerable, ...replyBody, ...causeBody });
     return;
   }
 
@@ -5557,7 +5562,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
             unread: false as const,
           }));
     const merged = [...replies, ...dms].sort((a, b) => a.seq - b.seq);
-    json(res, 200, { replies: merged, ...(conversationId ? { conversationId } : {}) });
+    const cause = consoleFeedCause(state, repliesMatch[1], { actor: principal.actor, aliases });
+    json(res, 200, { replies: merged, ...(conversationId ? { conversationId } : {}), ...(cause ? { cause } : {}) });
     return;
   }
 

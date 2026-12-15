@@ -406,11 +406,12 @@ describe('console DM durability, unread counts, privacy, and capability (#781)',
         cartridge: { memory: { archetype: 'purpose-built' }, id, name: id },
       });
       assert.equal(reg.status, 201, JSON.stringify(reg.body));
+      (state.agents.get(id) as { state: string }).state = 'SLEEPING';
     }
 
     before(() => {
-      state.defaultModel = 'test-model';
-      state.modelCatalog = { 'test-model': { provider: 'google', id: 'test-model' } as never };
+      // Registered agents use the cartridge's default model; the healthy fixture offers it.
+      state.modelCatalog = { 'gemini-2.0-flash': { provider: 'google', id: 'gemini-2.0-flash' } as never };
     });
 
     it('AC a: no agent running names no_agent_running', async () => {
@@ -422,17 +423,18 @@ describe('console DM durability, unread counts, privacy, and capability (#781)',
 
     it('AC b: no model route names no_model_route', async () => {
       await registerAgent('unrouted');
-      const saved = state.defaultModel;
-      state.defaultModel = undefined;
+      const saved = state.modelCatalog;
+      state.modelCatalog = {};
       try {
         const out = await reqJson(base, '/api/v1/agents/unrouted/conversation', 'POST', OPERATOR, { content: 'hello?' });
         assert.equal(out.body.cause, 'no_model_route', JSON.stringify(out.body));
       } finally {
-        state.defaultModel = saved;
+        state.modelCatalog = saved;
       }
     });
 
     it('AC c: a turn the agent does not answer in time names agent_unreachable on the replies feed', async () => {
+      (state.agents.get('ada') as { state: string }).state = 'SLEEPING';
       const out = await reqJson(base, '/api/v1/agents/ada/conversation', 'POST', OPERATOR, { content: 'are you there?' });
       assert.equal(out.status, 202, JSON.stringify(out.body));
       assert.equal(out.body.cause, undefined);
