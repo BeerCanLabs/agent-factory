@@ -165,6 +165,8 @@ export type IdentityLink = {
   agentRoles?: Record<string, string[]>;
   linkedBy: string;
   linkedAt: string;
+  /** E6-S3: set on a link the factory made itself (the web console link at sign-in). It is viewed, never edited. */
+  built_in?: boolean;
 };
 
 /** The id as stored: a Buzz pubkey is canonical hex whatever form it arrived in; every other provider's id is as given. */
@@ -268,7 +270,7 @@ export class IdentityLinkStore {
     id: string,
     actor: string,
     by: string,
-    extra?: { name?: string; roles?: Role[]; agentRoles?: Record<string, string[]> },
+    extra?: { name?: string; roles?: Role[]; agentRoles?: Record<string, string[]>; builtIn?: boolean },
   ): { link: IdentityLink; changed: boolean } {
     const current = this.items.get(key(provider, id));
     const sameRoles =
@@ -289,6 +291,7 @@ export class IdentityLinkStore {
     if (
       current?.actor === actor &&
       current?.name === extra?.name &&
+      Boolean(current?.built_in) === Boolean(extra?.builtIn) &&
       sameRoles &&
       sameAgentRoles(current?.agentRoles, nextAgentRoles)
     ) {
@@ -304,6 +307,7 @@ export class IdentityLinkStore {
       ...(nextAgentRoles ? { agentRoles: nextAgentRoles } : {}),
       linkedBy: by,
       linkedAt: new Date().toISOString(),
+      ...(extra?.builtIn ? { built_in: true } : {}),
     };
     // Write first: a link grants access, so a failed write must not leave one live in memory.
     this.save(link);

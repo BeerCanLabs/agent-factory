@@ -1,3 +1,5 @@
+import { recordModelProbe } from './model-probe-state.js';
+import { admitFactoryManager } from './factory-manager-admit.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
@@ -133,11 +135,11 @@ import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
-import { consoleReaderAliases, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
+import { consoleReaderAliases, consoleSendCause, consoleFeedCause, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
-import { handleIdentityLinks, type IdentityLinkStore } from './identity-links.js';
+import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from './identity-links.js';
 import { handleGroupRoutes } from './group-routes.js';
 import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
@@ -198,7 +200,7 @@ import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel
 export const FACTORY_GITHUB_WEBHOOK_SECRET = 'FACTORY_GITHUB_WEBHOOK_SECRET';
 
 /** AM2: a console turn the agent may answer through `POST /runs/:id/reply`. */
-export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number };
+export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number };
 /** AM2: a reply to a console turn, readable only by the person who asked. */
 export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string };
 
@@ -421,6 +423,10 @@ export type FactoryState = {
   secretCache?: Map<string, { value: string; at: number }>;
   /** Provider keys only the gatekeeper-egress holds (injected at egress, S1). Pre-flight treats them as satisfied and never reads them. */
   gatekeeperEgressHeldSecrets?: Set<string>;
+  /** E4-S3: reserved prefix of runtime-added system secrets; a secret under it is held. */
+  runtimeSecretPrefix?: string;
+  /** E4-S4: ids of the systems in the catalog; an agent's `<SYSTEM>_BASE_URL` is emitted for those only. */
+  systemCatalogIds?: () => ReadonlySet<string>;
   /** Write-once copy of the ledger; `verify` checks the local chain against it. */
   ledgerSink?: CheckpointSink;
   /** In-memory mailboxes for running tasks to receive follow-up messages while warm. */
@@ -2282,7 +2288,7 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     spendLimitMonthlyUsd: isBuiltin ? null : Number((pol?.budgetUsd?.perMonth ?? 0).toFixed(2)),
     budgetUsd: isBuiltin ? undefined : pol?.budgetUsd,
     lastRunId: activeR?.runId,
-    domain: (a as any).domain || (isBuiltin ? 'Platform Infrastructure' : 'Submind Autonomous Operations'),
+    domain: (a as any).domain || (isBuiltin ? 'Platform Infrastructure' : 'Autonomous Operations'),
     mindPrefix: a.memoryPrefix ? `s3://beercanlabs-minds/${a.memoryPrefix}/` : `s3://beercanlabs-minds/${a.id}/`,
     sqliteSizeKb: (a as any).sqliteSizeKb ?? 0,
     model: pol?.currentModel !== undefined ? pol.currentModel : ((a as any).model ?? null),
@@ -2323,7 +2329,7 @@ export function approvedModels(state: FactoryState, forAgentId?: string): { mode
  * Lets a run that was flagged BLOCKED_BUDGET_EXCEEDED go again once the agent is back inside its limits. Every route
  * that can change a budget calls this, so the console's budget field and the policy editor behave the same way.
  */
-function unblockAffordableRuns(state: FactoryState, agentId: string, limits: BudgetLimits | undefined, actor: string) {
+export function unblockAffordableRuns(state: FactoryState, agentId: string, limits: BudgetLimits | undefined, actor: string) {
   for (const run of state.runs.list({ agentId, active: true })) {
     const selectedModelIsZeroPrice = isActiveAgentModelZeroPrice(state, agentId, run.model);
     if (run.state === 'BLOCKED_BUDGET_EXCEEDED' && checkStanding({ limits, spend: state.spend.get(agentId, run.runId), selectedModelIsZeroPrice }).inGoodStanding) {
@@ -4178,6 +4184,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handlePrivacyRoutes(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/me/identities') && (await handleMyIdentities(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
   if (path.startsWith('/api/v1/groups') && (await handleGroupRoutes(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/systems') || path === '/api/v1/system-templates' || path === '/api/v1/gatekeeper-egress/routes') && (await handleSystems(state, req, res, path))) return;
@@ -4761,7 +4768,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // AM2: a run answers a console turn. The reply goes only to the person who asked, and it carries the AP3 footnote.
       const body = (await readJson(req)) as { turnId?: unknown; content?: unknown };
       const turn = typeof body.turnId === 'string' ? state.consoleTurns?.get(body.turnId) : undefined;
-      if (!turn || turn.agentId !== run.agentId || Date.now() - turn.at > CONSOLE_TURN_TTL_MS) {
+      if (!turn || turn.agentId !== run.agentId || Date.now() - turn.at > CONSOLE_TURN_TTL_MS || (turn.replies ?? 0) >= CONSOLE_REPLIES_PER_TURN) {
         json(res, 404, { error: 'unknown_turn' });
         return;
       }
@@ -4771,8 +4778,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       }
       // A few answers per turn (the reply, then background results): a run cannot flood the person (or push out other
       // people's replies).
+      // The turn stays (marked answered) once it has its last answer, so the console cause check still sees it; a further reply is refused above.
       turn.replies = (turn.replies ?? 0) + 1;
-      if (turn.replies >= CONSOLE_REPLIES_PER_TURN) state.consoleTurns!.delete(body.turnId as string);
+      turn.answeredAt = Date.now();
       // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
       const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };
@@ -5421,6 +5429,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const answerable = shaped?.turnId === turnId ? { turnId, ...(conversationId ? { conversationId } : {}), ...(delivered ? { caller: delivered } : {}) } : {};
     if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, agent.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId });
 
+    // E5-S2: read before the hand-off, which may start a run that did not exist when the person sent the turn.
+    const causeBeforeSend = consoleSendCause(state, agent.id);
     const handed = await handOff(state, agent, principal.actor, payload, { requestedBy, caller });
 
     let replyText: string | undefined;
@@ -5441,7 +5451,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
 
     const replyBody = replyText !== undefined ? { reply: replyText, status: 'completed' } : { status: 'queued' };
-    json(res, handed.status, handed.status >= 300 ? handed.body : { ...handed.body, ...answerable, ...replyBody });
+    // E5-S2: say why no reply can arrive, instead of leaving the console silent.
+    const sendCause = replyText === undefined ? causeBeforeSend : undefined;
+    const causeBody = sendCause ? { cause: sendCause } : {};
+    json(res, handed.status, handed.status >= 300 ? { ...handed.body, ...causeBody } : { ...handed.body, ...answerable, ...replyBody, ...causeBody });
     return;
   }
 
@@ -5556,7 +5569,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
             unread: false as const,
           }));
     const merged = [...replies, ...dms].sort((a, b) => a.seq - b.seq);
-    json(res, 200, { replies: merged, ...(conversationId ? { conversationId } : {}) });
+    const cause = consoleFeedCause(state, repliesMatch[1], { actor: principal.actor, aliases });
+    json(res, 200, { replies: merged, ...(conversationId ? { conversationId } : {}), ...(cause ? { cause } : {}) });
     return;
   }
 
@@ -5730,6 +5744,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
+  // E5-S9 (#1168): one admin action admits the Factory Manager with its default budget (idempotent, ledgered).
+  if (path === '/api/v1/factory-manager/admit' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'registry.register');
+    if (!principal) return;
+    const out = await admitFactoryManager(state, principal, changeReason(req, 'Factory Manager admitted'));
+    json(res, out.status, out.body);
+    return;
+  }
+
   // Admin-only operator probe: talks to a catalog model through gatekeeper-egress complete() (no provider keys on the CP).
   if (path === '/api/v1/models/probe' && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'models.manage');
@@ -5758,6 +5781,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const base = state.gatekeeperEgressUrl?.replace(/\/$/, '');
     const token = state.gatekeeperEgressToken;
     if (!base || !token) {
+      recordModelProbe(state.policies, model, { ok: false, code: 503 });
       json(res, 503, { error: 'probe_unavailable', message: 'gatekeeper egress is not configured' });
       return;
     }
@@ -5782,12 +5806,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       });
       if (!upstream.ok) {
         const status = upstream.status === 401 ? 502 : upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
+        recordModelProbe(state.policies, model, { ok: false, code: status });
         json(res, status, payload.error ? payload : { error: 'probe_failed' });
         return;
       }
+      recordModelProbe(state.policies, model, { ok: true, code: 200 });
       json(res, 200, payload);
       return;
     } catch {
+      recordModelProbe(state.policies, model, { ok: false, code: 502 });
       json(res, 502, { error: 'probe_failed', message: 'model probe did not complete' });
       return;
     }

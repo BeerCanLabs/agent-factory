@@ -124,15 +124,13 @@ describe('a factory role beside an agent role', () => {
 });
 
 describe('ACTOR_RE principal actor validation (GAP-253, TSK-340)', () => {
-  it('accepts canonical user:<id>, user:<email>, group:<id>, domain:<domain> and legacy actors', async () => {
+  it('accepts canonical user:<id>, user:<email>, agent:<id> and legacy actors', async () => {
     const { ACTOR_RE } = await import('../../components/OwnersEditor.js');
     const valid = [
       'user:alice',
       'user:alice@example.com',
       'user:dsackrider',
-      'group:engineering',
-      'group:ops-team',
-      'domain:example.com',
+      'agent:helper',
       'cloudflare:alice@example.com',
       'oidc:google|123456789',
       'token:ci-token',
@@ -154,6 +152,8 @@ describe('ACTOR_RE principal actor validation (GAP-253, TSK-340)', () => {
       'invalid_prefix:test',
       'user:',
       'group:',
+      'group:engineering',
+      'domain:example.com',
     ];
     for (const actor of invalid) {
       assert.equal(ACTOR_RE.test(actor), false, `expected invalid: ${actor}`);

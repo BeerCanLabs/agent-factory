@@ -11,7 +11,9 @@ import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-pro
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { SystemsStore } from './systems.js';
+import { SystemsStore, systemCatalogIds, templateToProposal } from './systems.js';
+import { SYSTEM_TEMPLATES, validateSystemProposal } from '@beercanlabs/factory-contract';
+import { isUnderRuntimePrefix, isHeldSecret, type SecretProvider } from '@beercanlabs/factory-property-manager';
 
 const ADMIN = 'admin-systems-token';
 const VIEWER = 'viewer-systems-token';
@@ -300,3 +302,207 @@ describe('systems as factory data (E10)', () => {
 
 });
 
+
+describe('E4-S4 add a system from a template with one credential', { concurrency: false }, () => {
+  const PREFIX = 'factory/stage/runtime/';
+  // A fake value; the tests check it appears nowhere but the secret manager.
+  const CREDENTIAL = 'example-notion-credential-0123456789';
+  const EGRESS_URL = 'http://egress.example.com:8081';
+  let tmp: string;
+  let server: http.Server;
+  let port: number;
+  let ledger: MemoryLedger;
+  let state: FactoryState;
+  let written: Map<string, string>;
+  let started: Array<Record<string, string>>;
+  const AGENT = 'castle';
+
+  const add = (token: string | undefined, body: unknown) => call(port, '/api/v1/systems/from-template', 'POST', token, body);
+  const wake = async () => {
+    started.length = 0;
+    state.runs = new MemoryRunStore();
+    const res = await call(port, `/api/v1/agents/${AGENT}/wake`, 'POST', ADMIN, {});
+    assert.equal(res.status, 202, JSON.stringify(res.body));
+    return started.at(-1)!;
+  };
+
+  before(async () => {
+    tmp = mkdtempSync(join(tmpdir(), 'systems-template-'));
+    ledger = new MemoryLedger();
+    written = new Map();
+    started = [];
+    const provider: SecretProvider = {
+      name: 'memory',
+      async get() { return undefined; },
+      async put(name: string, value: string) { written.set(name, value); },
+    };
+    state = {
+      agents: new Map(),
+      registryDir: join(tmp, 'registry'),
+      ledger,
+      auth: bearerAuth([
+        { name: 'admin', token: ADMIN, roles: ['admin'] },
+        { name: 'viewer', token: VIEWER, roles: ['viewer'] },
+        { name: 'gatekeeper-egress', token: EGRESS, roles: ['gatekeeper-egress'] },
+      ]),
+      providers: [provider],
+      runtime: { ...noopRuntime(), async start(_a: unknown, _env: unknown, c: { runEnv: Record<string, string> }) { started.push(c.runEnv); return { handle: 'h' }; } },
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens('systems-secret-token-key-1234567890'),
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      approvals: new ApprovalStore(),
+      secretValues: new Set(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      // An empty catalog: nothing is inherited (E4).
+      systems: await SystemsStore.open(join(tmp, 'systems'), ledger),
+      runtimeSecretPrefix: PREFIX,
+      gatekeeperEgressUrl: EGRESS_URL,
+    } as unknown as FactoryState;
+    const catalog = state.systems!;
+    state.systemCatalogIds = () => systemCatalogIds(catalog);
+    state.agents.set(AGENT, { id: AGENT, name: 'Castle', role: 'Agent', state: 'SLEEPING', provider: 'local', artifact: '', requires: [], ungated: [], gated: [], triggers: [], dir: '/agents/castle' } as never);
+    server = createFactoryServer(state);
+    port = await listen(server);
+  });
+
+  after(async () => {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('unit: every template expands to a valid system with the template\'s upstream, header and the given secret name', () => {
+    for (const t of SYSTEM_TEMPLATES) {
+      const proposal = templateToProposal(t, `runtime/${t.credentials[0].name}`);
+      const v = validateSystemProposal(proposal);
+      assert.ok(v.ok, `${t.id}: ${JSON.stringify(v)}`);
+      assert.equal(proposal.id, t.id);
+      assert.equal(proposal.upstream, t.upstream);
+      assert.deepEqual(proposal.credential, { secret: `runtime/${t.credentials[0].name}`, header: t.credentials[0].header, ...(t.credentials[0].format ? { format: t.credentials[0].format } : {}) });
+    }
+    const notion = templateToProposal(SYSTEM_TEMPLATES.find((t) => t.id === 'notion')!, 'runtime/NOTION_API_KEY');
+    assert.deepEqual(notion.credential, { secret: 'runtime/NOTION_API_KEY', header: 'authorization', format: 'Bearer {}' });
+  });
+
+  it('AC4 before it is added, NOTION_BASE_URL is absent from an agent environment', async () => {
+    const env = await wake();
+    assert.equal('NOTION_BASE_URL' in env, false);
+    assert.equal(env.MOTION_BASE_URL, undefined, 'a template system not in the catalog has no variable');
+    assert.equal(env.FACTORY_MODEL_BASE_URL, `${EGRESS_URL}/models/v1`, 'the factory model route is not a catalog system');
+  });
+
+  it('AC3 a non-admin posting add-from-template gets 403 and nothing is written', async () => {
+    assert.equal((await add(VIEWER, { template: 'notion', value: CREDENTIAL })).status, 403);
+    assert.equal((await add(undefined, { template: 'notion', value: CREDENTIAL })).status, 401);
+    assert.equal(written.size, 0);
+    assert.equal(state.systems!.history('notion').length, 0);
+  });
+
+  it('refuses without writing: unknown template, no value, short value, a per-agent credential, bad JSON', async () => {
+    assert.equal((await add(ADMIN, { template: 'nope', value: CREDENTIAL })).status, 404);
+    assert.equal((await add(ADMIN, { template: 'notion' })).body.error, 'value_required');
+    assert.equal((await add(ADMIN, { template: 'notion', value: 'short' })).body.error, 'value_invalid');
+    assert.equal((await add(ADMIN, { template: 'github', value: CREDENTIAL })).body.error, 'template_credential_per_agent');
+    const bad = await fetch(`http://127.0.0.1:${port}/api/v1/systems/from-template`, { method: 'POST', headers: { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' }, body: `{"value": "${CREDENTIAL}` });
+    assert.equal(bad.status, 400);
+    assert.ok(!(await bad.text()).includes(CREDENTIAL), 'the error never quotes the body');
+    assert.equal(written.size, 0);
+  });
+
+  it('writes nothing when no runtime prefix is configured (fail closed)', async () => {
+    state.runtimeSecretPrefix = undefined;
+    try {
+      const res = await add(ADMIN, { template: 'notion', value: CREDENTIAL });
+      assert.equal(res.status, 503);
+      assert.equal(res.body.error, 'runtime_secret_prefix_unconfigured');
+      assert.equal(written.size, 0);
+      assert.equal(state.systems!.history('notion').length, 0);
+    } finally {
+      state.runtimeSecretPrefix = PREFIX;
+    }
+  });
+
+  it('a failed secret write creates no system and the error carries no value', async () => {
+    const providers = state.providers;
+    state.providers = [{ name: 'broken', async get() { return undefined; }, async put() { throw new Error(`denied ${CREDENTIAL}`); } }];
+    try {
+      const res = await add(ADMIN, { template: 'notion', value: CREDENTIAL });
+      assert.equal(res.status, 502);
+      assert.ok(!JSON.stringify(res.body).includes(CREDENTIAL));
+      assert.equal(state.systems!.history('notion').length, 0);
+    } finally {
+      state.providers = providers;
+    }
+  });
+
+  it('AC1 an admin adds Notion with one credential: the system and its route exist and the credential is under the reserved prefix', async () => {
+    const res = await add(ADMIN, { template: 'notion', value: CREDENTIAL });
+    assert.equal(res.status, 201, JSON.stringify(res.body));
+    assert.equal(res.body.system.id, 'notion');
+    assert.equal(res.body.system.status, 'approved');
+    assert.equal(res.body.baseUrlVariable, 'NOTION_BASE_URL');
+    // The credential is stored, once, under a name the held-secret check treats as under the reserved prefix.
+    assert.deepEqual([...written.keys()], ['runtime/NOTION_API_KEY']);
+    assert.equal(written.get('runtime/NOTION_API_KEY'), CREDENTIAL);
+    assert.ok(isUnderRuntimePrefix('runtime/NOTION_API_KEY', PREFIX));
+    assert.ok(isHeldSecret('runtime/NOTION_API_KEY', new Set(), PREFIX), 'an agent is never injected with it');
+    assert.equal(res.body.credential.name, 'runtime/NOTION_API_KEY');
+    // Its route reaches the gatekeeper-egress with the credential's name, never its value.
+    const routes = await call(port, '/api/v1/gatekeeper-egress/routes', 'GET', EGRESS);
+    const route = routes.body.routes.find((r: { id: string }) => r.id === 'notion');
+    assert.equal(route.upstream, 'https://api.notion.com');
+    assert.deepEqual(route.credential, { secret: 'runtime/NOTION_API_KEY', header: 'authorization', format: 'Bearer {}' });
+    assert.ok(routes.body.platformCredentials.includes('runtime/NOTION_API_KEY'));
+    assert.deepEqual(routes.body.platformCredentialHosts['runtime/NOTION_API_KEY'], ['api.notion.com']);
+    assert.ok(state.gatekeeperEgressHeldSecrets?.has('runtime/NOTION_API_KEY'));
+  });
+
+  it('AC2 neither the response, the ledger, nor any system read contains the credential', async () => {
+    const again = await add(ADMIN, { template: 'notion', value: CREDENTIAL });
+    assert.equal(again.status, 409, 'a second add of the same system is refused');
+    assert.ok(!JSON.stringify(again.body).includes(CREDENTIAL));
+    assert.equal(written.size, 1);
+    const ledgerText = JSON.stringify(ledger.events);
+    assert.ok(!ledgerText.includes(CREDENTIAL), 'the ledger holds no value');
+    const row = ledger.events.find((e) => e.action === 'SYSTEM_ADDED_FROM_TEMPLATE');
+    assert.ok(row);
+    assert.equal(row.actor, 'token:admin');
+    assert.equal(row.route, 'notion');
+    assert.equal(row.credential, 'NOTION_API_KEY');
+    for (const path of ['/api/v1/systems', '/api/v1/systems/notion', '/api/v1/gatekeeper-egress/routes']) {
+      const r = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { authorization: `Bearer ${path.includes('egress') ? EGRESS : ADMIN}` } });
+      assert.ok(!(await r.text()).includes(CREDENTIAL), path);
+    }
+    const first = await fetch(`http://127.0.0.1:${port}/api/v1/systems/from-template`, { method: 'POST', headers: { authorization: `Bearer ${ADMIN}`, 'content-type': 'application/json' }, body: JSON.stringify({ template: 'motion', value: CREDENTIAL }) });
+    assert.equal(first.status, 201);
+    assert.ok(!(await first.text()).includes(CREDENTIAL), 'the response holds no value');
+    assert.ok(!JSON.stringify(ledger.events).includes(CREDENTIAL));
+    assert.ok(state.secretValues.has(CREDENTIAL), 'the value is in the redaction set');
+  });
+
+  it('AC4 once added, an agent environment has NOTION_BASE_URL; a template system still not in the catalog has none', async () => {
+    const env = await wake();
+    assert.equal(env.NOTION_BASE_URL, `${EGRESS_URL}/notion`);
+    assert.equal(env.MOTION_BASE_URL, `${EGRESS_URL}/motion`, 'motion was added above');
+    assert.equal('GITHUB_BASE_URL' in env, false, 'github is not in the catalog');
+    assert.equal('DISCORD_BASE_URL' in env, false, 'discord is not in the catalog');
+    // A system outside the templates gets its variable as soon as it is approved.
+    await call(port, '/api/v1/systems', 'POST', ADMIN, { id: 'planning-center', name: 'Planning Center', kind: 'http', upstream: 'https://api.example.com', credential: { secret: 'PLANNING_TOKEN', header: 'x-token' } });
+    assert.equal((await wake())['PLANNING_CENTER_BASE_URL'], undefined, 'proposed is not in the catalog');
+    await call(port, '/api/v1/systems/planning-center/approve', 'POST', ADMIN, {});
+    assert.equal((await wake())['PLANNING_CENTER_BASE_URL'], `${EGRESS_URL}/planning-center`);
+  });
+
+  it('a state without a catalog hook keeps the fixed alias list as it was', async () => {
+    const hook = state.systemCatalogIds;
+    state.systemCatalogIds = undefined;
+    try {
+      assert.equal((await wake()).GITHUB_BASE_URL, `${EGRESS_URL}/github`);
+    } finally {
+      state.systemCatalogIds = hook;
+    }
+  });
+});

@@ -137,3 +137,9 @@ describe('out of budget on the Fleet view', () => {
     assert.match(html, />ERROR</);
   });
 });
+
+describe('E1-S2 no submind wording in Fleet', () => {
+  it('renders no text or attribute containing submind in any case', () => {
+    assert.doesNotMatch(view([agent('SLEEPING')]), /submind/i);
+  });
+});

@@ -9,9 +9,10 @@ import { issueSetupTestTicket, loginBaseOrigin, returnOriginOf, setupClientSecre
 /**
  * #944: an admin adds or changes a sign-in provider after setup (docs/design/first-run-setup.md, "After setup").
  *
- * A new or changed provider stays pending until the admin signs in through it as themselves (the same one-use test link
- * as first-run setup, mode `admin`). Only then is it merged into the live list. A client secret goes to the factory's
- * secret store, into the slot the live provider of that kind is NOT using, so a failed test never breaks sign-in.
+ * A new or changed provider stays pending until a test sign-in through it succeeds (the same one-use test link as
+ * first-run setup, mode `admin`). Whoever completes it need not be the admin who started it, but must have a verified
+ * email the provider accepts (allowed domains); that person is recorded in the ledger (#1185). Only then is it merged
+ * into the live list. A client secret goes to the factory's secret store, into the slot the live provider of that kind is NOT using, so a failed test never breaks sign-in.
  * PUT /api/v1/setup/idp can still remove providers, but never adds or changes one once any is live, and refuses a list
  * that no active admin could sign in with.
  */
@@ -55,7 +56,7 @@ export function stagingSecretName(live: IdpProvider | undefined, kind: IdpKind):
   return live?.clientSecretRef === base ? `${base}_NEXT` : base;
 }
 
-/** The end of an admin's test sign-in (called from login.ts through finishSetupTest). */
+/** The end of a provider test sign-in (called from login.ts through finishSetupTest). */
 export async function finishIdpChangeTest(state: FactoryState, returnOrigin: string, email: string, p: IdpProvider, now = Date.now()): Promise<{ ok: boolean; location: string }> {
   const store = await setupStore(state);
   const doc = store.get();
@@ -63,16 +64,13 @@ export async function finishIdpChangeTest(state: FactoryState, returnOrigin: str
   const stamp = new Date(now).toISOString();
   const change = doc.idpChange;
   if (!change || change.provider.id !== p.id || !state.idpConfig) return { ok: false, location: back };
-  if (email.toLowerCase() !== change.testerEmail) {
-    await store.put({ ...doc, idpLastTest: { at: stamp, outcome: 'mismatch', kind: p.id, message: `The provider signed you in as ${email}, but this test needs ${change.testerEmail}. Nothing changed.` } }, 'service:idp-test');
-    state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `IDP_TEST_MISMATCH:${p.id}`, actor: change.requestedBy });
-    return { ok: false, location: back };
-  }
+  // #1185: whoever completes the test sign-in need not be the admin who started it. login.ts has already checked the
+  // provider's allowed domains and verified email for them (a refusal is recorded as a failed test; nothing changes).
   const next: IdpConfigDoc = { providers: [...state.idpConfig.get().providers.filter((x) => x.id !== p.id), change.provider] };
   await state.idpConfig.put(next, change.requestedBy);
   state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `IDP_CONFIG_SET:${next.providers.map((x) => x.id).join('+')}`, actor: change.requestedBy });
   state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `IDP_TEST_PASSED:${p.id}`, actor: `oidc:${email}` });
-  await store.put({ ...doc, idpChange: undefined, idpLastTest: { at: stamp, outcome: 'ok', kind: p.id, message: `${p.id} is live. You signed in through it as ${email}.` } }, 'service:idp-test');
+  await store.put({ ...doc, idpChange: undefined, idpLastTest: { at: stamp, outcome: 'ok', kind: p.id, message: `${p.id} is live. The test sign-in was completed by ${email}.` } }, 'service:idp-test');
   return { ok: true, location: back };
 }
 
@@ -133,7 +131,6 @@ export async function handleIdpAdminRoutes(state: FactoryState, req: http.Incomi
   const v = validateIdpConfig({ providers: [{ ...raw, ...(secretName ? { clientSecretRef: secretName } : {}) }] });
   if (!v.ok) return json(res, 400, { error: 'invalid_idp_config', message: v.error }), true;
   const provider = v.doc.providers[0]!;
-  if (!providerAccepts(provider, tester)) return json(res, 400, { error: 'invalid_request', message: `You (${tester}) could not sign in through this provider to test it: your domain is not in its allowed domains.` }), true;
   const base = loginBaseOrigin(state);
   const returnOrigin = returnOriginOf(state, req, typeof body.returnOrigin === 'string' ? body.returnOrigin : undefined);
   if (!base || !returnOrigin) return json(res, 503, { error: 'login_unconfigured', message: 'FACTORY_LOGIN_BASE_URL is required' }), true;

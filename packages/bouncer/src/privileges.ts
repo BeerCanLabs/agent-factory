@@ -67,6 +67,8 @@ export const PRIVILEGES = [
   'agents.owners.set',
   'identity.links.read',
   'identity.links.set',
+  // E6-S2: a signed-in person lists and unlinks their own channel identity links. Ownership is checked per request.
+  'identity.self',
   // TSK-387: provision a hosted Buzz key for an agent and link its pubkey (admin only, never a service role).
   'buzz.provision',
   'credentials.outstanding.read',
@@ -167,6 +169,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'mcp.use',
     'content.submit',
     'subscriptions.own',
+    'identity.self',
   ],
   operator: [
     'agents.read',
@@ -190,6 +193,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'mcp.use',
     'content.submit',
     'subscriptions.own',
+    'identity.self',
     'agents.wake',
     'agents.pause',
     'agents.resume',
@@ -223,6 +227,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'mcp.use',
     'content.submit',
     'subscriptions.own',
+    'identity.self',
     // S4, D27, D29: approver is the admission gate only; run-time holds go to the content side.
     'content.admit',
   ],
@@ -360,6 +365,7 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'subscriptions.read',
     'subscriptions.manage',
     'subscriptions.own',
+    'identity.self',
     'fleet.state.set',
   ],
 };

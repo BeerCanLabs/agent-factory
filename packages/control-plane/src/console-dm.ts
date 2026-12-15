@@ -12,8 +12,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'node:path';
 import type http from 'node:http';
 import { redactSecrets } from '@beercanlabs/factory-ledger';
-import { SYSTEM } from '@beercanlabs/factory-property-manager';
-import { authenticateRun, json, readJson, requirePrivilege, resultFootnote, type FactoryState } from './app.js';
+import { SYSTEM, activeRun } from '@beercanlabs/factory-property-manager';
+import { authenticateRun, catalogEntryOf, defaultModelOf, json, readJson, requirePrivilege, resultFootnote, type FactoryState } from './app.js';
 import { DmError, resolveDmRecipient } from './dm-surfaces.js';
 import { aliasesFor } from './owner-contacts.js';
 import { sanitizeOutputWithProvenance } from './provenance.js';
@@ -211,6 +211,49 @@ export function consoleReaderAliases(
     return new Set([`oidc-unverified:${lower.slice('oidc:'.length)}`]);
   }
   return consoleAliasesFor(actor, state.principals);
+}
+
+/** E5-S2 (#1161): why no reply can arrive for a console turn. The console shows a sentence and next action per code. */
+export type ConsoleReplyCause = 'no_agent_running' | 'no_model_route' | 'agent_unreachable';
+
+/** A console turn unanswered this long is reported as `agent_unreachable`. */
+export const CONSOLE_UNREACHABLE_MS = 60_000;
+
+/** Agent states that cannot take a turn: nothing is deployed, or it has been stopped or retired. A SLEEPING agent wakes on a turn. */
+const NOT_RUNNABLE_STATES = new Set(['DRAFT', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'PAUSED', 'ISOLATED', 'ERROR', 'RETIRED_PENDING_PURGE', 'PURGED']);
+
+/** The causes known before any wait: no agent to take the turn, or no model route for it. Undefined when both are fine. */
+export function consoleSendCause(state: FactoryState, agentId: string): 'no_agent_running' | 'no_model_route' | undefined {
+  const agent = state.agents.get(agentId);
+  if (!agent) return undefined;
+  if (NOT_RUNNABLE_STATES.has(String(agent.state)) && !activeRun(state, agentId)) return 'no_agent_running';
+  const policy = state.policies?.has(agentId) ? state.policies.get(agentId) : undefined;
+  const model = policy?.currentModel ?? (agent as { model?: string }).model ?? defaultModelOf(state);
+  if (!model || !catalogEntryOf(state, model)) return 'no_model_route';
+  return undefined;
+}
+
+/**
+ * The cause for the replies feed of one reader: set only while this reader has a turn with the agent that has gone
+ * unanswered past the timeout. A known send cause wins over `agent_unreachable`.
+ */
+export function consoleFeedCause(
+  state: FactoryState,
+  agentId: string,
+  reader: { actor: string; aliases: ReadonlySet<string> },
+  now = Date.now(),
+): ConsoleReplyCause | undefined {
+  // Only the reader's latest turn with this agent counts: a later turn, answered or not, supersedes an older one.
+  let latest: { id: string; at: number } | undefined;
+  for (const [turnId, t] of state.consoleTurns ?? []) {
+    if (t.agentId !== agentId) continue;
+    if (!(reader.aliases.has(t.actor) || t.via === reader.actor)) continue;
+    if (!latest || t.at >= latest.at) latest = { id: turnId, at: t.at };
+  }
+  if (!latest) return undefined;
+  const answered = state.consoleTurns?.get(latest.id)?.answeredAt !== undefined;
+  const overdue = !answered && now - latest.at >= CONSOLE_UNREACHABLE_MS;
+  return overdue ? (consoleSendCause(state, agentId) ?? 'agent_unreachable') : undefined;
 }
 
 /** Shared AP1/AP3 outgoing safety check: secret redaction, provenance sanitization, UNVERIFIED_ACTION_CLAIM ledgering, and AP3 footnote. */

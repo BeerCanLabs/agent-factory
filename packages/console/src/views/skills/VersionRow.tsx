@@ -1,6 +1,7 @@
 import React from 'react';
 import { CheckCircle2, ExternalLink, GitCommit, Loader2, RotateCcw, ShieldCheck, ShieldOff, XCircle } from 'lucide-react';
 import type { SkillSummary, SkillVersion } from '../../api/types.js';
+import { displayPrincipal } from '../../api/principal.js';
 import { ActionsTable } from './ActionsTable.js';
 import { Requirements } from './Requirements.js';
 import { StatusBadge } from './StatusBadge.js';
@@ -45,12 +46,12 @@ export const VersionRow: React.FC<{
             <span className="font-mono">{v.path === '.' ? 'repository root' : v.path}</span>
             <span>·</span>
             <span>
-              registered by <span className="font-medium text-slate-700 dark:text-slate-300">{v.registeredBy}</span> {when(v.registeredAt)}
+              registered by <span className="font-medium text-slate-700 dark:text-slate-300">{displayPrincipal(v.registeredBy)}</span> {when(v.registeredAt)}
             </span>
           </div>
           {v.retired && (
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Retired{v.retiredBy ? <> by <span className="font-medium text-slate-700 dark:text-slate-300">{v.retiredBy}</span></> : ''} {when(v.retiredAt)}
+              Retired{v.retiredBy ? <> by <span className="font-medium text-slate-700 dark:text-slate-300">{displayPrincipal(v.retiredBy)}</span></> : ''} {when(v.retiredAt)}
               {v.retiredReason && (
                 <>
                   : <span className="italic text-slate-700 dark:text-slate-300">“{v.retiredReason}”</span>
@@ -60,7 +61,7 @@ export const VersionRow: React.FC<{
           )}
           {decided && (
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {decisionLabel(v)} by <span className="font-medium text-slate-700 dark:text-slate-300">{v.decidedBy}</span> {when(v.decidedAt)}
+              {decisionLabel(v)} by <span className="font-medium text-slate-700 dark:text-slate-300">{displayPrincipal(v.decidedBy)}</span> {when(v.decidedAt)}
               {v.reason && (
                 <>
                   : <span className="italic text-slate-700 dark:text-slate-300">“{v.reason}”</span>
@@ -103,7 +104,7 @@ export const VersionRow: React.FC<{
           {status === 'running' || (v.tests === 'pending-build' && v.checkRun) ? (
             <p className="text-[11px] text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              Running since {when(v.checkRun?.startedAt)} ({v.checkRun?.checker}, started by {v.checkRun?.startedBy})
+              Running since {when(v.checkRun?.startedAt)} ({v.checkRun?.checker}, started by {displayPrincipal(v.checkRun?.startedBy)})
             </p>
           ) : v.tests === 'pending-build' ? (
             <p className="text-[11px] text-slate-500">Not run: no checker has picked this version up. An admin can re-run the checks.</p>
