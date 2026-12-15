@@ -10,7 +10,7 @@ import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, checkHealth, noopRuntime, reconcileRuns } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
-import { ApprovalStore } from '@beercanlabs/factory-bouncer';
+import { ApprovalStore, MemoryDocBackend, PrincipalStore, type PrincipalsDoc } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 
 const OPERATOR = 'operator-token';
@@ -209,6 +209,123 @@ describe('agent state and health follow the runs (GAP-176)', () => {
       assert.equal(state.runs.get(res.body.runId!)!.state, 'WORKING', 'not halted on a gap the agent did not cause');
       await checkHealth(state, t0 + 91_000);
       assert.equal(state.runs.get(res.body.runId!)!.state, 'BLOCKED_UNHEALTHY', 'still halted once silent for a full timeout');
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+// E5-S1 (#1160, #1131): a message sent from the console conversation tab produces a reply the same tab reads back.
+// The fixture agent is the factory's own side of the loop: it wakes, reads its input with its run token, and answers on
+// `/runs/:id/reply` with the turn id the factory gave it. The model route is a healthy fixture: the agent's answer is
+// what a model call returned, so nothing here depends on a real model or on agent runtime code (AGENTS.md rule 7).
+describe('a console conversation turn gets a reply in the conversation tab (E5-S1)', () => {
+  async function api(port: number, path: string, init: { method?: string; token: string; body?: unknown }) {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1${path}`, {
+      method: init.method ?? 'GET',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${init.token}` },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  }
+
+  it('the exact body the console sends wakes the agent, the agent answers, and the tab reads the reply', async () => {
+    const { state } = setup();
+    state.runTokens = new RunTokens('e5-s1-run-token-key-0123456789abcdef');
+    const srv = await listen(state);
+    try {
+      // What AgentWorkbench sends: factoryApi.converse(agent.id, text) => POST /conversation { content }
+      const sent = await api(srv.port, '/agents/rosie/conversation', { method: 'POST', token: OPERATOR, body: { content: 'Hello Rosie, are you there?' } });
+      assert.equal(sent.status, 202, JSON.stringify(sent.body));
+      assert.equal(sent.body.woke, true);
+      assert.ok(sent.body.turnId, 'the console is told which turn to wait for');
+
+      // The fixture agent: read the turn from its run input, then answer it.
+      const runToken = await state.runTokens.mint({ runId: sent.body.runId, agentId: 'rosie' });
+      const input = await api(srv.port, `/runs/${sent.body.runId}/input`, { token: runToken });
+      assert.equal(input.status, 200, JSON.stringify(input.body));
+      assert.equal(input.body.input.content, 'Hello Rosie, are you there?');
+      assert.equal(input.body.input.turnId, sent.body.turnId);
+      assert.deepEqual(input.body.input.replyTo, { channel: 'console' });
+      const reply = await api(srv.port, `/runs/${sent.body.runId}/reply`, { method: 'POST', token: runToken, body: { turnId: input.body.input.turnId, content: 'Hi, I am here.' } });
+      assert.equal(reply.status, 200, JSON.stringify(reply.body));
+
+      // The conversation tab polls this.
+      const feed = await api(srv.port, '/agents/rosie/replies?after=0', { token: OPERATOR });
+      assert.equal(feed.status, 200);
+      assert.equal(feed.body.replies.length, 1, JSON.stringify(feed.body));
+      assert.equal(feed.body.replies[0].turnId, sent.body.turnId);
+      assert.match(feed.body.replies[0].content, /Hi, I am here\./);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe('the signed-in person reads their own reply whichever way they signed in (E5-S1)', () => {
+  // A web console sign-in is a factory session: verifySession gives `oidc:<email>` with emailVerified, which
+  // resolveVerifiedPrincipal turns into the principal id when the email belongs to one.
+  const SIGN_INS: Array<[string, string, boolean]> = [
+    ['principal id', 'user:alice', false],
+    ['Cloudflare Access email', 'cloudflare:alice@example.com', false],
+    ['verified OIDC (Entra) email', 'oidc:alice@example.com', true],
+    ['verified OIDC email with no principal record', 'oidc:stranger@example.com', true],
+    ['unverified OIDC email (a bearer token, not a console session)', 'oidc:alice@example.com', false],
+  ];
+  for (const [label, actor, verified] of SIGN_INS) {
+    it(`${label}: ${actor}`, async () => {
+      const { state } = setup();
+      state.runTokens = new RunTokens('e5-s1-run-token-key-0123456789abcdef');
+      const principals = await PrincipalStore.open(new MemoryDocBackend<PrincipalsDoc>());
+      await principals.create({ id: 'user:alice', displayName: 'Alice', emails: ['alice@example.com'], by: 'test' });
+      (state as unknown as { principals: unknown }).principals = principals;
+      state.auth = { name: 'test', async verify(a?: string) { return a === 'Bearer person' ? { ok: true, principal: { actor, roles: ['operator'], ...(verified ? { emailVerified: true } : {}) } } : { ok: false, status: 401, error: 'no' }; } } as never;
+      const srv = await listen(state);
+      try {
+        const get = (path: string, init?: RequestInit) => fetch(`http://127.0.0.1:${srv.port}/api/v1${path}`, { ...init, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer person' } });
+        const sent = await get('/agents/rosie/conversation', { method: 'POST', body: JSON.stringify({ content: 'hi' }) });
+        const sentBody = (await sent.json()) as { runId: string; turnId: string };
+        assert.equal(sent.status, 202, JSON.stringify(sentBody));
+        const runToken = await state.runTokens.mint({ runId: sentBody.runId, agentId: 'rosie' });
+        const r = await fetch(`http://127.0.0.1:${srv.port}/api/v1/runs/${sentBody.runId}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${runToken}` }, body: JSON.stringify({ turnId: sentBody.turnId, content: 'hello back' }) });
+        assert.equal(r.status, 200, await r.text());
+        const feed = (await (await get('/agents/rosie/replies?after=0')).json()) as { replies: Array<{ content: string }> };
+        assert.deepEqual(feed.replies.map((x) => x.content), ['hello back']);
+      } finally {
+        await srv.close();
+      }
+    });
+  }
+});
+
+describe('a follow-up turn to a live run is answered in the tab too (E5-S1)', () => {
+  it('the mailbox turn carries the same turn id, and the reply to it reaches the person', async () => {
+    const { state } = setup();
+    state.runTokens = new RunTokens('e5-s1-run-token-key-0123456789abcdef');
+    const srv = await listen(state);
+    const call = async (path: string, token: string, init?: { method?: string; body?: unknown }) => {
+      const res = await fetch(`http://127.0.0.1:${srv.port}/api/v1${path}`, {
+        method: init?.method ?? 'GET',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    try {
+      const first = await call('/agents/rosie/conversation', OPERATOR, { method: 'POST', body: { content: 'one' } });
+      const second = await call('/agents/rosie/conversation', OPERATOR, { method: 'POST', body: { content: 'two' } });
+      assert.equal(second.status, 202);
+      assert.equal(second.body.runId, first.body.runId, 'handed to the live run');
+      assert.ok(second.body.turnId && second.body.turnId !== first.body.turnId);
+      const runToken = await state.runTokens.mint({ runId: first.body.runId, agentId: 'rosie' });
+      const mail = await call(`/runs/${first.body.runId}/mailbox?timeout=0`, runToken);
+      assert.equal(mail.body.message.payload.content, 'two');
+      assert.equal(mail.body.message.payload.turnId, second.body.turnId);
+      const reply = await call(`/runs/${first.body.runId}/reply`, runToken, { method: 'POST', body: { turnId: mail.body.message.payload.turnId, content: 'answer two' } });
+      assert.equal(reply.status, 200, JSON.stringify(reply.body));
+      const feed = await call('/agents/rosie/replies?after=0', OPERATOR);
+      assert.deepEqual(feed.body.replies.map((r: { content: string }) => r.content), ['answer two']);
     } finally {
       await srv.close();
     }
