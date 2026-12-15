@@ -9,6 +9,7 @@ import { AdoptionDialog, RedeployChoice, type AdoptionAction } from './dialogs.j
 import { VisibilityBadge } from './StatusBadge.js';
 import { adoptionApplyText, agentSkillRows, applyOf, choosableVersions, defaultVersion, isOwnerOf, isRollBack, permsFor, rebuildState, rebuildText, type Rebuild } from './agent-skills-model.js';
 import { errorText, when } from './skills-model.js';
+import { displayPrincipal } from '../../api/principal.js';
 import { btnDanger, btnPrimary, btnQuiet, card, input, label } from './ui.js';
 
 /**
@@ -78,7 +79,7 @@ const RequestDialog: React.FC<{ agentId: string; ask: Ask; canDecide: boolean; o
       const requested = await factoryApi.requestAdoption(agentId, ask.skillId, version, text, redeploy);
       // The control plane says when a new request replaced one that was waiting; the person is told, not left to find out.
       const replaced = (requested as { replacedRequest?: { version?: string; requestedBy?: string } }).replacedRequest;
-      const replacedNote = replaced ? ` It replaced the request for ${ask.skillId}@${replaced.version ?? '?'}${replaced.requestedBy ? ` that ${replaced.requestedBy} had made` : ''}.` : '';
+      const replacedNote = replaced ? ` It replaced the request for ${ask.skillId}@${replaced.version ?? '?'}${replaced.requestedBy ? ` that ${displayPrincipal(replaced.requestedBy)} had made` : ''}.` : '';
       const later = redeploy ? 'It will be redeployed when approved.' : 'The running image will be left as it is until a later redeploy.';
       if (!canDecide) {
         onDone(`Asked for ${ask.skillId}@${version} for ${agentId}. An admin decides it; nothing changes until then. ${later}${replacedNote}`, replaced ? 'warn' : 'ok');
@@ -407,7 +408,7 @@ export const AgentSkillsTab: React.FC<{ agent: AgentRecord; onRefresh: () => voi
                   <div className="text-xs">
                     <span className="font-semibold text-slate-800 dark:text-slate-200">{p.skillId}</span> <span className="font-mono text-slate-500">{p.version}</span>
                     <div className="text-[11px] text-slate-500">
-                      asked by {p.requestedBy ?? 'unknown'}
+                      asked by {p.requestedBy ? displayPrincipal(p.requestedBy) : 'unknown'}
                       {p.requestedAt ? ` · ${when(p.requestedAt)}` : ''}
                       {p.reason ? ` · “${p.reason}”` : ''}
                       {p.redeploy === false ? ' · will not redeploy until asked' : ' · redeploy when approved'}

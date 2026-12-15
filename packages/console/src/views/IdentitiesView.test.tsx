@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IDENTITY_PROVIDERS, type IdentityLink, type IdentityProvider } from '../api/types.js';
-import { IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
+import { PRINCIPAL_HELP, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
+import { actorForSave, buildLinkPayload, IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
 
 function link(over: Omit<Partial<IdentityLink>, 'provider'> & { provider: IdentityProvider | string; id: string }): IdentityLink {
   const { provider, ...rest } = over;
@@ -83,4 +84,55 @@ it('buzz is a provider and npub/hex input validates to one canonical hex', () =>
   }
   const nsec = parseBuzzPubkey('nsec1abc');
   assert.ok(!nsec.ok && /never enter/i.test(nsec.error));
+});
+
+it('a stored cloudflare: or oidc: link renders as user:<email>', () => {
+  const rows: IdentityLink[] = [
+    link({ provider: 'discord', id: '1', actor: 'cloudflare:a@example.com' }),
+    link({ provider: 'slack', id: '2', actor: 'oidc:b@example.com' }),
+    link({ provider: 'github', id: '3', actor: 'user:c@example.com' }),
+  ];
+  const html = renderToStaticMarkup(<IdentitiesView initialLinks={rows} />);
+  assert.match(html, />user:a@example\.com</);
+  assert.match(html, />user:b@example\.com</);
+  assert.match(html, />user:c@example\.com</);
+  assert.doesNotMatch(html, /cloudflare:a@example\.com/);
+  assert.doesNotMatch(html, /oidc:b@example\.com/);
+});
+
+it('saving a link sends user:<email> for a bare e-mail or a user: input, and rejects forms the factory does not accept', () => {
+  for (const typed of ['a@example.com', 'user:a@example.com', ' A@Example.com ', 'cloudflare:a@example.com']) {
+    assert.deepEqual(actorForSave(typed), { actor: 'user:a@example.com' }, typed);
+  }
+  for (const typed of ['group:ops', 'domain:example.com', 'nonsense', '']) {
+    assert.ok('error' in actorForSave(typed), typed);
+  }
+  const msg = (actorForSave('group:ops') as { error: string }).error;
+  assert.doesNotMatch(msg, /group:|domain:|cloudflare:/i);
+});
+
+it('the input help text names only forms the factory accepts and never cloudflare:', () => {
+  assert.doesNotMatch(PRINCIPAL_HELP, /cloudflare:|group:|domain:/i);
+  assert.doesNotMatch(PRINCIPAL_PLACEHOLDER, /cloudflare:/i);
+  assert.match(PRINCIPAL_HELP, /user:email@example\.com/);
+});
+
+it('a name-only edit of a legacy cloudflare: link keeps the stored actor so its agentRoles survive', () => {
+  const stored = 'cloudflare:a@example.com';
+  const agentRoles = { 'agent-one': ['operator'] } as never;
+  const actor = actorForSave('user:a@example.com', stored);
+  assert.deepEqual(actor, { actor: stored });
+  const payload = buildLinkPayload({
+    actor: (actor as { actor: string }).actor,
+    storedActor: stored,
+    name: 'New Name',
+    roles: undefined,
+    agentRoles,
+    initialAgentRoles: agentRoles,
+  });
+  assert.equal(payload.actor, stored);
+  assert.deepEqual((payload as { agentRoles?: unknown }).agentRoles, agentRoles);
+  assert.deepEqual(actorForSave('b@example.com', stored), { actor: 'user:b@example.com' });
+  const changed = buildLinkPayload({ actor: 'user:b@example.com', storedActor: stored, name: '', agentRoles, initialAgentRoles: agentRoles });
+  assert.deepEqual((changed as { agentRoles?: unknown }).agentRoles, agentRoles);
 });
