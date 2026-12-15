@@ -1413,6 +1413,31 @@ const IdpSetupBodySchema: JsonSchemaObject = jsonSchema.object({
   }, { required: ['id', 'issuer', 'clientId'] }), { description: 'Identity provider configurations' }),
 }, { required: ['providers'] });
 
+const GroupMappingListSchema: JsonSchemaObject = jsonSchema.object({
+  claim: jsonSchema.string({ description: 'The sign-in claim read for groups (always groups)' }),
+  roles: jsonSchema.array(jsonSchema.string(), { description: 'Roles a group can be mapped to' }),
+  mappings: jsonSchema.array(jsonSchema.object({
+    provider: jsonSchema.string({ description: 'Sign-in provider id' }),
+    group: jsonSchema.string({ description: 'Group name as the provider sends it in the groups claim' }),
+    role: jsonSchema.string({ description: 'Role members of the group receive at sign-in' }),
+  }), { description: 'Every stored mapping' }),
+});
+
+const GroupMappingSetResponseSchema: JsonSchemaObject = jsonSchema.object({
+  provider: jsonSchema.string({ description: 'Sign-in provider id' }),
+  mappings: jsonSchema.array(jsonSchema.object({
+    group: jsonSchema.string({ description: 'Group name' }),
+    role: jsonSchema.string({ description: 'Role granted at sign-in' }),
+  }), { description: 'The mappings now stored for this provider' }),
+});
+
+const GroupMappingSetBodySchema: JsonSchemaObject = jsonSchema.object({
+  mappings: jsonSchema.array(jsonSchema.object({
+    group: jsonSchema.string({ description: 'Group name as the provider sends it in the groups claim' }),
+    role: jsonSchema.string({ enum: ['admin', 'operator', 'approver', 'viewer'], description: 'Role members receive at their next sign-in' }),
+  }, { required: ['group', 'role'] }), { description: 'The full list of mappings for this provider; replaces what was there' }),
+}, { required: ['mappings'] });
+
 const AuthMigrationImportBodySchema: JsonSchemaObject = jsonSchema.object({
   reissueKeys: jsonSchema.boolean({ description: 'Whether to reissue API keys during migration' }),
 });
@@ -2457,6 +2482,34 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "grants.manage",
     requestBodySchema: IdpSetupBodySchema,
     responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_idp_group_mappings",
+    method: "GET",
+    pattern: "/api/v1/setup/idp/group-mappings",
+    summary: "List group to role mappings",
+    description: "Which identity-provider groups (the groups claim) map to which roles, per sign-in provider (#1122)",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "list_idp_group_mappings",
+    privilege: "grants.manage",
+    responseSchema: GroupMappingListSchema,
+  },
+  {
+    operationId: "set_idp_group_mappings",
+    method: "PUT",
+    pattern: "/api/v1/setup/idp/group-mappings/:provider",
+    summary: "Set group to role mappings",
+    description: "Replace one sign-in provider's group to role mappings. Members of a mapped group receive the role at their next sign-in; a mapping can grant admin (#1122)",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "set_idp_group_mappings",
+    privilege: "grants.manage",
+    requestBodySchema: GroupMappingSetBodySchema,
+    responseSchema: GroupMappingSetResponseSchema,
     statusCodes: [200],
   },
   {

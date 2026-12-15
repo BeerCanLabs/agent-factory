@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { identify, json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { validateGroupMappings, type GroupMapping } from './idp-group-mappings.js';
 import { lockoutProblem, untestedProvider } from './idp-admin.js';
 import { latestLockoutRecoveredAt, recoveryRunbookRef, type BootstrapAdminResult } from './recover.js';
 
@@ -29,7 +30,11 @@ export type IdpProvider = {
   allowedDomains?: string[];
 };
 
-export type IdpConfigDoc = { providers: IdpProvider[] };
+export type IdpConfigDoc = {
+  providers: IdpProvider[];
+  /** E2-S3: per provider, the groups-claim group to fleet role mappings. Kept in this document so it persists with it. */
+  groupMappings?: Partial<Record<IdpKind, GroupMapping[]>>;
+};
 
 const SECRETISH = /secret|password|token|private/i;
 const ENTRA_MULTI_TENANT = new Set(['common', 'organizations', 'consumers']);
@@ -93,7 +98,14 @@ export class IdpConfigStore {
     const snap = await backend.loadLatest();
     if (snap) {
       const v = validateIdpConfig(snap.data);
-      if (v.ok) s.doc = v.doc;
+      if (v.ok) {
+        s.doc = v.doc;
+        const gm = (snap.data as IdpConfigDoc).groupMappings;
+        for (const p of v.doc.providers) {
+          const m = validateGroupMappings(gm?.[p.id] ?? []);
+          if (m.ok && m.mappings.length) (s.doc.groupMappings ??= {})[p.id] = m.mappings;
+        }
+      }
       s.version = snap.version;
     }
     return s;
@@ -107,7 +119,32 @@ export class IdpConfigStore {
     return this.doc.providers.length > 0;
   }
 
+  groupMappings(provider: string): GroupMapping[] {
+    return structuredClone(this.doc.groupMappings?.[provider as IdpKind] ?? []);
+  }
+
+  listGroupMappings(): Array<{ provider: IdpKind; group: string; role: GroupMapping['role'] }> {
+    return IDP_KINDS.flatMap((provider) => (this.doc.groupMappings?.[provider] ?? []).map((m) => ({ provider, ...m })));
+  }
+
+  async setGroupMappings(provider: IdpKind, mappings: GroupMapping[], by: string): Promise<void> {
+    const next: IdpConfigDoc = structuredClone(this.doc);
+    if (mappings.length) (next.groupMappings ??= {})[provider] = structuredClone(mappings);
+    else if (next.groupMappings) delete next.groupMappings[provider];
+    await this.write(next, by);
+  }
+
+  /** Replaces the providers; the group mappings of a provider that stays are kept, those of a removed one are dropped. */
   async put(doc: IdpConfigDoc, by: string): Promise<void> {
+    const next: IdpConfigDoc = { providers: doc.providers };
+    for (const p of doc.providers) {
+      const m = this.doc.groupMappings?.[p.id];
+      if (m?.length) (next.groupMappings ??= {})[p.id] = m;
+    }
+    await this.write(next, by);
+  }
+
+  private async write(doc: IdpConfigDoc, by: string): Promise<void> {
     const version = this.version + 1;
     await this.backend.write({ version, updatedAt: new Date().toISOString(), updatedBy: by, sha256: snapshotSha256(doc), data: doc });
     this.doc = structuredClone(doc);

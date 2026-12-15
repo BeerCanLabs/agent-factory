@@ -326,6 +326,8 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/setup/idp', privilege: 'grants.manage', role: 'admin' },
   { method: 'PUT', path: '/api/v1/setup/idp', privilege: 'grants.manage', role: 'admin', body: {} },
   // #944: test-before-save for a new or changed provider
+  { method: 'GET', path: '/api/v1/setup/idp/group-mappings', privilege: 'grants.manage', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/setup/idp/group-mappings/oidc', privilege: 'grants.manage', role: 'admin', body: {} },
   { method: 'GET', path: '/api/v1/setup/idp/test', privilege: 'grants.manage', role: 'admin' },
   { method: 'POST', path: '/api/v1/setup/idp/test', privilege: 'grants.manage', role: 'admin', body: {} },
   { method: 'DELETE', path: '/api/v1/setup/idp/test', privilege: 'grants.manage', role: 'admin' },
