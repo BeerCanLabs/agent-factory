@@ -1,3 +1,4 @@
+import { recordModelProbe } from './model-probe-state.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
@@ -5756,6 +5757,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const base = state.gatekeeperEgressUrl?.replace(/\/$/, '');
     const token = state.gatekeeperEgressToken;
     if (!base || !token) {
+      recordModelProbe(state.policies, model, { ok: false, code: 503 });
       json(res, 503, { error: 'probe_unavailable', message: 'gatekeeper egress is not configured' });
       return;
     }
@@ -5780,12 +5782,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       });
       if (!upstream.ok) {
         const status = upstream.status === 401 ? 502 : upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502;
+        recordModelProbe(state.policies, model, { ok: false, code: status });
         json(res, status, payload.error ? payload : { error: 'probe_failed' });
         return;
       }
+      recordModelProbe(state.policies, model, { ok: true, code: 200 });
       json(res, 200, payload);
       return;
     } catch {
+      recordModelProbe(state.policies, model, { ok: false, code: 502 });
       json(res, 502, { error: 'probe_failed', message: 'model probe did not complete' });
       return;
     }
