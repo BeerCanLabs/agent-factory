@@ -4,8 +4,10 @@
  * `POST /api/v1/factory-manager/admit` (admin only, privilege `registry.register`) reuses the configuration admission path
  * (`createFromConfiguration`, the same one `POST /api/v1/agents` uses) for the house-staff id `factory-manager`, then sets
  * the agent's budget the way the budget routes do (policy set, blocked runs released, `PENDING_BUDGET` moves to
- * `PENDING_DEPLOY`). It is idempotent: a second call creates nothing, leaves the budget alone and writes no second ledger row. It does re-save the
- * registry record and re-record the config version (unchanged content, so no new version), which repairs a call that failed part way.
+ * `PENDING_DEPLOY`). It is idempotent: a second call creates nothing,
+ * leaves the budget alone and never writes a second ledger row (a first row that a failed call left missing is written once).
+ * It does re-save the registry record and re-record the config version (unchanged content, so no new version), which
+ * repairs a call that failed part way.
  * An admin-set budget is never overwritten.
  *
  * Gate: the default model's last recorded probe (`readModelProbe`, no live call) must have succeeded. Otherwise the
@@ -66,7 +68,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
       type: 'action',
       action: 'FACTORY_MANAGER_ADMITTED',
       actor: principal.actor,
-      payloadSha256: payloadHash({ budgetUsd: DEFAULT_FACTORY_MANAGER_BUDGET_USD }),
+      payloadSha256: payloadHash({ budgetUsd: state.policies.get(FACTORY_MANAGER_ID).budgetUsd ?? {} }), // the budget actually in force
     });
   };
   let alreadyAdmitted = Boolean(agent) && budgetSet();
@@ -101,6 +103,8 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     // The budget is set, then the row is written, then the state moves. If the append throws, the agent is still held
     // (PENDING_BUDGET) with a budget, which is exactly what a retry's heal path looks for: it writes the missing row.
     ledgerAdmitted();
+    // Release runs the new budget covers (and fire the budget-changed hook), as the budget routes do.
+    unblockAffordableRuns(state, FACTORY_MANAGER_ID, checked.policy.budgetUsd as BudgetLimits | undefined, principal.actor);
     await persist(agent);
     alreadyAdmitted = false;
   } else {

@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Build } from '@aws-sdk/client-codebuild';
-import { MemoryLedger } from '@beercanlabs/factory-ledger';
+import { MemoryLedger, payloadHash } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
@@ -467,6 +467,47 @@ describe('E5-S9 (#1168): a retry after a partial failure heals the admission wit
     assert.equal(fmDisk(f).state, 'PENDING_DEPLOY', 'the retry persisted the record');
     assert.equal(f.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
     assert.equal(fmRows(f.state).length, 1, 'no second ledger row');
+  });
+
+  it('a held Factory Manager with a blocked run gets its budget and the run is released; a repeat writes no second row', async () => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      g.state.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, name: 'Factory Manager', role: 'Factory Manager', state: 'PENDING_BUDGET', provider: 'cloud', artifact: 'registry.example.com/factory-agent-runtime:test', requires: [], ungated: [], gated: [], triggers: [], dir: '/x', memoryPrefix: FACTORY_MANAGER_ID, createdFrom: 'configuration' } as never);
+      const run = g.state.runs.create({ agentId: FACTORY_MANAGER_ID, state: 'BLOCKED_BUDGET_EXCEEDED', actor: 'test', trigger: 'manual' } as never);
+      const hooks: string[] = [];
+      g.state.onBudgetChanged = (id) => { hooks.push(id); };
+      const first = await fmCall(g.port);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.notEqual(g.state.runs.get(run.runId)!.state, 'BLOCKED_BUDGET_EXCEEDED', 'the blocked run was released');
+      assert.ok(hooks.includes(FACTORY_MANAGER_ID), 'the budget-changed hook fired');
+      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
+      assert.equal(fmRows(g.state).length, 1);
+      const repeat = await fmCall(g.port);
+      assert.equal(repeat.status, 200);
+      assert.equal(repeat.body.alreadyAdmitted, true);
+      assert.equal(fmRows(g.state).length, 1, 'a repeat writes no second row');
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a row written on heal hashes the budget in force, not the default', async () => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      g.state.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, name: 'Factory Manager', role: 'Factory Manager', state: 'PENDING_BUDGET', provider: 'cloud', artifact: 'registry.example.com/factory-agent-runtime:test', requires: [], ungated: [], gated: [], triggers: [], dir: '/x', memoryPrefix: FACTORY_MANAGER_ID, createdFrom: 'configuration' } as never);
+      g.state.policies.set(FACTORY_MANAGER_ID, { routes: ['models'], budgetUsd: { perDay: 9 } } as never);
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const rows = fmRows(g.state);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].payloadSha256, payloadHash({ budgetUsd: { perDay: 9 } }));
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
   });
 
   it('the ledger append fails after the budget is set: the retry writes the missing row once and moves the agent on', async () => {
