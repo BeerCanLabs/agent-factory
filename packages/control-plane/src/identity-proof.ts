@@ -26,13 +26,15 @@ export interface ChannelProofRequest {
   channel: IdentityProvider;
   /** The principal the person asks to link the channel to. */
   subject: string;
+  /** The channel identity being claimed. For webui it is the person's own principal. */
+  externalId: string;
   /** The verified signed-in session, if any. */
   session?: { actor: string };
 }
 
 export type ChannelProofResult =
   | { ok: true; flow: ProofFlow }
-  | { ok: false; status: 401 | 403; error: 'channel_proof_unavailable' | 'channel_proof_mismatch' | 'session_required'; message: string };
+  | { ok: false; status: 403; error: 'channel_proof_unavailable' | 'channel_proof_mismatch' | 'session_required'; message: string };
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -42,9 +44,9 @@ export function proveChannel(req: ChannelProofRequest): ChannelProofResult {
     return { ok: false, status: 403, error: 'channel_proof_unavailable', message: `there is no way yet to prove you own a ${req.channel} identity; ask an admin to link it` };
   }
   if (!req.session?.actor) {
-    return { ok: false, status: 401, error: 'session_required', message: 'sign in to link this channel' };
+    return { ok: false, status: 403, error: 'session_required', message: 'sign in to link this channel' };
   }
-  if (!same(req.session.actor, req.subject)) {
+  if (!same(req.session.actor, req.subject) || !same(req.session.actor, req.externalId)) {
     return { ok: false, status: 403, error: 'channel_proof_mismatch', message: 'a channel can be linked only to the signed-in person' };
   }
   return { ok: true, flow };

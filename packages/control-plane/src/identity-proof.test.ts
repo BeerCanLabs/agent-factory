@@ -16,7 +16,7 @@ describe('channel proof registry (E6-S1)', () => {
 
   for (const channel of ['discord', 'slack', 'teams', 'github', 'buzz', 'cli'] as const) {
     it(`refuses ${channel} with channel_proof_unavailable, even for the person's own principal`, () => {
-      const r = proveChannel({ channel, subject: ME, session: { actor: ME } });
+      const r = proveChannel({ channel, subject: ME, externalId: ME, session: { actor: ME } });
       assert.equal(r.ok, false);
       if (!r.ok) {
         assert.equal(r.status, 403);
@@ -26,12 +26,12 @@ describe('channel proof registry (E6-S1)', () => {
   }
 
   it('webui passes for the signed-in person own principal', () => {
-    assert.deepEqual(proveChannel({ channel: 'webui', subject: ME, session: { actor: ME } }), { ok: true, flow: 'session' });
-    assert.equal(proveChannel({ channel: 'webui', subject: ME, session: { actor: 'USER:Alice@Example.com' } }).ok, true);
+    assert.deepEqual(proveChannel({ channel: 'webui', subject: ME, externalId: ME, session: { actor: ME } }), { ok: true, flow: 'session' });
+    assert.equal(proveChannel({ channel: 'webui', subject: ME, externalId: ME, session: { actor: 'USER:Alice@Example.com' } }).ok, true);
   });
 
   it('webui refuses a proof for another person principal', () => {
-    const r = proveChannel({ channel: 'webui', subject: 'user:bob@example.com', session: { actor: ME } });
+    const r = proveChannel({ channel: 'webui', subject: 'user:bob@example.com', externalId: 'user:bob@example.com', session: { actor: ME } });
     assert.equal(r.ok, false);
     if (!r.ok) {
       assert.equal(r.status, 403);
@@ -39,9 +39,15 @@ describe('channel proof registry (E6-S1)', () => {
     }
   });
 
-  it('webui without a session is refused', () => {
-    const r = proveChannel({ channel: 'webui', subject: ME });
+  it('webui refuses an externalId that is not the signed-in principal', () => {
+    const r = proveChannel({ channel: 'webui', subject: ME, externalId: 'user:bob@example.com', session: { actor: ME } });
     assert.equal(r.ok, false);
-    if (!r.ok) assert.equal(r.status, 401);
+    if (!r.ok) assert.equal(r.error, 'channel_proof_mismatch');
+  });
+
+  it('webui without a session is refused', () => {
+    const r = proveChannel({ channel: 'webui', subject: ME, externalId: ME });
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.equal(r.status, 403);
   });
 });

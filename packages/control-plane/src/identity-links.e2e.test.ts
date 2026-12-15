@@ -609,7 +609,7 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
     const refusals = () => ledger.events.filter((e) => e.action === 'IDENTITY_LINK_REFUSED');
 
     for (const channel of ['discord', 'slack', 'teams', 'github', 'buzz', 'cli'] as const) {
-      it(`refuses ${channel} for a signed-in non-admin and ledgers it without the id`, () => {
+      it(`refuses ${channel} for a signed-in person and ledgers it without the id`, () => {
         const before = refusals().length;
         const r = proveSelfServiceChannel(state, { channel, externalId: DISCORD_ID, subject: ME, session: { actor: ME } });
         assert.equal(r.ok, false);
@@ -629,6 +629,32 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       const r = proveSelfServiceChannel(state, { channel: 'webui', externalId: ME, subject: ME, session: { actor: ME } });
       assert.equal(r.ok, true);
       assert.equal(refusals().length, before);
+    });
+
+    it('refuses webui when externalId is another person, with subject as self, and ledgers it', () => {
+      const before = refusals().length;
+      const r = proveSelfServiceChannel(state, { channel: 'webui', externalId: 'user:bob@example.com', subject: ME, session: { actor: ME } });
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.equal(r.status, 403);
+      assert.equal(refusals().length, before + 1);
+    });
+
+    it('refuses webui with no session as 403 and ledgers it', () => {
+      const before = refusals().length;
+      const r = proveSelfServiceChannel(state, { channel: 'webui', externalId: ME, subject: ME });
+      assert.equal(r.ok, false);
+      if (!r.ok) {
+        assert.equal(r.status, 403);
+        assert.equal(r.body.error, 'session_required');
+      }
+      assert.equal(refusals().length, before + 1);
+    });
+
+    it('still refuses with 403 when the ledger write fails', () => {
+      const broken = { ...state, ledger: { append: () => { throw new Error('down'); } } } as unknown as FactoryState;
+      const r = proveSelfServiceChannel(broken, { channel: 'discord', externalId: DISCORD_ID, subject: ME, session: { actor: ME } });
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.equal(r.status, 403);
     });
 
     it('refuses webui for another principal and ledgers it', () => {

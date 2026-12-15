@@ -273,7 +273,7 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
 
 /**
  * E6-S1: the gate every self-service link goes through. A channel without a proof flow, or a proof for someone else's
- * principal, is refused and ledgered (IDENTITY_LINK_REFUSED, a hash only: never the external id).
+ * principal, is refused and ledgered. No route calls it yet: E6-S2 wires it in and passes externalId through (IDENTITY_LINK_REFUSED, a hash only: never the external id).
  */
 export function proveSelfServiceChannel(
   state: FactoryState,
@@ -281,7 +281,8 @@ export function proveSelfServiceChannel(
 ): { ok: true } | { ok: false; status: number; body: Record<string, unknown> } {
   const result = proveChannel(req);
   if (result.ok) return { ok: true };
-  if (result.status === 403) {
+  // Every refusal is ledgered. If the ledger cannot be written the refusal still stands (fail closed).
+  try {
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: 'factory',
@@ -290,6 +291,8 @@ export function proveSelfServiceChannel(
       actor: req.session?.actor ?? req.subject,
       payloadSha256: payloadHash({ provider: req.channel, id: req.externalId, actor: req.subject, reason: result.error }),
     });
+  } catch {
+    // The 403 below is the answer either way.
   }
   return { ok: false, status: result.status, body: { error: result.error, message: result.message } };
 }
