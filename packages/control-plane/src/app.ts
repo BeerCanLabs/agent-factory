@@ -424,6 +424,8 @@ export type FactoryState = {
   gatekeeperEgressHeldSecrets?: Set<string>;
   /** E4-S3: reserved prefix of runtime-added system secrets; a secret under it is held. */
   runtimeSecretPrefix?: string;
+  /** E4-S4: ids of the systems in the catalog; an agent's `<SYSTEM>_BASE_URL` is emitted for those only. */
+  systemCatalogIds?: () => ReadonlySet<string>;
   /** Write-once copy of the ledger; `verify` checks the local chain against it. */
   ledgerSink?: CheckpointSink;
   /** In-memory mailboxes for running tasks to receive follow-up messages while warm. */

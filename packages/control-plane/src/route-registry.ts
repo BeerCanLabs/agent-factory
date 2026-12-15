@@ -1518,6 +1518,11 @@ const SystemProposalBodySchema: JsonSchemaObject = jsonSchema.object({
   }),
 }, { required: ['id'] });
 
+const SystemFromTemplateBodySchema: JsonSchemaObject = jsonSchema.object({
+  template: jsonSchema.string({ description: 'Template id from the system template library' }),
+  value: jsonSchema.string({ description: "The template's one credential. Write-only: stored under the reserved runtime prefix, never returned or ledgered" }),
+}, { required: ['template', 'value'] });
+
 const SystemDecisionBodySchema: JsonSchemaObject = jsonSchema.object({
   version: jsonSchema.integer({ description: 'Proposal version being decided' }),
   reason: jsonSchema.string({ description: 'Administrative decision notes' }),
@@ -6329,6 +6334,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "propose_system",
     privilege: "systems.propose",
     requestBodySchema: SystemProposalBodySchema,
+    responseSchema: SystemRecordResponseSchema,
+    statusCodes: [201],
+  },
+  {
+    operationId: "add_system_from_template",
+    method: "POST",
+    pattern: "/api/v1/systems/from-template",
+    summary: "Add a system from a template with its one credential (write-only)",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.decide",
+    requestBodySchema: SystemFromTemplateBodySchema,
     responseSchema: SystemRecordResponseSchema,
     statusCodes: [201],
   },
