@@ -136,3 +136,7 @@ it('a name-only edit of a legacy cloudflare: link keeps the stored actor so its 
   const changed = buildLinkPayload({ actor: 'user:b@example.com', storedActor: stored, name: '', agentRoles, initialAgentRoles: agentRoles });
   assert.deepEqual((changed as { agentRoles?: unknown }).agentRoles, agentRoles);
 });
+
+it('E1-S2: Identities view renders no text or attribute containing submind in any case', () => {
+  assert.doesNotMatch(renderToStaticMarkup(<IdentitiesView initialLinks={[]} />), /submind/i);
+});

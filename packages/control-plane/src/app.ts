@@ -2285,7 +2285,7 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     spendLimitMonthlyUsd: isBuiltin ? null : Number((pol?.budgetUsd?.perMonth ?? 0).toFixed(2)),
     budgetUsd: isBuiltin ? undefined : pol?.budgetUsd,
     lastRunId: activeR?.runId,
-    domain: (a as any).domain || (isBuiltin ? 'Platform Infrastructure' : 'Submind Autonomous Operations'),
+    domain: (a as any).domain || (isBuiltin ? 'Platform Infrastructure' : 'Autonomous Operations'),
     mindPrefix: a.memoryPrefix ? `s3://beercanlabs-minds/${a.memoryPrefix}/` : `s3://beercanlabs-minds/${a.id}/`,
     sqliteSizeKb: (a as any).sqliteSizeKb ?? 0,
     model: pol?.currentModel !== undefined ? pol.currentModel : ((a as any).model ?? null),

@@ -66,15 +66,15 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
     a.isBuiltin || a.category === 'builtin' || a.budgetExempt
   );
 
-  // FinOps is exclusively for autonomous submind agents with budget allocations.
+  // FinOps is exclusively for autonomous agents with budget allocations.
   // Built-in actors are infrastructure and excluded from FinOps.
-  const submindAgents = agents.filter((a) => !isBuiltinAgent(a));
+  const budgetedAgents = agents.filter((a) => !isBuiltinAgent(a));
 
-  // Compute spend and budget totals strictly for submind autonomous agents
-  const totalDailySpend = submindAgents.reduce((sum, a) => sum + (a.currentSpendUsd || 0), 0);
-  const totalMonthlySpend = submindAgents.reduce((sum, a) => sum + (a.currentSpendMonthlyUsd || a.currentSpendUsd || 0), 0);
-  const totalDailyBudget = submindAgents.reduce((sum, a) => sum + (a.spendLimitUsd || 0), 0);
-  const totalMonthlyBudget = submindAgents.reduce((sum, a) => sum + (a.spendLimitMonthlyUsd || 0), 0);
+  // Compute spend and budget totals strictly for autonomous agents
+  const totalDailySpend = budgetedAgents.reduce((sum, a) => sum + (a.currentSpendUsd || 0), 0);
+  const totalMonthlySpend = budgetedAgents.reduce((sum, a) => sum + (a.currentSpendMonthlyUsd || a.currentSpendUsd || 0), 0);
+  const totalDailyBudget = budgetedAgents.reduce((sum, a) => sum + (a.spendLimitUsd || 0), 0);
+  const totalMonthlyBudget = budgetedAgents.reduce((sum, a) => sum + (a.spendLimitMonthlyUsd || 0), 0);
 
   const activeSpend = viewPeriod === 'monthly' ? totalMonthlySpend : totalDailySpend;
   const activeBudget = viewPeriod === 'monthly' ? totalMonthlyBudget : totalDailyBudget;
@@ -176,7 +176,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Automated Circuit Breakers</span>
           <div className="text-lg font-bold text-slate-900 dark:text-white">Active (Multi-Window)</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            When a submind agent reaches 100% of its spend ceiling, gatekeeper-egress returns 402 Payment Required 
+            When an agent reaches 100% of its spend ceiling, gatekeeper-egress returns 402 Payment Required 
             and freezes execution. Built-in platform actors are exempt.
           </p>
         </div>
@@ -187,7 +187,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span>Submind Spend Attribution & Budget Allocation</span>
+            <span>Agent Spend Attribution & Budget Allocation</span>
           </h3>
           <span className="text-xs text-slate-500 dark:text-slate-400">
             {viewPeriod === 'monthly' ? 'Monthly Allocation Window' : 'Daily Rolling Window'}
@@ -208,7 +208,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
-              {submindAgents.map((agent) => {
+              {budgetedAgents.map((agent) => {
                 const currentSpend = viewPeriod === 'monthly'
                   ? (agent.currentSpendMonthlyUsd ?? agent.currentSpendUsd ?? 0)
                   : (agent.currentSpendUsd ?? 0);
@@ -231,7 +231,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                       <div className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">{agent.id}</div>
                     </td>
                     <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
-                      {agent.domain || 'Submind Autonomous Operations'}
+                      {agent.domain || 'Autonomous Agent Operations'}
                     </td>
                     <td className="py-3 px-4">
                       {(() => {
