@@ -124,19 +124,48 @@ const ROLE_BADGE: Record<FactoryRole, string> = {
 };
 
 import { ACTOR_RE } from '../components/OwnersEditor.js';
+import { displayPrincipal, normalizePrincipalInput, PRINCIPAL_HELP, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
 
 // In lockstep with Bouncer & Control Plane validation rules (§6.12, packages/bouncer/src/identity.ts)
 const EXTERNAL_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
 const PRINCIPAL_ACTOR_REGEX = ACTOR_RE;
 
-function validateActor(actor: string): string | null {
-  const trimmed = actor.trim().toLowerCase();
+export function validateActor(actor: string): string | null {
+  const trimmed = normalizePrincipalInput(actor);
   if (!trimmed) return 'Principal Actor is required.';
   if (trimmed.length > 256) return 'Principal Actor must be 256 characters or less.';
   if (!PRINCIPAL_ACTOR_REGEX.test(trimmed)) {
-    return 'Principal Actor must be in format user:id, group:id, domain:name, cloudflare:email@example.com, oidc:subject, or token:name.';
+    return 'Principal Actor must be in format user:email@example.com (or just the e-mail), service:name, agent:name, or token:name.';
   }
   return null;
+}
+
+/** The actor a save sends: the typed principal in canonical `user:<email>` form, or the message to show. Used by handleSaveLink. */
+export function actorForSave(typed: string, storedActor?: string): { actor: string } | { error: string } {
+  // An untouched actor field keeps the stored string (a legacy cloudflare:/oidc: link stays as it is).
+  if (storedActor && typed === displayPrincipal(storedActor)) return { actor: storedActor };
+  const error = validateActor(typed);
+  return error ? { error } : { actor: normalizePrincipalInput(typed) };
+}
+
+/** Outgoing payload for an identity link save. An edit always sends agentRoles (the store keeps them only when the
+ *  actor string is unchanged, so a legacy link must never lose them); a new link sends them when set. */
+export function buildLinkPayload(input: {
+  actor: string;
+  storedActor?: string;
+  name: string;
+  roles?: FactoryRole[];
+  agentRoles: AgentRoleMap;
+  initialAgentRoles: AgentRoleMap;
+}) {
+  const isEdit = input.storedActor !== undefined;
+  const send = isEdit || !sameRoles(input.agentRoles, input.initialAgentRoles);
+  return {
+    actor: input.actor,
+    ...(input.name ? { name: input.name } : {}),
+    roles: input.roles,
+    ...(send ? { agentRoles: canonicalAgentRoles(input.agentRoles) } : {}),
+  };
 }
 
 export interface IdentitiesViewProps {
@@ -166,6 +195,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
   const [modalRoles, setModalRoles] = useState<FactoryRole[]>([]);
   // E12: what each agent will do for this person. `initial` is what the link held when the dialog opened.
   const [modalAgentRoles, setModalAgentRoles] = useState<AgentRoleMap>({});
+  const [modalStoredActor, setModalStoredActor] = useState<string | undefined>(undefined);
   const [modalAgentRolesInitial, setModalAgentRolesInitial] = useState<AgentRoleMap>({});
   const [modalSubmitting, setModalSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -212,9 +242,10 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
     setIsEditing(false);
     setModalProvider('discord');
     setModalId('');
-    // Pre-fill with current Cloudflare actor if user has email
-    const defaultActor = user?.email ? `cloudflare:${user.email.toLowerCase()}` : '';
+    // Pre-fill with the signed-in person's canonical principal if they have an email
+    const defaultActor = user?.email ? normalizePrincipalInput(user.email) : '';
     setModalActor(defaultActor);
+    setModalStoredActor(undefined);
     setModalName(user?.name && user.name !== user.email ? user.name : '');
     // Principle of least privilege: default to empty roles
     setModalRoles([]);
@@ -228,7 +259,8 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
     setIsEditing(true);
     setModalProvider(link.provider);
     setModalId(link.id);
-    setModalActor(link.actor);
+    setModalActor(displayPrincipal(link.actor));
+    setModalStoredActor(link.actor);
     setModalName(link.name ?? '');
     setModalRoles(link.roles ? [...link.roles] : []);
     setModalAgentRoles(canonicalAgentRoles(link.agentRoles));
@@ -240,7 +272,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
   const handleSaveLink = async () => {
     setModalError(null);
     const trimmedId = modalId.trim();
-    const trimmedActor = modalActor.trim().toLowerCase();
     const trimmedName = modalName.trim();
 
     if (!trimmedId) {
@@ -259,9 +290,9 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
       setModalError('External ID must only contain letters, digits, dot, dash, or underscore (1-128 chars).');
       return;
     }
-    const actorErr = validateActor(modalActor);
-    if (actorErr) {
-      setModalError(actorErr);
+    const actorResult = actorForSave(modalActor, modalStoredActor);
+    if ('error' in actorResult) {
+      setModalError(actorResult.error);
       return;
     }
 
@@ -272,13 +303,14 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
 
     try {
       setModalSubmitting(true);
-      await factoryApi.setIdentityLink(modalProvider, linkId, {
-        actor: trimmedActor,
-        ...(trimmedName ? { name: trimmedName } : {}),
+      await factoryApi.setIdentityLink(modalProvider, linkId, buildLinkPayload({
+        actor: actorResult.actor,
+        storedActor: modalStoredActor,
+        name: trimmedName,
         roles: canonicalRoles,
-        // Sent only when changed: left out, the factory keeps what the person holds, so an edit of a name cannot touch them.
-        ...(sameRoles(modalAgentRoles, modalAgentRolesInitial) ? {} : { agentRoles: canonicalAgentRoles(modalAgentRoles) }),
-      });
+        agentRoles: modalAgentRoles,
+        initialAgentRoles: modalAgentRolesInitial,
+      }));
       setIsModalOpen(false);
       await loadData();
     } catch (err: any) {
@@ -317,7 +349,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
       const q = searchQuery.toLowerCase().trim();
       return (
         link.id.toLowerCase().includes(q) ||
-        link.actor.toLowerCase().includes(q) ||
+        (link.actor.toLowerCase().includes(q) || displayPrincipal(link.actor).includes(q)) ||
         (link.name && link.name.toLowerCase().includes(q)) ||
         link.provider.toLowerCase().includes(q) ||
         (link.roles && link.roles.some((r) => r.toLowerCase().includes(q)))
@@ -349,7 +381,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
             <div>
               <h1 className="text-xl font-bold text-slate-900 dark:text-white">Identities & Access</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Bouncer perimeter gate — map external IDs to Cloudflare principals with authorized roles.
+                Bouncer perimeter gate — map external IDs to people with authorized roles.
               </p>
             </div>
           </div>
@@ -496,7 +528,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
               </p>
               <p className="text-slate-500 text-[11px] mt-0.5">
                 {links.length === 0
-                  ? 'Map a Discord, Slack, Teams, WebUI, or CLI ID to your Cloudflare identity to enable interaction.'
+                  ? 'Map a Discord, Slack, Teams, WebUI, or CLI ID to your own identity to enable interaction.'
                   : 'Try adjusting your search query or provider filter.'}
               </p>
             </div>
@@ -518,7 +550,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
                   <th className="py-3 px-4">Channel / Surface</th>
                   <th className="py-3 px-4">External Identifier</th>
                   <th className="py-3 px-4">Display Name</th>
-                  <th className="py-3 px-4">Cloudflare Principal</th>
+                  <th className="py-3 px-4">Principal</th>
                   <th className="py-3 px-4">Authorized Roles</th>
                   <th className="py-3 px-4">Agent Access</th>
                   <th className="py-3 px-4">Audit Record</th>
@@ -574,7 +606,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
 
                       {/* Principal Actor */}
                       <td className="py-3 px-4 font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                        {link.actor}
+                        {displayPrincipal(link.actor)}
                       </td>
 
                       {/* Authorized Roles */}
@@ -594,7 +626,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
                           ) : (
                             <span
                               className="inline-flex items-center space-x-1 px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400 border border-slate-700"
-                              title="No explicit roles assigned to this link. If the Cloudflare email is in FACTORY_ADMIN_EMAILS, admin access is resolved at runtime."
+                              title="No explicit roles assigned to this link. If the person's email is in FACTORY_ADMIN_EMAILS, admin access is resolved at runtime."
                             >
                               <span>No explicit roles</span>
                             </span>
@@ -621,7 +653,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
 
                       {/* Linked By & Date */}
                       <td className="py-3 px-4 text-slate-500 text-[11px] whitespace-nowrap">
-                        <div className="font-mono text-[10px] text-slate-400">{link.linkedBy}</div>
+                        <div className="font-mono text-[10px] text-slate-400">{displayPrincipal(link.linkedBy)}</div>
                         <div className="text-[10px]">
                           {new Date(link.linkedAt).toLocaleDateString(undefined, {
                             month: 'short',
@@ -739,20 +771,18 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
             {/* Principal Actor */}
             <div>
               <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                Cloudflare Principal Actor
+                Principal Actor
               </label>
               <input
                 type="text"
-                placeholder="e.g. cloudflare:alice@example.com"
+                placeholder={PRINCIPAL_PLACEHOLDER}
                 value={modalActor}
                 onChange={(e) => setModalActor(e.target.value)}
                 disabled={modalSubmitting}
                 className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
               />
               <p className="text-[11px] text-slate-500 mt-1">
-                Format: <code className="text-emerald-400">cloudflare:email@example.com</code>,{' '}
-                <code className="text-emerald-400">oidc:subject</code>, or{' '}
-                <code className="text-emerald-400">token:name</code> (max 256 characters).
+                {PRINCIPAL_HELP}
               </p>
             </div>
 
@@ -899,7 +929,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
                 {unlinkTarget.provider}:{unlinkTarget.id}
               </strong>
               {unlinkTarget.name ? ` (${unlinkTarget.name})` : ''} linked to{' '}
-              <code className="text-emerald-400 font-mono">{unlinkTarget.actor}</code>?
+              <code className="text-emerald-400 font-mono">{displayPrincipal(unlinkTarget.actor)}</code>?
             </p>
             <p className="text-slate-400 text-[11px]">
               This external caller will be immediately refused by the Bouncer perimeter gate for all agent

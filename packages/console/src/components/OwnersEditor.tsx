@@ -3,14 +3,46 @@ import { AlertTriangle, CheckCircle, UserPlus, Users, X } from 'lucide-react';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
+import { canonicalPrincipal, displayPrincipal, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
 
 const MAX_OWNERS = 10;
 
-/** Canonical principal actor regex supporting canonical user:<id>, group:<id>, domain:<domain> and legacy formats. */
-export const ACTOR_RE = /^(user|group|domain|cloudflare|oidc|token|service|cloudflare-service):\S+$/i;
+/** Canonical principal actor regex supporting canonical user:<id>, agent:<id>, token, service and legacy formats (the forms the factory's identity parser accepts). */
+export const ACTOR_RE = /^(user|cloudflare|oidc|token|service|cloudflare-service|agent):\S+$/i;
+
+/** Stored owners (legacy cloudflare:/oidc: spellings included) as shown and edited: canonical `user:<email>`, unique, sorted. */
+export const ownersFromStored = (stored: readonly string[]): string[] => [...new Set(stored.map((o) => displayPrincipal(o)))].sort();
+
+/** What a save sends: the owners in canonical form. The factory resolves both spellings, so this only normalises. */
+export const ownersForSave = (owners: readonly string[]): string[] => ownersFromStored(owners);
+
+/** The owner rows. Every owner goes through displayPrincipal; nothing stored is rendered raw. */
+export const OwnersList: React.FC<{ owners: readonly string[]; canEdit: boolean; busy?: boolean; onRemove?: (o: string) => void }> = ({ owners, canEdit, busy, onRemove }) => (
+  <>
+    {owners.length === 0 && <p className="text-xs text-slate-500">No owners.</p>}
+    {owners.map((stored) => {
+      const o = displayPrincipal(stored);
+      return (
+        <div key={stored} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80 text-xs">
+          <span className="font-mono text-slate-800 dark:text-slate-200">{o}</span>
+          {canEdit && (
+            <button
+              onClick={() => onRemove?.(stored)}
+              disabled={busy}
+              aria-label={`Remove ${o}`}
+              className="text-slate-400 hover:text-rose-500 disabled:opacity-50"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      );
+    })}
+  </>
+);
 
 /**
- * TSK-103: an agent's owners, as principal actors (`cloudflare:alice@example.com`). An owner is the person the agent
+ * TSK-103: an agent's owners, as principal actors (`user:alice@example.com`). An owner is the person the agent
  * treats as its owner: the factory puts `isOwner` on their caller badge, which is what lets the cartridge answer them
  * (RBAC fails closed for anyone else). An admin sets them; each change is a new, ledgered configuration version.
  */
@@ -23,7 +55,8 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = (list: string[]) => {
+  const load = (stored: string[]) => {
+    const list = ownersFromStored(stored);
     setSaved(list);
     setOwners(list);
   };
@@ -36,13 +69,13 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   }, [agent.id]);
 
   // The actor the factory knows this signed-in person by (from /api/auth/me), for the "add me" shortcut.
-  const myActor = user.actor?.toLowerCase() ?? '';
+  const myActor = canonicalPrincipal(user.actor);
 
   const add = (raw: string) => {
-    const actor = raw.trim().toLowerCase();
+    const actor = canonicalPrincipal(raw);
     if (!actor) return;
     if (!ACTOR_RE.test(actor)) {
-      setError('An owner is a principal actor such as user:alice@example.com, user:alice, group:ops, cloudflare:alice@example.com, oidc:... or token:...');
+      setError('An owner is a principal actor such as user:alice@example.com (a bare e-mail works too), service:ci or token:...');
       return;
     }
     if (owners.length >= MAX_OWNERS) {
@@ -60,7 +93,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
     setBusy(true);
     setError(null);
     try {
-      load(await factoryApi.setOwners(agent.id, owners, `console: owners of ${agent.id} set by ${user.email || 'admin'}`));
+      load(await factoryApi.setOwners(agent.id, ownersForSave(owners), `console: owners of ${agent.id} set by ${user.email || 'admin'}`));
       setSavedAt(new Date().toLocaleTimeString());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -87,22 +120,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
 
       <div className={card}>
         <h4 className="text-sm font-bold text-slate-900 dark:text-white">Owners</h4>
-        {owners.length === 0 && <p className={hint}>No owners.</p>}
-        {owners.map((o) => (
-          <div key={o} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80 text-xs">
-            <span className="font-mono text-slate-800 dark:text-slate-200">{o}</span>
-            {canEdit && (
-              <button
-                onClick={() => setOwners(owners.filter((x) => x !== o))}
-                disabled={busy}
-                aria-label={`Remove ${o}`}
-                className="text-slate-400 hover:text-rose-500 disabled:opacity-50"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        ))}
+        <OwnersList owners={owners} canEdit={canEdit} busy={busy} onRemove={(o) => setOwners(owners.filter((x) => x !== o))} />
 
         {canEdit && (
           <div className="flex flex-wrap items-center gap-2 pt-2 text-xs">
@@ -110,7 +128,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && add(draft)}
-              placeholder="user:alice@example.com or cloudflare:alice@example.com"
+              placeholder={PRINCIPAL_PLACEHOLDER}
               aria-label="Owner principal actor"
               className="flex-1 min-w-[16rem] rounded border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 font-mono"
             />
