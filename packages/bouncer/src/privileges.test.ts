@@ -71,6 +71,7 @@ const CENSUS: Record<string, Role> = {
   'agents.owners.set': 'admin',
   'identity.links.read': 'admin',
   'identity.links.set': 'admin',
+  'identity.self': 'viewer',
   'credentials.outstanding.read': 'admin',
   'credentials.platform.read': 'admin',
   'credentials.platform.set': 'admin',
@@ -159,7 +160,7 @@ const principal = (roles: Role[]): Principal => ({ actor: 'test:a', roles });
 
 describe('authorize', () => {
   it('the census has exactly the PRIVILEGES names', () => {
-    assert.equal(PRIVILEGES.length, 112);
+    assert.equal(PRIVILEGES.length, 113);
     assert.deepEqual([...PRIVILEGES].sort(), Object.keys(CENSUS).sort());
   });
 
@@ -276,7 +277,7 @@ describe('approver scope (S4)', () => {
   const READS = new Set<Privilege>([
     'agents.read', 'agents.models.read', 'policy.read', 'config.read', 'runs.read', 'ledger.read', 'models.read', 'metrics.read',
     'triage.read', 'spend.read', 'approvals.read', 'skills.read', 'systems.read', 'systems.propose', 'connections.read',
-    'credentials.provider.read', 'events.subscribe', 'schedules.read', 'mcp.use', 'content.submit', 'subscriptions.own',
+    'credentials.provider.read', 'events.subscribe', 'schedules.read', 'mcp.use', 'content.submit', 'subscriptions.own', 'identity.self',
   ]);
 
   it('admits content', () => {

@@ -273,7 +273,7 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
 
 /**
  * E6-S1: the gate every self-service link goes through. A channel without a proof flow, or a proof for someone else's
- * principal, is refused and ledgered. No route calls it yet: E6-S2 wires it in and passes externalId through (IDENTITY_LINK_REFUSED, a hash only: never the external id).
+ * principal, is refused and ledgered (IDENTITY_LINK_REFUSED, a hash only: never the external id). POST /api/v1/me/identities (E6-S2) calls it.
  */
 export function proveSelfServiceChannel(
   state: FactoryState,
@@ -295,4 +295,100 @@ export function proveSelfServiceChannel(
     // The 403 below is the answer either way.
   }
   return { ok: false, status: result.status, body: { error: result.error, message: result.message } };
+}
+
+// E6-S2: self-service routes. A signed-in person lists and unlinks only the links that resolve to them.
+//
+//   GET    /api/v1/me/identities                    the caller's own links
+//   POST   /api/v1/me/identities                    `{ provider, id }`: link a channel, through the proof registry (E6-S1)
+//   DELETE /api/v1/me/identities/:provider/:id      unlink one of the caller's own links
+//
+// Ownership is decided on every request from the stored link, never from anything the caller sends. A link that
+// belongs to someone else answers 404, exactly like one that does not exist, so the route does not say which ids are
+// in use. Every refusal is ledgered with a hash only, never the external id.
+const MY_ONE = /^\/api\/v1\/me\/identities\/([^/]+)\/([^/]+)$/;
+const SELF_ID = /^[^\s/]{1,320}$/;
+
+function personOf(state: FactoryState, actor: string): string {
+  try {
+    return normalizeActorToPrincipal(actor, state.principals);
+  } catch {
+    return actor.trim().toLowerCase();
+  }
+}
+
+/** True when the link resolves to the same person as `actor`. Both sides go through the same normalisation. */
+export function linkBelongsTo(state: FactoryState, link: Pick<IdentityLink, 'actor'>, actor: string): boolean {
+  return personOf(state, link.actor) === personOf(state, actor);
+}
+
+function ledgerSelf(state: FactoryState, action: string, caller: string, detail: Record<string, unknown>): void {
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: 'factory',
+    type: 'action',
+    action,
+    actor: caller,
+    payloadSha256: payloadHash({ actor: caller, ...detail }),
+  });
+}
+
+export async function handleMyIdentities(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
+  const one = path.match(MY_ONE);
+  const collection = path === '/api/v1/me/identities';
+  if (!collection && !one) return false;
+  if (collection && req.method !== 'GET' && req.method !== 'POST') return false;
+  if (one && req.method !== 'DELETE') return false;
+  const principal = await requirePrivilege(req, res, state, 'identity.self');
+  if (!principal) return true;
+  const store = state.identityLinks;
+  if (!store) return json(res, 503, { error: 'identity_links_unavailable' }), true;
+  const caller = principal.actor;
+
+  if (collection && req.method === 'GET') {
+    const links = store.list().filter((l) => linkBelongsTo(state, l, caller));
+    json(res, 200, { identities: links.map((l) => ({ provider: l.provider, id: l.id, ...(l.name ? { name: l.name } : {}), linkedAt: l.linkedAt })) });
+    return true;
+  }
+
+  if (collection) {
+    const body = await readJson(req);
+    const provider = typeof body.provider === 'string' ? body.provider : '';
+    const id = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!isProvider(provider) || !SELF_ID.test(id)) {
+      return json(res, 400, { error: 'unknown_identity', message: `provider must be one of ${PROVIDERS.join(', ')} and id a non-empty value without spaces` }), true;
+    }
+    // The caller's own principal is the only person a link may name. The proof registry decides whether the channel can be proved.
+    const subject = personOf(state, caller);
+    const proof = proveSelfServiceChannel(state, { channel: provider, subject, externalId: id, session: { actor: caller } });
+    if (!proof.ok) return json(res, proof.status, proof.body), true;
+    const held = store.resolveLink(provider, id);
+    if (held && !linkBelongsTo(state, held, caller)) {
+      ledgerSelf(state, 'IDENTITY_LINK_REFUSED', caller, { provider, id, reason: 'already_linked' });
+      return json(res, 409, { error: 'identity_already_linked', message: 'this identity is already linked' }), true;
+    }
+    const { link, changed } = store.link(provider, id, subject, caller);
+    if (changed) ledgerSelf(state, 'IDENTITY_LINKED', caller, { provider, id, linked: subject });
+    json(res, 200, { provider: link.provider, id: link.id, linkedAt: link.linkedAt });
+    return true;
+  }
+
+  let provider = '';
+  let id = '';
+  try {
+    provider = decodeURIComponent(one![1]);
+    id = decodeURIComponent(one![2]);
+  } catch {
+    // An undecodable id matches no link: it answers 404 and is ledgered like any other miss.
+  }
+  const held = isProvider(provider) ? store.resolveLink(provider, id) : undefined;
+  if (!held || !linkBelongsTo(state, held, caller)) {
+    ledgerSelf(state, 'IDENTITY_UNLINK_DENIED', caller, { provider, id, reason: 'not_found' });
+    return json(res, 404, { error: 'not_found' }), true;
+  }
+  const removed = store.unlink(provider, id);
+  if (!removed) return json(res, 404, { error: 'not_found' }), true;
+  ledgerSelf(state, 'IDENTITY_UNLINKED', caller, { provider, id, linked: removed.actor });
+  json(res, 200, { ok: true });
+  return true;
 }
