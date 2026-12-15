@@ -137,7 +137,9 @@ A failed test sign-in is named by one of five causes (`packages/control-plane/sr
 (setup) or `lastTest` on `GET /api/v1/setup/idp/test` (admin) with `cause`, a plain `message` and, for an egress refusal,
 the refused `host`: `provider_host_refused`, `consent_needed`, `token_exchange_failed`, `email_unverified`,
 `email_outside_allowed_domains`. The setup page and the Sign-in providers view show them. The ledger gets only the cause
-code (`SETUP_TEST_FAILED:<provider>:<cause>`); no token, code or secret is stored or echoed. The unauthenticated, non-test sign-in start also returns `cause`, `host` and `message` in its 502 body when provider discovery is refused by the gatekeeper-egress.
+code (`SETUP_TEST_FAILED:<provider>:<cause>` for first-run setup, `IDP_TEST_FAILED:<provider>:<cause>` for an admin's provider test); no token, code or secret is stored or echoed.
+
+The unauthenticated, non-test sign-in start also returns `cause`, `host` and `message` in its 502 body when provider discovery is refused by the gatekeeper-egress.
 
 ### 5. After lock: provider management is admin-only
 
