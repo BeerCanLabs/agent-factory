@@ -1516,7 +1516,7 @@ Auditor (`ledger`) and Keymaster (`keymaster`, `secrets-bind`) already have pack
 | Member | `control-plane/src` | `gatekeeper/src` (the egress is in `egress/`, the ingress in `ingress/`; the packages were `gatekeeper-egress` and `gatekeeper-ingress` until TSK-188 and TSK-189) |
 | :--- | :--- | :--- |
 | Property Manager | `runs.ts`, `runtime.ts`, `runtime-docker.ts`, `runtime-ecs.ts`, `callbacks.ts`, `queues.ts`; `aws/*` and `gcp/*` (image build, IAM and task or job registration for a deployed agent; `aws/codebuild.ts` is also Registrar's, see `split`); the wake and run routes in `app.ts` | |
-| Bouncer | `identity-links.ts` (the /api/v1/identity-links handler; the store is in `packages/bouncer`, GAP-136); the approvals and holds routes in `app.ts` (the egress calls its contract and enforces the answer; that is the Gatekeeper's code) | |
+| Bouncer | `identity-links.ts`, `identity-proof.ts` (the /api/v1/identity-links handler; the store is in `packages/bouncer`, GAP-136); the approvals and holds routes in `app.ts` (the egress calls its contract and enforces the answer; that is the Gatekeeper's code) | |
 | Timekeeper | `schedules.ts` (the `/api/v1/schedules` handler; the rule, store and clock are in `packages/timekeeper`) | |
 | Registrar | `catalog.ts`, `config-store.ts`, `skills.ts`, `skill-checks.ts`, `source.ts`, `systems.ts`; the registry and deploy routes in `app.ts` | |
 | Keymaster | `connections.ts`, `credentials.ts` | (none: `signin-links.ts` moved to `packages/keymaster`, TSK-191) |
