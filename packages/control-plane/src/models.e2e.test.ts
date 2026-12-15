@@ -16,6 +16,7 @@ import { IdentityLinkStore } from './identity-links.js';
 import { SystemsStore } from '@beercanlabs/factory-registrar';
 import { seedBuiltinAiProviders } from './ai-providers.js';
 import { relinkVendorModels } from './app.js';
+import { readModelProbe } from './model-probe-state.js';
 
 const ADMIN = 'admin-model-token';
 const VIEWER = 'viewer-model-token';
@@ -892,6 +893,44 @@ describe('Model Selection & Persistent Failback E2E (TSK-165, TSK-166, GAP-126)'
     assert.equal(last.model, 'claude-haiku-4-5');
     assert.equal(last.status, 200);
 
+    state.gatekeeperEgressUrl = undefined;
+    state.gatekeeperEgressToken = undefined;
+    await new Promise<void>((r) => egress.close(() => r()));
+  });
+
+  it('E5-S3: probe results are recorded (503, 403 writes nothing, success)', async () => {
+    const before403 = readModelProbe(state.policies, 'claude-haiku-4-5');
+    const viewer = await call(port, '/api/v1/models/probe', 'POST', VIEWER, { model: 'claude-haiku-4-5', kind: 'json' });
+    assert.equal(viewer.status, 403);
+    assert.deepEqual(readModelProbe(state.policies, 'claude-haiku-4-5'), before403);
+
+    state.gatekeeperEgressUrl = undefined;
+    state.gatekeeperEgressToken = undefined;
+    const unconfigured = await call(port, '/api/v1/models/probe', 'POST', ADMIN, { model: 'claude-haiku-4-5', kind: 'json' });
+    assert.equal(unconfigured.status, 503);
+    const failed = readModelProbe(state.policies, 'claude-haiku-4-5');
+    assert.equal(failed?.ok, false);
+    assert.equal(failed?.code, 503);
+
+    const egress = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, model: 'claude-haiku-4-5', kind: 'json', content: 'model output text' }));
+      });
+    });
+    await new Promise<void>((r) => egress.listen(0, '127.0.0.1', r));
+    const addr = egress.address();
+    if (!addr || typeof addr === 'string') throw new Error('no port');
+    state.gatekeeperEgressUrl = `http://127.0.0.1:${addr.port}`;
+    state.gatekeeperEgressToken = 'egress-probe-token';
+    const ok = await call(port, '/api/v1/models/probe', 'POST', ADMIN, { model: 'claude-haiku-4-5', kind: 'json' });
+    assert.equal(ok.status, 200);
+    const rec = readModelProbe(state.policies, 'claude-haiku-4-5');
+    assert.equal(rec?.ok, true);
+    assert.equal(rec?.code, 200);
+    assert.ok(rec && !Number.isNaN(Date.parse(rec.at)));
+    assert.ok(!JSON.stringify(rec).includes('model output text'));
     state.gatekeeperEgressUrl = undefined;
     state.gatekeeperEgressToken = undefined;
     await new Promise<void>((r) => egress.close(() => r()));

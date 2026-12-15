@@ -7,6 +7,7 @@ import { Requirements } from './Requirements.js';
 import { errorText, key, retireConfirmed, retireEffect, retireImpact, shortSha, sourceLinks } from './skills-model.js';
 import { adoptionApplyText, applyOf } from './agent-skills-model.js';
 import { btnDanger, btnPrimary, btnQuiet, input, label } from './ui.js';
+import { displayPrincipal } from '../../api/principal.js';
 
 export type Decision = { kind: 'approve' | 'reject'; skill: SkillSummary; version: SkillVersion };
 
@@ -467,7 +468,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
         <div className="text-slate-500">
           agent {agent}
           {/* Who asked is shown when deciding a request. For an upgrade or a removal the person asking now is you, not whoever asked for the adoption. */}
-          {(kind === 'approve' || kind === 'reject') && adopter.requestedBy ? ` · asked by ${adopter.requestedBy}` : ''}
+          {(kind === 'approve' || kind === 'reject') && adopter.requestedBy ? ` · asked by ${displayPrincipal(adopter.requestedBy)}` : ''}
         </div>
       </div>
       {kind === 'approve' && (
