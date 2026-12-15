@@ -28,6 +28,7 @@ import {
 } from '@beercanlabs/factory-bouncer';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
 import { effectiveRoles } from './agent-settings.js';
+import { proveChannel, type ChannelProofRequest } from './identity-proof.js';
 
 export {
   IdentityLinkStore,
@@ -268,4 +269,27 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   if (changed) ledger('IDENTITY_LINKED', actor, { name: link.name, roles: link.roles, agentRoles: link.agentRoles });
   json(res, 200, link);
   return true;
+}
+
+/**
+ * E6-S1: the gate every self-service link goes through. A channel without a proof flow, or a proof for someone else's
+ * principal, is refused and ledgered (IDENTITY_LINK_REFUSED, a hash only: never the external id).
+ */
+export function proveSelfServiceChannel(
+  state: FactoryState,
+  req: ChannelProofRequest & { externalId: string },
+): { ok: true } | { ok: false; status: number; body: Record<string, unknown> } {
+  const result = proveChannel(req);
+  if (result.ok) return { ok: true };
+  if (result.status === 403) {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: 'factory',
+      type: 'action',
+      action: 'IDENTITY_LINK_REFUSED',
+      actor: req.session?.actor ?? req.subject,
+      payloadSha256: payloadHash({ provider: req.channel, id: req.externalId, actor: req.subject, reason: result.error }),
+    });
+  }
+  return { ok: false, status: result.status, body: { error: result.error, message: result.message } };
 }
