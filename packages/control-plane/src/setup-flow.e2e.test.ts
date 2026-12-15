@@ -360,7 +360,7 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.equal(changed.status, 409, JSON.stringify(changed.body));
     assert.equal(changed.body.error, 'test_required');
 
-    const stage = () => admin('POST', '/api/v1/setup/idp/test', { provider: { id: 'oidc', clientId: 'next-client', issuer: ISSUER }, clientSecret: 'next-secret', returnOrigin: 'https://console.test' }); // secret-scan:allow fixture
+    const stage = () => admin('POST', '/api/v1/setup/idp/test', { provider: { id: 'oidc', clientId: 'next-client', issuer: ISSUER, allowedDomains: ['example.com'] }, clientSecret: 'next-secret', returnOrigin: 'https://console.test' }); // secret-scan:allow fixture
     const s1 = await stage();
     assert.equal(s1.status, 200, JSON.stringify(s1.body));
     assert.equal(s1.body.testerEmail, 'owner@example.com');
@@ -369,11 +369,15 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.ok(!JSON.stringify(s1.body).includes('next-secret')); // secret-scan:allow fixture
     assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'setup-client', 'nothing live changes before the test');
 
-    const wrong = await followTestLink(port, String(s1.body.startUrl), { email: 'someone@example.com', email_verified: true }, 'next-client');
+    const wrong = await followTestLink(port, String(s1.body.startUrl), { email: 'person@example.org', email_verified: true }, 'next-client');
     assert.equal(wrong.headers.get('location'), 'https://console.test/?view=sign-in');
     assert.equal(wrong.headers.get('set-cookie'), null);
     const after = (await admin('GET', '/api/v1/setup/idp/test')).body;
-    assert.equal((after.lastTest as Record<string, unknown>).outcome, 'mismatch');
+    // #1185 (b): an email outside the new provider's allowed domains changes nothing, and the result says why.
+    assert.equal((after.lastTest as Record<string, unknown>).outcome, 'failed');
+    assert.equal((after.lastTest as Record<string, unknown>).cause, 'email_outside_allowed_domains');
+    assert.match(String((after.lastTest as Record<string, unknown>).message), /allowed domains/);
+    assert.ok(state.ledger.query().some((e) => e.action === 'IDP_TEST_FAILED:oidc:email_outside_allowed_domains'));
     assert.equal((after.pending as Record<string, unknown>).testerEmail, 'owner@example.com');
     assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'setup-client');
 
@@ -397,7 +401,7 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.equal(state.idpConfig!.get().providers[0]!.clientSecretRef, 'IDP_OIDC_CLIENT_SECRET_NEXT'); // secret-scan:allow fixture
   });
 
-  it('#944: refuses a provider list no active admin can sign in with, and a test the admin could not pass', async () => {
+  it('#944: refuses a provider list no active admin can sign in with, and starts a test whose provider does not accept the admin\'s own domain (#1185)', async () => {
     const { state, port, session } = await lockedFactory();
     const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
     const oidc = state.idpConfig!.get().providers[0]!;
@@ -409,8 +413,41 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.equal(state.idpConfig!.get().providers.length, 2);
     assert.equal((await admin('PUT', '/api/v1/setup/idp', { providers: [oidc] })).status, 200, 'removing a provider nobody needs is fine');
     const outside = await admin('POST', '/api/v1/setup/idp/test', { provider: entra, clientSecret: 'x' }); // secret-scan:allow fixture
-    assert.equal(outside.status, 400, 'the admin\'s own domain must be allowed, or they could never pass the test');
+    assert.equal(outside.status, 200, JSON.stringify(outside.body)); // #1185: the admin's own domain no longer has to be allowed; whoever completes the test does
     assert.equal((await admin('POST', '/api/v1/setup/idp/test', { provider: { ...entra, allowedDomains: undefined, clientSecretRef: 'factory/prod/X' } })).status, 400, 'no caller-chosen secret names'); // secret-scan:allow fixture
+  });
+
+  it('#1185: a test started by one admin is completed by a different person the new provider accepts, and the ledger records who', async () => {
+    const { state, port, session } = await lockedFactory();
+    const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
+    const stage = async () => (await admin('POST', '/api/v1/setup/idp/test', { provider: { id: 'oidc', clientId: 'next-client', issuer: ISSUER, allowedDomains: ['example.com', 'example.org'] }, clientSecret: 'next-secret', returnOrigin: 'https://console.test' })).body.startUrl as string; // secret-scan:allow fixture
+
+    // (c) an unverified email never passes; nothing changes.
+    await followTestLink(port, await stage(), { email: 'person@example.org', email_verified: false }, 'next-client');
+    assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'setup-client');
+    assert.ok(!state.ledger.query().some((e) => e.action === 'IDP_TEST_PASSED:oidc'));
+    assert.equal(((await admin('GET', '/api/v1/setup/idp/test')).body.pending as Record<string, unknown>).testerEmail, 'owner@example.com', 'still pending');
+
+    // (a) a different person, inside the allowed domains, completes the test.
+    await followTestLink(port, await stage(), { email: 'person@example.org', email_verified: true }, 'next-client');
+    assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'next-client');
+    const passed = state.ledger.query().find((e) => e.action === 'IDP_TEST_PASSED:oidc');
+    assert.equal(passed?.actor, 'oidc:person@example.org');
+    const done = (await admin('GET', '/api/v1/setup/idp/test')).body;
+    assert.equal((done.lastTest as Record<string, unknown>).outcome, 'ok');
+    assert.match(String((done.lastTest as Record<string, unknown>).message), /person@example\.org/);
+  });
+
+  it('#1185: a provider that fails the code exchange changes nothing', async () => {
+    const { state, port, session } = await lockedFactory();
+    const admin = (method: string, path: string, body?: unknown) => call(port, method, path, { cookie: session, origin: 'https://console.test', ...(body !== undefined ? { body } : {}) });
+    const link = (await admin('POST', '/api/v1/setup/idp/test', { provider: { id: 'oidc', clientId: 'next-client', issuer: ISSUER }, clientSecret: 'next-secret', returnOrigin: 'https://console.test' })).body.startUrl as string; // secret-scan:allow fixture
+    const start = await fetch(`http://127.0.0.1:${port}${new URL(link).pathname}${new URL(link).search}`, { redirect: 'manual' });
+    const auth = new URL(start.headers.get('location')!);
+    // No code challenge was registered for this code, so the mock provider refuses the exchange.
+    await fetch(`http://127.0.0.1:${port}/api/v1/auth/oidc/callback?code=bogus&state=${encodeURIComponent(auth.searchParams.get('state')!)}`, { headers: { cookie: (start.headers.get('set-cookie') ?? '').split(';')[0] }, redirect: 'manual' });
+    assert.equal(state.idpConfig!.get().providers[0]!.clientId, 'setup-client');
+    assert.ok(!state.ledger.query().some((e) => e.action === 'IDP_TEST_PASSED:oidc'));
   });
 
   /** E3-S1: claim, stage the oidc provider with owner@example.com (optionally limited to domains) and return the cookie. */
