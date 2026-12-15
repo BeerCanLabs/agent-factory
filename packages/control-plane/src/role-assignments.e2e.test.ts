@@ -520,4 +520,17 @@ describe('E2-S5: people with no role are listed and can be granted (#1122)', { c
     assert.equal(JSON.stringify(state.grants!.list({ subject: 'user:viewer' })), before, 'their grants are unchanged');
     assert.ok(state.identityLinks!.resolveLink('webui', 'user:viewer'), 'and they get the link');
   });
+
+  it('AC4 (b): a person who holds access only through a domain grant still gets the chat link and CLI key, and is recorded by the sign-in', async () => {
+    assert.equal((await call('POST', '/api/v1/grants', 'tok-p-admin', { subject: 'domain:partner.example.com', role: 'viewer', scope: { kind: 'fleet' } })).status, 201);
+    signInEmail = 'dana@partner.example.com';
+    const cli = await signInRaw(cliQuery);
+    assert.equal(cli.status, 302, 'the domain grant counts as a role at sign-in');
+    assert.equal(new URL(cli.headers.get('location')!).origin, 'http://127.0.0.1:53682', 'the CLI gets its one-time code');
+    const id = state.principals!.findByEmail('dana@partner.example.com')!.id;
+    assert.ok(state.identityLinks!.resolveLink('webui', id), 'the chat link is made');
+    const created = rows().filter((r) => r.action === 'PRINCIPAL_CREATED' && r.subject === id);
+    assert.equal(created.length, 1, 'recorded once');
+    assert.equal(created[0].actor, 'signin:oidc', 'by the sign-in, not the domain grant');
+  });
 });
