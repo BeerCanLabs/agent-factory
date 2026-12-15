@@ -1,6 +1,7 @@
 import React from 'react';
 import { CheckCircle2, ExternalLink, GitCommit, Loader2, RotateCcw, ShieldCheck, ShieldOff, XCircle } from 'lucide-react';
 import type { SkillSummary, SkillVersion } from '../../api/types.js';
+import { displayPrincipal } from '../../api/principal.js';
 import { ActionsTable } from './ActionsTable.js';
 import { Requirements } from './Requirements.js';
 import { StatusBadge } from './StatusBadge.js';
@@ -50,7 +51,7 @@ export const VersionRow: React.FC<{
           </div>
           {v.retired && (
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Retired{v.retiredBy ? <> by <span className="font-medium text-slate-700 dark:text-slate-300">{v.retiredBy}</span></> : ''} {when(v.retiredAt)}
+              Retired{v.retiredBy ? <> by <span className="font-medium text-slate-700 dark:text-slate-300">{displayPrincipal(v.retiredBy)}</span></> : ''} {when(v.retiredAt)}
               {v.retiredReason && (
                 <>
                   : <span className="italic text-slate-700 dark:text-slate-300">“{v.retiredReason}”</span>
@@ -60,7 +61,7 @@ export const VersionRow: React.FC<{
           )}
           {decided && (
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {decisionLabel(v)} by <span className="font-medium text-slate-700 dark:text-slate-300">{v.decidedBy}</span> {when(v.decidedAt)}
+              {decisionLabel(v)} by <span className="font-medium text-slate-700 dark:text-slate-300">{displayPrincipal(v.decidedBy)}</span> {when(v.decidedAt)}
               {v.reason && (
                 <>
                   : <span className="italic text-slate-700 dark:text-slate-300">“{v.reason}”</span>
