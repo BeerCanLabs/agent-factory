@@ -207,7 +207,7 @@ export function consoleReaderAliases(
   const actor = principal.onBehalfOf ?? principal.actor;
   const lower = actor.trim().toLowerCase();
   if (!principal.onBehalfOf && lower.startsWith('oidc:') && lower.includes('@') && principal.emailVerified !== true) {
-    return new Set([actor, `oidc-unverified:${lower.slice('oidc:'.length)}`]);
+    return new Set([`oidc-unverified:${lower.slice('oidc:'.length)}`]);
   }
   return consoleAliasesFor(actor, state.principals);
 }

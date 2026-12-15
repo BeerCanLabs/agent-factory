@@ -384,21 +384,45 @@ describe('an unverified OIDC bearer reads only its own replies and unread count 
     }
   });
 
+  it('replies: a verified oidc:<email> record with no principal is not readable by an unverified bearer for that email', async () => {
+    const { state, srv, call } = await boot();
+    try {
+      const store = consoleDmStoreOf(state);
+      store.append({ agentId: 'rosie', actor: 'oidc:carol@example.com', runId: 'rc', content: 'for verified carol' });
+      state.auth = { name: 'test', async verify(a?: string) {
+        if (a === 'Bearer carol-unverified') return { ok: true, principal: { actor: 'oidc:carol@example.com', roles: ['operator'] } };
+        if (a === 'Bearer carol-verified') return { ok: true, principal: { actor: 'oidc:carol@example.com', roles: ['operator'], emailVerified: true } };
+        return { ok: false, status: 401, error: 'no' };
+      } } as never;
+      const feed = await call('/agents/rosie/replies?after=0', 'carol-unverified');
+      assert.deepEqual(feed.body.replies, [], 'not readable');
+      assert.deepEqual((await call('/me/unread', 'carol-unverified')).body, { total: 0, byAgent: {} });
+      assert.deepEqual((await call('/me/unread', 'carol-verified')).body, { total: 1, byAgent: { rosie: 1 } }, 'and not marked read by the unverified bearer');
+      const own = await call('/agents/rosie/replies?after=0', 'carol-verified');
+      assert.deepEqual(own.body.replies.map((r: { content: string }) => r.content), ['for verified carol']);
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('unread: counts its own oidc-unverified DMs and not a verified user\'s', async () => {
     const { state, srv, call } = await boot();
     try {
       const store = consoleDmStoreOf(state);
       store.append({ agentId: 'rosie', actor: 'user:alice', runId: 'r1', content: 'for the verified user' });
+      store.append({ agentId: 'rosie', actor: 'user:alice', runId: 'r1b', content: 'second for the verified user' });
+      store.append({ agentId: 'rosie', actor: 'oidc:alice@example.com', runId: 'r1c', content: 'for a verified oidc session, no principal' });
       store.append({ agentId: 'rosie', actor: 'oidc-unverified:alice@example.com', runId: 'r2', content: 'for the unverified bearer' });
       const unverified = await call('/me/unread', 'unverified');
       assert.equal(unverified.status, 200);
-      assert.deepEqual(unverified.body, { total: 1, byAgent: { rosie: 1 } });
+      assert.deepEqual(unverified.body, { total: 1, byAgent: { rosie: 1 } }, 'only its own oidc-unverified DM, not the three verified ones (two user:alice, one oidc:alice)');
       const verified = await call('/me/unread', 'verified');
-      assert.deepEqual(verified.body, { total: 1, byAgent: { rosie: 1 } });
+      assert.deepEqual(verified.body, { total: 3, byAgent: { rosie: 3 } });
       // Reading marks only that reader's DM read: the verified user's DM is still unread after the unverified bearer reads.
       const feed = await call('/agents/rosie/replies?after=0', 'unverified');
       assert.deepEqual(feed.body.replies.map((r: { content: string }) => r.content), ['for the unverified bearer']);
-      assert.deepEqual((await call('/me/unread', 'verified')).body, { total: 1, byAgent: { rosie: 1 } });
+      assert.deepEqual((await call('/me/unread', 'verified')).body, { total: 3, byAgent: { rosie: 3 } });
+      assert.deepEqual((await call('/me/unread', 'verified-oidc')).body, { total: 3, byAgent: { rosie: 3 } }, 'the raw oidc: record is still unread');
       assert.deepEqual((await call('/me/unread', 'unverified')).body, { total: 0, byAgent: {} });
     } finally {
       await srv.close();
