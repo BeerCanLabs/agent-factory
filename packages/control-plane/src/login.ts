@@ -736,9 +736,10 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     afterSetup = out.location;
   }
 
+  // E2-S5: a person who signs in is recorded (identity only, no role) so an admin can list and grant them. Not for a setup test.
+  if (!pending?.setupTest) await recordSignedInPerson(state, { provider: p.id, email });
   // E2-S3: the groups claim (userinfo, or the Entra id_token) sets the person's mapped roles before the session exists, so
   // they hold them from this sign-in on. No claim means no mapped role; it never fails the sign-in. Not for a setup test.
-  if (!pending?.setupTest) await recordSignedInPerson(state, { provider: p.id, email });
   if (!pending?.setupTest) await applyGroupRoles(state, { provider: p.id, email, groups: groupsFromClaim(info.groups ?? entra?.groups) });
 
   const sid = sessions(state).create(email, p.id);

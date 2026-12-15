@@ -55,7 +55,7 @@ it('E2-S5 AC2: once granted, the list shows the real role (highest fleet role fi
   assert.equal(groupGrants(principals, grants).find((r) => r.subject === 'user:dale')!.roleLabel, 'admin');
 });
 
-it('E2-S5 AC3: a non-admin is never given the principal list, so nobody is listed as No role', () => {
-  // The people list is built only from what the admin-only principals route returns; a refused load leaves it empty.
+it('groupGrants with no principals and no grants returns no rows (the admin-only 403 itself is proved in the control-plane e2e)', () => {
+  // A refused principals load leaves both inputs empty, so nobody is listed.
   assert.deepEqual(groupGrants([], []), []);
 });
