@@ -150,3 +150,5 @@ Not tested here: the real Keychain, the `cloudflared` browser login, and a real 
 ## Speak-as grants
 
 Admins manage household speak-as grants with `factory speak-as` (`list`, `show`, `grant`, `enroll`, `unenroll`, `revoke`). See [SPEAK_AS.md](./SPEAK_AS.md).
+
+Type a member as `user:<email>`, for example `factory speak-as grant --client agent:rosie --member user:dale@example.com --alias dale`. The control plane also accepts `user:<slug>`, and `factory <command> --as user:<email>` takes the same form. Existing records in the `cloudflare:` or `oidc:` forms keep resolving to the same person; you do not type those forms.
