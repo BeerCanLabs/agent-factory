@@ -362,7 +362,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <Zap className="w-5 h-5 text-indigo-500" />
             <span>
               {filterCategory === 'USER'
-                ? 'Autonomous Subminds'
+                ? 'Autonomous Agents'
                 : filterCategory === 'BUILTIN'
                 ? 'System'
                 : 'All Fleet Cartridges'}
@@ -370,10 +370,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {filterCategory === 'USER'
-              ? 'User-defined submind personas and autonomous operational agents.'
+              ? 'User-defined staff agent personas and autonomous operational agents.'
               : filterCategory === 'BUILTIN'
               ? 'The factory\'s own services, and any built-in cartridges.'
-              : 'Complete unified view of all factory subminds and system actors.'}
+              : 'Complete unified view of all factory agents and system actors.'}
           </p>
         </div>
 
@@ -386,7 +386,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <span>User Subminds</span>
+            <span>User Agents</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 filterCategory === 'USER'
@@ -440,7 +440,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{displayedAgents.length}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {filterCategory === 'USER' ? 'Submind Personas' : filterCategory === 'BUILTIN' ? 'System Utilities' : 'Autonomous Cartridges'}
+            {filterCategory === 'USER' ? 'Staff Agent Personas' : filterCategory === 'BUILTIN' ? 'System Utilities' : 'Autonomous Cartridges'}
           </div>
         </div>
 
@@ -561,7 +561,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                       ) : (
                         <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                          User Submind
+                          User Agent
                         </span>
                       )}
                       {(() => {
