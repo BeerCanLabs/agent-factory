@@ -43,21 +43,21 @@ import {
 type WorkbenchTab = 'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle';
 
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
-const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, state: string) => string; action: string; tab: WorkbenchTab }> = {
+const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, state: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
   no_agent_running: {
     sentence: (name, state) => `No agent is running: ${name} is not running (state: ${state}), so it cannot answer.`,
-    action: 'Open Lifecycle to deploy or start it',
-    tab: 'lifecycle',
+    action: (state) =>
+      state === 'PENDING_BUDGET'
+        ? { text: 'See the budget notice on this agent: the budget is raised on Fleet or FinOps' }
+        : { text: 'Open Lifecycle to see why it is not running', tab: 'lifecycle' },
   },
   no_model_route: {
     sentence: (name) => `There is no model route for ${name}, so it has nothing to think with.`,
-    action: 'Open Models to choose a model',
-    tab: 'models',
+    action: () => ({ text: 'Open Models to choose a model', tab: 'models' }),
   },
   agent_unreachable: {
     sentence: (name) => `No reply from ${name} within a minute, so it may be unreachable.`,
-    action: 'Open Runtime to check the run, then send again',
-    tab: 'runtime',
+    action: () => ({ text: 'Open Runtime to check the run, then send again', tab: 'runtime' }),
   },
 };
 
@@ -617,6 +617,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
           {causeByAgent[agent.id] && (() => {
             const notice = REPLY_CAUSE_NOTICES[causeByAgent[agent.id]!];
+            const action = notice.action(agent.state);
             return (
               <div
                 role="alert"
@@ -624,13 +625,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
               >
                 <span>{notice.sentence(agent.name, agent.state)}</span>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab(notice.tab)}
-                  className="font-semibold underline hover:no-underline"
-                >
-                  {notice.action}
-                </button>
+                {action.tab ? (
+                  <button type="button" onClick={() => setActiveTab(action.tab!)} className="font-semibold underline hover:no-underline">
+                    {action.text}
+                  </button>
+                ) : (
+                  <span className="font-semibold">{action.text}</span>
+                )}
               </div>
             );
           })()}

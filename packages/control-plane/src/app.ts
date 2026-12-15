@@ -198,7 +198,7 @@ import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel
 export const FACTORY_GITHUB_WEBHOOK_SECRET = 'FACTORY_GITHUB_WEBHOOK_SECRET';
 
 /** AM2: a console turn the agent may answer through `POST /runs/:id/reply`. */
-export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number };
+export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number };
 /** AM2: a reply to a console turn, readable only by the person who asked. */
 export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string };
 
@@ -4763,7 +4763,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // AM2: a run answers a console turn. The reply goes only to the person who asked, and it carries the AP3 footnote.
       const body = (await readJson(req)) as { turnId?: unknown; content?: unknown };
       const turn = typeof body.turnId === 'string' ? state.consoleTurns?.get(body.turnId) : undefined;
-      if (!turn || turn.agentId !== run.agentId || Date.now() - turn.at > CONSOLE_TURN_TTL_MS) {
+      if (!turn || turn.agentId !== run.agentId || Date.now() - turn.at > CONSOLE_TURN_TTL_MS || (turn.replies ?? 0) >= CONSOLE_REPLIES_PER_TURN) {
         json(res, 404, { error: 'unknown_turn' });
         return;
       }
@@ -4773,8 +4773,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       }
       // A few answers per turn (the reply, then background results): a run cannot flood the person (or push out other
       // people's replies).
+      // The turn stays (marked answered) once it has its last answer, so the console cause check still sees it; a further reply is refused above.
       turn.replies = (turn.replies ?? 0) + 1;
-      if (turn.replies >= CONSOLE_REPLIES_PER_TURN) state.consoleTurns!.delete(body.turnId as string);
+      turn.answeredAt = Date.now();
       // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
       const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };

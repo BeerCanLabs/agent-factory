@@ -459,6 +459,17 @@ describe('console DM durability, unread counts, privacy, and capability (#781)',
       assert.equal(feed.body.cause, undefined, JSON.stringify(feed.body));
     });
 
+    it('N1: a pruned reply entry on an answered turn still gives no cause', async () => {
+      const sent = await reqJson(base, '/api/v1/agents/ada/conversation', 'POST', OPERATOR, { content: 'prune me' });
+      const run = state.runs.list({ agentId: 'ada', active: true })[0]!;
+      const token = await state.runTokens.mint({ runId: run.runId, agentId: 'ada' });
+      assert.equal((await reqJson(base, `/api/v1/runs/${run.runId}/reply`, 'POST', token, { turnId: sent.body.turnId, content: 'done' })).status, 200);
+      state.consoleTurns!.get(sent.body.turnId)!.at -= 10 * 60 * 1000;
+      state.consoleReplies = [];
+      const feed = await reqJson(base, '/api/v1/agents/ada/replies?after=0', 'GET', OPERATOR);
+      assert.equal(feed.body.cause, undefined, JSON.stringify(feed.body));
+    });
+
     it('AC d: a healthy fixture sends with no cause', async () => {
       await registerAgent('healthy');
       const out = await reqJson(base, '/api/v1/agents/healthy/conversation', 'POST', OPERATOR, { content: 'hi' });

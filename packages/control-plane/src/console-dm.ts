@@ -251,7 +251,7 @@ export function consoleFeedCause(
     if (!latest || t.at >= latest.at) latest = { id: turnId, at: t.at };
   }
   if (!latest) return undefined;
-  const answered = (state.consoleReplies ?? []).some((r) => r.turnId === latest!.id);
+  const answered = state.consoleTurns?.get(latest.id)?.answeredAt !== undefined;
   const overdue = !answered && now - latest.at >= CONSOLE_UNREACHABLE_MS;
   return overdue ? (consoleSendCause(state, agentId) ?? 'agent_unreachable') : undefined;
 }

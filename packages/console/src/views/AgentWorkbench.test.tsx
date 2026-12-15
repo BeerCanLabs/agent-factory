@@ -114,7 +114,17 @@ describe('E5-S2 conversation tab names why no reply can arrive', () => {
     const html = render('no_agent_running');
     assert.match(html, /data-reply-cause="no_agent_running"/);
     assert.match(html, /No agent is running/);
-    assert.match(html, /Lifecycle/);
+    assert.match(html, /Open Lifecycle to see why it is not running/);
+    assert.doesNotMatch(html, /deploy or start/i);
+  });
+
+  it('AC a: a PENDING_BUDGET agent points to the budget notice, not Lifecycle', () => {
+    const budget: AgentRecord = { ...donna, state: 'PENDING_BUDGET' };
+    const html = renderToStaticMarkup(
+      <AgentWorkbench agent={budget} agents={[budget]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="terminal" initialCause="no_agent_running" />,
+    );
+    assert.match(html, /budget is raised on Fleet or FinOps/);
+    assert.doesNotMatch(html, /Open Lifecycle/);
   });
 
   it('AC b: no model route shows that sentence and a next action', () => {
