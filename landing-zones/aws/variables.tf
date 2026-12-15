@@ -99,7 +99,7 @@ variable "provider_secret_names" {
 }
 
 variable "runtime_secret_prefix" {
-  description = "Reserved name segment for the credentials of systems an admin adds at runtime (E4). Secrets live under factory/<environment>/<this>/. The control plane (which hosts the Keymaster, so one role) may only write them and is explicitly denied reading; its write grant on this prefix is the only create/put path (the Keymaster's wildcard allow has no read action). The execution role and the agent role boundary explicitly deny reading and creating; only the gatekeeper-egress reads them. Changing it later orphans the secrets already stored under the old value."
+  description = "Reserved name segment for the credentials of systems an admin adds at runtime (E4). Secrets live under factory/<environment>/<this>/. The control plane and the Keymaster share one IAM role, which may write the prefix (create and put) but is explicitly denied reading it; the Keymaster's wildcard allow has no read action. The execution role and the agent role boundary explicitly deny both reading and creating. Only the gatekeeper-egress reads them. Changing it later orphans the secrets already stored under the old value."
   type        = string
   default     = "runtime"
   validation {
