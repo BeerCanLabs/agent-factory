@@ -291,13 +291,20 @@ export function insecureNoAuth(): AuthProvider {
   };
 }
 
+/** The retired env admin list (E2-S1). Named here only so a deployment that still sets it gets one log line. */
+const RETIRED_ADMIN_LIST_ENV = ['FACTORY_ADMIN_EMAILS'] as const;
+
 /**
  * Fails closed: with nothing configured this throws. Configure any of
- *  - FACTORY_TOKEN (admin bearer). S11: FACTORY_TOKENS and FACTORY_ADMIN_EMAILS are no longer read; grants decide.
+ *  - FACTORY_TOKEN (admin bearer). S11: FACTORY_TOKENS and FACTORY_ADMIN_EMAILS grant nothing; grants decide. A set FACTORY_ADMIN_EMAILS is ignored with one log line.
  *  - FACTORY_OIDC_ISSUER + FACTORY_OIDC_AUDIENCE (+ FACTORY_OIDC_JWKS_URL, _ROLES_CLAIM, _ROLE_MAP)
  * FACTORY_AUTH=none is honored only together with FACTORY_INSECURE_NO_AUTH=1.
  */
-export function authFromEnv(env: NodeJS.ProcessEnv = process.env): AuthProvider {
+export function authFromEnv(env: NodeJS.ProcessEnv = process.env, log: (line: string) => void = (line) => console.warn(line)): AuthProvider {
+  // The retired role list is never used. An old deployment may still set it; say so once and carry on.
+  if (RETIRED_ADMIN_LIST_ENV.some((name) => (env[name] ?? '').trim() !== '')) {
+    log(`${RETIRED_ADMIN_LIST_ENV[0]} is no longer used and is ignored; admins come from stored role assignments. Remove it from the deployment.`);
+  }
   if ((env.FACTORY_AUTH ?? '').toLowerCase() === 'none') {
     if (env.FACTORY_INSECURE_NO_AUTH !== '1') {
       throw new Error('FACTORY_AUTH=none requires FACTORY_INSECURE_NO_AUTH=1 (dev only)');

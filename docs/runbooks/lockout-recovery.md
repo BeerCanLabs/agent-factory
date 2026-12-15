@@ -190,9 +190,11 @@ The grant is in the store, and the identity provider or the Access application i
 
 ```bash
 aws ecs describe-task-definition --region "$AWS_REGION" --task-definition "$TD" \
-  --query 'taskDefinition.containerDefinitions[?name==`control-plane`].environment[?name==`FACTORY_ACCESS_TEAM_DOMAIN` || name==`FACTORY_ACCESS_AUD` || name==`FACTORY_ADMIN_EMAILS` || name==`FACTORY_OIDC_ISSUER` || name==`FACTORY_OIDC_AUDIENCE`]' \
+  --query 'taskDefinition.containerDefinitions[?name==`control-plane`].environment[?name==`FACTORY_ACCESS_TEAM_DOMAIN` || name==`FACTORY_ACCESS_AUD` || name==`FACTORY_OIDC_ISSUER` || name==`FACTORY_OIDC_AUDIENCE`]' \
   --output json
 ```
+
+`FACTORY_ADMIN_EMAILS` is ignored by the control plane and does not decide who can sign in or who is an admin; admins come only from stored role assignments. If an old task definition still carries it, the control plane logs one line saying so. Ignore it here.
 
 Client secret values stay in Secrets Manager. When Cloudflare is enabled, the Access application name is `factory-<environment>-front-door`. Fixing that application is done in Cloudflare. The incident note records the one restored email, not this admin list and not any token.
 

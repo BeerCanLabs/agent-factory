@@ -2699,4 +2699,9 @@ describe('no env-based role reads (S4, S11)', () => {
     );
     assert.deepEqual(offenders, [], 'grants decide; the legacy env role lists were imported at cutover (S8/S10)');
   });
+
+  it('E2-S1: only packages/auth names FACTORY_ADMIN_EMAILS in code, to ignore it with a log line', () => {
+    const naming = nonTest(/^packages\/[^/]+\/src\/.*\.(ts|js|mjs)$/).filter((p) => code(read(p)).includes('FACTORY_ADMIN_EMAILS'));
+    assert.deepEqual(naming, ['packages/auth/src/index.ts']);
+  });
 });

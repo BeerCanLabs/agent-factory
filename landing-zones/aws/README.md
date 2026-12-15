@@ -406,6 +406,18 @@ terraform apply \
 2. Set `gatekeeper_egress_prices` (USD per million tokens). Unpriced models are refused.
 3. `PUT /api/v1/agents/<id>/policy {"routes":["anthropic"], "budgetUsd":{"perDay":5}}`, or run `factory-bench --apply` to set the model and budget from measured cost and quality.
 
+## Reserved prefix for systems added at runtime (`runtime_secret_prefix`)
+
+The credentials of systems an admin adds in the console live in Secrets Manager under one reserved prefix, `factory/<environment>/runtime/` (the segment is `runtime_secret_prefix`, default `runtime`), so adding a system needs no Terraform change. Access is one-way:
+
+- The control plane may only write there (`PutSecretValue`, `CreateSecret`, `DescribeSecret`) and is explicitly denied reading (`NeverReadRuntimeSecrets`). The Keymaster's allow on the factory secret wildcard (`KeymasterAgentSecrets`) is unchanged and stays write-only (no read action), so it cannot read the prefix either.
+- The shared execution role and the agent role boundary explicitly deny reading and creating under the prefix, whatever inline policy an agent role is given.
+- The gatekeeper-egress is the only reader, through its existing allow on the factory prefix (no new Allow).
+- `held_secret_names` and the `NeverReadProviderKeys` deny are unchanged. The prefix-aware held check in code arrives in a later change.
+- The control plane and the gatekeeper-egress receive the prefix as one new environment entry, `FACTORY_RUNTIME_SECRET_PREFIX`.
+
+**Deploy point: one-time restart.** The new environment entry changes the control-plane task definition. The control plane is a single task that stops before the new one starts, so every existing install restarts once on the apply that carries this change (the gatekeeper-egress task rolls too). Before applying, check that the plan shows only `FACTORY_RUNTIME_SECRET_PREFIX` as a task-definition difference for those two tasks. Do not change `runtime_secret_prefix` after secrets exist under it: they would be orphaned.
+
 ## Factory model API (Bedrock)
 
 Agents call models at `${FACTORY_MODEL_BASE_URL}/chat/completions` (OpenAI Chat Completions format). The gatekeeper-egress's `models` route translates each call to Bedrock Converse and signs it with the gatekeeper-egress task role, which is allowed `bedrock:InvokeModel` on foundation models and this account's inference profiles; agents hold no AWS credentials.
@@ -438,7 +450,7 @@ When sign-in is locked and the control plane is still running, an operator with 
 The control plane takes a person's identity only from the Access assertion it verifies itself (Design Authority §6.12 A2): an RS256 JWT in `cf-access-jwt-assertion` or the `CF_Authorization` cookie, checked against `https://<access_team_domain>/cdn-cgi/access/certs`, issuer `https://<access_team_domain>`, and `access_aud`. The `cf-access-authenticated-user-email` header grants nothing. The dashboard adds no token; it forwards each caller's assertion.
 
 - `access_team_domain`, `access_aud`: both empty (default) disables Access identity, so only factory tokens work and the dashboard cannot act for anyone. List every Access application that fronts the dashboard or the control plane in `access_aud` (comma-separated).
-- `admin_emails`: verified emails that get the admin roles; every other verified user is a viewer. Empty: no admins through Access.
+- `admin_emails`: deprecated; the control plane ignores it for roles (admins come from stored role assignments), but it still feeds the Cloudflare Access allowed-email list, which decides who can reach the front door. Do not empty it while Cloudflare Access is in use. It remains until a later change removes it.
 - Access service tokens authenticate as `cloudflare-service:<common name>` with no roles; machine callers also send a factory bearer token.
 
 ## First admin (bootstrap token)
