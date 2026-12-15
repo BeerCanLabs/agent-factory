@@ -27,6 +27,17 @@ export function runtimeSecretPrefix(env: NodeJS.ProcessEnv = process.env): strin
 }
 
 /**
+ * E4-S4: the name a runtime-added system's credential is written and read under, as the secret manager resolves it: the
+ * prefix without its leading `factory/<env>/` (`runtime/NAME`), the same relative form `isUnderRuntimePrefix` recognizes.
+ * Undefined when there is no prefix.
+ */
+export function runtimeSecretName(prefix: string | undefined, name: string): string | undefined {
+  if (!prefix) return undefined;
+  const segments = prefix.split('/').filter(Boolean);
+  return `${(segments.length > 2 ? segments.slice(2) : segments.slice(-1)).join('/')}/${name}`;
+}
+
+/**
  * True when the secret lives under the reserved runtime prefix. Accepts a full name (`factory/stage/runtime/X`) or an ARN
  * (`...:secret:factory/stage/runtime/X-AbC123`), and also the prefix's last segment as a relative name
  * (`runtime/X`; the prefix minus `factory/<env>/`), which the landing zone resolves under `factory/<env>/`. A bare name has no path, so it never matches.

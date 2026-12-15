@@ -7,7 +7,7 @@
  * import the control plane; `FactoryState` is assignable to it. The HTTP handlers that call these functions stay in
  * `control-plane`, where the Bouncer's privileges and the Gatekeeper's run-token rule meet a request.
  */
-import { canonicalArchetype } from '@beercanlabs/factory-contract';
+import { canonicalArchetype, SYSTEM_TEMPLATES, systemBaseUrlVariable } from '@beercanlabs/factory-contract';
 import { gatekeeperEgressEnv, notebookEnv } from '@beercanlabs/factory-hydrate';
 import { checkStanding, isZeroPrice, ZERO_BUDGET_LIMITS, type BudgetLimits, type SpendTracker } from '@beercanlabs/factory-budget';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
@@ -75,6 +75,12 @@ export type PropertyManagerState = {
   gatekeeperEgressHeldSecrets?: Set<string>;
   /** E4: reserved prefix of runtime-added system secrets (`FACTORY_RUNTIME_SECRET_PREFIX`). A secret under it is held too. */
   runtimeSecretPrefix?: string;
+  /**
+   * E4-S4: the ids of the systems in the factory's catalog (approved, with a gatekeeper-egress route). When set, an agent's
+   * `<SYSTEM>_BASE_URL` is emitted for those systems only: a built-in template alias for a system not in the catalog is
+   * dropped, and a catalog system gets its own. Unset leaves the fixed alias list as it was.
+   */
+  systemCatalogIds?: () => ReadonlySet<string>;
   publicUrl?: string;
   gatekeeperEgressUrl?: string;
   gatekeeperIngressUrl?: string;
@@ -129,6 +135,23 @@ export type MailboxQueue = {
 const archetypeMissingNoted = new WeakMap<object, Set<string>>();
 
 /** GAP-116: neither the configuration nor the cartridge names an archetype. The run still starts with memory sync as before; the ledger says so once per deploy (agent and pinned commit). */
+/**
+ * E4-S4: `<SYSTEM>_BASE_URL` only for systems in the catalog. A template system's fixed alias (`NOTION_BASE_URL`) is dropped
+ * when the catalog has no such system, and every catalog system gets its variable, so an added system needs no code change.
+ */
+export function catalogBaseUrls(state: Pick<PropertyManagerState, 'systemCatalogIds' | 'gatekeeperEgressUrl'>, env: Record<string, string>): Record<string, string> {
+  const ids = state.systemCatalogIds?.();
+  const gw = state.gatekeeperEgressUrl?.replace(/\/$/, '');
+  if (!ids || !gw || Object.keys(env).length === 0) return env;
+  const out = { ...env };
+  for (const t of SYSTEM_TEMPLATES) if (!ids.has(t.id)) delete out[t.baseUrlVariable];
+  for (const id of ids) {
+    const name = systemBaseUrlVariable(id);
+    if (!(name in out)) out[name] = `${gw}/${id}`;
+  }
+  return out;
+}
+
 function noteArchetypeMissing(state: PropertyManagerState, agent: AgentRecord): void {
   let seen = archetypeMissingNoted.get(state);
   if (!seen) archetypeMissingNoted.set(state, (seen = new Set()));
@@ -652,11 +675,11 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       // AM3: the factory-wide notebook rotation policy and where closed volumes go.
       ...notebookEnv(),
       ...(state.gatekeeperEgressUrl ? { FACTORY_GATEKEEPER_EGRESS_URL: state.gatekeeperEgressUrl } : {}),
-      ...gatekeeperEgressEnv({
+      ...catalogBaseUrls(state, gatekeeperEgressEnv({
         FACTORY_GATEKEEPER_EGRESS_URL: state.gatekeeperEgressUrl,
         FACTORY_RUN_TOKEN: runToken,
         FACTORY_EGRESS_ROUTES: (state.policies.has(agent.id) ? state.policies.get(agent.id).routes ?? [] : []).join(','),
-      }),
+      })),
     };
   } catch (err) {
     // Nothing is starting yet (the env build can throw too), so clear startsInFlight and fail the run cleanly (#345).
