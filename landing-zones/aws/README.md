@@ -410,7 +410,7 @@ terraform apply \
 
 The credentials of systems an admin adds in the console live in Secrets Manager under one reserved prefix, `factory/<environment>/runtime/` (the segment is `runtime_secret_prefix`, default `runtime`), so adding a system needs no Terraform change. Access is one-way:
 
-- The control plane may only write there (`PutSecretValue`, `CreateSecret`, `DescribeSecret`) and is explicitly denied reading (`NeverReadRuntimeSecrets`). The Keymaster's allow on the factory secret wildcard (`KeymasterAgentSecrets`) now excludes the prefix (`NotResource`), so the dedicated write-only statement is the only grant.
+- The control plane may only write there (`PutSecretValue`, `CreateSecret`, `DescribeSecret`) and is explicitly denied reading (`NeverReadRuntimeSecrets`). The Keymaster's allow on the factory secret wildcard (`KeymasterAgentSecrets`) is unchanged and stays write-only (no read action), so it cannot read the prefix either.
 - The shared execution role and the agent role boundary explicitly deny reading and creating under the prefix, whatever inline policy an agent role is given.
 - The gatekeeper-egress is the only reader, through its existing allow on the factory prefix (no new Allow).
 - `held_secret_names` and the `NeverReadProviderKeys` deny are unchanged. The prefix-aware held check in code arrives in a later change.

@@ -23,6 +23,8 @@ variables {
   certificate_arn = "arn:aws:acm:us-example-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
   auth_hostname   = "auth.example.com"
   api_hostname    = "api.example.com"
+  aws_region      = "us-example-1"
+  environment     = "stage"
 }
 
 override_resource {
@@ -36,7 +38,7 @@ run "control_plane_write_only" {
   command = plan
 
   assert {
-    condition     = local.runtime_secret_arns == "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/prod/runtime/*"
+    condition     = local.runtime_secret_arns == "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:factory/${var.environment}/runtime/*"
     error_message = "the reserved prefix ARN pattern is factory/<env>/runtime/*"
   }
   assert {
@@ -62,8 +64,8 @@ run "other_roles_denied_or_excluded" {
     error_message = "the agent role boundary must explicitly Deny reading and creating under the reserved prefix"
   }
   assert {
-    condition     = !contains(keys(local.runtime_secret_statements.keymaster_agent_secrets), "Resource") && local.runtime_secret_statements.keymaster_agent_secrets.NotResource == local.runtime_secret_arns && local.runtime_secret_statements.keymaster_agent_secrets.Sid == "KeymasterAgentSecrets"
-    error_message = "the Keymaster's wildcard allow must exclude the reserved prefix (NotResource) and have no Resource"
+    condition     = local.runtime_secret_statements.keymaster_agent_secrets.Sid == "KeymasterAgentSecrets" && local.runtime_secret_statements.keymaster_agent_secrets.Effect == "Allow" && !contains(keys(local.runtime_secret_statements.keymaster_agent_secrets), "NotResource") && local.runtime_secret_statements.keymaster_agent_secrets.Resource == "${local.secret_arn}/*" && local.secret_arn == "arn:aws:secretsmanager:${var.aws_region}:${var.account_id}:secret:factory/${var.environment}"
+    error_message = "the Keymaster's allow must stay scoped to factory/<env>/* (a positive Resource, never NotResource), so it cannot widen"
   }
   assert {
     condition     = !contains(local.runtime_secret_statements.keymaster_agent_secrets.Action, "secretsmanager:GetSecretValue")
@@ -94,7 +96,7 @@ run "env_entry" {
   command = plan
 
   assert {
-    condition     = local.runtime_secret_prefix_env == { name = "FACTORY_RUNTIME_SECRET_PREFIX", value = "factory/prod/runtime/" }
+    condition     = local.runtime_secret_prefix_env == { name = "FACTORY_RUNTIME_SECRET_PREFIX", value = "factory/${var.environment}/runtime/" }
     error_message = "the new entry carries factory/<env>/runtime/"
   }
 }
@@ -105,7 +107,7 @@ run "custom_prefix" {
     runtime_secret_prefix = "added-systems"
   }
   assert {
-    condition     = local.runtime_secret_prefix_env.value == "factory/prod/added-systems/" && endswith(local.runtime_secret_arns, ":factory/prod/added-systems/*")
+    condition     = local.runtime_secret_prefix_env.value == "factory/${var.environment}/added-systems/" && endswith(local.runtime_secret_arns, ":factory/${var.environment}/added-systems/*")
     error_message = "the prefix follows runtime_secret_prefix"
   }
 }
@@ -116,4 +118,22 @@ run "prefix_rejects_slash" {
     runtime_secret_prefix = "a/b"
   }
   expect_failures = [var.runtime_secret_prefix]
+}
+
+# F2: the locals above are what the policies and task definitions really use (the rendered JSON is unknown at plan).
+run "locals_are_wired_in" {
+  command = plan
+
+  assert {
+    condition     = length(regexall("local\\.runtime_secret_statements\\.(keymaster_agent_secrets|control_plane_write|control_plane_deny|execution_deny|boundary_deny)", file("${path.module}/iam.tf"))) == 5
+    error_message = "iam.tf must use each of the five runtime-secret statements once"
+  }
+  assert {
+    condition     = length(regexall("local\\.runtime_secret_prefix_env,", file("${path.module}/ecs.tf"))) == 2
+    error_message = "ecs.tf must add the prefix entry to exactly the control-plane and gatekeeper-egress environments"
+  }
+  assert {
+    condition     = !strcontains(file("${path.module}/iam.tf"), "NotResource")
+    error_message = "no policy in iam.tf uses NotResource"
+  }
 }

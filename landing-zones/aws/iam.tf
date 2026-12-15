@@ -162,8 +162,8 @@ resource "aws_iam_role_policy" "control_plane" {
         Resource = "${local.secret_arn}/BREAK_GLASS_KEY-??????"
       },
       # K5: owners supply an agent's static secrets through the Keymaster (write-only). Gatekeeper-held provider
-      # keys stay unreadable: NeverReadProviderKeys below denies reading them. E4: the wildcard excludes the reserved
-      # runtime-secret prefix (NotResource); the next statement is the only grant there.
+      # keys stay unreadable: NeverReadProviderKeys below denies reading them. E4: the reserved runtime-secret prefix
+      # also has its own write-only grant below, and NeverReadRuntimeSecrets denies reading it.
       local.runtime_secret_statements.keymaster_agent_secrets,
       # E4: systems added at runtime keep their credential under the reserved prefix. The control plane writes it
       # (write-only) and the Deny below keeps it from ever reading one back.
