@@ -52,7 +52,6 @@ export const GuideSteps: React.FC<{ state: ModelStepState; busy?: boolean; onTes
 };
 
 interface SetupGuideProps {
-  onOpenFleet?: () => void;
   onModelsChanged?: () => void;
 }
 

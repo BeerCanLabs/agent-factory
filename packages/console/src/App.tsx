@@ -220,7 +220,7 @@ const MainLayout: React.FC = () => {
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
           {currentScreen === 'guide' && (
-            <SetupGuide onOpenFleet={() => setCurrentScreen('fleet')} onModelsChanged={loadData} />
+            <SetupGuide onModelsChanged={loadData} />
           )}
 
           {currentScreen === 'fleet' && (

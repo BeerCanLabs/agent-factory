@@ -24,7 +24,11 @@ export function modelStepState(input: { defaultModel: string | null; probe: Guid
     return { status: 'failed', locked: true, probe, message: `The last test call of "${defaultModel}" failed (HTTP ${probe.code}). Fix the model route and test again.` };
   }
   const at = Date.parse(probe.at);
-  if (Number.isNaN(at) || now - at > STALE_AFTER_MS) {
+  // A record whose time cannot be read proves nothing: fail closed.
+  if (Number.isNaN(at)) {
+    return { status: 'failed', locked: true, probe, message: `The last test call record of "${defaultModel}" is unreadable. Test again.` };
+  }
+  if (now - at > STALE_AFTER_MS) {
     return { status: 'stale', locked: false, probe, message: `The last successful test call of "${defaultModel}" is stale (more than 7 days old). Test again when you can.` };
   }
   return { status: 'passed', locked: false, probe, message: `The test call of "${defaultModel}" passed.` };

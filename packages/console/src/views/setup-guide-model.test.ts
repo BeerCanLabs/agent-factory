@@ -50,6 +50,14 @@ describe('E5-S8 AC2: no successful probe locks the next steps', () => {
   });
 });
 
+describe('E5-S8: an unreadable probe time fails closed', () => {
+  it('locks the next steps', () => {
+    const s = modelStepState({ defaultModel: 'm', probe: { model: 'm', at: 'not-a-date', ok: true, code: 200 }, now: NOW });
+    assert.equal(s.locked, true);
+    assert.ok(guideSteps(s).slice(1).every((step) => step.locked));
+  });
+});
+
 describe('E5-S8 AC3: a success within seven days unlocks the next step', () => {
   it('is passed and unlocked', () => {
     const s = modelStepState({ defaultModel: 'm', probe: ok(DAY), now: NOW });
