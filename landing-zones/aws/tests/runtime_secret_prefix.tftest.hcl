@@ -68,6 +68,10 @@ run "other_roles_denied_or_excluded" {
     error_message = "the Keymaster's allow must stay scoped to factory/<env>/* (a positive Resource, never NotResource), so it cannot widen"
   }
   assert {
+    condition     = toset(local.runtime_secret_statements.keymaster_agent_secrets.Action) == toset(local.runtime_secret_statements.control_plane_write.Action) && length(setintersection(toset(local.runtime_secret_statements.keymaster_agent_secrets.Action), toset(local.runtime_secret_statements.control_plane_deny.Action))) == 0
+    error_message = "the Keymaster and control-plane grants on the prefix are the same write-only action set, and none of those actions is denied (the Deny covers reads only), so the control plane keeps its write path"
+  }
+  assert {
     condition     = !contains(local.runtime_secret_statements.keymaster_agent_secrets.Action, "secretsmanager:GetSecretValue")
     error_message = "the Keymaster's wildcard allow stays write-only"
   }
