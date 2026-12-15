@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { AgentRecord, ConsoleReplyItem } from '../api/types.js';
+import type { AgentRecord, ConsoleReplyCause, ConsoleReplyItem } from '../api/types.js';
 import { AgentWorkbench } from './AgentWorkbench.js';
 
 const donna: AgentRecord = {
@@ -94,5 +94,43 @@ describe('out-of-budget banner on the agent detail', () => {
   it('shows no banner for an agent in good standing', () => {
     const html = render({ ...donna, budget: { standing: 'ok', window: null, spentUsd: 1, limitUsd: 30 } });
     assert.doesNotMatch(html, /data-budget-banner/);
+  });
+});
+
+describe('E5-S2 conversation tab names why no reply can arrive', () => {
+  const render = (cause?: ConsoleReplyCause) =>
+    renderToStaticMarkup(
+      <AgentWorkbench
+        agent={donna}
+        agents={[donna]}
+        onSelectAgent={() => {}}
+        onRefresh={() => {}}
+        initialTab="terminal"
+        {...(cause ? { initialCause: cause } : {})}
+      />,
+    );
+
+  it('AC a: no agent running shows that sentence and a next action', () => {
+    const html = render('no_agent_running');
+    assert.match(html, /data-reply-cause="no_agent_running"/);
+    assert.match(html, /No agent is running/);
+    assert.match(html, /Deploy|Start/);
+  });
+
+  it('AC b: no model route shows that sentence and a next action', () => {
+    const html = render('no_model_route');
+    assert.match(html, /data-reply-cause="no_model_route"/);
+    assert.match(html, /no model route/i);
+    assert.match(html, /Models/);
+  });
+
+  it('AC c: an agent that does not answer shows the unreachable sentence', () => {
+    const html = render('agent_unreachable');
+    assert.match(html, /data-reply-cause="agent_unreachable"/);
+    assert.match(html, /unreachable/i);
+  });
+
+  it('AC d: a healthy fixture shows no cause banner', () => {
+    assert.doesNotMatch(render(), /data-reply-cause=/);
   });
 });

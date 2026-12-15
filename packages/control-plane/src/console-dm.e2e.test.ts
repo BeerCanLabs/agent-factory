@@ -397,4 +397,62 @@ describe('console DM durability, unread counts, privacy, and capability (#781)',
       'unread DM stays until read even past 30 days',
     );
   });
+  // E5-S2 (#1161): when no reply can arrive, the factory names the cause.
+  describe('E5-S2 console reply cause', { concurrency: false }, () => {
+    async function registerAgent(id: string): Promise<void> {
+      const reg = await reqJson(base, '/api/v1/registry/agents', 'POST', ADMIN, {
+        repo: `https://github.com/beercanlabs/SM-${id}`,
+        commit: SHA,
+        cartridge: { memory: { archetype: 'purpose-built' }, id, name: id },
+      });
+      assert.equal(reg.status, 201, JSON.stringify(reg.body));
+    }
+
+    before(() => {
+      state.defaultModel = 'test-model';
+      state.modelCatalog = { 'test-model': { provider: 'google', id: 'test-model' } as never };
+    });
+
+    it('AC a: no agent running names no_agent_running', async () => {
+      await registerAgent('parked');
+      (state.agents.get('parked') as { state: string }).state = 'PENDING_DEPLOY';
+      const out = await reqJson(base, '/api/v1/agents/parked/conversation', 'POST', OPERATOR, { content: 'anyone there?' });
+      assert.equal(out.body.cause, 'no_agent_running', JSON.stringify(out.body));
+    });
+
+    it('AC b: no model route names no_model_route', async () => {
+      await registerAgent('unrouted');
+      const saved = state.defaultModel;
+      state.defaultModel = undefined;
+      try {
+        const out = await reqJson(base, '/api/v1/agents/unrouted/conversation', 'POST', OPERATOR, { content: 'hello?' });
+        assert.equal(out.body.cause, 'no_model_route', JSON.stringify(out.body));
+      } finally {
+        state.defaultModel = saved;
+      }
+    });
+
+    it('AC c: a turn the agent does not answer in time names agent_unreachable on the replies feed', async () => {
+      const out = await reqJson(base, '/api/v1/agents/ada/conversation', 'POST', OPERATOR, { content: 'are you there?' });
+      assert.equal(out.status, 202, JSON.stringify(out.body));
+      assert.equal(out.body.cause, undefined);
+      const fresh = await reqJson(base, '/api/v1/agents/ada/replies?after=0', 'GET', OPERATOR);
+      assert.equal(fresh.body.cause, undefined, 'not yet overdue');
+      const turn = state.consoleTurns!.get(out.body.turnId)!;
+      turn.at -= 5 * 60 * 1000;
+      const late = await reqJson(base, '/api/v1/agents/ada/replies?after=0', 'GET', OPERATOR);
+      assert.equal(late.body.cause, 'agent_unreachable', JSON.stringify(late.body));
+      // Another person's feed never carries this person's cause.
+      assert.equal((await reqJson(base, '/api/v1/agents/ada/replies?after=0', 'GET', BOB)).body.cause, undefined);
+    });
+
+    it('AC d: a healthy fixture sends with no cause', async () => {
+      await registerAgent('healthy');
+      const out = await reqJson(base, '/api/v1/agents/healthy/conversation', 'POST', OPERATOR, { content: 'hi' });
+      assert.equal(out.status, 202, JSON.stringify(out.body));
+      assert.equal('cause' in out.body, false);
+      const feed = await reqJson(base, '/api/v1/agents/healthy/replies?after=0', 'GET', OPERATOR);
+      assert.equal('cause' in feed.body, false);
+    });
+  });
 });
