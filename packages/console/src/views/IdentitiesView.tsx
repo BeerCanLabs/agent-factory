@@ -141,9 +141,31 @@ export function validateActor(actor: string): string | null {
 }
 
 /** The actor a save sends: the typed principal in canonical `user:<email>` form, or the message to show. Used by handleSaveLink. */
-export function actorForSave(typed: string): { actor: string } | { error: string } {
+export function actorForSave(typed: string, storedActor?: string): { actor: string } | { error: string } {
+  // An untouched actor field keeps the stored string (a legacy cloudflare:/oidc: link stays as it is).
+  if (storedActor && typed === displayPrincipal(storedActor)) return { actor: storedActor };
   const error = validateActor(typed);
   return error ? { error } : { actor: normalizePrincipalInput(typed) };
+}
+
+/** Outgoing payload for an identity link save. An edit always sends agentRoles (the store keeps them only when the
+ *  actor string is unchanged, so a legacy link must never lose them); a new link sends them when set. */
+export function buildLinkPayload(input: {
+  actor: string;
+  storedActor?: string;
+  name: string;
+  roles?: FactoryRole[];
+  agentRoles: AgentRoleMap;
+  initialAgentRoles: AgentRoleMap;
+}) {
+  const isEdit = input.storedActor !== undefined;
+  const send = isEdit || !sameRoles(input.agentRoles, input.initialAgentRoles);
+  return {
+    actor: input.actor,
+    ...(input.name ? { name: input.name } : {}),
+    roles: input.roles,
+    ...(send ? { agentRoles: canonicalAgentRoles(input.agentRoles) } : {}),
+  };
 }
 
 export interface IdentitiesViewProps {
@@ -173,6 +195,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
   const [modalRoles, setModalRoles] = useState<FactoryRole[]>([]);
   // E12: what each agent will do for this person. `initial` is what the link held when the dialog opened.
   const [modalAgentRoles, setModalAgentRoles] = useState<AgentRoleMap>({});
+  const [modalStoredActor, setModalStoredActor] = useState<string | undefined>(undefined);
   const [modalAgentRolesInitial, setModalAgentRolesInitial] = useState<AgentRoleMap>({});
   const [modalSubmitting, setModalSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -222,6 +245,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
     // Pre-fill with the signed-in person's canonical principal if they have an email
     const defaultActor = user?.email ? normalizePrincipalInput(user.email) : '';
     setModalActor(defaultActor);
+    setModalStoredActor(undefined);
     setModalName(user?.name && user.name !== user.email ? user.name : '');
     // Principle of least privilege: default to empty roles
     setModalRoles([]);
@@ -236,6 +260,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
     setModalProvider(link.provider);
     setModalId(link.id);
     setModalActor(displayPrincipal(link.actor));
+    setModalStoredActor(link.actor);
     setModalName(link.name ?? '');
     setModalRoles(link.roles ? [...link.roles] : []);
     setModalAgentRoles(canonicalAgentRoles(link.agentRoles));
@@ -265,7 +290,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
       setModalError('External ID must only contain letters, digits, dot, dash, or underscore (1-128 chars).');
       return;
     }
-    const actorResult = actorForSave(modalActor);
+    const actorResult = actorForSave(modalActor, modalStoredActor);
     if ('error' in actorResult) {
       setModalError(actorResult.error);
       return;
@@ -278,13 +303,14 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
 
     try {
       setModalSubmitting(true);
-      await factoryApi.setIdentityLink(modalProvider, linkId, {
+      await factoryApi.setIdentityLink(modalProvider, linkId, buildLinkPayload({
         actor: actorResult.actor,
-        ...(trimmedName ? { name: trimmedName } : {}),
+        storedActor: modalStoredActor,
+        name: trimmedName,
         roles: canonicalRoles,
-        // Sent only when changed: left out, the factory keeps what the person holds, so an edit of a name cannot touch them.
-        ...(sameRoles(modalAgentRoles, modalAgentRolesInitial) ? {} : { agentRoles: canonicalAgentRoles(modalAgentRoles) }),
-      });
+        agentRoles: modalAgentRoles,
+        initialAgentRoles: modalAgentRolesInitial,
+      }));
       setIsModalOpen(false);
       await loadData();
     } catch (err: any) {

@@ -5,7 +5,7 @@ import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IDENTITY_PROVIDERS, type IdentityLink, type IdentityProvider } from '../api/types.js';
 import { PRINCIPAL_HELP, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
-import { actorForSave, IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
+import { actorForSave, buildLinkPayload, IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
 
 function link(over: Omit<Partial<IdentityLink>, 'provider'> & { provider: IdentityProvider | string; id: string }): IdentityLink {
   const { provider, ...rest } = over;
@@ -115,4 +115,24 @@ it('the input help text names only forms the factory accepts and never cloudflar
   assert.doesNotMatch(PRINCIPAL_HELP, /cloudflare:|group:|domain:/i);
   assert.doesNotMatch(PRINCIPAL_PLACEHOLDER, /cloudflare:/i);
   assert.match(PRINCIPAL_HELP, /user:email@example\.com/);
+});
+
+it('a name-only edit of a legacy cloudflare: link keeps the stored actor so its agentRoles survive', () => {
+  const stored = 'cloudflare:a@example.com';
+  const agentRoles = { 'agent-one': ['operator'] } as never;
+  const actor = actorForSave('user:a@example.com', stored);
+  assert.deepEqual(actor, { actor: stored });
+  const payload = buildLinkPayload({
+    actor: (actor as { actor: string }).actor,
+    storedActor: stored,
+    name: 'New Name',
+    roles: undefined,
+    agentRoles,
+    initialAgentRoles: agentRoles,
+  });
+  assert.equal(payload.actor, stored);
+  assert.deepEqual((payload as { agentRoles?: unknown }).agentRoles, agentRoles);
+  assert.deepEqual(actorForSave('b@example.com', stored), { actor: 'user:b@example.com' });
+  const changed = buildLinkPayload({ actor: 'user:b@example.com', storedActor: stored, name: '', agentRoles, initialAgentRoles: agentRoles });
+  assert.deepEqual((changed as { agentRoles?: unknown }).agentRoles, agentRoles);
 });
