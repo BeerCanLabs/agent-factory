@@ -447,8 +447,25 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
     } finally {
       (configs as unknown as { put: unknown }).put = realPut;
     }
-    const retry = await call();
+    // A failure after the budget and ledger row, before the state was saved: the agent is still held for a budget.
+    state.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_BUDGET';
+    const putCalls: number[] = [];
+    (configs as unknown as { put: unknown }).put = async (...a: unknown[]) => {
+      putCalls.push(1);
+      return (realPut as (...x: unknown[]) => unknown)(...a);
+    };
+    let retry: { status: number; body: any };
+    try {
+      retry = await call();
+    } finally {
+      (configs as unknown as { put: unknown }).put = realPut;
+    }
     assert.equal(retry.status, 200);
+    assert.equal(retry.body.alreadyAdmitted, true);
+    assert.equal(retry.body.state, 'PENDING_DEPLOY');
+    assert.equal(state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
+    assert.equal(JSON.parse(readFileSync(join(state.registryDir!, `${FACTORY_MANAGER_ID}.json`), 'utf8')).state, 'PENDING_DEPLOY', 'the registry was saved again');
+    assert.equal(putCalls.length, 1, 'the configuration version was recorded again');
     assert.equal(rows(), base + 1, 'a retry after a partial failure adds no second row');
   });
 });

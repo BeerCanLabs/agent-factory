@@ -47,7 +47,11 @@ export type AdmitResult = { status: number; body: Record<string, unknown> };
 
 export async function admitFactoryManager(state: FactoryState, principal: { actor: string }, reason?: string): Promise<AdmitResult> {
   let agent = state.agents.get(FACTORY_MANAGER_ID);
-  let alreadyAdmitted = Boolean(agent) && agent!.state !== 'PENDING_BUDGET';
+  const budgetSet = (): boolean => {
+    const p = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
+    return p?.budgetUsd !== undefined && Object.keys(p.budgetUsd).length > 0;
+  };
+  let alreadyAdmitted = Boolean(agent) && budgetSet();
 
   if (!alreadyAdmitted) {
     const refused = modelRouteCause(state);
@@ -92,6 +96,12 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     alreadyAdmitted = false;
   } else {
     alreadyAdmitted = true;
+    // Heal a partial earlier failure (budget set and ledgered, state or persistence not): no second ledger row.
+    if (agent.state === 'PENDING_BUDGET') {
+      agent.state = 'PENDING_DEPLOY';
+      registryOf(state).save(agent);
+      await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
+    }
   }
 
   const budgetUsd = state.policies.get(FACTORY_MANAGER_ID).budgetUsd ?? {};
