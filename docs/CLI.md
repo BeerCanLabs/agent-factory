@@ -106,7 +106,7 @@ Tools: list and inspect agents, factory metrics, spend (by agent, the monthly re
 
 Left to the console on purpose: registering, deploying and purging agents, and anything that supplies or reads a credential (CL6, K5). Nothing sensitive is shown in the terminal or sent to the manager; values under secret-looking names are hidden.
 
-To talk to the manager at all you need the `agents.converse` privilege, which the Bouncer gives the `operator` role. A person who signs in holds exactly the roles their factory grants give them (S11; `FACTORY_ADMIN_EMAILS` is no longer read). A viewer who tries is told what role is missing. Giving other people the operator role is a Bouncer and Access question, not a CLI one (GAP-190, open).
+To talk to the manager at all you need the `agents.converse` privilege, which the Bouncer gives the `operator` role. A person who signs in holds exactly the roles their factory grants give them (S11; `FACTORY_ADMIN_EMAILS` grants nothing: a deployment that still sets it is ignored with one log line). A viewer who tries is told what role is missing. Giving other people the operator role is a Bouncer and Access question, not a CLI one (GAP-190, open).
 
 ## Setting up the manager
 

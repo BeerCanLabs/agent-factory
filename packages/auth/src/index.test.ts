@@ -214,6 +214,27 @@ describe('authFromEnv', () => {
     assert.equal(authFromEnv({ FACTORY_AUTH: 'none', FACTORY_INSECURE_NO_AUTH: '1' }).name, 'none');
   });
 
+  it('E2-S1: starts and logs nothing without FACTORY_ADMIN_EMAILS', () => {
+    const lines: string[] = [];
+    const auth = authFromEnv({ FACTORY_TOKEN: 't' }, (l) => lines.push(l));
+    assert.equal(auth.name, 'bearer');
+    assert.deepEqual(lines, []);
+  });
+
+  it('E2-S1: ignores a still-set FACTORY_ADMIN_EMAILS, logs one line, and grants it no admin', async () => {
+    const lines: string[] = [];
+    const auth = authFromEnv(
+      { FACTORY_OIDC_ISSUER: ISS, FACTORY_OIDC_AUDIENCE: AUD, FACTORY_OIDC_JWKS_URL: 'http://127.0.0.1:1/none', FACTORY_ADMIN_EMAILS: 'only-listed@example.com' },
+      (l) => lines.push(l),
+    );
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /FACTORY_ADMIN_EMAILS is no longer used/);
+    assert.ok(!lines[0].includes('only-listed@example.com'), 'the log line never echoes the value');
+    assert.equal(authFromEnv({ FACTORY_TOKEN: 't', FACTORY_ADMIN_EMAILS: '  ' }, (l) => lines.push(l)).name, 'bearer');
+    assert.equal(lines.length, 1, 'a blank value logs nothing');
+    assert.equal(auth.name, 'oidc');
+  });
+
   it('combines the admin token with OIDC', () => {
     const auth = authFromEnv({
       FACTORY_TOKEN: 't',
