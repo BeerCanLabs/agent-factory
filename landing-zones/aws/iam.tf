@@ -34,6 +34,8 @@ resource "aws_iam_role_policy" "execution_secrets" {
       [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = "${local.secret_arn}/*" }],
       # #939: the first-run setup code is for account admins only; no task ever gets it injected.
       [{ Sid = "NeverReadSetupCode", Effect = "Deny", Action = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"], Resource = local.setup_code_arn }],
+      # E4: runtime-added system credentials are read only by the gatekeeper-egress's task role, never injected by ECS.
+      [local.runtime_secret_statements.execution_deny],
       # The agent source token and optional Buzz invite code may live outside the factory prefix; ECS injects them at launch.
       var.agent_source_token_secret_arn == "" ? [] : [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.agent_source_token_secret_arn }],
       var.buzz_invite_code_secret_arn == "" ? [] : [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.buzz_invite_code_secret_arn }],
@@ -159,14 +161,13 @@ resource "aws_iam_role_policy" "control_plane" {
         Action   = ["secretsmanager:PutSecretValue"]
         Resource = "${local.secret_arn}/BREAK_GLASS_KEY-??????"
       },
-      {
-        # K5: owners supply an agent's static secrets through the Keymaster (write-only). Gatekeeper-held provider
-        # keys stay unreadable: NeverReadProviderKeys below denies reading them.
-        Sid      = "KeymasterAgentSecrets"
-        Effect   = "Allow"
-        Action   = ["secretsmanager:PutSecretValue", "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret"]
-        Resource = "${local.secret_arn}/*"
-      },
+      # K5: owners supply an agent's static secrets through the Keymaster (write-only). Gatekeeper-held provider
+      # keys stay unreadable: NeverReadProviderKeys below denies reading them. E4: the wildcard excludes the reserved
+      # runtime-secret prefix (NotResource); the next statement is the only grant there.
+      local.runtime_secret_statements.keymaster_agent_secrets,
+      # E4: systems added at runtime keep their credential under the reserved prefix. The control plane writes it
+      # (write-only) and the Deny below keeps it from ever reading one back.
+      local.runtime_secret_statements.control_plane_write,
       {
         # K5.2: which credentials exist, in one metadata call per scan (names and version stages, never values), so
         # checking outstanding credentials does not cost one call per secret (GAP-056). ListSecrets has no resource scope.
@@ -182,6 +183,8 @@ resource "aws_iam_role_policy" "control_plane" {
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
         Resource = local.provider_secret_arns
       },
+      # E4: explicit, so the broad PreFlightReadsCartridgeSecrets allow above cannot reach the reserved prefix.
+      local.runtime_secret_statements.control_plane_deny,
       {
         # #939: the control plane checks the first-run setup code against SETUP_CODE_DIGEST only. It never reads the
         # code, and it can write neither secret, so nothing inside the factory can mint its own setup code.
@@ -499,6 +502,8 @@ resource "aws_iam_policy" "agent_role_boundary" {
         Action   = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
         Resource = local.provider_secret_arns
       },
+      # E4: no agent role, whatever inline policy it is given, reads or creates a runtime-added system's credential.
+      local.runtime_secret_statements.boundary_deny,
       {
         # §6.11 K1/K3: OAuth, subscription grants and app credentials are read only by the control plane's Keymaster.
         Sid      = "NeverReadKeymasterGrants"

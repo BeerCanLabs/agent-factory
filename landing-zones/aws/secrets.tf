@@ -37,3 +37,28 @@ removed {
     destroy = false
   }
 }
+
+# E4: credentials of systems an admin adds at runtime live under one reserved prefix, so adding a system needs no
+# Terraform change. The control plane writes them (write-only); only the gatekeeper-egress reads them (its existing
+# allow on the factory prefix). iam.tf denies every other reader. The held-secret NAME list (held_secret_names) is
+# unchanged; the prefix-aware check in code is a later story.
+locals {
+  runtime_secret_prefix = "factory/${var.environment}/${var.runtime_secret_prefix}/"
+  runtime_secret_arns   = "${local.secret_arn}/${var.runtime_secret_prefix}/*"
+  # The one new task-definition entry, shared by the control plane and the gatekeeper-egress.
+  runtime_secret_prefix_env = { name = "FACTORY_RUNTIME_SECRET_PREFIX", value = local.runtime_secret_prefix }
+  # The statements, as locals so the Terraform tests can read them at plan time (the rendered policies depend on
+  # resource ARNs that are unknown until apply). iam.tf uses each one verbatim.
+  runtime_secret_read_actions  = ["secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue"]
+  runtime_secret_write_actions = ["secretsmanager:PutSecretValue", "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret"]
+  runtime_secret_statements = {
+    # Control plane: write only, never read.
+    control_plane_write = { Sid = "RuntimeSystemSecretsWriteOnly", Effect = "Allow", Action = local.runtime_secret_write_actions, Resource = local.runtime_secret_arns }
+    control_plane_deny  = { Sid = "NeverReadRuntimeSecrets", Effect = "Deny", Action = local.runtime_secret_read_actions, Resource = local.runtime_secret_arns }
+    # The Keymaster's allow on the factory secret wildcard, with the reserved prefix excluded.
+    keymaster_agent_secrets = { Sid = "KeymasterAgentSecrets", Effect = "Allow", Action = ["secretsmanager:PutSecretValue", "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret"], NotResource = local.runtime_secret_arns }
+    # Execution role and agent role boundary: neither reads nor creates under the prefix.
+    execution_deny = { Sid = "NeverReadRuntimeSecrets", Effect = "Deny", Action = concat(local.runtime_secret_read_actions, ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue"]), Resource = local.runtime_secret_arns }
+    boundary_deny  = { Sid = "NeverTouchRuntimeSecrets", Effect = "Deny", Action = concat(local.runtime_secret_read_actions, ["secretsmanager:CreateSecret", "secretsmanager:PutSecretValue"]), Resource = local.runtime_secret_arns }
+  }
+}
