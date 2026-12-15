@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { COMMANDS, UsageError, commandHelp, findCommand, money, parseFlags, tokenize } from './commands.js';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { TOOLS, toolByName } from './tools.js';
 
 const parse = (line: string) => {
@@ -144,5 +146,32 @@ describe('/agents --fixtures', () => {
   it('asks for the test fixtures only when told to', () => {
     assert.deepEqual(parse('/agents'), {});
     assert.deepEqual(parse('/agents --fixtures'), { includeFixtures: true });
+  });
+});
+
+describe('E1-S3 no submind and no cloudflare: prompt in the CLI or its docs', () => {
+  it('the command help and every command usage and summary contain no submind and no cloudflare: prompt', () => {
+    const text = [commandHelp(), ...COMMANDS.map((c) => JSON.stringify(c, (_k, v) => (typeof v === 'function' ? undefined : v)))].join('\n');
+    assert.doesNotMatch(text, /submind/i);
+    assert.doesNotMatch(text, /cloudflare:/i);
+  });
+
+  const doc = (name: string) => readFileSync(fileURLToPath(new URL(`../../../docs/${name}`, import.meta.url)), 'utf8');
+
+  it('the listed docs use submind only inside a real repository name and never tell a person to type cloudflare:', () => {
+    for (const name of ['CLI.md', 'registrar-roadmap.md', 'engagement-rules.md']) {
+      const text = doc(name);
+      const stray = text.split('\n').filter((l) => /submind/i.test(l.replace(/submind-aws(-\w+)?/gi, '')));
+      assert.deepEqual(stray, [], `${name} mentions submind outside a repository name`);
+      for (const l of text.split('\n').filter((x) => /cloudflare:/i.test(x))) {
+        assert.match(l, /keep resolving|older|earlier/i, `${name}: "${l}" must not tell a person to type cloudflare:`);
+      }
+    }
+  });
+
+  it('docs/CLI.md states user:<email> is accepted and cloudflare: and oidc: records keep resolving', () => {
+    const text = doc('CLI.md');
+    assert.match(text, /user:<email>/);
+    assert.match(text, /`cloudflare:<email>` and `oidc:<email>`[^.]*keep resolving/);
   });
 });

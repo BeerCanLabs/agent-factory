@@ -207,6 +207,8 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
     const help = await factory(home, ['--help']);
     assert.match(help.out, /factory spend --json/);
     assert.match(help.out, /\/budget <agent> <amount> daily\|monthly/);
+    assert.doesNotMatch(help.out, /submind/i);
+    assert.doesNotMatch(help.out, /cloudflare:/i);
   });
 
   it('CL4 an argument that contains quotes and --yes is one argument: it cannot answer the question for the person', async () => {
