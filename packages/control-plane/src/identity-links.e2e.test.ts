@@ -802,6 +802,7 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       assert.equal(state.identityLinks!.resolveLink('webui', 'token:operator'), undefined);
       const other = await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'webui', id: 'token:admin' });
       assert.equal(other.status, 403);
+      assert.equal(other.body.error, 'channel_proof_unavailable');
       assert.equal(state.identityLinks!.resolveLink('webui', 'token:admin'), undefined);
       assert.equal(events('IDENTITY_LINK_REFUSED').length, before + 2);
     });

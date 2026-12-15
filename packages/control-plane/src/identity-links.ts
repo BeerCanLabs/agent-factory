@@ -380,9 +380,9 @@ export async function handleMyIdentities(state: FactoryState, req: http.Incoming
     // The caller's own principal is the only person a link may name. The proof registry decides whether the channel can be proved.
     const subject = personOf(state, caller);
     const proof = proveSelfServiceChannel(state, { channel: provider, subject, externalId: id, session: { actor: caller } });
-    if (!proof.ok) return json(res, proof.status, proof.body), true;
-    // E6-S3 owns the webui link at sign-in. Until a proof flow exists, this route links nothing for any channel.
-    ledgerSelf(state, 'IDENTITY_LINK_REFUSED', caller, { provider, id, reason: 'channel_proof_unavailable' });
+    // E6-S3 owns the webui link at sign-in. Until a proof flow exists, this route links nothing for any channel and
+    // every refusal reads channel_proof_unavailable, whatever the proof registry said (it has already ledgered a refusal).
+    if (proof.ok) ledgerSelf(state, 'IDENTITY_LINK_REFUSED', caller, { provider, id, reason: 'channel_proof_unavailable' });
     return json(res, 403, { error: 'channel_proof_unavailable', message: `there is no way yet to prove you own a ${provider} identity; ask an admin to link it` }), true;
   }
 
