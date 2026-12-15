@@ -134,7 +134,6 @@ export type MailboxQueue = {
 
 const archetypeMissingNoted = new WeakMap<object, Set<string>>();
 
-/** GAP-116: neither the configuration nor the cartridge names an archetype. The run still starts with memory sync as before; the ledger says so once per deploy (agent and pinned commit). */
 /**
  * E4-S4: `<SYSTEM>_BASE_URL` only for systems in the catalog. A template system's fixed alias (`NOTION_BASE_URL`) is dropped
  * when the catalog has no such system, and every catalog system gets its variable, so an added system needs no code change.
@@ -152,6 +151,7 @@ export function catalogBaseUrls(state: Pick<PropertyManagerState, 'systemCatalog
   return out;
 }
 
+/** GAP-116: neither the configuration nor the cartridge names an archetype. The run still starts with memory sync as before; the ledger says so once per deploy (agent and pinned commit). */
 function noteArchetypeMissing(state: PropertyManagerState, agent: AgentRecord): void {
   let seen = archetypeMissingNoted.get(state);
   if (!seen) archetypeMissingNoted.set(state, (seen = new Set()));
