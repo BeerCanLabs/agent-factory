@@ -134,3 +134,13 @@ describe('E5-S2 conversation tab names why no reply can arrive', () => {
     assert.doesNotMatch(render(), /data-reply-cause=/);
   });
 });
+
+describe('E1-S2 no submind wording in the workbench', () => {
+  it('renders no text or attribute containing submind in any case', () => {
+    const a: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+    const html = renderToStaticMarkup(
+      <AgentWorkbench agent={a} agents={[a]} onSelectAgent={() => {}} onRefresh={() => {}} unreadCount={0} />,
+    );
+    assert.doesNotMatch(html, /submind/i);
+  });
+});

@@ -218,6 +218,12 @@ describe('S2b: Agent types (personal vs team) and ownership model (#352)', { con
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('E1-S2: the default domain of a non-builtin agent never says submind (case-insensitive)', () => {
+    const enriched = enrichAgent(state, { id: 'domain-default-probe', state: 'IDLE', kind: 'team', isBuiltin: false, category: 'custom' } as unknown as AgentRecord);
+    assert.equal(enriched.domain, 'Autonomous Operations');
+    assert.doesNotMatch(enriched.domain, /submind/i);
+  });
+
   it('AC1/AC2: creating a personal agent defaults kind to "personal", assigns submitter as sole content-owner, and grants owner privileges + skills.register', async () => {
     const res = await call(
       'POST',
