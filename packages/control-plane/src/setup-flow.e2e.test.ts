@@ -497,6 +497,24 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.deepEqual(failed.map((e) => e.action), ['SETUP_TEST_FAILED:oidc:token_exchange_failed'], 'the ledger row holds the provider and cause code only');
   });
 
+  it('a callback that comes back with ?error= (consent denied) is named consent_needed and sends the browser back to setup', async () => {
+    const { state, port, cookie } = await staged();
+    const t0 = await fetch(`http://127.0.0.1:${port}/api/v1/setup/session/test`, { method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: 'https://console.test' }, body: '{}' });
+    const link = new URL(((await t0.json()) as { startUrl: string }).startUrl);
+    const start = await fetch(`http://127.0.0.1:${port}${link.pathname}${link.search}`, { redirect: 'manual' });
+    const auth = new URL(start.headers.get('location')!);
+    const qs = new URLSearchParams({ error: 'access_denied', error_description: 'AADSTS65001: admin consent required for secret-description-text', state: auth.searchParams.get('state')! });
+    const r = await fetch(`http://127.0.0.1:${port}/api/v1/auth/oidc/callback?${qs}`, { headers: { cookie: (start.headers.get('set-cookie') ?? '').split(';')[0] }, redirect: 'manual' });
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get('location'), 'https://console.test/setup');
+    assert.equal(r.headers.get('set-cookie'), null);
+    const t = await lastTest(port, cookie);
+    assert.deepEqual([t.outcome, t.cause], ['failed', 'consent_needed']);
+    assert.ok(!JSON.stringify([t, state.ledger.query()]).includes('secret-description-text'), 'the provider text is never stored');
+    assert.deepEqual(state.ledger.query().filter((e) => e.action.startsWith('SETUP_TEST_FAILED')).map((e) => e.action), ['SETUP_TEST_FAILED:oidc:consent_needed']);
+    assert.equal(state.idpConfig!.configured, false);
+  });
+
   it('a userinfo failure (401 or 5xx) is token_exchange_failed, never email_unverified', async () => {
     for (const status of [401, 503]) {
       const { port, cookie } = await staged();
