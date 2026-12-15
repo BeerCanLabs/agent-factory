@@ -893,3 +893,16 @@ export interface ConsoleReplyItem {
   unread?: boolean;
   conversationId?: string;
 }
+
+/** E5-S3 / E5-S8: the last recorded probe of a model. Never holds a prompt, an output or a secret. */
+export interface ModelProbeRecord {
+  model: string;
+  at: string;
+  ok: boolean;
+  code: number;
+}
+
+export interface ModelProbeRead {
+  model: string | null;
+  probe: ModelProbeRecord | null;
+}

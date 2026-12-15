@@ -30,6 +30,7 @@ import { PeopleView } from '../views/PeopleView.js';
 import { KeysView } from '../views/KeysView.js';
 import { SignInProvidersView } from '../views/SignInProvidersView.js';
 import { LegacyCredentialsView } from '../views/LegacyCredentialsView.js';
+import { SetupGuide } from '../views/SetupGuide.js';
 import { OverworldLens } from './OverworldLens.js';
 import { lensHeadHref } from './return-to.js';
 import { createConsoleServer } from '../../server.js';
@@ -40,6 +41,7 @@ const noop = () => {};
 const agent: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
 
 const consoleViews: Record<ScreenId, { component: string; marker: string; html: string }> = {
+  guide: { component: 'SetupGuide', marker: 'Set up a model', html: renderToStaticMarkup(<SetupGuide />) },
   fleet: { component: 'FleetView', marker: 'Autonomous Agents', html: renderToStaticMarkup(<FleetView agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   workbench: { component: 'AgentWorkbench', marker: 'Ada', html: renderToStaticMarkup(<AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   credentials: { component: 'CredentialsView', marker: 'Ada declares', html: renderToStaticMarkup(<CredentialsView agents={[agent]} agentId="ada" onSelectAgent={noop} onChanged={noop} />) },

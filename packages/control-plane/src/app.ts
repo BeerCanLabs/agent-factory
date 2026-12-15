@@ -1,4 +1,4 @@
-import { recordModelProbe } from './model-probe-state.js';
+import { readModelProbe, recordModelProbe } from './model-probe-state.js';
 import { admitFactoryManager } from './factory-manager-admit.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
@@ -5750,6 +5750,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (!principal) return;
     const out = await admitFactoryManager(state, principal, changeReason(req, 'Factory Manager admitted'));
     json(res, out.status, out.body);
+    return;
+  }
+
+  // E5-S8: the last recorded probe of a model (default model when none is named). A read of the stored record; no live call, no tokens.
+  if (path === '/api/v1/models/probe' && req.method === 'GET') {
+    if (!(await requirePrivilege(req, res, state, 'models.read'))) return;
+    const named = (new URL(req.url ?? '/', 'http://factory.local').searchParams.get('model') ?? '').trim();
+    const model = named || defaultModelOf(state) || null;
+    json(res, 200, { model, probe: model ? (readModelProbe(state.policies, model) ?? null) : null });
     return;
   }
 
