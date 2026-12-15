@@ -46,7 +46,8 @@ locals {
   runtime_secret_prefix = "factory/${var.environment}/${var.runtime_secret_prefix}/"
   runtime_secret_arns   = "${local.secret_arn}/${var.runtime_secret_prefix}/*"
   # S1, E4-S3: the secrets an agent task definition may carry. Held names and anything under the reserved runtime prefix
-  # (written in full, or relative to factory/<env>/ as "<prefix>/NAME") are skipped.
+  # (written in full, or relative to factory/<env>/ as "<prefix>/NAME") are skipped. The relative form is the prefix minus
+  # factory/<env>/, the same rule as isUnderRuntimePrefix in gatekeeper-held.ts (var.runtime_secret_prefix is one segment).
   agent_container_secrets = {
     for k, a in var.agents : k => [
       for name in a.secrets : { name = name, valueFrom = "${local.secret_arn}/${name}" }

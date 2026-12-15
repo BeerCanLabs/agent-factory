@@ -27,14 +27,15 @@ export function runtimeSecretPrefix(env: NodeJS.ProcessEnv = process.env): strin
 /**
  * True when the secret lives under the reserved runtime prefix. Accepts a full name (`factory/stage/runtime/X`) or an ARN
  * (`...:secret:factory/stage/runtime/X-AbC123`), and also the prefix's last segment as a relative name
- * (`runtime/X`), which the landing zone resolves under `factory/<env>/`. A bare name has no path, so it never matches.
+ * (`runtime/X`; the prefix minus `factory/<env>/`), which the landing zone resolves under `factory/<env>/`. A bare name has no path, so it never matches.
  */
 export function isUnderRuntimePrefix(secretNameOrArn: string, prefix: string | undefined): boolean {
   if (!prefix) return false;
   const full = secretNameOrArn.startsWith('arn:aws:') ? secretNameOrArn.split(':secret:').pop() ?? '' : secretNameOrArn;
   if (full.startsWith(prefix)) return true;
+  // The relative form is the prefix without its leading `factory/<env>/`, the same rule as ecs.tf's agent secrets filter.
   const segments = prefix.split('/').filter(Boolean);
-  const relative = `${segments[segments.length - 1]}/`;
+  const relative = `${(segments.length > 2 ? segments.slice(2) : segments.slice(-1)).join('/')}/`;
   return full.startsWith(relative);
 }
 

@@ -51,6 +51,12 @@ describe('S1 gatekeeper-held secrets never reach an agent container', () => {
       assert.equal(isUnderRuntimePrefix('my/runtime/X', prefix), false);
     });
 
+    it('uses the same relative form as the landing zone: the prefix minus factory/<env>/', () => {
+      assert.equal(isUnderRuntimePrefix('a/b/X', 'factory/stage/a/b/'), true);
+      assert.equal(isUnderRuntimePrefix('b/X', 'factory/stage/a/b/'), false);
+      assert.equal(isUnderRuntimePrefix('runtime/X', 'factory/stage/runtime/'), true);
+    });
+
     it('AC2: names on the held list give the same result with or without the prefix', () => {
       const declared = ['NOTION_API_KEY', 'factory/prod/NOTION_API_KEY', 'ANTHROPIC_API_KEY', 'ARCHIE_DISCORD_BOT_TOKEN', 'NOTION_API_KEY_OLD'];
       assert.deepEqual(agentContainerSecrets(declared, withPrefix), agentContainerSecrets(declared, env));

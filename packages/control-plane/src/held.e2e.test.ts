@@ -180,6 +180,7 @@ describe('E9 held requests in the control plane', { concurrency: false }, () => 
     state.runtimeSecretPrefix = 'factory/stage/runtime/';
     state.gatekeeperEgressHeldSecrets = new Set(['NOTION_API_KEY']);
     const agent = state.agents.get('castle') as unknown as { ungated: string[] };
+    const prevUngated = agent.ungated;
     agent.ungated = ['factory/stage/runtime/SLACK_TOKEN', 'NOTION_API_KEY', 'ARCHIE_TOKEN'];
     try {
       const res = await call(port, '/api/v1/agents/castle/wake', 'POST', APPROVER, {});
@@ -193,6 +194,7 @@ describe('E9 held requests in the control plane', { concurrency: false }, () => 
       assert.equal(again.status, 202, JSON.stringify(again.body));
       assert.deepEqual(asked.sort(), ['ARCHIE_TOKEN', 'factory/stage/runtime/SLACK_TOKEN']);
     } finally {
+      agent.ungated = prevUngated;
       state.providers = prevProviders;
       state.runtimeSecretPrefix = undefined;
       state.gatekeeperEgressHeldSecrets = undefined;
