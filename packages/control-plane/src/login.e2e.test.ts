@@ -150,16 +150,17 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
 
   it('E6-S3 AC1+AC2: sign-in links the webui identity to the person once; a second sign-in adds no duplicate', async () => {
     const linkRows = () => (ledger.query() as Array<{ action?: string }>).filter((r) => r.action === 'IDENTITY_LINKED').length;
+    await state.principals!.create({ id: 'user:tomas', displayName: 'Tomas', emails: ['tomas@example.com'], by: 'user:admin' });
     const before = linkRows();
-    assert.equal((await signIn({ email: 'stephanie@example.com', email_verified: true })).status, 302);
-    const webui = () => state.identityLinks!.list().filter((l) => l.provider === 'webui');
+    assert.equal((await signIn({ email: 'tomas@example.com', email_verified: true })).status, 302);
+    const webui = () => state.identityLinks!.list().filter((l) => l.provider === 'webui' && l.actor === 'user:tomas');
     assert.equal(webui().length, 1);
-    assert.equal(webui()[0].id, 'user:stephanie');
-    assert.equal(webui()[0].actor, 'user:stephanie');
+    assert.equal(webui()[0].id, 'user:tomas');
+    assert.equal(webui()[0].actor, 'user:tomas');
     assert.equal(webui()[0].built_in, true);
     const after1 = linkRows();
-    assert.ok(after1 <= before + 1);
-    assert.equal((await signIn({ email: 'stephanie@example.com', email_verified: true })).status, 302);
+    assert.equal(after1, before + 1);
+    assert.equal((await signIn({ email: 'tomas@example.com', email_verified: true })).status, 302);
     assert.equal(webui().length, 1, 'no duplicate link');
     assert.equal(linkRows(), after1, 'an unchanged link writes no ledger row');
   });
