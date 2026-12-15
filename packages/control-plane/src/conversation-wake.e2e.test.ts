@@ -8,6 +8,7 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
+import { consoleDmStoreOf } from './console-dm.js';
 import { MemoryRunStore, checkHealth, noopRuntime, reconcileRuns } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore, MemoryDocBackend, PrincipalStore, type PrincipalsDoc } from '@beercanlabs/factory-bouncer';
@@ -326,6 +327,79 @@ describe('a follow-up turn to a live run is answered in the tab too (E5-S1)', ()
       assert.equal(reply.status, 200, JSON.stringify(reply.body));
       const feed = await call('/agents/rosie/replies?after=0', OPERATOR);
       assert.deepEqual(feed.body.replies.map((r: { content: string }) => r.content), ['answer two']);
+    } finally {
+      await srv.close();
+    }
+  });
+});
+
+describe('an unverified OIDC bearer reads only its own replies and unread count (E5-S1)', () => {
+  async function boot() {
+    const { state } = setup();
+    state.runTokens = new RunTokens('e5-s1-run-token-key-0123456789abcdef');
+    const principals = await PrincipalStore.open(new MemoryDocBackend<PrincipalsDoc>());
+    await principals.create({ id: 'user:alice', displayName: 'Alice', emails: ['alice@example.com'], by: 'test' });
+    (state as unknown as { principals: unknown }).principals = principals;
+    state.auth = {
+      name: 'test',
+      async verify(a?: string) {
+        if (a === 'Bearer verified') return { ok: true, principal: { actor: 'user:alice', roles: ['operator'] } };
+        if (a === 'Bearer verified-oidc') return { ok: true, principal: { actor: 'oidc:alice@example.com', roles: ['operator'], emailVerified: true } };
+        if (a === 'Bearer unverified') return { ok: true, principal: { actor: 'oidc:alice@example.com', roles: ['operator'] } };
+        return { ok: false, status: 401, error: 'no' };
+      },
+    } as never;
+    const srv = await listen(state);
+    const call = async (path: string, token: string, body?: unknown) => {
+      const res = await fetch(`http://127.0.0.1:${srv.port}/api/v1${path}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    return { state, srv, call };
+  }
+
+  it('replies: the unverified bearer sees its own answer, never a verified user\'s, and they never see its', async () => {
+    const { state, srv, call } = await boot();
+    try {
+      const answer = async (token: string, content: string) => {
+        const sent = await call('/agents/rosie/conversation', token, { content: 'hi' });
+        assert.equal(sent.status, 202, JSON.stringify(sent.body));
+        const rt = await state.runTokens.mint({ runId: sent.body.runId, agentId: 'rosie' });
+        const r = await call(`/runs/${sent.body.runId}/reply`, rt, { turnId: sent.body.turnId, content });
+        assert.equal(r.status, 200, JSON.stringify(r.body));
+      };
+      await answer('verified', 'for the verified user');
+      await answer('verified-oidc', 'for the verified oidc session');
+      await answer('unverified', 'for the unverified bearer');
+      const contents = async (token: string) => (await call('/agents/rosie/replies?after=0', token)).body.replies.map((r: { content: string }) => r.content);
+      assert.deepEqual(await contents('unverified'), ['for the unverified bearer'], 'no verified reply leaks to it');
+      assert.ok(!(await contents('verified')).includes('for the unverified bearer'), 'and it is not shown to the verified user');
+      assert.ok(!(await contents('verified-oidc')).includes('for the unverified bearer'));
+      assert.ok((await contents('verified')).includes('for the verified user'));
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('unread: counts its own oidc-unverified DMs and not a verified user\'s', async () => {
+    const { state, srv, call } = await boot();
+    try {
+      const store = consoleDmStoreOf(state);
+      store.append({ agentId: 'rosie', actor: 'user:alice', runId: 'r1', content: 'for the verified user' });
+      store.append({ agentId: 'rosie', actor: 'oidc-unverified:alice@example.com', runId: 'r2', content: 'for the unverified bearer' });
+      const unverified = await call('/me/unread', 'unverified');
+      assert.equal(unverified.status, 200);
+      assert.deepEqual(unverified.body, { total: 1, byAgent: { rosie: 1 } });
+      const verified = await call('/me/unread', 'verified');
+      assert.deepEqual(verified.body, { total: 1, byAgent: { rosie: 1 } });
+      // Reading marks only that reader's DM read: the verified user's DM is still unread after the unverified bearer reads.
+      const feed = await call('/agents/rosie/replies?after=0', 'unverified');
+      assert.deepEqual(feed.body.replies.map((r: { content: string }) => r.content), ['for the unverified bearer']);
+      assert.deepEqual((await call('/me/unread', 'verified')).body, { total: 1, byAgent: { rosie: 1 } });
+      assert.deepEqual((await call('/me/unread', 'unverified')).body, { total: 0, byAgent: {} });
     } finally {
       await srv.close();
     }
