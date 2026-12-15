@@ -3,6 +3,7 @@ import { Bot, Clock, RotateCcw, ShieldCheck, UserMinus, XCircle } from 'lucide-r
 import type { SkillAdopter, SkillSummary } from '../../api/types.js';
 import { adopterCounts, adopterRows, when } from './skills-model.js';
 import { btnQuiet, label } from './ui.js';
+import { displayPrincipal } from '../../api/principal.js';
 import type { AdoptionAction } from './dialogs.js';
 
 /**
@@ -56,7 +57,7 @@ export const AdoptersPanel: React.FC<{
                 )}
                 {r.upgradeAvailable && skill.latestApproved && <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-400">update available: {skill.latestApproved}</span>}
                 <span className="text-slate-500">
-                  {r.state === 'requested' ? (r.requestedBy ? `asked by ${r.requestedBy}` : '') : r.approvedBy ? `approved by ${r.approvedBy}` : ''}
+                  {r.state === 'requested' ? (r.requestedBy ? `asked by ${displayPrincipal(r.requestedBy)}` : '') : r.approvedBy ? `approved by ${displayPrincipal(r.approvedBy)}` : ''}
                   {r.since ? ` · ${when(r.since)}` : ''}
                 </span>
               </div>

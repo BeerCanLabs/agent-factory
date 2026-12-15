@@ -80,6 +80,7 @@ describe('the lists', () => {
     assert.equal(rows.find((r) => r.id === 'print')!.source, 'adopted for its owner, approved by user:dale@example.com');
     assert.equal(rows.find((r) => r.id === 'tavily-search')!.source, 'approved by user:dale@example.com');
     assert.equal(agentSkillRows(data({ adopted: [{ id: 'a', version: '1.0.0', approvedBy: 'cloudflare:x@e.com', requestedBy: 'cloudflare:y@e.com' }] }), ADMIN).adopted[0].source, 'approved by user:x@e.com, asked by user:y@e.com');
+    assert.equal(agentSkillRows(data({ adopted: [{ id: 'a', version: '1.0.0', approvedBy: 'user:x@e.com', requestedBy: 'cloudflare:x@e.com' }] }), ADMIN).adopted[0].source, 'approved by user:x@e.com');
     assert.equal(agentSkillRows(data({ adopted: [{ id: 'a', version: '1.0.0' }] }), ADMIN).adopted[0].source, 'in its configuration');
   });
 

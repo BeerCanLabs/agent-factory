@@ -37,10 +37,18 @@ describe('principal helper', () => {
   });
 });
 
+describe('cloudflare:<non-email>', () => {
+  it('is still a person, shown as user:<id>', () => {
+    assert.equal(canonicalPrincipal('cloudflare:alice'), 'user:alice');
+    assert.equal(canonicalPrincipal('Cloudflare:Alice'), 'user:alice');
+  });
+});
+
 describe('principal input text', () => {
   it('placeholder and help text never name cloudflare:', () => {
     assert.doesNotMatch(PRINCIPAL_PLACEHOLDER, /cloudflare:/i);
     assert.doesNotMatch(PRINCIPAL_HELP, /cloudflare:/i);
+    assert.doesNotMatch(PRINCIPAL_HELP, /group:|domain:/i);
     assert.match(PRINCIPAL_PLACEHOLDER, /^user:/);
   });
 });

@@ -130,14 +130,20 @@ import { displayPrincipal, normalizePrincipalInput, PRINCIPAL_HELP, PRINCIPAL_PL
 const EXTERNAL_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
 const PRINCIPAL_ACTOR_REGEX = ACTOR_RE;
 
-function validateActor(actor: string): string | null {
+export function validateActor(actor: string): string | null {
   const trimmed = normalizePrincipalInput(actor);
   if (!trimmed) return 'Principal Actor is required.';
   if (trimmed.length > 256) return 'Principal Actor must be 256 characters or less.';
   if (!PRINCIPAL_ACTOR_REGEX.test(trimmed)) {
-    return 'Principal Actor must be in format user:email@example.com (or just the e-mail), group:id, domain:name, or token:name.';
+    return 'Principal Actor must be in format user:email@example.com (or just the e-mail), service:name, agent:name, or token:name.';
   }
   return null;
+}
+
+/** The actor a save sends: the typed principal in canonical `user:<email>` form, or the message to show. Used by handleSaveLink. */
+export function actorForSave(typed: string): { actor: string } | { error: string } {
+  const error = validateActor(typed);
+  return error ? { error } : { actor: normalizePrincipalInput(typed) };
 }
 
 export interface IdentitiesViewProps {
@@ -241,7 +247,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
   const handleSaveLink = async () => {
     setModalError(null);
     const trimmedId = modalId.trim();
-    const trimmedActor = normalizePrincipalInput(modalActor);
     const trimmedName = modalName.trim();
 
     if (!trimmedId) {
@@ -260,9 +265,9 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
       setModalError('External ID must only contain letters, digits, dot, dash, or underscore (1-128 chars).');
       return;
     }
-    const actorErr = validateActor(modalActor);
-    if (actorErr) {
-      setModalError(actorErr);
+    const actorResult = actorForSave(modalActor);
+    if ('error' in actorResult) {
+      setModalError(actorResult.error);
       return;
     }
 
@@ -274,7 +279,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
     try {
       setModalSubmitting(true);
       await factoryApi.setIdentityLink(modalProvider, linkId, {
-        actor: trimmedActor,
+        actor: actorResult.actor,
         ...(trimmedName ? { name: trimmedName } : {}),
         roles: canonicalRoles,
         // Sent only when changed: left out, the factory keeps what the person holds, so an edit of a name cannot touch them.

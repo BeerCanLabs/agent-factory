@@ -7,8 +7,8 @@ import { canonicalPrincipal, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
 
 const MAX_OWNERS = 10;
 
-/** Canonical principal actor regex supporting canonical user:<id>, group:<id>, domain:<domain> and legacy formats. */
-export const ACTOR_RE = /^(user|group|domain|cloudflare|oidc|token|service|cloudflare-service):\S+$/i;
+/** Canonical principal actor regex supporting canonical user:<id>, agent:<id>, token, service and legacy formats (the forms the factory's identity parser accepts). */
+export const ACTOR_RE = /^(user|cloudflare|oidc|token|service|cloudflare-service|agent):\S+$/i;
 
 /**
  * TSK-103: an agent's owners, as principal actors (`user:alice@example.com`). An owner is the person the agent
@@ -45,7 +45,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
     const actor = canonicalPrincipal(raw);
     if (!actor) return;
     if (!ACTOR_RE.test(actor)) {
-      setError('An owner is a principal actor such as user:alice@example.com (a bare e-mail works too), group:ops or token:...');
+      setError('An owner is a principal actor such as user:alice@example.com (a bare e-mail works too), service:ci or token:...');
       return;
     }
     if (owners.length >= MAX_OWNERS) {

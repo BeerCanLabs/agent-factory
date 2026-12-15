@@ -85,7 +85,7 @@ export type AgentSkillsRows = { adopted: AdoptedRow[]; pending: PendingRow[]; av
 const byId = <T>(rows: readonly T[], id: (r: T) => string): T[] => [...rows].sort((a, b) => id(a).localeCompare(id(b)));
 
 const sourceOf = (a: AgentAdoptedSkill): string =>
-  a.auto ? `adopted for its owner${a.approvedBy ? `, approved by ${displayPrincipal(a.approvedBy)}` : ''}` : a.approvedBy ? `approved by ${displayPrincipal(a.approvedBy)}${a.requestedBy && a.requestedBy !== a.approvedBy ? `, asked by ${displayPrincipal(a.requestedBy)}` : ''}` : 'in its configuration';
+  a.auto ? `adopted for its owner${a.approvedBy ? `, approved by ${displayPrincipal(a.approvedBy)}` : ''}` : a.approvedBy ? `approved by ${displayPrincipal(a.approvedBy)}${a.requestedBy && !samePrincipal(a.requestedBy, a.approvedBy) ? `, asked by ${displayPrincipal(a.requestedBy)}` : ''}` : 'in its configuration';
 
 /**
  * The tab's lists. `adopted` are in the configuration (an update is offered when a newer approved version exists, never

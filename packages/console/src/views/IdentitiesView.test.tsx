@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IDENTITY_PROVIDERS, type IdentityLink, type IdentityProvider } from '../api/types.js';
-import { readFileSync } from 'node:fs';
-import { IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
+import { PRINCIPAL_HELP, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
+import { actorForSave, IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
 
 function link(over: Omit<Partial<IdentityLink>, 'provider'> & { provider: IdentityProvider | string; id: string }): IdentityLink {
   const { provider, ...rest } = over;
@@ -100,10 +100,19 @@ it('a stored cloudflare: or oidc: link renders as user:<email>', () => {
   assert.doesNotMatch(html, /oidc:b@example\.com/);
 });
 
-it('no input placeholder or help text in the identities or owners screens names cloudflare:', () => {
-  for (const f of ['./IdentitiesView.tsx', '../components/OwnersEditor.tsx']) {
-    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
-    const lines = src.split('\n').filter((l) => /placeholder=|help|Format:|must be in format|An owner is/i.test(l));
-    for (const l of lines) assert.doesNotMatch(l, /cloudflare:/i, `${f}: ${l.trim()}`);
+it('saving a link sends user:<email> for a bare e-mail or a user: input, and rejects forms the factory does not accept', () => {
+  for (const typed of ['a@example.com', 'user:a@example.com', ' A@Example.com ', 'cloudflare:a@example.com']) {
+    assert.deepEqual(actorForSave(typed), { actor: 'user:a@example.com' }, typed);
   }
+  for (const typed of ['group:ops', 'domain:example.com', 'nonsense', '']) {
+    assert.ok('error' in actorForSave(typed), typed);
+  }
+  const msg = (actorForSave('group:ops') as { error: string }).error;
+  assert.doesNotMatch(msg, /group:|domain:|cloudflare:/i);
+});
+
+it('the input help text names only forms the factory accepts and never cloudflare:', () => {
+  assert.doesNotMatch(PRINCIPAL_HELP, /cloudflare:|group:|domain:/i);
+  assert.doesNotMatch(PRINCIPAL_PLACEHOLDER, /cloudflare:/i);
+  assert.match(PRINCIPAL_HELP, /user:email@example\.com/);
 });
