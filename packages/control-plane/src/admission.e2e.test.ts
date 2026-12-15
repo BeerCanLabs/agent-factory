@@ -1,11 +1,11 @@
 import { describe, it, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Build } from '@aws-sdk/client-codebuild';
-import { MemoryLedger } from '@beercanlabs/factory-ledger';
+import { MemoryLedger, payloadHash } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
@@ -312,63 +312,74 @@ describe('AWS admission build (CodeBuild)', () => {
   });
 });
 
-describe('E5-S9 (#1168): one action admits the Factory Manager with a default budget', { concurrency: false }, () => {
-  let cp: http.Server;
-  let port = 0;
-  let dir: string;
-  let state: FactoryState;
-  const VIEWER = 'viewer-fm-admit-token';
-  const OPERATOR = 'operator-fm-admit-token';
-  const MODEL = 'model-one.example.com';
+type FmFixture = { cp: http.Server; port: number; dir: string; state: FactoryState };
 
-  const call = async (token: string | null = ADMIN) => {
-    const res = await fetch(`http://127.0.0.1:${port}/api/v1/factory-manager/admit`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: '{}',
-    });
-    const text = await res.text();
-    return { status: res.status, body: text ? JSON.parse(text) : null };
-  };
-  const ledgered = () => state.ledger.query().filter((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED');
+const FM_VIEWER = 'viewer-fm-admit-token';
+const FM_OPERATOR = 'operator-fm-admit-token';
+const FM_MODEL = 'model-one.example.com';
+
+async function fmFixture(): Promise<FmFixture> {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-fm-admit-'));
+  const state = {
+    agents: new Map(),
+    registryDir: join(dir, 'registry'),
+    ledger: new MemoryLedger(),
+    auth: bearerAuth([
+      { name: 'admin', token: ADMIN, roles: ['admin'] },
+      { name: 'operator', token: FM_OPERATOR, roles: ['operator'] },
+      { name: 'viewer', token: FM_VIEWER, roles: ['viewer'] },
+    ]),
+    version: '0.1.0',
+    providers: [envProvider({})],
+    runtime: noopRuntime(),
+    runs: new MemoryRunStore(),
+    approvals: new ApprovalStore(),
+    policies: new PolicyStore(),
+    spend: new SpendTracker(),
+    secretValues: new Set(),
+    idleMs: 0,
+    idleTimers: new Map(),
+    defaultModel: FM_MODEL,
+    sharedRuntime: { repo: 'https://github.com/example/agent-factory', commit: 'd'.repeat(40), image: 'registry.example.com/factory-agent-runtime:test' },
+  } as unknown as FactoryState;
+  state.configs = await VersionedConfigStore.open(new FileConfigBackend(join(dir, 'config')));
+  const cp = createFactoryServer(state);
+  const port = await listen(cp);
+  return { cp, port, dir, state };
+}
+
+async function fmCall(port: number, token: string | null = ADMIN) {
+  const res = await fetch(`http://127.0.0.1:${port}/api/v1/factory-manager/admit`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: '{}',
+  });
+  const text = await res.text();
+  return { status: res.status, body: text ? JSON.parse(text) : null };
+}
+
+const fmRows = (state: FactoryState) => state.ledger.query().filter((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED');
+const fmDisk = (f: FmFixture) => JSON.parse(readFileSync(join(f.dir, 'registry', `${FACTORY_MANAGER_ID}.json`), 'utf8'));
+
+describe('E5-S9 (#1168): one action admits the Factory Manager with a default budget', { concurrency: false }, () => {
+  let f: FmFixture;
+  let state: FactoryState;
+  const call = (token: string | null = ADMIN) => fmCall(f.port, token);
+  const ledgered = () => fmRows(state);
 
   before(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'cp-fm-admit-'));
-    state = {
-      agents: new Map(),
-      registryDir: join(dir, 'registry'),
-      ledger: new MemoryLedger(),
-      auth: bearerAuth([
-        { name: 'admin', token: ADMIN, roles: ['admin'] },
-        { name: 'operator', token: OPERATOR, roles: ['operator'] },
-        { name: 'viewer', token: VIEWER, roles: ['viewer'] },
-      ]),
-      version: '0.1.0',
-      providers: [envProvider({})],
-      runtime: noopRuntime(),
-      runs: new MemoryRunStore(),
-      approvals: new ApprovalStore(),
-      policies: new PolicyStore(),
-      spend: new SpendTracker(),
-      secretValues: new Set(),
-      idleMs: 0,
-      idleTimers: new Map(),
-      defaultModel: MODEL,
-      sharedRuntime: { repo: 'https://github.com/example/agent-factory', commit: 'd'.repeat(40), image: 'registry.example.com/factory-agent-runtime:test' },
-    } as unknown as FactoryState;
-    state.configs = await VersionedConfigStore.open(new FileConfigBackend(join(dir, 'config')));
-    cp = createFactoryServer(state);
-    port = await listen(cp);
+    f = await fmFixture();
+    state = f.state;
   });
 
   after(() => {
-    cp.close();
-    rmSync(dir, { recursive: true, force: true });
+    f.cp.close();
+    rmSync(f.dir, { recursive: true, force: true });
   });
 
   it('d: a non-admin gets 403 and nothing is admitted', async () => {
-    assert.equal((await call(OPERATOR)).status, 403);
-    assert.equal((await call(VIEWER)).status, 403);
+    assert.equal((await call(FM_OPERATOR)).status, 403);
+    assert.equal((await call(FM_VIEWER)).status, 403);
     assert.equal((await call(null)).status, 401);
     assert.equal(state.agents.has(FACTORY_MANAGER_ID), false);
   });
@@ -378,7 +389,7 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
     assert.equal(never.status, 409);
     assert.equal(never.body.error, 'model_route_not_ready');
     assert.equal(never.body.cause, 'model_not_probed');
-    recordModelProbe(state.policies, MODEL, { ok: false, code: 502 });
+    recordModelProbe(state.policies, FM_MODEL, { ok: false, code: 502 });
     const failed = await call();
     assert.equal(failed.status, 409);
     assert.equal(failed.body.cause, 'model_probe_failed');
@@ -393,7 +404,7 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
   });
 
   it('a: with a healthy model route an admin admits the Factory Manager with the default budget, and it is ledgered', async () => {
-    recordModelProbe(state.policies, MODEL, { ok: true, code: 200 });
+    recordModelProbe(state.policies, FM_MODEL, { ok: true, code: 200 });
     const res = await call();
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.agentId, FACTORY_MANAGER_ID);
@@ -402,6 +413,7 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
     assert.deepEqual(res.body.budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
     const agent = state.agents.get(FACTORY_MANAGER_ID)!;
     assert.equal(agent.state, 'PENDING_DEPLOY');
+    assert.equal(fmDisk(f).state, 'PENDING_DEPLOY');
     assert.deepEqual(state.policies.get(FACTORY_MANAGER_ID).budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
     assert.equal(ledgered().length, 1);
     assert.equal(ledgered()[0].actor, 'token:admin');
@@ -425,30 +437,142 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.budgetUsd, { perDay: 9 });
   });
+});
 
-  it('a failure after the budget is set still leaves the ledger row, and a retry does not duplicate it', async () => {
-    // Back to the state just after creation: the agent exists, held for a budget, with none set.
-    state.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_BUDGET';
-    state.policies.archive([FACTORY_MANAGER_ID]);
-    const rows = () => ledgered().length;
-    const base = rows();
-    // The configuration store fails when the admission records its version (recordConfig runs last).
-    const configs = state.configs!;
-    const realPut = configs.put.bind(configs);
-    let rowsWhenStoreCalled = -1;
-    (configs as unknown as { put: unknown }).put = async () => {
-      rowsWhenStoreCalled = rows();
-      throw new Error('config store down');
-    };
-    try {
-      await call();
-      assert.equal(rowsWhenStoreCalled, base + 1, 'the row is already written when the later step runs and fails');
-      assert.equal(rows(), base + 1);
-    } finally {
-      (configs as unknown as { put: unknown }).put = realPut;
-    }
-    const retry = await call();
+describe('E5-S9 (#1168): a retry after a partial failure heals the admission without a second ledger row', { concurrency: false }, () => {
+  let f: FmFixture;
+  before(async () => {
+    f = await fmFixture();
+    recordModelProbe(f.state.policies, FM_MODEL, { ok: true, code: 200 });
+  });
+  after(() => {
+    f.cp.close();
+    rmSync(f.dir, { recursive: true, force: true });
+  });
+
+  it('the registry save fails on the first call (it logs and does not throw): the disk stays behind, the retry saves it', async () => {
+    const goodDir = f.state.registryDir;
+    // A path under a regular file cannot be created, so the registry save fails the way a full or read-only disk does.
+    writeFileSync(join(f.dir, 'blocked'), 'x');
+    f.state.registryDir = join(f.dir, 'blocked', 'registry');
+    const first = await fmCall(f.port);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(existsSync(join(goodDir!, `${FACTORY_MANAGER_ID}.json`)), false, 'nothing reached the real registry directory');
+    assert.equal(fmRows(f.state).length, 1);
+
+    f.state.registryDir = goodDir;
+    const retry = await fmCall(f.port);
     assert.equal(retry.status, 200);
-    assert.equal(rows(), base + 1, 'a retry after a partial failure adds no second row');
+    assert.equal(retry.body.alreadyAdmitted, true);
+    assert.equal(fmDisk(f).state, 'PENDING_DEPLOY', 'the retry persisted the record');
+    assert.equal(f.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
+    assert.equal(fmRows(f.state).length, 1, 'no second ledger row');
+  });
+
+  it('a held Factory Manager with a blocked run gets its budget and the run is released; a repeat writes no second row', async () => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      g.state.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, name: 'Factory Manager', role: 'Factory Manager', state: 'PENDING_BUDGET', provider: 'cloud', artifact: 'registry.example.com/factory-agent-runtime:test', requires: [], ungated: [], gated: [], triggers: [], dir: '/x', memoryPrefix: FACTORY_MANAGER_ID, createdFrom: 'configuration' } as never);
+      const run = g.state.runs.create({ agentId: FACTORY_MANAGER_ID, state: 'BLOCKED_BUDGET_EXCEEDED', actor: 'test', trigger: 'manual' } as never);
+      const hooks: string[] = [];
+      g.state.onBudgetChanged = (id) => { hooks.push(id); };
+      const first = await fmCall(g.port);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.notEqual(g.state.runs.get(run.runId)!.state, 'BLOCKED_BUDGET_EXCEEDED', 'the blocked run was released');
+      assert.ok(hooks.includes(FACTORY_MANAGER_ID), 'the budget-changed hook fired');
+      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
+      assert.equal(fmRows(g.state).length, 1);
+      const repeat = await fmCall(g.port);
+      assert.equal(repeat.status, 200);
+      assert.equal(repeat.body.alreadyAdmitted, true);
+      assert.equal(fmRows(g.state).length, 1, 'a repeat writes no second row');
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a row written on heal hashes the budget in force, not the default', async () => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      g.state.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, name: 'Factory Manager', role: 'Factory Manager', state: 'PENDING_BUDGET', provider: 'cloud', artifact: 'registry.example.com/factory-agent-runtime:test', requires: [], ungated: [], gated: [], triggers: [], dir: '/x', memoryPrefix: FACTORY_MANAGER_ID, createdFrom: 'configuration' } as never);
+      g.state.policies.set(FACTORY_MANAGER_ID, { routes: ['models'], budgetUsd: { perDay: 9 } } as never);
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const rows = fmRows(g.state);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].payloadSha256, payloadHash({ budgetUsd: { perDay: 9 } }));
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the ledger append fails after the budget is set: the retry writes the missing row once and moves the agent on', async () => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      const ledger = g.state.ledger;
+      const realAppend = ledger.append.bind(ledger);
+      (ledger as unknown as { append: unknown }).append = (e: { action?: string }) => {
+        if (e.action === 'FACTORY_MANAGER_ADMITTED') throw new Error('ledger down');
+        return realAppend(e as never);
+      };
+      const first = await fmCall(g.port);
+      (ledger as unknown as { append: unknown }).append = realAppend;
+      assert.ok(first.status >= 400, `the failing call is an error, got ${first.status}`);
+      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_BUDGET', 'still held, with the budget set');
+      assert.ok(g.state.policies.get(FACTORY_MANAGER_ID).budgetUsd);
+      assert.equal(fmRows(g.state).length, 0);
+
+      const retry = await fmCall(g.port);
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      assert.equal(retry.body.alreadyAdmitted, true);
+      assert.equal(fmRows(g.state).length, 1, 'the missing row is written');
+      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
+      assert.equal(fmDisk(g).state, 'PENDING_DEPLOY');
+      await fmCall(g.port);
+      assert.equal(fmRows(g.state).length, 1, 'a further call never writes a second row');
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('the config store fails when the version is recorded: the retry records it again', async () => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      const configs = g.state.configs!;
+      const realPut = configs.put.bind(configs);
+      let calls = 0;
+      // The first put is the creation's; every later one (the admission's version record) fails. recordConfig logs, never throws.
+      (configs as unknown as { put: unknown }).put = async (...a: unknown[]) => {
+        calls += 1;
+        if (calls > 1) throw new Error('config store down');
+        return (realPut as (...x: unknown[]) => unknown)(...a);
+      };
+      const first = await fmCall(g.port);
+      assert.equal(first.status, 200, JSON.stringify(first.body));
+      assert.ok(calls >= 2, 'the admission tried to record the version and failed');
+      assert.ok(g.state.ledger.query().some((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'CONFIG_VERSION_FAILED'));
+      assert.equal(fmRows(g.state).length, 1);
+
+      const afterFirst = calls;
+      (configs as unknown as { put: unknown }).put = async (...a: unknown[]) => {
+        calls += 1;
+        return (realPut as (...x: unknown[]) => unknown)(...a);
+      };
+      const retry = await fmCall(g.port);
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      assert.equal(retry.body.alreadyAdmitted, true);
+      assert.ok(calls > afterFirst, 'the retry recorded the configuration version again');
+      assert.equal(fmRows(g.state).length, 1, 'no second ledger row');
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
   });
 });
