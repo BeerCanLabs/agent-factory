@@ -377,6 +377,7 @@ describe('E2-S5: people with no role are listed and can be granted (#1122)', { c
   let ledger: MemoryLedger;
   let port = 0;
   const challenges = new Map<string, string>();
+  let signInEmail = 'newhire@example.com';
   const idpFetch = (async (input: string | URL, init?: RequestInit) => {
     const u = new URL(String(input));
     const j = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
@@ -387,7 +388,7 @@ describe('E2-S5: people with no role are listed and can be granted (#1122)', { c
       const got = createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url');
       return want && want === got ? j({ access_token: 'at' }) : j({ error: 'invalid_grant' }, 400);
     }
-    if (u.pathname === '/userinfo') return j({ email: 'newhire@example.com', email_verified: true });
+    if (u.pathname === '/userinfo') return j({ email: signInEmail, email_verified: true });
     return j({ error: 'nope' }, 404);
   }) as typeof fetch;
   const get = (path: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}${path}`, { headers, redirect: 'manual' });
@@ -396,14 +397,19 @@ describe('E2-S5: people with no role are listed and can be granted (#1122)', { c
     const text = await res.text();
     return { status: res.status, body: text ? JSON.parse(text) : null };
   };
-  const signIn = async () => {
-    const start = await get('/api/v1/auth/oidc/start');
+  const signInRaw = async (cliQuery = '') => {
+    const start = await get(`/api/v1/auth/oidc/start${cliQuery}`);
     const auth = new URL(start.headers.get('location')!);
     const code = `code-${Math.random().toString(36).slice(2)}`;
     challenges.set(code, auth.searchParams.get('code_challenge')!);
     const r = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(auth.searchParams.get('state')!)}`, { cookie: (start.headers.get('set-cookie') ?? '').split(';')[0] });
+    return r;
+  };
+  const signIn = async () => {
+    const r = await signInRaw();
     assert.equal(r.status, 302, 'sign-in succeeds');
   };
+  const cliQuery = `?cli_port=53682&cli_state=clistate0123456789ab&cli_challenge=${createHash('sha256').update('cli-verifier-0123456789abcdefghijklmnop').digest('base64url')}`;
   const rows = () => ledger.query() as Array<Record<string, unknown>>;
 
   before(async () => {
@@ -422,6 +428,7 @@ describe('E2-S5: people with no role are listed and can be granted (#1122)', { c
       auth: bearer,
       principals,
       grants,
+      identityLinks: new IdentityLinkStore(join(dir, 'links')),
       version: '0.1.0',
       providers: [envProvider({ P_IDP_SECRET: 'idp-client-secret' })], // secret-scan:allow (test fixture)
       runtime: noopRuntime(),
@@ -474,5 +481,43 @@ describe('E2-S5: people with no role are listed and can be granted (#1122)', { c
     assert.equal((await call('GET', '/api/v1/principals', 'tok-p-viewer')).status, 403);
     const id = state.principals!.findByEmail('newhire@example.com')!.id;
     assert.equal((await call('POST', '/api/v1/grants', 'tok-p-viewer', { subject: id, role: 'admin', scope: { kind: 'fleet' } })).status, 403);
+  });
+
+  it('AC4 (b): a signed-in person with no role gets no console chat link and no CLI key; once granted, the next sign-in gives both', async () => {
+    signInEmail = 'late@example.com';
+    await signIn();
+    const id = state.principals!.findByEmail('late@example.com')!.id;
+    assert.equal(state.identityLinks!.resolveLink('webui', id), undefined, 'no chat link while they hold no role');
+    const refused = await signInRaw(cliQuery);
+    assert.equal(refused.status, 403, 'a CLI sign-in is refused with the not-granted page');
+    assert.match(await refused.text(), /has not granted you access yet/);
+    assert.equal(state.keys!.list().filter((k) => k.owner === id).length, 0, 'no CLI key');
+    // Granted: the next sign-in gives the link and the CLI hand-off.
+    assert.equal((await call('POST', '/api/v1/grants', 'tok-p-admin', { subject: id, role: 'viewer', scope: { kind: 'fleet' } })).status, 201);
+    const cli = await signInRaw(cliQuery);
+    assert.equal(cli.status, 302);
+    assert.equal(new URL(cli.headers.get('location')!).origin, 'http://127.0.0.1:53682', 'the CLI gets its one-time code');
+    assert.ok(state.identityLinks!.resolveLink('webui', id), 'the chat link is made at that sign-in');
+  });
+
+  it('AC4 (b): an admin rename or added email does not give a person with no role the link or key', async () => {
+    signInEmail = 'renamed@example.com';
+    await signIn();
+    const id = state.principals!.findByEmail('renamed@example.com')!.id;
+    assert.equal((await call('PATCH', `/api/v1/principals/${encodeURIComponent(id)}`, 'tok-p-admin', { displayName: 'Renamed Person' })).status, 200);
+    assert.equal((await call('POST', `/api/v1/principals/${encodeURIComponent(id)}/emails`, 'tok-p-admin', { email: 'renamed.second@example.com' })).status, 200);
+    assert.notEqual(state.principals!.get(id)!.updatedBy, `signin:oidc`, 'the record now says an admin last edited it');
+    await signIn();
+    assert.equal(state.identityLinks!.resolveLink('webui', id), undefined, 'still no chat link');
+    assert.equal((await signInRaw(cliQuery)).status, 403, 'still no CLI key');
+  });
+
+  it('AC4 (b): a sign-in leaves an existing role and grant untouched', async () => {
+    signInEmail = 'viewer@example.com';
+    const before = JSON.stringify(state.grants!.list({ subject: 'user:viewer' }));
+    await signIn();
+    assert.equal(state.principals!.findByEmail('viewer@example.com')!.id, 'user:viewer', 'the known person is not recreated');
+    assert.equal(JSON.stringify(state.grants!.list({ subject: 'user:viewer' })), before, 'their grants are unchanged');
+    assert.ok(state.identityLinks!.resolveLink('webui', 'user:viewer'), 'and they get the link');
   });
 });

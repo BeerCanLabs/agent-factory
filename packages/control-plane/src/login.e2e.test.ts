@@ -151,6 +151,7 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
   it('E6-S3 AC1+AC2: sign-in links the webui identity to the person once; a second sign-in adds no duplicate', async () => {
     const linkRows = () => (ledger.query() as Array<{ action?: string }>).filter((r) => r.action === 'IDENTITY_LINKED').length;
     await state.principals!.create({ id: 'user:tomas', displayName: 'Tomas', emails: ['tomas@example.com'], by: 'user:admin' });
+    await state.grants!.grant({ subject: 'user:tomas', scope: { kind: 'fleet' }, role: 'viewer', by: 'user:admin', granterIsAdmin: true }); // E2-S5: a person holding no role gets no link
     const before = linkRows();
     assert.equal((await signIn({ email: 'tomas@example.com', email_verified: true })).status, 302);
     const webui = () => state.identityLinks!.list().filter((l) => l.provider === 'webui' && l.actor === 'user:tomas');

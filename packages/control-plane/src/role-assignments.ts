@@ -45,13 +45,13 @@ export async function recordSignedInPerson(state: FactoryState, input: { provide
 }
 
 /**
- * False for a person only recorded by sign-in (E2-S5) who still holds no role (fleet, agent, domain or group). They get no
- * console chat link and no CLI key until an admin grants a role: being listed in People confers nothing, so a stranger
- * who signs in is treated exactly as before they were listed. Everyone else (and a factory without a grant store) is true.
+ * False for a person who holds no role at all (fleet, agent, domain or group), such as one only recorded by sign-in (E2-S5).
+ * They get no console chat link and no CLI key until a role is granted (at their next sign-in): being listed in People
+ * confers nothing, so a stranger who signs in is treated exactly as before they were listed. A factory without a grant
+ * store is true.
  */
 export function holdsAnyRole(state: FactoryState, actor: string): boolean {
-  const rec = state.principals?.get(actor);
-  if (!rec || !rec.updatedBy.startsWith('signin:')) return true;
+  // Not inferred from who last edited the record (an admin rename or added email overwrites that): only from the grants held.
   const r = effectiveGrantsForActor(state, actor);
   return r.ok && (r.grants === undefined || r.grants.length > 0);
 }
