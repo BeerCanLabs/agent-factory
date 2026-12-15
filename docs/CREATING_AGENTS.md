@@ -212,6 +212,15 @@ to that agent's runs. The shared runtime offers matching tools (`agent_catalog`,
   actor (`agent:<id>`) on behalf of the person (`onBehalfOf`), plus each operation's own row.
 - `delegatedOps` is per agent only; the global policy refuses it.
 
+### Admitting the Factory Manager in one action (`POST /api/v1/factory-manager/admit`, E5-S9)
+
+An admin admits the house-staff Factory Manager with one call. It uses the same configuration admission as `POST /api/v1/agents` (id `factory-manager`, `personal-assistant` memory) and then sets the **default budget: 5 USD per day and 50 USD per month**. Change it later with `PUT /api/v1/budget/agents/factory-manager`; a repeat call never overwrites a budget that is already set.
+
+- Admin only (`registry.register`); anyone else gets `403`.
+- Idempotent: if the Factory Manager is already admitted the answer is `200` with `alreadyAdmitted: true`, and nothing is created or written.
+- Ledgered: the first admission writes `FACTORY_MANAGER_ADMITTED`.
+- Needs a healthy model route: the default model's last probe (`POST /api/v1/models/probe`) must have succeeded, or the answer is `409 model_route_not_ready` with a `cause` of `no_default_model`, `model_not_probed` or `model_probe_failed`.
+
 ### Step 5: Deploy & The Activation Smoke Gate (`POST /api/v1/registry/agents/:id/deploy`, `L4`)
 
 Once policy and budget are configured, the agent owner or an admin triggers deployment:

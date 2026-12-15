@@ -321,7 +321,7 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
   const OPERATOR = 'operator-fm-admit-token';
   const MODEL = 'model-one.example.com';
 
-  const call = async (token: string | undefined = ADMIN) => {
+  const call = async (token: string | null = ADMIN) => {
     const res = await fetch(`http://127.0.0.1:${port}/api/v1/factory-manager/admit`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
@@ -369,7 +369,7 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
   it('d: a non-admin gets 403 and nothing is admitted', async () => {
     assert.equal((await call(OPERATOR)).status, 403);
     assert.equal((await call(VIEWER)).status, 403);
-    assert.equal((await call(undefined)).status, 401);
+    assert.equal((await call(null)).status, 401);
     assert.equal(state.agents.has(FACTORY_MANAGER_ID), false);
   });
 
