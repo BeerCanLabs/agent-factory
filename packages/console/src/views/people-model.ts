@@ -13,7 +13,7 @@ export interface PersonAccess {
   other: { role: string; scope: string; grantId: string }[];
   /** The person's real role for display (and the header): their highest fleet role, else the agent roles, else `No role`. */
   roleLabel: string;
-  /** True when the person holds no active grant at all: a person who signed in and is waiting for a role (E2-S5). */
+  /** True when the person holds no active grant at all, their own or through their email domain: a person who signed in and is waiting for a role (E2-S5). */
   noRole: boolean;
 }
 
@@ -50,9 +50,19 @@ export function groupGrants(principals: PrincipalView[], grants: GrantView[], ag
       row.items.push({ id: g.scope.id, name: agentNames[g.scope.id] ?? g.scope.id, grantId: g.id });
     } else p.other.push({ role: g.role, scope: `${g.scope.kind}:${g.scope.id ?? ''}`, grantId: g.id });
   }
+  // A domain grant (`domain:<domain>`) gives a role to everyone whose email is on that domain; the server counts it (holdsAnyRole).
+  const domainRoles = new Map<string, string[]>();
+  for (const g of grants.filter(active)) if (g.subject.startsWith('domain:')) domainRoles.set(g.subject.slice(7).toLowerCase(), [...(domainRoles.get(g.subject.slice(7).toLowerCase()) ?? []), g.role]);
+  const viaDomain = new Map<string, string[]>();
+  for (const pr of principals) {
+    const roles = (pr.emails ?? []).flatMap((e) => domainRoles.get(e.toLowerCase().split('@')[1] ?? '') ?? []);
+    if (roles.length) viaDomain.set(pr.id, roles);
+  }
   for (const p of by.values()) {
     p.roleLabel = roleLabelOf(p);
-    p.noRole = p.fleet.length + p.agents.length + p.other.length === 0;
+    const domain = viaDomain.get(p.subject);
+    p.noRole = p.fleet.length + p.agents.length + p.other.length === 0 && !domain;
+    if (domain && p.roleLabel === NO_ROLE_LABEL) p.roleLabel = `${[...domain].sort()[0]} (domain)`;
     p.fleet.sort((a, b) => a.role.localeCompare(b.role));
     p.agents.sort((a, b) => a.role.localeCompare(b.role));
     for (const r of p.agents) r.items.sort((a, b) => a.name.localeCompare(b.name));

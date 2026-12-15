@@ -59,3 +59,13 @@ it('groupGrants with no principals and no grants returns no rows (the admin-only
   // A refused principals load leaves both inputs empty, so nobody is listed.
   assert.deepEqual(groupGrants([], []), []);
 });
+
+it('a person who holds access only through a domain grant is not shown as No role and gets no Grant a role offer', () => {
+  const ps = [{ id: 'user:dana', displayName: 'dana@partner.example.com', emails: ['Dana@Partner.Example.com'] }, { id: 'user:eli', displayName: 'eli@other.example.com', emails: ['eli@other.example.com'] }];
+  const gs = [{ id: 'd1', subject: 'domain:partner.example.com', role: 'viewer', scope: { kind: 'fleet' } }];
+  const rows = groupGrants(ps, gs);
+  const dana = rows.find((r) => r.subject === 'user:dana')!;
+  assert.equal(dana.noRole, false);
+  assert.notEqual(dana.roleLabel, NO_ROLE_LABEL);
+  assert.equal(rows.find((r) => r.subject === 'user:eli')!.noRole, true, 'another domain is unaffected');
+});
