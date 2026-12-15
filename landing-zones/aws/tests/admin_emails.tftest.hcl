@@ -121,7 +121,7 @@ run "control_plane_has_no_admin_emails_env" {
     gatekeeper_ingress_image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-ingress:example"
     gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
     console_image            = "123456789012.dkr.ecr.us-example-1.amazonaws.com/console:example"
-    cloudflare_admin_emails = "b@example.com"
+    cloudflare_admin_emails  = "b@example.com"
   }
 
   assert {
@@ -142,7 +142,7 @@ run "control_plane_has_no_admin_emails_env_with_alias" {
     gatekeeper_ingress_image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-ingress:example"
     gatekeeper_egress_image  = "123456789012.dkr.ecr.us-example-1.amazonaws.com/gatekeeper-egress:example"
     console_image            = "123456789012.dkr.ecr.us-example-1.amazonaws.com/console:example"
-    admin_emails = "a@example.com"
+    admin_emails             = "a@example.com"
   }
 
   expect_failures = [check.admin_emails_deprecated]
