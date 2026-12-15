@@ -22,7 +22,7 @@ import { DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
@@ -381,6 +381,7 @@ const state: FactoryState = {
   gatekeeperEgressUrl: process.env.FACTORY_GATEKEEPER_EGRESS_URL,
   gatekeeperEgressToken: process.env.FACTORY_GATEKEEPER_EGRESS_TOKEN,
   gatekeeperEgressHeldSecrets: new Set((process.env.FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
+  runtimeSecretPrefix: runtimeSecretPrefix(),
   idleMs: IDLE_MS,
   idleTimers: new Map(),
   gatekeeperIngressUrl: process.env.GATEKEEPER_INGRESS_URL,

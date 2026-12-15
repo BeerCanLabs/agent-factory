@@ -15,8 +15,37 @@ export function secretName(secretNameOrArn: string): string {
   return secretNameOrArn.startsWith('arn:aws:') ? name.replace(/-[A-Za-z0-9]{6}$/, '') : name;
 }
 
+/**
+ * E4: the reserved prefix of runtime-added system secrets (`FACTORY_RUNTIME_SECRET_PREFIX`, for example
+ * `factory/stage/runtime/`, set by the landing zone). Unset or blank means no prefix applies and only the name list does.
+ */
+export function runtimeSecretPrefix(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const p = (env.FACTORY_RUNTIME_SECRET_PREFIX ?? '').trim();
+  return p ? (p.endsWith('/') ? p : `${p}/`) : undefined;
+}
+
+/**
+ * True when the secret lives under the reserved runtime prefix. Accepts a full name (`factory/stage/runtime/X`) or an ARN
+ * (`...:secret:factory/stage/runtime/X-AbC123`), and also the prefix's last segment as a relative name
+ * (`runtime/X`), which the landing zone resolves under `factory/<env>/`. A bare name has no path, so it never matches.
+ */
+export function isUnderRuntimePrefix(secretNameOrArn: string, prefix: string | undefined): boolean {
+  if (!prefix) return false;
+  const full = secretNameOrArn.startsWith('arn:aws:') ? secretNameOrArn.split(':secret:').pop() ?? '' : secretNameOrArn;
+  if (full.startsWith(prefix)) return true;
+  const segments = prefix.split('/').filter(Boolean);
+  const relative = `${segments[segments.length - 1]}/`;
+  return full.startsWith(relative);
+}
+
+/** Held means never injected into an agent: a name on the held list, or any secret under the reserved runtime prefix. */
+export function isHeldSecret(secretNameOrArn: string, held: ReadonlySet<string>, prefix: string | undefined): boolean {
+  return held.has(secretName(secretNameOrArn)) || isUnderRuntimePrefix(secretNameOrArn, prefix);
+}
+
 /** The secrets that may be delivered to an agent container: every declared secret except gatekeeper-held ones. */
 export function agentContainerSecrets(secrets: string[], env: NodeJS.ProcessEnv = process.env): string[] {
   const held = gatekeeperEgressHeldSecrets(env);
-  return secrets.filter((s) => !held.has(secretName(s)));
+  const prefix = runtimeSecretPrefix(env);
+  return secrets.filter((s) => !isHeldSecret(s, held, prefix));
 }

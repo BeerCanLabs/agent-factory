@@ -18,6 +18,7 @@ import { SYSTEM_SERVICE_IDS, registryOf, type AgentRecord } from '@beercanlabs/f
 import { checkCallbackUrl, deliverCallback, type CallbackPolicy } from './callbacks.js';
 import { isTerminal, type Run, type RunState, type RunStore, type RunTokens } from './runs.js';
 import type { Runtime } from './runtime.js';
+import { isHeldSecret } from './aws/gatekeeper-held.js';
 
 export type Outcome<T> = { status: number; body: T | { error: string; [k: string]: unknown } };
 
@@ -72,6 +73,8 @@ export type PropertyManagerState = {
   secretGenerations?: Map<string, number>;
   /** Provider keys only the gatekeeper-egress holds (S1); pre-flight treats them as satisfied and never reads them. */
   gatekeeperEgressHeldSecrets?: Set<string>;
+  /** E4: reserved prefix of runtime-added system secrets (`FACTORY_RUNTIME_SECRET_PREFIX`). A secret under it is held too. */
+  runtimeSecretPrefix?: string;
   publicUrl?: string;
   gatekeeperEgressUrl?: string;
   gatekeeperIngressUrl?: string;
@@ -259,7 +262,7 @@ async function bindAgentSecrets(state: PropertyManagerState, names: string[]): P
   const now = Date.now();
   const env: Record<string, string> = {};
   const uncached: string[] = [];
-  for (const name of names.filter((n) => !state.gatekeeperEgressHeldSecrets?.has(n))) {
+  for (const name of names.filter((n) => !isHeldSecret(n, state.gatekeeperEgressHeldSecrets ?? new Set(), state.runtimeSecretPrefix))) {
     const hit = cache.get(name);
     if (hit && now - hit.at < SECRET_CACHE_TTL_MS) env[name] = hit.value;
     else uncached.push(name);

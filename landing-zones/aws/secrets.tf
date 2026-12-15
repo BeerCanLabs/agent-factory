@@ -46,6 +46,14 @@ locals {
   runtime_secret_prefix = "factory/${var.environment}/${var.runtime_secret_prefix}/"
   runtime_secret_arns   = "${local.secret_arn}/${var.runtime_secret_prefix}/*"
   # The one new task-definition entry, shared by the control plane and the gatekeeper-egress.
+  # S1, E4-S3: the secrets an agent task definition may carry. Held names and anything under the reserved runtime prefix
+  # (written in full, or relative to factory/<env>/ as "<prefix>/NAME") are skipped.
+  agent_container_secrets = {
+    for k, a in var.agents : k => [
+      for name in a.secrets : { name = name, valueFrom = "${local.secret_arn}/${name}" }
+      if !contains(local.held_secret_names, name) && !startswith(name, local.runtime_secret_prefix) && !startswith(name, "${var.runtime_secret_prefix}/")
+    ]
+  }
   runtime_secret_prefix_env = { name = "FACTORY_RUNTIME_SECRET_PREFIX", value = local.runtime_secret_prefix }
   # The statements, as locals so the Terraform tests can read them at plan time (the rendered policies depend on
   # resource ARNs that are unknown until apply). iam.tf uses each one verbatim.

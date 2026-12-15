@@ -171,4 +171,32 @@ describe('E9 held requests in the control plane', { concurrency: false }, () => 
     assert.equal(bad.status, 400);
     assert.equal((await decide('missing', 'maybe')).status, 400);
   });
+
+  it('E4-S3 a run never binds a secret under the reserved runtime prefix, and the name list still applies', async () => {
+    const asked: string[] = [];
+    const prevProviders = state.providers;
+    state.providers = [{ name: 'probe', async get(n: string) { asked.push(n); return 'example-value'; } }];
+    state.secretCache = new Map();
+    state.runtimeSecretPrefix = 'factory/stage/runtime/';
+    state.gatekeeperEgressHeldSecrets = new Set(['NOTION_API_KEY']);
+    const agent = state.agents.get('castle') as unknown as { ungated: string[] };
+    agent.ungated = ['factory/stage/runtime/SLACK_TOKEN', 'NOTION_API_KEY', 'ARCHIE_TOKEN'];
+    try {
+      const res = await call(port, '/api/v1/agents/castle/wake', 'POST', APPROVER, {});
+      assert.equal(res.status, 202, JSON.stringify(res.body));
+      assert.deepEqual(asked, ['ARCHIE_TOKEN'], 'only the unheld secret is read');
+      // Prefix unset: only the name list applies.
+      asked.length = 0;
+      state.secretCache = new Map();
+      state.runtimeSecretPrefix = undefined;
+      const again = await call(port, '/api/v1/agents/castle/wake', 'POST', APPROVER, {});
+      assert.equal(again.status, 202, JSON.stringify(again.body));
+      assert.deepEqual(asked.sort(), ['ARCHIE_TOKEN', 'factory/stage/runtime/SLACK_TOKEN']);
+    } finally {
+      state.providers = prevProviders;
+      state.runtimeSecretPrefix = undefined;
+      state.gatekeeperEgressHeldSecrets = undefined;
+      state.secretCache = new Map();
+    }
+  });
 });

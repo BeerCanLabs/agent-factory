@@ -141,3 +141,39 @@ run "locals_are_wired_in" {
     error_message = "no policy in iam.tf uses NotResource"
   }
 }
+
+# E4-S3 AC3: an agent that declares a secret under the reserved prefix gets it injected nowhere; held names stay skipped.
+run "agent_prefixed_secret_not_injected" {
+  command = plan
+  variables {
+    agents = {
+      castle = { image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/castle:1", secrets = ["factory/stage/runtime/SLACK_TOKEN", "runtime/OTHER_TOKEN", "NOTION_API_KEY", "ARCHIE_DISCORD_BOT_TOKEN"] }
+    }
+  }
+  assert {
+    condition     = [for s in local.agent_container_secrets.castle : s.name] == ["ARCHIE_DISCORD_BOT_TOKEN"]
+    error_message = "a secret under the reserved prefix (full or relative) and a held name are never injected into the agent container"
+  }
+}
+
+run "agent_prefix_follows_variable" {
+  command = plan
+  variables {
+    runtime_secret_prefix = "added-systems"
+    agents = {
+      castle = { image = "123456789012.dkr.ecr.us-example-1.amazonaws.com/castle:1", secrets = ["factory/stage/added-systems/X", "added-systems/Y", "factory/stage/runtime/Z"] }
+    }
+  }
+  assert {
+    condition     = [for s in local.agent_container_secrets.castle : s.name] == ["factory/stage/runtime/Z"]
+    error_message = "the filter follows runtime_secret_prefix"
+  }
+}
+
+run "agent_secrets_wired_in" {
+  command = plan
+  assert {
+    condition     = strcontains(file("${path.module}/ecs.tf"), "local.agent_container_secrets[each.key]")
+    error_message = "ecs.tf must use local.agent_container_secrets for the agent container secrets"
+  }
+}

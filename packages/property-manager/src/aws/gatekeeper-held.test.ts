@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentContainerSecrets, secretName } from './gatekeeper-held.js';
+import { agentContainerSecrets, isHeldSecret, isUnderRuntimePrefix, runtimeSecretPrefix, secretName } from './gatekeeper-held.js';
 
 describe('S1 gatekeeper-held secrets never reach an agent container', () => {
   const env = { FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS: 'ANTHROPIC_API_KEY, OPENAI_API_KEY,NOTION_API_KEY' };
@@ -28,5 +28,40 @@ describe('S1 gatekeeper-held secrets never reach an agent container', () => {
     assert.equal(secretName('arn:aws:secretsmanager:us-east-1:000000000000:secret:factory/prod/NOTION_API_KEY-AbC123'), 'NOTION_API_KEY');
     assert.equal(secretName('factory/prod/X'), 'X');
     assert.equal(secretName('X'), 'X');
+  });
+
+  describe('E4-S3 the reserved runtime prefix is held too', () => {
+    const withPrefix = { ...env, FACTORY_RUNTIME_SECRET_PREFIX: 'factory/stage/runtime/' };
+
+    it('AC1: a secret under the reserved prefix is held, by path, ARN or relative name', () => {
+      const prefix = runtimeSecretPrefix(withPrefix);
+      assert.equal(prefix, 'factory/stage/runtime/');
+      const held = new Set<string>();
+      assert.equal(isHeldSecret('factory/stage/runtime/SLACK_TOKEN', held, prefix), true);
+      assert.equal(isHeldSecret('arn:aws:secretsmanager:us-example-1:123456789012:secret:factory/stage/runtime/SLACK_TOKEN-AbC123', held, prefix), true);
+      assert.equal(isHeldSecret('runtime/SLACK_TOKEN', held, prefix), true);
+      assert.deepEqual(agentContainerSecrets(['factory/stage/runtime/SLACK_TOKEN', 'runtime/OTHER', 'ARCHIE_DISCORD_BOT_TOKEN'], withPrefix), ['ARCHIE_DISCORD_BOT_TOKEN']);
+    });
+
+    it('does not treat look-alike names as under the prefix', () => {
+      const prefix = runtimeSecretPrefix(withPrefix);
+      assert.equal(isUnderRuntimePrefix('factory/stage/runtime-other/X', prefix), false);
+      assert.equal(isUnderRuntimePrefix('factory/prod/runtime/X', prefix), false);
+      assert.equal(isUnderRuntimePrefix('RUNTIME_TOKEN', prefix), false);
+      assert.equal(isUnderRuntimePrefix('my/runtime/X', prefix), false);
+    });
+
+    it('AC2: names on the held list give the same result with or without the prefix', () => {
+      const declared = ['NOTION_API_KEY', 'factory/prod/NOTION_API_KEY', 'ANTHROPIC_API_KEY', 'ARCHIE_DISCORD_BOT_TOKEN', 'NOTION_API_KEY_OLD'];
+      assert.deepEqual(agentContainerSecrets(declared, withPrefix), agentContainerSecrets(declared, env));
+      assert.deepEqual(agentContainerSecrets(declared, withPrefix), ['ARCHIE_DISCORD_BOT_TOKEN', 'NOTION_API_KEY_OLD']);
+    });
+
+    it('AC4: with the prefix unset or blank only the name list applies', () => {
+      assert.equal(runtimeSecretPrefix(env), undefined);
+      assert.equal(runtimeSecretPrefix({ FACTORY_RUNTIME_SECRET_PREFIX: '  ' }), undefined);
+      assert.equal(isUnderRuntimePrefix('factory/stage/runtime/X', undefined), false);
+      assert.deepEqual(agentContainerSecrets(['factory/stage/runtime/X', 'NOTION_API_KEY'], env), ['factory/stage/runtime/X']);
+    });
   });
 });
