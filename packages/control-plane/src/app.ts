@@ -138,7 +138,7 @@ import { consoleReaderAliases, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
-import { handleIdentityLinks, type IdentityLinkStore } from './identity-links.js';
+import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from './identity-links.js';
 import { handleGroupRoutes } from './group-routes.js';
 import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
@@ -4179,6 +4179,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handlePrivacyRoutes(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/me/identities') && (await handleMyIdentities(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
   if (path.startsWith('/api/v1/groups') && (await handleGroupRoutes(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/systems') || path === '/api/v1/system-templates' || path === '/api/v1/gatekeeper-egress/routes') && (await handleSystems(state, req, res, path))) return;

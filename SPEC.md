@@ -139,6 +139,8 @@ The control plane is the only ingress point to the factory kernel. Routes expect
 | GET | `/api/v1/config/export[?agent=:id]` | admin; an owner for its own agent | configuration snapshot, all agents or one |
 | GET | `/api/v1/identity-links` | admin | Discord ids linked to people |
 | PUT/DELETE | `/api/v1/identity-links/:provider/:id` | admin | `{actor}` link or unlink a Discord id to a principal (ledgered) |
+| GET/POST | `/api/v1/me/identities` | viewer (`identity.self`) | the caller's own channel links; add `{provider, id}` goes through the channel proof registry and is refused with 403 `channel_proof_unavailable` (ledgered) for a channel with no proof flow |
+| DELETE | `/api/v1/me/identities/:provider/:id` | viewer (`identity.self`) | unlink one of the caller's own links (ledgered); another person's or unknown id is 404 and the attempt is ledgered |
 | GET | `/api/v1/gatekeeper-egress/runs/:runId` | gatekeeper-egress | run state, agent kill-switch state, policy, spend |
 | POST | `/api/v1/gatekeeper-egress/approvals`, `.../:id/consume` | gatekeeper-egress | open / use a one-shot approval |
 
