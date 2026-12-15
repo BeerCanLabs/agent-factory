@@ -1236,6 +1236,17 @@ const ModelProbeResponseSchema: JsonSchemaObject = jsonSchema.object({
   finishReason: jsonSchema.string({ description: 'Provider finish reason' }),
 });
 
+const FactoryManagerAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
+  agentId: jsonSchema.string({ description: 'The admitted agent id (factory-manager)' }),
+  admitted: jsonSchema.boolean({ description: 'Always true on success' }),
+  alreadyAdmitted: jsonSchema.boolean({ description: 'True when the Factory Manager was admitted before this call' }),
+  state: jsonSchema.string({ description: 'Agent state after admission' }),
+  budgetUsd: jsonSchema.object({
+    perDay: jsonSchema.number({ description: 'Daily budget in USD' }),
+    perMonth: jsonSchema.number({ description: 'Monthly budget in USD' }),
+  }, { description: 'The budget in force (default: 5 per day, 50 per month)' }),
+});
+
 const RegistryAgentBodySchema: JsonSchemaObject = jsonSchema.object({
   repo: jsonSchema.string({ description: 'HTTPS Git repository URL' }),
   commit: jsonSchema.string({ description: 'Pinned 40-character git commit SHA' }),
@@ -1506,6 +1517,11 @@ const SystemProposalBodySchema: JsonSchemaObject = jsonSchema.object({
     secret: jsonSchema.string({ description: 'Platform secret name bound to system' }),
   }),
 }, { required: ['id'] });
+
+const SystemFromTemplateBodySchema: JsonSchemaObject = jsonSchema.object({
+  template: jsonSchema.string({ description: 'Template id from the system template library' }),
+  value: jsonSchema.string({ description: "The template's one credential. Write-only: stored under the reserved runtime prefix, never returned or ledgered" }),
+}, { required: ['template', 'value'] });
 
 const SystemDecisionBodySchema: JsonSchemaObject = jsonSchema.object({
   version: jsonSchema.integer({ description: 'Proposal version being decided' }),
@@ -4094,6 +4110,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "admit_factory_manager",
+    method: "POST",
+    pattern: "/api/v1/factory-manager/admit",
+    summary: "Admit the Factory Manager with its default budget",
+    description: "One admin action: admits the Factory Manager (house staff, created from a configuration) and sets its default budget (5 USD per day, 50 per month). Idempotent; ledgered. Answers 409 model_route_not_ready with a cause when the default model has no successful probe.",
+    staff: "registrar",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "admit_factory_manager",
+    privilege: "registry.register",
+    noRequestBody: true,
+    responseSchema: FactoryManagerAdmitResponseSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "admit_catalog_model",
     method: "POST",
     pattern: "/api/v1/models/admit",
@@ -6303,6 +6334,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "propose_system",
     privilege: "systems.propose",
     requestBodySchema: SystemProposalBodySchema,
+    responseSchema: SystemRecordResponseSchema,
+    statusCodes: [201],
+  },
+  {
+    operationId: "add_system_from_template",
+    method: "POST",
+    pattern: "/api/v1/systems/from-template",
+    summary: "Add a system from a template with its one credential (write-only)",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.decide",
+    requestBodySchema: SystemFromTemplateBodySchema,
     responseSchema: SystemRecordResponseSchema,
     statusCodes: [201],
   },

@@ -22,4 +22,4 @@ export {
   routeEvents, scheduleTimeout, markRunReady, secretGeneration, unblockRun,
 } from './lifecycle.js';
 export type { CreateRunOptions, PropertyManagerPolicies, PropertyManagerState, SecretGenerationState, MailboxMessage, MailboxQueue, Outcome } from './lifecycle.js';
-export { runtimeSecretPrefix, isUnderRuntimePrefix, isHeldSecret } from './aws/gatekeeper-held.js';
+export { runtimeSecretPrefix, runtimeSecretName, isUnderRuntimePrefix, isHeldSecret } from './aws/gatekeeper-held.js';

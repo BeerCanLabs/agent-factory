@@ -220,6 +220,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/models/cloud-providers', privilege: 'models.manage', role: 'admin' },
   { method: 'POST', path: '/api/v1/models/cloud-scan', privilege: 'models.manage', role: 'admin', body: { provider: 'vertex' } },
   { method: 'POST', path: '/api/v1/models/probe', privilege: 'models.manage', role: 'admin', body: { model: 'claude-haiku-4-5', kind: 'json' } },
+  { method: 'POST', path: '/api/v1/factory-manager/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/models/admit', privilege: 'models.manage', role: 'admin', body: { name: 'm', provider: 'p', id: 'i' } },
   { method: 'PUT', path: '/api/v1/models/m/pricing', privilege: 'models.manage', role: 'admin', body: { price: { inputPerMTok: 1, outputPerMTok: 2 } } },
   { method: 'DELETE', path: '/api/v1/models/m', privilege: 'models.manage', role: 'admin' },
@@ -260,6 +261,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/connections/castle/p/import', privilege: 'connections.import', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/systems/nope/approve', privilege: 'systems.decide', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/systems/nope/reject', privilege: 'systems.decide', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/systems/from-template', privilege: 'systems.decide', role: 'admin', body: {} },
   { method: 'POST', path: `/api/v1/registry/skills/${SKILL}/versions/1/approve`, privilege: 'skills.decide', role: 'admin', alsoRole: 'approver', body: {} },
   // S4, D27: content admission; denials name admin because the route falls back to `skills.decide`.
   { method: 'POST', path: `/api/v1/registry/skills/${SKILL}/versions/1/approve`, privilege: 'content.admit', role: 'admin', alsoRole: 'approver', body: {} },
