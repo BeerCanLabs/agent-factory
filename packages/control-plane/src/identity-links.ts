@@ -386,9 +386,14 @@ export async function handleMyIdentities(state: FactoryState, req: http.Incoming
     ledgerSelf(state, 'IDENTITY_UNLINK_DENIED', caller, { provider, id, reason: 'not_found' });
     return json(res, 404, { error: 'not_found' }), true;
   }
+  // Fail closed: the ledger row is written first, so a ledger failure leaves the link in place and the caller gets an error.
+  try {
+    ledgerSelf(state, 'IDENTITY_UNLINKED', caller, { provider, id, linked: held.actor });
+  } catch {
+    return json(res, 503, { error: 'ledger_unavailable', message: 'the unlink was not recorded, so nothing was changed' }), true;
+  }
   const removed = store.unlink(provider, id);
   if (!removed) return json(res, 404, { error: 'not_found' }), true;
-  ledgerSelf(state, 'IDENTITY_UNLINKED', caller, { provider, id, linked: removed.actor });
   json(res, 200, { ok: true });
   return true;
 }

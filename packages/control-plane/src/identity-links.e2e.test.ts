@@ -696,6 +696,20 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       assert.ok(!JSON.stringify(added[0]).includes(MINE));
     });
 
+    it('unlink own: a ledger that throws leaves the link in place and returns an error', async () => {
+      await link('discord', MINE, 'token:operator');
+      const original = ledger.append.bind(ledger);
+      ledger.append = (() => { throw new Error('ledger down'); }) as typeof ledger.append;
+      try {
+        const r = await call(`/api/v1/me/identities/discord/${MINE}`, 'DELETE', OPERATOR);
+        assert.equal(r.status, 503, JSON.stringify(r.body));
+        assert.equal(state.identityLinks!.resolve('discord', MINE), 'token:operator');
+      } finally {
+        ledger.append = original;
+      }
+      assert.equal((await call(`/api/v1/me/identities/discord/${MINE}`, 'DELETE', OPERATOR)).status, 200);
+    });
+
     it('unlink another person link id: 404, the link stays, and the attempt is ledgered', async () => {
       const before = events('IDENTITY_UNLINK_DENIED').length;
       const r = await call(`/api/v1/me/identities/discord/${THEIRS}`, 'DELETE', OPERATOR);
