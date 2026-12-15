@@ -8,9 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
-import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
+import { createHash } from 'node:crypto';
+import { bearerAuth, RunTokens, type AuthProvider } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
-import { ApprovalStore } from '@beercanlabs/factory-bouncer';
+import { ApiKeyStore, ApprovalStore, FileDocBackend, GrantStore, PrincipalStore, type GrantsDoc, type PrincipalsDoc } from '@beercanlabs/factory-bouncer';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
@@ -18,6 +19,8 @@ import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { IdentityLinkStore } from './identity-links.js';
 import { accessForRun } from './access-enforcement.js';
 import { agentInForce } from './agent-settings.js';
+import { IdpConfigStore } from './idp-config.js';
+import { SessionStore } from './login.js';
 
 const ADMIN = 'admin-settings';
 const OWNER = 'owner-settings';
@@ -354,5 +357,122 @@ describe('owners assign roles; an agent may only ask (CF2, CF4, TSK-265)', { con
     const again = await call('POST', `/api/v1/runs/${mine.run.runId}/role-requests`, { provider: 'discord', identity: '201', roles: ['Family'] }, mine.token);
     assert.equal(again.status, 202, 'the owner can be asked again');
     await call('POST', `/api/v1/approvals/${again.body.approvalId}`, { decision: 'reject' }, OWNER);
+  });
+});
+
+// E2-S5 (#1122): a person who signed in but holds no role is a known person an admin can see and grant. Real control plane.
+describe('E2-S5: people with no role are listed and can be granted (#1122)', { concurrency: false }, () => {
+  const ISSUER = 'https://idp.test';
+  const ACTORS: Record<string, string> = { 'tok-p-admin': 'user:admin', 'tok-p-viewer': 'user:viewer' }; // secret-scan:allow (test fixture)
+  const bearer: AuthProvider = {
+    name: 'people-identity-only',
+    async verify(authorization) {
+      const actor = ACTORS[authorization?.replace(/^Bearer /, '') ?? ''];
+      return actor ? { ok: true, principal: { actor, roles: [] } } : { ok: false, reason: 'unknown token' };
+    },
+  };
+  let cp: http.Server;
+  let dir: string;
+  let state: FactoryState;
+  let ledger: MemoryLedger;
+  let port = 0;
+  const challenges = new Map<string, string>();
+  const idpFetch = (async (input: string | URL, init?: RequestInit) => {
+    const u = new URL(String(input));
+    const j = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
+    if (u.pathname === '/.well-known/openid-configuration') return j({ authorization_endpoint: `${ISSUER}/authorize`, token_endpoint: `${ISSUER}/token`, userinfo_endpoint: `${ISSUER}/userinfo` });
+    if (u.pathname === '/token') {
+      const f = new URLSearchParams(String(init?.body));
+      const want = challenges.get(f.get('code')!);
+      const got = createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url');
+      return want && want === got ? j({ access_token: 'at' }) : j({ error: 'invalid_grant' }, 400);
+    }
+    if (u.pathname === '/userinfo') return j({ email: 'newhire@example.com', email_verified: true });
+    return j({ error: 'nope' }, 404);
+  }) as typeof fetch;
+  const get = (path: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1:${port}${path}`, { headers, redirect: 'manual' });
+  const call = async (method: string, path: string, token: string, body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+  const signIn = async () => {
+    const start = await get('/api/v1/auth/oidc/start');
+    const auth = new URL(start.headers.get('location')!);
+    const code = `code-${Math.random().toString(36).slice(2)}`;
+    challenges.set(code, auth.searchParams.get('code_challenge')!);
+    const r = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(auth.searchParams.get('state')!)}`, { cookie: (start.headers.get('set-cookie') ?? '').split(';')[0] });
+    assert.equal(r.status, 302, 'sign-in succeeds');
+  };
+  const rows = () => ledger.query() as Array<Record<string, unknown>>;
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'e2s5-'));
+    ledger = new MemoryLedger();
+    const principals = await PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(join(dir, 'principals.json')));
+    const grants = await GrantStore.open(new FileDocBackend<GrantsDoc>(join(dir, 'grants.json')), { principals });
+    await principals.create({ id: 'user:admin', displayName: 'Admin', emails: ['admin@example.com'], by: 'user:admin' });
+    await principals.create({ id: 'user:viewer', displayName: 'Viewer', emails: ['viewer@example.com'], by: 'user:admin' });
+    await grants.grant({ subject: 'user:admin', scope: { kind: 'fleet' }, role: 'admin', by: 'user:admin', granterIsAdmin: true });
+    await grants.grant({ subject: 'user:viewer', scope: { kind: 'fleet' }, role: 'viewer', by: 'user:admin', granterIsAdmin: true });
+    state = {
+      agents: new Map(),
+      registryDir: join(dir, 'registry'),
+      ledger,
+      auth: bearer,
+      principals,
+      grants,
+      version: '0.1.0',
+      providers: [envProvider({ P_IDP_SECRET: 'idp-client-secret' })], // secret-scan:allow (test fixture)
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens('people-run-token-key-0123456789abcdef'), // secret-scan:allow (test fixture)
+      approvals: new ApprovalStore(),
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      secretValues: new Set(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      publicBaseUrl: 'https://factory.test',
+      oauthFetch: idpFetch,
+      sessions: new SessionStore(),
+    } as unknown as FactoryState;
+    state.keys = await ApiKeyStore.open();
+    state.idpConfig = await IdpConfigStore.open();
+    await state.idpConfig.put({ providers: [{ id: 'oidc', clientId: 'factory-client', issuer: ISSUER, clientSecretRef: 'P_IDP_SECRET' }] }, 'user:admin');
+    cp = createFactoryServer(state);
+    await new Promise<void>((r) => cp.listen(0, '127.0.0.1', r));
+    port = (cp.address() as { port: number }).port;
+  });
+  after(async () => {
+    cp.closeAllConnections?.();
+    await new Promise<void>((r) => cp.close(() => r()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('AC1: a person who signed in once and holds no role is in the admin people list with no grants', async () => {
+    await signIn();
+    await signIn();
+    const list = await call('GET', '/api/v1/principals', 'tok-p-admin');
+    const hires = (list.body.principals as Array<{ id: string; emails: string[] }>).filter((p) => p.emails.includes('newhire@example.com'));
+    assert.equal(hires.length, 1, 'recorded once, however many sign-ins');
+    const grants = await call('GET', `/api/v1/grants?subject=${encodeURIComponent(hires[0].id)}`, 'tok-p-admin');
+    assert.deepEqual(grants.body.grants, [], 'holds no role');
+    assert.equal(rows().filter((r) => r.action === 'PRINCIPAL_CREATED' && r.subject === hires[0].id).length, 1);
+  });
+
+  it('AC2: the admin grants that person a role through the grants route; they hold it and the grant is ledgered', async () => {
+    const id = state.principals!.findByEmail('newhire@example.com')!.id;
+    const out = await call('POST', '/api/v1/grants', 'tok-p-admin', { subject: id, role: 'operator', scope: { kind: 'fleet' } });
+    assert.equal(out.status, 201, JSON.stringify(out.body));
+    const grants = await call('GET', `/api/v1/grants?subject=${encodeURIComponent(id)}&scopeKind=fleet`, 'tok-p-admin');
+    assert.deepEqual((grants.body.grants as Array<{ role: string }>).map((g) => g.role), ['operator']);
+    assert.ok(rows().some((r) => r.action === 'GRANT_CREATED' && r.subject === id && r.actor === 'user:admin'));
+  });
+
+  it('AC3: a non-admin cannot list people or grant (so zero-role people are not shown to them)', async () => {
+    assert.equal((await call('GET', '/api/v1/principals', 'tok-p-viewer')).status, 403);
+    const id = state.principals!.findByEmail('newhire@example.com')!.id;
+    assert.equal((await call('POST', '/api/v1/grants', 'tok-p-viewer', { subject: id, role: 'admin', scope: { kind: 'fleet' } })).status, 403);
   });
 });

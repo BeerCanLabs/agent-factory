@@ -8,6 +8,7 @@ import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './a
 import type { IdpKind, IdpProvider } from './idp-config.js';
 import { applyGroupRoles, groupsFromClaim } from './idp-group-mappings.js';
 import { isSnapshotConflict } from './revocation-set.js';
+import { holdsAnyRole, recordSignedInPerson } from './role-assignments.js';
 import { linkWebuiAtSignIn } from './identity-links.js';
 import { finishSetupTest, recordSetupTestFailure, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
 import { classifyCallbackError, classifyProviderResponse, failure, SignInFailureError, type SignInFailure } from './sign-in-causes.js';
@@ -737,6 +738,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
 
   // E2-S3: the groups claim (userinfo, or the Entra id_token) sets the person's mapped roles before the session exists, so
   // they hold them from this sign-in on. No claim means no mapped role; it never fails the sign-in. Not for a setup test.
+  if (!pending?.setupTest) await recordSignedInPerson(state, { provider: p.id, email });
   if (!pending?.setupTest) await applyGroupRoles(state, { provider: p.id, email, groups: groupsFromClaim(info.groups ?? entra?.groups) });
 
   const sid = sessions(state).create(email, p.id);
@@ -748,7 +750,8 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   ledger(state, 'SIGN_IN', email, p.id);
   // E6-S3: the session is the proof, so the person's console chat identity is linked with no typing.
   try {
-    linkWebuiAtSignIn(state, (await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false)).actor);
+    const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false);
+    if (holdsAnyRole(state, who.actor)) linkWebuiAtSignIn(state, who.actor);
   } catch {
     // The sign-in stands; the link is made at the next one.
   }
@@ -766,7 +769,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   if (pending?.cli) {
     // S13: hand the CLI a one-time code on its loopback; the key itself only travels in the CLI's own POST.
     const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, true);
-    if (!state.keys || !/^user:/.test(who.actor)) return sendLoginPage(state, res, 403, 'You are signed in, but this factory has not granted you access yet.'), true;
+    if (!state.keys || !/^user:/.test(who.actor) || !holdsAnyRole(state, who.actor)) return sendLoginPage(state, res, 403, 'You are signed in, but this factory has not granted you access yet.'), true;
     const code = sessions(state).cliCode(who.actor, pending.cli.challenge);
     res.writeHead(302, { location: `http://127.0.0.1:${pending.cli.port}/callback?${new URLSearchParams({ code, state: pending.cli.state })}`, 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
     res.end();

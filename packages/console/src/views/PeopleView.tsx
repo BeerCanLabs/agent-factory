@@ -199,7 +199,7 @@ export const PeopleView: React.FC = () => {
           {access.map((p) => (
             <div key={p.subject} className="border-t border-slate-100 dark:border-slate-800 pt-2">
               <div className="flex items-center justify-between">
-                <div><span className="font-medium">{p.name}</span> <span className="font-mono text-slate-500">{p.subject}</span></div>
+                <div><span className="font-medium">{p.name}</span> <span className="font-mono text-slate-500">{p.subject}</span> <span className={p.noRole ? 'text-amber-700 dark:text-amber-400' : 'text-slate-500'}>{p.roleLabel}</span>{p.noRole && <button className={`${btn} ml-2`} onClick={() => setForm({ ...form, subject: p.subject, scope: 'fleet', role: 'viewer' })}>Grant a role</button>}</div>
                 {p.subject.startsWith('user:') && <button className={`${btn} text-red-700 dark:text-red-400`} onClick={() => revokeAll(p.subject, p.name)}>Revoke all access</button>}
               </div>
               {p.subject.startsWith('user:') && <PersonSessions owner={p.subject} />}

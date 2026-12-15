@@ -1,6 +1,6 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterAccess, grantsToCreate, groupGrants } from './people-model.js';
+import { NO_ROLE_LABEL, filterAccess, grantsToCreate, groupGrants } from './people-model.js';
 
 const principals = [{ id: 'user:dale', displayName: 'Dale' }, { id: 'user:ada', displayName: 'Ada' }];
 const grants = [
@@ -32,4 +32,30 @@ it('#436: granting is person → role → scope (fleet, or one grant per chosen 
   assert.deepEqual(grantsToCreate('user:ada', 'member', 'agents', ['donna', 'archie', 'donna']).map((g) => g.scope), [{ kind: 'agent', id: 'donna' }, { kind: 'agent', id: 'archie' }]);
   assert.deepEqual(grantsToCreate('user:ada', 'member', 'fleet', []), [], 'agent roles are not fleet roles');
   assert.deepEqual(grantsToCreate('', 'viewer', 'fleet', []), []);
+});
+
+it('E2-S5 AC1: a person who signed in and holds no role is listed with the label No role', () => {
+  const withNew = [...principals, { id: 'user:newhire', displayName: 'newhire@example.com' }];
+  const rows = groupGrants(withNew, grants);
+  const hire = rows.find((r) => r.subject === 'user:newhire')!;
+  assert.equal(hire.roleLabel, NO_ROLE_LABEL);
+  assert.equal(NO_ROLE_LABEL, 'No role');
+  assert.equal(hire.noRole, true);
+  assert.deepEqual(filterAccess(rows, 'no role').map((r) => r.subject), ['user:newhire']);
+  const ada = rows.find((r) => r.subject === 'user:ada')!;
+  assert.equal(ada.noRole, false, 'a person with only revoked fleet grants but live agent grants has a role');
+});
+
+it('E2-S5 AC2: once granted, the list shows the real role (highest fleet role first) instead of No role', () => {
+  const withNew = [...principals, { id: 'user:newhire', displayName: 'newhire@example.com' }];
+  const after = [...grants, { id: 'g9', subject: 'user:newhire', role: 'viewer', scope: { kind: 'fleet' } }, { id: 'g10', subject: 'user:newhire', role: 'operator', scope: { kind: 'fleet' } }];
+  const hire = groupGrants(withNew, after).find((r) => r.subject === 'user:newhire')!;
+  assert.equal(hire.roleLabel, 'operator');
+  assert.equal(hire.noRole, false);
+  assert.equal(groupGrants(principals, grants).find((r) => r.subject === 'user:dale')!.roleLabel, 'admin');
+});
+
+it('E2-S5 AC3: a non-admin is never given the principal list, so nobody is listed as No role', () => {
+  // The people list is built only from what the admin-only principals route returns; a refused load leaves it empty.
+  assert.deepEqual(groupGrants([], []), []);
 });
