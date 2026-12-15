@@ -8,7 +8,8 @@ import { invalidateSecret } from './app-setup-providers.js';
 import { cookieValue } from './login.js';
 import { ensureAdmin } from './recover.js';
 import { activeHumanAdmins } from './recover.js';
-import { finishIdpChangeTest } from './idp-admin.js';
+import { finishIdpChangeTest, IDP_ADMIN_VIEW } from './idp-admin.js';
+import type { SignInCause, SignInFailure } from './sign-in-causes.js';
 import { loadSetupDigest, setupCodeConsumed, setupCodeConsumedAction, setupCodeMatches, type SetupDigest } from './setup-code.js';
 
 /**
@@ -33,11 +34,11 @@ export type SetupSessionRecord = {
 };
 
 export type SetupPending = { provider: IdpProvider; adminEmail: string; setAt: string };
-export type SetupTestResult = { at: string; outcome: 'mismatch' | 'failed'; message: string };
+export type SetupTestResult = { at: string; outcome: 'mismatch' | 'failed'; message: string; /** E3-S1: why a failed test failed. */ cause?: SignInCause; host?: string };
 
 /** #944: an admin's provider change, live only after a test sign-in through it. */
 export type IdpChangePending = { provider: IdpProvider; testerEmail: string; requestedBy: string; setAt: string };
-export type IdpChangeResult = { at: string; outcome: 'ok' | 'mismatch'; kind: IdpKind; message: string };
+export type IdpChangeResult = { at: string; outcome: 'ok' | 'mismatch' | 'failed'; kind: IdpKind; message: string; cause?: SignInCause; host?: string };
 
 export type SetupDoc = {
   phase: SetupPhase;
@@ -336,6 +337,29 @@ export async function finishSetupTest(state: FactoryState, test: { returnOrigin:
   await store.put({ phase: 'locked', lockedAt: stamp }, 'service:setup-test');
   state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: doc.session?.recovery ? 'SETUP_RECOVERED' : 'SETUP_LOCKED', actor: `oidc:${email}`, subject: adminId });
   return { ok: true, location: `${test.returnOrigin}/` };
+}
+
+/**
+ * E3-S1: a test sign-in that failed for a named cause. The cause, the refused host (if any) and a fixed sentence are kept
+ * for the setup page (or the Sign-in providers view); the ledger gets the cause code only. Returns where to send the browser.
+ */
+export async function recordSetupTestFailure(state: FactoryState, test: { returnOrigin: string; mode?: SetupTestMode }, p: IdpProvider, f: SignInFailure, now = Date.now()): Promise<string> {
+  const store = await setupStore(state);
+  const doc = store.get();
+  const stamp = new Date(now).toISOString();
+  const extra = { cause: f.cause, ...(f.host ? { host: f.host } : {}) };
+  if (test.mode === 'admin') {
+    if (doc.idpChange?.provider.id === p.id) {
+      await store.put({ ...doc, idpLastTest: { at: stamp, outcome: 'failed', kind: p.id, message: f.message, ...extra } }, 'service:idp-test');
+      state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `IDP_TEST_FAILED:${p.id}:${f.cause}`, actor: doc.idpChange.requestedBy });
+    }
+    return `${test.returnOrigin}${IDP_ADMIN_VIEW}`;
+  }
+  if (doc.pending?.provider.id === p.id) {
+    await store.put({ ...doc, lastTest: { at: stamp, outcome: 'failed', message: f.message, ...extra } }, 'service:setup-test');
+    state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: `SETUP_TEST_FAILED:${p.id}:${f.cause}`, actor: 'service:setup-test' });
+  }
+  return `${test.returnOrigin}/setup`;
 }
 
 /** POST /api/v1/setup/session/test: a one-use link that starts a sign-in through the pending provider. */
