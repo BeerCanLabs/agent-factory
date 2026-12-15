@@ -495,7 +495,6 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     for (const bad of ['leaked-access-token', 'leaked-id-token', 'setup-secret-value', code, lastTokenForm!.get('code_verifier')!]) assert.ok(!all.includes(bad), `${bad} leaked`);
     const failed = state.ledger.query().filter((e) => e.action.startsWith('SETUP_TEST_FAILED'));
     assert.deepEqual(failed.map((e) => e.action), ['SETUP_TEST_FAILED:oidc:token_exchange_failed'], 'the ledger row holds the provider and cause code only');
-    assert.ok(state.ledger.query().some((e) => e.action === 'SETUP_TEST_FAILED:oidc:token_exchange_failed'));
   });
 
   it('a userinfo failure (401 or 5xx) is token_exchange_failed, never email_unverified', async () => {

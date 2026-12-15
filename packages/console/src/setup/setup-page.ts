@@ -56,7 +56,7 @@ const JS = `
       $('kind').value = p.id; $('clientId').value = p.clientId || ''; $('issuer').value = p.issuer || ''; $('tenant').value = p.tenant || '';
       $('adminEmail').value = s.pending.adminEmail; $('secretHint').textContent = p.clientSecretRef ? 'A client secret is saved; leave blank to keep it.' : '';
       $('who').textContent = s.pending.adminEmail; $('via').textContent = LABEL[p.id] || p.id;
-      if (s.lastTest) say('testMsg', s.lastTest.message + (s.lastTest.cause ? ' [' + s.lastTest.cause + (s.lastTest.host ? ': ' + s.lastTest.host : '') + ']' : ''));
+      if (s.lastTest) say('testMsg', s.lastTest.message + (s.lastTest.cause ? ' [' + s.lastTest.cause + ']' : ''));
       kindChanged();
       step(3);
       return;
