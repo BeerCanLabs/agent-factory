@@ -178,8 +178,10 @@ run "agent_secrets_wired_in" {
   }
 }
 
-# AC4: with no prefix only the held name list applies. A blank prefix is rejected by the variable's validation, and the
-# default prefix leaves non-prefixed secrets (including ones that start with a slash-free name) injected.
+# AC4: with no prefix only the held name list applies. The runtime_secret_prefix_set guard in secrets.tf is defensive: the
+# variable's validation rejects a blank prefix, so no plan can reach its false branch. The unset or blank behavior is covered
+# by the TypeScript runtimeSecretPrefix tests (gatekeeper-held.test.ts). These runs check that blank is rejected and that the
+# default prefix drops only prefixed and held names.
 run "blank_prefix_rejected" {
   command = plan
   variables {

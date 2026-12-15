@@ -262,7 +262,8 @@ async function bindAgentSecrets(state: PropertyManagerState, names: string[]): P
   const now = Date.now();
   const env: Record<string, string> = {};
   const uncached: string[] = [];
-  for (const name of names.filter((n) => !isHeldSecret(n, state.gatekeeperEgressHeldSecrets ?? new Set(), state.runtimeSecretPrefix))) {
+  const held = state.gatekeeperEgressHeldSecrets ?? new Set<string>();
+  for (const name of names.filter((n) => !isHeldSecret(n, held, state.runtimeSecretPrefix))) {
     const hit = cache.get(name);
     if (hit && now - hit.at < SECRET_CACHE_TTL_MS) env[name] = hit.value;
     else uncached.push(name);
