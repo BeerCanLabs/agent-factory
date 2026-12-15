@@ -152,7 +152,9 @@ Independently of Access, the control plane can run its own login (`packages/cont
 
 - `GET /login` and `GET /api/v1/auth/:idp/start` / `callback`
 - Session cookie `factory_session` (random id; store keeps only a hash)
-- A session is a verified email with **zero claim-derived roles**. Roles come from factory grants, not from the IdP.
+- A session is a verified email. Roles come from factory grants, not from the IdP, with one exception an admin opts into: a **group to role mapping**.
+
+**Group to role mapping.** An admin maps a group name in the provider's `groups` claim to `admin`, `operator`, `approver` or `viewer`, per provider: `GET /api/v1/setup/idp/group-mappings` and `PUT /api/v1/setup/idp/group-mappings/:provider` with `{ "mappings": [{ "group": "g1", "role": "admin" }] }` (privilege `grants.manage`; MCP tools `list_idp_group_mappings` and `set_idp_group_mappings`). The role applies at the person's **next sign-in**: it is granted when one of their groups is mapped, and revoked at a later sign-in when no group maps to it any more. Only grants the mapping made are ever revoked; roles granted by hand stay. A sign-in with no `groups` claim succeeds and grants nothing. The claim is read from userinfo, or from the id_token for Entra; groups are not synced from the directory, and a person's group list that is too large for the token (Entra's overage) is not followed. Mapping a group to `admin` lets that group's members administer the factory, so map only groups you control. Every change and every mapped grant or revoke is in the ledger (`IDP_GROUP_MAPPINGS_SET`, `GROUP_MAPPING_ROLE_GRANTED`, `GROUP_MAPPING_ROLE_REVOKED`); a refused caller shows as `AUTHZ_DENIED`. Mappings are stored in the sign-in provider document, so removing the provider drops them.
 
 Supported IdP kinds are configured as data, not hardcoded, at `GET`/`PUT /api/v1/setup/idp` (admin, `grants.manage`) (`packages/control-plane/src/idp-config.ts`):
 

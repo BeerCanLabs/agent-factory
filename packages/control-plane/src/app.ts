@@ -143,6 +143,7 @@ import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
 import { applySpeakAs, clientHasSpeakAsGrant, parseSpeakAsFromRequest, type VoiceConversation } from './speak-as-converse.js';
 import { handleSetupRoutes, type IdpConfigStore } from './idp-config.js';
+import { handleGroupMappingRoutes } from './idp-group-mappings.js';
 import { handleBootstrapRoute } from './first-admin.js';
 import { handleSetupFlowRoutes, type SetupStore } from './setup-flow.js';
 import { handleIdpAdminRoutes } from './idp-admin.js';
@@ -4122,6 +4123,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
 
   if (path === '/api/v1/setup/bootstrap' && (await handleBootstrapRoute(state, req, res, path))) return;
   if (path.startsWith('/api/v1/setup/') && (await handleSetupFlowRoutes(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/setup/idp/group-mappings') && (await handleGroupMappingRoutes(state, req, res, path))) return;
   if (path.startsWith('/api/v1/setup/') && (await handleSetupRoutes(state, req, res, path))) return;
   if (path.startsWith('/api/v1/setup/') && (await handleIdpAdminRoutes(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keys') && (await handleKeysRoutes(state, req, res, path))) return;

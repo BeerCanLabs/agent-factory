@@ -6,6 +6,7 @@ import type { AuthResult } from '@beercanlabs/factory-auth';
 import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
+import { applyGroupRoles, groupsFromClaim } from './idp-group-mappings.js';
 import { isSnapshotConflict } from './revocation-set.js';
 import { finishSetupTest, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
 
@@ -461,7 +462,7 @@ async function entraEndpoints(state: FactoryState, p: IdpProvider): Promise<Endp
  * not be expired. The token arrives straight from the token endpoint over TLS in exchange for the PKCE-bound code, so
  * its signature is not re-checked (OpenID Connect Core 3.1.3.7, item 6); the same trust is placed in the userinfo call.
  */
-export function entraIdTokenClaims(idToken: unknown, want: { issuer: string; clientId: string; nowSec?: number }): { email?: string } | undefined {
+export function entraIdTokenClaims(idToken: unknown, want: { issuer: string; clientId: string; nowSec?: number }): { email?: string; groups?: unknown } | undefined {
   if (typeof idToken !== 'string') return undefined;
   const parts = idToken.split('.');
   if (parts.length !== 3) return undefined;
@@ -476,7 +477,7 @@ export function entraIdTokenClaims(idToken: unknown, want: { issuer: string; cli
   if (!(aud === want.clientId || (Array.isArray(aud) && aud.includes(want.clientId)))) return undefined;
   if (typeof c.exp !== 'number' || c.exp <= (want.nowSec ?? Math.floor(Date.now() / 1000))) return undefined;
   const email = typeof c.email === 'string' ? c.email.trim().toLowerCase() : '';
-  return email ? { email } : {};
+  return { ...(email ? { email } : {}), ...(c.groups !== undefined ? { groups: c.groups } : {}) };
 }
 
 function provider(state: FactoryState, id: string): IdpProvider | undefined {
@@ -667,7 +668,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const entra = p.id === 'entra' ? (ep.issuer ? entraIdTokenClaims(tokBody?.id_token, { issuer: ep.issuer, clientId: p.clientId }) : undefined) : undefined;
   if (p.id === 'entra' && !entra) return sendLoginPage(state, res, 401, 'The identity provider refused the sign-in.'), true;
   const ui = await fetcher(state)(ep.userinfo, { headers: { authorization: `Bearer ${access}`, accept: 'application/json' } }).catch(() => undefined);
-  const info = ui?.ok ? ((await ui.json()) as { email?: unknown; email_verified?: unknown }) : {};
+  const info = ui?.ok ? ((await ui.json()) as { email?: unknown; email_verified?: unknown; groups?: unknown }) : {};
   const email = typeof info.email === 'string' ? info.email.trim().toLowerCase() : (entra?.email ?? '');
   // R13: only a verified email counts.
   if (!email || !emailVerified(p.id, info)) return sendLoginPage(state, res, 403, 'Your identity provider did not confirm a verified email.'), true;
@@ -684,6 +685,10 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     }
     afterSetup = out.location;
   }
+
+  // E2-S3: the groups claim (userinfo, or the Entra id_token) sets the person's mapped roles before the session exists, so
+  // they hold them from this sign-in on. No claim means no mapped role; it never fails the sign-in. Not for a setup test.
+  if (!pending?.setupTest) await applyGroupRoles(state, { provider: p.id, email, groups: groupsFromClaim(info.groups ?? entra?.groups) });
 
   const sid = sessions(state).create(email, p.id);
   try {
