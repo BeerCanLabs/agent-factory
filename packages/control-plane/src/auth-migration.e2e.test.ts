@@ -13,7 +13,7 @@ import { ApiKeyStore, ApprovalStore, FileDocBackend, GrantStore, IdentityLinkSto
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { importLegacyAuth, mapLegacyAgentRole } from './auth-migration.js';
+import { importLegacyAuth, legacySource, mapLegacyAgentRole } from './auth-migration.js';
 import type { Role } from '@beercanlabs/factory-auth';
 
 const ADMIN = 'tok-s8-admin'; // secret-scan:allow (test fixture)
@@ -93,6 +93,19 @@ describe('S8: legacy auth import, shadow mode and cutover (#373)', { concurrency
     const op = state.principals!.list().find((p) => p.emails?.includes('op@example.com'));
     assert.ok(op, 'the production-shaped link imported without a 400');
     assert.ok(state.grants!.list({ subject: op.id, scopeKind: 'fleet' }).some((g) => g.role === 'operator'));
+  });
+
+  it('E2-S1: an install that once had FACTORY_ADMIN_EMAILS keeps its admins as stored role assignments after the variable is gone', async () => {
+    const src = { adminEmails: ['former-admin@example.com'], tokens: [], links: [] };
+    const imported = await importLegacyAuth(state, src, 'user:admin');
+    assert.equal(imported.principals, 1);
+    delete process.env.FACTORY_ADMIN_EMAILS;
+    delete process.env.FACTORY_TOKENS;
+    const person = state.principals!.findByEmail('former-admin@example.com');
+    assert.ok(person, 'the admin is a stored principal');
+    assert.ok(state.grants!.list({ subject: person.id, scopeKind: 'fleet' }).some((g) => g.role === 'admin' && (g.state ?? 'active') === 'active'), 'and holds a stored admin role assignment');
+    assert.deepEqual(legacySource(state).adminEmails, [], 'the control plane reads no admin list from the environment');
+    assert.equal((await call('GET', '/api/v1/auth-migration/readiness')).status, 200, 'it still serves with the variable absent');
   });
 
   it('S8: an explicit token source issues a key once; reissueKeys revokes it and returns a fresh secret once', async () => {

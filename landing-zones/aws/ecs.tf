@@ -159,6 +159,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         # Gatekeeper-held secrets (S1): the control plane is denied them, pre-flight never reads them, and they are
         # never put in an agent task definition (aws/ecs.ts).
         { name = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS", value = join(",", local.held_secret_names) },
+        # E4: reserved prefix of runtime-added system secrets (control plane writes only; the gatekeeper-egress reads).
+        local.runtime_secret_prefix_env,
         # GAP-068 migration (TSK-066): imported once into the systems store; existing systems are never overwritten.
         { name = "FACTORY_SYSTEMS_IMPORT", value = local.systems_import },
         { name = "GATEKEEPER_INGRESS_URL", value = local.gatekeeper_ingress_url },
@@ -253,6 +255,8 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
         { name = "FACTORY_GATEKEEPER_EGRESS_ROUTES", value = local.gatekeeper_egress_allowlist },
         { name = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS", value = join(",", local.held_secret_names) },
+        # E4: reserved prefix of runtime-added system secrets (control plane writes only; the gatekeeper-egress reads).
+        local.runtime_secret_prefix_env,
         # K4 (GAP-067): the only host a sign-in link in an agent's message may point at.
         { name = "FACTORY_PUBLIC_BASE_URL", value = var.factory_public_base_url },
         # The project a gcp-sa-jwt billing route may query. Empty: those routes answer 503.

@@ -154,6 +154,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/grants-routes.ts',
       'packages/control-plane/src/access-enforcement.ts',
       'packages/control-plane/src/identity-links.ts',
+      'packages/control-plane/src/identity-proof.ts',
       'packages/control-plane/src/role-assignments.ts',
       'packages/control-plane/src/privacy-settings.ts',
       'packages/control-plane/src/channel-approvals.ts',
