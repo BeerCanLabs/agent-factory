@@ -221,7 +221,7 @@ describe('authFromEnv', () => {
     assert.deepEqual(lines, []);
   });
 
-  it('E2-S1: ignores a still-set FACTORY_ADMIN_EMAILS, logs one line, and grants it no admin', async () => {
+  it('E2-S1: ignores a still-set FACTORY_ADMIN_EMAILS and logs one line without echoing the value', async () => {
     const lines: string[] = [];
     const auth = authFromEnv(
       { FACTORY_OIDC_ISSUER: ISS, FACTORY_OIDC_AUDIENCE: AUD, FACTORY_OIDC_JWKS_URL: 'http://127.0.0.1:1/none', FACTORY_ADMIN_EMAILS: 'only-listed@example.com' },

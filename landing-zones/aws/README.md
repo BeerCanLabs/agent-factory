@@ -438,7 +438,7 @@ When sign-in is locked and the control plane is still running, an operator with 
 The control plane takes a person's identity only from the Access assertion it verifies itself (Design Authority §6.12 A2): an RS256 JWT in `cf-access-jwt-assertion` or the `CF_Authorization` cookie, checked against `https://<access_team_domain>/cdn-cgi/access/certs`, issuer `https://<access_team_domain>`, and `access_aud`. The `cf-access-authenticated-user-email` header grants nothing. The dashboard adds no token; it forwards each caller's assertion.
 
 - `access_team_domain`, `access_aud`: both empty (default) disables Access identity, so only factory tokens work and the dashboard cannot act for anyone. List every Access application that fronts the dashboard or the control plane in `access_aud` (comma-separated).
-- `admin_emails`: verified emails that get the admin roles; every other verified user is a viewer. Empty: no admins through Access.
+- `admin_emails`: deprecated; the control plane ignores it. Admins come from stored role assignments. The variable remains until it is removed in a later change.
 - Access service tokens authenticate as `cloudflare-service:<common name>` with no roles; machine callers also send a factory bearer token.
 
 ## First admin (bootstrap token)
