@@ -34,13 +34,13 @@ export function modelStepState(input: { defaultModel: string | null; probe: Guid
   return { status: 'passed', locked: false, probe, message: `The test call of "${defaultModel}" passed.` };
 }
 
-export type GuideStep = { id: 'model' | 'factory-manager'; title: string; locked: boolean };
+export type GuideStep = { id: 'model' | 'admit-agent'; title: string; locked: boolean };
 
 /** The guide's steps in order. Only step 1 is ever open while the model step is locked. */
 export function guideSteps(model: ModelStepState): GuideStep[] {
   return [
     { id: 'model', title: 'Set up a model', locked: false },
-    { id: 'factory-manager', title: 'Admit the Factory Manager', locked: model.locked },
+    { id: 'admit-agent', title: 'Admit the Factory Manager', locked: model.locked },
   ];
 }
 
