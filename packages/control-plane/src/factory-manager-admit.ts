@@ -4,7 +4,8 @@
  * `POST /api/v1/factory-manager/admit` (admin only, privilege `registry.register`) reuses the configuration admission path
  * (`createFromConfiguration`, the same one `POST /api/v1/agents` uses) for the house-staff id `factory-manager`, then sets
  * the agent's budget the way the budget routes do (policy set, blocked runs released, `PENDING_BUDGET` moves to
- * `PENDING_DEPLOY`). It is idempotent: a second call finds the agent and changes nothing, and writes no ledger row.
+ * `PENDING_DEPLOY`). It is idempotent: a second call creates nothing, leaves the budget alone and writes no second ledger row. It does re-save the
+ * registry record and re-record the config version (unchanged content, so no new version), which repairs a call that failed part way.
  * An admin-set budget is never overwritten.
  *
  * Gate: the default model's last recorded probe (`readModelProbe`, no live call) must have succeeded. Otherwise the
@@ -51,17 +52,22 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     const p = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
     return p?.budgetUsd !== undefined && Object.keys(p.budgetUsd).length > 0;
   };
-  // The state moves to PENDING_DEPLOY only once the registry record and config version are saved; on a throw it is restored.
+  // Moves a held agent to PENDING_DEPLOY and saves its registry record and config version. registryOf().save and
+  // recordConfig log their own failures and never throw, so a failed save is repaired by the next call (always idempotent).
   const persist = async (record: NonNullable<typeof agent>): Promise<void> => {
-    const previous = record.state;
-    if (previous === 'PENDING_BUDGET') record.state = 'PENDING_DEPLOY';
-    try {
-      registryOf(state).save(record);
-      await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
-    } catch (err) {
-      record.state = previous;
-      throw err;
-    }
+    if (record.state === 'PENDING_BUDGET') record.state = 'PENDING_DEPLOY';
+    registryOf(state).save(record);
+    await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
+  };
+  const ledgerAdmitted = (): void => {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: FACTORY_MANAGER_ID,
+      type: 'action',
+      action: 'FACTORY_MANAGER_ADMITTED',
+      actor: principal.actor,
+      payloadSha256: payloadHash({ budgetUsd: DEFAULT_FACTORY_MANAGER_BUDGET_USD }),
+    });
   };
   let alreadyAdmitted = Boolean(agent) && budgetSet();
 
@@ -92,24 +98,20 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     const checked = validatePolicy({ ...(existing ?? { routes: ['models'] }), budgetUsd: { ...DEFAULT_FACTORY_MANAGER_BUDGET_USD } });
     if (!checked.ok) return { status: 500, body: { error: 'default_budget_invalid', message: checked.error } };
     state.policies.set(FACTORY_MANAGER_ID, checked.policy);
-    // Ledger first: once the budget is set, a retry sees "already admitted", so the row must exist by then.
-    state.ledger.append({
-      timestamp: new Date().toISOString(),
-      agentId: FACTORY_MANAGER_ID,
-      type: 'action',
-      action: 'FACTORY_MANAGER_ADMITTED',
-      actor: principal.actor,
-      payloadSha256: payloadHash({ budgetUsd: DEFAULT_FACTORY_MANAGER_BUDGET_USD }),
-    });
-    unblockAffordableRuns(state, FACTORY_MANAGER_ID, checked.policy.budgetUsd as BudgetLimits | undefined, principal.actor);
+    // The budget is set, then the row is written, then the state moves. If the append throws, the agent is still held
+    // (PENDING_BUDGET) with a budget, which is exactly what a retry's heal path looks for: it writes the missing row.
+    ledgerAdmitted();
     await persist(agent);
     alreadyAdmitted = false;
   } else {
     alreadyAdmitted = true;
-    // Heal a partial earlier failure (budget set and ledgered, but the state move or a save did not complete). Always
-    // idempotent and never ledgered again: an unchanged record rewrites the same file and an unchanged config adds no version.
-    // It does not depend on the in-memory state, which may disagree with the disk after a failed save.
-    if (agent.state === 'PENDING_BUDGET') unblockAffordableRuns(state, FACTORY_MANAGER_ID, state.policies.get(FACTORY_MANAGER_ID).budgetUsd as BudgetLimits | undefined, principal.actor);
+    // Heal a partial earlier failure. The row is written before the state moves, so a held agent (PENDING_BUDGET) with a
+    // budget means the row may be missing: write it only if no row exists, never a second one. Then release held runs,
+    // move the state and save again; the saves are idempotent (same file, no new config version).
+    if (agent.state === 'PENDING_BUDGET') {
+      if (!state.ledger.query().some((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED')) ledgerAdmitted();
+      unblockAffordableRuns(state, FACTORY_MANAGER_ID, state.policies.get(FACTORY_MANAGER_ID).budgetUsd as BudgetLimits | undefined, principal.actor);
+    }
     await persist(agent);
   }
 

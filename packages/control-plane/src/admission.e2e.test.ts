@@ -469,6 +469,37 @@ describe('E5-S9 (#1168): a retry after a partial failure heals the admission wit
     assert.equal(fmRows(f.state).length, 1, 'no second ledger row');
   });
 
+  it('the ledger append fails after the budget is set: the retry writes the missing row once and moves the agent on', async () => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      const ledger = g.state.ledger;
+      const realAppend = ledger.append.bind(ledger);
+      (ledger as unknown as { append: unknown }).append = (e: { action?: string }) => {
+        if (e.action === 'FACTORY_MANAGER_ADMITTED') throw new Error('ledger down');
+        return realAppend(e as never);
+      };
+      const first = await fmCall(g.port);
+      (ledger as unknown as { append: unknown }).append = realAppend;
+      assert.ok(first.status >= 400, `the failing call is an error, got ${first.status}`);
+      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_BUDGET', 'still held, with the budget set');
+      assert.ok(g.state.policies.get(FACTORY_MANAGER_ID).budgetUsd);
+      assert.equal(fmRows(g.state).length, 0);
+
+      const retry = await fmCall(g.port);
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      assert.equal(retry.body.alreadyAdmitted, true);
+      assert.equal(fmRows(g.state).length, 1, 'the missing row is written');
+      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
+      assert.equal(fmDisk(g).state, 'PENDING_DEPLOY');
+      await fmCall(g.port);
+      assert.equal(fmRows(g.state).length, 1, 'a further call never writes a second row');
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
+  });
+
   it('the config store fails when the version is recorded: the retry records it again', async () => {
     const g = await fmFixture();
     try {
