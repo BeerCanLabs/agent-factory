@@ -14,7 +14,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { IdentityLinkStore } from './identity-links.js';
+import { IdentityLinkStore, proveSelfServiceChannel } from './identity-links.js';
 import { PrincipalStore } from '@beercanlabs/factory-bouncer';
 
 const ADMIN = 'admin-identity-links';
@@ -602,5 +602,67 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
     assert.equal((await call('/api/v1/identity-links/slack/U0123456789', 'PUT', ADMIN, { actor: 'oidc:bob' })).status, 200);
     assert.equal(state.identityLinks!.resolve('slack', 'U0123456789'), 'oidc:bob');
     await call('/api/v1/identity-links/slack/U0123456789', 'DELETE', ADMIN);
+  });
+
+  describe('proof flow (E6-S1)', () => {
+    const ME = 'user:alice@example.com';
+    const refusals = () => ledger.events.filter((e) => e.action === 'IDENTITY_LINK_REFUSED');
+
+    for (const channel of ['discord', 'slack', 'teams', 'github', 'buzz', 'cli'] as const) {
+      it(`refuses ${channel} for a signed-in person and ledgers it without the id`, () => {
+        const before = refusals().length;
+        const r = proveSelfServiceChannel(state, { channel, externalId: DISCORD_ID, subject: ME, session: { actor: ME } });
+        assert.equal(r.ok, false);
+        if (!r.ok) {
+          assert.equal(r.status, 403);
+          assert.equal(r.body.error, 'channel_proof_unavailable');
+        }
+        const added = refusals().slice(before);
+        assert.equal(added.length, 1);
+        assert.equal(added[0].actor, ME);
+        assert.ok(!JSON.stringify(added[0]).includes(DISCORD_ID));
+      });
+    }
+
+    it('passes webui for the own principal and writes no refusal', () => {
+      const before = refusals().length;
+      const r = proveSelfServiceChannel(state, { channel: 'webui', externalId: ME, subject: ME, session: { actor: ME } });
+      assert.equal(r.ok, true);
+      assert.equal(refusals().length, before);
+    });
+
+    it('refuses webui when externalId is another person, with subject as self, and ledgers it', () => {
+      const before = refusals().length;
+      const r = proveSelfServiceChannel(state, { channel: 'webui', externalId: 'user:bob@example.com', subject: ME, session: { actor: ME } });
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.equal(r.status, 403);
+      assert.equal(refusals().length, before + 1);
+    });
+
+    it('refuses webui with no session as 403 and ledgers it', () => {
+      const before = refusals().length;
+      const r = proveSelfServiceChannel(state, { channel: 'webui', externalId: ME, subject: ME });
+      assert.equal(r.ok, false);
+      if (!r.ok) {
+        assert.equal(r.status, 403);
+        assert.equal(r.body.error, 'session_required');
+      }
+      assert.equal(refusals().length, before + 1);
+    });
+
+    it('still refuses with 403 when the ledger write fails', () => {
+      const broken = { ...state, ledger: { append: () => { throw new Error('down'); } } } as unknown as FactoryState;
+      const r = proveSelfServiceChannel(broken, { channel: 'discord', externalId: DISCORD_ID, subject: ME, session: { actor: ME } });
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.equal(r.status, 403);
+    });
+
+    it('refuses webui for another principal and ledgers it', () => {
+      const before = refusals().length;
+      const r = proveSelfServiceChannel(state, { channel: 'webui', externalId: 'user:bob@example.com', subject: 'user:bob@example.com', session: { actor: ME } });
+      assert.equal(r.ok, false);
+      if (!r.ok) assert.equal(r.status, 403);
+      assert.equal(refusals().length, before + 1);
+    });
   });
 });

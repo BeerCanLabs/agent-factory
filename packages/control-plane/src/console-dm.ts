@@ -194,6 +194,25 @@ export function consoleAliasesFor(actor: string, principals?: FactoryState['prin
   return out;
 }
 
+/**
+ * The actors a signed-in person's console replies and DMs are filed under. A verified sign-in reads under every alias of
+ * the person. A bearer `oidc:<email>` whose provider did not attest `email_verified` is recorded on a turn as
+ * `oidc-unverified:<email>` (directCaller), so it reads ONLY that form: never the raw `oidc:<email>` (a verified
+ * person's) and never a principal-store user's replies (E5-S1, #527). Every writer of a console turn files it under
+ * the caller's actor, so no other stored form is kept.
+ */
+export function consoleReaderAliases(
+  state: FactoryState,
+  principal: { actor: string; onBehalfOf?: string; emailVerified?: boolean },
+): Set<string> {
+  const actor = principal.onBehalfOf ?? principal.actor;
+  const lower = actor.trim().toLowerCase();
+  if (!principal.onBehalfOf && lower.startsWith('oidc:') && lower.includes('@') && principal.emailVerified !== true) {
+    return new Set([`oidc-unverified:${lower.slice('oidc:'.length)}`]);
+  }
+  return consoleAliasesFor(actor, state.principals);
+}
+
 /** Shared AP1/AP3 outgoing safety check: secret redaction, provenance sanitization, UNVERIFIED_ACTION_CLAIM ledgering, and AP3 footnote. */
 export function prepareOutgoingAgentText(
   state: FactoryState,
@@ -222,8 +241,7 @@ export async function handleConsoleDm(state: FactoryState, req: http.IncomingMes
   if (path === '/api/v1/me/unread' && req.method === 'GET') {
     const principal = await requirePrivilege(req, res, state, 'agents.read');
     if (!principal) return true;
-    const effectivePerson = principal.onBehalfOf ?? principal.actor;
-    const aliases = consoleAliasesFor(effectivePerson, state.principals);
+    const aliases = consoleReaderAliases(state, principal);
     json(res, 200, consoleDmStoreOf(state).unreadFor(aliases));
     return true;
   }
