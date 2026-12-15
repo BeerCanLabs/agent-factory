@@ -425,4 +425,30 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
     assert.equal(res.status, 200);
     assert.deepEqual(res.body.budgetUsd, { perDay: 9 });
   });
+
+  it('a failure after the budget is set still leaves the ledger row, and a retry does not duplicate it', async () => {
+    // Back to the state just after creation: the agent exists, held for a budget, with none set.
+    state.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_BUDGET';
+    state.policies.archive([FACTORY_MANAGER_ID]);
+    const rows = () => ledgered().length;
+    const base = rows();
+    // The configuration store fails when the admission records its version (recordConfig runs last).
+    const configs = state.configs!;
+    const realPut = configs.put.bind(configs);
+    let rowsWhenStoreCalled = -1;
+    (configs as unknown as { put: unknown }).put = async () => {
+      rowsWhenStoreCalled = rows();
+      throw new Error('config store down');
+    };
+    try {
+      await call();
+      assert.equal(rowsWhenStoreCalled, base + 1, 'the row is already written when the later step runs and fails');
+      assert.equal(rows(), base + 1);
+    } finally {
+      (configs as unknown as { put: unknown }).put = realPut;
+    }
+    const retry = await call();
+    assert.equal(retry.status, 200);
+    assert.equal(rows(), base + 1, 'a retry after a partial failure adds no second row');
+  });
 });

@@ -78,8 +78,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     state.policies.set(FACTORY_MANAGER_ID, checked.policy);
     unblockAffordableRuns(state, FACTORY_MANAGER_ID, checked.policy.budgetUsd as BudgetLimits | undefined, principal.actor);
     if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';
-    registryOf(state).save(agent);
-    await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
+    // Ledger first: once the budget and state are set, a retry sees "already admitted", so the row must exist by then.
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: FACTORY_MANAGER_ID,
@@ -88,6 +87,8 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
       actor: principal.actor,
       payloadSha256: payloadHash({ budgetUsd: DEFAULT_FACTORY_MANAGER_BUDGET_USD }),
     });
+    registryOf(state).save(agent);
+    await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
     alreadyAdmitted = false;
   } else {
     alreadyAdmitted = true;
