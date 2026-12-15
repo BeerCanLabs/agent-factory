@@ -44,16 +44,16 @@ describe('§6.17 CL2 the manager is house staff, not a platform service (SV1, L2
     // E5-S9 (#1168): the one-action admission is the control plane's only mention. It names the house-staff id, the route
     // and the default budget so an admin can admit the manager in one call; the manager's reasoning (soul, tools) stays in
     // the cartridge. The contract file lists the module as owned by its service.
-    // Each file may name the manager an exact number of times; any new mention fails.
+    // Each file names the manager an exact number of times; any added or removed mention fails and must be reviewed here.
     const ADMISSION_MENTIONS: Record<string, number> = {
       'packages/contract/src/services/types.ts': 1, // the owns entry for the module
       'packages/control-plane/src/app.ts': 2, // the import and the route path
       'packages/control-plane/src/route-registry.ts': 2, // the route path and a response field description
-      'packages/control-plane/src/factory-manager-admit.ts': Infinity, // the only file with logic
+      'packages/control-plane/src/factory-manager-admit.ts': 4, // the only file with logic: doc comment (2), the id constant, the budget route note
     };
     const mentions = kernel.filter((f) => {
       const n = (read(f).match(/factory-manager/g) ?? []).length;
-      return n > 0 && !(f in ADMISSION_MENTIONS && n <= ADMISSION_MENTIONS[f]);
+      return n > 0 && !(f in ADMISSION_MENTIONS && n === ADMISSION_MENTIONS[f]);
     });
     assert.deepEqual(mentions, [], 'a package outside the CLI names the Factory Manager: its reasoning belongs in the cartridge (Donna Test)');
   });

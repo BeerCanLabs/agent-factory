@@ -51,6 +51,18 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     const p = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
     return p?.budgetUsd !== undefined && Object.keys(p.budgetUsd).length > 0;
   };
+  // The state moves to PENDING_DEPLOY only once the registry record and config version are saved; on a throw it is restored.
+  const persist = async (record: NonNullable<typeof agent>): Promise<void> => {
+    const previous = record.state;
+    if (previous === 'PENDING_BUDGET') record.state = 'PENDING_DEPLOY';
+    try {
+      registryOf(state).save(record);
+      await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
+    } catch (err) {
+      record.state = previous;
+      throw err;
+    }
+  };
   let alreadyAdmitted = Boolean(agent) && budgetSet();
 
   if (!alreadyAdmitted) {
@@ -80,9 +92,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     const checked = validatePolicy({ ...(existing ?? { routes: ['models'] }), budgetUsd: { ...DEFAULT_FACTORY_MANAGER_BUDGET_USD } });
     if (!checked.ok) return { status: 500, body: { error: 'default_budget_invalid', message: checked.error } };
     state.policies.set(FACTORY_MANAGER_ID, checked.policy);
-    unblockAffordableRuns(state, FACTORY_MANAGER_ID, checked.policy.budgetUsd as BudgetLimits | undefined, principal.actor);
-    if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';
-    // Ledger first: once the budget and state are set, a retry sees "already admitted", so the row must exist by then.
+    // Ledger first: once the budget is set, a retry sees "already admitted", so the row must exist by then.
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: FACTORY_MANAGER_ID,
@@ -91,17 +101,16 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
       actor: principal.actor,
       payloadSha256: payloadHash({ budgetUsd: DEFAULT_FACTORY_MANAGER_BUDGET_USD }),
     });
-    registryOf(state).save(agent);
-    await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
+    unblockAffordableRuns(state, FACTORY_MANAGER_ID, checked.policy.budgetUsd as BudgetLimits | undefined, principal.actor);
+    await persist(agent);
     alreadyAdmitted = false;
   } else {
     alreadyAdmitted = true;
-    // Heal a partial earlier failure (budget set and ledgered, state or persistence not): no second ledger row.
-    if (agent.state === 'PENDING_BUDGET') {
-      agent.state = 'PENDING_DEPLOY';
-      registryOf(state).save(agent);
-      await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'default budget set' });
-    }
+    // Heal a partial earlier failure (budget set and ledgered, but the state move or a save did not complete). Always
+    // idempotent and never ledgered again: an unchanged record rewrites the same file and an unchanged config adds no version.
+    // It does not depend on the in-memory state, which may disagree with the disk after a failed save.
+    if (agent.state === 'PENDING_BUDGET') unblockAffordableRuns(state, FACTORY_MANAGER_ID, state.policies.get(FACTORY_MANAGER_ID).budgetUsd as BudgetLimits | undefined, principal.actor);
+    await persist(agent);
   }
 
   const budgetUsd = state.policies.get(FACTORY_MANAGER_ID).budgetUsd ?? {};
