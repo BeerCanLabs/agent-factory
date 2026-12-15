@@ -9,6 +9,7 @@ import type {
   IdentityProvider,
   LedgerEvent,
   OfferedModel,
+  ModelProbeRead,
   OutstandingCredentials,
   AgentRolesInfo,
   AgentSkills,
@@ -424,6 +425,16 @@ export const factoryApi = {
     return request<{ ok: boolean; retired: string; affectedAgents: string[] }>(`/models/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     });
+  },
+
+  // E5-S8: the last recorded probe of a model (the default when none is named). Reads the stored record; no live call.
+  async getModelProbe(model?: string): Promise<ModelProbeRead> {
+    return request<ModelProbeRead>(`/models/probe${model ? `?model=${encodeURIComponent(model)}` : ''}`);
+  },
+
+  // E5-S3: run a test call through the gatekeeper-egress (spends a few tokens; the control plane records the outcome).
+  async probeModel(model: string): Promise<Record<string, unknown>> {
+    return request<Record<string, unknown>>('/models/probe', { method: 'POST', body: JSON.stringify({ model, kind: 'json' }) });
   },
 
   async setDefaultModel(model: string): Promise<{ ok: boolean; default: string }> {

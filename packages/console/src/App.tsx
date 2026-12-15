@@ -15,6 +15,8 @@ import { CredentialsView } from './views/CredentialsView.js';
 import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
+import { SetupGuide } from './views/SetupGuide.js';
+import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
 import { PeopleView } from './views/PeopleView.js';
@@ -99,6 +101,9 @@ const MainLayout: React.FC = () => {
   const [initial] = useState(initialLocation);
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(initial.screen);
   const [allAgents, setAgents] = useState<AgentRecord[]>([]);
+  // E5-S8: the first admin on a fresh install lands on the setup guide, once the fleet has loaded and is empty.
+  const [fleetLoaded, setFleetLoaded] = useState(false);
+  const [landed, setLanded] = useState(false);
   // Test fixtures (echo-agent, llm-summarizer) stay out of every list unless the operator asks (Fleet: "Show test fixtures").
   const [showFixtures, setShowFixtures] = useState(false);
   const agents = visibleAgents(allAgents, showFixtures);
@@ -142,6 +147,7 @@ const MainLayout: React.FC = () => {
       ]);
       void loadUnread();
       setAgents(agentList);
+      setFleetLoaded(true);
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
       if (agentList.length > 0 && !agentList.some((a) => a.id === selectedAgentId)) {
@@ -160,6 +166,13 @@ const MainLayout: React.FC = () => {
   useEffect(() => poll(loadData, FLEET_POLL_MS), []);
   useEffect(() => poll(loadUnread, FLEET_POLL_MS), []);
   useEffect(() => poll(loadOutstanding, CREDENTIALS_POLL_MS), []);
+
+  useEffect(() => {
+    if (landed || !fleetLoaded) return;
+    setLanded(true);
+    const explicitView = new URLSearchParams(window.location.search).has('view');
+    if (firstScreen({ isAdmin: hasRole('admin'), fleetLoaded, agentCount: agents.length, explicitView }) === 'guide') setCurrentScreen('guide');
+  }, [fleetLoaded, landed]);
 
   const handleOpenCredentials = (agentId: string) => {
     setSelectedAgentId(agentId);
@@ -206,6 +219,10 @@ const MainLayout: React.FC = () => {
         />
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
+          {currentScreen === 'guide' && (
+            <SetupGuide onModelsChanged={loadData} />
+          )}
+
           {currentScreen === 'fleet' && (
             <FleetView
               agents={allAgents}

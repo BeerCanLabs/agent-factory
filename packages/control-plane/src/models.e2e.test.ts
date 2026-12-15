@@ -935,4 +935,16 @@ describe('Model Selection & Persistent Failback E2E (TSK-165, TSK-166, GAP-126)'
     state.gatekeeperEgressToken = undefined;
     await new Promise<void>((r) => egress.close(() => r()));
   });
+
+  it('E5-S8: GET /api/v1/models/probe reads the last recorded probe without a live call', async () => {
+    const before = readModelProbe(state.policies, 'claude-haiku-4-5');
+    const named = await call(port, '/api/v1/models/probe?model=claude-haiku-4-5', 'GET', VIEWER);
+    assert.equal(named.status, 200);
+    assert.equal(named.body.model, 'claude-haiku-4-5');
+    assert.deepEqual(named.body.probe, before ?? null);
+    const never = await call(port, '/api/v1/models/probe?model=never-probed-model', 'GET', ADMIN);
+    assert.equal(never.status, 200);
+    assert.equal(never.body.probe, null);
+    assert.deepEqual(readModelProbe(state.policies, 'claude-haiku-4-5'), before);
+  });
 });
