@@ -145,8 +145,13 @@ The unauthenticated, non-test sign-in start also returns `cause`, `host` and `me
 
 - A **Sign-in providers** page under admin settings in the console reads and edits the same document through
   `GET`/`PUT /api/v1/setup/idp` (privilege `grants.manage`, re-authentication within the last 10 minutes).
-- Adding or changing a provider uses the same test-before-save step: the change is pending until an admin (or the person
-  it is meant for) completes a test sign-in through it.
+- Adding or changing a provider uses the same test-before-save step: the change is pending until a test sign-in
+  through it succeeds. The admin who starts the test may be signed in through any provider with any email, and the test
+  does not need to return their email. The person who completes the test sign-in needs a verified email the new
+  provider accepts (its allowed domains; the tenant is checked by the token). The factory ledgers who completed it
+  (`IDP_TEST_PASSED`) and shows them in the result. If the email is outside the allowed domains, or the provider fails
+  the code exchange or returns an unverified email, nothing changes and the result says why. The test link is
+  one-use, and the lockout rule below still applies.
 - The factory refuses to remove or break the last provider that an active admin can sign in with.
 - Every change is ledgered (`IDP_CONFIG_SET:...`), as today.
 - There is no anonymous route to providers after lock.
