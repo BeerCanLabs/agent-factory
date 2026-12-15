@@ -300,7 +300,7 @@ export function proveSelfServiceChannel(
 // E6-S2: self-service routes. A signed-in person lists and unlinks only the links that resolve to them.
 //
 //   GET    /api/v1/me/identities                    the caller's own links
-//   POST   /api/v1/me/identities                    `{ provider, id }`: link a channel, through the proof registry (E6-S1)
+//   POST   /api/v1/me/identities                    `{ provider, id }`: refused for every channel until a proof flow exists (E6-S1)
 //   DELETE /api/v1/me/identities/:provider/:id      unlink one of the caller's own links
 //
 // Ownership is decided on every request from the stored link, never from anything the caller sends. A link that
@@ -372,15 +372,9 @@ export async function handleMyIdentities(state: FactoryState, req: http.Incoming
     const subject = personOf(state, caller);
     const proof = proveSelfServiceChannel(state, { channel: provider, subject, externalId: id, session: { actor: caller } });
     if (!proof.ok) return json(res, proof.status, proof.body), true;
-    const held = store.resolveLink(provider, id);
-    if (held && !linkBelongsTo(state, held, caller)) {
-      ledgerSelf(state, 'IDENTITY_LINK_REFUSED', caller, { provider, id, reason: 'already_linked' });
-      return json(res, 409, { error: 'identity_already_linked', message: 'this identity is already linked' }), true;
-    }
-    const { link, changed } = store.link(provider, id, subject, caller);
-    if (changed) ledgerSelf(state, 'IDENTITY_LINKED', caller, { provider, id, linked: subject });
-    json(res, 200, { provider: link.provider, id: link.id, linkedAt: link.linkedAt });
-    return true;
+    // E6-S3 owns the webui link at sign-in. Until a proof flow exists, this route links nothing for any channel.
+    ledgerSelf(state, 'IDENTITY_LINK_REFUSED', caller, { provider, id, reason: 'channel_proof_unavailable' });
+    return json(res, 403, { error: 'channel_proof_unavailable', message: `there is no way yet to prove you own a ${provider} identity; ask an admin to link it` }), true;
   }
 
   let provider = '';
