@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IDENTITY_PROVIDERS, type IdentityLink, type IdentityProvider } from '../api/types.js';
+import { readFileSync } from 'node:fs';
 import { IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
 
 function link(over: Omit<Partial<IdentityLink>, 'provider'> & { provider: IdentityProvider | string; id: string }): IdentityLink {
@@ -83,4 +84,26 @@ it('buzz is a provider and npub/hex input validates to one canonical hex', () =>
   }
   const nsec = parseBuzzPubkey('nsec1abc');
   assert.ok(!nsec.ok && /never enter/i.test(nsec.error));
+});
+
+it('a stored cloudflare: or oidc: link renders as user:<email>', () => {
+  const rows: IdentityLink[] = [
+    link({ provider: 'discord', id: '1', actor: 'cloudflare:a@example.com' }),
+    link({ provider: 'slack', id: '2', actor: 'oidc:b@example.com' }),
+    link({ provider: 'github', id: '3', actor: 'user:c@example.com' }),
+  ];
+  const html = renderToStaticMarkup(<IdentitiesView initialLinks={rows} />);
+  assert.match(html, />user:a@example\.com</);
+  assert.match(html, />user:b@example\.com</);
+  assert.match(html, />user:c@example\.com</);
+  assert.doesNotMatch(html, /cloudflare:a@example\.com/);
+  assert.doesNotMatch(html, /oidc:b@example\.com/);
+});
+
+it('no input placeholder or help text in the identities or owners screens names cloudflare:', () => {
+  for (const f of ['./IdentitiesView.tsx', '../components/OwnersEditor.tsx']) {
+    const src = readFileSync(new URL(f, import.meta.url), 'utf8');
+    const lines = src.split('\n').filter((l) => /placeholder=|help|Format:|must be in format|An owner is/i.test(l));
+    for (const l of lines) assert.doesNotMatch(l, /cloudflare:/i, `${f}: ${l.trim()}`);
+  }
 });

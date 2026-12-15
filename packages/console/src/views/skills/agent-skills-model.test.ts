@@ -14,14 +14,14 @@ const data = (over: Partial<AgentSkills> = {}): AgentSkills => ({ agentId: 'higg
 
 describe('who is an owner', () => {
   it('knows a Cloudflare e-mail by the principal the factory uses, ignoring case and spaces', () => {
-    assert.equal(actorOf(' Dale@Example.com '), 'cloudflare:dale@example.com');
+    assert.equal(actorOf(' Dale@Example.com '), 'user:dale@example.com');
     assert.equal(actorOf(undefined), undefined);
     assert.equal(actorOf(''), undefined);
-    assert.equal(isOwnerOf(['cloudflare:dale@example.com'], 'DALE@example.com'), true);
-    assert.equal(isOwnerOf(['cloudflare:dale@example.com'], 'aiden@example.com'), false);
+    assert.equal(isOwnerOf(['user:dale@example.com'], 'DALE@example.com'), true);
+    assert.equal(isOwnerOf(['user:dale@example.com'], 'aiden@example.com'), false);
     assert.equal(isOwnerOf([], 'dale@example.com'), false);
     assert.equal(isOwnerOf(['cloudflare:Dale@Example.com'], 'dale@example.com'), true, 'an owner saved in mixed case');
-    assert.equal(isOwnerOf(['cloudflare:dale@example.com'], undefined), false);
+    assert.equal(isOwnerOf(['user:dale@example.com'], undefined), false);
   });
 });
 
@@ -53,8 +53,8 @@ describe('comparing versions', () => {
 describe('the lists', () => {
   const base = data({
     adopted: [
-      { id: 'tavily-search', version: '0.1.0', approvedBy: 'cloudflare:dale@example.com', requestedBy: 'cloudflare:dale@example.com' },
-      { id: 'print', version: '0.1.1', approvedBy: 'cloudflare:dale@example.com', auto: true },
+      { id: 'tavily-search', version: '0.1.0', approvedBy: 'user:dale@example.com', requestedBy: 'user:dale@example.com' },
+      { id: 'print', version: '0.1.1', approvedBy: 'user:dale@example.com', auto: true },
     ],
     requests: [{ agentId: 'higgins', skillId: 'notes', version: '1.0.0', state: 'requested', requestedBy: 'cloudflare:aiden@example.com', reason: 'for lists' }],
     revoked: [{ agentId: 'higgins', skillId: 'old-private', version: '1.0.0', state: 'revoked' }],
@@ -77,9 +77,9 @@ describe('the lists', () => {
 
   it('says who put a skill there', () => {
     const rows = agentSkillRows(base, ADMIN).adopted;
-    assert.equal(rows.find((r) => r.id === 'print')!.source, 'adopted for its owner, approved by cloudflare:dale@example.com');
-    assert.equal(rows.find((r) => r.id === 'tavily-search')!.source, 'approved by cloudflare:dale@example.com');
-    assert.equal(agentSkillRows(data({ adopted: [{ id: 'a', version: '1.0.0', approvedBy: 'cloudflare:x@e.com', requestedBy: 'cloudflare:y@e.com' }] }), ADMIN).adopted[0].source, 'approved by cloudflare:x@e.com, asked by cloudflare:y@e.com');
+    assert.equal(rows.find((r) => r.id === 'print')!.source, 'adopted for its owner, approved by user:dale@example.com');
+    assert.equal(rows.find((r) => r.id === 'tavily-search')!.source, 'approved by user:dale@example.com');
+    assert.equal(agentSkillRows(data({ adopted: [{ id: 'a', version: '1.0.0', approvedBy: 'cloudflare:x@e.com', requestedBy: 'cloudflare:y@e.com' }] }), ADMIN).adopted[0].source, 'approved by user:x@e.com, asked by user:y@e.com');
     assert.equal(agentSkillRows(data({ adopted: [{ id: 'a', version: '1.0.0' }] }), ADMIN).adopted[0].source, 'in its configuration');
   });
 
@@ -222,5 +222,14 @@ describe('moving to another version', () => {
     assert.equal(isRollBack('0.2.0', '0.10.0'), false);
     assert.equal(isRollBack('0.2.0', '0.2.0'), false);
     assert.equal(isRollBack('weird', '0.1.0'), false);
+  });
+});
+
+describe('owners in legacy spellings', () => {
+  it('isOwnerOf matches a stored cloudflare: or oidc: owner against the signed-in e-mail', () => {
+    assert.equal(isOwnerOf(['cloudflare:a@example.com'], 'A@example.com'), true);
+    assert.equal(isOwnerOf(['oidc:a@example.com'], 'a@example.com'), true);
+    assert.equal(isOwnerOf(['user:a@example.com'], 'a@example.com'), true);
+    assert.equal(isOwnerOf(['user:b@example.com'], 'a@example.com'), false);
   });
 });

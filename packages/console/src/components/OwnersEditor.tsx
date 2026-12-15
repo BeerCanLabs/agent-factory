@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle, UserPlus, Users, X } from 'lucide-react';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
+import { canonicalPrincipal, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
 
 const MAX_OWNERS = 10;
 
@@ -10,7 +11,7 @@ const MAX_OWNERS = 10;
 export const ACTOR_RE = /^(user|group|domain|cloudflare|oidc|token|service|cloudflare-service):\S+$/i;
 
 /**
- * TSK-103: an agent's owners, as principal actors (`cloudflare:alice@example.com`). An owner is the person the agent
+ * TSK-103: an agent's owners, as principal actors (`user:alice@example.com`). An owner is the person the agent
  * treats as its owner: the factory puts `isOwner` on their caller badge, which is what lets the cartridge answer them
  * (RBAC fails closed for anyone else). An admin sets them; each change is a new, ledgered configuration version.
  */
@@ -23,7 +24,9 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const load = (list: string[]) => {
+  const load = (stored: string[]) => {
+    // Legacy cloudflare:/oidc: owners are shown (and re-saved) as user:<email>; the factory resolves both.
+    const list = [...new Set(stored.map(canonicalPrincipal))].sort();
     setSaved(list);
     setOwners(list);
   };
@@ -36,13 +39,13 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   }, [agent.id]);
 
   // The actor the factory knows this signed-in person by (from /api/auth/me), for the "add me" shortcut.
-  const myActor = user.actor?.toLowerCase() ?? '';
+  const myActor = canonicalPrincipal(user.actor);
 
   const add = (raw: string) => {
-    const actor = raw.trim().toLowerCase();
+    const actor = canonicalPrincipal(raw);
     if (!actor) return;
     if (!ACTOR_RE.test(actor)) {
-      setError('An owner is a principal actor such as user:alice@example.com, user:alice, group:ops, cloudflare:alice@example.com, oidc:... or token:...');
+      setError('An owner is a principal actor such as user:alice@example.com (a bare e-mail works too), group:ops or token:...');
       return;
     }
     if (owners.length >= MAX_OWNERS) {
@@ -110,7 +113,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && add(draft)}
-              placeholder="user:alice@example.com or cloudflare:alice@example.com"
+              placeholder={PRINCIPAL_PLACEHOLDER}
               aria-label="Owner principal actor"
               className="flex-1 min-w-[16rem] rounded border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 font-mono"
             />
