@@ -1373,6 +1373,11 @@ const IdentityLinkBodySchema: JsonSchemaObject = jsonSchema.object({
   agentRoles: jsonSchema.object({}, { description: 'Agent-scoped role mappings' }),
 }, { description: 'Send actor, principalName, or both when they name the same person.' });
 
+const MyIdentityAddBodySchema: JsonSchemaObject = jsonSchema.object({
+  provider: jsonSchema.string({ description: 'Channel to link: webui, discord, slack, teams, github, buzz or cli' }),
+  id: jsonSchema.string({ description: 'The channel identity being claimed' }),
+}, { required: ['provider', 'id'], description: 'Self-service link request. A channel without a proof flow is refused with 403 channel_proof_unavailable.' });
+
 const ApiKeyCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'Human-readable description or label' }),
   owner: jsonSchema.string({ description: 'Principal ID who owns the key (defaults to caller)' }),
@@ -5583,6 +5588,42 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "identity.links.set",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "list_my_identities",
+    method: "GET",
+    pattern: "/api/v1/me/identities",
+    summary: "List my channel identity links",
+    description: "The signed-in person's own channel identity links, and no one else's (E6-S2).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "identity.self",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "add_my_identity",
+    method: "POST",
+    pattern: "/api/v1/me/identities",
+    summary: "Link a channel identity to myself",
+    description: "Goes through the channel proof registry. A channel with no proof flow is refused with 403 channel_proof_unavailable and the refusal is ledgered (E6-S2).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "identity.self",
+    requestBodySchema: MyIdentityAddBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 400, 403],
+  },
+  {
+    operationId: "unlink_my_identity",
+    method: "DELETE",
+    pattern: "/api/v1/me/identities/:provider/:id",
+    summary: "Unlink one of my channel identities",
+    description: "Removes the caller's own link. A link that is not the caller's answers 404, the same as one that does not exist, and the attempt is ledgered (E6-S2).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "identity.self",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404],
   },
   {
     operationId: "list_schedules",
