@@ -25,7 +25,7 @@ Preferred: an explicit field on `ask` (MCP) or `POST /api/v1/agents/:id/conversa
 
 `speaker` is either:
 
-- a canonical principal id, `user:dale.sackrider`, or
+- a canonical principal id, `user:alex@example.com`, or
 - an enrolled alias on the grant, e.g. `dale` (case-insensitive).
 
 Equivalent headers, used if the body omits the field:
@@ -46,7 +46,7 @@ For a new conversation the factory:
 
 1. Authenticates the client key and takes `actor` as the client (`agent:rosie` or `service:reachy-rosie-body`).
 2. Loads an **active** speak-as grant for that client (unexpired, not revoked).
-3. Resolves `speaker` to exactly one enrolled `user:<id>` (full id or unique alias).
+3. Resolves `speaker` to exactly one enrolled `user:<email>` (full id or unique alias).
 4. Checks that member is allowed to be connected to the **target agent** (`targetAgents` allowlist; omitted or empty means every agent).
 5. Stamps the delivered caller and, for a new conversation, mints `conversationId` (`convo_<uuid>`).
 
@@ -58,7 +58,7 @@ The factory strips any client-supplied `caller` / `onBehalfOf` and writes this b
 
 ```json
 {
-  "actor": "user:dale.sackrider",
+  "actor": "user:alex@example.com",
   "verified": true,
   "channel": "voice",
   "via": "agent:rosie",
@@ -83,10 +83,10 @@ Every refusal is HTTP 4xx/5xx with a JSON body `{ "error": "<code>", "message": 
 | HTTP | `error` | When |
 | --- | --- | --- |
 | 400 | `speaker_required` | The client has a speak-as grant (or sent a speak-as field) but omitted `speaker` on a new conversation. |
-| 400 | `invalid_principal` | A member id is not `user:<id>`. |
+| 400 | `invalid_principal` | A member id is not `user:<email>`. |
 | 400 | `invalid_target_agent` | A target agent id is malformed. |
 | 403 | `no_speak_as_grant` | No active grant for this client. |
-| 403 | `person_not_enrolled` | `speaker` was a `user:<id>` that is not on the grant. |
+| 403 | `person_not_enrolled` | `speaker` was a `user:<email>` that is not on the grant. |
 | 403 | `agent_not_allowed` | That person is not allowed to be connected to this agent. |
 | 404 | `unknown_speaker` | `speaker` was an alias that matches no enrolled person. |
 | 404 | `conversation_not_found` | `conversationId` is unknown, or belongs to another client or agent. |
@@ -100,8 +100,8 @@ Examples:
 ```json
 { "error": "speaker_required", "message": "speaker is required to open a conversation as an enrolled person" }
 { "error": "unknown_speaker", "message": "speaker 'bob' does not match an enrolled user id or alias" }
-{ "error": "person_not_enrolled", "message": "'user:x' is not enrolled on a speak-as grant for client 'agent:rosie'" }
-{ "error": "agent_not_allowed", "message": "'user:x' is not allowed to be connected to agent 'donna'" }
+{ "error": "person_not_enrolled", "message": "'user:alex@example.com' is not enrolled on a speak-as grant for client 'agent:rosie'" }
+{ "error": "agent_not_allowed", "message": "'user:alex@example.com' is not allowed to be connected to agent 'donna'" }
 { "error": "no_speak_as_grant", "message": "no active speak-as grant for client 'agent:rosie'" }
 ```
 
@@ -122,10 +122,10 @@ She then speaks the result back to the person. The robot does not open a second 
 Rosie does **not** proxy the voice call. She returns a structured intent as the tool result (and as tagged JSON the robot can parse even if wrapped in speech):
 
 ```json
-{ "action": "call", "agent": "donna", "speaker": "user:dale.sackrider" }
+{ "action": "call", "agent": "donna", "speaker": "user:alex@example.com" }
 ```
 
-Tag: `FACTORY_CALL_INTENT:{"action":"call","agent":"donna","speaker":"user:dale.sackrider"}`.
+Tag: `FACTORY_CALL_INTENT:{"action":"call","agent":"donna","speaker":"user:alex@example.com"}`.
 
 The robot then opens `POST /mcp/agents/<id>` itself and holds the multi-turn conversation (`ask` with `speaker` and then `conversationId`, plus `get_replies`). The robot’s key must be able to speak as that person — typically the same `agent:rosie` identity, covered by the same grant. The speaker reaches Rosie in the first place because the robot asserted `speaker` on Rosie’s own turn.
 
@@ -137,7 +137,7 @@ Authenticated with the client key. Also available as the MCP tool `list_callable
 
 ```json
 {
-  "speaker": "user:dale.sackrider",
+  "speaker": "user:alex@example.com",
   "client": "agent:rosie",
   "agents": [
     { "id": "donna", "name": "Donna", "description": "Executive Assistant & Orchestrator" }
@@ -168,7 +168,7 @@ Create body:
   "purpose": "household voice and errands",
   "expiresAt": "2027-02-17T19:00:00.000Z",
   "members": [
-    { "principalId": "user:dale.sackrider", "aliases": ["dale"] }
+    { "principalId": "user:alex@example.com", "aliases": ["dale"] }
   ]
 }
 ```
@@ -180,7 +180,7 @@ A member may include `"relationship": "owner"`, `"relationship": "family"`, or `
 CLI (signed in as an admin):
 
 ```
-factory speak-as grant --client agent:rosie --member user:dale.sackrider --alias dale --relationship owner --days 90 --purpose "household voice and errands"
+factory speak-as grant --client agent:rosie --member user:alex@example.com --alias dale --relationship owner --days 90 --purpose "household voice and errands"
 factory speak-as list --client agent:rosie
 factory speak-as show sag_...
 factory speak-as enroll sag_... --member user:<email> --alias <shortname> --agents higgins --relationship family
