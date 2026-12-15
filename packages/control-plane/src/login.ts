@@ -7,6 +7,7 @@ import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBacke
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
 import { isSnapshotConflict } from './revocation-set.js';
+import { linkWebuiAtSignIn } from './identity-links.js';
 import { finishSetupTest, recordSetupTestFailure, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
 import { classifyCallbackError, classifyProviderResponse, failure, SignInFailureError, type SignInFailure } from './sign-in-causes.js';
 
@@ -740,6 +741,12 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     return json(res, 503, { error: 'session_store_unavailable', message: 'The sign-in could not be saved' }), true;
   }
   ledger(state, 'SIGN_IN', email, p.id);
+  // E6-S3: the session is the proof, so the person's console chat identity is linked with no typing.
+  try {
+    linkWebuiAtSignIn(state, (await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false)).actor);
+  } catch {
+    // The sign-in stands; the link is made at the next one.
+  }
   if (afterSetup) {
     // The first admin is signed in on the login host; the console's own sign-in then completes without a prompt.
     res.writeHead(302, { location: afterSetup, 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
