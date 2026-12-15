@@ -116,6 +116,22 @@ describe('systems as factory data (E10)', () => {
     assert.deepEqual(empty.list(), []);
   });
 
+  it('lists the system template library for an admin only (E4-S1)', async () => {
+    const res = await call(port, '/api/v1/system-templates', 'GET', ADMIN);
+    assert.equal(res.status, 200);
+    const templates = res.body.templates as Array<{ id: string; name: string; hosts: string[]; credentials: Array<{ name: string }>; baseUrlVariable: string }>;
+    assert.equal(templates[0].id, 'notion');
+    for (const t of templates) {
+      assert.ok(t.name && t.hosts.length > 0 && t.credentials.length === 1 && /_BASE_URL$/.test(t.baseUrlVariable), t.id);
+    }
+    const notion = templates.find((t) => t.id === 'notion')!;
+    assert.deepEqual(notion.hosts, ['api.notion.com']);
+    assert.deepEqual(notion.credentials.map((c) => c.name), ['NOTION_API_KEY']);
+    assert.equal(notion.baseUrlVariable, 'NOTION_BASE_URL');
+    assert.equal((await call(port, '/api/v1/system-templates', 'GET', VIEWER)).status, 403);
+    assert.equal((await call(port, '/api/v1/system-templates', 'GET')).status, 401);
+  });
+
   it('serves active routes to gatekeeper-egress via /api/v1/gatekeeper-egress/routes', async () => {
     const res = await call(port, '/api/v1/gatekeeper-egress/routes', 'GET', EGRESS);
     assert.equal(res.status, 200);

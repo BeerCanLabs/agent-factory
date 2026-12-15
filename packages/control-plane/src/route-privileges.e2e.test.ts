@@ -119,6 +119,7 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/agents/castle/skills', privilege: 'config.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/systems', privilege: 'systems.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/systems/nope', privilege: 'systems.read', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/system-templates', privilege: 'systems.decide', role: 'admin' },
   { method: 'POST', path: '/api/v1/systems', privilege: 'systems.propose', role: 'viewer', body: {} },
   { method: 'GET', path: '/api/v1/connections/castle', privilege: 'connections.read', role: 'viewer' },
   { method: 'GET', path: '/api/v1/keymaster/providers/p/client', privilege: 'credentials.provider.read', role: 'viewer' },

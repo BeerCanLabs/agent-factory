@@ -548,6 +548,85 @@ export const AI_PROVIDER_TEMPLATES: Record<string, {
   },
 };
 
+/**
+ * System templates (E4): a built-in library of systems an admin can add, each needing exactly one credential.
+ * A template is contract code. It is data for the library route; adding a system from one is a later story (E4-S4).
+ */
+const SYSTEM_BASE_URL_VARIABLE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_BASE_URL$/;
+
+/** The agent environment variable that points at a system's gatekeeper-egress route: `<SYSTEM>_BASE_URL`. */
+export function systemBaseUrlVariable(systemId: string): string {
+  return `${systemId.toUpperCase().replace(/-/g, '_')}_BASE_URL`;
+}
+
+export const systemTemplateCredentialSchema = z
+  .object({
+    /** The credential's name in the secret store. A name only, never a value (S1). */
+    name: z.string().min(1),
+    header: z.string().min(1),
+    format: z.string().optional(),
+  })
+  .strict();
+
+export const systemTemplateSchema = z
+  .object({
+    id: z.string().max(64).regex(SYSTEM_ID, 'template id must be kebab-case'),
+    name: z.string().min(1),
+    description: z.string().min(1),
+    kind: z.literal('http').default('http'),
+    upstream: systemUpstream,
+    /** Every host the system's upstream names. */
+    hosts: z.array(z.string().min(1)).min(1),
+    /** Exactly one credential: an admin supplies one value and nothing else. */
+    credentials: z.array(systemTemplateCredentialSchema).length(1, 'a template declares exactly one credential'),
+    /** The agent environment variable for this system's base URL; always `<SYSTEM>_BASE_URL`. */
+    baseUrlVariable: z.string().regex(SYSTEM_BASE_URL_VARIABLE, 'the base URL variable must be of the form <SYSTEM>_BASE_URL'),
+  })
+  .strict()
+  .refine((t) => t.baseUrlVariable === systemBaseUrlVariable(t.id), {
+    message: 'the base URL variable must be <SYSTEM>_BASE_URL for the template id',
+    path: ['baseUrlVariable'],
+  })
+  .refine((t) => t.hosts.includes(hostOf(t.upstream) ?? ''), {
+    message: 'hosts must include the upstream host',
+    path: ['hosts'],
+  });
+
+export type SystemTemplate = z.infer<typeof systemTemplateSchema>;
+
+const templateOf = (
+  id: string,
+  name: string,
+  description: string,
+  upstream: string,
+  credential: { name: string; header: string; format?: string },
+): SystemTemplate =>
+  systemTemplateSchema.parse({
+    id,
+    name,
+    description,
+    upstream,
+    hosts: [hostOf(upstream)],
+    credentials: [credential],
+    baseUrlVariable: systemBaseUrlVariable(id),
+  });
+
+/** The library: Notion first, then the single-credential systems the old landing-zone default seeded. */
+export const SYSTEM_TEMPLATES: readonly SystemTemplate[] = [
+  templateOf('notion', 'Notion', 'Pages and databases in a Notion workspace', 'https://api.notion.com', {
+    name: 'NOTION_API_KEY', header: 'authorization', format: 'Bearer {}',
+  }),
+  templateOf('discord', 'Discord', 'Discord bot messages and channels', 'https://discord.com/api/v10', {
+    name: '{agent}_DISCORD_BOT_TOKEN', header: 'authorization', format: 'Bot {}',
+  }),
+  templateOf('github', 'GitHub', 'GitHub repositories, issues and pull requests', 'https://api.github.com', {
+    name: '{agent}_GITHUB_TOKEN', header: 'authorization', format: 'Bearer {}',
+  }),
+  templateOf('motion', 'Motion', 'Tasks and calendar in Motion', 'https://api.usemotion.com/v1', {
+    name: 'MOTION_API_KEY', header: 'x-api-key',
+  }),
+];
+
 export type SystemIssue = { path: string; message: string };
 export type SystemValidation = { ok: true; proposal: SystemProposal } | { ok: false; issues: SystemIssue[] };
 
