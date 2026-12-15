@@ -13,8 +13,16 @@ export const ACTOR_RE = /^(user|cloudflare|oidc|token|service|cloudflare-service
 /** Stored owners (legacy cloudflare:/oidc: spellings included) as shown and edited: canonical `user:<email>`, unique, sorted. */
 export const ownersFromStored = (stored: readonly string[]): string[] => [...new Set(stored.map((o) => displayPrincipal(o)))].sort();
 
-/** What a save sends: the owners in canonical form. The factory resolves both spellings, so this only normalises. */
-export const ownersForSave = (owners: readonly string[]): string[] => ownersFromStored(owners);
+/**
+ * What a save sends. An owner the admin did not touch (it still matches a stored entry once both are canonical) is sent
+ * exactly as stored, so a legacy `cloudflare:` or opaque `oidc:` entry is never rewritten by an unrelated change. Only
+ * owners the admin added or edited are canonicalised.
+ */
+export const ownersForSave = (owners: readonly string[], stored: readonly string[] = []): string[] => {
+  const asStored = new Map<string, string>();
+  for (const s of stored) if (!asStored.has(displayPrincipal(s))) asStored.set(displayPrincipal(s), s);
+  return [...new Set(owners.map((o) => asStored.get(displayPrincipal(o)) ?? displayPrincipal(o)))].sort();
+};
 
 /** The owner rows. Every owner goes through displayPrincipal; nothing stored is rendered raw. */
 export const OwnersList: React.FC<{ owners: readonly string[]; canEdit: boolean; busy?: boolean; onRemove?: (o: string) => void }> = ({ owners, canEdit, busy, onRemove }) => (
@@ -50,6 +58,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   const { user } = useAuth();
   const [saved, setSaved] = useState<string[] | null>(null);
   const [owners, setOwners] = useState<string[]>([]);
+  const [rawStored, setRawStored] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState<string | null>(null);
@@ -57,6 +66,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
 
   const load = (stored: string[]) => {
     const list = ownersFromStored(stored);
+    setRawStored(stored);
     setSaved(list);
     setOwners(list);
   };
@@ -93,7 +103,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
     setBusy(true);
     setError(null);
     try {
-      load(await factoryApi.setOwners(agent.id, ownersForSave(owners), `console: owners of ${agent.id} set by ${user.email || 'admin'}`));
+      load(await factoryApi.setOwners(agent.id, ownersForSave(owners, rawStored), `console: owners of ${agent.id} set by ${user.email || 'admin'}`));
       setSavedAt(new Date().toLocaleTimeString());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
