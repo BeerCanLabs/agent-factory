@@ -38,6 +38,7 @@ import type {
   SubscriptionDiscoveredModel,
   SubscriptionSpendReport,
   UnreadDmsSummary,
+  ConsoleReplyCause,
   ConsoleReplyItem,
 } from './types.js';
 
@@ -248,8 +249,8 @@ export const factoryApi = {
    * Send a conversation turn (GAP-177). The factory hands it to the agent's live run, or wakes the agent with it
    * when none is running (GAP-176). Agents read the turn's text from `content`.
    */
-  async converse(id: string, content: string): Promise<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string }> {
-    return request<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string }>(`/agents/${id}/conversation`, {
+  async converse(id: string, content: string): Promise<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string; cause?: ConsoleReplyCause }> {
+    return request<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string; cause?: ConsoleReplyCause }>(`/agents/${id}/conversation`, {
       method: 'POST',
       body: JSON.stringify({ content }),
     });
@@ -283,7 +284,7 @@ export const factoryApi = {
   },
 
   /** AM2: the agent's replies to your console turns and unprompted console DMs, after sequence number `after`. Only yours. */
-  async replies(id: string, after = 0): Promise<{ replies: ConsoleReplyItem[]; conversationId?: string }> {
+  async replies(id: string, after = 0): Promise<{ replies: ConsoleReplyItem[]; conversationId?: string; cause?: ConsoleReplyCause }> {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
   },
 
