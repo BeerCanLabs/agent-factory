@@ -81,6 +81,7 @@ export const SignInProvidersView: React.FC = () => {
       {test.lastTest && (
         <div className={`rounded border p-2 ${test.lastTest.outcome === 'ok' ? 'border-emerald-300 text-emerald-700 dark:text-emerald-400' : 'border-amber-300 text-amber-700 dark:text-amber-400'}`}>
           {test.lastTest.message}
+          {test.lastTest.cause && <span className="block text-xs mt-1">Cause: <code>{test.lastTest.cause}</code>{test.lastTest.host && <> (host <code>{test.lastTest.host}</code>)</>}</span>}
         </div>
       )}
 
