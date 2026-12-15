@@ -41,11 +41,10 @@ removed {
 # E4: credentials of systems an admin adds at runtime live under one reserved prefix, so adding a system needs no
 # Terraform change. The control plane writes them (write-only); only the gatekeeper-egress reads them (its existing
 # allow on the factory prefix). iam.tf denies every other reader. The held-secret NAME list (held_secret_names) is
-# unchanged; the prefix-aware check in code is a later story.
+# unchanged; the prefix-aware check in code (gatekeeper-held.ts, E4-S3) holds anything under the prefix too.
 locals {
   runtime_secret_prefix = "factory/${var.environment}/${var.runtime_secret_prefix}/"
   runtime_secret_arns   = "${local.secret_arn}/${var.runtime_secret_prefix}/*"
-  # The one new task-definition entry, shared by the control plane and the gatekeeper-egress.
   # S1, E4-S3: the secrets an agent task definition may carry. Held names and anything under the reserved runtime prefix
   # (written in full, or relative to factory/<env>/ as "<prefix>/NAME") are skipped.
   agent_container_secrets = {
@@ -54,6 +53,7 @@ locals {
       if !contains(local.held_secret_names, name) && !startswith(name, local.runtime_secret_prefix) && !startswith(name, "${var.runtime_secret_prefix}/")
     ]
   }
+  # The one new task-definition entry, shared by the control plane and the gatekeeper-egress.
   runtime_secret_prefix_env = { name = "FACTORY_RUNTIME_SECRET_PREFIX", value = local.runtime_secret_prefix }
   # The statements, as locals so the Terraform tests can read them at plan time (the rendered policies depend on
   # resource ARNs that are unknown until apply). iam.tf uses each one verbatim.

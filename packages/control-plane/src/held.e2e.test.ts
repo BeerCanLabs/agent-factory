@@ -199,4 +199,13 @@ describe('E9 held requests in the control plane', { concurrency: false }, () => 
       state.secretCache = new Map();
     }
   });
+
+  it('E4-S3 index.ts wires runtimeSecretPrefix from FACTORY_RUNTIME_SECRET_PREFIX', async () => {
+    const { runtimeSecretPrefix } = await import('@beercanlabs/factory-property-manager');
+    assert.equal(runtimeSecretPrefix({ FACTORY_RUNTIME_SECRET_PREFIX: 'factory/stage/runtime/' }), 'factory/stage/runtime/');
+    assert.equal(runtimeSecretPrefix({}), undefined);
+    const { readFileSync } = await import('node:fs');
+    const index = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+    assert.match(index, /runtimeSecretPrefix: runtimeSecretPrefix\(\)/, 'the boot state takes the prefix from the process env');
+  });
 });
