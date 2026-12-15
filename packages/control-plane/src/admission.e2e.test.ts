@@ -14,6 +14,9 @@ import { AdmissionRefusedError, imageTagFor, MemoryRunStore, noopRuntime, type A
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
+import { recordModelProbe } from './model-probe-state.js';
+import { DEFAULT_FACTORY_MANAGER_BUDGET_USD, FACTORY_MANAGER_ID } from './factory-manager-admit.js';
 import { admissionFailure, buildAgentImage } from '@beercanlabs/factory-property-manager/aws/codebuild';
 
 const ADMIN = 'admin-admission-token';
@@ -306,5 +309,146 @@ describe('AWS admission build (CodeBuild)', () => {
       buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, pollMs: 1 }),
       (err: unknown) => err instanceof AdmissionRefusedError && err.reason === 'no_tests' && err.phase === 'PRE_BUILD',
     );
+  });
+});
+
+describe('E5-S9 (#1168): one action admits the Factory Manager with a default budget', { concurrency: false }, () => {
+  let cp: http.Server;
+  let port = 0;
+  let dir: string;
+  let state: FactoryState;
+  const VIEWER = 'viewer-fm-admit-token';
+  const OPERATOR = 'operator-fm-admit-token';
+  const MODEL = 'model-one.example.com';
+
+  const call = async (token: string | null = ADMIN) => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/factory-manager/admit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: '{}',
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+  const ledgered = () => state.ledger.query().filter((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED');
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-fm-admit-'));
+    state = {
+      agents: new Map(),
+      registryDir: join(dir, 'registry'),
+      ledger: new MemoryLedger(),
+      auth: bearerAuth([
+        { name: 'admin', token: ADMIN, roles: ['admin'] },
+        { name: 'operator', token: OPERATOR, roles: ['operator'] },
+        { name: 'viewer', token: VIEWER, roles: ['viewer'] },
+      ]),
+      version: '0.1.0',
+      providers: [envProvider({})],
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      approvals: new ApprovalStore(),
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      secretValues: new Set(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      defaultModel: MODEL,
+      sharedRuntime: { repo: 'https://github.com/example/agent-factory', commit: 'd'.repeat(40), image: 'registry.example.com/factory-agent-runtime:test' },
+    } as unknown as FactoryState;
+    state.configs = await VersionedConfigStore.open(new FileConfigBackend(join(dir, 'config')));
+    cp = createFactoryServer(state);
+    port = await listen(cp);
+  });
+
+  after(() => {
+    cp.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('d: a non-admin gets 403 and nothing is admitted', async () => {
+    assert.equal((await call(OPERATOR)).status, 403);
+    assert.equal((await call(VIEWER)).status, 403);
+    assert.equal((await call(null)).status, 401);
+    assert.equal(state.agents.has(FACTORY_MANAGER_ID), false);
+  });
+
+  it('c: with no healthy model route it returns 409 naming the readiness cause', async () => {
+    const never = await call();
+    assert.equal(never.status, 409);
+    assert.equal(never.body.error, 'model_route_not_ready');
+    assert.equal(never.body.cause, 'model_not_probed');
+    recordModelProbe(state.policies, MODEL, { ok: false, code: 502 });
+    const failed = await call();
+    assert.equal(failed.status, 409);
+    assert.equal(failed.body.cause, 'model_probe_failed');
+    const saved = state.defaultModel;
+    state.defaultModel = undefined;
+    const none = await call();
+    assert.equal(none.status, 409);
+    assert.equal(none.body.cause, 'no_default_model');
+    state.defaultModel = saved;
+    assert.equal(state.agents.has(FACTORY_MANAGER_ID), false);
+    assert.equal(ledgered().length, 0);
+  });
+
+  it('a: with a healthy model route an admin admits the Factory Manager with the default budget, and it is ledgered', async () => {
+    recordModelProbe(state.policies, MODEL, { ok: true, code: 200 });
+    const res = await call();
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.agentId, FACTORY_MANAGER_ID);
+    assert.equal(res.body.admitted, true);
+    assert.equal(res.body.alreadyAdmitted, false);
+    assert.deepEqual(res.body.budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
+    const agent = state.agents.get(FACTORY_MANAGER_ID)!;
+    assert.equal(agent.state, 'PENDING_DEPLOY');
+    assert.deepEqual(state.policies.get(FACTORY_MANAGER_ID).budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
+    assert.equal(ledgered().length, 1);
+    assert.equal(ledgered()[0].actor, 'token:admin');
+  });
+
+  it('b: calling again gives the same result with no duplicate agent, budget change or ledger row', async () => {
+    const before = JSON.stringify(state.policies.get(FACTORY_MANAGER_ID));
+    const res = await call();
+    assert.equal(res.status, 200);
+    assert.equal(res.body.alreadyAdmitted, true);
+    assert.equal(res.body.admitted, true);
+    assert.deepEqual(res.body.budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
+    assert.equal([...state.agents.keys()].filter((k) => k === FACTORY_MANAGER_ID).length, 1);
+    assert.equal(JSON.stringify(state.policies.get(FACTORY_MANAGER_ID)), before);
+    assert.equal(ledgered().length, 1);
+  });
+
+  it('an admin-tuned budget survives a repeat call', async () => {
+    state.policies.set(FACTORY_MANAGER_ID, { ...state.policies.get(FACTORY_MANAGER_ID), budgetUsd: { perDay: 9 } });
+    const res = await call();
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body.budgetUsd, { perDay: 9 });
+  });
+
+  it('a failure after the budget is set still leaves the ledger row, and a retry does not duplicate it', async () => {
+    // Back to the state just after creation: the agent exists, held for a budget, with none set.
+    state.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_BUDGET';
+    state.policies.archive([FACTORY_MANAGER_ID]);
+    const rows = () => ledgered().length;
+    const base = rows();
+    // The configuration store fails when the admission records its version (recordConfig runs last).
+    const configs = state.configs!;
+    const realPut = configs.put.bind(configs);
+    let rowsWhenStoreCalled = -1;
+    (configs as unknown as { put: unknown }).put = async () => {
+      rowsWhenStoreCalled = rows();
+      throw new Error('config store down');
+    };
+    try {
+      await call();
+      assert.equal(rowsWhenStoreCalled, base + 1, 'the row is already written when the later step runs and fails');
+      assert.equal(rows(), base + 1);
+    } finally {
+      (configs as unknown as { put: unknown }).put = realPut;
+    }
+    const retry = await call();
+    assert.equal(retry.status, 200);
+    assert.equal(rows(), base + 1, 'a retry after a partial failure adds no second row');
   });
 });

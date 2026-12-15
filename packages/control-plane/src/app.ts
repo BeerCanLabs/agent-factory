@@ -1,4 +1,5 @@
 import { recordModelProbe } from './model-probe-state.js';
+import { admitFactoryManager } from './factory-manager-admit.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
@@ -2325,7 +2326,7 @@ export function approvedModels(state: FactoryState, forAgentId?: string): { mode
  * Lets a run that was flagged BLOCKED_BUDGET_EXCEEDED go again once the agent is back inside its limits. Every route
  * that can change a budget calls this, so the console's budget field and the policy editor behave the same way.
  */
-function unblockAffordableRuns(state: FactoryState, agentId: string, limits: BudgetLimits | undefined, actor: string) {
+export function unblockAffordableRuns(state: FactoryState, agentId: string, limits: BudgetLimits | undefined, actor: string) {
   for (const run of state.runs.list({ agentId, active: true })) {
     const selectedModelIsZeroPrice = isActiveAgentModelZeroPrice(state, agentId, run.model);
     if (run.state === 'BLOCKED_BUDGET_EXCEEDED' && checkStanding({ limits, spend: state.spend.get(agentId, run.runId), selectedModelIsZeroPrice }).inGoodStanding) {
@@ -5729,6 +5730,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       default: defaultModelOf(state) ?? null,
       templates: AI_PROVIDER_TEMPLATES,
     });
+    return;
+  }
+
+  // E5-S9 (#1168): one admin action admits the Factory Manager with its default budget (idempotent, ledgered).
+  if (path === '/api/v1/factory-manager/admit' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'registry.register');
+    if (!principal) return;
+    const out = await admitFactoryManager(state, principal, changeReason(req, 'Factory Manager admitted'));
+    json(res, out.status, out.body);
     return;
   }
 
