@@ -43,9 +43,9 @@ import {
 type WorkbenchTab = 'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle';
 
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
-const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string) => string; action: string; tab: WorkbenchTab }> = {
+const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, state: string) => string; action: string; tab: WorkbenchTab }> = {
   no_agent_running: {
-    sentence: (name) => `No agent is running: ${name} is not deployed or has been stopped, so it cannot answer.`,
+    sentence: (name, state) => `No agent is running: ${name} is not running (state: ${state}), so it cannot answer.`,
     action: 'Open Lifecycle to deploy or start it',
     tab: 'lifecycle',
   },
@@ -55,7 +55,7 @@ const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string) 
     tab: 'models',
   },
   agent_unreachable: {
-    sentence: (name) => `${name} is unreachable: it received the message but did not answer in time.`,
+    sentence: (name) => `No reply from ${name} within a minute, so it may be unreachable.`,
     action: 'Open Runtime to check the run, then send again',
     tab: 'runtime',
   },
@@ -623,7 +623,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 data-reply-cause={causeByAgent[agent.id]}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
               >
-                <span>{notice.sentence(agent.name)}</span>
+                <span>{notice.sentence(agent.name, agent.state)}</span>
                 <button
                   type="button"
                   onClick={() => setActiveTab(notice.tab)}

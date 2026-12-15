@@ -243,13 +243,16 @@ export function consoleFeedCause(
   reader: { actor: string; aliases: ReadonlySet<string> },
   now = Date.now(),
 ): ConsoleReplyCause | undefined {
-  const answered = new Set((state.consoleReplies ?? []).map((r) => r.turnId));
-  let overdue = false;
+  // Only the reader's latest turn with this agent counts: a later turn, answered or not, supersedes an older one.
+  let latest: { id: string; at: number } | undefined;
   for (const [turnId, t] of state.consoleTurns ?? []) {
-    if (t.agentId !== agentId || answered.has(turnId)) continue;
+    if (t.agentId !== agentId) continue;
     if (!(reader.aliases.has(t.actor) || t.via === reader.actor)) continue;
-    if (now - t.at >= CONSOLE_UNREACHABLE_MS) overdue = true;
+    if (!latest || t.at >= latest.at) latest = { id: turnId, at: t.at };
   }
+  if (!latest) return undefined;
+  const answered = (state.consoleReplies ?? []).some((r) => r.turnId === latest!.id);
+  const overdue = !answered && now - latest.at >= CONSOLE_UNREACHABLE_MS;
   return overdue ? (consoleSendCause(state, agentId) ?? 'agent_unreachable') : undefined;
 }
 

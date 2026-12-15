@@ -448,6 +448,17 @@ describe('console DM durability, unread counts, privacy, and capability (#781)',
       assert.equal((await reqJson(base, '/api/v1/agents/ada/replies?after=0', 'GET', BOB)).body.cause, undefined);
     });
 
+    it('F1: a stale unanswered turn followed by an answered one returns no cause', async () => {
+      const stale = await reqJson(base, '/api/v1/agents/ada/conversation', 'POST', OPERATOR, { content: 'old question' });
+      state.consoleTurns!.get(stale.body.turnId)!.at -= 10 * 60 * 1000;
+      const next = await reqJson(base, '/api/v1/agents/ada/conversation', 'POST', OPERATOR, { content: 'new question' });
+      const run = state.runs.list({ agentId: 'ada', active: true })[0]!;
+      const token = await state.runTokens.mint({ runId: run.runId, agentId: 'ada' });
+      assert.equal((await reqJson(base, `/api/v1/runs/${run.runId}/reply`, 'POST', token, { turnId: next.body.turnId, content: 'answer' })).status, 200);
+      const feed = await reqJson(base, '/api/v1/agents/ada/replies?after=0', 'GET', OPERATOR);
+      assert.equal(feed.body.cause, undefined, JSON.stringify(feed.body));
+    });
+
     it('AC d: a healthy fixture sends with no cause', async () => {
       await registerAgent('healthy');
       const out = await reqJson(base, '/api/v1/agents/healthy/conversation', 'POST', OPERATOR, { content: 'hi' });
