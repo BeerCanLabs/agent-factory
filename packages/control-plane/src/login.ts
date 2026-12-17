@@ -6,8 +6,12 @@ import type { AuthResult } from '@beercanlabs/factory-auth';
 import { MemoryDocBackend, publicKeyView, snapshotSha256, type VersionedDocBackend } from '@beercanlabs/factory-bouncer';
 import { json, readJson, resolveVerifiedPrincipal, type FactoryState } from './app.js';
 import type { IdpKind, IdpProvider } from './idp-config.js';
+import { applyGroupRoles, groupsFromClaim } from './idp-group-mappings.js';
 import { isSnapshotConflict } from './revocation-set.js';
-import { finishSetupTest, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
+import { holdsAnyRole, recordSignedInPerson } from './role-assignments.js';
+import { linkWebuiAtSignIn } from './identity-links.js';
+import { finishSetupTest, recordSetupTestFailure, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
+import { classifyCallbackError, classifyProviderResponse, failure, SignInFailureError, type SignInFailure } from './sign-in-causes.js';
 
 export const SESSION_COOKIE = 'factory_session';
 /** Binds an OAuth state to the browser that started it, so nobody can sign a victim in as themselves (login CSRF). */
@@ -422,6 +426,31 @@ export function sendLoginPage(state: FactoryState, res: http.ServerResponse, sta
 
 const fetcher = (state: FactoryState) => state.oauthFetch ?? fetch;
 
+/** E3-S1: a failed provider response's cause (host refusal, consent, token failure), from its status and JSON error fields. */
+async function failureOf(r: Response | undefined, stage: 'discovery' | 'token' | 'userinfo'): Promise<SignInFailure | undefined> {
+  if (!r) return stage === 'token' ? failure('token_exchange_failed') : undefined;
+  const body = await r.json().catch(() => undefined);
+  return classifyProviderResponse(r.status, body, stage);
+}
+
+/** Discovery that failed: a gatekeeper-egress refusal is named; anything else stays "unreachable". */
+async function refusalOrUndefined(r: Response): Promise<undefined> {
+  const f = await failureOf(r, 'discovery');
+  if (f?.cause === 'provider_host_refused') throw new SignInFailureError(f);
+  return undefined;
+}
+
+/** A failed test sign-in goes back to the setup page with its cause; any other sign-in keeps its login-page message. */
+async function failSignIn(state: FactoryState, res: http.ServerResponse, p: IdpProvider, test: { returnOrigin: string; mode: SetupTestMode } | undefined, f: SignInFailure, status: number, fallback: string): Promise<true> {
+  if (test) {
+    const location = await recordSetupTestFailure(state, test, p, f);
+    res.writeHead(302, { location, 'cache-control': 'no-store' });
+    res.end();
+    return true;
+  }
+  return sendLoginPage(state, res, status, fallback), true;
+}
+
 async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoints | undefined> {
   if (p.id === 'google') {
     return { authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', userinfo: 'https://openidconnect.googleapis.com/v1/userinfo', scope: 'openid email profile' };
@@ -434,7 +463,7 @@ async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoi
   if (!p.issuer) return undefined;
   const base = p.id === 'cloudflare' && !p.issuer.includes('/cdn-cgi/') ? `${p.issuer.replace(/\/$/, '')}/cdn-cgi/access/sso/oidc/${encodeURIComponent(p.clientId)}` : p.issuer.replace(/\/$/, '');
   const r = await fetcher(state)(`${base}/.well-known/openid-configuration`);
-  if (!r.ok) return undefined;
+  if (!r.ok) return refusalOrUndefined(r);
   const d = (await r.json()) as { authorization_endpoint?: string; token_endpoint?: string; userinfo_endpoint?: string };
   const https = (u?: string) => typeof u === 'string' && u.startsWith('https://');
   if (!https(d.authorization_endpoint) || !https(d.token_endpoint) || !https(d.userinfo_endpoint)) return undefined;
@@ -448,7 +477,7 @@ async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoi
 async function entraEndpoints(state: FactoryState, p: IdpProvider): Promise<Endpoints | undefined> {
   if (!p.tenant) return undefined;
   const r = await fetcher(state)(`${ENTRA_AUTHORITY}/${encodeURIComponent(p.tenant)}/v2.0/.well-known/openid-configuration`);
-  if (!r.ok) return undefined;
+  if (!r.ok) return refusalOrUndefined(r);
   const d = (await r.json()) as { authorization_endpoint?: string; token_endpoint?: string; userinfo_endpoint?: string; issuer?: string };
   const https = (u?: string) => typeof u === 'string' && u.startsWith('https://');
   if (!https(d.authorization_endpoint) || !https(d.token_endpoint) || !https(d.userinfo_endpoint) || !https(d.issuer)) return undefined;
@@ -461,7 +490,7 @@ async function entraEndpoints(state: FactoryState, p: IdpProvider): Promise<Endp
  * not be expired. The token arrives straight from the token endpoint over TLS in exchange for the PKCE-bound code, so
  * its signature is not re-checked (OpenID Connect Core 3.1.3.7, item 6); the same trust is placed in the userinfo call.
  */
-export function entraIdTokenClaims(idToken: unknown, want: { issuer: string; clientId: string; nowSec?: number }): { email?: string } | undefined {
+export function entraIdTokenClaims(idToken: unknown, want: { issuer: string; clientId: string; nowSec?: number }): { email?: string; groups?: unknown } | undefined {
   if (typeof idToken !== 'string') return undefined;
   const parts = idToken.split('.');
   if (parts.length !== 3) return undefined;
@@ -476,7 +505,7 @@ export function entraIdTokenClaims(idToken: unknown, want: { issuer: string; cli
   if (!(aud === want.clientId || (Array.isArray(aud) && aud.includes(want.clientId)))) return undefined;
   if (typeof c.exp !== 'number' || c.exp <= (want.nowSec ?? Math.floor(Date.now() / 1000))) return undefined;
   const email = typeof c.email === 'string' ? c.email.trim().toLowerCase() : '';
-  return email ? { email } : {};
+  return { ...(email ? { email } : {}), ...(c.groups !== undefined ? { groups: c.groups } : {}) };
 }
 
 function provider(state: FactoryState, id: string): IdpProvider | undefined {
@@ -606,11 +635,20 @@ export async function handleLoginRoutes(state: FactoryState, req: http.IncomingM
   return false;
 }
 
-async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: string, override?: IdpProvider): Promise<{ p: IdpProvider; ep: Endpoints } | undefined> {
+async function resolveIdp(state: FactoryState, res: http.ServerResponse, id: string, override?: IdpProvider, test?: { returnOrigin: string; mode: SetupTestMode }): Promise<{ p: IdpProvider; ep: Endpoints } | undefined> {
   const p = override ?? provider(state, id);
   if (!p) return void json(res, 404, { error: 'unknown_idp' });
   if (!loginBase(state)) return void json(res, 503, { error: 'login_unconfigured', message: 'FACTORY_PUBLIC_BASE_URL is required' });
-  const ep = await endpointsFor(state, p).catch(() => undefined);
+  let refused: SignInFailure | undefined;
+  const ep = await endpointsFor(state, p).catch((e: unknown) => {
+    if (e instanceof SignInFailureError) refused = e.failure;
+    return undefined;
+  });
+  if (!ep && refused) {
+    if (test) await failSignIn(state, res, p, test, refused, 502, refused.message);
+    else json(res, 502, { error: 'idp_unreachable', cause: refused.cause, ...(refused.host ? { host: refused.host } : {}), message: refused.message });
+    return undefined;
+  }
   if (!ep) return void json(res, 502, { error: 'idp_unreachable' });
   return { p, ep };
 }
@@ -623,7 +661,7 @@ async function beginSetupTest(state: FactoryState, req: http.IncomingMessage, re
 }
 
 async function beginSignIn(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, id: string, cli?: CliLogin, oauthReq?: string, setupTest?: { provider: IdpProvider; returnOrigin: string; mode: SetupTestMode }): Promise<boolean> {
-  const r = await resolveIdp(state, res, id, setupTest?.provider);
+  const r = await resolveIdp(state, res, id, setupTest?.provider, setupTest ? { returnOrigin: setupTest.returnOrigin, mode: setupTest.mode } : undefined);
   if (!r) return true;
   const { p, ep } = r;
   {
@@ -649,6 +687,9 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const code = q.get('code') ?? '';
   const pending = st && cookieValue(req, STATE_COOKIE) === st ? verifyOAuthState(state, st, p.id) : undefined;
   const verifier = pending?.verifier;
+  const test = pending?.setupTest;
+  const cbError = q.get('error');
+  if (test && cbError) return failSignIn(state, res, p, test, classifyCallbackError(cbError, q.get('error_description') ?? undefined), 401, 'The identity provider refused the sign-in.');
   if (!verifier || !code) return sendLoginPage(state, res, 400, 'Sign-in expired or was not started here. Try again.'), true;
 
   let secret: string | undefined;
@@ -660,19 +701,29 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   const form = new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: callbackUrl(state, req, p.id), client_id: p.clientId, code_verifier: verifier });
   if (secret) form.set('client_secret', secret);
   const tok = await fetcher(state)(ep.token, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: form.toString() }).catch(() => undefined);
-  const tokBody = tok?.ok ? ((await tok.json()) as { access_token?: string; id_token?: string }) : undefined;
+  const tokJson = tok ? ((await tok.json().catch(() => undefined)) as { access_token?: string; id_token?: string; error?: string } | undefined) : undefined;
+  const tokBody = tok?.ok ? tokJson : undefined;
   const access = tokBody?.access_token;
-  if (!access) return sendLoginPage(state, res, 401, 'The identity provider refused the sign-in.'), true;
+  if (!access) {
+    const f = tok ? classifyProviderResponse(tok.ok ? 400 : tok.status, tokJson, 'token') : failure('token_exchange_failed');
+    return failSignIn(state, res, p, test, f ?? failure('token_exchange_failed'), 401, 'The identity provider refused the sign-in.');
+  }
   // Entra: the id_token must belong to this tenant and client before its sign-in counts, and may supply the address.
   const entra = p.id === 'entra' ? (ep.issuer ? entraIdTokenClaims(tokBody?.id_token, { issuer: ep.issuer, clientId: p.clientId }) : undefined) : undefined;
-  if (p.id === 'entra' && !entra) return sendLoginPage(state, res, 401, 'The identity provider refused the sign-in.'), true;
+  if (p.id === 'entra' && !entra) return failSignIn(state, res, p, test, failure('token_exchange_failed'), 401, 'The identity provider refused the sign-in.');
   const ui = await fetcher(state)(ep.userinfo, { headers: { authorization: `Bearer ${access}`, accept: 'application/json' } }).catch(() => undefined);
-  const info = ui?.ok ? ((await ui.json()) as { email?: unknown; email_verified?: unknown }) : {};
+  if (test && !ui?.ok) {
+    // A refusal is named; any other userinfo failure (401, 5xx, network) is the provider's answer failing, not an unverified email.
+    const f = ui ? await failureOf(ui, 'userinfo') : undefined;
+    if (f?.cause === 'provider_host_refused') return failSignIn(state, res, p, test, f, 502, f.message);
+    if (!entra?.email) return failSignIn(state, res, p, test, failure('token_exchange_failed'), 401, 'The identity provider refused the sign-in.');
+  }
+  const info = ui?.ok ? ((await ui.json()) as { email?: unknown; email_verified?: unknown; groups?: unknown }) : {};
   const email = typeof info.email === 'string' ? info.email.trim().toLowerCase() : (entra?.email ?? '');
   // R13: only a verified email counts.
-  if (!email || !emailVerified(p.id, info)) return sendLoginPage(state, res, 403, 'Your identity provider did not confirm a verified email.'), true;
+  if (!email || !emailVerified(p.id, info)) return failSignIn(state, res, p, test, failure('email_unverified'), 403, 'Your identity provider did not confirm a verified email.');
   const domain = email.slice(email.indexOf('@') + 1);
-  if (p.allowedDomains?.length && !p.allowedDomains.map((d) => d.toLowerCase()).includes(domain)) return sendLoginPage(state, res, 403, 'This email domain may not sign in here.'), true;
+  if (p.allowedDomains?.length && !p.allowedDomains.map((d) => d.toLowerCase()).includes(domain)) return failSignIn(state, res, p, test, failure('email_outside_allowed_domains'), 403, 'This email domain may not sign in here.');
 
   let afterSetup: string | undefined;
   if (pending?.setupTest) {
@@ -685,6 +736,12 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     afterSetup = out.location;
   }
 
+  // E2-S5: a person who signs in is recorded (identity only, no role) so an admin can list and grant them. Not for a setup test.
+  if (!pending?.setupTest) await recordSignedInPerson(state, { provider: p.id, email });
+  // E2-S3: the groups claim (userinfo, or the Entra id_token) sets the person's mapped roles before the session exists, so
+  // they hold them from this sign-in on. No claim means no mapped role; it never fails the sign-in. Not for a setup test.
+  if (!pending?.setupTest) await applyGroupRoles(state, { provider: p.id, email, groups: groupsFromClaim(info.groups ?? entra?.groups) });
+
   const sid = sessions(state).create(email, p.id);
   try {
     await sessions(state).flush();
@@ -692,6 +749,13 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
     return json(res, 503, { error: 'session_store_unavailable', message: 'The sign-in could not be saved' }), true;
   }
   ledger(state, 'SIGN_IN', email, p.id);
+  // E6-S3: the session is the proof, so the person's console chat identity is linked with no typing.
+  try {
+    const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false);
+    if (holdsAnyRole(state, who.actor)) linkWebuiAtSignIn(state, who.actor);
+  } catch {
+    // The sign-in stands; the link is made at the next one.
+  }
   if (afterSetup) {
     // The first admin is signed in on the login host; the console's own sign-in then completes without a prompt.
     res.writeHead(302, { location: afterSetup, 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
@@ -706,7 +770,7 @@ async function finishSignIn(state: FactoryState, req: http.IncomingMessage, res:
   if (pending?.cli) {
     // S13: hand the CLI a one-time code on its loopback; the key itself only travels in the CLI's own POST.
     const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, true);
-    if (!state.keys || !/^user:/.test(who.actor)) return sendLoginPage(state, res, 403, 'You are signed in, but this factory has not granted you access yet.'), true;
+    if (!state.keys || !/^user:/.test(who.actor) || !holdsAnyRole(state, who.actor)) return sendLoginPage(state, res, 403, 'You are signed in, but this factory has not granted you access yet.'), true;
     const code = sessions(state).cliCode(who.actor, pending.cli.challenge);
     res.writeHead(302, { location: `http://127.0.0.1:${pending.cli.port}/callback?${new URLSearchParams({ code, state: pending.cli.state })}`, 'set-cookie': cookie(sid, SESSION_ABSOLUTE_MS / 1000), 'cache-control': 'no-store' });
     res.end();

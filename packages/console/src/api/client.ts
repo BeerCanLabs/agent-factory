@@ -9,6 +9,7 @@ import type {
   IdentityProvider,
   LedgerEvent,
   OfferedModel,
+  ModelProbeRead,
   OutstandingCredentials,
   AgentRolesInfo,
   AgentSkills,
@@ -38,6 +39,7 @@ import type {
   SubscriptionDiscoveredModel,
   SubscriptionSpendReport,
   UnreadDmsSummary,
+  ConsoleReplyCause,
   ConsoleReplyItem,
 } from './types.js';
 
@@ -248,8 +250,8 @@ export const factoryApi = {
    * Send a conversation turn (GAP-177). The factory hands it to the agent's live run, or wakes the agent with it
    * when none is running (GAP-176). Agents read the turn's text from `content`.
    */
-  async converse(id: string, content: string): Promise<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string }> {
-    return request<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string }>(`/agents/${id}/conversation`, {
+  async converse(id: string, content: string): Promise<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string; cause?: ConsoleReplyCause }> {
+    return request<{ ok: boolean; woke?: boolean; runId?: string; turnId?: string; cause?: ConsoleReplyCause }>(`/agents/${id}/conversation`, {
       method: 'POST',
       body: JSON.stringify({ content }),
     });
@@ -283,7 +285,7 @@ export const factoryApi = {
   },
 
   /** AM2: the agent's replies to your console turns and unprompted console DMs, after sequence number `after`. Only yours. */
-  async replies(id: string, after = 0): Promise<{ replies: ConsoleReplyItem[]; conversationId?: string }> {
+  async replies(id: string, after = 0): Promise<{ replies: ConsoleReplyItem[]; conversationId?: string; cause?: ConsoleReplyCause }> {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
   },
 
@@ -328,6 +330,11 @@ export const factoryApi = {
     return request<{ ok: boolean }>(`/agents/${id}/isolate`, {
       method: 'POST',
     });
+  },
+
+  // E5-S10: one action admits the Factory Manager with its default budget (idempotent). 409 model_route_not_ready names the cause.
+  async admitFactoryManager(): Promise<{ agentId: string; admitted: boolean; alreadyAdmitted: boolean; state: string; budgetUsd: Record<string, number> }> {
+    return request('/factory-manager/admit', { method: 'POST' });
   },
 
   async deployAgent(id: string): Promise<{ ok: boolean }> {
@@ -423,6 +430,16 @@ export const factoryApi = {
     return request<{ ok: boolean; retired: string; affectedAgents: string[] }>(`/models/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     });
+  },
+
+  // E5-S8: the last recorded probe of a model (the default when none is named). Reads the stored record; no live call.
+  async getModelProbe(model?: string): Promise<ModelProbeRead> {
+    return request<ModelProbeRead>(`/models/probe${model ? `?model=${encodeURIComponent(model)}` : ''}`);
+  },
+
+  // E5-S3: run a test call through the gatekeeper-egress (spends a few tokens; the control plane records the outcome).
+  async probeModel(model: string): Promise<Record<string, unknown>> {
+    return request<Record<string, unknown>>('/models/probe', { method: 'POST', body: JSON.stringify({ model, kind: 'json' }) });
   },
 
   async setDefaultModel(model: string): Promise<{ ok: boolean; default: string }> {
@@ -890,5 +907,5 @@ export type IdpProviderView = {
 export type IdpTestState = {
   callbackBase?: string | null;
   pending: { provider: IdpProviderView; testerEmail: string; setAt: string } | null;
-  lastTest: { at: string; outcome: 'ok' | 'mismatch'; kind: string; message: string } | null;
+  lastTest: { at: string; outcome: 'ok' | 'mismatch' | 'failed'; kind: string; message: string; cause?: string; host?: string } | null;
 };

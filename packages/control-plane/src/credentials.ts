@@ -345,3 +345,28 @@ export async function handleCredentials(state: FactoryState, req: http.IncomingM
   }
   return false;
 }
+
+/**
+ * E4-S4: writes one credential for a system added from a template, under the reserved runtime prefix. The control plane
+ * holds write only for that prefix (E4-S2), so this never reads the value back or checks it is present. The value goes
+ * to the secret manager and to the redaction set, and nowhere else: not the ledger, not a log, not an error.
+ */
+export async function writeRuntimeCredential(state: FactoryState, secretName: string, value: string): Promise<'written' | 'no_writable_secrets_backend' | 'write_failed'> {
+  const writer = writableProvider(state.providers);
+  if (!writer) return 'no_writable_secrets_backend';
+  // Redact it everywhere from now on (S1 backstop), before anything else can see it.
+  state.secretValues.add(value);
+  try {
+    await writer.put(secretName, value);
+  } catch {
+    // The backend's error text is not trusted not to contain what was sent.
+    console.error(`[keymaster] writing runtime credential ${secretName} failed`);
+    return 'write_failed';
+  }
+  invalidateSecret(state, secretName);
+  invalidateCredentials(state);
+  return 'written';
+}
+
+/** The bounds of a submitted credential value, shared with the K5.3 write-only routes. */
+export const CREDENTIAL_VALUE_BOUNDS = { min: MIN_VALUE, max: MAX_VALUE } as const;

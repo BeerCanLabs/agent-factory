@@ -471,8 +471,8 @@ resource "aws_ecs_task_definition" "agent" {
       { name = "FACTORY_URL", value = local.cp_url },
       { name = "FACTORY_CONTROL_PLANE_URL", value = local.cp_url },
     ]
-    # S1: a secret the gatekeeper-egress holds (provider_secret_names) is injected at egress and never reaches an agent container.
-    secrets          = [for name in var.agents[each.key].secrets : { name = name, valueFrom = "${local.secret_arn}/${name}" } if !contains(local.held_secret_names, name)]
+    # S1: a secret the gatekeeper-egress holds (provider_secret_names), or one under the reserved runtime prefix, never reaches an agent container (local.agent_container_secrets).
+    secrets          = local.agent_container_secrets[each.key]
     logConfiguration = local.log["agent"]
   }])
 }

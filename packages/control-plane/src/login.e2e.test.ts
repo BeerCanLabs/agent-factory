@@ -17,6 +17,7 @@ import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { ApiKeyStore } from '@beercanlabs/factory-bouncer';
 import { IdpConfigStore } from './idp-config.js';
+import { IdentityLinkStore } from './identity-links.js';
 import { SessionStore, parseLoginAllowedOrigins } from './login.js';
 
 const ISSUER = 'https://idp.test';
@@ -101,6 +102,7 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
       sessions: new SessionStore(),
     } as unknown as FactoryState;
     state.keys = await ApiKeyStore.open();
+    state.identityLinks = new IdentityLinkStore();
     state.idpConfig = await IdpConfigStore.open();
     await state.idpConfig.put({ providers: [{ id: 'oidc', clientId: 'factory-client', issuer: ISSUER, clientSecretRef: 'S12_IDP_SECRET' }] }, 'user:admin');
     cp = createFactoryServer(state);
@@ -144,6 +146,31 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     const rows = ledger.query() as Array<{ action?: string; actor?: string }>;
     assert.ok(rows.some((r) => r.action === 'SIGN_IN' && r.actor === 'oidc:stephanie@example.com'));
     assert.ok(!JSON.stringify(rows).includes(c.split('=')[1]), 'the session id is never ledgered');
+  });
+
+  it('E6-S3 AC1+AC2: sign-in links the webui identity to the person once; a second sign-in adds no duplicate', async () => {
+    const linkRows = () => (ledger.query() as Array<{ action?: string }>).filter((r) => r.action === 'IDENTITY_LINKED').length;
+    await state.principals!.create({ id: 'user:tomas', displayName: 'Tomas', emails: ['tomas@example.com'], by: 'user:admin' });
+    await state.grants!.grant({ subject: 'user:tomas', scope: { kind: 'fleet' }, role: 'viewer', by: 'user:admin', granterIsAdmin: true }); // E2-S5: a person holding no role gets no link
+    const before = linkRows();
+    assert.equal((await signIn({ email: 'tomas@example.com', email_verified: true })).status, 302);
+    const webui = () => state.identityLinks!.list().filter((l) => l.provider === 'webui' && l.actor === 'user:tomas');
+    assert.equal(webui().length, 1);
+    assert.equal(webui()[0].id, 'user:tomas');
+    assert.equal(webui()[0].actor, 'user:tomas');
+    assert.equal(webui()[0].built_in, true);
+    const after1 = linkRows();
+    assert.equal(after1, before + 1);
+    assert.equal((await signIn({ email: 'tomas@example.com', email_verified: true })).status, 302);
+    assert.equal(webui().length, 1, 'no duplicate link');
+    assert.equal(linkRows(), after1, 'an unchanged link writes no ledger row');
+  });
+
+  it('E6-S3: a person with no principal gets no webui link, and nobody is linked to someone else', async () => {
+    const before = state.identityLinks!.list().length;
+    await signIn({ email: 'stranger@example.com', email_verified: true });
+    assert.equal(state.identityLinks!.list().length, before);
+    assert.ok(state.identityLinks!.list().filter((l) => l.provider === 'webui').every((l) => l.id === l.actor), 'every webui link names its own person');
   });
 
   it('refuses an unverified email, a forged state, a replayed state, and a wrong PKCE verifier', async () => {

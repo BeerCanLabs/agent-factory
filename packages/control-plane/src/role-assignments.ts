@@ -23,6 +23,39 @@ import { explicitOwnerOf, ownersOf } from './config-store.js';
 import { requesterOfRun } from './schedules.js';
 import type { Run } from '@beercanlabs/factory-property-manager';
 
+/**
+ * E2-S5 (#1122): a person who signs in is known to the factory from that first sign-in, even holding no role, so an admin
+ * can see them in People and grant one. Creates only the identity-only principal (no grant, so no access); a person
+ * already known is left as they are. Never fails the sign-in: a store problem is ledgered and the person signs in as before.
+ */
+export async function recordSignedInPerson(state: FactoryState, input: { provider: string; email: string }): Promise<{ created: boolean }> {
+  const principals = state.principals;
+  if (!principals || !principals.healthy) return { created: false };
+  const email = input.email.trim().toLowerCase();
+  const by = `signin:${input.provider}`;
+  try {
+    if (!email || principals.findByEmail(email)) return { created: false };
+    const created = await principals.create({ displayName: email, emails: [email], by });
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action: 'PRINCIPAL_CREATED', actor: by, subject: created.id, before: null, after: created });
+    return { created: true };
+  } catch (err) {
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action: 'SIGNED_IN_PERSON_RECORD_FAILED', actor: by, reason: err instanceof Error ? err.name : 'error' });
+    return { created: false };
+  }
+}
+
+/**
+ * False for a person who holds no role at all (fleet, agent, domain or group), such as one only recorded by sign-in (E2-S5).
+ * They get no console chat link and no CLI key until a role is granted (at their next sign-in): being listed in People
+ * confers nothing, so a stranger who signs in is treated exactly as before they were listed. A factory without a grant
+ * store is true.
+ */
+export function holdsAnyRole(state: FactoryState, actor: string): boolean {
+  // Not inferred from who last edited the record (an admin rename or added email overwrites that): only from the grants held.
+  const r = effectiveGrantsForActor(state, actor);
+  return r.ok && (r.grants === undefined || r.grants.length > 0);
+}
+
 const EXTERNAL_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const ROLE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 export const ROLE_REQUEST_TTL_MS = 24 * 60 * 60 * 1000;

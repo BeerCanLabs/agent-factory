@@ -22,6 +22,7 @@ import type { AgentRecord } from '../api/types.js';
 import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from './unread-dm-model.js';
 
 export type ScreenId =
+  | 'guide'
   | 'fleet'
   | 'workbench'
   | 'credentials'

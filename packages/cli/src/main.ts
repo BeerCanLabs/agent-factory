@@ -37,7 +37,7 @@ const USAGE = `factory ${version}
   factory skill approve <agent> <skill> [--redeploy true|false] [--reason <text>]
                                approve a pending adoption. Omitting the flag honors the request (redeploy when it did not say)
   factory --manager <id>          use a manager agent with another id for this run
-  factory <command> --as user:<id>  (admins) run one command on behalf of a person; ledgered
+  factory <command> --as user:<email>  (admins) run one command on behalf of a person; ledgered
   factory grants|grant|revoke-grant|principals   people and role grants
   factory keys [revoke <id>]      your API keys (never their secrets; issue or rotate in the console)
   factory --version
@@ -196,7 +196,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
   let actAs: string | undefined;
   if (asAt >= 0 && (stop < 0 || asAt < stop)) {
     actAs = argv[asAt + 1];
-    if (!actAs || !/^user:[A-Za-z0-9._@+-]{1,200}$/.test(actAs)) throw new Error('usage: --as user:<id>');
+    if (!actAs || !/^user:[A-Za-z0-9._@+-]{1,200}$/.test(actAs)) throw new Error('usage: --as user:<email>');
     argv = [...argv.slice(0, asAt), ...argv.slice(asAt + 2)];
   }
   // `factory --verbose <name> ...`: say which module file is loaded.
@@ -331,7 +331,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     if (sub === 'grant' || sub === 'create') {
       const grantClient = flag('--client');
       const member = flag('--member') ?? flag('--user');
-      if (!grantClient || !member) throw new Error('usage: factory speak-as grant --client agent:<id> --member user:<id> [--alias dale] [--agents donna,higgins] [--relationship owner|family|child] [--days 90] [--expires <iso>] [--purpose "<text>"]');
+      if (!grantClient || !member) throw new Error('usage: factory speak-as grant --client agent:<id> --member user:<email> [--alias dale] [--agents donna,higgins] [--relationship owner|family|child] [--days 90] [--expires <iso>] [--purpose "<text>"]');
       const aliases = flags('--alias');
       const agentsRaw = flag('--agents');
       const days = flag('--days');
@@ -361,7 +361,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     if (sub === 'enroll') {
       const id = rest[0];
       const member = flag('--member') ?? flag('--user');
-      if (!id || !member) throw new Error('usage: factory speak-as enroll <grant-id> --member user:<id> [--alias name] [--agents higgins] [--relationship owner|family|child]');
+      if (!id || !member) throw new Error('usage: factory speak-as enroll <grant-id> --member user:<email> [--alias name] [--agents higgins] [--relationship owner|family|child]');
       const aliases = flags('--alias');
       const agentsRaw = flag('--agents');
       const body: Record<string, unknown> = { principalId: member };
@@ -377,7 +377,7 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     if (sub === 'unenroll') {
       const id = rest[0];
       const member = flag('--member') ?? flag('--user') ?? rest[1];
-      if (!id || !member) throw new Error('usage: factory speak-as unenroll <grant-id> --member user:<id>');
+      if (!id || !member) throw new Error('usage: factory speak-as unenroll <grant-id> --member user:<email>');
       const r = await client.request('DELETE', `/api/v1/speak-as-grants/${encodeURIComponent(id)}/members/${encodeURIComponent(member)}`);
       fail(r, 'factory speak-as unenroll');
       await writeAll(streams.stdout, `${JSON.stringify((r.body as { grant?: unknown }).grant ?? r.body, null, 2)}\n`);

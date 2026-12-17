@@ -1,0 +1,72 @@
+// E5-S8: what the guide draws for each state of the model step.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { GuideSteps } from './SetupGuide.js';
+import { builderOffers, modelStepState } from './setup-guide-model.js';
+
+const NOW = new Date('2026-12-15T12:00:00.000Z');
+const render = (probe: { at: string; ok: boolean } | null) =>
+  renderToStaticMarkup(<GuideSteps state={modelStepState({ defaultModel: 'm', probe: probe && { model: 'm', code: 200, ...probe }, now: NOW })} />);
+
+describe('E5-S8 SetupGuide', () => {
+  it('first step is Set up a model, and the next step is locked with no probe', () => {
+    const html = render(null);
+    assert.match(html, /1\.<\/span><span>Set up a model/);
+    assert.match(html, /data-step="admit-agent" data-locked="true"/);
+  });
+  it('a recent success unlocks the next step', () => {
+    const html = render({ at: '2026-12-14T12:00:00.000Z', ok: true });
+    assert.match(html, /data-step="admit-agent" data-locked="false"/);
+    assert.match(html, /Passed/);
+  });
+  it('an old success shows Stale and does not lock', () => {
+    const html = render({ at: '2026-12-01T12:00:00.000Z', ok: true });
+    assert.match(html, /Stale/);
+    assert.match(html, /data-step="admit-agent" data-locked="false"/);
+  });
+});
+
+describe('E5-S10 SetupGuide steps 2 and 3', () => {
+  const passedState = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: NOW });
+  const draw = (extra: Record<string, unknown>) => renderToStaticMarkup(<GuideSteps state={passedState} onAdmit={() => {}} {...extra} />);
+
+  it('AC1: the admit step offers one button, and locked steps after it stay locked until the deploy is done', () => {
+    const html = draw({});
+    assert.match(html, /Admit and deploy the Factory Manager/);
+    assert.match(html, /data-step="handoff" data-locked="true"/);
+    assert.match(html, /data-step="first-question" data-locked="true"/);
+  });
+  it('shows progress while deploying, not a bare spinner', () => {
+    const html = draw({ admit: { phase: 'deploying', state: 'DEPLOYING', elapsedMs: 42000 } });
+    assert.match(html, /a few minutes/);
+    assert.match(html, /DEPLOYING/);
+    assert.match(html, /42s/);
+    assert.doesNotMatch(html, /Admit and deploy the Factory Manager/);
+  });
+  it('shows the real deploy error, a next step and a retry button', () => {
+    const html = draw({ admit: { phase: 'failed', message: 'connect ETIMEDOUT: the iam service at example.com is unreachable (deploy_failed)', next: 'Check the network, then press Try again.' } });
+    assert.match(html, /ETIMEDOUT/);
+    assert.match(html, /Next: Check the network/);
+    assert.match(html, /Try again/);
+  });
+  it('AC2/AC3: after the deploy, offers both builders, states the popup limit and links to Cartridge Studio', () => {
+    const html = draw({ admit: { phase: 'done' }, builders: builderOffers(['skill-builder']), builderLinks: { onOpenStudio: () => {}, onOpenAgent: () => {} } });
+    assert.match(html, /data-builder="agent-builder" data-admitted="false"/);
+    assert.match(html, /data-builder="skill-builder" data-admitted="true"/);
+    assert.match(html, /not built yet/);
+    assert.match(html, /Cartridge Studio/);
+  });
+  it('hands over to the Conversation tab with a suggested first question', () => {
+    const html = draw({ admit: { phase: 'done' }, onOpenConversation: () => {} });
+    assert.match(html, /Open the Conversation tab/);
+    assert.match(html, /What can you help me do in this factory\?/);
+  });
+  it('AC4: with chat blocked the first question is marked blocked with its cause, and the handoff still shows', () => {
+    const html = draw({ admit: { phase: 'done' }, chatBlockedCause: 'the reply route is not reachable from the runtime' });
+    assert.match(html, /data-step="first-question" data-locked="false" data-blocked="true"/);
+    assert.match(html, /Blocked/);
+    assert.match(html, /reply route is not reachable/);
+    assert.match(html, /data-testid="handoff-panel"/);
+  });
+});

@@ -47,6 +47,7 @@ const BELOW_ADMIN = [
   'mcp.use',
   'content.submit',
   'subscriptions.own',
+  'identity.self',
   'agents.wake',
   'agents.pause',
   'agents.resume',

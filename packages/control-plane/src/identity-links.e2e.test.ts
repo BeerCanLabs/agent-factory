@@ -14,7 +14,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { IdentityLinkStore, proveSelfServiceChannel } from './identity-links.js';
+import { IdentityLinkStore, linkWebuiAtSignIn, proveSelfServiceChannel } from './identity-links.js';
 import { PrincipalStore } from '@beercanlabs/factory-bouncer';
 
 const ADMIN = 'admin-identity-links';
@@ -141,6 +141,49 @@ describe('identity links (TSK-107)', { concurrency: false }, () => {
       assert.deepEqual(resolved?.roles, ['admin', 'operator']);
       await call(`/api/v1/identity-links/${provider}/user1`, 'DELETE', ADMIN);
     }
+  });
+
+  it('E6-S3 AC3: a built-in link is listed flagged built_in and cannot be edited', async () => {
+    const ME = 'user:erin';
+    state.identityLinks!.link('webui', ME, ME, 'system', { builtIn: true });
+    const listed = await call('/api/v1/identity-links', 'GET', ADMIN);
+    const row = (listed.body.links as Array<{ provider: string; id: string; built_in?: boolean }>).find((l) => l.provider === 'webui' && l.id === ME);
+    assert.equal(row?.built_in, true);
+    for (const body of [{ actor: 'token:someone-else' }, { actor: 'user:erin', name: 'Renamed' }, { actor: 'user:erin' }]) {
+      const res = await call(`/api/v1/identity-links/webui/${encodeURIComponent(ME)}`, 'PUT', ADMIN, body);
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      assert.equal(res.body.error, 'built_in_link');
+    }
+    assert.equal(state.identityLinks!.resolve('webui', ME), ME, 'the link is unchanged');
+    const del = await call(`/api/v1/identity-links/webui/${encodeURIComponent(ME)}`, 'DELETE', ADMIN);
+    assert.equal(del.status, 403, JSON.stringify(del.body));
+    assert.equal(del.body.error, 'built_in_link');
+    assert.equal(state.identityLinks!.resolve('webui', ME), ME, 'a built-in link is not unlinked');
+  });
+
+  it('E6-S3: sign-in keeps the name and roles of an existing link, and refuses a session for someone else (ledgered)', () => {
+    state.identityLinks!.link('webui', 'user:gus', 'user:gus', 'user:admin', { name: 'Gus', roles: ['operator'] });
+    linkWebuiAtSignIn(state, 'user:gus');
+    const upgraded = state.identityLinks!.resolveLink('webui', 'user:gus');
+    assert.equal(upgraded?.built_in, true);
+    assert.equal(upgraded?.name, 'Gus');
+    assert.deepEqual(upgraded?.roles, ['operator']);
+    const before = ledger.query({ agentId: 'factory' }).length;
+    linkWebuiAtSignIn(state, 'user:mallory', 'user:hal');
+    assert.equal(state.identityLinks!.resolveLink('webui', 'user:hal'), undefined, 'no link for another person');
+    const rows = ledger.query({ agentId: 'factory' }).slice(before) as Array<{ action?: string }>;
+    assert.ok(rows.some((r) => r.action === 'IDENTITY_LINK_REFUSED'));
+  });
+
+  it('E6-S3: linking built in twice is idempotent (store unit)', () => {
+    const store = new IdentityLinkStore();
+    const first = store.link('webui', 'user:fay', 'user:fay', 'system', { builtIn: true });
+    const again = store.link('webui', 'user:fay', 'user:fay', 'system', { builtIn: true });
+    assert.equal(first.changed, true);
+    assert.equal(again.changed, false);
+    assert.equal(store.list().length, 1);
+    assert.equal(again.link.built_in, true);
+    assert.equal(store.link('discord', '1', 'user:fay', 'user:admin').link.built_in, undefined, 'a typed link is not built in');
   });
 
   it('IDENTITY_LINKED ledger hash changes when roles or name change', async () => {
@@ -663,6 +706,123 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       assert.equal(r.ok, false);
       if (!r.ok) assert.equal(r.status, 403);
       assert.equal(refusals().length, before + 1);
+    });
+  });
+
+  describe('self-service identity routes (E6-S2)', () => {
+    const MINE = '111111111111111111';
+    const THEIRS = '222222222222222222';
+    const events = (action: string) => ledger.events.filter((e) => e.action === action);
+    const link = (provider: string, id: string, actor: string) => call(`/api/v1/identity-links/${provider}/${id}`, 'PUT', ADMIN, { actor });
+
+    it('list: a signed-in person sees only their own links', async () => {
+      await link('discord', MINE, 'token:operator');
+      await link('slack', 'U0MINE', 'token:operator');
+      await link('discord', THEIRS, 'token:admin');
+      const r = await call('/api/v1/me/identities', 'GET', OPERATOR);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.deepEqual(r.body.identities.map((i: { provider: string; id: string }) => `${i.provider}:${i.id}`).sort(), [`discord:${MINE}`, 'slack:U0MINE']);
+      assert.ok(!JSON.stringify(r.body).includes(THEIRS));
+      const admin = await call('/api/v1/me/identities', 'GET', ADMIN);
+      assert.deepEqual(admin.body.identities.map((i: { id: string }) => i.id), [THEIRS]);
+      assert.equal((await call('/api/v1/me/identities', 'GET')).status, 401);
+    });
+
+    it('unlink own: the link is removed and the unlink is ledgered without the id', async () => {
+      const before = events('IDENTITY_UNLINKED').length;
+      const r = await call(`/api/v1/me/identities/discord/${MINE}`, 'DELETE', OPERATOR);
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(state.identityLinks!.resolve('discord', MINE), undefined);
+      const added = events('IDENTITY_UNLINKED').slice(before);
+      assert.equal(added.length, 1);
+      assert.equal(added[0].actor, 'token:operator');
+      assert.ok(!JSON.stringify(added[0]).includes(MINE));
+    });
+
+    it('unlink own: a ledger that throws leaves the link in place and returns an error', async () => {
+      await link('discord', MINE, 'token:operator');
+      const original = ledger.append.bind(ledger);
+      ledger.append = (() => { throw new Error('ledger down'); }) as typeof ledger.append;
+      try {
+        const r = await call(`/api/v1/me/identities/discord/${MINE}`, 'DELETE', OPERATOR);
+        assert.equal(r.status, 503, JSON.stringify(r.body));
+        assert.equal(state.identityLinks!.resolve('discord', MINE), 'token:operator');
+      } finally {
+        ledger.append = original;
+      }
+      assert.equal((await call(`/api/v1/me/identities/discord/${MINE}`, 'DELETE', OPERATOR)).status, 200);
+    });
+
+    it('unlink own built-in webui link: refused 403 built_in_link and the link stays', async () => {
+      state.identityLinks!.link('webui', 'token:operator', 'token:operator', 'system', { builtIn: true });
+      const listed = await call('/api/v1/me/identities', 'GET', OPERATOR);
+      assert.equal(listed.body.identities.find((i: { provider: string }) => i.provider === 'webui')?.built_in, true);
+      const r = await call('/api/v1/me/identities/webui/token%3Aoperator', 'DELETE', OPERATOR);
+      assert.equal(r.status, 403);
+      assert.equal(r.body.error, 'built_in_link');
+      assert.equal(state.identityLinks!.resolve('webui', 'token:operator'), 'token:operator');
+      state.identityLinks!.unlink('webui', 'token:operator');
+    });
+
+    it('unlink another person link id: 404, the link stays, and the attempt is ledgered', async () => {
+      const before = events('IDENTITY_UNLINK_DENIED').length;
+      const r = await call(`/api/v1/me/identities/discord/${THEIRS}`, 'DELETE', OPERATOR);
+      assert.equal(r.status, 404);
+      assert.deepEqual(r.body, { error: 'not_found' });
+      assert.equal(state.identityLinks!.resolve('discord', THEIRS), 'token:admin');
+      const added = events('IDENTITY_UNLINK_DENIED').slice(before);
+      assert.equal(added.length, 1);
+      assert.equal(added[0].actor, 'token:operator');
+      assert.ok(!JSON.stringify(added[0]).includes(THEIRS));
+      // An id that does not exist answers the same, so the route does not say which ids are in use.
+      const missing = await call('/api/v1/me/identities/discord/999999999', 'DELETE', OPERATOR);
+      assert.deepEqual([missing.status, missing.body], [404, { error: 'not_found' }]);
+      assert.equal(events('IDENTITY_UNLINK_DENIED').length, before + 2);
+    });
+
+    for (const provider of ['discord', 'slack', 'teams', 'github', 'buzz', 'cli']) {
+      it(`add ${provider}: refused with channel_proof_unavailable and ledgered, nothing linked`, async () => {
+        const before = events('IDENTITY_LINK_REFUSED').length;
+        const id = provider === 'buzz' ? 'a'.repeat(64) : 'someone';
+        const r = await call('/api/v1/me/identities', 'POST', OPERATOR, { provider, id });
+        assert.equal(r.status, 403, JSON.stringify(r.body));
+        assert.equal(r.body.error, 'channel_proof_unavailable');
+        assert.equal(state.identityLinks!.resolveLink(provider as 'discord', id), undefined);
+        const added = events('IDENTITY_LINK_REFUSED').slice(before);
+        assert.equal(added.length, 1);
+        assert.ok(!JSON.stringify(added[0]).includes(id));
+      });
+    }
+
+    it('add webui: refused with channel_proof_unavailable and ledgered, nothing linked, even for the own principal', async () => {
+      const before = events('IDENTITY_LINK_REFUSED').length;
+      const own = await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'webui', id: 'token:operator' });
+      assert.equal(own.status, 403, JSON.stringify(own.body));
+      assert.equal(own.body.error, 'channel_proof_unavailable');
+      assert.equal(state.identityLinks!.resolveLink('webui', 'token:operator'), undefined);
+      const other = await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'webui', id: 'token:admin' });
+      assert.equal(other.status, 403);
+      assert.equal(other.body.error, 'channel_proof_unavailable');
+      assert.equal(state.identityLinks!.resolveLink('webui', 'token:admin'), undefined);
+      assert.equal(events('IDENTITY_LINK_REFUSED').length, before + 2);
+    });
+
+    it('add webui own id: a ledger that throws still answers 403 channel_proof_unavailable and links nothing', async () => {
+      const original = ledger.append.bind(ledger);
+      ledger.append = (() => { throw new Error('ledger down'); }) as typeof ledger.append;
+      try {
+        const r = await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'webui', id: 'token:operator' });
+        assert.equal(r.status, 403, JSON.stringify(r.body));
+        assert.equal(r.body.error, 'channel_proof_unavailable');
+        assert.equal(state.identityLinks!.resolveLink('webui', 'token:operator'), undefined);
+      } finally {
+        ledger.append = original;
+      }
+    });
+
+    it('add: a bad provider or id is a 400', async () => {
+      assert.equal((await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'nope', id: 'x' })).status, 400);
+      assert.equal((await call('/api/v1/me/identities', 'POST', OPERATOR, { provider: 'discord', id: 'a b' })).status, 400);
     });
   });
 });

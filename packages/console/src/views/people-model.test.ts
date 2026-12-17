@@ -1,6 +1,6 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { filterAccess, grantsToCreate, groupGrants } from './people-model.js';
+import { NO_ROLE_LABEL, filterAccess, grantsToCreate, groupGrants } from './people-model.js';
 
 const principals = [{ id: 'user:dale', displayName: 'Dale' }, { id: 'user:ada', displayName: 'Ada' }];
 const grants = [
@@ -32,4 +32,40 @@ it('#436: granting is person → role → scope (fleet, or one grant per chosen 
   assert.deepEqual(grantsToCreate('user:ada', 'member', 'agents', ['donna', 'archie', 'donna']).map((g) => g.scope), [{ kind: 'agent', id: 'donna' }, { kind: 'agent', id: 'archie' }]);
   assert.deepEqual(grantsToCreate('user:ada', 'member', 'fleet', []), [], 'agent roles are not fleet roles');
   assert.deepEqual(grantsToCreate('', 'viewer', 'fleet', []), []);
+});
+
+it('E2-S5 AC1: a person who signed in and holds no role is listed with the label No role', () => {
+  const withNew = [...principals, { id: 'user:newhire', displayName: 'newhire@example.com' }];
+  const rows = groupGrants(withNew, grants);
+  const hire = rows.find((r) => r.subject === 'user:newhire')!;
+  assert.equal(hire.roleLabel, NO_ROLE_LABEL);
+  assert.equal(NO_ROLE_LABEL, 'No role');
+  assert.equal(hire.noRole, true);
+  assert.deepEqual(filterAccess(rows, 'no role').map((r) => r.subject), ['user:newhire']);
+  const ada = rows.find((r) => r.subject === 'user:ada')!;
+  assert.equal(ada.noRole, false, 'a person with only revoked fleet grants but live agent grants has a role');
+});
+
+it('E2-S5 AC2: once granted, the list shows the real role (highest fleet role first) instead of No role', () => {
+  const withNew = [...principals, { id: 'user:newhire', displayName: 'newhire@example.com' }];
+  const after = [...grants, { id: 'g9', subject: 'user:newhire', role: 'viewer', scope: { kind: 'fleet' } }, { id: 'g10', subject: 'user:newhire', role: 'operator', scope: { kind: 'fleet' } }];
+  const hire = groupGrants(withNew, after).find((r) => r.subject === 'user:newhire')!;
+  assert.equal(hire.roleLabel, 'operator');
+  assert.equal(hire.noRole, false);
+  assert.equal(groupGrants(principals, grants).find((r) => r.subject === 'user:dale')!.roleLabel, 'admin');
+});
+
+it('groupGrants with no principals and no grants returns no rows (the admin-only 403 itself is proved in the control-plane e2e)', () => {
+  // A refused principals load leaves both inputs empty, so nobody is listed.
+  assert.deepEqual(groupGrants([], []), []);
+});
+
+it('a person who holds access only through a domain grant is not shown as No role and gets no Grant a role offer', () => {
+  const ps = [{ id: 'user:dana', displayName: 'dana@partner.example.com', emails: ['Dana@Partner.Example.com'] }, { id: 'user:eli', displayName: 'eli@other.example.com', emails: ['eli@other.example.com'] }];
+  const gs = [{ id: 'd1', subject: 'domain:partner.example.com', role: 'viewer', scope: { kind: 'fleet' } }];
+  const rows = groupGrants(ps, gs);
+  const dana = rows.find((r) => r.subject === 'user:dana')!;
+  assert.equal(dana.noRole, false);
+  assert.notEqual(dana.roleLabel, NO_ROLE_LABEL);
+  assert.equal(rows.find((r) => r.subject === 'user:eli')!.noRole, true, 'another domain is unaffected');
 });

@@ -32,3 +32,11 @@ describe('FinOps headroom', () => {
     assert.doesNotMatch(cell, /exhausted/);
   });
 });
+
+describe('E1-S2 no submind wording in FinOps', () => {
+  it('renders no text or attribute containing submind in any case', () => {
+    const a: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+    assert.doesNotMatch(renderToStaticMarkup(<FinOpsView agents={[a]} onRefresh={() => {}} />), /submind/i);
+    assert.doesNotMatch(renderToStaticMarkup(<FinOpsView agents={[]} onRefresh={() => {}} />), /submind/i);
+  });
+});

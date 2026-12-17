@@ -1,0 +1,236 @@
+/**
+ * E5-S8 (#1167): the logic of the setup guide, kept apart from the screen so it can be tested without a component runner.
+ *
+ * Step 1 is "Set up a model". The steps after it stay locked until the last recorded probe of the default model (E5-S3, read
+ * from `GET /api/v1/models/probe`, no live call) succeeded. A success older than seven days is shown as stale and does not
+ * lock: the earlier proof still stands, the person is nudged to test again.
+ */
+export const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+export type GuideProbe = { model: string; at: string; ok: boolean; code: number };
+
+export type ModelStepStatus = 'no_default' | 'not_probed' | 'failed' | 'passed' | 'stale';
+
+export type ModelStepState = { status: ModelStepStatus; locked: boolean; message: string; probe?: GuideProbe };
+
+export function modelStepState(input: { defaultModel: string | null; probe: GuideProbe | null; now?: Date }): ModelStepState {
+  const { defaultModel, probe } = input;
+  const now = (input.now ?? new Date()).getTime();
+  if (!defaultModel) return { status: 'no_default', locked: true, message: 'No default model is set. Add a model and make it the default.' };
+  if (!probe || probe.model !== defaultModel) {
+    return { status: 'not_probed', locked: true, message: `The default model "${defaultModel}" has not had a test call yet. Run one.` };
+  }
+  if (!probe.ok) {
+    return { status: 'failed', locked: true, probe, message: `The last test call of "${defaultModel}" failed (HTTP ${probe.code}). Fix the model route and test again.` };
+  }
+  const at = Date.parse(probe.at);
+  // A record whose time cannot be read proves nothing: fail closed.
+  if (Number.isNaN(at)) {
+    return { status: 'failed', locked: true, probe, message: `The last test call record of "${defaultModel}" is unreadable. Test again.` };
+  }
+  if (now - at > STALE_AFTER_MS) {
+    return { status: 'stale', locked: false, probe, message: `The last successful test call of "${defaultModel}" is stale (more than 7 days old). Test again when you can.` };
+  }
+  return { status: 'passed', locked: false, probe, message: `The test call of "${defaultModel}" passed.` };
+}
+
+export type GuideStepId = 'model' | 'admit-agent' | 'handoff' | 'first-question';
+export type GuideStep = { id: GuideStepId; title: string; locked: boolean; blocked?: boolean; blockedCause?: string };
+
+export type GuideProgress = {
+  /** The Factory Manager is admitted and deployed (SLEEPING or awake). */
+  admitted?: boolean;
+  /** E5-S1: set when the chat was found blocked by a cause outside the console and control plane. The text names it. */
+  chatBlockedCause?: string | null;
+};
+
+/**
+ * The guide's steps in order. Only step 1 is ever open while the model step is locked. Steps 3 and 4 open once the
+ * manager is deployed. The first question is shown as blocked (the rest still works) when the chat cannot work.
+ */
+export function guideSteps(model: ModelStepState, progress: GuideProgress = {}): GuideStep[] {
+  const afterAdmit = model.locked || !progress.admitted;
+  const blockedCause = progress.chatBlockedCause || undefined;
+  return [
+    { id: 'model', title: 'Set up a model', locked: false },
+    { id: 'admit-agent', title: 'Admit the Factory Manager', locked: model.locked },
+    { id: 'handoff', title: 'Hand off to the builders', locked: afterAdmit },
+    { id: 'first-question', title: 'Ask a first question', locked: afterAdmit, ...(blockedCause ? { blocked: true, blockedCause } : {}) },
+  ];
+}
+
+// ---- Admit and deploy (E5-S10, #1169) ----
+
+const DEPLOYED_STATES = new Set(['SLEEPING', 'RUNNING', 'WORKING', 'IDLE']);
+export function isDeployedState(state: string | undefined): boolean {
+  return state !== undefined && DEPLOYED_STATES.has(state);
+}
+
+/** What the deploy of the shared runtime may take: a few minutes. The console polls this often and gives up after the cap. */
+export const DEPLOY_POLL_MS = 3000;
+export const DEPLOY_GIVE_UP_MS = 10 * 60 * 1000;
+
+/** The shape of a failed call as the console's client throws it (ApiError), kept structural so this file stays pure. */
+export type CallError = { message?: string; status?: number; body?: Record<string, any> | null };
+
+export type Failure = { message: string; next: string };
+
+const ADMIT_CAUSE_NEXT: Record<string, string> = {
+  no_default_model: 'Go back to step 1, add a model and make it the default.',
+  model_not_probed: 'Go back to step 1 and run a test call of the default model.',
+  model_probe_failed: 'Go back to step 1, fix the model route and run the test call again.',
+};
+
+/** Why admission was refused, in plain words, with the next step. */
+export function admitFailure(e: CallError): Failure {
+  const cause = typeof e.body?.cause === 'string' ? e.body.cause : undefined;
+  const message = (typeof e.body?.message === 'string' && e.body.message) || e.message || 'The admission failed.';
+  if (e.status === 409 && e.body?.error === 'model_route_not_ready') {
+    return { message, next: (cause && ADMIT_CAUSE_NEXT[cause]) || 'Go back to step 1 and make the model test pass.' };
+  }
+  if (e.status === 403) return { message, next: 'Ask an admin to admit it: this needs the right to register agents.' };
+  return { message, next: 'Press Try again. If it keeps failing, the control plane log and the ledger show why.' };
+}
+
+const DEPLOY_NEXT: Record<string, string> = {
+  deploy_failed: 'The control plane could not finish the deploy. If the text names a cloud service or a network error, check that the control plane can reach it, fix that, then press Try again.',
+  smoke_failed: 'The new agent did not answer its first check. Look at its runtime log, fix the cause, then press Try again.',
+  shared_runtime_not_configured: 'No shared runtime is set up for this factory. An operator must set it before any agent can deploy.',
+  deploy_provider_not_configured: 'No deploy target is set up for this factory. An operator must set it before any agent can deploy.',
+  policy_required: 'The agent has no policy yet. Set its policy in the Agent Workbench, then press Try again.',
+};
+
+/** A deploy the control plane answered with an error: its real text and a plain next step. */
+export function deployFailure(e: CallError): Failure {
+  const code = typeof e.body?.error === 'string' ? e.body.error : undefined;
+  const text = (typeof e.body?.message === 'string' && e.body.message) || e.message || 'The deploy failed.';
+  const message = code && !text.includes(code) ? `${text} (${code})` : text;
+  return { message, next: (code && DEPLOY_NEXT[code]) || 'Fix the cause named above, then press Try again.' };
+}
+
+/** A control plane answer (JSON with an error code) is a real result; a dropped connection or a proxy error page is not. */
+export function isDefinitiveError(e: CallError): boolean {
+  return typeof e.body?.error === 'string';
+}
+
+export type AdmitDeployApi = {
+  admit(): Promise<{ agentId: string; state: string }>;
+  deploy(agentId: string): Promise<unknown>;
+  getState(agentId: string): Promise<string>;
+};
+
+export type AdmitDeployProgress =
+  | { phase: 'admitting' }
+  | { phase: 'deploying'; agentId: string; state?: string; elapsedMs: number };
+
+export type AdmitDeployOutcome = { kind: 'done'; agentId: string } | ({ kind: 'failed'; agentId?: string } & Failure);
+
+export type AdmitDeployOptions = {
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  pollMs?: number;
+  giveUpMs?: number;
+};
+
+/**
+ * One action: admit, then deploy, then wait until the agent is SLEEPING. The deploy call is not waited for (it can take
+ * minutes, longer than a browser or proxy will hold a request): its answer is watched, but the agent's own state is
+ * what is polled. A real error from the control plane stops the wait at once and is shown as it came. A dropped
+ * connection does not: the poll decides. The wait always ends, with a result or with a plain "still not ready".
+ */
+export async function admitAndDeploy(api: AdmitDeployApi, report: (p: AdmitDeployProgress) => void, opts: AdmitDeployOptions = {}): Promise<AdmitDeployOutcome> {
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? Date.now;
+  const pollMs = opts.pollMs ?? DEPLOY_POLL_MS;
+  const giveUpMs = opts.giveUpMs ?? DEPLOY_GIVE_UP_MS;
+
+  report({ phase: 'admitting' });
+  let admitted: { agentId: string; state: string };
+  try {
+    admitted = await api.admit();
+  } catch (e) {
+    return { kind: 'failed', ...admitFailure(e as CallError) };
+  }
+  const { agentId } = admitted;
+  if (isDeployedState(admitted.state)) return { kind: 'done', agentId };
+
+  const started = now();
+  report({ phase: 'deploying', agentId, state: admitted.state, elapsedMs: 0 });
+  type Settled = { ok: true } | { ok: false; error: CallError };
+  const box: { settled?: Settled } = {};
+  // An agent already DEPLOYING (an earlier press) is only watched; otherwise the deploy is started and not awaited.
+  if (admitted.state !== 'DEPLOYING') {
+    api.deploy(agentId).then(
+      () => { box.settled = { ok: true }; },
+      (error: CallError) => { box.settled = { ok: false, error }; },
+    );
+  }
+  let idlePolls = 0;
+  for (;;) {
+    await sleep(pollMs);
+    const settled = box.settled;
+    const elapsedMs = now() - started;
+    if (settled && !settled.ok && isDefinitiveError(settled.error)) {
+      return { kind: 'failed', agentId, ...deployFailure(settled.error) };
+    }
+    let state: string | undefined;
+    try {
+      state = await api.getState(agentId);
+    } catch {
+      state = undefined; // a failed read is not an answer; try again until the cap
+    }
+    report({ phase: 'deploying', agentId, state, elapsedMs });
+    if (isDeployedState(state)) return { kind: 'done', agentId };
+    if (state === 'ERROR') {
+      return { kind: 'failed', agentId, message: 'The agent is in an error state after the deploy.', next: 'Open the agent in the Agent Workbench to see its runtime log, fix the cause, then press Try again.' };
+    }
+    if (state === 'PENDING_DEPLOY' && settled) {
+      // The deploy call ended and the agent is back where it began: it did not deploy.
+      idlePolls += 1;
+      if (idlePolls >= 2) {
+        const why = settled.ok ? 'The deploy call ended but the agent is not running.' : 'The connection to the control plane dropped during the deploy and the agent is back to waiting for a deploy.';
+        return { kind: 'failed', agentId, message: why, next: 'Press Try again. If it fails again, the control plane log and the ledger show why.' };
+      }
+    } else {
+      idlePolls = 0;
+    }
+    if (elapsedMs >= giveUpMs) {
+      return {
+        kind: 'failed',
+        agentId,
+        message: `The agent is still not ready after ${Math.round(giveUpMs / 60000)} minutes (last state: ${state ?? 'unknown'}).`,
+        next: 'The deploy may still be running. Reload this page in a few minutes; if the agent is still not SLEEPING, check the control plane log and press Try again.',
+      };
+    }
+  }
+}
+
+// ---- Handoff (E5-S10) ----
+
+export const HANDOFF_LIMIT = 'A chat popup that hands the conversation to a builder inside the same window is not built yet (#974). Until it is, you open each builder yourself.';
+
+export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean };
+
+/** The two builders, with whether each already exists in the fleet (staff are never installed silently). */
+export function builderOffers(agentIds: ReadonlyArray<string>): BuilderOffer[] {
+  const have = new Set(agentIds);
+  return [
+    { id: 'agent-builder', name: 'Agent Builder', purpose: 'Interviews you, then drafts, tests and publishes a new agent.', admitted: have.has('agent-builder') },
+    { id: 'skill-builder', name: 'Skill Builder', purpose: 'Turns a described task into a skill an agent can adopt.', admitted: have.has('skill-builder') },
+  ];
+}
+
+export const HANDOFF_MESSAGE = 'I want to build an agent. Please hand me to the Agent Builder.';
+export const FIRST_QUESTION = 'What can you help me do in this factory?';
+
+export type LandingInput = { isAdmin: boolean; fleetLoaded: boolean; agentCount: number; explicitView: boolean };
+
+/** A fresh install: the first admin signed in and the factory has no agents yet (test fixtures are not counted by the caller). */
+export function isFreshInstall(i: LandingInput): boolean {
+  return i.isAdmin && i.fleetLoaded && i.agentCount === 0;
+}
+
+/** The first screen: the guide on a fresh install, unless the person followed a deep link. */
+export function firstScreen(i: LandingInput): 'guide' | 'fleet' {
+  return !i.explicitView && isFreshInstall(i) ? 'guide' : 'fleet';
+}

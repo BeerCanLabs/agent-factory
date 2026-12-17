@@ -1236,6 +1236,17 @@ const ModelProbeResponseSchema: JsonSchemaObject = jsonSchema.object({
   finishReason: jsonSchema.string({ description: 'Provider finish reason' }),
 });
 
+const FactoryManagerAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
+  agentId: jsonSchema.string({ description: 'The admitted agent id (factory-manager)' }),
+  admitted: jsonSchema.boolean({ description: 'Always true on success' }),
+  alreadyAdmitted: jsonSchema.boolean({ description: 'True when the Factory Manager was admitted before this call' }),
+  state: jsonSchema.string({ description: 'Agent state after admission' }),
+  budgetUsd: jsonSchema.object({
+    perDay: jsonSchema.number({ description: 'Daily budget in USD' }),
+    perMonth: jsonSchema.number({ description: 'Monthly budget in USD' }),
+  }, { description: 'The budget in force (default: 5 per day, 50 per month)' }),
+});
+
 const RegistryAgentBodySchema: JsonSchemaObject = jsonSchema.object({
   repo: jsonSchema.string({ description: 'HTTPS Git repository URL' }),
   commit: jsonSchema.string({ description: 'Pinned 40-character git commit SHA' }),
@@ -1362,6 +1373,11 @@ const IdentityLinkBodySchema: JsonSchemaObject = jsonSchema.object({
   agentRoles: jsonSchema.object({}, { description: 'Agent-scoped role mappings' }),
 }, { description: 'Send actor, principalName, or both when they name the same person.' });
 
+const MyIdentityAddBodySchema: JsonSchemaObject = jsonSchema.object({
+  provider: jsonSchema.string({ description: 'Channel to link: webui, discord, slack, teams, github, buzz or cli' }),
+  id: jsonSchema.string({ description: 'The channel identity being claimed' }),
+}, { required: ['provider', 'id'], description: 'Self-service link request. A channel without a proof flow is refused with 403 channel_proof_unavailable.' });
+
 const ApiKeyCreateBodySchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'Human-readable description or label' }),
   owner: jsonSchema.string({ description: 'Principal ID who owns the key (defaults to caller)' }),
@@ -1396,6 +1412,31 @@ const IdpSetupBodySchema: JsonSchemaObject = jsonSchema.object({
     name: jsonSchema.string({ description: 'Display name' }),
   }, { required: ['id', 'issuer', 'clientId'] }), { description: 'Identity provider configurations' }),
 }, { required: ['providers'] });
+
+const GroupMappingListSchema: JsonSchemaObject = jsonSchema.object({
+  claim: jsonSchema.string({ description: 'The sign-in claim read for groups (always groups)' }),
+  roles: jsonSchema.array(jsonSchema.string(), { description: 'Roles a group can be mapped to' }),
+  mappings: jsonSchema.array(jsonSchema.object({
+    provider: jsonSchema.string({ description: 'Sign-in provider id' }),
+    group: jsonSchema.string({ description: 'Group name as the provider sends it in the groups claim' }),
+    role: jsonSchema.string({ description: 'Role members of the group receive at sign-in' }),
+  }), { description: 'Every stored mapping' }),
+});
+
+const GroupMappingSetResponseSchema: JsonSchemaObject = jsonSchema.object({
+  provider: jsonSchema.string({ description: 'Sign-in provider id' }),
+  mappings: jsonSchema.array(jsonSchema.object({
+    group: jsonSchema.string({ description: 'Group name' }),
+    role: jsonSchema.string({ description: 'Role granted at sign-in' }),
+  }), { description: 'The mappings now stored for this provider' }),
+});
+
+const GroupMappingSetBodySchema: JsonSchemaObject = jsonSchema.object({
+  mappings: jsonSchema.array(jsonSchema.object({
+    group: jsonSchema.string({ description: 'Group name as the provider sends it in the groups claim' }),
+    role: jsonSchema.string({ enum: ['admin', 'operator', 'approver', 'viewer'], description: 'Role members receive at their next sign-in' }),
+  }, { required: ['group', 'role'] }), { description: 'The full list of mappings for this provider; replaces what was there' }),
+}, { required: ['mappings'] });
 
 const AuthMigrationImportBodySchema: JsonSchemaObject = jsonSchema.object({
   reissueKeys: jsonSchema.boolean({ description: 'Whether to reissue API keys during migration' }),
@@ -1501,6 +1542,11 @@ const SystemProposalBodySchema: JsonSchemaObject = jsonSchema.object({
     secret: jsonSchema.string({ description: 'Platform secret name bound to system' }),
   }),
 }, { required: ['id'] });
+
+const SystemFromTemplateBodySchema: JsonSchemaObject = jsonSchema.object({
+  template: jsonSchema.string({ description: 'Template id from the system template library' }),
+  value: jsonSchema.string({ description: "The template's one credential. Write-only: stored under the reserved runtime prefix, never returned or ledgered" }),
+}, { required: ['template', 'value'] });
 
 const SystemDecisionBodySchema: JsonSchemaObject = jsonSchema.object({
   version: jsonSchema.integer({ description: 'Proposal version being decided' }),
@@ -2439,6 +2485,34 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "list_idp_group_mappings",
+    method: "GET",
+    pattern: "/api/v1/setup/idp/group-mappings",
+    summary: "List group to role mappings",
+    description: "Which identity-provider groups (the groups claim) map to which roles, per sign-in provider (#1122)",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "list_idp_group_mappings",
+    privilege: "grants.manage",
+    responseSchema: GroupMappingListSchema,
+  },
+  {
+    operationId: "set_idp_group_mappings",
+    method: "PUT",
+    pattern: "/api/v1/setup/idp/group-mappings/:provider",
+    summary: "Set group to role mappings",
+    description: "Replace one sign-in provider's group to role mappings. Members of a mapped group receive the role at their next sign-in; a mapping can grant admin (#1122)",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "access",
+    mcpToolName: "set_idp_group_mappings",
+    privilege: "grants.manage",
+    requestBodySchema: GroupMappingSetBodySchema,
+    responseSchema: GroupMappingSetResponseSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "get_idp_test",
     method: "GET",
     pattern: "/api/v1/setup/idp/test",
@@ -2454,7 +2528,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/setup/idp/test",
     summary: "Test a new or changed sign-in provider",
-    description: "Stage a provider and return a one-use link to sign in through it; it goes live only when you sign in as yourself (#944)",
+    description: "Stage a provider and return a one-use link to sign in through it; it goes live only when a test sign-in through it succeeds (#944, #1185)",
     staff: "bouncer",
     mcpExposure: "internal",
     privilege: "grants.manage",
@@ -4074,6 +4148,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "get_model_probe",
+    method: "GET",
+    pattern: "/api/v1/models/probe",
+    summary: "Last recorded probe of a model",
+    description: "Reads the last recorded probe (time, success flag, HTTP code) of the named model, or of the default model when none is named. Makes no live call and spends no tokens. Answers { model, probe } with probe null when the model was never probed.",
+    staff: "executive",
+    mcpExposure: "tool",
+    toolset: "models",
+    mcpToolName: "get_model_probe",
+    privilege: "models.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "probe_model",
     method: "POST",
     pattern: "/api/v1/models/probe",
@@ -4086,6 +4173,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "models.manage",
     requestBodySchema: ModelProbeBodySchema,
     responseSchema: ModelProbeResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "admit_factory_manager",
+    method: "POST",
+    pattern: "/api/v1/factory-manager/admit",
+    summary: "Admit the Factory Manager with its default budget",
+    description: "One admin action: admits the Factory Manager (house staff, created from a configuration) and sets its default budget (5 USD per day, 50 per month). Idempotent; ledgered. Answers 409 model_route_not_ready with a cause when the default model has no successful probe.",
+    staff: "registrar",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "admit_factory_manager",
+    privilege: "registry.register",
+    noRequestBody: true,
+    responseSchema: FactoryManagerAdmitResponseSchema,
     statusCodes: [200],
   },
   {
@@ -5559,6 +5661,42 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "list_my_identities",
+    method: "GET",
+    pattern: "/api/v1/me/identities",
+    summary: "List my channel identity links",
+    description: "The signed-in person's own channel identity links, and no one else's (E6-S2).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "identity.self",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "add_my_identity",
+    method: "POST",
+    pattern: "/api/v1/me/identities",
+    summary: "Link a channel identity to myself",
+    description: "Goes through the channel proof registry. A channel with no proof flow is refused with 403 channel_proof_unavailable and the refusal is ledgered (E6-S2).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "identity.self",
+    requestBodySchema: MyIdentityAddBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 400, 403],
+  },
+  {
+    operationId: "unlink_my_identity",
+    method: "DELETE",
+    pattern: "/api/v1/me/identities/:provider/:id",
+    summary: "Unlink one of my channel identities",
+    description: "Removes the caller's own link. A link that is not the caller's answers 404, the same as one that does not exist, and the attempt is ledgered (E6-S2).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "identity.self",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404],
+  },
+  {
     operationId: "list_schedules",
     method: "GET",
     pattern: "/api/v1/schedules",
@@ -6262,6 +6400,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "propose_system",
     privilege: "systems.propose",
     requestBodySchema: SystemProposalBodySchema,
+    responseSchema: SystemRecordResponseSchema,
+    statusCodes: [201],
+  },
+  {
+    operationId: "add_system_from_template",
+    method: "POST",
+    pattern: "/api/v1/systems/from-template",
+    summary: "Add a system from a template with its one credential (write-only)",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.decide",
+    requestBodySchema: SystemFromTemplateBodySchema,
     responseSchema: SystemRecordResponseSchema,
     statusCodes: [201],
   },

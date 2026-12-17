@@ -22,7 +22,7 @@ import { DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
@@ -45,7 +45,7 @@ import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/pol
 import { busSinkFromEnv, createInspector, factoryMetrics } from '@beercanlabs/factory-inspector';
 import { attachEventStream } from './stream.js';
 import { checkRegistry, migrateConfigs, pruneOrphans, pruneRefusal } from './config-store.js';
-import { SystemsStore } from './systems.js';
+import { SystemsStore, systemCatalogIds } from './systems.js';
 import { seedBuiltinAiProviders } from './ai-providers.js';
 import { syncPlatformCredentials } from './credentials.js';
 import { checkFactoryBudgets, createTreasury } from './spend.js';
@@ -381,6 +381,7 @@ const state: FactoryState = {
   gatekeeperEgressUrl: process.env.FACTORY_GATEKEEPER_EGRESS_URL,
   gatekeeperEgressToken: process.env.FACTORY_GATEKEEPER_EGRESS_TOKEN,
   gatekeeperEgressHeldSecrets: new Set((process.env.FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS ?? '').split(',').map((s) => s.trim()).filter(Boolean)),
+  runtimeSecretPrefix: runtimeSecretPrefix(),
   idleMs: IDLE_MS,
   idleTimers: new Map(),
   gatekeeperIngressUrl: process.env.GATEKEEPER_INGRESS_URL,
@@ -476,6 +477,9 @@ if (state.configs) {
 const SYSTEMS_DIR = process.env.FACTORY_SYSTEMS_DIR || join(DATA_DIR, 'systems');
 try {
   state.systems = await SystemsStore.open(SYSTEMS_DIR, ledger);
+  const catalog = state.systems;
+  // E4-S4: an agent's <SYSTEM>_BASE_URL follows the catalog.
+  state.systemCatalogIds = () => systemCatalogIds(catalog);
   // GAP-068 migration: the deployment's existing routes, recorded once as approved systems (never overwrites).
   if (process.env.FACTORY_SYSTEMS_IMPORT) {
     const { imported, skipped } = await state.systems.importRoutes(JSON.parse(process.env.FACTORY_SYSTEMS_IMPORT), 'migration:landing-zone');

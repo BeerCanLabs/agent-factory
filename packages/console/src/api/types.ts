@@ -212,7 +212,7 @@ export interface TriageIncident {
 
 export interface AuthUser {
   email: string;
-  /** The principal actor the factory knows this person by, e.g. `cloudflare:alice@example.com`. */
+  /** The principal actor the factory knows this person by, e.g. `user:alice@example.com`. */
   actor?: string;
   name: string;
   roles: Array<'viewer' | 'operator' | 'approver' | 'admin'>;
@@ -877,6 +877,9 @@ export interface UnreadDmsSummary {
   byAgent: Record<string, number>;
 }
 
+/** E5-S2 (#1161): why no reply can arrive for a console turn, as the control plane names it. */
+export type ConsoleReplyCause = 'no_agent_running' | 'no_model_route' | 'agent_unreachable';
+
 /** #781 / #782: a reply or unprompted DM in `GET /api/v1/agents/:id/replies`. */
 export interface ConsoleReplyItem {
   seq: number;
@@ -889,4 +892,17 @@ export interface ConsoleReplyItem {
   unprompted?: boolean;
   unread?: boolean;
   conversationId?: string;
+}
+
+/** E5-S3 / E5-S8: the last recorded probe of a model. Never holds a prompt, an output or a secret. */
+export interface ModelProbeRecord {
+  model: string;
+  at: string;
+  ok: boolean;
+  code: number;
+}
+
+export interface ModelProbeRead {
+  model: string | null;
+  probe: ModelProbeRecord | null;
 }

@@ -6,15 +6,16 @@
  * The control plane enforces every role and rule (A2): this only decides what to *offer*. A button hidden here is still
  * refused there, and a button shown here can still be refused (the skill may have been retired since the list loaded).
  */
+import { canonicalPrincipal, displayPrincipal, samePrincipal } from '../../api/principal.js';
 import type { AgentAdoptedSkill, AgentSkillRequest, AgentSkills, AvailableSkill } from '../../api/types.js';
 
-/** The principal name the factory knows a Cloudflare e-mail by. */
-export const actorOf = (email: string | undefined): string | undefined => (email ? `cloudflare:${email.trim().toLowerCase()}` : undefined);
+/** The canonical principal (`user:<email>`) the factory knows a signed-in e-mail by. */
+export const actorOf = (email: string | undefined): string | undefined => (email && email.trim() ? canonicalPrincipal(email) : undefined);
 
 /** Whether this e-mail is one of the agent's owners (a verified owner may ask for and remove skills; an admin may always). */
 export const isOwnerOf = (owners: readonly string[], email: string | undefined): boolean => {
   const actor = actorOf(email);
-  return !!actor && owners.some((o) => o.trim().toLowerCase() === actor);
+  return !!actor && owners.some((o) => samePrincipal(o, actor));
 };
 
 // ---- Versions -------------------------------------------------------------------------------------------------
@@ -84,7 +85,7 @@ export type AgentSkillsRows = { adopted: AdoptedRow[]; pending: PendingRow[]; av
 const byId = <T>(rows: readonly T[], id: (r: T) => string): T[] => [...rows].sort((a, b) => id(a).localeCompare(id(b)));
 
 const sourceOf = (a: AgentAdoptedSkill): string =>
-  a.auto ? `adopted for its owner${a.approvedBy ? `, approved by ${a.approvedBy}` : ''}` : a.approvedBy ? `approved by ${a.approvedBy}${a.requestedBy && a.requestedBy !== a.approvedBy ? `, asked by ${a.requestedBy}` : ''}` : 'in its configuration';
+  a.auto ? `adopted for its owner${a.approvedBy ? `, approved by ${displayPrincipal(a.approvedBy)}` : ''}` : a.approvedBy ? `approved by ${displayPrincipal(a.approvedBy)}${a.requestedBy && !samePrincipal(a.requestedBy, a.approvedBy) ? `, asked by ${displayPrincipal(a.requestedBy)}` : ''}` : 'in its configuration';
 
 /**
  * The tab's lists. `adopted` are in the configuration (an update is offered when a newer approved version exists, never
