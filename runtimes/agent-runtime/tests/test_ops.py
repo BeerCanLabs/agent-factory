@@ -88,5 +88,32 @@ class OpsTools(Base):
         self.assertEqual([r for r in fake.requests if r[1].endswith("/skill-builder")], [])
 
 
+class SetupAction(Base):
+    def test_setup_action_tool_is_offered_and_relays_the_route_body(self):
+        from runtime import loop
+        from runtime.factory import Factory
+
+        self.assertEqual(delegated_ops_of({"delegatedOps": ["factory.setup"]}), ["factory.setup"])
+        cfg = {**PA, "memory": {"archetype": "purpose-built"}, "delegatedOps": ["factory.setup"]}
+        seen = {}
+        inner = calls_then_done(("setup_action", {"op": "set_spend_budgets", "body": {"totalMonthUsd": 5}}))
+
+        def model(messages, tools):
+            seen["names"] = [t["function"]["name"] for t in tools or []]
+            if len(messages) > 3:
+                seen["result"] = json.loads(messages[-1]["content"])
+            return inner(messages, tools)
+
+        card = {"error": "confirmation_required", "confirmationId": "pa_9"}
+        fake = FakeFactory(cfg, [PERSON], model)
+        fake.extra_routes = {f"/api/v1/runs/{RUN}/setup-action": lambda body: (202, card)}
+        self.fakes.append(fake)
+        self.assertEqual(loop.main(Factory(fake.env())), 0)
+        self.assertIn("setup_action", seen["names"])
+        posts = [r for r in fake.requests if r[1].endswith("/setup-action")]
+        self.assertEqual(posts[0][2], {"op": "set_spend_budgets", "body": {"totalMonthUsd": 5}})
+        self.assertEqual(seen["result"]["error"], "confirmation_required")
+
+
 if __name__ == "__main__":
     unittest.main()

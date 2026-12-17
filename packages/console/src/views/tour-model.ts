@@ -128,3 +128,93 @@ export function setupTourDue(i: { managerAdmitted: boolean; admitDone: boolean; 
   if (i.closed) return false;
   return i.reopened || ((i.managerAdmitted || i.admitDone) && shouldShowTour(i.seen, false));
 }
+
+/** TOUR-1: one step the avatar speaks. A step with a screen has a go-there action; one without is the greeting. */
+export interface SpokenStep {
+  id: string;
+  title: string;
+  text: string;
+  screen?: ScreenId;
+}
+
+export type AvatarMood = 'idle' | 'talking' | 'celebrating';
+
+/** The greeting (when there is one) then every stop, in order. */
+export function spokenSteps(intro: string | undefined, stops: TourStop[]): SpokenStep[] {
+  const out: SpokenStep[] = [];
+  if (intro) out.push({ id: 'hello', title: 'Hello', text: intro });
+  for (const s of stops) out.push({ id: s.screen, title: s.title, text: s.text, screen: s.screen });
+  return out;
+}
+
+/** Index after Next. Stepping past the last step lands on `count`, which is the completion state. */
+export function nextIndex(i: number, count: number): number {
+  return Math.min(count, Math.max(0, i) + 1);
+}
+
+/** Index after Back, never below the first step. From the completion state it returns to the last step. */
+export function prevIndex(i: number, count: number): number {
+  return Math.max(0, Math.min(i, count) - 1);
+}
+
+export function isComplete(i: number, count: number): boolean {
+  return i >= count;
+}
+
+export type TrailState = 'done' | 'current' | 'todo';
+
+/** The progress trail: every step, the current one marked. All done at completion. */
+export function trailStates(i: number, count: number): TrailState[] {
+  return Array.from({ length: count }, (_, k) => (k < i ? 'done' : k === i ? 'current' : 'todo'));
+}
+
+/** How much of the line is shown. Reduced motion shows all of it at once. */
+export function revealedText(text: string, chars: number, reducedMotion: boolean): string {
+  return reducedMotion ? text : text.slice(0, Math.max(0, chars));
+}
+
+/** The avatar talks while the line is still being revealed, celebrates at completion, and is idle otherwise. Static under reduced motion. */
+export function avatarMood(i: number, count: number, chars: number, textLength: number, reducedMotion: boolean): AvatarMood {
+  if (isComplete(i, count)) return 'celebrating';
+  if (reducedMotion) return 'idle';
+  return chars < textLength ? 'talking' : 'idle';
+}
+
+/** Characters revealed for a step. A reveal recorded for another step counts as none, so a new line never shows with the old line's count. */
+export function charsForStep(reveal: { index: number; chars: number }, index: number): number {
+  return reveal.index === index ? reveal.chars : 0;
+}
+
+/** Where focus goes when the tour reaches its completion state: the Done button when there is one, else the dialog itself. */
+export function completionFocus(hasDone: boolean): 'done' | 'panel' {
+  return hasDone ? 'done' : 'panel';
+}
+
+export interface TourTimers {
+  setInterval: (fn: () => void, ms: number) => unknown;
+  clearInterval: (handle: unknown) => void;
+}
+
+/** Reveals a line a couple of characters at a time and stops its own timer once the line is fully shown. Returns a cancel function. */
+export function startTypewriter(length: number, onChars: (n: number) => void, timers: TourTimers = globalThis as unknown as TourTimers, stepChars = 2, ms = 25): () => void {
+  let n = 0;
+  const handle: unknown = timers.setInterval(() => {
+    n = Math.min(n + stepChars, length);
+    onChars(n);
+    if (n >= length) timers.clearInterval(handle);
+  }, ms);
+  return () => timers.clearInterval(handle);
+}
+
+/** The primary action: visit the step's screen when there is one to visit, then always advance. */
+export function runPrimary(screen: ScreenId | undefined, onVisit: ((s: ScreenId) => void) | undefined, advance: () => void): void {
+  if (screen && onVisit) onVisit(screen);
+  advance();
+}
+
+/** What an arrow key does: right advances (not once complete), left goes back (not on the first step). */
+export function keyAction(key: string, index: number, done: boolean): 'next' | 'back' | null {
+  if (key === 'ArrowRight' && !done) return 'next';
+  if (key === 'ArrowLeft' && index > 0) return 'back';
+  return null;
+}

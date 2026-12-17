@@ -148,6 +148,8 @@ describe('§6.17 CL11 commands against the real control plane', () => {
           'approve',
           'reject',
           'principals',
+          'principals retire',
+          'principals restore',
           'grants',
           'grant',
           'revoke-grant',

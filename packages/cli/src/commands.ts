@@ -6,7 +6,7 @@
 
 export class UsageError extends Error {}
 
-export type Flags = { json: boolean; yes: boolean; active: boolean; fixtures?: boolean; limit?: number; cap?: number; attested?: boolean; noWait?: boolean };
+export type Flags = { json: boolean; yes: boolean; active: boolean; fixtures?: boolean; retired?: boolean; limit?: number; cap?: number; attested?: boolean; noWait?: boolean };
 
 export type CommandSpec = {
   name: string;
@@ -42,7 +42,9 @@ const PERIODS = new Map<string, 'daily' | 'monthly'>([['daily', 'daily'], ['day'
 const FACTORY_KEYS = new Map<string, string>([['total', 'totalMonthUsd'], ['ai', 'aiMonthUsd'], ['infra', 'infraMonthUsd']]);
 
 export const COMMANDS: CommandSpec[] = [
-  { name: 'principals', tool: 'list_principals', usage: '/principals', summary: 'people and services the factory knows', group: 'People', parse: (a) => none(a) },
+  { name: 'principals', tool: 'list_principals', usage: '/principals [--retired]', summary: 'people and services the factory knows (--retired includes retired people)', group: 'People', parse: (a, f) => ({ ...none(a), ...(f.retired ? { includeRetired: true } : {}) }) },
+  { name: 'principals retire', tool: 'retire_principal', usage: '/principals retire <id>', summary: 'retire a person: revoke all their access and hide them', group: 'People', parse: idOf('a person id') },
+  { name: 'principals restore', tool: 'restore_principal', usage: '/principals restore <id>', summary: 'restore a retired person with no roles', group: 'People', parse: idOf('a person id') },
   { name: 'grants', tool: 'list_grants', usage: '/grants [subject]', summary: 'role grants, optionally for one subject', group: 'People', parse: (a) => (a.length > 1 ? (() => { throw new UsageError('give at most one subject'); })() : a[0] ? { subject: a[0] } : {}) },
   { name: 'grant', tool: 'grant_role', usage: '/grant <subject> <role> [fleet|agent:<id>|skill:<id>]', summary: 'grant a role', group: 'People', parse: (a) => { if (a.length < 2 || a.length > 3) throw new UsageError('give a subject, a role and optionally a scope'); return { subject: a[0], role: a[1], ...(a[2] ? { scope: a[2] } : {}) }; } },
   { name: 'revoke-grant', tool: 'revoke_grant', usage: '/revoke-grant <grant id>', summary: 'revoke a grant', group: 'People', parse: idOf('a grant id') },
@@ -301,6 +303,15 @@ export const COMMANDS: CommandSpec[] = [
 
 export const findCommand = (name: string): CommandSpec | undefined => COMMANDS.find((c) => c.name === name.replace(/^\//, '').toLowerCase());
 
+/** `principals retire <id>` and `principals restore <id>` are two words; every other command is one. */
+export function splitCommand(words: string[]): { name: string | undefined; rest: string[] } {
+  const [first, second, ...more] = words;
+  if (first && /^\/?principals$/i.test(first) && second && /^(retire|restore)$/i.test(second)) {
+    return { name: `principals ${second.toLowerCase()}`, rest: more };
+  }
+  return { name: first, rest: words.slice(1) };
+}
+
 /** Words, with "double quotes" kept together. */
 export function tokenize(line: string): string[] {
   return [...line.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
@@ -319,6 +330,7 @@ export function parseFlags(tokens: string[]): { args: string[]; flags: Flags } {
     else if (t === '--yes' || t === '-y') flags.yes = true;
     else if (t === '--active') flags.active = true;
     else if (t === '--fixtures') flags.fixtures = true;
+    else if (t === '--retired') flags.retired = true;
     else if (t === '--attested') flags.attested = true;
     else if (t === '--no-wait') flags.noWait = true;
     else if (t === '--limit') {

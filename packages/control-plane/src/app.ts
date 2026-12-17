@@ -118,6 +118,7 @@ import { handleAgentBundle } from './agent-bundle.js';
 import { decidePendingAction, listPendingActions } from './delegated-actions.js';
 import { handleAgentBuilder } from './agent-builder.js';
 import { handleSkillBuilder } from './skill-builder.js';
+import { handleSetupAction } from './setup-action.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
@@ -4022,7 +4023,7 @@ export async function dispatchControlPlaneHttp(state: FactoryState, req: http.In
 function sessionReloadNeeded(req: http.IncomingMessage, path: string): boolean {
   if (cookieValue(req, SESSION_COOKIE)) return true;
   if (path.startsWith('/api/v1/account/')) return true;
-  return req.method === 'POST' && /^\/api\/v1\/principals\/[^/]+\/revoke-access$/.test(path);
+  return req.method === 'POST' && /^\/api\/v1\/principals\/[^/]+\/(?:revoke-access|retire)$/.test(path);
 }
 
 /** RFC 9728: an unauthenticated `/api/v1/*` 401 points clients at the API protected-resource document. */
@@ -4764,12 +4765,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  const runSelf = path.match(/^\/api\/v1\/runs\/([^/]+)\/(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder|skill-builder)$/);
+  const runSelf = path.match(/^\/api\/v1\/runs\/([^/]+)\/(input|result|heartbeat|mailbox|training|reply|agent-config|role-requests|builder|skill-builder|setup-action)$/);
   if (runSelf && (((runSelf[2] === 'input' || runSelf[2] === 'mailbox' || runSelf[2] === 'agent-config') && req.method === 'GET') || (runSelf[2] !== 'input' && runSelf[2] !== 'mailbox' && runSelf[2] !== 'agent-config' && req.method === 'POST'))) {
     const run = await authenticateRun(req, res, state, runSelf[1]);
     if (!run) return;
     if (runSelf[2] === 'builder') {
       await handleAgentBuilder(state, run, req, res);
+      return;
+    }
+    if (runSelf[2] === 'setup-action') {
+      await handleSetupAction(state, run, req, res);
       return;
     }
     if (runSelf[2] === 'skill-builder') {

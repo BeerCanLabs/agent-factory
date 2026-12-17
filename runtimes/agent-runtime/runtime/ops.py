@@ -5,6 +5,7 @@ sets). The agent may then call that set's run-scoped route for the verified pers
 
 - `agents.build`  -> POST /api/v1/runs/:id/builder       (catalog, validate, publish an agent spec)
 - `skills.build`  -> POST /api/v1/runs/:id/skill-builder (search, validate, register and attach skills; systems)
+- `factory.setup` -> POST /api/v1/runs/:id/setup-action  (first-run actions: models, budgets, roles, sign-in; the `setup_action` tool)
 
 The factory decides every call. It refuses an agent without the set, a turn without a verified human caller (cron, smoke,
 webhook, system), and an operation the person's own privileges do not allow. These tools are offered only on a turn with a
@@ -24,7 +25,7 @@ from typing import Any
 from runtime.factory import Factory, FactoryError
 from runtime.skills import Tool
 
-ROUTES = {"agents.build": "builder", "skills.build": "skill-builder"}
+ROUTES = {"agents.build": "builder", "skills.build": "skill-builder", "factory.setup": "setup-action"}
 MAX_RESULT_CHARS = 20000
 
 _OBJ = {"type": "object"}
@@ -101,6 +102,22 @@ OPS: list[tuple[str, str, str, str, dict]] = [
         "Look up an external API from its documentation URL, to design a skill for it.",
         {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
     ),
+    (
+        "setup_action",
+        "factory.setup",
+        "setup_action",
+        "Run one first-run action as the person you are talking to, with their own privileges. `op` is the route operation (for example admit_catalog_model, set_default_model, set_spend_budgets, assign_agent_role, create_grant, set_idp_config); `params` holds path values, `body` the request body. Risky actions return confirmation_required with a card: tell the person what it says, wait for them to confirm, then repeat the identical call plus confirmationId. A 403 means the person has no role: name the admins to ask, do not retry. Never claim a change happened unless a call returned ok.",
+        {
+            "type": "object",
+            "properties": {
+                "op": {"type": "string"},
+                "params": {"type": "object"},
+                "body": {"type": "object"},
+                "confirmationId": {"type": "string", "description": "The pending action id, only after the person confirmed it."},
+            },
+            "required": ["op"],
+        },
+    ),
 ]
 MUTATING = frozenset({"publish", "register_package", "attach_skill", "propose_system"})
 CONFIRM_NOTE = (
@@ -148,18 +165,23 @@ def ops_tools(factory: Factory, granted: list[str]) -> list[Tool]:
             if not _acting_person(context):
                 log.append({"op": op, "ok": False, "error": "no_person"})
                 return json.dumps({"ok": False, "error": "no_person", "message": "delegated operations act only for a verified person on this turn"})
-            body = {k: v for k, v in (args or {}).items() if k != "op"}
-            body["op"] = op
+            if op == "setup_action":
+                body = dict(args or {})  # the route's own `op` is the caller's chosen operation
+                log_op = str(body.get("op") or "")[:80] or op
+            else:
+                body = {k: v for k, v in (args or {}).items() if k != "op"}
+                body["op"] = op
+                log_op = op
             try:
                 out = factory.delegated(ROUTES[op_set], body)
             except FactoryError as err:
                 detail = err.body if isinstance(err.body, dict) else {}
                 code = str(detail.get("error") or f"failed:{err.status}")[:80]
-                log.append({"op": op, "ok": False, "error": code, "status": err.status})
+                log.append({"op": log_op, "ok": False, "error": code, "status": err.status})
                 result = {"ok": False, "status": err.status, **detail}
                 return json.dumps(result)[:MAX_RESULT_CHARS]
             result = {"ok": True, **(out if isinstance(out, dict) else {"result": out})}
-            entry: dict[str, Any] = {"op": op, "ok": bool(result.get("ok"))}
+            entry: dict[str, Any] = {"op": log_op, "ok": bool(result.get("ok"))}
             if result.get("error"):
                 entry["error"] = str(result["error"])[:80]
             if result.get("confirmationId"):

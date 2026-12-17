@@ -97,6 +97,7 @@ export type GrantErrorCode =
   | 'budget_owner_exists'
   | 'agent_kind_conflict'
   | 'last_admin'
+  | 'principal_retired'
   | 'transfer_conflict'
   | 'transfer_expired';
 
@@ -1315,6 +1316,20 @@ export class GrantStore {
       };
     }
 
+    // #1196: a retired person's email is not admitted again by a domain grant. An admin creates a new person (or restores).
+    if (principals.isRetiredEmail(normalizedEmail)) {
+      return {
+        ok: true,
+        admitted: false,
+        materialized: false,
+        principal: null,
+        record: null,
+        normalizedEmail,
+        grants: [],
+        fleetRoles: [],
+      };
+    }
+
     const emailDomain = normalizedEmail.slice(normalizedEmail.indexOf('@') + 1);
     if (!this.hasActiveDomainGrant(emailDomain, now)) {
       return {
@@ -1451,6 +1466,9 @@ export class GrantStore {
           const rest = resolvedSubject.slice('user:'.length);
           const isEmailUser = rest.includes('@');
           const found = principals?.get(resolvedSubject) ?? (isEmailUser ? principals?.findByEmail(rest) : undefined);
+          if (found?.retiredAt) {
+            throw new GrantStoreError(409, 'principal_retired', `principal '${found.id}' is retired; restore them before granting access`);
+          }
           if (found) {
             resolvedSubject = found.id;
           } else if (!isAdmin) {
