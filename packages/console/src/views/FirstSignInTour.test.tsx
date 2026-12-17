@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
-import { charsForStep, SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour, completionFocus } from './tour-model.js';
+import { charsForStep, SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour, completionFocus, startTypewriter, runPrimary, keyAction } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -208,11 +208,44 @@ describe('TOUR-1 animated tutorial', () => {
     assert.match(h, /data-testid="tour-primary"[^>]*>Next</);
     assert.doesNotMatch(h, /Take me there/);
   });
-  it('the typewriter stops its timer once the line is fully shown', async () => {
-    const { TourPanel } = await import('./FirstSignInTour.js');
-    assert.equal(typeof TourPanel, 'function');
-    const src = (await import('node:fs')).readFileSync(new URL('./FirstSignInTour.tsx', import.meta.url), 'utf8');
-    assert.match(src, /if \(n >= line\.length\) clearInterval\(t\)/);
+  it('the typewriter reveals in steps, stops its own timer once the line is fully shown, and can be cancelled', () => {
+    const run = (cancelAfter?: number) => {
+      let tick: (() => void) | undefined;
+      const cleared: unknown[] = [];
+      const seen: number[] = [];
+      const cancel = startTypewriter(5, (n) => seen.push(n), { setInterval: (fn) => ((tick = fn), 'h1'), clearInterval: (h) => cleared.push(h) });
+      for (let i = 0; i < (cancelAfter ?? 5); i++) tick!();
+      return { seen, cleared, cancel };
+    };
+    const r = run();
+    assert.deepEqual(r.seen, [2, 4, 5, 5, 5]);
+    assert.equal(r.cleared[0], 'h1');
+    const early = run(1);
+    assert.deepEqual(early.seen, [2]);
+    assert.deepEqual(early.cleared, []);
+    early.cancel();
+    assert.deepEqual(early.cleared, ['h1']);
+  });
+  it('Next, Back and the primary action behave: the primary visits the step screen then advances; arrows move within bounds', () => {
+    let index = 0;
+    const visited: string[] = [];
+    const advance = () => { index = nextIndex(index, count); };
+    runPrimary('studio', (s) => visited.push(s), advance);
+    assert.deepEqual(visited, ['studio']);
+    assert.equal(index, 1);
+    runPrimary(undefined, (s) => visited.push(s), advance);
+    runPrimary('fleet', undefined, advance);
+    assert.deepEqual(visited, ['studio']);
+    assert.equal(index, 3);
+    assert.equal(keyAction('ArrowRight', 1, false), 'next');
+    assert.equal(keyAction('ArrowRight', count, true), null);
+    assert.equal(keyAction('ArrowLeft', 0, false), null);
+    assert.equal(keyAction('ArrowLeft', 2, false), 'back');
+    assert.equal(keyAction('Enter', 2, false), null);
+    for (let i = 0; i < count + 3; i++) index = nextIndex(index, count);
+    assert.equal(index, count);
+    index = prevIndex(index, count);
+    assert.equal(index, count - 1);
   });
   it('reduced motion defaults to true where it cannot be asked', async () => {
     const { useReducedMotion } = await import('./FirstSignInTour.js');

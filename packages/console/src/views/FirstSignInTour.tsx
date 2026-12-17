@@ -3,7 +3,7 @@ import { factoryApi } from '../api/client.js';
 import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
-import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, revealedText, shouldShowTour, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
+import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
 export function useReducedMotion(): boolean {
@@ -49,13 +49,7 @@ export const TourPanel: React.FC<{
   useEffect(() => {
     setReveal({ index, chars: 0 });
     if (reduced || line.length === 0) return;
-    let n = 0;
-    const t = setInterval(() => {
-      n = Math.min(n + 2, line.length);
-      setReveal({ index, chars: n });
-      if (n >= line.length) clearInterval(t);
-    }, 25);
-    return () => clearInterval(t);
+    return startTypewriter(line.length, (n) => setReveal({ index, chars: n }));
   }, [index, reduced, line.length]);
 
   const panelRef = useRef<HTMLElement>(null);
@@ -72,13 +66,11 @@ export const TourPanel: React.FC<{
   const next = () => setIndex((i) => nextIndex(i, count));
   const back = () => setIndex((i) => prevIndex(i, count));
   const visit = step?.screen && onVisit ? onVisit : undefined;
-  const primary = () => {
-    if (step?.screen) visit?.(step.screen);
-    next();
-  };
+  const primary = () => runPrimary(step?.screen, onVisit, next);
   const onKey = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowRight' && !done) next();
-    else if (e.key === 'ArrowLeft' && index > 0) back();
+    const action = keyAction(e.key, index, done);
+    if (action === 'next') next();
+    else if (action === 'back') back();
   };
   const btn = 'px-3 py-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40';
 

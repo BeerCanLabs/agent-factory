@@ -189,3 +189,32 @@ export function charsForStep(reveal: { index: number; chars: number }, index: nu
 export function completionFocus(hasDone: boolean): 'done' | 'panel' {
   return hasDone ? 'done' : 'panel';
 }
+
+export interface TourTimers {
+  setInterval: (fn: () => void, ms: number) => unknown;
+  clearInterval: (handle: unknown) => void;
+}
+
+/** Reveals a line a couple of characters at a time and stops its own timer once the line is fully shown. Returns a cancel function. */
+export function startTypewriter(length: number, onChars: (n: number) => void, timers: TourTimers = globalThis as unknown as TourTimers, stepChars = 2, ms = 25): () => void {
+  let n = 0;
+  const handle: unknown = timers.setInterval(() => {
+    n = Math.min(n + stepChars, length);
+    onChars(n);
+    if (n >= length) timers.clearInterval(handle);
+  }, ms);
+  return () => timers.clearInterval(handle);
+}
+
+/** The primary action: visit the step's screen when there is one to visit, then always advance. */
+export function runPrimary(screen: ScreenId | undefined, onVisit: ((s: ScreenId) => void) | undefined, advance: () => void): void {
+  if (screen && onVisit) onVisit(screen);
+  advance();
+}
+
+/** What an arrow key does: right advances (not once complete), left goes back (not on the first step). */
+export function keyAction(key: string, index: number, done: boolean): 'next' | 'back' | null {
+  if (key === 'ArrowRight' && !done) return 'next';
+  if (key === 'ArrowLeft' && index > 0) return 'back';
+  return null;
+}
