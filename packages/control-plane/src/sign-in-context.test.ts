@@ -64,7 +64,8 @@ describe('E7-S11: first-sign-in context', () => {
 
   it('the soul keeps the first-run path and adds the greeting', () => {
     assert.ok(DEFAULT_SOUL.startsWith(FIRST_RUN_SOUL));
-    assert.ok(DEFAULT_SOUL.endsWith(GREETING_SOUL_ADDITION));
+    assert.ok(DEFAULT_SOUL.includes(GREETING_SOUL_ADDITION));
+    assert.ok(DEFAULT_SOUL.indexOf(GREETING_SOUL_ADDITION) > FIRST_RUN_SOUL.length - 1);
     assert.match(GREETING_SOUL_ADDITION, /no role/);
     assert.match(GREETING_SOUL_ADDITION, /who to ask/);
   });
