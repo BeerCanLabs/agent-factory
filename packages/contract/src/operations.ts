@@ -1159,6 +1159,16 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
     parameters: { type: 'object', properties: {} },
   },
   {
+    name: 'get_readiness',
+    description: 'What is left before the factory works: the readiness rows in fix order, from stored state (no model call).',
+    privilege: 'agents.read',
+    mutating: false,
+    agentScoped: true,
+    method: 'GET',
+    pathTemplate: '/api/v1/readiness',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
     name: 'get_triage',
     description: 'Open incidents and faults (the Doctor).',
     privilege: 'triage.read',

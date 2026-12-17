@@ -50,6 +50,7 @@ describe('§6.17 CL2 the manager is house staff, not a platform service (SV1, L2
       'packages/control-plane/src/app.ts': 2, // the import and the route path
       'packages/control-plane/src/route-registry.ts': 2, // the route path and a response field description
       'packages/console/src/api/client.ts': 1, // E5-S10: the console's one call to the admit route (the guide's step ids stay neutral)
+      'packages/control-plane/src/readiness.ts': 1, // E6-S5: the import of the id from its admit module (the readiness rows use it under a neutral alias)
       'packages/control-plane/src/factory-manager-admit.ts': 4, // the only file with logic: doc comment (2), the id constant, the budget route note
     };
     const mentions = kernel.filter((f) => {

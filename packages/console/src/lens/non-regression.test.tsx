@@ -23,6 +23,7 @@ import { StudioView } from '../views/StudioView.js';
 import { CredentialsView } from '../views/CredentialsView.js';
 import { SkillsView } from '../views/SkillsView.js';
 import { SystemsView } from '../views/SystemsView.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { IdentitiesView } from '../views/IdentitiesView.js';
 import { ExecutiveOfficeView } from '../views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from '../views/SubscriptionsView.js';
@@ -31,6 +32,7 @@ import { PeopleView } from '../views/PeopleView.js';
 import { KeysView } from '../views/KeysView.js';
 import { SignInProvidersView } from '../views/SignInProvidersView.js';
 import { LegacyCredentialsView } from '../views/LegacyCredentialsView.js';
+import { ReadinessView } from '../views/ReadinessView.js';
 import { SetupGuide } from '../views/SetupGuide.js';
 import { OverworldLens } from './OverworldLens.js';
 import { lensHeadHref } from './return-to.js';
@@ -43,10 +45,11 @@ const agent: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'S
 
 const consoleViews: Record<ScreenId, { component: string; marker: string; html: string }> = {
   guide: { component: 'SetupGuide', marker: 'Set up a model', html: renderToStaticMarkup(<SetupGuide />) },
+  readiness: { component: 'ReadinessView', marker: 'Loading setup status', html: renderToStaticMarkup(<ReadinessView />) },
   fleet: { component: 'FleetView', marker: 'Autonomous Agents', html: renderToStaticMarkup(<FleetView agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   workbench: { component: 'AgentWorkbench', marker: 'Ada', html: renderToStaticMarkup(<AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   credentials: { component: 'CredentialsView', marker: 'Ada declares', html: renderToStaticMarkup(<CredentialsView agents={[agent]} agentId="ada" onSelectAgent={noop} onChanged={noop} />) },
-  identities: { component: 'IdentitiesView', marker: 'Identities &amp; Access', html: renderToStaticMarkup(<IdentitiesView initialLinks={[]} />) },
+  identities: { component: 'IdentitiesView', marker: 'Identities &amp; Access', html: renderToStaticMarkup(<AuthContext.Provider value={{ user: { roles: ['admin'] } as never, activeRole: 'admin', setActiveRole: noop, isLoading: false, hasRole: () => true, actAs: null, setActAs: noop }}><IdentitiesView initialLinks={[]} /></AuthContext.Provider>) },
   skills: { component: 'SkillsView', marker: 'Skills', html: renderToStaticMarkup(<SkillsView />) },
   systems: { component: 'SystemsView', marker: 'External Systems Catalog', html: renderToStaticMarkup(<SystemsView />) },
   models: { component: 'ExecutiveOfficeView', marker: 'Office of the Executive', html: renderToStaticMarkup(<ExecutiveOfficeView />) },
