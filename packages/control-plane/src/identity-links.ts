@@ -190,6 +190,14 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
       return json(res, 400, { error: `roles must be an array of valid roles: ${ROLES.join(', ')}` }), true;
     }
     roles = [...new Set(body.roles as Role[])];
+    // X1203: the fleet-wide `approver` role is gone. A link that already holds it keeps it (so an unrelated edit is not
+    // refused), but it cannot be given to anyone.
+    if (roles.includes('approver')) {
+      const held = store.resolveLink(provider, id);
+      if (!(held && held.actor === actor && held.roles?.includes('approver'))) {
+        return json(res, 400, { error: 'role_removed', message: "the 'approver' role no longer exists; name approvers on the hold" }), true;
+      }
+    }
     // Escalation check: caller cannot grant roles above their own unless admin
     if (!principal.roles?.includes('admin')) {
       for (const r of roles) {

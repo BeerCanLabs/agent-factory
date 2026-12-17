@@ -25,13 +25,12 @@ import { canonicalRoles as canonicalAgentRoles, factoryRoleWarnings, sameRoles, 
 const ALL_ROLES: Array<{ role: FactoryRole; label: string; desc: string }> = [
   { role: 'admin', label: 'Admin', desc: 'Full sovereign authority: manage fleet, identities, credentials, budgets & purge' },
   { role: 'operator', label: 'Operator', desc: 'Operational authority: wake, dispatch prompts, converse with agents, pause & resume' },
-  { role: 'approver', label: 'Approver', desc: 'Human-in-the-Loop authority: review and approve held tool executions' },
   { role: 'viewer', label: 'Viewer', desc: 'Read-only access: view agent states, metrics, and immutable ledger' },
   { role: 'ingest', label: 'Ingest', desc: 'Event ingestion authority: post telemetry and metrics' },
 ];
 
 const ADMIN_PRESET: FactoryRole[] = ALL_ROLES.map((r) => r.role);
-const OPERATOR_PRESET: FactoryRole[] = ['operator', 'approver', 'viewer'];
+const OPERATOR_PRESET: FactoryRole[] = ['operator', 'viewer'];
 const VIEWER_PRESET: FactoryRole[] = ['viewer'];
 
 /**
@@ -118,7 +117,6 @@ export function providerInfo(provider: string): (typeof PROVIDER_INFO)[IdentityP
 const ROLE_BADGE: Record<FactoryRole, string> = {
   admin: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
   operator: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
-  approver: 'bg-purple-500/10 text-purple-400 border-purple-500/30',
   viewer: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
   ingest: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
 };
