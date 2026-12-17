@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Header } from './Header.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { FACTORY_HEADS, type FactoryHeadItem } from './head-switcher.js';
 
 const render = (props?: { activeHead?: FactoryHeadItem['id']; heads?: readonly FactoryHeadItem[]; environmentLabel?: string | null }) =>
@@ -47,5 +48,37 @@ describe('Header head switcher (#688)', () => {
     assert.match(html, /data-testid="environment-label"[^>]*>Rehearsal<\/span>/);
     assert.doesNotMatch(html, /AWS PROD/);
     assert.doesNotMatch(render({ environmentLabel: null }), /data-testid="environment-label"/);
+  });
+});
+
+describe('Header view-as switch (E5-S7)', () => {
+  const renderAs = (activeRole: 'viewer' | 'operator' | 'approver' | 'admin') =>
+    renderToStaticMarkup(
+      <AuthContext.Provider
+        value={{
+          user: { email: 'a@example.com', name: 'A', roles: ['admin'], provider: 'test' },
+          activeRole,
+          setActiveRole: () => {},
+          isLoading: false,
+          hasRole: () => true,
+          actAs: null,
+          setActAs: () => {},
+        }}
+      >
+        <Header onRefresh={() => {}} isRefreshing={false} />
+      </AuthContext.Provider>,
+    );
+
+  it('reads View as with the real role admin beside it', () => {
+    const html = renderAs('admin');
+    assert.match(html, /View as/);
+    assert.doesNotMatch(html, /Role:/);
+    assert.match(html, /data-testid="real-role"[^>]*>Real role: <span[^>]*>admin<\/span>/);
+  });
+
+  it('keeps the real role admin when the view is switched to viewer', () => {
+    const html = renderAs('viewer');
+    assert.match(html, /<option value="viewer" selected/);
+    assert.match(html, /data-testid="real-role"[^>]*>Real role: <span[^>]*>admin<\/span>/);
   });
 });

@@ -23,7 +23,7 @@ const ANONYMOUS: AuthUser = {
   provider: 'none',
 };
 
-const AuthContext = createContext<AuthContextType>({
+export const AuthContext = createContext<AuthContextType>({
   user: ANONYMOUS,
   activeRole: 'viewer',
   setActiveRole: () => {},
