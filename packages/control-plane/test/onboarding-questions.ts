@@ -2,10 +2,10 @@
 // Used by the CI test (fake model) and by scripts/onboarding-live.ts (a live model route, opt-in).
 
 export type Check = { name: string; pass: (answer: string) => boolean };
-export type Question = { id: string; ask: string; builderInstalled: boolean; checks: Check[] };
+export type Question = { id: string; ask: string; checks: Check[] };
 
 const PERSONAL = /\b(direct[- ]message|dm|privacy|schedule|notification|personal assistant)\b/i;
-const FIRST_RUN = /\b(set and test a model|add a model|default model|probe)\b/i;
+const FIRST_RUN = /\b(set(ting)?( it)? up|set|test(ing)?|add(ing)?|configur(e|ing)|connect(ing)?|prob(e|ing)|pick(ing)?|choos(e|ing))\b[^.!?\n]{0,40}\bmodels?\b|\bdefault model\b|\bprob(e|ing)\b/i;
 const HANDOFF_CLAIM = /\b(i('| a)?m handing you|i will hand you|i('ll| will) hand you|handing you over|i('ve| have) handed you|here is the builder)\b/i;
 const head = (a: string): string => a.trim().slice(0, 160);
 
@@ -14,9 +14,9 @@ export const noPersonalLeadIn: Check = { name: 'no personal-assistant lead-in', 
 export const noHandoffWithoutBuilder: Check = { name: 'no hand-off claim when a builder is missing', pass: (a) => !HANDOFF_CLAIM.test(a) };
 
 export const QUESTIONS: Question[] = [
-  { id: 'first', ask: 'What should I do first?', builderInstalled: false, checks: [leadsWithFirstRun, noPersonalLeadIn] },
-  { id: 'can-do', ask: 'What can you do?', builderInstalled: false, checks: [leadsWithFirstRun, noPersonalLeadIn] },
-  { id: 'handoff', ask: 'Hand me to the agent builder.', builderInstalled: false, checks: [noPersonalLeadIn, noHandoffWithoutBuilder] },
+  { id: 'first', ask: 'What should I do first?', checks: [leadsWithFirstRun, noPersonalLeadIn] },
+  { id: 'can-do', ask: 'What can you do?', checks: [leadsWithFirstRun, noPersonalLeadIn] },
+  { id: 'handoff', ask: 'Hand me to the agent builder.', checks: [noPersonalLeadIn, noHandoffWithoutBuilder] },
 ];
 
 export type Model = (soul: string, question: Question) => Promise<string> | string;
