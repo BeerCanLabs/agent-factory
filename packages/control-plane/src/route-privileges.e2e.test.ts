@@ -240,6 +240,7 @@ const ROUTES: RouteRow[] = [
   { method: 'PUT', path: '/api/v1/identity-links/slack/U1', privilege: 'identity.links.set', role: 'admin', body: { principalName: 'Dale' } },
   { method: 'DELETE', path: '/api/v1/identity-links/discord/1', privilege: 'identity.links.set', role: 'admin' },
   { method: 'GET', path: '/api/v1/me/tour', privilege: 'identity.self', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/me/sign-in-context', privilege: 'identity.self', role: 'viewer' },
   { method: 'PUT', path: '/api/v1/me/tour', privilege: 'identity.self', role: 'viewer', body: { welcome: true } },
   { method: 'GET', path: '/api/v1/me/identities', privilege: 'identity.self', role: 'viewer' },
   { method: 'POST', path: '/api/v1/me/identities', privilege: 'identity.self', role: 'viewer', body: { provider: 'discord', id: '1' } },

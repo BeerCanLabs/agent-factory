@@ -5750,6 +5750,17 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     responseSchema: SuccessResponseSchema,
   },
   {
+    operationId: "get_my_sign_in_context",
+    method: "GET",
+    pattern: "/api/v1/me/sign-in-context",
+    summary: "My first-sign-in greeting context",
+    description: "Read-only, the caller's own: whether this is a first sign-in, the role name, the scope and next steps, or that there is no role and who to ask. No group names, hostnames or account ids (E7-S11).",
+    staff: "bouncer",
+    mcpExposure: "internal",
+    privilege: "identity.self",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
     operationId: "set_my_tour",
     method: "PUT",
     pattern: "/api/v1/me/tour",
