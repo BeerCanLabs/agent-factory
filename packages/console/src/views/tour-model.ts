@@ -179,3 +179,8 @@ export function avatarMood(i: number, count: number, chars: number, textLength: 
   if (reducedMotion) return 'idle';
   return chars < textLength ? 'talking' : 'idle';
 }
+
+/** Characters revealed for a step. A reveal recorded for another step counts as none, so a new line never shows with the old line's count. */
+export function charsForStep(reveal: { index: number; chars: number }, index: number): number {
+  return reveal.index === index ? reveal.chars : 0;
+}

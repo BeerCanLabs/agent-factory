@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
-import { SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour } from './tour-model.js';
+import { charsForStep, SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -218,5 +218,12 @@ describe('TOUR-1 animated tutorial', () => {
     const { useReducedMotion } = await import('./FirstSignInTour.js');
     const Probe: React.FC = () => <i data-reduced={String(useReducedMotion())} />;
     assert.match(renderToStaticMarkup(<Probe />), /data-reduced="true"/);
+  });
+});
+
+describe('TOUR-1 typewriter step change', () => {
+  it('a reveal count from the previous step is ignored on the new step, so the line never flashes fully shown', () => {
+    assert.equal(charsForStep({ index: 0, chars: 40 }, 1), 0);
+    assert.equal(charsForStep({ index: 1, chars: 12 }, 1), 12);
   });
 });

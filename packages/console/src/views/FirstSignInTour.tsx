@@ -3,7 +3,7 @@ import { factoryApi } from '../api/client.js';
 import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
-import { SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, isComplete, nextIndex, nextSteps, prevIndex, revealedText, shouldShowTour, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
+import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, isComplete, nextIndex, nextSteps, prevIndex, revealedText, shouldShowTour, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
 export function useReducedMotion(): boolean {
@@ -40,18 +40,19 @@ export const TourPanel: React.FC<{
   const spoken = spokenSteps(intro, stops);
   const count = spoken.length;
   const [index, setIndex] = useState(initialIndex);
-  const [chars, setChars] = useState(0);
+  const [reveal, setReveal] = useState({ index: initialIndex, chars: 0 });
+  const chars = charsForStep(reveal, index);
   const done = isComplete(index, count);
   const step = done ? undefined : spoken[index];
   const line = done ? 'That is the tour. You can open it again from the Setup entry.' : step?.text ?? '';
 
   useEffect(() => {
-    setChars(0);
+    setReveal({ index, chars: 0 });
     if (reduced || line.length === 0) return;
     let n = 0;
     const t = setInterval(() => {
       n = Math.min(n + 2, line.length);
-      setChars(n);
+      setReveal({ index, chars: n });
       if (n >= line.length) clearInterval(t);
     }, 25);
     return () => clearInterval(t);
