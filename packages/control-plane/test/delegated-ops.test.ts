@@ -414,7 +414,7 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
 
   it('first-run: secret values are redacted from the relayed response', async () => {
     grantSetup();
-    const secret = 'no-such-model-s3cretvalue';
+    const secret = 'no-such-model-redactme';
     state.secretValues.add(secret);
     const run = await openRun(AGENT);
     const out = await post(SETUP(run.runId), run.token, { op: 'probe_model', body: { model: secret } });
