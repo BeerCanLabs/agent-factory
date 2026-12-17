@@ -32,6 +32,7 @@ import { PeopleView } from '../views/PeopleView.js';
 import { KeysView } from '../views/KeysView.js';
 import { SignInProvidersView } from '../views/SignInProvidersView.js';
 import { LegacyCredentialsView } from '../views/LegacyCredentialsView.js';
+import { ChannelsView } from '../views/ChannelsView.js';
 import { ReadinessView } from '../views/ReadinessView.js';
 import { SetupGuide } from '../views/SetupGuide.js';
 import { OverworldLens } from './OverworldLens.js';
@@ -44,7 +45,7 @@ const noop = () => {};
 const agent: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
 
 const consoleViews: Record<ScreenId, { component: string; marker: string; html: string }> = {
-  guide: { component: 'SetupGuide', marker: 'Set up a model', html: renderToStaticMarkup(<SetupGuide />) },
+  guide: { component: 'SetupGuide', marker: 'Add models', html: renderToStaticMarkup(<SetupGuide />) },
   readiness: { component: 'ReadinessView', marker: 'Loading setup status', html: renderToStaticMarkup(<ReadinessView />) },
   fleet: { component: 'FleetView', marker: 'Autonomous Agents', html: renderToStaticMarkup(<FleetView agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   workbench: { component: 'AgentWorkbench', marker: 'Ada', html: renderToStaticMarkup(<AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
@@ -63,6 +64,7 @@ const consoleViews: Record<ScreenId, { component: string; marker: string; html: 
   profile: { component: 'ProfileView', marker: 'Linked channels', html: renderToStaticMarkup(<ProfileView />) },
   keys: { component: 'KeysView', marker: 'Your API keys', html: renderToStaticMarkup(<KeysView />) },
   'sign-in': { component: 'SignInProvidersView', marker: 'Sign-in providers', html: renderToStaticMarkup(<SignInProvidersView />) },
+  channels: { component: 'ChannelsView', marker: 'Channels', html: renderToStaticMarkup(<ChannelsView />) },
   'legacy-credentials': { component: 'LegacyCredentialsView', marker: 'Who still uses old credentials', html: renderToStaticMarkup(<LegacyCredentialsView />) },
 };
 

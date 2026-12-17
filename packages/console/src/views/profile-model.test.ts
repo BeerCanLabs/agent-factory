@@ -1,6 +1,6 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { addRefusal, profileRows, withoutLink, NOT_AVAILABLE_MESSAGE } from './profile-model.js';
+import { channelsNotice, NO_CHANNELS_TEXT, addRefusal, profileRows, withoutLink, NOT_AVAILABLE_MESSAGE } from './profile-model.js';
 
 const links = [
   { provider: 'slack' as const, id: 'U123' },
@@ -25,4 +25,12 @@ it('E6-S4 AC2: a refused Discord add says it is not available yet', () => {
 it('E6-S4 AC3: a confirmed unlink of an optional link removes it', () => {
   const after = withoutLink(links, 'slack', 'U123');
   assert.deepEqual(profileRows(after).map((r) => r.provider), ['webui']);
+});
+
+it('ORDER AC2: with no channel set up the notice says so and who to ask; an admin also gets the setup link', () => {
+  assert.match(NO_CHANNELS_TEXT, /No channels are set up yet\. Ask a factory admin/);
+  assert.deepEqual(channelsNotice([], false), { text: NO_CHANNELS_TEXT, adminLink: false });
+  assert.deepEqual(channelsNotice([], true), { text: NO_CHANNELS_TEXT, adminLink: true });
+  assert.equal(channelsNotice(['slack'], true), null);
+  assert.equal(channelsNotice(null, true), null, 'nothing is claimed before the list loads');
 });

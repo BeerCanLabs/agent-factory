@@ -1,11 +1,13 @@
 // E5-S8 (#1167): the setup guide's logic. The console has no component test runner, so the rules live in
 // setup-guide-model.ts and are tested here; SetupGuide.tsx only draws them.
+import { FIRST_RUN_IDS, FIRST_RUN_ORDER } from '@beercanlabs/factory-contract/first-run-order';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   STALE_AFTER_MS,
   firstScreen,
   guideSteps,
+  guideSummary,
   isFreshInstall,
   admitAndDeploy,
   admitFailure,
@@ -28,7 +30,7 @@ describe('E5-S8 AC1: a fresh install lands on Set up a model', () => {
     const fresh = { isAdmin: true, fleetLoaded: true, agentCount: 0, explicitView: false };
     assert.equal(isFreshInstall(fresh), true);
     assert.equal(firstScreen(fresh), 'guide');
-    assert.equal(guideSteps(modelStepState({ defaultModel: null, probe: null, now: NOW }))[0].title, 'Set up a model');
+    assert.equal(guideSteps(modelStepState({ defaultModel: null, probe: null, now: NOW }))[0].title, 'Add models');
   });
   it('does not take over when it is not a fresh install, not an admin, still loading, or a deep link was used', () => {
     const base = { isAdmin: true, fleetLoaded: true, agentCount: 0, explicitView: false };
@@ -93,7 +95,7 @@ const err = (status: number, body: Record<string, unknown> | null, message = 'x'
 
 describe('E5-S10 AC1: after a passing model test one action admits the manager, which carries no budget', () => {
   it('the admit step is open after a pass, and the one action calls admit then deploys', async () => {
-    assert.equal(guideSteps(passed)[1].id, 'admit-agent');
+    assert.equal(guideSteps(passed)[1].id, 'manager-model');
     assert.equal(guideSteps(passed)[1].locked, false);
     const calls: string[] = [];
     let state = 'PENDING_DEPLOY';
@@ -180,11 +182,14 @@ describe('E5-S10: the deploy is long, watched by polling, and always ends', () =
 });
 
 describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup limit', () => {
-  it('the steps after admission open once the manager is deployed, in order', () => {
+  it('ORDER AC1: the steps are the shared list in order, and open once the manager is deployed ', () => {
     const before = guideSteps(passed, { admitted: false });
-    assert.deepEqual(before.map((x) => x.id), ['model', 'admit-agent', 'handoff', 'first-question']);
-    assert.deepEqual(before.map((x) => x.locked), [false, false, true, true]);
-    assert.deepEqual(guideSteps(passed, { admitted: true }).map((x) => x.locked), [false, false, false, false]);
+    assert.deepEqual(before.map((x) => x.id), FIRST_RUN_IDS);
+    assert.deepEqual(before.map((x) => x.title), FIRST_RUN_ORDER.map((x) => x.title));
+    assert.equal(before[before.length - 1].id, 'hand-off');
+    assert.deepEqual(before.map((x) => x.locked), [false, false, true, true, true, true]);
+    assert.deepEqual(guideSteps(passed, { admitted: true }).map((x) => x.locked), [false, false, false, false, false, false]);
+    assert.equal(guideSteps(passed, { admitted: true, done: undefined })[4].locked, false, 'a failed first-run read does not dead-end linking');
   });
   it('offers the Agent Builder and the Skill Builder, marking which exist', () => {
     const o = builderOffers(['agent-builder']);
@@ -199,11 +204,23 @@ describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup 
 describe('E5-S10 AC4: chat blocked by E5-S1 blocks only the first question', () => {
   it('marks the last step blocked with the cause and leaves the others working', () => {
     const steps = guideSteps(passed, { admitted: true, chatBlockedCause: 'the agent runtime never calls the reply route' });
-    assert.equal(steps[3].blocked, true);
-    assert.match(steps[3].blockedCause ?? '', /reply route/);
-    assert.ok(steps.slice(0, 3).every((x) => !x.blocked && !x.locked));
+    assert.equal(steps[5].blocked, true);
+    assert.match(steps[5].blockedCause ?? '', /reply route/);
+    assert.ok(steps.slice(0, 5).every((x) => !x.blocked));
   });
   it('is not blocked when no cause is given', () => {
-    assert.equal(guideSteps(passed, { admitted: true })[3].blocked, undefined);
+    assert.equal(guideSteps(passed, { admitted: true })[5].blocked, undefined);
+  });
+});
+
+describe('ORDER AC1: the guide shows what is done and what is left', () => {
+  it('marks a step done only when the factory reports it, and says what is next', () => {
+    const none = guideSteps(passed, { admitted: true });
+    assert.ok(none.every((x) => !x.done), 'nothing is claimed done when nothing is known');
+    const some = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true } });
+    assert.deepEqual(some.map((x) => x.done), [true, true, false, false, false, false]);
+    assert.equal(guideSummary(some).text, '2 of 6 done. Next: Add the Agent Builder.');
+    const all = guideSteps(passed, { admitted: true, done: Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])) });
+    assert.equal(guideSummary(all).text, 'All 6 steps are done.');
   });
 });

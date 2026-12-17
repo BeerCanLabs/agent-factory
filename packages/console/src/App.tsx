@@ -23,6 +23,8 @@ import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
 import { ProfileView } from './views/ProfileView.js';
+import { ChannelsView } from './views/ChannelsView.js';
+import { channelsOffered } from './views/channels-model.js';
 import { PeopleView } from './views/PeopleView.js';
 import { KeysView } from './views/KeysView.js';
 import { SignInProvidersView } from './views/SignInProvidersView.js';
@@ -55,6 +57,7 @@ function initialLocation(): { screen: ScreenId; agentId?: string } {
       view === 'keys' ||
       view === 'profile' ||
       view === 'sign-in' ||
+      view === 'channels' ||
       view === 'legacy-credentials'
         ? view
         : 'fleet',
@@ -324,7 +327,8 @@ const MainLayout: React.FC = () => {
 
           {currentScreen === 'people' && canManagePeople(whoami) && <PeopleView />}
           {currentScreen === 'keys' && <KeysView />}
-          {currentScreen === 'profile' && <ProfileView />}
+          {currentScreen === 'profile' && <ProfileView isAdmin={hasRole('admin')} onOpenChannelSetup={() => setCurrentScreen(channelsOffered(hasRole('admin')) ? 'channels' : 'guide')} onOpenChannels={channelsOffered(hasRole('admin')) ? () => setCurrentScreen('channels') : undefined} />}
+          {currentScreen === 'channels' && channelsOffered(hasRole('admin')) && <ChannelsView />}
           {currentScreen === 'sign-in' && hasRole('admin') && <SignInProvidersView />}
           {currentScreen === 'legacy-credentials' && holds(whoami, 'ledger.read') && <LegacyCredentialsView />}
           {currentScreen === 'models' && (

@@ -20,6 +20,7 @@ import { registryOf } from '@beercanlabs/factory-registrar';
 import { defaultModelOf, type FactoryState } from './app.js';
 import { createFromConfiguration } from './agent-creation.js';
 import { configOf, ledgerVersion, recordConfig } from './config-store.js';
+import { FIRST_RUN_ORDER } from '@beercanlabs/factory-contract/first-run-order';
 import { readModelProbe } from './model-probe-state.js';
 
 export const FACTORY_MANAGER_ID = 'factory-manager';
@@ -28,8 +29,8 @@ export const FACTORY_MANAGER_ID = 'factory-manager';
 export const PREVIOUS_SOUL =
   'You are the Factory Manager. You answer how-to questions from the factory documentation and perform factory actions for the person you are talking to, using only the tools their roles allow. You hold no power of your own. When someone wants to build an agent or a skill, you hand them to the Agent Builder or the Skill Builder.';
 
-/** The soul a newly admitted Manager runs with (E7-S1, #1212): it leads with the factory's first-run path. */
-const FIRST_RUN_LINES = [
+/** The seven-step first-run soul E7-S1 shipped. A stored soul equal to it, or to it plus an addition, has never been edited. */
+const SEVEN_STEP_LINES = [
   'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
   'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
   '1. Set and test a model: add a model, make it the default and run its probe until it succeeds.',
@@ -43,8 +44,7 @@ const FIRST_RUN_LINES = [
   'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
 ];
 
-/** The first-run soul as E7-S1 shipped it. */
-export const FIRST_RUN_SOUL = FIRST_RUN_LINES.join('\n');
+const SEVEN_STEP_SOUL = SEVEN_STEP_LINES.join('\n');
 
 /**
  * E7-S10 (#1221): how first-run actions go. Risky ones (spend, access, roles, sign-in providers)
@@ -53,6 +53,17 @@ export const FIRST_RUN_SOUL = FIRST_RUN_LINES.join('\n');
 export const SETUP_ACTION_SOUL_ADDITION = [
   'To change something, call your setup_action tool with the operation, its parameters and body; it acts with the person\'s own privileges. Spending, access, roles and sign-in providers are risky: the first call answers confirmation_required with a card. Tell the person what the card says and wait for them to confirm it, then repeat the identical call with the confirmationId. Ordinary changes run at once.',
   'If the route answers 403 the person has no role for it: do not retry or work around it. Say they are not allowed, then name the admins they should ask: the 403 answer lists them in its admins field, so use that list and do not guess.',
+].join('\n');
+
+/** The soul a newly admitted Manager runs with (E7-S1, #1212; reordered by ORDER, #1256): it leads with the factory's first-run path. */
+export const FIRST_RUN_SOUL = [
+  'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
+  'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
+  ...FIRST_RUN_ORDER.map((s, i) => `${i + 1}. ${s.title}: ${s.why}`),
+  'Channels come before linking on purpose: a person cannot link their id on Slack or Discord until an admin has set up at least one channel, and a new factory has none. If an admin asks you to link accounts and no channel is set up, send them to channel setup first and do not try to link.',
+  'Approving comes only from owning an agent or being named as an approver; a role alone does not approve.',
+  'Say what is next from what the admin tells you is done. If a status tool is offered on the turn, read it first (it is get_first_run_steps) and say what is next from it. When you cannot tell which steps are done, ask the admin which ones are.',
+  'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
 ].join('\n');
 
 /** E7-S11 (#1222): the greeting added to the soul. It speaks only from the first-sign-in context the turn carries. */
@@ -74,6 +85,10 @@ export const HANDOFF_SOUL_ADDITION = [
 /** Earlier shipped souls, never edited when equal to one of these, so admit may refresh them. */
 const REFRESHABLE_SOULS = new Set([
   PREVIOUS_SOUL,
+  SEVEN_STEP_SOUL,
+  `${SEVEN_STEP_SOUL}\n${GREETING_SOUL_ADDITION}`,
+  `${SEVEN_STEP_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}`,
+  `${SEVEN_STEP_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}`,
   FIRST_RUN_SOUL,
   `${FIRST_RUN_SOUL}\n${GREETING_SOUL_ADDITION}`,
   `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}`,

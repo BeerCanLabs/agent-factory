@@ -45,6 +45,7 @@ import type {
   ConsoleReplyItem,
 } from './types.js';
 
+import type { ChannelKind, ChannelRow } from '../views/channels-model.js';
 
 const API_BASE = '/api/v1';
 
@@ -373,6 +374,16 @@ export const factoryApi = {
   // E5-S10: one action admits the Factory Manager, which carries no budget (idempotent). 409 model_route_not_ready names the cause.
   async admitFactoryManager(): Promise<{ agentId: string; admitted: boolean; alreadyAdmitted: boolean; state: string; budgetUsd: Record<string, number> }> {
     return request(ADMIT_ROUTE, { method: 'POST' });
+  },
+
+  // ORDER (#1256): admit the Agent Builder (idempotent, same gate as the Manager's admit).
+  async admitAgentBuilder(): Promise<{ agentId: string; admitted: boolean; state: string }> {
+    return request('/agent-builder/admit', { method: 'POST' });
+  },
+
+  // ORDER (#1256): which first-run steps are done, by step id. Booleans only.
+  async getFirstRunSteps(): Promise<{ steps: Record<string, boolean>; next: string | null; nextLabel: string | null }> {
+    return request('/first-run/steps');
   },
 
   async deployAgent(id: string): Promise<{ ok: boolean }> {
@@ -846,10 +857,25 @@ export const factoryApi = {
     return request<AgentRolesInfo>(`/agents/${encodeURIComponent(agentId)}/roles${q}`);
   },
 
+  // CH-CONSOLE (#1258): the chat channels an admin sets up. The reference names a stored credential; no route returns a secret.
+  async listChannels(): Promise<ChannelRow[]> {
+    const res = await request<{ channels: ChannelRow[] }>('/channels');
+    return res.channels ?? [];
+  },
+  addChannel: (input: { kind: ChannelKind; displayName: string; credentialRef: string }) =>
+    request<ChannelRow>('/channels', { method: 'POST', body: JSON.stringify(input) }),
+  removeChannel: (id: string) => request<unknown>(`/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testChannel: (id: string) => request<{ ok: boolean; detail?: string }>(`/channels/${encodeURIComponent(id)}/test`, { method: 'POST' }),
+
   // E6-S4: the signed-in person's own linked channels. `built_in` marks the web console chat link made at sign-in.
   async listMyIdentities(): Promise<MyIdentity[]> {
-    const res = await request<{ identities: MyIdentity[] }>('/me/identities');
-    return res.identities ?? [];
+    return (await this.readMyIdentities()).identities;
+  },
+
+  // ORDER (#1256): the links and the channels an admin has set up. No channel means there is nothing to link to.
+  async readMyIdentities(): Promise<{ identities: MyIdentity[]; channels: string[] }> {
+    const res = await request<{ identities: MyIdentity[]; channels?: string[] }>('/me/identities');
+    return { identities: res.identities ?? [], channels: res.channels ?? [] };
   },
 
   async addMyIdentity(provider: IdentityProvider, id: string): Promise<unknown> {

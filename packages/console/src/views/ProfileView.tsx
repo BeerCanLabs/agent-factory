@@ -1,13 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import { ApiError, factoryApi } from '../api/client.js';
 import { IDENTITY_PROVIDERS, type IdentityProvider } from '../api/types.js';
-import { OPTIONAL_PROVIDERS, PROVIDER_LABELS, addRefusal, confirmUnlinkText, profileRows, withoutLink, type ProfileLink } from './profile-model.js';
+import { OPTIONAL_PROVIDERS, PROVIDER_LABELS, addRefusal, channelsNotice, confirmUnlinkText, profileRows, withoutLink, type ProfileLink } from './profile-model.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 
+/** ORDER (#1256): said when no channel is set up. An admin also gets a link to the channel setup step. */
+export const NoChannelsNotice: React.FC<{ channels: ReadonlyArray<string> | null; isAdmin: boolean; onOpenChannelSetup?: () => void }> = ({ channels, isAdmin, onOpenChannelSetup }) => {
+  const n = channelsNotice(channels, isAdmin);
+  if (!n) return null;
+  return (
+    <p role="status" data-testid="no-channels" className="text-amber-600">
+      {n.text}
+      {n.adminLink && onOpenChannelSetup ? (
+        <>
+          . <button className="underline" onClick={onOpenChannelSetup}>Set up a channel</button>
+        </>
+      ) : (
+        '.'
+      )}
+    </p>
+  );
+};
+
 /** E6-S4: the signed-in person's own linked channels. */
-export const ProfileView: React.FC = () => {
+export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () => void; onOpenChannels?: () => void }> = ({ isAdmin = false, onOpenChannelSetup, onOpenChannels }) => {
   const [links, setLinks] = useState<ProfileLink[]>([]);
+  const [channels, setChannels] = useState<string[] | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [provider, setProvider] = useState<IdentityProvider>('discord');
@@ -15,7 +34,9 @@ export const ProfileView: React.FC = () => {
 
   const load = async () => {
     try {
-      setLinks(await factoryApi.listMyIdentities());
+      const read = await factoryApi.readMyIdentities();
+      setLinks(read.identities);
+      setChannels(read.channels);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -68,7 +89,14 @@ export const ProfileView: React.FC = () => {
           ))}
           {links.length === 0 && <li className="text-slate-500">No linked channels.</li>}
         </ul>
+        {onOpenChannels && profileRows(links).every((r) => r.builtIn) && (
+          <p className="mt-2 text-xs text-slate-500" data-testid="profile-channels-link">
+            No channel to link to yet? An admin sets them up on the{' '}
+            <button className="underline" onClick={onOpenChannels}>Channels screen</button>.
+          </p>
+        )}
       </section>
+      <NoChannelsNotice channels={channels} isAdmin={isAdmin} onOpenChannelSetup={onOpenChannelSetup} />
       <form onSubmit={add} className="flex items-center gap-2" aria-label="Add a channel">
         <select value={provider} onChange={(e) => setProvider(e.target.value as IdentityProvider)} className="border rounded px-1 py-1 bg-transparent">
           {OPTIONAL_PROVIDERS.filter((p) => (IDENTITY_PROVIDERS as readonly string[]).includes(p)).map((p) => (

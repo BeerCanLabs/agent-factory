@@ -12,18 +12,18 @@ const render = (probe: { at: string; ok: boolean } | null) =>
 describe('E5-S8 SetupGuide', () => {
   it('first step is Set up a model, and the next step is locked with no probe', () => {
     const html = render(null);
-    assert.match(html, /1\.<\/span><span>Set up a model/);
-    assert.match(html, /data-step="admit-agent" data-locked="true"/);
+    assert.match(html, /1\.<\/span><span>Add models/);
+    assert.match(html, /data-step="manager-model" data-locked="true"/);
   });
   it('a recent success unlocks the next step', () => {
     const html = render({ at: '2026-12-14T12:00:00.000Z', ok: true });
-    assert.match(html, /data-step="admit-agent" data-locked="false"/);
+    assert.match(html, /data-step="manager-model" data-locked="false"/);
     assert.match(html, /Passed/);
   });
   it('an old success shows Stale and does not lock', () => {
     const html = render({ at: '2026-12-01T12:00:00.000Z', ok: true });
     assert.match(html, /Stale/);
-    assert.match(html, /data-step="admit-agent" data-locked="false"/);
+    assert.match(html, /data-step="manager-model" data-locked="false"/);
   });
 });
 
@@ -34,8 +34,8 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
   it('AC1: the admit step offers one button, and locked steps after it stay locked until the deploy is done', () => {
     const html = draw({});
     assert.match(html, /Admit and deploy the Factory Manager/);
-    assert.match(html, /data-step="handoff" data-locked="true"/);
-    assert.match(html, /data-step="first-question" data-locked="true"/);
+    assert.match(html, /data-step="agent-builder" data-locked="true"/);
+    assert.match(html, /data-step="hand-off" data-locked="true"/);
   });
   it('shows progress while deploying, not a bare spinner', () => {
     const html = draw({ admit: { phase: 'deploying', state: 'DEPLOYING', elapsedMs: 42000 } });
@@ -64,9 +64,32 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
   });
   it('AC4: with chat blocked the first question is marked blocked with its cause, and the handoff still shows', () => {
     const html = draw({ admit: { phase: 'done' }, chatBlockedCause: 'the reply route is not reachable from the runtime' });
-    assert.match(html, /data-step="first-question" data-locked="false" data-blocked="true"/);
+    assert.match(html, /data-step="hand-off" data-locked="false" data-blocked="true"/);
     assert.match(html, /Blocked/);
     assert.match(html, /reply route is not reachable/);
     assert.match(html, /data-testid="handoff-panel"/);
+  });
+});
+
+describe('ORDER: the guide lists the steps in the shared order and shows done and left', () => {
+  const passedState = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: NOW });
+  it('draws the six steps in order, with channels before linking', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={passedState} />);
+    const at = (id: string) => html.indexOf(`data-step="${id}"`);
+    const ids = ['models', 'manager-model', 'agent-builder', 'channels', 'link-ids', 'hand-off'];
+    assert.deepEqual([...ids].sort((a, b) => at(a) - at(b)), ids);
+    assert.ok(ids.every((id) => at(id) > 0));
+  });
+  it('shows a Done badge on finished steps and a summary of what is left', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={passedState} done={{ models: true, 'manager-model': true }} />);
+    assert.equal((html.match(/data-testid="step-done"/g) ?? []).length, 2);
+    assert.match(html, /2 of 6 done. Next: Add the Agent Builder./);
+  });
+  it('R1-F3: linking is not gated on a channel, and the channel step links to the Channels screen', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} builderLinks={{ onOpenChannels: () => {} }} />);
+    assert.match(html, /data-step="link-ids" data-locked="false"/);
+    assert.doesNotMatch(html, /nothing to link to/);
+    assert.match(html, /Set up a channel/);
+    assert.doesNotMatch(html, /separate story/);
   });
 });

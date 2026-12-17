@@ -10,11 +10,15 @@ import {
   HANDOFF_LIMIT,
   HANDOFF_MESSAGE,
   admitAndDeploy,
+  admitFailure,
+  type CallError,
   builderOffers,
   guideSteps,
+  guideSummary,
   modelStepState,
   type BuilderOffer,
   type GuideProbe,
+  type GuideStepId,
   type ModelStepState,
 } from './setup-guide-model.js';
 
@@ -25,7 +29,9 @@ export type AdmitView =
   | { phase: 'failed'; message: string; next: string }
   | { phase: 'done' };
 
-export type BuilderLinks = { onOpenStudio?: () => void; onOpenAgent?: (id: string) => void };
+export type BuilderLinks = { onOpenStudio?: () => void; onOpenAgent?: (id: string) => void; onOpenProfile?: () => void; onOpenIdentities?: () => void; onOpenChannels?: () => void };
+
+export type StepDone = Partial<Record<GuideStepId, boolean>>;
 
 /** E5-S8, E5-S10: the drawn steps. Pure, so a test can render it for each state. */
 export const GuideSteps: React.FC<{
@@ -42,8 +48,14 @@ export const GuideSteps: React.FC<{
   /** X1204: the tour and next steps after the last step, when there is one to show. */
   tour?: React.ReactNode;
   onReopenTour?: () => void;
-}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour }) => {
-  const steps = guideSteps(state, { admitted: admit.phase === 'done', chatBlockedCause });
+  /** ORDER: which steps the factory reports done. Absent means not known. */
+  done?: StepDone;
+  /** ORDER: admit the Agent Builder (step 3), and its progress. */
+  onAdmitBuilder?: () => void;
+  builderAdmit?: AdmitView;
+}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour, done, onAdmitBuilder, builderAdmit = { phase: 'idle' } }) => {
+  const steps = guideSteps(state, { admitted: admit.phase === 'done' || done?.['manager-model'] === true, chatBlockedCause, done });
+  const summary = guideSummary(steps);
   const stale = state.status === 'stale';
   const working = admit.phase === 'admitting' || admit.phase === 'deploying';
   const btn = 'mt-2 inline-flex items-center gap-1 px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50';
@@ -52,6 +64,7 @@ export const GuideSteps: React.FC<{
       <header>
         <h1 className="text-xl font-semibold">Set up your factory</h1>
         <p className="text-xs text-slate-500 mt-1">Start with a model. The next steps open once a test call to the default model has passed.</p>
+        {done && <p className="text-xs font-medium mt-1" data-testid="guide-summary" role="status">{summary.text}</p>}
         {onReopenTour && <button className="text-xs underline mt-1" data-testid="reopen-setup-tour" onClick={onReopenTour}>Show the tour</button>}
       </header>
       <ol className="space-y-3">
@@ -66,17 +79,20 @@ export const GuideSteps: React.FC<{
               {step.blocked && !step.locked && (
                 <span className="inline-flex items-center gap-1 text-xs text-red-600"><AlertTriangle size={12} /> Blocked</span>
               )}
-              {step.id === 'model' && state.status === 'passed' && (
+              {step.done && (
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-600" data-testid="step-done"><CheckCircle size={12} /> Done</span>
+              )}
+              {step.id === 'models' && state.status === 'passed' && (
                 <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle size={12} /> Passed</span>
               )}
-              {step.id === 'model' && stale && (
+              {step.id === 'models' && stale && (
                 <span className="inline-flex items-center gap-1 text-xs text-amber-600"><AlertTriangle size={12} /> Stale</span>
               )}
-              {step.id === 'admit-agent' && admit.phase === 'done' && (
+              {step.id === 'manager-model' && admit.phase === 'done' && !step.done && (
                 <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle size={12} /> Ready</span>
               )}
             </div>
-            {step.id === 'model' && (
+            {step.id === 'models' && (
               <div className="mt-2 text-xs">
                 <p>{state.message}</p>
                 {state.status !== 'no_default' && onTest && (
@@ -87,7 +103,7 @@ export const GuideSteps: React.FC<{
                 <div className="mt-4">{children}</div>
               </div>
             )}
-            {step.id === 'admit-agent' && !step.locked && (
+            {step.id === 'manager-model' && !step.locked && (
               <div className="mt-2 text-xs" data-testid="admit-panel">
                 {admit.phase === 'idle' && <p>One action admits the Factory Manager, which carries no budget, and deploys it. The deploy can take a few minutes.</p>}
                 {admit.phase === 'admitting' && <p role="status">Admitting the Factory Manager...</p>}
@@ -110,9 +126,34 @@ export const GuideSteps: React.FC<{
                 )}
               </div>
             )}
-            {step.id === 'handoff' && !step.locked && (
+            {step.id === 'agent-builder' && !step.locked && (
+              <div className="mt-2 text-xs" data-testid="agent-builder-panel">
+                <p>The Agent Builder interviews a person and drafts, tests and publishes a new agent. Admit it now so there is someone to hand off to at the end.</p>
+                {builderAdmit.phase === 'failed' && <p role="alert" className="text-red-600">{builderAdmit.message} Next: {builderAdmit.next}</p>}
+                {!step.done && onAdmitBuilder && <button className={btn} onClick={onAdmitBuilder}>Admit the Agent Builder</button>}
+              </div>
+            )}
+            {step.id === 'channels' && !step.locked && (
+              <div className="mt-2 text-xs" data-testid="channels-panel">
+                <p>Set up at least one channel, such as Slack or Discord, to engage agents through. A new factory has none, and nobody can link their account until one exists.</p>
+                {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? 'Open Channels' : 'Set up a channel'}</button>}
+              </div>
+            )}
+            {step.id === 'link-ids' && (
+              <div className="mt-2 text-xs" data-testid="link-ids-panel">
+                {!step.locked && (
+                  <>
+                    <p>Link each person's id on those channels to their factory id.</p>
+                    {builderLinks?.onOpenProfile && <button className="underline mr-3" onClick={builderLinks.onOpenProfile}>Your Profile</button>}
+                    {builderLinks?.onOpenIdentities && <button className="underline" onClick={builderLinks.onOpenIdentities}>Identities page (admin)</button>}
+                  </>
+                )}
+              </div>
+            )}
+            {step.id === 'hand-off' && !step.locked && (
+              <>
               <div className="mt-2 text-xs space-y-2" data-testid="handoff-panel">
-                <p>The Factory Manager hands you to the builders. {HANDOFF_LIMIT}</p>
+                <p>Last step: the Factory Manager hands you to the Agent Builder. {HANDOFF_LIMIT}</p>
                 <p>Ask it: <em>{HANDOFF_MESSAGE}</em></p>
                 <ul className="space-y-1">
                   {builders.map((b) => (
@@ -130,8 +171,6 @@ export const GuideSteps: React.FC<{
                   <p>What exists today: <button className="underline" onClick={builderLinks.onOpenStudio}>Cartridge Studio</button> to build an agent by hand.</p>
                 )}
               </div>
-            )}
-            {step.id === 'first-question' && !step.locked && (
               <div className="mt-2 text-xs" data-testid="first-question-panel">
                 {step.blocked ? (
                   <p role="alert" className="text-red-600">Chat is blocked, so this step cannot finish yet: {step.blockedCause}. The steps above still work.</p>
@@ -142,8 +181,9 @@ export const GuideSteps: React.FC<{
                   </>
                 )}
               </div>
+              </>
             )}
-            {step.id !== 'model' && step.locked && (
+            {step.id !== 'models' && step.locked && (
               <p className="mt-2 text-xs text-slate-500">
                 {state.locked ? 'Locked until the test call of the default model passes.' : 'Locked until the Factory Manager is deployed.'}
               </p>
@@ -188,6 +228,8 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   const [probe, setProbe] = useState<GuideProbe | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<StepDone | undefined>(undefined);
+  const [builderAdmit, setBuilderAdmit] = useState<AdmitView>({ phase: 'idle' });
 
   const reload = useCallback(async () => {
     try {
@@ -199,9 +241,32 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
     }
   }, []);
 
+  // ORDER: what is done and what is left. A failed read leaves it unknown, and nothing is claimed done.
+  const reloadDone = useCallback(async () => {
+    try {
+      setDone((await factoryApi.getFirstRunSteps()).steps as StepDone);
+    } catch {
+      setDone(undefined);
+    }
+  }, []);
+
   useEffect(() => {
     void reload();
-  }, [reload]);
+    void reloadDone();
+  }, [reload, reloadDone]);
+
+  const runAdmitBuilder = async () => {
+    setBuilderAdmit({ phase: 'admitting' });
+    try {
+      await factoryApi.admitAgentBuilder();
+      setBuilderAdmit({ phase: 'done' });
+      onAdmitted?.();
+    } catch (e) {
+      const f = admitFailure(e as CallError);
+      setBuilderAdmit({ phase: 'failed', message: f.message, next: f.next });
+    }
+    await reloadDone();
+  };
 
   const test = async () => {
     if (!defaultModel) return;
@@ -231,6 +296,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
       setManagerId(out.agentId);
       setAdmit({ phase: 'done' });
       onAdmitted?.();
+      void reloadDone();
     } else {
       setAdmit({ phase: 'failed', message: out.message, next: out.next });
     }
@@ -247,7 +313,10 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         onAdmit={runAdmit}
         chatBlockedCause={chatBlockedCause}
         builders={builderOffers(agentIds)}
-        builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation }}
+        builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation, onOpenProfile: onGo ? () => onGo('profile') : undefined, onOpenIdentities: onGo ? () => onGo('identities') : undefined, onOpenChannels: onGo ? () => onGo('channels') : undefined }}
+        done={done}
+        onAdmitBuilder={runAdmitBuilder}
+        builderAdmit={builderAdmit}
         onReopenTour={() => {
           setClosed(false);
           setReopened(true);
@@ -255,7 +324,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         tour={
           setupTourDue({ managerAdmitted, admitDone: admit.phase === 'done', seen: flags ? flags.setup : null, reopened, closed })
             // No onVisit here on purpose: leaving the guide screen would unmount the tour and lose its place, so every step is a plain Next.
-            ? <SetupTour onGo={onGo} onDone={closeTour} onSkip={closeTour} />
+            ? <SetupTour done={done} onGo={onGo} onDone={closeTour} onSkip={closeTour} />
             : undefined
         }
         onOpenConversation={managerId && onOpenConversation ? () => onOpenConversation(managerId) : undefined}

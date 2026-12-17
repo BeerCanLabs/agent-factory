@@ -95,7 +95,7 @@ describe('X1204 setup tour', () => {
   const passed = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T12:30:00.000Z') });
   it('AC4: the tour and next steps appear after the last step', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} tour={<SetupTour />} />);
-    assert.ok(html.indexOf('data-testid="setup-tour"') > html.indexOf('data-step="first-question"'));
+    assert.ok(html.indexOf('data-testid="setup-tour"') > html.indexOf('data-step="hand-off"'));
     assert.match(renderToStaticMarkup(<SetupTour initialIndex={SETUP_TOUR.length + 1} />), /data-testid="tour-next-steps"/);
   });
   it('is not drawn when the guide is given no tour, and can be reopened from the guide', () => {
@@ -275,6 +275,36 @@ describe('tour completion focus', () => {
   });
 });
 
+describe('ORDER AC1: the tour data follows the shared first-run order', () => {
+  it('the admin next steps are titled from the shared list and keep its relative order, ending with the hand-off', async () => {
+    const { SETUP_NEXT_STEPS } = await import('./tour-model.js');
+    const { FIRST_RUN_ORDER, FIRST_RUN_IDS } = await import('@beercanlabs/factory-contract/first-run-order');
+    const ids = SETUP_NEXT_STEPS.map((s) => s.id);
+    assert.deepEqual(ids, [...FIRST_RUN_IDS]);
+    assert.equal(ids[ids.length - 1], 'hand-off');
+    assert.ok(ids.indexOf('channels') < ids.indexOf('link-ids'));
+    for (const s of SETUP_NEXT_STEPS) assert.equal(s.text, FIRST_RUN_ORDER.find((o) => o.id === s.id)!.title);
+  });
+});
+
+describe('ORDER AC1: the tour shows what is done and what is left', () => {
+  it('lists all six steps with Done or Left and a progress line', async () => {
+    const { SetupTour } = await import('./FirstSignInTour.js');
+    const html = renderToStaticMarkup(<SetupTour initialIndex={99} done={{ models: true, 'manager-model': true, 'agent-builder': false }} />);
+    assert.equal((html.match(/data-next="/g) ?? []).length, 6);
+    assert.equal((html.match(/data-testid="tour-step-done"/g) ?? []).length, 2);
+    assert.equal((html.match(/data-testid="tour-step-left"/g) ?? []).length, 4);
+    assert.match(html, /2 of 6 done\. Left: Add the Agent Builder, Set up channels/);
+  });
+  it('without a done map nothing is claimed', async () => {
+    const { SetupTour } = await import('./FirstSignInTour.js');
+    assert.doesNotMatch(renderToStaticMarkup(<SetupTour initialIndex={99} />), /tour-step-done|tour-progress/);
+    const { tourProgress, SETUP_NEXT_STEPS } = await import('./tour-model.js');
+    assert.equal(tourProgress(SETUP_NEXT_STEPS, undefined).doneCount, 0);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 6 steps are done/);
+  });
+});
+
 describe('TOUR-2 tutorial steps react to real progress', () => {
   const ids = FIRST_RUN_STEPS.map((s) => s.id);
   const green = (...rows: string[]) => rows.map((id) => ({ id, status: 'green' as const }));
@@ -433,8 +463,9 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     const seen: string[] = [];
     let n = 0;
     const stop = startReadinessPoll(async () => { n += 1; if (n === 2) throw new Error('down'); return n; }, 5, { ok: (r) => seen.push(`ok${r}`), fail: () => seen.push('fail') });
-    // wait for the third read to land rather than for a fixed time, so a slow runner cannot starve the timers
-    for (let i = 0; i < 400 && seen.length < 3; i += 1) await new Promise((r) => setTimeout(r, 5));
+    // wait for the three results rather than a fixed span, so a loaded runner that delays timers cannot starve the check
+    const deadline = Date.now() + 5000;
+    while (seen.length < 3 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
     stop();
     const atStop = seen.length;
     assert.deepEqual(seen.slice(0, 3), ['ok1', 'fail', 'ok3']);
