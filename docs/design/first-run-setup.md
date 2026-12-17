@@ -170,6 +170,10 @@ Someone with cloud access can always get back in, without the factory's own sign
 - This becomes the friendly path in `docs/runbooks/lockout-recovery.md`. The lower-level `recoverLockout` stays for when
   the control plane itself cannot run.
 
+#### Terraform-only installs (E3-S3)
+
+With no installer there is no `factory setup` command. The AWS landing zone prints one: the `setup_code_command` output gives `node scripts/issue-setup-code.mjs --deployment factory-prod --environment prod --region us-east-1 --api-host api.example.com`. The script reuses the installer's code helpers (`packages/installer/src/setup-code.mjs`), writes the digest and the code, and prints the code once. If the factory reports the code claimed or setup locked, or a code already exists, it refuses and names `--reissue`; with `--reissue` it replaces the code, exactly like `factory setup reissue`. GCP and Azure outputs are out of scope here.
+
 ## Installed heads, not hardcoded links
 
 The console header shows a head (Garrison, Overworld, later Web Chat or Connect) only when that head is installed on
