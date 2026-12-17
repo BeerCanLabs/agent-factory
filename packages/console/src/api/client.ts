@@ -197,6 +197,13 @@ export type RefreshFamily = {
   generation: number;
 };
 
+export type ReadinessRead = {
+  ready: boolean;
+  rows: Array<{ id: string; label: string; status: 'green' | 'amber' | 'red'; detail: string; fix: string }>;
+  unmet: Array<{ id: string; label: string; status: 'green' | 'amber' | 'red'; detail: string; fix: string }>;
+  notDelivered: Array<{ id: string; label: string; status: 'not delivered'; waitsFor: string }>;
+};
+
 export const factoryApi = {
   // S9: people, grants and keys.
   listPrincipals: () => request<{ principals: PrincipalView[] }>('/principals'),
@@ -445,6 +452,11 @@ export const factoryApi = {
     return request<{ ok: boolean; retired: string; affectedAgents: string[] }>(`/models/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     });
+  },
+
+  // E5-S6: readiness rows in fix order (E5-S4 route). Stored state only.
+  async getReadiness(): Promise<ReadinessRead> {
+    return request<ReadinessRead>('/readiness');
   },
 
   // E5-S8: the last recorded probe of a model (the default when none is named). Reads the stored record; no live call.
