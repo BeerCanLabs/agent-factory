@@ -4,7 +4,7 @@
  * POST /api/v1/runs/:id/setup-action { op: <route operationId>, params?: {path/query values}, body?: {...}, confirmationId? }.
  * The agent acts for the verified person it is talking to, with that person's privileges. A risky action (the admin-edited
  * `riskyOps`, `riskyOpsFor`) answers 202 `confirmation_required` with a card first and runs only after the person confirms;
- * an ordinary action runs at once. Admitting the builders is deferred: no builder admit route exists yet. A person without the role gets the route's own 403, passed back unchanged.
+ * an ordinary action runs at once. Admitting the builders and the story's role/grant variants beyond assign_agent_role and create_grant are deferred (no builder admit route exists yet). A person without the role gets the route's own 403, passed back unchanged.
  */
 import type http from 'node:http';
 import { authorize } from '@beercanlabs/factory-bouncer';
@@ -73,6 +73,14 @@ export async function handleSetupAction(state: FactoryState, run: Run, req: http
     }
     url = url.replace(m, encodeURIComponent(v));
   }
+  // Any params that are not path values go on the query string (scalars only).
+  const pathNames = new Set((route.pattern.match(/:[a-zA-Z0-9_]+/g) ?? []).map((m) => m.slice(1)));
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (pathNames.has(k)) continue;
+    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') query.append(k, String(v));
+  }
+  if ([...query].length) url += `?${query.toString()}`;
   const inReq = createInProcessRequest({ method: route.method, url, body: body ? JSON.stringify(body) : route.method === 'GET' ? undefined : '{}' });
   const out = await dispatchInProcess(state, inReq, caller, 'setup-action');
   state.ledger.append({

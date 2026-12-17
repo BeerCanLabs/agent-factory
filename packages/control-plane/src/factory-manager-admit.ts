@@ -146,8 +146,10 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   // The agent is held in PENDING_BUDGET until a budget exists; set the default only when none is set (never overwrite).
   const existing = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
   const hasBudget = existing?.budgetUsd !== undefined && Object.keys(existing.budgetUsd).length > 0;
+  // The first-run grant is always present, added to whatever the policy already delegates (a prior admit never had it).
+  const delegatedOps = [...new Set([...(existing?.delegatedOps ?? []), 'factory.setup'])];
   if (!hasBudget) {
-    const checked = validatePolicy({ ...(existing ?? { routes: ['models'] }), ...(existing?.delegatedOps === undefined ? { delegatedOps: ['factory.setup'] } : {}), budgetUsd: { ...DEFAULT_FACTORY_MANAGER_BUDGET_USD } });
+    const checked = validatePolicy({ ...(existing ?? { routes: ['models'] }), delegatedOps, budgetUsd: { ...DEFAULT_FACTORY_MANAGER_BUDGET_USD } });
     if (!checked.ok) return { status: 500, body: { error: 'default_budget_invalid', message: checked.error } };
     state.policies.set(FACTORY_MANAGER_ID, checked.policy);
     // The budget is set, then the row is written, then the state moves. If the append throws, the agent is still held
@@ -159,6 +161,11 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     alreadyAdmitted = false;
   } else {
     alreadyAdmitted = true;
+    if (!(existing?.delegatedOps ?? []).includes('factory.setup') && existing) {
+      const granted = validatePolicy({ ...existing, delegatedOps });
+      if (!granted.ok) return { status: 500, body: { error: 'setup_grant_invalid', message: granted.error } };
+      state.policies.set(FACTORY_MANAGER_ID, granted.policy);
+    }
     // Heal a partial earlier failure. The row is written before the state moves, so a held agent (PENDING_BUDGET) with a
     // budget means the row may be missing: write it only if no row exists, never a second one. Then release held runs,
     // move the state and save again; the saves are idempotent (same file, no new config version).
