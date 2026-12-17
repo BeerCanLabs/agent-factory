@@ -370,6 +370,12 @@ Third-party hosts the control plane calls and how each is reached:
 
 AWS hosts the island does serve privately are the interface endpoints `ecr.api`, `ecr.dkr`, `logs`, `ecs`, `sts`, `secretsmanager` and `ec2`, and the S3 and DynamoDB gateway endpoints. Anything not on either list is unsupported until a route or endpoint is added.
 
+## Upgrade note: `systems_import` now defaults to empty
+
+`systems_import` (a JSON string, not a list) now defaults to `"[]"`, so `FACTORY_SYSTEMS_IMPORT` is `[]` on a new install and its systems catalog starts empty. An existing install keeps the systems already in its store and its held-secret protections (`provider_secret_names`, `held_secret_names` and the `NeverReadProviderKeys` deny are unchanged). A tfvars that still sets `systems_import` keeps importing those routes. `enable_discord_egress`, `enable_github_egress` and `signin_egress_providers` keep adding the same gatekeeper-egress routes: they come from a built-in catalog in `iam.tf`, and a `systems_import` route with the same id replaces the built-in one.
+
+Operator notice: the only task-definition change is the `FACTORY_SYSTEMS_IMPORT` value. The control plane runs as a single task, which stops before the new one starts, so every existing install restarts once on apply.
+
 ## Prerequisites
 
 1. An AWS account with permissions to provision VPC, ECS, S3, Secrets Manager, and IAM roles.
