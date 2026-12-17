@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SystemTemplateView } from '../api/types.js';
-import { AddFromTemplateDialog, SystemsEmptyState } from './SystemsView.js';
+import { AddFromTemplateDialog, SystemsEmptyState, submitAdd, NO_TEMPLATES_TEXT } from './SystemsView.js';
 
 const templates: SystemTemplateView[] = [
   { id: 'notion', name: 'Notion', description: 'Pages and databases', upstream: 'https://api.example.com', credentials: [{ name: 'NOTION_API_KEY', header: 'authorization', format: 'Bearer {}' }] },
@@ -22,8 +22,26 @@ describe('E4-S5 SystemsView', () => {
     assert.doesNotMatch(html, /type="password"[^>]*value="[^"]/);
     assert.match(html, /never shown again/);
   });
-  it('after a reload the dialog shows no credential, because none is ever held', () => {
-    const again = renderToStaticMarkup(<AddFromTemplateDialog templates={templates} onSave={async () => {}} onClose={() => {}} />);
-    assert.doesNotMatch(again, /value="[^"]+"[^>]*id="template-credential"|id="template-credential"[^>]*value="[^"]+"/);
+  it('with no templates offered the dialog says so and Save stays disabled', () => {
+    const html = renderToStaticMarkup(<AddFromTemplateDialog templates={[]} onSave={async () => {}} onClose={() => {}} />);
+    assert.ok(html.includes(NO_TEMPLATES_TEXT));
+    assert.match(html, /<button[^>]*type="submit"[^>]*disabled/);
+  });
+  it('a failed save redacts the trimmed credential even when pasted with whitespace', async () => {
+    const form = { template: 'notion', value: '  sk-secret-123 \n' };
+    const out = await submitAdd(form, async () => { throw new Error('upstream rejected sk-secret-123'); });
+    assert.equal(out.ok, false);
+    if (!out.ok) assert.doesNotMatch(out.error, /sk-secret-123/);
+  });
+  it('a saved system clears the credential field', async () => {
+    const out = await submitAdd({ template: 'notion', value: 'sk-secret-123' }, async () => {});
+    assert.ok(out.ok);
+    if (out.ok) assert.equal(out.form.value, '');
+  });
+  it('the credential field never carries a value in the rendered dialog', () => {
+    const html = renderToStaticMarkup(<AddFromTemplateDialog templates={templates} onSave={async () => {}} onClose={() => {}} />);
+    const input = html.match(/<input[^>]*id="template-credential"[^>]*>/)?.[0] ?? '';
+    assert.ok(input);
+    assert.doesNotMatch(input, /value="[^"]/);
   });
 });

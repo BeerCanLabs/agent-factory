@@ -51,6 +51,22 @@ const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; ico
 };
 
 /** E4-S5: pick a template, enter its one credential. The credential field is write-only and cleared after save. */
+export const NO_TEMPLATES_TEXT = 'No templates are available right now. Close this dialog and try again, or check the console connection.';
+
+/** Send the add request; on success clear the credential, on failure return redacted error text. */
+export async function submitAdd(
+  form: AddFromTemplateForm,
+  onSave: (req: ReturnType<typeof toAddRequest>) => Promise<void>,
+): Promise<{ ok: true; form: AddFromTemplateForm } | { ok: false; error: string }> {
+  const req = toAddRequest(form);
+  try {
+    await onSave(req);
+    return { ok: true, form: afterSave(form) };
+  } catch (err: any) {
+    return { ok: false, error: addErrorText(err?.message ?? '', form.value.trim()) };
+  }
+}
+
 export const AddFromTemplateDialog: React.FC<{
   templates: SystemTemplateView[];
   onSave: (req: ReturnType<typeof toAddRequest>) => Promise<void>;
@@ -64,19 +80,13 @@ export const AddFromTemplateDialog: React.FC<{
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSaveAdd(form, busy)) return;
-    const sent = form.value;
     setBusy(true);
     setError(null);
-    try {
-      await onSave(toAddRequest(form));
-      setForm(afterSave(form));
-      onClose();
-    } catch (err: any) {
-      setError(addErrorText(err?.message ?? '', sent));
-      setForm((f) => ({ ...f, value: '' }));
-    } finally {
-      setBusy(false);
-    }
+    const out = await submitAdd(form, onSave);
+    setForm((f) => (out.ok ? out.form : { ...f, value: '' }));
+    if (out.ok) onClose();
+    else setError(out.error);
+    setBusy(false);
   };
   return (
     <Dialog
@@ -94,6 +104,7 @@ export const AddFromTemplateDialog: React.FC<{
     >
       <form id="add-from-template-form" onSubmit={save} className="space-y-4">
         {error && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{error}</div>}
+        {offered.length === 0 && <div role="status" className="text-xs text-amber-700 dark:text-amber-300">{NO_TEMPLATES_TEXT}</div>}
         <div>
           <label htmlFor="template-pick" className="block text-xs font-medium mb-1">Template</label>
           <select id="template-pick" value={form.template} onChange={(e) => setForm(emptyAddForm(e.target.value))} className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-sm">
