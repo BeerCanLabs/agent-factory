@@ -61,12 +61,11 @@ export function failureText(e: { status?: number; message?: string; body?: Recor
   return m || 'The call failed.';
 }
 
-/** The guide step "Set up a channel": done when the readiness row `channels configured` is green, or a channel is already listed. */
-export function channelStepDone(rows: readonly ProgressRow[] | null | undefined, channelCount: number | null = null): boolean {
-  const byRow = doneStepIds(rows).has('channels');
-  return byRow || (channelCount !== null && channelCount > 0);
+/** The guide step "Set up a channel": done when the readiness row `channels configured` is green, and only then. */
+export function channelStepDone(rows: readonly ProgressRow[] | null | undefined): boolean {
+  return doneStepIds(rows).has('channels');
 }
 
 export const CHANNEL_STEP_TITLE = 'Set up a channel';
 
-export const newestFirst = (rows: readonly ChannelRow[]): ChannelRow[] => [...rows].sort((a, b) => a.displayName.localeCompare(b.displayName));
+export const byDisplayName = (rows: readonly ChannelRow[]): ChannelRow[] => [...rows].sort((a, b) => a.displayName.localeCompare(b.displayName));

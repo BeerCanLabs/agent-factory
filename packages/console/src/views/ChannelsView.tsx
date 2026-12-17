@@ -8,7 +8,7 @@ import {
   emptyForm,
   failureText,
   formProblem,
-  newestFirst,
+  byDisplayName,
   testMessage,
   type ChannelForm,
   type ChannelKind,
@@ -47,7 +47,7 @@ export const ChannelsPanel: React.FC<{
     )}
     {channels !== null && channels.length > 0 && (
       <ul className="space-y-2" aria-label="Channels">
-        {newestFirst(channels).map((c) => (
+        {byDisplayName(channels).map((c) => (
           <li key={c.id} className="flex flex-wrap items-center gap-2" data-channel={c.id}>
             <span className="font-medium">{c.displayName}</span>
             <span className="text-slate-500">{KIND_LABELS[c.kind]}</span>

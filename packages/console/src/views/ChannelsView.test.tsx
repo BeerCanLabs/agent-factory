@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { ChannelsPanel } from './ChannelsView.js';
 import { GuideSteps } from './SetupGuide.js';
 import { ProfileView } from './ProfileView.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { Sidebar } from '../components/Sidebar.js';
 import { FIRST_RUN_STEPS } from './tour-progress.js';
 import { modelStepState } from './setup-guide-model.js';
@@ -70,8 +71,7 @@ describe('CH-CONSOLE AC2: add, test, remove, and the guide step', () => {
     assert.equal(channelStepDone([{ id: 'channels configured', status: 'green' }]), true);
     assert.equal(channelStepDone([{ id: 'channels configured', status: 'red' }]), false);
     assert.equal(channelStepDone(null), false);
-    assert.equal(channelStepDone([], 0), false);
-    assert.equal(channelStepDone([], 1), true);
+    assert.equal(channelStepDone([]), false);
   });
   it('the guide draws the step with a link here, and marks it done', () => {
     const state = modelStepState({ defaultModel: null, probe: null });
@@ -88,7 +88,7 @@ describe('CH-CONSOLE AC2: add, test, remove, and the guide step', () => {
     assert.deepEqual(step?.rows, ['channels_configured']);
   });
   it('the Profile screen links an admin to Channels when only the built in link exists', () => {
-    assert.match(renderToStaticMarkup(<ProfileView onOpenChannels={() => {}} />), /Channels screen|profile-channels-link|Linked channels/);
+    assert.match(renderToStaticMarkup(<ProfileView onOpenChannels={() => {}} />), /profile-channels-link[\s\S]*Channels screen/);
   });
 });
 
@@ -98,6 +98,12 @@ describe('CH-CONSOLE AC3: a non-admin is not offered the screen', () => {
     assert.equal(channelsOffered(false), false);
     const html = renderToStaticMarkup(<Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />);
     assert.doesNotMatch(html, />Channels</);
+    const asAdmin = renderToStaticMarkup(
+      <AuthContext.Provider value={{ user: { roles: ['admin'] } as never, activeRole: 'admin', setActiveRole: () => {}, isLoading: false, hasRole: () => true, actAs: null, setActAs: () => {} }}>
+        <Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />
+      </AuthContext.Provider>,
+    );
+    assert.match(asAdmin, />Channels</);
   });
   it('a refusal reads as admin only', () => {
     assert.equal(failureText({ status: 403 }), 'Only an admin can set up channels.');

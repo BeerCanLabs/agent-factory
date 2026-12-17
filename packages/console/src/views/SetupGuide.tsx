@@ -205,9 +205,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   const [channelDone, setChannelDone] = useState(false);
   useEffect(() => {
     // A failed read leaves the step not done: never a false "done".
-    void Promise.all([factoryApi.getReadiness().catch(() => null), factoryApi.listChannels().catch(() => null)]).then(([r, c]) =>
-      setChannelDone(channelStepDone(r?.rows, c ? c.length : null)),
-    );
+    void factoryApi.getReadiness().catch(() => null).then((r) => setChannelDone(channelStepDone(r?.rows)));
   }, []);
 
   const reload = useCallback(async () => {
