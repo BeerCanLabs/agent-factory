@@ -16,6 +16,11 @@ Approving comes only from owning the agent, or being named as an approver on a s
 - A person with an old fleet `approver` grant cannot decide approvals they do not own and are not named on. They keep read access and the existing content-submission privileges until an admin revokes the grant.
 - Content admission (`content.admit`) is unchanged: the legacy `approver` grant still holds it (as does `admin`), so an old grant can still admit content until an admin revokes it. Revoke the grant of anyone who should no longer admit; a person who needs to admit going forward should be given `admin`.
 
+## Stored group mappings to `approver`
+
+- A group mapping already stored with role `approver` maps to nothing any more: it is ignored when a person signs in, and it no longer validates if saved again. Remove it with `PUT /api/v1/setup/idp/group-mappings/:provider` (send the list without it).
+- A grant that such a mapping minted earlier (id `gm-<provider>-approver-<hash>`) is revoked automatically at that person's next sign-in, and the revoke is ledgered as `GROUP_MAPPING_ROLE_REVOKED` with reason `role_retired`. Until they sign in again it behaves like any legacy `approver` grant above, including `content.admit`.
+
 ## Before you upgrade
 
-List the grants to review: `GET /api/v1/grants` and filter on `role == "approver"`. For each person, decide whether they should own an agent, be named on a hold, or hold nothing, then revoke the grant.
+List the grants to review: `GET /api/v1/grants` and filter on `role == "approver"`. For each person, decide whether they should own an agent, be named on a hold, or hold nothing, then revoke the grant. Also list `GET /api/v1/setup/idp/group-mappings` and note any mapping to `approver`.

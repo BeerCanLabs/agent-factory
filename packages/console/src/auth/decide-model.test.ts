@@ -28,6 +28,14 @@ describe('X1203 decide model', () => {
     assert.equal(canDecideApproval(oldApprover, { kind: 'tool', agentId: 'a' }), false);
     assert.equal(canDecideApproval(oldApprover, { kind: 'decision', agentId: 'a', hold: { approvers: ['x'] } }), false);
   });
+  it('a change approval needs agents.roles.assign on that agent, not approvals.decide', () => {
+    const teamMember = { ...stranger, privileges: { fleet: [], agents: { a: ['approvals.decide'] } } };
+    const lead = { ...stranger, privileges: { fleet: [], agents: { a: ['agents.roles.assign'] } } };
+    assert.equal(canDecideApproval(teamMember, { kind: 'change', agentId: 'a' }), false);
+    assert.equal(canDecideApproval(lead, { kind: 'change', agentId: 'a' }), true);
+    assert.equal(canDecideApproval(lead, { kind: 'tool', agentId: 'a' }), false);
+    assert.equal(canDecideApproval(admin, { kind: 'change', agentId: 'a' }), true);
+  });
   it('the header line says what the person can decide and where the role came from', () => {
     assert.equal(decideSummary(admin), 'Admin: decides everything (direct grant)');
     assert.match(decideSummary(operator), /^Operator: runs agents, approves for a \(identity-provider group\)$/);

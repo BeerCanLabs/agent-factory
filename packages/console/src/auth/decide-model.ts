@@ -50,7 +50,9 @@ export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDe
     const me = w?.githubLogin?.toLowerCase();
     return Boolean(me && (a.hold?.approvers ?? []).some((x) => typeof x === 'string' && x.toLowerCase() === me));
   }
-  return Boolean(w?.privileges?.agents?.[a.agentId]?.includes('approvals.decide'));
+  // The server gates a change approval on agents.roles.assign (mayApproveChange), every other agent approval on approvals.decide.
+  const need = a.kind === 'change' ? 'agents.roles.assign' : 'approvals.decide';
+  return Boolean(w?.privileges?.agents?.[a.agentId]?.includes(need));
 }
 
 /** The line shown when the decide control is off: who can decide this approval. */

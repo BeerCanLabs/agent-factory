@@ -68,7 +68,10 @@ export function evaluateGroupMappings(mappings: readonly GroupMapping[], groups:
   return MAPPABLE_ROLES.filter((r) => roles.has(r));
 }
 
-const mappedGrantId = (provider: string, role: MappableRole, email: string) =>
+/** Roles a mapping used to grant that no longer exist as mapping targets. */
+const RETIRED_MAPPED_ROLES = ['approver'] as const;
+
+const mappedGrantId = (provider: string, role: MappableRole | (typeof RETIRED_MAPPED_ROLES)[number], email: string) =>
   `gm-${provider}-${role}-${createHash('sha256').update(email.toLowerCase()).digest('hex').slice(0, 24)}`;
 
 /**
@@ -90,6 +93,18 @@ export async function applyGroupRoles(
     const desired = new Set(evaluateGroupMappings(state.idpConfig.groupMappings(input.provider), input.groups));
     const principal = state.principals?.findByEmail(email);
     const held = principal ? grants.list({ subject: principal.id, scopeKind: 'fleet' }) : [];
+    // X1203: `approver` is no longer mappable, so a grant an old mapping minted is never kept by any group: revoke it here.
+    for (const legacy of RETIRED_MAPPED_ROLES) {
+      const stale = held.find((g) => g.id === mappedGrantId(input.provider, legacy, email) && g.state === 'active');
+      if (!stale) continue;
+      try {
+        await grants.revoke(stale.id, { by });
+        note('GROUP_MAPPING_ROLE_REVOKED', legacy as unknown as MappableRole, { reason: 'role_retired' });
+      } catch (err) {
+        if (!(err instanceof GrantStoreError)) throw err;
+        note('GROUP_MAPPING_REVOKE_REFUSED', legacy as unknown as MappableRole, { reason: err.code });
+      }
+    }
     for (const role of MAPPABLE_ROLES) {
       const id = mappedGrantId(input.provider, role, email);
       const mine = held.find((g) => g.id === id);
