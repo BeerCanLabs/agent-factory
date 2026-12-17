@@ -5,7 +5,7 @@ import { replyText, runFinished } from './skills/build-skill-model.js';
 export interface AskClient {
   converse: (id: string, content: string) => Promise<{ ok: boolean; runId?: string; turnId?: string; cause?: string }>;
   getRun: (runId: string) => Promise<{ state: string; result?: unknown; error?: string }>;
-  replies: (id: string, after: number) => Promise<{ replies: Array<{ content: string; runId: string; turnId?: string }>; cause?: string }>;
+  replies: (id: string, after: number) => Promise<{ replies: Array<{ seq?: number; content: string; runId: string; turnId?: string }>; cause?: string }>;
 }
 
 export type AskOutcome =
@@ -36,12 +36,15 @@ export async function askAgent(client: AskClient, agentId: string, question: str
   }
   if (!sent.ok || sent.cause) return { kind: 'not-set-up', text: NOT_SET_UP_LINE };
   const runId = sent.runId;
+  // Later polls only fetch replies newer than the newest one already seen.
+  let after = 0;
   for (let n = 0; n < (opts.polls ?? 30); n++) {
     try {
       const [run, spoken] = await Promise.all([
         runId ? client.getRun(runId) : Promise.resolve(undefined),
-        client.replies(agentId, 0).catch(() => ({ replies: [] as Array<{ content: string; runId: string; turnId?: string }> })),
+        client.replies(agentId, after).catch(() => ({ replies: [] as Array<{ seq?: number; content: string; runId: string; turnId?: string }> })),
       ]);
+      for (const r of spoken.replies) if (typeof r.seq === 'number' && r.seq > after) after = r.seq;
       const found = [run ? replyText(run.result) : '', ...spoken.replies.filter((r) => (runId ? r.runId === runId : sent.turnId !== undefined && r.turnId === sent.turnId)).map((r) => r.content)].map((t) => t.trim()).filter(Boolean);
       if (found.length) return { kind: 'reply', text: found[found.length - 1] };
       if (run && runFinished(run.state)) return { kind: 'no-reply', text: NO_REPLY_LINE };

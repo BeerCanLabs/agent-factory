@@ -61,7 +61,13 @@ export const TourPanel: React.FC<{
   // A step the admin looked at is replaced by its answer only until they move on.
   const indexRef = useRef(index);
   indexRef.current = index;
-  useEffect(() => setAnswer(undefined), [index]);
+  // Skip the mount run so a seeded initialAnswer survives; only a real step change clears it.
+  const shownIndex = useRef(index);
+  useEffect(() => {
+    if (shownIndex.current === index) return;
+    shownIndex.current = index;
+    setAnswer(undefined);
+  }, [index]);
   const base = done ? 'That is the tour. You can open it again from the Setup entry.' : step?.text ?? '';
   const line = answer ? answer.text : base;
 

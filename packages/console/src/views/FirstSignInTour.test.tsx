@@ -367,6 +367,21 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.match(h, /data-testid="tour-speech-visible">Add a model first\./);
   });
 
+  it('polls fetch only replies newer than the newest one seen', async () => {
+    const afters: number[] = [];
+    const client: AskClient = {
+      converse: async () => ({ ok: true, runId: 'r1' }),
+      getRun: async () => ({ state: 'RUNNING' }),
+      replies: async (_id, after) => {
+        afters.push(after);
+        return { replies: afters.length === 1 ? [{ seq: 7, content: 'older turn', runId: 'r0' }] : [{ seq: 8, content: 'Here you go.', runId: 'r1' }] };
+      },
+    };
+    const out = await askAgent(client, 'mgr', 'hi', { admitted: true, wait: async () => {} });
+    assert.deepEqual(out, { kind: 'reply', text: 'Here you go.' });
+    assert.deepEqual(afters, [0, 7]);
+  });
+
   it('AC4: not admitted or asleep, the avatar says it is not set up and offers the admit step; nothing throws', async () => {
     const never: AskClient = { converse: async () => { throw new Error('should not be called'); }, getRun: async () => ({ state: 'DONE' }), replies: async () => ({ replies: [] }) };
     const a = await askAgent(never, 'mgr', 'hi', { admitted: false });
