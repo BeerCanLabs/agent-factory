@@ -18,3 +18,17 @@ export function controlFetchError(factoryUrl: string, err: unknown): Error {
   }
   return new Error(`control plane host ${host} unreachable: ${base}${code ? ` (${code})` : ''}`);
 }
+
+/** fetch against the control plane; a network failure is thrown as the named error from controlFetchError. */
+export async function controlFetch(
+  factoryUrl: string,
+  url: string,
+  init: RequestInit,
+  fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+  try {
+    return await fetchImpl(url, init);
+  } catch (err) {
+    throw controlFetchError(factoryUrl, err);
+  }
+}

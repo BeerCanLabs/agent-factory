@@ -9,7 +9,7 @@ import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { installGracefulShutdown } from '../shutdown.js';
 import { createBuzzExchangeClient } from '../buzz-exchange.js';
 import { gcpBillingProjectFromEnv } from './gcp-billing.js';
-import { controlFetchError } from './control-fetch-error.js';
+import { controlFetch, controlFetchError } from './control-fetch-error.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -156,7 +156,7 @@ const control: ControlClient = {
   },
   async getRunModels(req: { runId: string; runToken: string }) {
     try {
-      const res = await fetch(`${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
+      const res = await controlFetch(FACTORY_URL, `${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${req.runToken}` },
         signal: AbortSignal.timeout(10_000),
@@ -173,7 +173,7 @@ const control: ControlClient = {
   },
   async setRunModels(req: { runId: string; runToken: string; currentModel?: string; primaryModel?: string; secondaryModel?: string }) {
     try {
-      const res = await fetch(`${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
+      const res = await controlFetch(FACTORY_URL, `${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
         method: 'PUT',
         headers: { Authorization: `Bearer ${req.runToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -196,7 +196,7 @@ const control: ControlClient = {
   async buzzDmTarget(req: { runId: string; runToken: string; to?: string }) {
     try {
       const qs = req.to ? `?to=${encodeURIComponent(req.to)}` : '';
-      const res = await fetch(`${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/buzz-dm-target${qs}`, {
+      const res = await controlFetch(FACTORY_URL, `${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/buzz-dm-target${qs}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${req.runToken}` },
         signal: AbortSignal.timeout(10_000),

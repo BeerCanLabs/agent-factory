@@ -145,3 +145,13 @@ run "existing_placement_baseline" {
     error_message = "placement existing: no edge zone association"
   }
 }
+
+# Any other placement (no existing VPC): no edge zone association.
+run "default_no_edge_association" {
+  command = plan
+
+  assert {
+    condition     = length(aws_route53_zone_association.edge) == 0
+    error_message = "default placement: no edge zone association"
+  }
+}
