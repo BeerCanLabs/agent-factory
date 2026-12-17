@@ -21,7 +21,6 @@ export function usePermissions() {
     canReset: hasRole('operator'),
     canDispatchPrompt: hasRole('operator'),
     canSwitchModel: hasRole('operator'),
-    canApproveTool: hasRole('approver'),
     canDeploy: hasRole('admin'),
     canSetBudget: hasRole('admin'),
     canSetPolicy: hasRole('admin'),
