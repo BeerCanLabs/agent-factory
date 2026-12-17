@@ -239,7 +239,7 @@ it('#520: a tool-call approval still says the run is paused and shows the argume
 it('#520: the signed-out Approvals view still shows the decision and keeps Approve off', () => {
   const markup = html(<ApprovalsView approvals={[decision()]} onRefresh={() => {}} />);
   assert.match(markup, /\$16\.63/);
-  assert.match(markup, /Deciding needs the approver role/);
+  assert.match(markup, /Only the people named on this hold can decide it: dsackr/);
   assert.equal(isDisabled(buttonLabeled(markup, 'Approve')), true);
 });
 

@@ -2,7 +2,7 @@ import React from 'react';
 import { useAuth } from './CloudflareAuth.js';
 
 interface RoleGuardProps {
-  required: 'viewer' | 'operator' | 'approver' | 'admin';
+  required: 'viewer' | 'operator' | 'admin';
   children: React.ReactNode;
   fallback?: React.ReactNode;
 }
