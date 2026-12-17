@@ -16,7 +16,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { recordModelProbe } from './model-probe-state.js';
-import { DEFAULT_FACTORY_MANAGER_BUDGET_USD, DEFAULT_SOUL, FACTORY_MANAGER_ID, PREVIOUS_SOUL } from './factory-manager-admit.js';
+import { DEFAULT_SOUL, FACTORY_MANAGER_ID, PREVIOUS_SOUL } from './factory-manager-admit.js';
 import { admissionFailure, buildAgentImage } from '@beercanlabs/factory-property-manager/aws/codebuild';
 
 const ADMIN = 'admin-admission-token';
@@ -361,7 +361,7 @@ async function fmCall(port: number, token: string | null = ADMIN) {
 const fmRows = (state: FactoryState) => state.ledger.query().filter((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED');
 const fmDisk = (f: FmFixture) => JSON.parse(readFileSync(join(f.dir, 'registry', `${FACTORY_MANAGER_ID}.json`), 'utf8'));
 
-describe('E5-S9 (#1168): one action admits the Factory Manager with a default budget', { concurrency: false }, () => {
+describe('E5-S9 (#1168): one action admits the Factory Manager and sets no budget (X1207)', { concurrency: false }, () => {
   let f: FmFixture;
   let state: FactoryState;
   const call = (token: string | null = ADMIN) => fmCall(f.port, token);
@@ -403,18 +403,20 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
     assert.equal(ledgered().length, 0);
   });
 
-  it('a: with a healthy model route an admin admits the Factory Manager with the default budget, and it is ledgered', async () => {
+  it('a: with a healthy model route an admin admits the Factory Manager, no budget is set and it is never held for budget (X1207), and it is ledgered', async () => {
     recordModelProbe(state.policies, FM_MODEL, { ok: true, code: 200 });
     const res = await call();
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.agentId, FACTORY_MANAGER_ID);
     assert.equal(res.body.admitted, true);
     assert.equal(res.body.alreadyAdmitted, false);
-    assert.deepEqual(res.body.budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
+    assert.deepEqual(res.body.budgetUsd, {});
+    assert.equal(res.body.budgetApplies, false);
     const agent = state.agents.get(FACTORY_MANAGER_ID)!;
     assert.equal(agent.state, 'PENDING_DEPLOY');
     assert.equal(fmDisk(f).state, 'PENDING_DEPLOY');
-    assert.deepEqual(state.policies.get(FACTORY_MANAGER_ID).budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
+    assert.equal(state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID).budgetUsd : undefined, undefined, 'no budget is set');
+    assert.notEqual(state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_BUDGET');
     assert.equal(ledgered().length, 1);
     assert.equal(ledgered()[0].actor, 'token:admin');
   });
@@ -425,17 +427,10 @@ describe('E5-S9 (#1168): one action admits the Factory Manager with a default bu
     assert.equal(res.status, 200);
     assert.equal(res.body.alreadyAdmitted, true);
     assert.equal(res.body.admitted, true);
-    assert.deepEqual(res.body.budgetUsd, DEFAULT_FACTORY_MANAGER_BUDGET_USD);
+    assert.deepEqual(res.body.budgetUsd, {});
     assert.equal([...state.agents.keys()].filter((k) => k === FACTORY_MANAGER_ID).length, 1);
     assert.equal(JSON.stringify(state.policies.get(FACTORY_MANAGER_ID)), before);
     assert.equal(ledgered().length, 1);
-  });
-
-  it('an admin-tuned budget survives a repeat call', async () => {
-    state.policies.set(FACTORY_MANAGER_ID, { ...state.policies.get(FACTORY_MANAGER_ID), budgetUsd: { perDay: 9 } });
-    const res = await call();
-    assert.equal(res.status, 200);
-    assert.deepEqual(res.body.budgetUsd, { perDay: 9 });
   });
 });
 
@@ -469,72 +464,19 @@ describe('E5-S9 (#1168): a retry after a partial failure heals the admission wit
     assert.equal(fmRows(f.state).length, 1, 'no second ledger row');
   });
 
-  it('a held Factory Manager with a blocked run gets its budget and the run is released; a repeat writes no second row', async () => {
+  it('a legacy Factory Manager held for budget is released with no budget set; a repeat writes no second row', async () => {
     const g = await fmFixture();
     try {
       recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
       g.state.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, name: 'Factory Manager', role: 'Factory Manager', state: 'PENDING_BUDGET', provider: 'cloud', artifact: 'registry.example.com/factory-agent-runtime:test', requires: [], ungated: [], gated: [], triggers: [], dir: '/x', memoryPrefix: FACTORY_MANAGER_ID, createdFrom: 'configuration' } as never);
-      const run = g.state.runs.create({ agentId: FACTORY_MANAGER_ID, state: 'BLOCKED_BUDGET_EXCEEDED', actor: 'test', trigger: 'manual' } as never);
-      const hooks: string[] = [];
-      g.state.onBudgetChanged = (id) => { hooks.push(id); };
       const first = await fmCall(g.port);
       assert.equal(first.status, 200, JSON.stringify(first.body));
-      assert.notEqual(g.state.runs.get(run.runId)!.state, 'BLOCKED_BUDGET_EXCEEDED', 'the blocked run was released');
-      assert.ok(hooks.includes(FACTORY_MANAGER_ID), 'the budget-changed hook fired');
       assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
+      assert.equal(g.state.policies.has(FACTORY_MANAGER_ID) ? g.state.policies.get(FACTORY_MANAGER_ID).budgetUsd : undefined, undefined);
       assert.equal(fmRows(g.state).length, 1);
       const repeat = await fmCall(g.port);
-      assert.equal(repeat.status, 200);
       assert.equal(repeat.body.alreadyAdmitted, true);
       assert.equal(fmRows(g.state).length, 1, 'a repeat writes no second row');
-    } finally {
-      g.cp.close();
-      rmSync(g.dir, { recursive: true, force: true });
-    }
-  });
-
-  it('a row written on heal hashes the budget in force, not the default', async () => {
-    const g = await fmFixture();
-    try {
-      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
-      g.state.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, name: 'Factory Manager', role: 'Factory Manager', state: 'PENDING_BUDGET', provider: 'cloud', artifact: 'registry.example.com/factory-agent-runtime:test', requires: [], ungated: [], gated: [], triggers: [], dir: '/x', memoryPrefix: FACTORY_MANAGER_ID, createdFrom: 'configuration' } as never);
-      g.state.policies.set(FACTORY_MANAGER_ID, { routes: ['models'], budgetUsd: { perDay: 9 } } as never);
-      const res = await fmCall(g.port);
-      assert.equal(res.status, 200, JSON.stringify(res.body));
-      const rows = fmRows(g.state);
-      assert.equal(rows.length, 1);
-      assert.equal(rows[0].payloadSha256, payloadHash({ budgetUsd: { perDay: 9 } }));
-    } finally {
-      g.cp.close();
-      rmSync(g.dir, { recursive: true, force: true });
-    }
-  });
-
-  it('the ledger append fails after the budget is set: the retry writes the missing row once and moves the agent on', async () => {
-    const g = await fmFixture();
-    try {
-      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
-      const ledger = g.state.ledger;
-      const realAppend = ledger.append.bind(ledger);
-      (ledger as unknown as { append: unknown }).append = (e: { action?: string }) => {
-        if (e.action === 'FACTORY_MANAGER_ADMITTED') throw new Error('ledger down');
-        return realAppend(e as never);
-      };
-      const first = await fmCall(g.port);
-      (ledger as unknown as { append: unknown }).append = realAppend;
-      assert.ok(first.status >= 400, `the failing call is an error, got ${first.status}`);
-      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_BUDGET', 'still held, with the budget set');
-      assert.ok(g.state.policies.get(FACTORY_MANAGER_ID).budgetUsd);
-      assert.equal(fmRows(g.state).length, 0);
-
-      const retry = await fmCall(g.port);
-      assert.equal(retry.status, 200, JSON.stringify(retry.body));
-      assert.equal(retry.body.alreadyAdmitted, true);
-      assert.equal(fmRows(g.state).length, 1, 'the missing row is written');
-      assert.equal(g.state.agents.get(FACTORY_MANAGER_ID)!.state, 'PENDING_DEPLOY');
-      assert.equal(fmDisk(g).state, 'PENDING_DEPLOY');
-      await fmCall(g.port);
-      assert.equal(fmRows(g.state).length, 1, 'a further call never writes a second row');
     } finally {
       g.cp.close();
       rmSync(g.dir, { recursive: true, force: true });
@@ -691,5 +633,25 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
       assert.equal(soulOf(g.state), undefined);
       assert.equal(g.state.configs!.current(FACTORY_MANAGER_ID)!.version, v);
     });
+  });
+});
+
+describe('X1207 (#1207): a house-staff agent is never held for budget when it is created', { concurrency: false }, () => {
+  it('house staff go to PENDING_DEPLOY with no budget; any other agent is still held', async () => {
+    const f = await fmFixture();
+    try {
+      for (const [id, expected] of [['skill-builder', 'PENDING_DEPLOY'], ['plain-agent', 'PENDING_BUDGET']] as const) {
+        const res = await fetch(`http://127.0.0.1:${f.port}/api/v1/agents`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
+          body: JSON.stringify({ id, name: id, role: id, soul: 'Do the job.', memory: { archetype: 'purpose-built' } }),
+        });
+        assert.ok(res.status < 300, await res.text());
+        assert.equal(f.state.agents.get(id)!.state, expected, id);
+      }
+    } finally {
+      f.cp.close();
+      rmSync(f.dir, { recursive: true, force: true });
+    }
   });
 });

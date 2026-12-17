@@ -61,6 +61,10 @@ export interface AgentRecord {
   /** A test fixture the factory runs on itself (deploy check, compose proof); lists hide it unless asked. */
   fixture?: boolean;
   budgetExempt?: boolean;
+  /** X1207: house staff do only their own job (a fixed privilege set) and carry no budget. */
+  houseStaff?: boolean;
+  houseStaffPrivileges?: string[];
+  houseStaffNote?: string;
   model: string;
   /** Models the agent's repo was built for, preferred first (M2). A request, not a grant. */
   requestedModels?: string[];

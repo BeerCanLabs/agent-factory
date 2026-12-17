@@ -10,6 +10,7 @@
  * until an admin grants it (E7), its roles may name only skills it has adopted, and it is owned by whoever created it.
  * Existing agents are untouched. The factory refuses to register a new agent id the old way (`registrationRefusal`).
  */
+import { isHouseStaff } from './house-staff.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { SEMVER, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
@@ -857,7 +858,7 @@ export async function createFromConfiguration(
     ...(ownership.recordKind ? { kind: ownership.recordKind } : {}),
     ...(ownership.effectiveKind === 'team' && ownership.accountableLead ? { accountableLead: ownership.accountableLead } : {}),
     // E7: no budget and no policy until an admin sets them; the global default is not copied to an agent that asked for nothing.
-    state: 'PENDING_BUDGET',
+    state: isHouseStaff(id) ? 'PENDING_DEPLOY' : 'PENDING_BUDGET', // X1207: house staff are never held for budget
     provider: 'cloud',
     artifact: pin.image,
     requires: [],
