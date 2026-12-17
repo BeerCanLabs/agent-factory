@@ -66,6 +66,29 @@ class HandoffTool(Base):
         self.assertIn(HANDBACK_TOOL_NAME, [t["function"]["name"] for t in self._names(PA, HELD_TURN)])
         self.assertNotIn(HANDBACK_TOOL_NAME, [t["function"]["name"] for t in self._names(PA, OWNER_TURN)])
 
+    def test_the_target_model_sees_the_summary_and_page_context(self):
+        seen = {}
+
+        def model(messages, tools):
+            seen["system"] = messages[0]["content"]
+            return {"role": "assistant", "content": "ok"}
+
+        turn = {**OWNER_TURN, "handoff": {"from": "front", "summary": "Wants a billing-report agent", "pageContext": {"url": "https://example.test/agents"}}}
+        self.wake(PA, [turn], model)
+        self.assertIn("Wants a billing-report agent", seen["system"])
+        self.assertIn("https://example.test/agents", seen["system"])
+        self.assertIn("front", seen["system"])
+
+    def test_no_handoff_note_on_an_ordinary_turn(self):
+        seen = {}
+
+        def model(messages, tools):
+            seen["system"] = messages[0]["content"]
+            return {"role": "assistant", "content": "ok"}
+
+        self.wake(PA, [OWNER_TURN], model)
+        self.assertNotIn("handed to you by another agent", seen["system"])
+
     def test_when_the_target_finishes_handback_returns_the_conversation(self):
         from test_runtime import FakeFactory
         from runtime import loop

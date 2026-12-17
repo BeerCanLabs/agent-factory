@@ -23,7 +23,7 @@ from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_
 from runtime.privacy import PRIVACY_TOOL_NAMES, is_owner_caller, privacy_tools
 from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases, pending_note, relay_tools
 from runtime.skills import DATA_CATEGORIES, Tool, load_skills, log_tool_error, protected_group_refusal, run_tool, tool_offered_in_group
-from runtime.handoff import HANDBACK_TOOL_NAME, handoff_agents_of, handoff_tools, handed_to_us
+from runtime.handoff import HANDBACK_TOOL_NAME, handoff_agents_of, handoff_note, handoff_tools, handed_to_us
 from runtime.wake import wake_agents_of, wake_tools
 from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
@@ -834,6 +834,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         system += f"\n\n{background.GUIDANCE}"
     elif isinstance(payload.get("backgroundTask"), dict):
         system += f"\n\n{background.TASK_GUIDANCE}"
+    if handed_to_us(payload):
+        system += f"\n\n{handoff_note(payload)}"
     messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
     rounds_used = 0
     if frame is not None:
