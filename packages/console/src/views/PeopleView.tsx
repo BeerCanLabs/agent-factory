@@ -4,7 +4,7 @@ import type { AgentRecord } from '../api/types.js';
 import { factoryApi, type AccountSession, type GrantView, type PrincipalView, type RefreshFamily } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { validActAs } from '../auth/access-gate.js';
-import { AGENT_ROLES, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants } from './people-model.js';
+import { AGENT_ROLES, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants, pickerPrincipals, retireConfirmCopy, retireErrorMessage, visibleAccess, visiblePrincipals } from './people-model.js';
 import { sessionLifetimeCopy } from './keys-model.js';
 
 /** Admin list/revoke of one person's sessions and refresh families (D-4, #436). */
@@ -73,6 +73,22 @@ export function validNewPerson(name: string, email: string): boolean {
   return n.length > 0 && n.length <= 256 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
 
+/** #1196: the badge on a retired person, saying who retired them and when. */
+export function RetiredBadge({ at, by }: { at: string; by: string }) {
+  return <span className="ml-1 px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200">Retired by {by} on {new Date(at).toLocaleDateString()}</span>;
+}
+
+/** #1196: the confirm card before a retire. It says what is revoked and that the action is recorded. */
+export function RetireConfirmCard({ name, id, onConfirm, onCancel }: { name: string; id: string; onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <div role="alertdialog" aria-label={`Retire ${name}`} className="mt-1 border border-red-300 dark:border-red-800 rounded p-2 space-y-1">
+      <p>{retireConfirmCopy(name, id)}</p>
+      <button className={`${btn} text-red-700 dark:text-red-400`} onClick={onConfirm}>Retire person</button>{' '}
+      <button className={btn} onClick={onCancel}>Cancel</button>
+    </div>
+  );
+}
+
 /** S9: principals (1..N emails), domain grants and role grants; Act-As. Shown only to holders of `grants.manage`. */
 export const PeopleView: React.FC = () => {
   const { setActAs } = useAuth();
@@ -84,12 +100,14 @@ export const PeopleView: React.FC = () => {
   const [q, setQ] = useState('');
   const [email, setEmail] = useState<Record<string, string>>({});
   const [person, setPerson] = useState({ name: '', email: '' });
+  const [showRetired, setShowRetired] = useState(false);
+  const [retiring, setRetiring] = useState<string | null>(null);
   const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
 
   const load = async () => {
     setError('');
     try {
-      const [p, g, a] = await Promise.all([factoryApi.listPrincipals(), factoryApi.listGrants(), factoryApi.listAgents().catch(() => [])]);
+      const [p, g, a] = await Promise.all([factoryApi.listPrincipals({ includeRetired: true }), factoryApi.listGrants(), factoryApi.listAgents().catch(() => [])]);
       setPrincipals(p.principals);
       setGrants(g.grants);
       setAgents(a.map((x) => ({ ...x, name: x.name || x.id })));
@@ -106,8 +124,21 @@ export const PeopleView: React.FC = () => {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+  /** #1196: retire and restore show the server's reason in plain words (last admin, email taken). */
+  const actPlain = async (f: () => Promise<unknown>) => {
+    try {
+      await f();
+      setRetiring(null);
+      await load();
+    } catch (e) {
+      setRetiring(null);
+      setError(retireErrorMessage(e));
+    }
+  };
   const agentNames = Object.fromEntries(agents.map((a) => [a.id, a.name]));
-  const access = filterAccess(groupGrants(principals, grants, agentNames), q);
+  const access = visibleAccess(filterAccess(groupGrants(principals, grants, agentNames), q), showRetired);
+  const listed = visiblePrincipals(principals, showRetired);
+  const retiredCount = principals.filter((p) => p.retiredAt).length;
   const toCreate = grantsToCreate(form.subject, form.role, form.scope, form.agents);
   const revokeAll = (id: string, name: string) => {
     if (!window.confirm(`Revoke ALL access for ${name} (${id})?\n\nRemoves every grant and group membership and ends their sign-in sessions and CLI logins. Their API keys stay but have no power without grants.`)) return;
@@ -142,8 +173,9 @@ export const PeopleView: React.FC = () => {
           <input className={input} type="email" placeholder="email@example.com" aria-label="Email" value={person.email} onChange={(e) => setPerson({ ...person, email: e.target.value })} />
           <button type="submit" className={btn} disabled={!validNewPerson(person.name, person.email)}>Add person</button>
         </form>
+        <label className="flex items-center gap-1 mb-2"><input type="checkbox" checked={showRetired} onChange={(e) => setShowRetired(e.target.checked)} />Show retired{retiredCount > 0 ? ` (${retiredCount})` : ''}</label>
         <table className="w-full"><tbody>
-          {principals.map((p) => (
+          {listed.map((p) => (
             <tr key={p.id} className="border-t border-slate-100 dark:border-slate-800">
               <td className="py-1">
                 {rename?.id === p.id ? (
@@ -156,15 +188,19 @@ export const PeopleView: React.FC = () => {
                   <>
                     <span className="font-medium">{p.displayName || p.id}</span>{' '}
                     <span className="font-mono text-slate-500">{p.id}</span>{' '}
-                    <button className={btn} onClick={() => setRename({ id: p.id, name: p.displayName ?? '' })}>Edit</button>
+                    {p.retiredAt ? <RetiredBadge at={p.retiredAt} by={p.retiredBy ?? 'unknown'} /> : <button className={btn} onClick={() => setRename({ id: p.id, name: p.displayName ?? '' })}>Edit</button>}
+                    {retiring === p.id && <RetireConfirmCard name={p.displayName || p.id} id={p.id} onConfirm={() => void actPlain(() => factoryApi.retirePrincipal(p.id))} onCancel={() => setRetiring(null)} />}
                   </>
                 )}
               </td>
               <td>{(p.emails ?? []).join(', ')}</td>
               <td className="text-right space-x-1">
+                {p.retiredAt ? <button className={btn} onClick={() => void actPlain(() => factoryApi.restorePrincipal(p.id))}>Restore</button> : <>
                 <input className={input} placeholder="add email" value={email[p.id] ?? ''} onChange={(e) => setEmail({ ...email, [p.id]: e.target.value })} />
                 <button className={btn} disabled={!email[p.id]} onClick={() => act(() => factoryApi.addPrincipalEmail(p.id, email[p.id]))}>Add</button>
                 {validActAs(p.id) && <button className={btn} onClick={() => setActAs(p.id)}>Act as</button>}
+                {p.id.startsWith('user:') && <button className={`${btn} text-red-700 dark:text-red-400`} onClick={() => setRetiring(p.id)}>Retire person</button>}
+                </>}
               </td>
             </tr>
           ))}
@@ -186,7 +222,7 @@ export const PeopleView: React.FC = () => {
         >
           <select className={input} aria-label="Person" value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })}>
             <option value="">Person…</option>
-            {principals.map((p) => <option key={p.id} value={p.id}>{p.displayName || p.id} ({p.id})</option>)}
+            {pickerPrincipals(principals).map((p) => <option key={p.id} value={p.id}>{p.displayName || p.id} ({p.id})</option>)}
           </select>
           <select className={input} aria-label="Scope" value={form.scope} onChange={(e) => { const scope = e.target.value as 'fleet' | 'agents'; setForm({ ...form, scope, role: scope === 'fleet' ? 'viewer' : 'member' }); }}>
             <option value="fleet">Fleet</option>
@@ -207,10 +243,10 @@ export const PeopleView: React.FC = () => {
           {access.map((p) => (
             <div key={p.subject} className="border-t border-slate-100 dark:border-slate-800 pt-2">
               <div className="flex items-center justify-between">
-                <div><span className="font-medium">{p.name}</span> <span className="font-mono text-slate-500">{p.subject}</span> <span className={p.noRole ? 'text-amber-700 dark:text-amber-400' : 'text-slate-500'}>{p.roleLabel}</span>{p.noRole && <button className={`${btn} ml-2`} onClick={() => setForm({ ...form, subject: p.subject, scope: 'fleet', role: 'viewer' })}>Grant a role</button>}</div>
-                {p.subject.startsWith('user:') && <button className={`${btn} text-red-700 dark:text-red-400`} onClick={() => revokeAll(p.subject, p.name)}>Revoke all access</button>}
+                <div><span className="font-medium">{p.name}</span> <span className="font-mono text-slate-500">{p.subject}</span>{p.retired && <RetiredBadge at={p.retired.at} by={p.retired.by} />} <span className={p.noRole ? 'text-amber-700 dark:text-amber-400' : 'text-slate-500'}>{p.roleLabel}</span>{p.noRole && !p.retired && <button className={`${btn} ml-2`} onClick={() => setForm({ ...form, subject: p.subject, scope: 'fleet', role: 'viewer' })}>Grant a role</button>}</div>
+                {p.subject.startsWith('user:') && !p.retired && <button className={`${btn} text-red-700 dark:text-red-400`} onClick={() => revokeAll(p.subject, p.name)}>Revoke all access</button>}
               </div>
-              {p.subject.startsWith('user:') && <PersonSessions owner={p.subject} />}
+              {p.subject.startsWith('user:') && !p.retired && <PersonSessions owner={p.subject} />}
               {p.fleet.length > 0 && (
                 <div className="mt-1">Fleet: {p.fleet.map((f) => (
                   <span key={f.grantId} className="inline-flex items-center mr-2">{f.role}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${f.role}`} onClick={() => act(() => factoryApi.revokeGrant(f.grantId))}>×</button></span>
