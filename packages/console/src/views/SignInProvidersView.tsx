@@ -16,7 +16,9 @@ export const GroupMappingsPanel: React.FC<{
   busy?: boolean;
   error?: string;
   onSave?: (mappings: GroupMapping[]) => void;
-}> = ({ provider, claim, mappings, canEdit, busy, error, onSave }) => {
+  /** Set when the mappings could not be loaded: nothing is shown or editable, so a save cannot overwrite them. */
+  loadError?: string;
+}> = ({ provider, claim, mappings, canEdit, busy, error, onSave, loadError }) => {
   const [group, setGroup] = useState('');
   const [role, setRole] = useState<GroupMapping['role']>('viewer');
   const [localError, setLocalError] = useState('');
@@ -28,6 +30,13 @@ export const GroupMappingsPanel: React.FC<{
     onSave?.(next.mappings);
   };
   const shown = localError || error;
+  if (loadError) {
+    return (
+      <div className="rounded border border-rose-300 dark:border-rose-800 p-3 max-w-xl text-rose-700 dark:text-rose-400" data-testid={`group-mappings-${provider}`}>
+        Group mappings could not be loaded, so they cannot be edited now: {loadError}
+      </div>
+    );
+  }
   return (
     <div className="rounded border border-slate-200 dark:border-slate-800 p-3 space-y-2 max-w-xl" data-testid={`group-mappings-${provider}`}>
       <h3 className="font-semibold">{PROVIDER_LABELS[provider as IdpProviderView['id']] ?? provider}: groups to roles</h3>
@@ -72,6 +81,7 @@ export const SignInProvidersView: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [maps, setMaps] = useState<IdpGroupMappings>({ claim: 'groups', roles: [], mappings: [] });
   const [mapError, setMapError] = useState('');
+  const [mapLoadError, setMapLoadError] = useState('');
   const { hasRole } = useAuth();
   const isAdmin = hasRole('admin');
   const loginBase = test.callbackBase ?? '';
@@ -81,12 +91,19 @@ export const SignInProvidersView: React.FC = () => {
       const [cfg, t] = await Promise.all([factoryApi.getIdpConfig(), factoryApi.getIdpTest()]);
       setProviders(cfg.providers ?? []);
       setTest(t);
-      if (isAdmin) setMaps(await factoryApi.getGroupMappings().catch(() => ({ claim: 'groups', roles: [], mappings: [] })));
+      if (isAdmin) {
+        try {
+          setMaps(await factoryApi.getGroupMappings());
+          setMapLoadError('');
+        } catch (e) {
+          setMapLoadError(e instanceof Error ? e.message : String(e));
+        }
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
-  useEffect(() => void load(), []);
+  useEffect(() => void load(), [isAdmin]);
 
   const run = async (f: () => Promise<unknown>) => {
     setError('');
@@ -181,7 +198,7 @@ export const SignInProvidersView: React.FC = () => {
       )}
 
       {providers.map((p) => (
-        <GroupMappingsPanel key={p.id} provider={p.id} claim={maps.claim} canEdit={isAdmin} busy={busy} error={mapError}
+        <GroupMappingsPanel key={p.id} provider={p.id} claim={maps.claim} canEdit={isAdmin} busy={busy} error={mapError} loadError={isAdmin ? mapLoadError : ''}
           mappings={maps.mappings.filter((m) => m.provider === p.id).map(({ group, role }) => ({ group, role }))} onSave={(m) => void saveFor(p.id)(m)} />
       ))}
 

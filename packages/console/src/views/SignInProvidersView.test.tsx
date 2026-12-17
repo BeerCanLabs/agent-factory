@@ -24,3 +24,11 @@ it('shows the save error', () => {
   const html = renderToStaticMarkup(<GroupMappingsPanel provider="oidc" claim="groups" mappings={[]} canEdit error="403: forbidden" />);
   assert.match(html, /403: forbidden/);
 });
+
+it('shows no editor and no empty list when the mappings failed to load', () => {
+  const html = renderToStaticMarkup(<GroupMappingsPanel provider="oidc" claim="groups" mappings={[]} canEdit loadError="503: unavailable" />);
+  assert.match(html, /could not be loaded/);
+  assert.match(html, /503: unavailable/);
+  assert.doesNotMatch(html, /No group is mapped/);
+  assert.doesNotMatch(html, /Add and save/);
+});
