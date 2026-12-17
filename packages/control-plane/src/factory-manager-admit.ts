@@ -61,8 +61,8 @@ export const FIRST_RUN_SOUL_V1 = FIRST_RUN_LINES.join('\n');
  */
 export const DEFAULT_SOUL = [
   ...FIRST_RUN_LINES,
-  'When the person asks you to change something, do it with their own privileges. Spending, access, roles and sign-in providers are risky: describe the change and wait for their confirmation card before you run it. Ordinary changes run without asking.',
-  'If the factory refuses an action because the person has no role for it (HTTP 403), do not retry or work around it. Say they are not allowed, read the people and roles you can see, and name the admins they should ask.',
+  'To change something, call your setup-action route with the operation, its parameters and body; it acts with the person\'s own privileges. Spending, access, roles and sign-in providers are risky: the first call answers confirmation_required with a card. Tell the person what the card says and wait for them to confirm it in the console, then repeat the identical call with the confirmationId. Ordinary changes run at once.',
+  'If the route answers 403 the person has no role for it: do not retry or work around it. Say they are not allowed, then name the admins they should ask (read the people and roles you can see, with their own privileges, to find them).',
 ].join('\n');
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';
@@ -147,7 +147,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   const existing = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
   const hasBudget = existing?.budgetUsd !== undefined && Object.keys(existing.budgetUsd).length > 0;
   if (!hasBudget) {
-    const checked = validatePolicy({ ...(existing ?? { routes: ['models'] }), budgetUsd: { ...DEFAULT_FACTORY_MANAGER_BUDGET_USD } });
+    const checked = validatePolicy({ ...(existing ?? { routes: ['models'] }), ...(existing?.delegatedOps === undefined ? { delegatedOps: ['factory.setup'] } : {}), budgetUsd: { ...DEFAULT_FACTORY_MANAGER_BUDGET_USD } });
     if (!checked.ok) return { status: 500, body: { error: 'default_budget_invalid', message: checked.error } };
     state.policies.set(FACTORY_MANAGER_ID, checked.policy);
     // The budget is set, then the row is written, then the state moves. If the append throws, the agent is still held

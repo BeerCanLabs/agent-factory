@@ -1,0 +1,91 @@
+/**
+ * E7-S10 (#1221): first-run actions for an agent delegated `factory.setup`.
+ *
+ * POST /api/v1/runs/:id/setup-action { op: <route operationId>, params?: {path/query values}, body?: {...}, confirmationId? }.
+ * The agent acts for the verified person it is talking to, with that person's privileges. A risky action (the admin-edited
+ * `riskyOps`, `riskyOpsFor`) answers 202 `confirmation_required` with a card first and runs only after the person confirms;
+ * an ordinary action runs at once. A person without the role gets the route's own 403, passed back unchanged.
+ */
+import type http from 'node:http';
+import { authorize } from '@beercanlabs/factory-bouncer';
+import { payloadHash } from '@beercanlabs/factory-ledger';
+import type { Run } from '@beercanlabs/factory-property-manager';
+import { json, readJson, type FactoryState } from './app.js';
+import { delegatedOpsOf } from './agent-creation.js';
+import { resolveHumanCaller } from './agent-builder.js';
+import { confirmationGate } from './delegated-actions.js';
+import { createInProcessRequest, dispatchInProcess } from './mcp.js';
+import { CONTROL_PLANE_ROUTES } from './route-registry.js';
+
+/** The operations this route will run: the first-run path, by route operationId. Nothing else is reachable through it. */
+export const SETUP_ACTION_OPS: readonly string[] = [
+  'admit_catalog_model',
+  'set_default_model',
+  'probe_model',
+  'set_spend_budgets',
+  'allocate_agent_budget',
+  'allocate_submission_budget',
+  'set_registry_agent_budget',
+  'assign_agent_role',
+  'create_principal',
+  'create_grant',
+  'set_idp_config',
+  'set_idp_group_mappings',
+  'admit_factory_manager',
+];
+
+type Route = { operationId?: string; method: string; pattern: string; privilege?: string };
+
+export async function handleSetupAction(state: FactoryState, run: Run, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  if (!delegatedOpsOf(state, run.agentId).includes('factory.setup')) {
+    json(res, 403, { error: 'forbidden', message: 'route is restricted to agents delegated factory.setup' });
+    return;
+  }
+  const caller = resolveHumanCaller(state, run);
+  if (!caller) {
+    json(res, 403, { error: 'caller_required', message: 'first-run actions need a verified human caller' });
+    return;
+  }
+  const input = ((await readJson(req)) ?? {}) as Record<string, unknown>;
+  const op = typeof input.op === 'string' ? input.op.trim() : '';
+  const route = SETUP_ACTION_OPS.includes(op) ? (CONTROL_PLANE_ROUTES as readonly Route[]).find((r) => r.operationId === op) : undefined;
+  if (!route) {
+    json(res, 400, { error: 'unknown_op', message: `op must be one of: ${SETUP_ACTION_OPS.join(', ')}` });
+    return;
+  }
+  // The person's own privileges decide, before any card is drawn: no role, no card, just the refusal to relay.
+  if (route.privilege && !authorize({ principal: caller, privilege: route.privilege as never }).allowed) {
+    json(res, 403, { error: 'forbidden', reason: `${route.privilege} required`, message: 'the person has no role for this; do not retry. Name the admins they should ask.' });
+    return;
+  }
+  const params = input.params && typeof input.params === 'object' ? (input.params as Record<string, unknown>) : {};
+  const body = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? (input.body as Record<string, unknown>) : undefined;
+  // The gate hashes the whole call, so the confirmed call must repeat op, params and body identically.
+  const gateBody: Record<string, unknown> = { op, params, ...(body ? { body } : {}), ...(typeof input.confirmationId === 'string' ? { confirmationId: input.confirmationId } : {}) };
+  if (!confirmationGate(state, run, 'factory.setup', op, gateBody, caller, res)) return;
+
+  let url = route.pattern;
+  for (const m of route.pattern.match(/:[a-zA-Z0-9_]+/g) ?? []) {
+    const v = params[m.slice(1)];
+    if (typeof v !== 'string' || !v || /[/\\]|\.\./.test(v)) {
+      json(res, 400, { error: 'missing_path_parameter', message: `params.${m.slice(1)} is required` });
+      return;
+    }
+    url = url.replace(m, encodeURIComponent(v));
+  }
+  const inReq = createInProcessRequest({ method: route.method, url, body: body ? JSON.stringify(body) : route.method === 'GET' ? undefined : '{}' });
+  const out = await dispatchInProcess(state, inReq, caller, 'setup-action');
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: run.agentId,
+    type: 'action',
+    action: 'SETUP_ACTION_RUN',
+    actor: `agent:${run.agentId}`,
+    onBehalfOf: caller.actor,
+    requestId: run.runId,
+    payloadSha256: payloadHash({ op, status: out.statusCode }),
+  });
+  let parsed: unknown = out.body;
+  try { parsed = JSON.parse(out.body); } catch { /* keep the text */ }
+  json(res, out.statusCode, parsed as Record<string, unknown>);
+}

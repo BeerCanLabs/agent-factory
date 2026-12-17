@@ -115,8 +115,8 @@ function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length > 0);
 }
 
-/** #962: the operation sets an agent can be delegated: `agents.build` (POST /runs/:id/builder), `skills.build` (/skill-builder). */
-export const DELEGATED_OP_SETS = ['agents.build', 'skills.build'] as const;
+/** #962: the operation sets an agent can be delegated: `agents.build` (POST /runs/:id/builder), `skills.build` (/skill-builder), `factory.setup` (/setup-action: the first-run actions, E7-S10). */
+export const DELEGATED_OP_SETS = ['agents.build', 'skills.build', 'factory.setup'] as const;
 export type DelegatedOpSet = (typeof DELEGATED_OP_SETS)[number];
 
 /**

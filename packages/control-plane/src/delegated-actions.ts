@@ -22,6 +22,7 @@ import type { Principal } from '@beercanlabs/factory-auth';
 import { DEFAULT_RISKY_OPS, GLOBAL_POLICY_ID, type DelegatedOpSet } from '@beercanlabs/factory-gatekeeper/policy';
 import type { Run } from '@beercanlabs/factory-property-manager';
 import { json, type FactoryState } from './app.js';
+import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 
 export const PENDING_TTL_MS = 30 * 60 * 1000;
 export const MAX_PENDING_PER_ACTOR = 20;
@@ -123,10 +124,11 @@ export function summarize(op: string, body: Record<string, unknown>): string {
   }
   if (op === 'attach_skill') return `Attach skill ${str(body.skillId) || '?'}@${str(body.version) || '?'} to agent ${str(body.agentId) || '?'}`;
   if (op === 'propose_system') return `Propose external system ${str(body.domain) || str(body.url) || str(body.name) || '?'} for admin approval`;
-  return `Run ${op}`;
+  const route = (CONTROL_PLANE_ROUTES as readonly { operationId?: string; summary?: string }[]).find((r) => r.operationId === op);
+  return route?.summary ? `${route.summary} (${op})` : `Run ${op}`;
 }
 
-const LEGACY_IDS: Record<DelegatedOpSet, string> = { 'agents.build': 'agent-builder', 'skills.build': 'skill-builder' };
+const LEGACY_IDS: Record<DelegatedOpSet, string | undefined> = { 'agents.build': 'agent-builder', 'skills.build': 'skill-builder', 'factory.setup': undefined };
 
 /** True when the agent holds the set through its own policy (not only as the legacy built-in id). */
 function policyGranted(state: FactoryState, agentId: string, set: DelegatedOpSet): boolean {
@@ -154,7 +156,9 @@ export function confirmationGate(
     json(res, 403, { error: 'forbidden', message: `this agent is not delegated ${set}` });
     return false;
   }
-  if (!riskyOpsFor(state, run.agentId).has(`${set}:${op}`)) {
+  const riskySet = riskyOpsFor(state, run.agentId);
+  // The first-run set is classified by the route's bare operationId (as the admin-edited list names it) or `factory.setup:<op>`.
+  if (!riskySet.has(`${set}:${op}`) && !(set === 'factory.setup' && riskySet.has(op))) {
     // An ordinary change runs at once; it is still ledgered as the agent on behalf of the person.
     state.ledger.append({
       timestamp: new Date().toISOString(),

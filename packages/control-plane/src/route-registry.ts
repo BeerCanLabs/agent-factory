@@ -642,7 +642,7 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   tools: jsonSchema.object({}, { description: 'Tool permission rules' }),
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
-  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
+  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
   env: jsonSchema.object({}, {
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
@@ -1121,7 +1121,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   tools: jsonSchema.object({}, { description: 'Tool permission rules' }),
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
-  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
+  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
   env: jsonSchema.object({}, {
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
@@ -4031,6 +4031,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: GenericObjectBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200, 201],
+  },
+  {
+    operationId: "run_setup_action",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/setup-action",
+    summary: "First-run action for the verified caller: risky ones wait for the person's confirmation card (run token)",
+    staff: "registrar",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: GenericObjectBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 201, 202],
   },
   {
     operationId: "run_stream_events",
