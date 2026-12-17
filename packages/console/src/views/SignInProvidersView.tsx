@@ -1,10 +1,61 @@
 import React, { useEffect, useState } from 'react';
-import { factoryApi, type IdpProviderView, type IdpTestState } from '../api/client.js';
-import { PROVIDER_KINDS, PROVIDER_LABELS, emptyForm, formFor, providerFromForm, redirectUri, withoutProvider, type ProviderForm, type ProviderKind } from './sign-in-providers-model.js';
+import { factoryApi, type GroupMapping, type IdpGroupMappings, type IdpProviderView, type IdpTestState } from '../api/client.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
+import { MAPPING_NOTE, MAPPING_ROLES, PROVIDER_KINDS, PROVIDER_LABELS, emptyForm, formFor, providerFromForm, redirectUri, saveMappings, withMapping, withoutMapping, withoutProvider, type ProviderForm, type ProviderKind } from './sign-in-providers-model.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
 const input = 'w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950';
+
+/** E2-S4: one provider's group to role mappings. Only an admin sees the editor; the server enforces it too. */
+export const GroupMappingsPanel: React.FC<{
+  provider: string;
+  claim: string;
+  mappings: GroupMapping[];
+  canEdit: boolean;
+  busy?: boolean;
+  error?: string;
+  onSave?: (mappings: GroupMapping[]) => void;
+}> = ({ provider, claim, mappings, canEdit, busy, error, onSave }) => {
+  const [group, setGroup] = useState('');
+  const [role, setRole] = useState<GroupMapping['role']>('viewer');
+  const [localError, setLocalError] = useState('');
+  const add = () => {
+    const next = withMapping(mappings, group, role);
+    if (!next.ok) return setLocalError(next.error);
+    setLocalError('');
+    setGroup('');
+    onSave?.(next.mappings);
+  };
+  const shown = localError || error;
+  return (
+    <div className="rounded border border-slate-200 dark:border-slate-800 p-3 space-y-2 max-w-xl" data-testid={`group-mappings-${provider}`}>
+      <h3 className="font-semibold">{PROVIDER_LABELS[provider as IdpProviderView['id']] ?? provider}: groups to roles</h3>
+      <p className="text-xs text-slate-500">Groups come from the <code>{claim}</code> claim. {MAPPING_NOTE}</p>
+      <ul>
+        {mappings.map((m) => (
+          <li key={`${m.group}:${m.role}`} className="flex justify-between border-t border-slate-200 dark:border-slate-800 py-1">
+            <span><code>{m.group}</code> maps to {m.role}</span>
+            {canEdit && <button className={dangerBtn} disabled={busy} onClick={() => onSave?.(withoutMapping(mappings, m.group, m.role))}>Remove</button>}
+          </li>
+        ))}
+        {mappings.length === 0 && <li className="text-slate-500">No group is mapped.</li>}
+      </ul>
+      {canEdit && (
+        <div className="space-y-2">
+          {shown && <div className="rounded border border-rose-300 dark:border-rose-800 p-2 text-rose-700 dark:text-rose-400">{shown}</div>}
+          <label className="block">Group<input className={input} value={group} onChange={(e) => setGroup(e.target.value)} /></label>
+          <label className="block">Role
+            <select className={input} value={role} onChange={(e) => setRole(e.target.value as GroupMapping['role'])}>
+              {MAPPING_ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+          <button className={btn} disabled={busy} onClick={add}>Add and save</button>
+        </div>
+      )}
+    </div>
+  );
+};
 
 /**
  * #944: admin view of the factory's sign-in providers. Adding or changing one stages it and sends you through a test
@@ -19,6 +70,10 @@ export const SignInProvidersView: React.FC = () => {
   const [editing, setEditing] = useState<IdpProviderView['id'] | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [maps, setMaps] = useState<IdpGroupMappings>({ claim: 'groups', roles: [], mappings: [] });
+  const [mapError, setMapError] = useState('');
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole('admin');
   const loginBase = test.callbackBase ?? '';
 
   const load = async () => {
@@ -26,6 +81,7 @@ export const SignInProvidersView: React.FC = () => {
       const [cfg, t] = await Promise.all([factoryApi.getIdpConfig(), factoryApi.getIdpTest()]);
       setProviders(cfg.providers ?? []);
       setTest(t);
+      if (isAdmin) setMaps(await factoryApi.getGroupMappings().catch(() => ({ claim: 'groups', roles: [], mappings: [] })));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -63,6 +119,15 @@ export const SignInProvidersView: React.FC = () => {
   const remove = (id: IdpProviderView['id']) => {
     if (!window.confirm(`Remove ${PROVIDER_LABELS[id]}? People who sign in with it will need another provider.`)) return;
     void run(() => factoryApi.putIdpConfig(withoutProvider(providers, id)));
+  };
+
+  const saveFor = (provider: string) => async (mappings: GroupMapping[]) => {
+    setMapError('');
+    setBusy(true);
+    const out = await saveMappings(factoryApi.putGroupMappings, provider, mappings);
+    if (out.ok) setMaps((m) => ({ ...m, mappings: [...m.mappings.filter((x) => x.provider !== provider), ...out.mappings.map((x) => ({ provider, ...x }))] }));
+    else setMapError(out.error);
+    setBusy(false);
   };
 
   const set = (k: keyof ProviderForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm({ ...form, [k]: e.target.value });
@@ -114,6 +179,11 @@ export const SignInProvidersView: React.FC = () => {
           <button className={btn} disabled={busy} onClick={() => void run(() => factoryApi.cancelIdpTest())}>Cancel the change</button>
         </div>
       )}
+
+      {providers.map((p) => (
+        <GroupMappingsPanel key={p.id} provider={p.id} claim={maps.claim} canEdit={isAdmin} busy={busy} error={mapError}
+          mappings={maps.mappings.filter((m) => m.provider === p.id).map(({ group, role }) => ({ group, role }))} onSave={(m) => void saveFor(p.id)(m)} />
+      ))}
 
       <div className="rounded border border-slate-200 dark:border-slate-800 p-3 space-y-2 max-w-xl">
         <h3 className="font-semibold">{editing ? `Change ${PROVIDER_LABELS[editing]}` : 'Add a provider'}</h3>
