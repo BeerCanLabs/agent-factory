@@ -696,8 +696,9 @@ locals {
 
   # Island placement (S17): the E0-final set from docs/island-privatelink-investigation.md. secretsmanager is
   # unconditional (the control plane needs it); ec2 is added for property-manager; monitoring and ssm are dropped.
-  # iam goes through egress and codebuild is not decided there, so neither is an endpoint here.
-  island_interface_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "ecs", "sts", "secretsmanager", "ec2"]
+  # X1208: iam (global service name, see the service_name rule below), codebuild, events, sqs and ce are endpoints too,
+  # because the AWS SDK clients never use the egress tunnel and the island has no internet route.
+  island_interface_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "ecs", "sts", "secretsmanager", "ec2", "iam", "codebuild", "events", "sqs", "ce"]
 
   # One endpoint subnet per AZ: AWS rejects two subnets in the same AZ on one interface endpoint
   # (DuplicateSubnetsInSameZone), and aws_subnet.island_service[i] and aws_subnet.agents[i] share local.azs[i]. Under
@@ -722,7 +723,7 @@ resource "aws_vpc_security_group_ingress_rule" "ep_from_island_service" {
 resource "aws_vpc_endpoint" "interface" {
   for_each            = toset(local.interface_endpoint_services)
   vpc_id              = local.agents_vpc_id
-  service_name        = "com.amazonaws.${var.aws_region}.${each.key}"
+  service_name        = each.key == "iam" ? "com.amazonaws.iam" : "com.amazonaws.${var.aws_region}.${each.key}"
   vpc_endpoint_type   = "Interface"
   subnet_ids          = local.interface_endpoint_subnet_ids
   security_group_ids  = [aws_security_group.endpoints.id]
