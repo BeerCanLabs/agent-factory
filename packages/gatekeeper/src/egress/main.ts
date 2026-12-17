@@ -9,7 +9,7 @@ import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { installGracefulShutdown } from '../shutdown.js';
 import { createBuzzExchangeClient } from '../buzz-exchange.js';
 import { gcpBillingProjectFromEnv } from './gcp-billing.js';
-import { controlFetch, controlFetchError } from './control-fetch-error.js';
+import { controlFetch } from './control-fetch-error.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -25,16 +25,12 @@ const config = process.env.FACTORY_GATEKEEPER_EGRESS_CONFIG
 // Offered models (§6.9 M3): FACTORY_MODEL_CATALOG wins over a config file's `models`.
 const modelCatalog = process.env.FACTORY_MODEL_CATALOG ? parseModelCatalog(process.env.FACTORY_MODEL_CATALOG) : parseModelCatalog(JSON.stringify(config.models ?? {}));
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
-  try {
-    return await fetch(`${FACTORY_URL}${path}`, {
-      method,
-      headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (err) {
-    throw controlFetchError(FACTORY_URL, err);
-  }
+  return controlFetch(FACTORY_URL, `${FACTORY_URL}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  });
 }
 
 // Circuit breaker: track Control Plane ledger health so the gatekeeper-egress can refuse
