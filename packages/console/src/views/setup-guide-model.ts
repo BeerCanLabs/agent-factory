@@ -51,7 +51,7 @@ export type GuideProgress = {
 /**
  * The guide's steps, in the one shared first-run order (add models, give the Manager a model, add the Agent Builder,
  * set up channels, link ids, hand off). Only step 1 is open while the model step is locked. Steps after the Manager's
- * need the Manager deployed. Linking opens only once a channel exists, because there is nothing to link to before.
+ * need the Manager deployed. Linking is not gated on a channel: the channel setup surface is a separate story, so the guide cannot know yet.
  * The hand-off is shown as blocked (the rest still works) when the chat cannot work.
  */
 export function guideSteps(model: ModelStepState, progress: GuideProgress = {}): GuideStep[] {
@@ -61,7 +61,6 @@ export function guideSteps(model: ModelStepState, progress: GuideProgress = {}):
   const lockedFor = (id: GuideStepId): boolean => {
     if (id === 'models') return false;
     if (id === 'manager-model') return model.locked;
-    if (id === 'link-ids') return afterAdmit || done.channels !== true;
     return afterAdmit;
   };
   return FIRST_RUN_ORDER.map((s) => ({

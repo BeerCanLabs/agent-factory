@@ -113,6 +113,8 @@ describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
     s.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_DEPLOY';
 
     assert.equal(steps(s).steps['agent-builder'], false);
+    s.agents.set('agent-builder', { id: 'agent-builder', state: 'PENDING_BUDGET' } as never);
+    assert.equal(steps(s).steps['agent-builder'], false, 'R1-F6: held for budget is not live, same rule as the manager step');
     s.agents.set('agent-builder', { id: 'agent-builder', state: 'PENDING_DEPLOY' } as never);
     assert.equal(steps(s).steps['agent-builder'], true);
 

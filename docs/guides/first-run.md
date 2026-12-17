@@ -27,8 +27,8 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 ## Step 4: Set up channels
 
 - Do: set up at least one channel, such as Slack or Discord, to engage agents through. A new factory has none.
-- Where: the console setup guide, channel step.
-- Done when: the readiness page shows `channels configured` green. Until then the Profile page says no channels are set up and who to ask.
+- Where: the channel setup surface lands in a separate story. Until it ships, the console setup guide only names this step and cannot complete it.
+- Done when: the readiness page shows `channels configured` green (informational: it does not hold overall readiness back). Until then the Profile page says no channels are set up and who to ask.
 
 ## Step 5: Link channel ids to factory ids
 

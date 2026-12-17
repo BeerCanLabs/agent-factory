@@ -91,7 +91,7 @@ export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () 
         </ul>
       </section>
       <NoChannelsNotice channels={channels} isAdmin={isAdmin} onOpenChannelSetup={onOpenChannelSetup} />
-      {channels !== null && channels.length > 0 && <form onSubmit={add} className="flex items-center gap-2" aria-label="Add a channel">
+      <form onSubmit={add} className="flex items-center gap-2" aria-label="Add a channel">
         <select value={provider} onChange={(e) => setProvider(e.target.value as IdentityProvider)} className="border rounded px-1 py-1 bg-transparent">
           {OPTIONAL_PROVIDERS.filter((p) => (IDENTITY_PROVIDERS as readonly string[]).includes(p)).map((p) => (
             <option key={p} value={p}>
@@ -103,7 +103,7 @@ export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () 
         <button className={btn} type="submit" disabled={!id.trim()}>
           Add
         </button>
-      </form>}
+      </form>
       {notice && <p role="status" className="text-amber-600">{notice}</p>}
     </div>
   );

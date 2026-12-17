@@ -85,11 +85,10 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     assert.equal((html.match(/data-testid="step-done"/g) ?? []).length, 2);
     assert.match(html, /2 of 6 done. Next: Add the Agent Builder./);
   });
-  it('locks linking until a channel exists, and says why', () => {
+  it('R1-F3: linking is not gated on a channel, and the channel step says setup is a separate story', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} />);
-    assert.match(html, /data-step="link-ids" data-locked="true"/);
-    assert.match(html, /nothing to link to/);
-    const open = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} done={{ channels: true }} />);
-    assert.match(open, /data-step="link-ids" data-locked="false"/);
+    assert.match(html, /data-step="link-ids" data-locked="false"/);
+    assert.doesNotMatch(html, /nothing to link to/);
+    assert.match(html, /separate story/);
   });
 });

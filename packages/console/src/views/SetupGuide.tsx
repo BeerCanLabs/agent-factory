@@ -136,12 +136,11 @@ export const GuideSteps: React.FC<{
             {step.id === 'channels' && !step.locked && (
               <div className="mt-2 text-xs" data-testid="channels-panel">
                 <p>Set up at least one channel, such as Slack or Discord, to engage agents through. A new factory has none, and nobody can link their account until one exists.</p>
-                {!step.done && <p className="text-slate-500">No channel is set up yet. Linking opens as soon as one is.</p>}
+                {!step.done && <p className="text-slate-500">The channel setup surface lands in a separate story, so this step cannot be completed from here yet.</p>}
               </div>
             )}
             {step.id === 'link-ids' && (
               <div className="mt-2 text-xs" data-testid="link-ids-panel">
-                {step.locked && !state.locked && <p className="text-slate-500">Locked until a channel is set up: there is nothing to link to before that.</p>}
                 {!step.locked && (
                   <>
                     <p>Link each person's id on those channels to their factory id.</p>
@@ -152,6 +151,7 @@ export const GuideSteps: React.FC<{
               </div>
             )}
             {step.id === 'hand-off' && !step.locked && (
+              <>
               <div className="mt-2 text-xs space-y-2" data-testid="handoff-panel">
                 <p>Last step: the Factory Manager hands you to the Agent Builder. {HANDOFF_LIMIT}</p>
                 <p>Ask it: <em>{HANDOFF_MESSAGE}</em></p>
@@ -171,8 +171,6 @@ export const GuideSteps: React.FC<{
                   <p>What exists today: <button className="underline" onClick={builderLinks.onOpenStudio}>Cartridge Studio</button> to build an agent by hand.</p>
                 )}
               </div>
-            )}
-            {step.id === 'hand-off' && !step.locked && (
               <div className="mt-2 text-xs" data-testid="first-question-panel">
                 {step.blocked ? (
                   <p role="alert" className="text-red-600">Chat is blocked, so this step cannot finish yet: {step.blockedCause}. The steps above still work.</p>
@@ -183,10 +181,11 @@ export const GuideSteps: React.FC<{
                   </>
                 )}
               </div>
+              </>
             )}
             {step.id !== 'models' && step.locked && (
               <p className="mt-2 text-xs text-slate-500">
-                {step.id === 'link-ids' ? null : state.locked ? 'Locked until the test call of the default model passes.' : 'Locked until the Factory Manager is deployed.'}
+                {state.locked ? 'Locked until the test call of the default model passes.' : 'Locked until the Factory Manager is deployed.'}
               </p>
             )}
           </li>

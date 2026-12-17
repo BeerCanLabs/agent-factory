@@ -182,14 +182,14 @@ describe('E5-S10: the deploy is long, watched by polling, and always ends', () =
 });
 
 describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup limit', () => {
-  it('ORDER AC1: the steps are the shared list in order, and open once the manager is deployed (linking also needs a channel)', () => {
+  it('ORDER AC1: the steps are the shared list in order, and open once the manager is deployed ', () => {
     const before = guideSteps(passed, { admitted: false });
     assert.deepEqual(before.map((x) => x.id), FIRST_RUN_IDS);
     assert.deepEqual(before.map((x) => x.title), FIRST_RUN_ORDER.map((x) => x.title));
     assert.equal(before[before.length - 1].id, 'hand-off');
     assert.deepEqual(before.map((x) => x.locked), [false, false, true, true, true, true]);
-    assert.deepEqual(guideSteps(passed, { admitted: true }).map((x) => x.locked), [false, false, false, false, true, false]);
-    assert.equal(guideSteps(passed, { admitted: true, done: { channels: true } })[4].locked, false);
+    assert.deepEqual(guideSteps(passed, { admitted: true }).map((x) => x.locked), [false, false, false, false, false, false]);
+    assert.equal(guideSteps(passed, { admitted: true, done: undefined })[4].locked, false, 'a failed first-run read does not dead-end linking');
   });
   it('offers the Agent Builder and the Skill Builder, marking which exist', () => {
     const o = builderOffers(['agent-builder']);

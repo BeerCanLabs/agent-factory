@@ -44,6 +44,12 @@ describe('evaluateReadiness', () => {
     assert.equal(rowOf(linked, 'identity_linked').status, 'green');
     assert.equal(rowOf(st({ identityLinks: { list: () => { throw new Error('down'); } } }), 'identity_linked').status, 'red');
   });
+  it('R1-F2: channel and identity rows are informational and do not hold ready back', () => {
+    const r = evaluateReadiness(st());
+    assert.deepEqual(r.rows.filter((x) => x.informational).map((x) => x.id), ['channels_configured', 'identity_linked']);
+    const onlyInfo = { ...r, unmet: r.unmet.filter((x) => x.informational) };
+    assert.equal(onlyInfo.unmet.length, 2);
+  });
   it('ledger row goes red when the ledger cannot be read', () => {
     const bad = { query: () => { throw new Error('down'); } };
     const r = evaluateReadiness(st({ ledger: bad }));

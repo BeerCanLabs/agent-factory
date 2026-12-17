@@ -23,7 +23,7 @@ export function firstRunSteps(state: FactoryState, assistantId: string, modelRea
   const manager = state.agents.get(assistantId);
   const live = (id: string): boolean => {
     const a = state.agents.get(id);
-    return Boolean(a) && !String(a?.state).startsWith('RETIRED');
+    return Boolean(a) && a?.state !== 'PENDING_BUDGET' && !String(a?.state).startsWith('RETIRED');
   };
   const steps: Record<FirstRunStep, boolean> = {
     models: Boolean(defaultModelOf(state)) && modelReady,

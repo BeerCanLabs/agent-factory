@@ -136,7 +136,7 @@ The architecture is opinionated and accepts certain limits by design:
 docs/adopting/                    # Adoption guides for non-technical organizations + GAPS.md
 docs/CREATING_AGENTS.md           # Dual-mode hosting, activation smoke gate & migration runbook
 docs/SKILLS.md                    # Skills authoring, manifest, packaging & publishing guide
-docs/guides/first-run.md          # First-run path: seven steps, done-checks, risky changes
+docs/guides/first-run.md          # First-run path: six steps, done-checks, risky changes
 docs/CLI.md                       # Factory CLI guide & subscription commands
 docs/operations/moneyman-chuck-bank-card-handoff.md # MoneyMan → Chuck read-only bank/card feed
 docs/runbooks/lockout-recovery.md  # Front-door lockout recovery through the AWS console
