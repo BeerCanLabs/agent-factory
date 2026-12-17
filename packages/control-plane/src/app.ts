@@ -9,6 +9,7 @@ import { installOutboundProxy } from './outbound-proxy.js';
 import { handleAuthMigration } from './auth-migration.js';
 import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
 import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
+import { HOUSE_STAFF_FIXED_REASON, houseStaffMayCallRunOperation, houseStaffActorId, houseStaffPrivileges, isHouseStaff } from './house-staff.js';
 import {
   bearerAuthMethod,
   buildAuthRequestLogEntry,
@@ -1070,7 +1071,7 @@ export function effectiveAgentBudgetUsd(
 ): BudgetLimits | undefined {
   if (!agent) return undefined;
   const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-  if (isBuiltin) return undefined;
+  if (isBuiltin || isHouseStaff(agent.id)) return undefined; // X1207: house staff carry no per-agent budget
   const budget = state.policies.get(agent.id)?.budgetUsd;
   if (budget) {
     return includePerRun ? budget : { perDay: budget.perDay, perMonth: budget.perMonth };
@@ -2054,6 +2055,24 @@ export async function requirePrivilege(
     return null;
   }
 
+  // X1207: a house-staff caller does only its own job. The declared set is checked before any role, group, skill or
+  // grant is read, so none of them widens it.
+  const houseId = houseStaffActorId(result.principal.actor) ?? (requestRun.get(req) && isHouseStaff(requestRun.get(req)!.agentId) ? requestRun.get(req)!.agentId.toLowerCase() : undefined);
+  if (houseId && !houseStaffPrivileges(houseId).includes(privilege)) {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: houseId,
+      type: 'action',
+      action: 'AUTHZ_DENIED',
+      privilege,
+      actor: result.principal.actor,
+      reason: 'outside_house_staff_job',
+      scope: { kind: 'agent', id: houseId },
+    });
+    json(res, 403, { error: 'outside_house_staff_job', privilege, message: HOUSE_STAFF_FIXED_REASON });
+    return null;
+  }
+
   // A11, H4: An agent registers content only on behalf of a verified human requester who holds skills.register
   const isAgent = result.principal.actor.startsWith('agent:') || result.principal.actor.startsWith('token:agent:');
   if (privilege === 'skills.register' && isAgent) {
@@ -2224,7 +2243,7 @@ export function verifyWebhookHmac(
  */
 export function handoffRefusal(state: FactoryState, agent: AgentRecord): string | undefined {
   const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-  if (isBuiltin) return undefined;
+  if (isBuiltin || isHouseStaff(agent.id)) return undefined;
   const run = activeRun(state, agent.id);
   if (run?.state === 'BLOCKED_BUDGET_EXCEEDED') return 'blocked';
   const limits = effectiveAgentBudgetUsd(state, agent, Boolean(run));
@@ -2246,7 +2265,7 @@ export function handoffRefusal(state: FactoryState, agent: AgentRecord): string 
 export function agentBudgetStanding(state: FactoryState, agent: AgentRecord, liveRun?: { state: string; model?: string }): BudgetStanding {
   const spend = state.spend.get(agent.id, undefined);
   const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-  if (isBuiltin) return { standing: 'exempt', window: null, spentUsd: round4(spend.month), limitUsd: null };
+  if (isBuiltin || isHouseStaff(agent.id)) return { standing: 'exempt', window: null, spentUsd: round4(spend.month), limitUsd: null };
   const limits = effectiveAgentBudgetUsd(state, agent, false);
   // The window shown: the one used up, else the monthly limit when there is one, else the daily one.
   const shown = (window?: 'perDay' | 'perMonth') => {
@@ -2280,16 +2299,18 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     ...(activeOwnerPrincipalId !== undefined ? { activeOwnerPrincipalId } : {}),
     category,
     isBuiltin,
-    budgetExempt: isBuiltin,
+    budgetExempt: isBuiltin || isHouseStaff(a.id),
+    // X1207: house staff show their fixed privilege set and that no budget applies.
+    ...(isHouseStaff(a.id) ? { houseStaff: true, houseStaffPrivileges: [...houseStaffPrivileges(a.id)], houseStaffNote: HOUSE_STAFF_FIXED_REASON } : {}),
     version: (a as any).version || '1.0.0',
     state: activeR ? 'RUNNING' : a.state,
     /** A run is live now (GAP-176): what gatekeeper-ingress presence follows, never the stored `state`. */
     liveRun: Boolean(activeR),
     currentSpendUsd: Number((s?.day ?? 0).toFixed(4)),
     currentSpendMonthlyUsd: Number((s?.month ?? 0).toFixed(4)),
-    spendLimitUsd: isBuiltin ? null : Number((pol?.budgetUsd?.perDay ?? 0).toFixed(2)),
-    spendLimitMonthlyUsd: isBuiltin ? null : Number((pol?.budgetUsd?.perMonth ?? 0).toFixed(2)),
-    budgetUsd: isBuiltin ? undefined : pol?.budgetUsd,
+    spendLimitUsd: isBuiltin || isHouseStaff(a.id) ? null : Number((pol?.budgetUsd?.perDay ?? 0).toFixed(2)),
+    spendLimitMonthlyUsd: isBuiltin || isHouseStaff(a.id) ? null : Number((pol?.budgetUsd?.perMonth ?? 0).toFixed(2)),
+    budgetUsd: isBuiltin || isHouseStaff(a.id) ? undefined : pol?.budgetUsd,
     lastRunId: activeR?.runId,
     domain: (a as any).domain || (isBuiltin ? 'Platform Infrastructure' : 'Autonomous Operations'),
     mindPrefix: a.memoryPrefix ? `s3://beercanlabs-minds/${a.memoryPrefix}/` : `s3://beercanlabs-minds/${a.id}/`,
@@ -3902,7 +3923,7 @@ export function getKeymaster(state: FactoryState): Keymaster {
 }
 
 import { UI_HTML } from './ui.js';
-import { getOpenApiDocument, getMcpSchemaCatalog } from './route-registry.js';
+import { getOpenApiDocument, getMcpSchemaCatalog, matchRoute } from './route-registry.js';
 
 export function createFactoryServer(state: FactoryState): http.Server {
   // Opt-in outbound HTTPS proxy (FACTORY_OUTBOUND_HTTPS_PROXY). Unset: nothing happens. Malformed: start-up fails here.
@@ -4110,9 +4131,34 @@ export async function verifyApiKeyBeforeRouting(state: FactoryState, req: http.I
   return verifyResourceRequest(state, req, res);
 }
 
+async function refuseHouseStaffRunRoute(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
+  if (!req.headers.authorization?.startsWith('Bearer ') || !state.runTokens) return false;
+  const route = matchRoute(req.method ?? 'GET', path);
+  if (!route || route.exception !== 'run-token') return false;
+  const verdict = await verifyRun({ tokens: state.runTokens, token: bearerOf(req), runOf: (id) => state.runs.get(id), ended: () => false });
+  const claims = verdict.kind === 'ok' ? verdict.claims : undefined;
+  if (!claims || !isHouseStaff(claims.agentId) || houseStaffMayCallRunOperation(claims.agentId, route.operationId)) return false;
+  const houseId = claims.agentId.toLowerCase();
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: houseId,
+    type: 'action',
+    action: 'AUTHZ_DENIED',
+    actor: `agent:${houseId}`,
+    reason: `outside_house_staff_job_${route.operationId}`,
+    scope: { kind: 'agent', id: houseId },
+  });
+  json(res, 403, { error: 'outside_house_staff_job', operation: route.operationId, message: HOUSE_STAFF_FIXED_REASON });
+  return true;
+}
+
 async function routeInner(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
   const started = Number(process.env.FACTORY_STARTED_AT ?? Date.now());
+
+  // X1207: a house-staff run reaches only the run-scoped routes of its own job. Run-scoped routes do not call
+  // requirePrivilege, so the declared set is enforced here, once, for every route that is guarded by a run token.
+  if (await refuseHouseStaffRunRoute(state, req, res, path)) return;
 
   if (await handleAsDiscoveryRoutes(state, req, res, path)) return;
   if (await handleLegacyCredentialRoutes(state, req, res, path)) return;
@@ -4245,7 +4291,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     let totalBudgetMonth = 0;
     for (const id of state.agents.keys()) {
       const a = state.agents.get(id);
-      const isBuiltin = Boolean(a?.isBuiltin || a?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(id));
+      const isBuiltin = Boolean(a?.isBuiltin || a?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(id)) || isHouseStaff(id);
       const s = state.spend.get(id, undefined);
       daySpend += s.day;
       monthSpend += s.month;
@@ -4322,7 +4368,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     );
     const total = (k: 'day' | 'month') => Number(Object.values(report.agents).reduce((n, a) => n + a[k].usd, 0).toFixed(6));
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'SPEND_READ', actor });
-    json(res, 200, { currency: 'USD', day: report.day, month: report.month, totalUsd: { day: total('day'), month: total('month') }, agents, subscriptions });
+    // X1207: house staff spend is its own line; it is still inside totalUsd and the factory-wide spend.
+    const houseTotal = (k: 'day' | 'month') => Number(Object.entries(report.agents).filter(([id]) => isHouseStaff(id)).reduce((n, [, a]) => n + a[k].usd, 0).toFixed(6));
+    json(res, 200, { currency: 'USD', day: report.day, month: report.month, totalUsd: { day: total('day'), month: total('month') }, houseStaffUsd: { day: houseTotal('day'), month: houseTotal('month') }, agents, subscriptions });
     return;
   }
 
@@ -5686,7 +5734,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         // E2.1 (#297): a helper run's spend is its parent's: charged to the parent agent, in the parent run, no line item.
         const payer = run ? budgetHolder(run) : { agentId: stored.agentId, runId: stored.runId as string, parent: false };
         const agent = state.agents.get(payer.agentId);
-        const isBuiltin = Boolean(agent?.isBuiltin || agent?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(payer.agentId));
+        const isBuiltin = Boolean(agent?.isBuiltin || agent?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(payer.agentId)) || isHouseStaff(payer.agentId);
         const effectiveLimits = effectiveAgentBudgetUsd(state, agent, true);
         // `before` must be read before the spend is added, or a crossing is never detected.
         const beforeStanding = checkStanding({ limits: effectiveLimits, spend: state.spend.get(payer.agentId, payer.runId) });
@@ -5779,7 +5827,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  // E5-S9 (#1168): one admin action admits the Factory Manager with its default budget (idempotent, ledgered).
+  // E5-S9 (#1168): one admin action admits the Factory Manager which carries no budget (idempotent, ledgered).
   if (path === '/api/v1/factory-manager/admit' && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'registry.register');
     if (!principal) return;
@@ -7144,7 +7192,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     
     // Only a first registration gets the global default; re-registering keeps the policy its owner set (GAP-048).
     const globalPolicy = state.policies.get('__global__');
-    let stateResult: 'PENDING_BUDGET' | 'PENDING_DEPLOY' = 'PENDING_BUDGET';
+    let stateResult: 'PENDING_BUDGET' | 'PENDING_DEPLOY' = isHouseStaff(agentId) ? 'PENDING_DEPLOY' : 'PENDING_BUDGET';
 
     if (state.policies.has(agentId)) {
       if (state.policies.get(agentId).budgetUsd) stateResult = 'PENDING_DEPLOY';

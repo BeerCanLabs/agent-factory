@@ -91,7 +91,7 @@ describe('E5-S8 AC4: a success older than seven days shows stale and does not lo
 const passed = modelStepState({ defaultModel: 'm', probe: ok(DAY), now: NOW });
 const err = (status: number, body: Record<string, unknown> | null, message = 'x') => Object.assign(new Error(message), { status, body });
 
-describe('E5-S10 AC1: after a passing model test one action admits the manager with the default budget', () => {
+describe('E5-S10 AC1: after a passing model test one action admits the manager, which carries no budget', () => {
   it('the admit step is open after a pass, and the one action calls admit then deploys', async () => {
     assert.equal(guideSteps(passed)[1].id, 'admit-agent');
     assert.equal(guideSteps(passed)[1].locked, false);

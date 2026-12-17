@@ -17,7 +17,7 @@ import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns,
 import { storeSecret, readSecret } from './keychain.mjs';
 import { adoptRepos, ensureRepos, mirrorImages, mirrorTargets, unmanagedRepos } from './mirror.mjs';
 import { firstAdminState, needsSetupCode, recordDone, recordMinted, setupPageUrl, statusLines } from './first-admin.mjs';
-import { mintSetupCode, readSetupCode, recordSetupCode, setupCodeReadCommands, setupCodeTtlHours, writeSetupCode, SETUP_CODE_TTL_MAX_HOURS, SETUP_CODE_TTL_MIN_HOURS } from './setup-code.mjs';
+import { mintInstallerCode, readSetupCode, recordSetupCode, setupCodeReadCommands, setupCodeTtlHours, writeSetupCode, SETUP_CODE_TTL_MAX_HOURS, SETUP_CODE_TTL_MIN_HOURS } from './setup-code.mjs';
 import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
@@ -390,7 +390,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (rec.identity?.first_admin?.via === 'secret' && firstAdminState(rec) === 'pending' && Date.parse(rec.identity?.setup_code?.expires_at ?? '') > Date.now()) return { reuse: true };
     // bootstrapRetry is run()'s test hook (a parameter that defaults to {}); only tests set windowMinutes.
     const ttlHours = bootstrapRetry.windowMinutes !== undefined ? Number(bootstrapRetry.windowMinutes) / 60 : setupCodeTtlHours(rec);
-    const minted = mintSetupCode({ ttlHours });
+    const minted = mintInstallerCode({ ttlHours });
     recordMinted(rec, minted, { via: 'secret' });
     saveRecord(rec);
     say(`first admin: a one-time setup code is minted for this apply (it goes to the cloud secret store, never this output; it expires in ${ttlHours} hours).`);
@@ -452,7 +452,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       return 0;
     }
     const ttlHours = o['ttl-hours'] !== undefined ? setupCodeTtlHours({ identity: { setup_code_ttl_hours: o['ttl-hours'] } }) : setupCodeTtlHours(rec);
-    const minted = mintSetupCode({ ttlHours });
+    const minted = mintInstallerCode({ ttlHours });
     writeSetupCode(rec, minted, { env });
     recordSetupCode(rec, minted);
     saveRecord(rec);
