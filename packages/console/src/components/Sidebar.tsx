@@ -15,6 +15,7 @@ import {
   Fingerprint,
   Sparkles,
   LogIn,
+  ListChecks,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { canAccessSubscriptions, canManageFactorySubscriptions, canManagePeople, holds } from '../auth/access-gate.js';
@@ -23,6 +24,7 @@ import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from '
 
 export type ScreenId =
   | 'guide'
+  | 'readiness'
   | 'fleet'
   | 'workbench'
   | 'credentials'
@@ -92,6 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       office: 'Executive Office',
       items: [
+        { id: 'readiness' as const, label: 'Setup', icon: <ListChecks className="w-4 h-4" /> },
         {
           id: 'models',
           label: 'Models & Providers',

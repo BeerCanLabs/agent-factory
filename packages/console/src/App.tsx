@@ -15,6 +15,7 @@ import { CredentialsView } from './views/CredentialsView.js';
 import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
+import { ReadinessView } from './views/ReadinessView.js';
 import { SetupGuide } from './views/SetupGuide.js';
 import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
@@ -40,6 +41,7 @@ function initialLocation(): { screen: ScreenId; agentId?: string } {
   const view = q.get('view');
   return {
     screen:
+      view === 'readiness' ||
       view === 'credentials' ||
       view === 'identities' ||
       view === 'skills' ||
@@ -221,6 +223,8 @@ const MainLayout: React.FC = () => {
         />
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
+          {currentScreen === 'readiness' && <ReadinessView onOpenGuide={() => setCurrentScreen('guide')} />}
+
           {currentScreen === 'guide' && (
             <SetupGuide
               onModelsChanged={loadData}

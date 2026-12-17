@@ -66,3 +66,12 @@ describe('#782 Sidebar unread DM badges', () => {
     assert.doesNotMatch(html, /Unread agent messages/);
   });
 });
+
+describe('E5-S6 Setup sidebar entry', () => {
+  it('AC 2 & 3: the Setup entry is always in the sidebar and is reachable on every screen', () => {
+    const html = renderToStaticMarkup(
+      <Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />,
+    );
+    assert.match(html, />Setup</);
+  });
+});
