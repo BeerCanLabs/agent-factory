@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { GroupMapping } from "../api/client.js";
+import type { GroupMapping } from '../api/client.js';
 import { emptyForm, formFor, providerFromForm, redirectUri, withoutProvider, withMapping, saveMappings } from './sign-in-providers-model.js';
 
 describe('#944 sign-in providers model', () => {
