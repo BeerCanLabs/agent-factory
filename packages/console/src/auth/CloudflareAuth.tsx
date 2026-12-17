@@ -4,10 +4,10 @@ import { ACT_AS_KEY, type Whoami } from './access-gate.js';
 
 interface AuthContextType {
   user: AuthUser;
-  activeRole: 'viewer' | 'operator' | 'approver' | 'admin';
-  setActiveRole: (role: 'viewer' | 'operator' | 'approver' | 'admin') => void;
+  activeRole: 'viewer' | 'operator' | 'admin';
+  setActiveRole: (role: 'viewer' | 'operator' | 'admin') => void;
   isLoading: boolean;
-  hasRole: (required: 'viewer' | 'operator' | 'approver' | 'admin') => boolean;
+  hasRole: (required: 'viewer' | 'operator' | 'admin') => boolean;
   /** S9: the factory's own whoami answer; undefined until it arrives or when signed out. */
   whoami?: Whoami;
   actAs: string | null;
@@ -33,7 +33,7 @@ const AuthContext = createContext<AuthContextType>({
   setActAs: () => {},
 });
 
-export type ConsoleRole = 'viewer' | 'operator' | 'approver' | 'admin';
+export type ConsoleRole = 'viewer' | 'operator' | 'admin';
 
 export function resolveActiveRole(
   roles: readonly string[],
@@ -43,7 +43,7 @@ export function resolveActiveRole(
   const first = roles[0];
   const fallback: ConsoleRole = roles.includes('admin')
     ? 'admin'
-    : first === 'operator' || first === 'approver' || first === 'admin'
+    : first === 'operator' || first === 'admin'
       ? first
       : 'viewer';
   if (!preserveExisting) return fallback;
@@ -167,12 +167,11 @@ export const CloudflareAuthProvider: React.FC<{ children: React.ReactNode }> = (
     };
   }, []);
 
-  const hasRole = (required: 'viewer' | 'operator' | 'approver' | 'admin') => {
+  const hasRole = (required: 'viewer' | 'operator' | 'admin') => {
     if (!user.roles.length) return false; // S9: no role, no button
     if (activeRole === 'admin') return true;
     if (required === 'viewer') return true;
     if (required === 'operator') return activeRole === 'operator';
-    if (required === 'approver') return activeRole === 'approver';
     return (activeRole as string) === required;
   };
 

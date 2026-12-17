@@ -49,3 +49,12 @@ describe('Header head switcher (#688)', () => {
     assert.doesNotMatch(render({ environmentLabel: null }), /data-testid="environment-label"/);
   });
 });
+
+describe('Header role line (X1203)', () => {
+  it('shows no role drop-down, only a read-only line', () => {
+    const html = render();
+    assert.doesNotMatch(html, /<select/);
+    assert.doesNotMatch(html, /Super Admin|Approver \(HITL\)/);
+    assert.match(html, /data-testid="decide-summary"/);
+  });
+});

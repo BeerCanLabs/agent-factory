@@ -16,7 +16,7 @@ import { IDP_KINDS, type IdpKind } from './idp-config.js';
  */
 
 /** The fleet roles a group may be mapped to: the human roles that exist today, without the single-holder budget-owner. */
-export const MAPPABLE_ROLES = ['admin', 'operator', 'approver', 'viewer'] as const;
+export const MAPPABLE_ROLES = ['admin', 'operator', 'viewer'] as const;
 export type MappableRole = (typeof MAPPABLE_ROLES)[number];
 
 export type GroupMapping = { group: string; role: MappableRole };

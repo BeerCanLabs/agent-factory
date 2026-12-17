@@ -63,7 +63,7 @@ describe('S20: content submission and admission gates (#366)', { concurrency: fa
     const g = (subject: string, role: string) => grants.grant({ subject, scope: { kind: 'fleet' }, role, by: 'user:admin', granterIsAdmin: true } as never);
     await g('user:admin', 'admin');
     await g('user:vic', 'viewer');
-    await g('user:approver', 'approver');
+    await g('user:approver', 'admin'); // X1203: no fleet approver role; an admin admits content
     await g('user:bea', 'budget-owner');
     // Stephanie has factory access only through an agent sub-role (no fleet role).
     await grants.grant({ subject: 'user:steph', scope: { kind: 'agent', id: 'donna' }, role: 'Family', by: 'user:admin', granterIsAdmin: true } as never);
@@ -140,7 +140,6 @@ describe('S20: content submission and admission gates (#366)', { concurrency: fa
     assert.equal(state.agents.has('mailbot'), false);
 
     assert.equal((await call('PUT', `/api/v1/budget/submissions/${id}`, 'vic', { budgetUsd: { perDay: 3 } })).status, 403, 'the submitter has no say over budget');
-    assert.equal((await call('PUT', `/api/v1/budget/submissions/${id}`, 'approver', { budgetUsd: { perDay: 3 } })).status, 403, 'nor does the approver');
     const alloc = await call('PUT', `/api/v1/budget/submissions/${id}`, 'bea', { budgetUsd: { perDay: 3 } });
     assert.equal(alloc.status, 200, JSON.stringify(alloc.body));
     assert.equal(alloc.body.gates.budget.state, 'passed');
