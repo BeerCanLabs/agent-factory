@@ -42,8 +42,9 @@ export function handoffAgentsOf(state: FactoryState, agentId: string): string[] 
   return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string' && a.length > 0) : [];
 }
 
-function ledger(state: FactoryState, action: string, agentId: string, actor: string, runId?: string): void {
-  state.ledger.append({ timestamp: new Date().toISOString(), agentId, ...(runId ? { runId } : {}), type: 'action', action, actor });
+function ledger(state: FactoryState, action: string, agentId: string, actor: string, runId?: string, person?: { actor: string; surface: string }): void {
+  // `subject` is the person whose conversation moved and `surface` where; `agentId` is the agent it went to (or came back to).
+  state.ledger.append({ timestamp: new Date().toISOString(), agentId, ...(runId ? { runId } : {}), type: 'action', action, actor, ...(person ? { subject: person.actor, surface: person.surface } : {}) });
 }
 
 /** Who a hand-off is for, or why there is no one: scheduled, helper and system turns never hand a conversation off. */
@@ -68,13 +69,13 @@ export async function handleConversationHandoff(
     const hold = person ? holders.get(person.actor, person.surface) : undefined;
     if (!person || !hold || hold.holder !== run.agentId) return json(res, 409, { error: 'not_the_holder' });
     holders.clear(person.actor, person.surface);
-    ledger(state, 'HANDBACK', hold.from, runActor, run.runId);
+    ledger(state, 'HANDBACK', hold.from, runActor, run.runId, person);
     return json(res, 200, { ok: true, returnedTo: hold.from });
   }
   const body = (await readJson(req)) as { to?: unknown; summary?: unknown; pageContext?: unknown };
   const to = typeof body.to === 'string' ? body.to : '';
   const refuse = (status: number, error: string) => {
-    ledger(state, 'HANDOFF_REFUSED', to || run.agentId, runActor, run.runId);
+    ledger(state, 'HANDOFF_REFUSED', to || run.agentId, runActor, run.runId, person);
     return json(res, status, { error, message: `${run.agentId} may not hand off to ${to || '(none)'}` });
   };
   const caller = state.agents.get(run.agentId);
@@ -93,7 +94,7 @@ export async function handleConversationHandoff(
     ...(body.pageContext !== undefined ? { pageContext: body.pageContext } : {}),
     at: new Date().toISOString(),
   });
-  ledger(state, 'HANDOFF', to, runActor, run.runId);
+  ledger(state, 'HANDOFF', to, runActor, run.runId, person);
   json(res, 200, { ok: true, holder: to });
 }
 

@@ -89,6 +89,7 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     assert.equal((await handoff('sched', { to: 'builder', summary: 's' })).status, 403);
     assert.equal((await handoff('helper', { to: 'builder', summary: 's' })).status, 403);
     assert.equal(actions('HANDOFF_REFUSED').length, 3);
+    assert.equal((actions('HANDOFF_REFUSED')[0] as any).subject, PERSON);
     assert.equal(actions('HANDOFF').length, 0);
   });
 
@@ -96,6 +97,8 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     const ok = await handoff('manager', { to: 'builder', summary: 'wants a new agent', pageContext: { page: '/agents' } });
     assert.equal(ok.status, 200);
     assert.equal(actions('HANDOFF').length, 1);
+    assert.equal((actions('HANDOFF')[0] as any).subject, PERSON);
+    assert.equal((actions('HANDOFF')[0] as any).surface, 'console');
     const turn = await call(port, '/api/v1/agents/manager/conversation', 'POST', ADMIN, { content: 'make it' });
     assert.equal(turn.status < 300, true, JSON.stringify(turn.body));
     // The turn lands on the builder's run (its mailbox), carrying the summary and page context; the manager gets nothing.
@@ -110,6 +113,8 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     assert.equal((await handback('manager')).status, 409);
     assert.equal((await handback('builder')).status, 200);
     assert.equal(actions('HANDBACK').length, 1);
+    assert.equal((actions('HANDBACK')[0] as any).subject, PERSON);
+    assert.equal((actions('HANDBACK')[0] as any).surface, 'console');
     const holders = (state as any).conversationHolders as ConversationHolders;
     assert.equal(holders.get(PERSON, 'console'), undefined);
     assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'manager');
