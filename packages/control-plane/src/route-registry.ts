@@ -1766,7 +1766,7 @@ const KeysQuerySchema: JsonSchemaObject = jsonSchema.object({
 });
 
 const PrincipalsQuerySchema: JsonSchemaObject = jsonSchema.object({
-  includeRetired: jsonSchema.string({ description: 'Set to true to include retired people (default: hidden)', enum: ['true', 'false'] }),
+  includeRetired: jsonSchema.boolean({ description: 'Set to true to include retired people (default: hidden)' }),
 });
 
 const SchedulesQuerySchema: JsonSchemaObject = jsonSchema.object({

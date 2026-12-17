@@ -1095,6 +1095,14 @@ describe('S3: Principals & Grants API, admin act-as, private skill assignment, a
       assert.equal(listed.retiredBy, 'user:admin');
       assert.ok(listed.retiredAt);
 
+      // The MCP tool takes includeRetired as a boolean, as the CLI sends it, and the registry query schema must accept it.
+      const mcpDefault = await mcp('tools/call', { name: 'list_principals', arguments: {} }, { token: TOKENS.admin });
+      assert.equal(mcpDefault.rpc.error, undefined);
+      assert.ok(!JSON.parse(mcpDefault.rpc.result.content[0].text).principals.some((p: any) => p.id === 'user:leaver'));
+      const mcpAll = await mcp('tools/call', { name: 'list_principals', arguments: { includeRetired: true } }, { token: TOKENS.admin });
+      assert.equal(mcpAll.rpc.error, undefined);
+      assert.ok(JSON.parse(mcpAll.rpc.result.content[0].text).principals.some((p: any) => p.id === 'user:leaver'), 'includeRetired: true over MCP lists retired people');
+
       // A retired person cannot sign in, even when a domain grant would admit an unknown email.
       await grants.grant({ subject: 'domain:example.com', scope: { kind: 'fleet' }, role: 'viewer', by: 'user:admin', granterIsAdmin: true });
       try {
