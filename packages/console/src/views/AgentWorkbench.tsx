@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
 import {
   Terminal,
   Cpu,
@@ -478,7 +479,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend Cap</div>
             <div className="font-bold text-slate-700 dark:text-slate-300">
               {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
-                ? 'Exempt (System Core)'
+                ? agent.houseStaff ? 'No budget applies' : 'Exempt (System Core)'
                 : agent.spendLimitMonthlyUsd && agent.spendLimitUsd
                 ? `$${agent.spendLimitMonthlyUsd}/mo ($${agent.spendLimitUsd}/day)`
                 : agent.spendLimitMonthlyUsd
@@ -490,6 +491,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           </div>
         </div>
       </div>
+
+      <HouseStaffPanel agent={agent} />
 
       {/* Out-of-budget banner: the factory's computed standing (it outranks the stored state). */}
       {(() => {

@@ -82,7 +82,7 @@ export const GuideSteps: React.FC<{
             )}
             {step.id === 'admit-agent' && !step.locked && (
               <div className="mt-2 text-xs" data-testid="admit-panel">
-                {admit.phase === 'idle' && <p>One action admits the Factory Manager with its default budget and deploys it. The deploy can take a few minutes.</p>}
+                {admit.phase === 'idle' && <p>One action admits the Factory Manager, which carries no budget, and deploys it. The deploy can take a few minutes.</p>}
                 {admit.phase === 'admitting' && <p role="status">Admitting the Factory Manager...</p>}
                 {admit.phase === 'deploying' && (
                   <p role="status" data-testid="deploy-progress">
