@@ -321,6 +321,8 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/principals/user:nope', privilege: 'grants.manage', role: 'admin' },
   { method: 'POST', path: '/api/v1/principals/user:nope/emails', privilege: 'grants.manage', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/principals/user:nope/revoke-access', privilege: 'grants.manage', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/principals/user:nope/retire', privilege: 'grants.manage', role: 'admin' },
+  { method: 'POST', path: '/api/v1/principals/user:nope/restore', privilege: 'grants.manage', role: 'admin' },
   { method: 'PATCH', path: '/api/v1/principals/user:nope', privilege: 'grants.manage', role: 'admin', body: {} },
   { method: 'DELETE', path: '/api/v1/principals/user:nope/emails/a@b.co', privilege: 'grants.manage', role: 'admin' },
   { method: 'GET', path: '/api/v1/grants', privilege: 'grants.manage', role: 'admin' },

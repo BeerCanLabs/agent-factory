@@ -94,6 +94,24 @@ describe('S9 people, grants and keys commands', () => {
     assert.ok(!names([]).includes('list_principals'), 'a zero-grant user does not');
   });
 
+  it('#1196: principals retire and restore take one id; --retired lists retired people', async () => {
+    const { findCommand, splitCommand } = await import('./commands.js');
+    const { toolsFor } = await import('./tools.js');
+    assert.deepEqual(splitCommand(['principals', 'retire', 'user:a']), { name: 'principals retire', rest: ['user:a'] });
+    assert.deepEqual(splitCommand(['principals', 'restore', 'user:a']), { name: 'principals restore', rest: ['user:a'] });
+    assert.deepEqual(splitCommand(['principals']), { name: 'principals', rest: [] });
+    const flags = { json: false, yes: false, active: false };
+    assert.equal(findCommand('principals retire')!.tool, 'retire_principal');
+    assert.equal(findCommand('principals restore')!.tool, 'restore_principal');
+    assert.deepEqual(findCommand('principals retire')!.parse(['user:a'], flags), { id: 'user:a' });
+    assert.throws(() => findCommand('principals retire')!.parse([], flags), UsageError);
+    assert.deepEqual(findCommand('principals')!.parse([], { ...flags, retired: true }), { includeRetired: true });
+    assert.deepEqual(parseFlags(['--retired']).flags.retired, true);
+    const names = (roles: string[]) => toolsFor(roles, 'user:x').map((t) => t.spec.name);
+    assert.ok(names(['admin']).includes('retire_principal') && names(['admin']).includes('restore_principal'));
+    assert.ok(!names([]).includes('retire_principal'));
+  });
+
   it('S9: --as sends X-Factory-Act-As on every request', async () => {
     const { FactoryClient } = await import('./client.js');
     const seen: Record<string, string>[] = [];

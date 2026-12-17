@@ -135,7 +135,9 @@ function attested(args: Args): void {
 
 export const TOOLS: Tool[] = [
   // S9: people, grants and keys. Scoped owners and leads may manage grants on their own items, so the factory decides.
-  cliTool('list_principals', (c) => c.request('GET', '/api/v1/principals')),
+  cliTool('list_principals', (c, a) => c.request('GET', `/api/v1/principals${a.includeRetired === true ? '?includeRetired=true' : ''}`)),
+  cliTool('retire_principal', (c, a) => c.request('POST', `/api/v1/principals/${id(a, 'id')}/retire`)),
+  cliTool('restore_principal', (c, a) => c.request('POST', `/api/v1/principals/${id(a, 'id')}/restore`)),
   cliTool('list_grants', (c, a) => c.request('GET', `/api/v1/grants${query({ subject: a.subject === undefined ? undefined : subject(a) })}`)),
   cliTool('grant_role', (c, a) => c.request('POST', '/api/v1/grants', { subject: subject(a), role: decodeURIComponent(id(a, 'role')), scope: grantScope(a) })),
   cliTool('revoke_grant', (c, a) => c.request('DELETE', `/api/v1/grants/${id(a, 'id')}`)),

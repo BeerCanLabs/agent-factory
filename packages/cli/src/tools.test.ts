@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { TOOLS, ToolArgumentError, redact, toolsFor, trim } from './tools.js';
 import { FactoryClient } from './client.js';
 import { fakeFactory } from './testing.js';
+import { findCommand } from './commands.js';
 
 const names = (roles: string[]) => toolsFor(roles).map((t) => t.spec.name);
 
@@ -37,6 +38,8 @@ describe('§6.17 CL3 the person\'s roles decide what is offered', () => {
       'reinstate_agent',
       'grant_role',
       'revoke_grant',
+      'retire_principal',
+      'restore_principal',
       'connect_subscription',
       'reconnect_subscription',
       'rename_subscription',
@@ -73,6 +76,20 @@ describe('§6.17 CL4 tools make one factory call as the person', () => {
     await assert.rejects(budget.run(c, { id: 'a', spendLimitUsd: -1, period: 'daily' }), ToolArgumentError);
     await assert.rejects(budget.run(c, { id: 'a', spendLimitUsd: 1, period: 'hourly' }), ToolArgumentError);
     assert.equal(f.seen.length, 0);
+  });
+});
+
+describe('#1196 list_principals retired flag', () => {
+  it('sends includeRetired only when asked, and the --retired flag reaches the route', async () => {
+    const f = fakeFactory();
+    f.routes.set('GET /api/v1/principals', () => ({ status: 200, body: { principals: [] } }));
+    const c = new FactoryClient({ baseUrl: 'https://f.example.com', fetch: f.fetch, credential: async () => 'good-token' });
+    const tool = TOOLS.find((t) => t.spec.name === 'list_principals')!;
+    await tool.run(c, {});
+    assert.equal(f.seen.at(-1)?.path, '/api/v1/principals');
+    const args = findCommand('principals')!.parse([], { retired: true } as never);
+    await tool.run(c, args);
+    assert.equal(f.seen.at(-1)?.path, '/api/v1/principals?includeRetired=true');
   });
 });
 
