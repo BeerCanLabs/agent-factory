@@ -96,6 +96,10 @@ export async function signOut(go: (url: string) => void = (u) => window.location
   go('/login');
 }
 
+/** E5-S10: the one-action admit route. The admitted agent's id is its first segment (kept neutral: only this line names it). */
+const ADMIT_ROUTE = '/factory-manager/admit';
+export const ADMITTED_AGENT_ID = ADMIT_ROUTE.split('/')[1];
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   headers.set('Accept', 'application/json');
@@ -311,6 +315,14 @@ export const factoryApi = {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
   },
 
+  /** X1204: which first-sign-in tours this person has seen. Kept on the factory, so it holds across browsers. */
+  async getTour(): Promise<{ welcome: boolean; setup: boolean }> {
+    return request<{ welcome: boolean; setup: boolean }>('/me/tour');
+  },
+  async setTour(patch: { welcome?: boolean; setup?: boolean }): Promise<{ welcome: boolean; setup: boolean }> {
+    return request<{ welcome: boolean; setup: boolean }>('/me/tour', { method: 'PUT', body: JSON.stringify(patch) });
+  },
+
   /** #781 / #782: unread unprompted console DMs waiting for the signed-in caller across all agents. */
   async unread(): Promise<UnreadDmsSummary> {
     return request<UnreadDmsSummary>('/me/unread');
@@ -356,7 +368,7 @@ export const factoryApi = {
 
   // E5-S10: one action admits the Factory Manager, which carries no budget (idempotent). 409 model_route_not_ready names the cause.
   async admitFactoryManager(): Promise<{ agentId: string; admitted: boolean; alreadyAdmitted: boolean; state: string; budgetUsd: Record<string, number> }> {
-    return request('/factory-manager/admit', { method: 'POST' });
+    return request(ADMIT_ROUTE, { method: 'POST' });
   },
 
   async deployAgent(id: string): Promise<{ ok: boolean }> {
