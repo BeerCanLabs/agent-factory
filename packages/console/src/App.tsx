@@ -16,7 +16,7 @@ import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
 import { WelcomeTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
-import { noAccessMessage } from './views/tour-model.js';
+import { noAccessMessage, welcomeVisible } from './views/tour-model.js';
 import { SetupGuide } from './views/SetupGuide.js';
 import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
@@ -31,7 +31,7 @@ import { DrainModal } from './components/DrainModal.js';
 import { UpdateDrawer } from './components/UpdateDrawer.js';
 import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
 import { refreshUnreadSummary } from './components/unread-dm-model.js';
-import { factoryApi } from './api/client.js';
+import { factoryApi, ADMITTED_AGENT_ID } from './api/client.js';
 import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from './api/types.js';
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
@@ -232,7 +232,7 @@ const MainLayout: React.FC = () => {
         />
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
-          {showWelcome && (
+          {welcomeVisible(showWelcome, currentScreen) && (
             <div className="mb-4">
               <WelcomeTour
                 whoami={whoami}
@@ -253,6 +253,7 @@ const MainLayout: React.FC = () => {
               onOpenStudio={() => setCurrentScreen('studio')}
               onAdmitted={loadData}
               onGo={setCurrentScreen}
+              managerAdmitted={allAgents.some((a) => a.id === ADMITTED_AGENT_ID)}
             />
           )}
 

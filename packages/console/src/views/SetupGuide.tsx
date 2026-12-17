@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle, Lock, AlertTriangle, Play } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
-import { SetupTour, shouldShowTour, useTourFlags } from './FirstSignInTour.js';
+import { SetupTour, useTourFlags } from './FirstSignInTour.js';
+import { setupTourDue } from './tour-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -168,9 +169,11 @@ interface SetupGuideProps {
   onAdmitted?: () => void;
   /** X1204: go to a screen from the tour's stops and next steps. */
   onGo?: (screen: ScreenId) => void;
+  /** X1204: the manager already exists in the fleet (from persisted state), so the tour is due even after a reload. */
+  managerAdmitted?: boolean;
 }
 
-export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo }) => {
+export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false }) => {
   const { flags, mark } = useTourFlags();
   const [reopened, setReopened] = useState(false);
   const [closed, setClosed] = useState(false);
@@ -250,7 +253,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
           setReopened(true);
         }}
         tour={
-          !closed && (reopened || (admit.phase === 'done' && shouldShowTour(flags ? flags.setup : null, false)))
+          setupTourDue({ managerAdmitted, admitDone: admit.phase === 'done', seen: flags ? flags.setup : null, reopened, closed })
             ? <SetupTour onGo={onGo} onDone={closeTour} onSkip={closeTour} />
             : undefined
         }

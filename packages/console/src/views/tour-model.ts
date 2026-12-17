@@ -111,3 +111,14 @@ export const SETUP_NEXT_STEPS: NextStep[] = [
 export function shouldShowTour(seen: boolean | null, reopened: boolean): boolean {
   return reopened || seen === false;
 }
+
+/** X1204: the generic welcome never stacks on the setup guide, which has its own tour. */
+export function welcomeVisible(due: boolean, screen: string): boolean {
+  return due && screen !== 'guide';
+}
+
+/** X1204: the admin's setup tour is due from persisted state (the manager exists and the flag is unseen), not from this session's admit. */
+export function setupTourDue(i: { managerAdmitted: boolean; admitDone: boolean; seen: boolean | null; reopened: boolean; closed: boolean }): boolean {
+  if (i.closed) return false;
+  return i.reopened || ((i.managerAdmitted || i.admitDone) && shouldShowTour(i.seen, false));
+}

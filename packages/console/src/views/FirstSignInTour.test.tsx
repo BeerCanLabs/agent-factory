@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
-import { noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor } from './tour-model.js';
+import { noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -93,5 +93,27 @@ describe('X1204 setup tour', () => {
   it('is not drawn when the guide is given no tour, and can be reopened from the guide', () => {
     assert.doesNotMatch(renderToStaticMarkup(<GuideSteps state={passed} />), /setup-tour/);
     assert.match(renderToStaticMarkup(<GuideSteps state={passed} onReopenTour={() => {}} />), /data-testid="reopen-setup-tour"/);
+  });
+});
+
+describe('X1204 review fixes: when the tours are due', () => {
+  const base = { managerAdmitted: false, admitDone: false, seen: false as boolean | null, reopened: false, closed: false };
+  it('the setup tour is due after a reload when the manager exists and the flag is unseen', () => {
+    assert.equal(setupTourDue({ ...base, managerAdmitted: true }), true);
+  });
+  it('the setup tour is not due before the manager exists, once seen, once closed, or while flags load', () => {
+    assert.equal(setupTourDue(base), false);
+    assert.equal(setupTourDue({ ...base, managerAdmitted: true, seen: true }), false);
+    assert.equal(setupTourDue({ ...base, managerAdmitted: true, closed: true }), false);
+    assert.equal(setupTourDue({ ...base, managerAdmitted: true, seen: null }), false);
+  });
+  it('a fresh admit in this session still shows it, and reopening always does', () => {
+    assert.equal(setupTourDue({ ...base, admitDone: true }), true);
+    assert.equal(setupTourDue({ ...base, seen: true, reopened: true }), true);
+  });
+  it('the generic welcome never shows on the setup guide screen', () => {
+    assert.equal(welcomeVisible(true, 'guide'), false);
+    assert.equal(welcomeVisible(true, 'fleet'), true);
+    assert.equal(welcomeVisible(false, 'fleet'), false);
   });
 });
