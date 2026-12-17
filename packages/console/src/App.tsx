@@ -15,6 +15,8 @@ import { CredentialsView } from './views/CredentialsView.js';
 import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
+import { WelcomeTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
+import { noAccessMessage } from './views/tour-model.js';
 import { SetupGuide } from './views/SetupGuide.js';
 import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
@@ -65,7 +67,7 @@ const NoAccess: React.FC<{ actor?: string }> = ({ actor }) => {
   <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300">
     <div className="max-w-md text-center p-8">
       <h1 className="text-lg font-semibold">No access yet</h1>
-      <p className="text-sm mt-2">{actor ? `You are signed in as ${actor}, but` : 'You are not signed in, or'} this factory has not granted you anything. Ask an admin for a grant.</p>
+      <p className="text-sm mt-2" data-testid="no-access-message">{noAccessMessage(actor)}</p>
       {actAs && <p className="text-sm mt-4">You were acting as {actAs}. <button className="underline" onClick={() => setActAs(null)}>Stop acting as</button></p>}
       <p className="text-sm mt-4"><a className="underline" href="/login">Sign in as someone else</a></p>
     </div>
@@ -116,6 +118,14 @@ const MainLayout: React.FC = () => {
   const [outstanding, setOutstanding] = useState<Record<string, number>>({});
   const [unread, setUnread] = useState<UnreadDmsSummary>({ total: 0, byAgent: {} });
   const [openConversationSignal, setOpenConversationSignal] = useState(0);
+  // X1204: the welcome and tour show once per person (kept on the factory), and reopen from the user menu.
+  const { flags: tourFlags, mark: markTour } = useTourFlags();
+  const [tourReopened, setTourReopened] = useState(false);
+  const showWelcome = shouldShowTour(tourFlags ? tourFlags.welcome : null, tourReopened);
+  const closeWelcome = () => {
+    setTourReopened(false);
+    void markTour({ welcome: true });
+  };
   const [isUpdateDrawerOpen, setIsUpdateDrawerOpen] = useState(false);
   const [selectedAgentForUpdate, setSelectedAgentForUpdate] = useState<AgentRecord | null>(null);
 
@@ -203,6 +213,7 @@ const MainLayout: React.FC = () => {
         isRefreshing={isRefreshing}
         updateCount={updatesAvailableCount}
         onOpenUpdates={() => setIsUpdateDrawerOpen(true)}
+        onOpenTour={() => setTourReopened(true)}
       />
 
       <Banners />
@@ -221,6 +232,19 @@ const MainLayout: React.FC = () => {
         />
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
+          {showWelcome && (
+            <div className="mb-4">
+              <WelcomeTour
+                whoami={whoami}
+                onGo={(screen) => {
+                  setCurrentScreen(screen);
+                  closeWelcome();
+                }}
+                onSkip={closeWelcome}
+                onDone={closeWelcome}
+              />
+            </div>
+          )}
           {currentScreen === 'guide' && (
             <SetupGuide
               onModelsChanged={loadData}
@@ -228,6 +252,7 @@ const MainLayout: React.FC = () => {
               onOpenConversation={handleSelectAgentDm}
               onOpenStudio={() => setCurrentScreen('studio')}
               onAdmitted={loadData}
+              onGo={setCurrentScreen}
             />
           )}
 

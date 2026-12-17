@@ -304,6 +304,14 @@ export const factoryApi = {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
   },
 
+  /** X1204: which first-sign-in tours this person has seen. Kept on the factory, so it holds across browsers. */
+  async getTour(): Promise<{ welcome: boolean; setup: boolean }> {
+    return request<{ welcome: boolean; setup: boolean }>('/me/tour');
+  },
+  async setTour(patch: { welcome?: boolean; setup?: boolean }): Promise<{ welcome: boolean; setup: boolean }> {
+    return request<{ welcome: boolean; setup: boolean }>('/me/tour', { method: 'PUT', body: JSON.stringify(patch) });
+  },
+
   /** #781 / #782: unread unprompted console DMs waiting for the signed-in caller across all agents. */
   async unread(): Promise<UnreadDmsSummary> {
     return request<UnreadDmsSummary>('/me/unread');

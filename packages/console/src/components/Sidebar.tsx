@@ -92,6 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       office: 'Executive Office',
       items: [
+        ...(isAdmin ? [{ id: 'guide' as const, label: 'Setup', icon: <Sparkles className="w-4 h-4" /> }] : []),
         {
           id: 'models',
           label: 'Models & Providers',
