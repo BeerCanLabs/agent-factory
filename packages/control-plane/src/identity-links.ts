@@ -326,7 +326,7 @@ export function proveSelfServiceChannel(
 const MY_ONE = /^\/api\/v1\/me\/identities\/([^/]+)\/([^/]+)$/;
 const SELF_ID = /^[^\s/]{1,320}$/;
 
-function personOf(state: FactoryState, actor: string): string {
+export function personOf(state: FactoryState, actor: string): string {
   try {
     return normalizeActorToPrincipal(actor, state.principals);
   } catch {

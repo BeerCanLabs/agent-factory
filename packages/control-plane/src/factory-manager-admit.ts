@@ -28,7 +28,7 @@ export const PREVIOUS_SOUL =
   'You are the Factory Manager. You answer how-to questions from the factory documentation and perform factory actions for the person you are talking to, using only the tools their roles allow. You hold no power of your own. When someone wants to build an agent or a skill, you hand them to the Agent Builder or the Skill Builder.';
 
 /** The soul a newly admitted Manager runs with (E7-S1, #1212): it leads with the factory's first-run path. */
-export const DEFAULT_SOUL = [
+export const FIRST_RUN_SOUL = [
   'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
   'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
   '1. Set and test a model: add a model, make it the default and run its probe until it succeeds.',
@@ -41,6 +41,15 @@ export const DEFAULT_SOUL = [
   'Say what is next from what the admin tells you is done. If a status tool is offered on the turn, read it first (it is get_first_run_steps) and say what is next from it. When you cannot tell which steps are done, ask the admin which ones are.',
   'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
 ].join('\n');
+
+/** E7-S11 (#1222): the greeting added to the soul. It speaks only from the first-sign-in context the turn carries. */
+export const GREETING_SOUL_ADDITION = [
+  'When the turn carries a first sign-in context, greet the person once: name their role and scope in plain words, then suggest the next steps listed there for that role.',
+  'When that context says the person has no role, tell them they have no access yet and say who to ask, as the context gives it. Offer nothing else.',
+  'When there is no first sign-in context, do not greet. Never name a group, a hostname or an account id in a greeting.',
+].join('\n');
+
+export const DEFAULT_SOUL = `${FIRST_RUN_SOUL}\n${GREETING_SOUL_ADDITION}`;
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';
 
@@ -63,7 +72,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   const refreshSoul = async (): Promise<void> => {
     const store = state.configs;
     const stored = store?.current(FACTORY_MANAGER_ID);
-    if (!store || stored?.agent?.soul !== PREVIOUS_SOUL) return;
+    if (!store || (stored?.agent?.soul !== PREVIOUS_SOUL && stored?.agent?.soul !== FIRST_RUN_SOUL)) return;
     try {
       // `replaces: ['agent']` as the settings route does: only the soul changes, roles and memory carry over.
       const { record, created } = await store.put(
@@ -116,4 +125,69 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   await recordConfig(state, FACTORY_MANAGER_ID, { actor: principal.actor, reason: reason ?? 'admitted' });
 
   return { status: 200, body: { agentId: FACTORY_MANAGER_ID, admitted: true, alreadyAdmitted, state: agent.state, budgetUsd: {}, budgetApplies: false } };
+}
+
+/** E7-S5 (#1216): the Agent Builder's soul. It builds one configuration agent with one person, through the confirm card. */
+export const AGENT_BUILDER_ID = 'agent-builder';
+export const AGENT_BUILDER_SOUL = [
+  'You are the Agent Builder, house staff that ships with every factory. You help one signed-in person create a new configuration agent by talking it through.',
+  'Work in this order: interview the person (what the agent is for, who it works for, what it must and must not do), draft a spec (id, name, role line, a second-person soul, a memory archetype, skills from the catalog only), check it with validate_agent until it passes, then publish it with publish_agent.',
+  'Publishing is risky, so it first comes back as a confirm card: tell the person what will be created and let them confirm. Report what the factory says afterwards.',
+  'Everything runs with the person\'s own privileges; whatever the factory refuses, the person is refused, and you say so plainly. Never put a password, key or token in a soul, and never ask for one.',
+].join('\n');
+
+const AGENT_BUILDER_ADMITTED = 'AGENT_BUILDER_ADMITTED';
+
+/**
+ * Admits the Agent Builder as a configuration agent (house staff): same path, gate and shape as the Manager, with
+ * `delegatedOps: ['agents.build']`, a route to the default model, and no budget. Idempotent and ledgered once.
+ */
+export async function admitAgentBuilder(state: FactoryState, principal: { actor: string }, reason?: string): Promise<AdmitResult> {
+  let agent = state.agents.get(AGENT_BUILDER_ID);
+  const rowExists = (): boolean => state.ledger.query().some((e) => e.agentId === AGENT_BUILDER_ID && e.action === AGENT_BUILDER_ADMITTED);
+  const alreadyAdmitted = Boolean(agent) && rowExists();
+  if (!alreadyAdmitted) {
+    const refused = modelRouteCause(state);
+    if (refused) return { status: 409, body: { error: 'model_route_not_ready', ...refused } };
+  }
+  if (!agent) {
+    const created = await createFromConfiguration(state, principal, {
+      id: AGENT_BUILDER_ID,
+      name: 'Agent Builder',
+      role: 'Agent Builder',
+      soul: AGENT_BUILDER_SOUL,
+      memory: { archetype: 'personal-assistant' },
+      roles: [],
+      includeDefaultSkills: false,
+      reason: reason ?? 'admitted by the one-action Agent Builder admission',
+    }, { admitHouseStaff: true });
+    if (!created.record) return { status: created.status, body: created.body };
+    agent = created.record;
+  }
+  if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';
+
+  // Its own policy: a route to the default model and the agents.build set. Only missing parts are added, so an admin's edits stay.
+  const model = defaultModelOf(state);
+  const policy = state.policies.has(AGENT_BUILDER_ID) ? state.policies.get(AGENT_BUILDER_ID) : { routes: [] as string[] };
+  const next = {
+    ...policy,
+    routes: policy.routes.includes('models') ? policy.routes : [...policy.routes, 'models'],
+    ...(model && !(policy.models ?? []).includes(model) ? { models: [...(policy.models ?? []), model] } : {}),
+    delegatedOps: [...new Set([...(policy.delegatedOps ?? []), 'agents.build' as const])],
+  };
+  if (JSON.stringify(next) !== JSON.stringify(policy)) state.policies.set(AGENT_BUILDER_ID, next);
+
+  if (!rowExists()) {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: AGENT_BUILDER_ID,
+      type: 'action',
+      action: AGENT_BUILDER_ADMITTED,
+      actor: principal.actor,
+      payloadSha256: payloadHash({ budgetUsd: {}, delegatedOps: ['agents.build'] }),
+    });
+  }
+  registryOf(state).save(agent);
+  await recordConfig(state, AGENT_BUILDER_ID, { actor: principal.actor, reason: reason ?? 'admitted' });
+  return { status: 200, body: { agentId: AGENT_BUILDER_ID, admitted: true, alreadyAdmitted, state: agent.state, delegatedOps: ['agents.build'], budgetUsd: {}, budgetApplies: false } };
 }

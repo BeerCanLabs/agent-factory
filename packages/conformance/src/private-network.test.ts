@@ -179,7 +179,7 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     assert.notEqual(islandAt, -1, 'island service list is defined (uncommented)');
     assert.equal(net.split(islandDef).length - 1, 1, 'one island service list definition');
     const islandList = net.slice(islandAt + islandDef.length).split(']')[0];
-    assert.deepEqual([...islandList.matchAll(/"([^"]+)"/g)].map((m) => m[1]), ['ecr.api', 'ecr.dkr', 'logs', 'ecs', 'sts', 'secretsmanager', 'ec2'], 'placement island carries the E0-final set (S17)');
+    assert.deepEqual([...islandList.matchAll(/"([^"]+)"/g)].map((m) => m[1]), ['ecr.api', 'ecr.dkr', 'logs', 'ecs', 'sts', 'secretsmanager', 'ec2', 'iam', 'codebuild', 'events', 'sqs', 'ce'], 'placement island carries the E0-final set (S17) plus the X1208 additions');
     for (const n of ['ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'sts', 'ecs', 'ssm', 'monitoring']) {
       assert.match(defBranch, new RegExp(`"${n.replace('.', '\\.')}"`), `default list keeps ${n}`);
     }

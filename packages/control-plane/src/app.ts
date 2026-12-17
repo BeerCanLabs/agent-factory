@@ -1,7 +1,7 @@
 import { evaluateReadiness } from './readiness.js';
 import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
-import { admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
+import { admitAgentBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
@@ -144,6 +144,8 @@ import { consoleReaderAliases, consoleSendCause, consoleFeedCause, consoleDmStor
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
+import { handleMyTour, type TourSeenStore } from './first-sign-in.js';
+import { handleSignInContext } from './sign-in-context.js';
 import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from './identity-links.js';
 import { handleGroupRoutes } from './group-routes.js';
 import { handleKeysRoutes } from './keys-routes.js';
@@ -382,6 +384,8 @@ export type FactoryState = {
   schedules?: ScheduleStore;
   /** GAP-088: which person a Discord user is, set by an admin. Absent: nobody is linked. */
   identityLinks?: IdentityLinkStore;
+  /** X1204: who has seen the first-sign-in tour. Created on first use when absent. */
+  tourSeen?: TourSeenStore;
   /** GAP-260: the fleet's go/stop state; in memory (reads paused until set) when absent. */
   fleetState?: FleetStateStore;
   /** GAP-261: spend charged to a plan, and who is told; in memory when absent. */
@@ -4237,6 +4241,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handlePrivacyRoutes(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
+  if (path === '/api/v1/me/tour' && (await handleMyTour(state, req, res, path))) return;
+  if (path === '/api/v1/me/sign-in-context' && (await handleSignInContext(state, req, res, path))) return;
   if (path.startsWith('/api/v1/me/identities') && (await handleMyIdentities(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
   if (path.startsWith('/api/v1/groups') && (await handleGroupRoutes(state, req, res, path))) return;
@@ -5845,6 +5851,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const principal = await requirePrivilege(req, res, state, 'registry.register');
     if (!principal) return;
     const out = await admitFactoryManager(state, principal, changeReason(req, 'Factory Manager admitted'));
+    json(res, out.status, out.body);
+    return;
+  }
+
+  // E7-S5 (#1216): the same admin action for the Agent Builder (delegatedOps agents.build, no budget; idempotent, ledgered).
+  if (path === '/api/v1/agent-builder/admit' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'registry.register');
+    if (!principal) return;
+    const out = await admitAgentBuilder(state, principal, changeReason(req, 'Agent Builder admitted'));
     json(res, out.status, out.body);
     return;
   }
