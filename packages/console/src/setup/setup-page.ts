@@ -6,6 +6,8 @@
  * first admin's email -> 3. a test sign-in as that admin (#942), which turns the provider on and locks setup.
  */
 
+import { PROVIDER_GUIDES, NO_EXTRA_REQUIREMENTS, entraConsentRequest } from './provider-guide.js';
+
 const CSS = `
 :root{color-scheme:light dark;--b:#8884;--a:#2563eb}
 *{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}
@@ -20,6 +22,9 @@ code,.mono{font-family:ui-monospace,monospace;font-size:.9em}.mono{word-break:br
 
 const JS = `
 (() => {
+  const GUIDES = ${JSON.stringify(PROVIDER_GUIDES).replace(/</g, '\\u003c')};
+  const NONE = ${JSON.stringify(NO_EXTRA_REQUIREMENTS)};
+  const CONSENT_ID = ${JSON.stringify(entraConsentRequest('CLIENT_ID', 'TENANT_ID').permission)};
   const $ = (id) => document.getElementById(id);
   const show = (id, on) => $(id).classList.toggle('hide', !on);
   const say = (id, text, ok) => { const el = $(id); el.textContent = text || ''; el.className = ok ? 'ok' : 'e'; };
@@ -41,11 +46,31 @@ const JS = `
     for (const i of [1, 2, 3]) $('s' + i).style.fontWeight = i === n ? '700' : '400';
     show('code', n === 1 || n === 0); show('claimed', n === 0); show('used', n === -1); show('provider', n === 2); show('test', n === 3);
   }
+  function issuerHost(v) { try { const u = new URL(String(v || '').trim()); return u.protocol === 'https:' && u.hostname ? u.hostname.toLowerCase() : ''; } catch { return ''; } }
+  function showRequirements(k) {
+    const g = GUIDES[k] || { scopes: [], hosts: [], hostFromIssuer: false, extra: [] };
+    const hosts = g.hosts.slice();
+    const ih = g.hostFromIssuer ? issuerHost($('issuer').value) : '';
+    if (ih) hosts.push(ih);
+    $('reqScopes').textContent = g.scopes.join(' ');
+    $('reqHosts').textContent = hosts.length ? hosts.join(', ') : (g.hostFromIssuer ? 'The issuer host, and any token or userinfo host its discovery document names, once you enter the issuer URL.' : 'none');
+    $('reqExtra').textContent = g.extra.length ? g.extra.join(' ') : NONE;
+  }
+  function showConsent(s) {
+    const p = s.pending && s.pending.provider;
+    const need = !!(p && p.id === 'entra' && s.lastTest && s.lastTest.cause === 'consent_needed');
+    show('consent', need);
+    if (need) {
+      $('consentPerm').textContent = CONSENT_ID;
+      $('consentText').textContent = 'Please grant tenant-wide admin consent for the application ' + (p.clientId || '<application (client) ID>') + ' in the tenant ' + (p.tenant || '<your tenant>') + '. It needs these delegated permissions: ' + CONSENT_ID + '. It reads only the name and email address of the person signing in.';
+    }
+  }
   function kindChanged() {
     const k = $('kind').value;
     show('issuerRow', k === 'oidc' || k === 'cloudflare');
     show('tenantRow', k === 'entra');
     $('help').textContent = HELP[k] || '';
+    showRequirements(k);
     $('redirect').textContent = session && session.callbackBase ? session.callbackBase + k + '/callback' : '(set FACTORY_PUBLIC_BASE_URL)';
   }
   function render(s) {
@@ -58,6 +83,7 @@ const JS = `
       $('who').textContent = s.pending.adminEmail; $('via').textContent = LABEL[p.id] || p.id;
       if (s.lastTest) say('testMsg', s.lastTest.message + (s.lastTest.cause ? ' [' + s.lastTest.cause + ']' : ''));
       kindChanged();
+      showConsent(s);
       step(3);
       return;
     }
@@ -95,6 +121,7 @@ const JS = `
     say('codeMsg', r.body.message || 'That did not work (' + r.status + ').');
   });
   $('kind').addEventListener('change', kindChanged);
+  $('issuer').addEventListener('input', () => showRequirements($('kind').value));
   $('copy').addEventListener('click', () => navigator.clipboard && navigator.clipboard.writeText($('redirect').textContent));
   $('providerForm').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -154,6 +181,8 @@ export function setupPageHtml(nonce: string): string {
 <select id="kind"><option value="google">Google</option><option value="entra">Microsoft Entra ID</option><option value="cloudflare">Cloudflare Access</option><option value="oidc">Other OpenID Connect</option></select>
 <p class="muted" id="help"></p>
 <label>Redirect URI (paste this into the provider's OAuth client)</label><div class="mono"><span id="redirect"></span><button class="l" type="button" id="copy">Copy</button></div>
+<div id="reqs" class="muted"><b>What this provider needs</b>
+<div>Scopes: <code id="reqScopes"></code></div><div>Hosts to allow: <code id="reqHosts"></code></div><div id="reqExtra"></div></div>
 <label for="clientId">Client ID</label><input id="clientId" required maxlength="512">
 <label for="clientSecret">Client secret</label><input id="clientSecret" type="password" autocomplete="new-password" maxlength="4096"><span class="muted" id="secretHint"></span>
 <div id="issuerRow" class="hide"><label for="issuer">Issuer URL</label><input id="issuer" placeholder="https://..." maxlength="512"></div>
@@ -164,7 +193,9 @@ export function setupPageHtml(nonce: string): string {
 <section id="test" class="hide"><h2>Test the sign-in</h2>
 <p>Sign in as <b id="who"></b> with <b id="via"></b>. When the provider confirms that verified email, the provider goes live, that person becomes the first admin, and setup locks.</p>
 <button id="testBtn" type="button">Test sign-in</button> <button class="l" type="button" id="edit">Change provider</button>
-<p id="testMsg"></p></section>
+<p id="testMsg"></p>
+<div id="consent" class="hide"><b>Entra admin consent needed.</b> Ask your Entra tenant admin to grant: <b id="consentPerm"></b>
+<p>Send them this request:</p><p class="mono" id="consentText"></p></div></section>
 </main><script nonce="${n}">${JS}</script></body></html>`;
 }
 

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { factoryApi } from '../api/client.js';
+import { ADMITTED_AGENT_ID, factoryApi, type ReadinessRead } from '../api/client.js';
 import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
+import { askAgent, type AskOutcome } from './tour-ask.js';
+import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, startReadinessPoll, submitAsk, type ChecklistMark } from './tour-progress.js';
 import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
@@ -17,6 +19,8 @@ export function useReducedMotion(): boolean {
   }, [query]);
   return reduced;
 }
+
+const MARK_TEXT: Record<ChecklistMark, string> = { done: 'Done', current: 'Current', left: 'Left' };
 
 /** One tour as a tutorial: the Manager speaks one step at a time, then a completion state with the next steps. */
 export const TourPanel: React.FC<{
@@ -36,17 +40,63 @@ export const TourPanel: React.FC<{
   initialIndex?: number;
   /** ORDER: which steps are done; when given, each next step shows Done or Left and a summary line. */
   stepsDone?: Readonly<Record<string, boolean>>;
-}> = ({ heading, intro, stops, steps, onGo, onVisit, onSkip, onDone, stepsDone, testId, reducedMotion, initialIndex = 0 }) => {
+  /** TOUR-2: real progress. `done` is the set of step ids done, or null when it is not known (loading, or the route failed). */
+  progress?: { done: ReadonlySet<string> | null; failed?: boolean; admitted: boolean | null };
+  /** TOUR-2: sends one question to the Manager. Without it there is no Ask box. */
+  ask?: (question: string) => Promise<AskOutcome>;
+  /** For previews and tests: an answer already in the bubble. */
+  initialAnswer?: AskOutcome;
+}> = ({ heading, intro, stops, steps, onGo, onVisit, onSkip, onDone, stepsDone, testId, reducedMotion, initialIndex = 0, progress, ask, initialAnswer }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const spoken = spokenSteps(intro, stops);
   const count = spoken.length;
-  const [index, setIndex] = useState(initialIndex);
+  const [index, setIndexRaw] = useState(initialIndex);
+  // Set once the admin moves by hand, so a late first readiness read does not pull them away.
+  const touched = useRef(false);
+  const setIndex = useCallback((v: React.SetStateAction<number>) => {
+    touched.current = true;
+    setIndexRaw(v);
+  }, []);
   const [reveal, setReveal] = useState({ index: initialIndex, chars: 0 });
   const chars = charsForStep(reveal, index);
   const done = isComplete(index, count);
   const step = done ? undefined : spoken[index];
-  const line = done ? 'That is the tour. You can open it again from the Setup entry.' : step?.text ?? '';
+  const [answer, setAnswer] = useState<AskOutcome | undefined>(initialAnswer);
+  const [asking, setAsking] = useState(false);
+  const [question, setQuestion] = useState('');
+  const [cheering, setCheering] = useState(false);
+  // A step the admin looked at is replaced by its answer only until they move on.
+  const indexRef = useRef(index);
+  indexRef.current = index;
+  // Skip the mount run so a seeded initialAnswer survives; only a real step change clears it.
+  const shownIndex = useRef(index);
+  useEffect(() => {
+    if (shownIndex.current === index) return;
+    shownIndex.current = index;
+    setAnswer(undefined);
+  }, [index]);
+  const base = done ? 'That is the tour. You can open it again from the Setup entry.' : step?.text ?? '';
+  const line = answer ? answer.text : base;
+
+  // TOUR-2: react to real progress. The first read resumes at the first step not done; a step that turns done celebrates and advances.
+  const progressDone = progress?.done ?? null;
+  const seenDone = useRef<ReadonlySet<string> | null>(null);
+  const cheerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (cheerTimer.current) clearTimeout(cheerTimer.current); }, []);
+  useEffect(() => {
+    if (!progressDone) return;
+    const withHello = new Set<string>([...progressDone, 'hello']);
+    const move = onProgress(seenDone.current, withHello, index, spoken, touched.current);
+    seenDone.current = withHello;
+    if (move.index !== index) setIndexRaw(move.index);
+    if (!move.celebrate) return;
+    setCheering(true);
+    // Not cancelled when progressDone changes: a poll that rebuilds the set must not leave the avatar celebrating.
+    if (cheerTimer.current) clearTimeout(cheerTimer.current);
+    cheerTimer.current = setTimeout(() => setCheering(false), 2500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [progressDone]);
 
   useEffect(() => {
     setReveal({ index, chars: 0 });
@@ -63,7 +113,25 @@ export const TourPanel: React.FC<{
     wasDone.current = done;
   }, [done, onDone]);
 
-  const mood = avatarMood(index, count, chars, line.length, reduced);
+  const mood = cheering ? 'celebrating' : avatarMood(index, count, chars, line.length, reduced);
+  const list = progress ? checklist(progress.done ?? new Set<string>(), stops.map((x) => ({ id: x.id ?? x.screen, title: x.title })), progress.done === null) : null;
+  const firstRun = progress ? FIRST_RUN_STEPS.find((f) => f.id === step?.id) : undefined;
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ask || asking || !question.trim()) return;
+    setAsking(true);
+    const asked = indexRef.current;
+    try {
+      // A reply that lands after the admin moved to another step belongs to the old step: drop it.
+      const out = await submitAsk(ask, question, asked, () => indexRef.current);
+      if (out.show) {
+        setAnswer(out.reply);
+        setQuestion('');
+      }
+    } finally {
+      setAsking(false);
+    }
+  };
   const shown = revealedText(line, chars, reduced);
   const next = () => setIndex((i) => nextIndex(i, count));
   const back = () => setIndex((i) => prevIndex(i, count));
@@ -88,6 +156,21 @@ export const TourPanel: React.FC<{
           ))}
         </ol>
       )}
+      {progress?.failed && <p className="text-amber-700 dark:text-amber-400" data-testid="tour-progress-failed">I could not check your progress just now. Use Next to move on.</p>}
+      {list && (
+        <div data-testid="tour-checklist" aria-label="Setup list">
+          <p className="font-semibold" data-testid="tour-checklist-count">{list.count}{list.remaining.length > 0 ? `. Left: ${list.remaining.join(', ')}` : ''}</p>
+          <ul className="space-y-0.5">
+            {list.items.map((it) => (
+              <li key={it.id} data-check={it.id} data-mark={it.mark}>
+                <button type="button" className="underline" onClick={() => setIndex(Math.max(0, spoken.findIndex((x) => x.id === it.id)))}>
+                  {MARK_TEXT[it.mark]}: {it.title}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <p className="sr-only" role="status" aria-live="polite" data-testid="tour-speech">{line}</p>
       <div key={done ? 'complete' : index} className={`flex items-start gap-3 ${reduced ? '' : 'tour-step'}`}>
         <AdmitAgentAvatar mood={mood} />
@@ -96,7 +179,17 @@ export const TourPanel: React.FC<{
             {step && <p className="font-semibold">{step.title}</p>}
             {done && <p className="font-semibold">All done</p>}
             <p aria-hidden="true" data-testid="tour-speech-visible">{shown}</p>
+            {firstRun && <p className="text-slate-500" data-testid="tour-where">Where: {firstRun.where}</p>}
+            {answer?.kind === 'not-set-up' && (
+              <button type="button" className="underline" data-testid="tour-ask-admit" onClick={() => onVisit?.('guide')}>Go to the admit step</button>
+            )}
           </div>
+          {ask && (
+            <form className="flex gap-2" data-testid="tour-ask" onSubmit={submit}>
+              <input className="flex-1 rounded border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1" aria-label="Ask me" placeholder="Ask me" value={question} onChange={(e) => setQuestion(e.target.value)} disabled={asking} />
+              <button type="submit" className={btn} disabled={asking || !question.trim()}>{asking ? 'Thinking...' : 'Ask'}</button>
+            </form>
+          )}
           {done && steps.length > 0 && (
             <div>
               <p className="font-semibold">Next steps</p>
@@ -129,10 +222,50 @@ export const TourPanel: React.FC<{
   );
 };
 
+export interface FirstRunProps {
+  progress: { done: ReadonlySet<string> | null; failed?: boolean; admitted: boolean | null };
+  ask?: (question: string) => Promise<AskOutcome>;
+  initialAnswer?: AskOutcome;
+}
+
+/** TOUR-2: polls the readiness route while the tour is open and wires the Ask box to the existing conversation client. */
+export function useFirstRunProps(intervalMs = 5000, read: () => Promise<ReadinessRead> = () => factoryApi.getReadiness()): FirstRunProps {
+  const [rows, setRows] = useState<ReadinessRead['rows'] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    return startReadinessPoll(read, intervalMs, { ok: (r) => { setRows(r.rows); setFailed(false); }, fail: () => setFailed(true) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intervalMs]);
+  const admitted = managerAdmitted(rows);
+  const done = useMemo(() => (rows ? doneStepIds(rows) : null), [rows]);
+  const ask = useCallback((q: string) => askAgent(factoryApi, ADMITTED_AGENT_ID, q, { admitted }), [admitted]);
+  return { progress: { done, failed, admitted }, ask };
+}
+
 /** The first-sign-in welcome for a person with a role: who they are, what they can do, a tour of what they can use, and next steps. */
-export const WelcomeTour: React.FC<{ whoami: Whoami | null | undefined; onGo?: (s: ScreenId) => void; onVisit?: (s: ScreenId) => void; onSkip?: () => void; onDone?: () => void; reducedMotion?: boolean; initialIndex?: number }> = ({ whoami, onGo, onVisit, onSkip, onDone, reducedMotion, initialIndex }) => {
+export const WelcomeTour: React.FC<{ whoami: Whoami | null | undefined; onGo?: (s: ScreenId) => void; onVisit?: (s: ScreenId) => void; onSkip?: () => void; onDone?: () => void; reducedMotion?: boolean; initialIndex?: number; firstRun?: FirstRunProps }> = ({ whoami, onGo, onVisit, onSkip, onDone, reducedMotion, initialIndex, firstRun }) => {
   const w = welcomeFor(whoami);
   if (!w.hasRole) return null;
+  if (firstRun) {
+    return (
+      <TourPanel
+        testId="welcome-tour"
+        heading={w.heading}
+        intro={`You are ${w.role} for ${w.scope}. Let us get the factory set up together.`}
+        stops={FIRST_RUN_STEPS}
+        steps={nextSteps(whoami)}
+        onGo={onGo}
+        onVisit={onVisit}
+        onSkip={onSkip}
+        onDone={onDone}
+        reducedMotion={reducedMotion}
+        initialIndex={initialIndex}
+        progress={firstRun.progress}
+        ask={firstRun.ask}
+        initialAnswer={firstRun.initialAnswer}
+      />
+    );
+  }
   return (
     <TourPanel
       testId="welcome-tour"
@@ -148,6 +281,12 @@ export const WelcomeTour: React.FC<{ whoami: Whoami | null | undefined; onGo?: (
       initialIndex={initialIndex}
     />
   );
+};
+
+/** TOUR-2: the admin's first-run welcome, reacting to the factory's real progress. */
+export const FirstRunWelcome: React.FC<React.ComponentProps<typeof WelcomeTour>> = (p) => {
+  const firstRun = useFirstRunProps();
+  return <WelcomeTour {...p} firstRun={firstRun} />;
 };
 
 /** The admin's tour after the last setup step. */
