@@ -51,3 +51,16 @@ test('output file block holds no account id, hostname or ARN', () => {
   assert.ok(block.length > 20);
   assert.doesNotMatch(block, /\b\d{12}\b|arn:aws|https?:\/\/|[a-z0-9-]+\.(com|net|org|io)\b/);
 });
+
+test('the digest carries install terraform by default and compose with --install compose', async () => {
+  const { digestRecord } = await import('../../packages/installer/src/setup-code.mjs');
+  const a = stub(undefined);
+  await issue(base, { store: a });
+  assert.equal(a.writes[0].install, 'terraform');
+  assert.equal(JSON.parse(digestRecord(a.writes[0])).install, 'terraform');
+  const b = stub(undefined);
+  await issue({ ...base, install: 'compose' }, { store: b });
+  assert.equal(JSON.parse(digestRecord(b.writes[0])).install, 'compose');
+  await assert.rejects(issue({ ...base, install: 'x' }, { store: stub(undefined) }), /--install/);
+  assert.equal(parseArgs(['--install', 'compose']).install, 'compose');
+});

@@ -176,7 +176,7 @@ With no installer there is no `factory setup` command. The AWS landing zone prin
 
 #### Where the code lives, and when it expires (E3-S4)
 
-The digest record optionally carries `install` (`installer`, `terraform` or `compose`; absent means installer). The "already used", "expired" and "unfinished" messages, and `reissueCommand` on `GET /api/v1/setup/state`, name the command for that install: `factory setup reissue --deployment <id>` (installer), the `setup_code_command` output run with `--reissue` (Terraform-only AWS), or `node scripts/issue-setup-code.mjs --reissue` (compose). The setup page shows that command once setup is finished.
+The digest record optionally carries `install` (`installer`, `terraform` or `compose`; absent means installer). The "already used", "expired" and "unfinished" messages, and `reissueCommand` on `GET /api/v1/setup/state`, name the command for that install: `factory setup reissue --deployment <id>` (installer), the `setup_code_command` output run with `--reissue` (Terraform-only AWS), or `node scripts/issue-setup-code.mjs --reissue` (compose; issue with `--install compose` so the digest records it, default is `terraform`). The setup page shows that command once setup is finished.
 
 | Install | Code (`SETUP_CODE`, owner credentials only) | Digest record (`SETUP_CODE_DIGEST`, read by the control plane) |
 |---|---|---|

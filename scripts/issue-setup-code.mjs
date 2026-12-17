@@ -15,7 +15,7 @@ export function parseArgs(argv) {
     if (!a.startsWith('--')) throw new Error(`unexpected argument ${a}`);
     const k = a.slice(2);
     if (k === 'reissue') o.reissue = true;
-    else if (['deployment', 'environment', 'region', 'profile', 'api-host', 'ttl-hours'].includes(k)) o[k] = argv[++i];
+    else if (['deployment', 'environment', 'region', 'profile', 'api-host', 'ttl-hours', 'install'].includes(k)) o[k] = argv[++i];
     else throw new Error(`unknown flag --${k}`);
   }
   return o;
@@ -54,6 +54,8 @@ export async function liveUsed(apiHost, fetchImpl = fetch) {
 /** Returns { code, expiresAt } on success; throws an Error whose message names --reissue when it refuses. */
 export async function issue(o, { store, fetchImpl, now = Date.now(), mint = mintSetupCode } = {}) {
   for (const k of ['deployment', 'environment', 'region']) if (!o[k]) throw new Error(`missing --${k} (the setup_code_command output prints the full command)`);
+  const install = o.install ?? 'terraform';
+  if (!['terraform', 'compose'].includes(install)) throw new Error('--install must be terraform or compose');
   const rec = recordFrom(o);
   const s = store ?? awsStore(rec);
   const ttlHours = o['ttl-hours'] !== undefined ? setupCodeTtlHours({ identity: { setup_code_ttl_hours: o['ttl-hours'] } }) : setupCodeTtlHours(rec);
@@ -62,7 +64,7 @@ export async function issue(o, { store, fetchImpl, now = Date.now(), mint = mint
     if (s.readDigest()) throw new Error('a setup code already exists for this deployment. Run again with --reissue to replace it (the old code stops working at once).');
   }
   const minted = mint({ now, ttlHours });
-  s.write({ ...minted, install: 'terraform' });
+  s.write({ ...minted, install });
   return { code: minted.code, expiresAt: minted.expiresAt, ttlHours };
 }
 

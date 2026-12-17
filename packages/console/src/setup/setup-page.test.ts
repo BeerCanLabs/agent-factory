@@ -31,4 +31,12 @@ describe('setup page unfinished and used states (E3-S2)', () => {
     assert.match(html, /location\.pathname === '\/setup' \? Infinity/);
     assert.match(html, /last !== Infinity && Date\.now\(\) - last > 60000/);
   });
+  it('fills every reissue command from the API reissueCommand, not only the used section', () => {
+    assert.match(html, /id="usedCmd"/);
+    assert.match(html, /id="claimedCmd"/);
+    assert.match(html, /id="lostCmd"/);
+    assert.match(html, /\['usedCmd', 'claimedCmd', 'lostCmd'\]/);
+    assert.match(html, /fillCmds\(st\.body\.reissueCommand\);\s*const s = await api/);
+    assert.match(html, /fillCmds\(st\.body\.reissueCommand\);\s*show\('code', false\)/);
+  });
 });
