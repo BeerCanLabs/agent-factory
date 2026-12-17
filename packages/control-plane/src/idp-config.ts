@@ -3,6 +3,8 @@ import { MemoryDocBackend, snapshotSha256, type VersionedDocBackend } from '@bee
 import { identify, json, readJson, requirePrivilege, type FactoryState } from './app.js';
 import { validateGroupMappings, type GroupMapping } from './idp-group-mappings.js';
 import { lockoutProblem, untestedProvider } from './idp-admin.js';
+import { endpointsFor } from './login.js';
+import { allRequirements, hostsForProvider } from './provider-requirements.js';
 import { latestLockoutRecoveredAt, recoveryRunbookRef, type BootstrapAdminResult } from './recover.js';
 
 /**
@@ -86,6 +88,17 @@ export function validateIdpConfig(raw: unknown): { ok: true; doc: IdpConfigDoc }
     });
   }
   return { ok: true, doc: { providers } };
+}
+
+/** The setup listing must not hang on an issuer that accepts the connection and never answers (R3-F1). */
+export const DISCOVERY_BUDGET_MS = 3000;
+function withinDiscoveryBudget<T>(work: Promise<T>, ms = DISCOVERY_BUDGET_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('discovery_timeout')), ms);
+  });
+  work.catch(() => undefined);
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
 export class IdpConfigStore {
@@ -187,7 +200,22 @@ export async function handleSetupRoutes(state: FactoryState, req: http.IncomingM
   }
   if (path === '/api/v1/setup/idp' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'grants.manage'))) return true;
-    json(res, 200, state.idpConfig?.get() ?? { providers: [] });
+    const doc = state.idpConfig?.get() ?? { providers: [] };
+    // E3-S5: what each configured provider needs (redirect path, scopes, consent) and the hosts it reaches. No secrets.
+    // Issuer-based providers: read the discovery document so token and userinfo hosts on other domains are listed too. A failed read lists the issuer host only.
+    const requirements = await Promise.all(doc.providers.map(async (p) => {
+      let discoveredEndpoints: string[] | undefined;
+      if (p.id === 'oidc' || p.id === 'cloudflare') {
+        try {
+          const e = await withinDiscoveryBudget(endpointsFor(state, p));
+          if (e) discoveredEndpoints = [e.authorize, e.token, e.userinfo];
+        } catch {
+          discoveredEndpoints = undefined;
+        }
+      }
+      return { ...allRequirements().find((r) => r.type === p.id), type: p.id, hosts: hostsForProvider({ ...p, discoveredEndpoints }) };
+    }));
+    json(res, 200, { ...doc, requirements });
     return true;
   }
   if (path === '/api/v1/setup/idp' && req.method === 'PUT') {

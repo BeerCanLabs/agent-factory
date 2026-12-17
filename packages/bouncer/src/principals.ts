@@ -576,6 +576,9 @@ export type PrincipalRecord = {
   emails: string[];
   idpBindings: IdpBinding[];
   preferredDm?: PreferredDm;
+  /** #1196: set when an admin retired the person. A retired person cannot sign in and their emails are free for reuse. */
+  retiredAt?: string;
+  retiredBy?: string;
   version: number;
   createdAt: string;
   updatedAt: string;
@@ -738,6 +741,9 @@ export class PrincipalStore {
         }
         // Create already allows an explicit id with no email (a child speaker, for
         // example). Reload must accept the same records or a restart crashes closed.
+        if (raw.retiredAt !== undefined && (typeof raw.retiredAt !== 'string' || typeof raw.retiredBy !== 'string')) {
+          throw new Error(`principal ${raw.id} has invalid retirement fields`);
+        }
         if (raw.emails !== undefined && !Array.isArray(raw.emails)) {
           throw new Error(`principal ${raw.id} has invalid emails`);
         }
@@ -748,7 +754,7 @@ export class PrincipalStore {
           if (owner && owner !== raw.id) throw new DuplicatePrincipalEmailError(norm, owner);
           if (!emails.includes(norm)) {
             emails.push(norm);
-            nextByEmail.set(norm, raw.id);
+            if (!raw.retiredAt) nextByEmail.set(norm, raw.id);
           }
         }
         let preferredDm: PreferredDm | undefined;
@@ -805,9 +811,61 @@ export class PrincipalStore {
     return rec ? structuredClone(rec) : undefined;
   }
 
-  list(): PrincipalRecord[] {
+  /** Active people only, unless `includeRetired` (#1196). */
+  list(opts?: { includeRetired?: boolean }): PrincipalRecord[] {
     this.assertHealthy();
-    return [...this.byId.values()].sort((a, b) => a.id.localeCompare(b.id)).map((r) => structuredClone(r));
+    return [...this.byId.values()]
+      .filter((r) => opts?.includeRetired === true || !r.retiredAt)
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map((r) => structuredClone(r));
+  }
+
+  /** #1196: true when the email belongs to a retired person and no active person has taken it. */
+  isRetiredEmail(email: string): boolean {
+    this.assertHealthy();
+    if (typeof email !== 'string') return false;
+    const norm = email.trim().toLowerCase();
+    if (this.byEmail.has(norm)) return false;
+    for (const r of this.byId.values()) if (r.retiredAt && r.emails.includes(norm)) return true;
+    return false;
+  }
+
+  /** #1196: mark a person retired. Their emails are released for reuse; the record and its id stay. */
+  retire(id: string, by: string): Promise<PrincipalRecord> {
+    return this.enqueue(async () => {
+      this.assertHealthy();
+      const target = this.byId.get(id.trim().toLowerCase());
+      if (!target) throw new Error(`principal '${id}' not found`);
+      const actor = by.trim();
+      if (!actor) throw new Error('by actor is required');
+      if (target.retiredAt) return structuredClone(target);
+      const nowIso = this.now().toISOString();
+      const next: PrincipalRecord = { ...structuredClone(target), retiredAt: nowIso, retiredBy: actor, version: target.version + 1, updatedAt: nowIso, updatedBy: actor };
+      await this.commitRecord(next, actor, nowIso);
+      return structuredClone(next);
+    });
+  }
+
+  /** #1196: bring a retired person back. Refused when one of their emails now belongs to someone else. */
+  restore(id: string, by: string): Promise<PrincipalRecord> {
+    return this.enqueue(async () => {
+      this.assertHealthy();
+      const target = this.byId.get(id.trim().toLowerCase());
+      if (!target) throw new Error(`principal '${id}' not found`);
+      const actor = by.trim();
+      if (!actor) throw new Error('by actor is required');
+      if (!target.retiredAt) return structuredClone(target);
+      for (const e of target.emails) {
+        const owner = this.byEmail.get(e);
+        if (owner && owner !== target.id) throw new DuplicatePrincipalEmailError(e, owner);
+      }
+      const nowIso = this.now().toISOString();
+      const next: PrincipalRecord = { ...structuredClone(target), version: target.version + 1, updatedAt: nowIso, updatedBy: actor };
+      delete next.retiredAt;
+      delete next.retiredBy;
+      await this.commitRecord(next, actor, nowIso);
+      return structuredClone(next);
+    });
   }
 
   create(input: CreatePrincipalInput): Promise<PrincipalRecord> {
@@ -1033,7 +1091,11 @@ export class PrincipalStore {
     }
     this.byId = nextMap;
     if (removedEmail) this.byEmail.delete(removedEmail);
-    for (const e of record.emails) this.byEmail.set(e, record.id);
+    for (const e of record.emails) {
+      if (record.retiredAt) {
+        if (this.byEmail.get(e) === record.id) this.byEmail.delete(e);
+      } else this.byEmail.set(e, record.id);
+    }
     this.docVersion = nextVersion;
   }
 }

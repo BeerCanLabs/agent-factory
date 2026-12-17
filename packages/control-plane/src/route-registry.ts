@@ -653,7 +653,7 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
   handoffAgents: jsonSchema.array(jsonSchema.string(), { description: 'Agent IDs this agent may hand a conversation to' }),
-  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
+  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
   env: jsonSchema.object({}, {
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
@@ -1133,7 +1133,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
   subagents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted helper subagents' }),
   wakeAgents: jsonSchema.array(jsonSchema.string(), { description: 'Permitted wake agent IDs' }),
   handoffAgents: jsonSchema.array(jsonSchema.string(), { description: 'Agent IDs this agent may hand a conversation to' }),
-  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
+  delegatedOps: jsonSchema.array(jsonSchema.string({ enum: ['agents.build', 'skills.build', 'factory.setup'] }), { description: 'Factory operation sets the agent may call for its verified caller (#962)' }),
   riskyOps: jsonSchema.array(jsonSchema.string(), { description: 'Operations that need the person\'s confirmation card before they run (<set>:<op> or route operationId); global list is admin-edited, an agent can only add (#962)' }),
   env: jsonSchema.object({}, {
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
@@ -1764,6 +1764,10 @@ const GrantsQuerySchema: JsonSchemaObject = jsonSchema.object({
 
 const KeysQuerySchema: JsonSchemaObject = jsonSchema.object({
   owner: jsonSchema.string({ description: 'Filter keys by owner principal ID' }),
+});
+
+const PrincipalsQuerySchema: JsonSchemaObject = jsonSchema.object({
+  includeRetired: jsonSchema.boolean({ description: 'Set to true to include retired people (default: hidden)' }),
 });
 
 const SchedulesQuerySchema: JsonSchemaObject = jsonSchema.object({
@@ -2732,6 +2736,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     toolset: "access",
     mcpToolName: "list_principals",
     privilege: "grants.manage",
+    querySchema: PrincipalsQuerySchema,
     responseSchema: SuccessResponseSchema,
   },
   {
@@ -2761,6 +2766,36 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "get_principal",
     privilege: "grants.manage",
     responseSchema: PrincipalRecordResponseSchema,
+  },
+  {
+    operationId: "retire_principal",
+    method: "POST",
+    pattern: "/api/v1/principals/:id/retire",
+    summary: "Retire principal",
+    description: "Retire a person: revoke every grant, session and key, hide them from the default list; refuses the last active admin (#1196)",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "danger",
+    mcpToolName: "retire_principal",
+    privilege: "grants.manage",
+    noRequestBody: true,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 409],
+  },
+  {
+    operationId: "restore_principal",
+    method: "POST",
+    pattern: "/api/v1/principals/:id/restore",
+    summary: "Restore principal",
+    description: "Restore a retired person with no roles; earlier grants do not return (#1196)",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "danger",
+    mcpToolName: "restore_principal",
+    privilege: "grants.manage",
+    noRequestBody: true,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 409],
   },
   {
     operationId: "revoke_principal_access",
@@ -4117,6 +4152,18 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: GenericObjectBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200, 201],
+  },
+  {
+    operationId: "run_setup_action",
+    method: "POST",
+    pattern: "/api/v1/runs/:id/setup-action",
+    summary: "First-run action for the verified caller: risky ones wait for the person's confirmation card (run token)",
+    staff: "registrar",
+    mcpExposure: "internal",
+    exception: "run-token",
+    requestBodySchema: GenericObjectBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 201, 202],
   },
   {
     operationId: "run_stream_events",

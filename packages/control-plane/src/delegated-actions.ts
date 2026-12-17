@@ -22,6 +22,7 @@ import type { Principal } from '@beercanlabs/factory-auth';
 import { DEFAULT_RISKY_OPS, GLOBAL_POLICY_ID, type DelegatedOpSet } from '@beercanlabs/factory-gatekeeper/policy';
 import type { Run } from '@beercanlabs/factory-property-manager';
 import { json, type FactoryState } from './app.js';
+import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 
 export const PENDING_TTL_MS = 30 * 60 * 1000;
 export const MAX_PENDING_PER_ACTOR = 20;
@@ -123,10 +124,45 @@ export function summarize(op: string, body: Record<string, unknown>): string {
   }
   if (op === 'attach_skill') return `Attach skill ${str(body.skillId) || '?'}@${str(body.version) || '?'} to agent ${str(body.agentId) || '?'}`;
   if (op === 'propose_system') return `Propose external system ${str(body.domain) || str(body.url) || str(body.name) || '?'} for admin approval`;
-  return `Run ${op}`;
+  const route = (CONTROL_PLANE_ROUTES as readonly { operationId?: string; summary?: string }[]).find((r) => r.operationId === op);
+  const base = route?.summary ? `${route.summary} (${op})` : `Run ${op}`;
+  // A first-run call carries its params and body: the card states the amounts, subjects, roles and providers it will use.
+  if (body.op === op) {
+    const details = [...describeFields(body.params), ...describeFields(body.body)];
+    if (details.length) return `${base}: ${details.join(', ')}`.slice(0, 600);
+  }
+  return base;
 }
 
-const LEGACY_IDS: Record<DelegatedOpSet, string> = { 'agents.build': 'agent-builder', 'skills.build': 'skill-builder' };
+const SENSITIVE_KEY = /secret|token|password|credential|api[-_]?key|private/i;
+
+/** One array element: scalars as-is, objects as their scalar values joined with ':' (a group-role mapping reads `group:role`); credential-like fields are hidden. */
+function describeElement(x: unknown): string {
+  if (x && typeof x === 'object' && !Array.isArray(x)) {
+    return Object.entries(x as Record<string, unknown>)
+      .filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v))
+      .map(([k, v]) => (SENSITIVE_KEY.test(k) ? '(hidden)' : String(v).slice(0, 40)))
+      .join(':');
+  }
+  if (x === null || typeof x === 'object' || x === undefined) return '';
+  return String(x).slice(0, 40);
+}
+
+/** `key=value` pairs for the scalar fields (one level of nesting) of a first-run call; credential-like fields are never shown. */
+function describeFields(v: unknown, prefix = '', depth = 0): string[] {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    const name = `${prefix}${k}`;
+    if (SENSITIVE_KEY.test(k)) out.push(`${name}=(hidden)`);
+    else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') out.push(`${name}=${String(val).slice(0, 80)}`);
+    else if (Array.isArray(val)) out.push(`${name}=[${val.map((x) => describeElement(x)).filter(Boolean).join(' ')}]`);
+    else if (depth < 1) out.push(...describeFields(val, `${name}.`, depth + 1));
+  }
+  return out;
+}
+
+const LEGACY_IDS: Record<DelegatedOpSet, string | undefined> = { 'agents.build': 'agent-builder', 'skills.build': 'skill-builder', 'factory.setup': undefined };
 
 /** True when the agent holds the set through its own policy (not only as the legacy built-in id). */
 function policyGranted(state: FactoryState, agentId: string, set: DelegatedOpSet): boolean {
@@ -154,7 +190,9 @@ export function confirmationGate(
     json(res, 403, { error: 'forbidden', message: `this agent is not delegated ${set}` });
     return false;
   }
-  if (!riskyOpsFor(state, run.agentId).has(`${set}:${op}`)) {
+  const riskySet = riskyOpsFor(state, run.agentId);
+  // The first-run set is classified by the route's bare operationId (as the admin-edited list names it) or `factory.setup:<op>`.
+  if (!riskySet.has(`${set}:${op}`) && !(set === 'factory.setup' && riskySet.has(op))) {
     // An ordinary change runs at once; it is still ledgered as the agent on behalf of the person.
     state.ledger.append({
       timestamp: new Date().toISOString(),

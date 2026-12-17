@@ -726,3 +726,40 @@ describe('PrincipalStore & multi-email canonical principals (S1 #350)', () => {
     }
   });
 });
+
+describe('#1196 retired people', () => {
+  it('retire hides the person and frees their emails; restore brings them back; the state survives a reload', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'principals-retire-'));
+    try {
+      const open = () => PrincipalStore.open(new FileDocBackend<PrincipalsDoc>(join(dir, 'principals')));
+      const store = await open();
+      await store.create({ id: 'user:gone', displayName: 'Gone', emails: ['gone@example.com'], by: 'user:admin' });
+      const retired = await store.retire('user:gone', 'user:admin');
+      assert.equal(retired.retiredBy, 'user:admin');
+      assert.ok(retired.retiredAt);
+      assert.deepEqual(store.list().map((p) => p.id), []);
+      assert.deepEqual(store.list({ includeRetired: true }).map((p) => p.id), ['user:gone']);
+      assert.equal(store.findByEmail('gone@example.com'), undefined);
+      assert.equal(store.isRetiredEmail('gone@example.com'), true);
+
+      const reloaded = await open();
+      assert.equal(reloaded.get('user:gone')?.retiredBy, 'user:admin');
+      assert.equal(reloaded.findByEmail('gone@example.com'), undefined, 'still free after a restart');
+
+      await reloaded.create({ id: 'user:new', displayName: 'New', emails: ['gone@example.com'], by: 'user:admin' });
+      assert.equal(reloaded.isRetiredEmail('gone@example.com'), false);
+      await assert.rejects(() => reloaded.restore('user:gone', 'user:admin'), DuplicatePrincipalEmailError);
+
+      const other = await open();
+      await assert.rejects(() => other.restore('user:gone', 'user:admin'), DuplicatePrincipalEmailError);
+      const solo = await PrincipalStore.open();
+      await solo.create({ id: 'user:solo', displayName: 'Solo', emails: ['solo@example.com'], by: 'user:admin' });
+      await solo.retire('user:solo', 'user:admin');
+      const back = await solo.restore('user:solo', 'user:admin');
+      assert.equal(back.retiredAt, undefined);
+      assert.equal(solo.findByEmail('solo@example.com')?.id, 'user:solo');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

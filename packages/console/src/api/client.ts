@@ -151,7 +151,7 @@ export interface HelperDefinition {
   approvedModels?: string[];
 }
 
-export type PrincipalView = { id: string; displayName?: string; emails?: string[] };
+export type PrincipalView = { id: string; displayName?: string; emails?: string[]; /** #1196: set when an admin retired the person. */ retiredAt?: string; retiredBy?: string };
 export type GrantView = { id: string; subject: string; role: string; scope: { kind: string; id?: string }; state?: string; expiresAt?: string | null };
 export type KeyView = { id: string; deviceFamily?: string; createdAt?: string; lastUsedAt?: string; revokedAt?: string | null };
 export interface OAuthClientAdminView {
@@ -210,7 +210,11 @@ export type ReadinessRead = {
 
 export const factoryApi = {
   // S9: people, grants and keys.
-  listPrincipals: () => request<{ principals: PrincipalView[] }>('/principals'),
+  listPrincipals: (opts?: { includeRetired?: boolean }) => request<{ principals: PrincipalView[] }>(opts?.includeRetired ? '/principals?includeRetired=true' : '/principals'),
+  /** #1196: revokes every grant, session and key and hides the person. Refused 409 last_admin when no admin would remain. */
+  retirePrincipal: (id: string) => request<{ principal: PrincipalView }>(`/principals/${encodeURIComponent(id)}/retire`, { method: 'POST' }),
+  /** #1196: brings a retired person back with no roles. */
+  restorePrincipal: (id: string) => request<{ principal: PrincipalView }>(`/principals/${encodeURIComponent(id)}/restore`, { method: 'POST' }),
   /** #434: an admin (grants.manage) adds a person; the factory assigns the user:<id>. */
   createPrincipal: (displayName: string, email: string) => request<{ principal?: PrincipalView } & Partial<PrincipalView>>('/principals', { method: 'POST', body: JSON.stringify({ displayName: displayName.trim(), emails: [email.trim().toLowerCase()] }) }),
   renamePrincipal: (id: string, displayName: string) => request<{ principal: PrincipalView }>(`/principals/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ displayName: displayName.trim() }) }),

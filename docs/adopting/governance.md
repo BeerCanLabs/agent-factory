@@ -150,19 +150,20 @@ Start the day you know someone is leaving, changing roles, or losing a clearance
 
 1. Confirm you are not removing the last human admin. If you are, grant a successor first (**works today**, `409 last_admin` otherwise).
 2. In People & Access, **Revoke all access** for that principal (`POST /api/v1/principals/:id/revoke-access` with `{ "confirm": "<id>" }`). This removes grants and group memberships and ends sessions and CLI logins (**works today**). The person record stays.
-3. In Your API Keys — or `GET /api/v1/keys?owner=user:…` as a signed-in admin — **revoke every remaining key**, including `mcp`, `service`, and `automation` keys. “Revoke all access” does **not** revoke long-lived keys (`packages/control-plane/src/grants-routes.ts`).
-4. If they were on a speak-as grant, unenroll them or revoke the grant (`DELETE /api/v1/speak-as-grants/:id/members/:principalId` or delete the grant). There is no console screen (**needs** an admin who can use the CLI, or the factory team).
-5. Disconnect any OAuth connections or personal model subscriptions that were theirs (`subscriptions.own` / admin subscription tools).
-6. Collect devices, password-manager access, and any printed key material.
-7. If they had Discord (or another) identity linked for approvals or chat, have an admin remove that identity link (`identity.links.set`).
-8. Write a short note: who was removed, when, by whom, and which key ids / grant ids were revoked. The ledger already has rows; the note is for the personnel file.
+3. To remove the person from the lists as well, **retire** them (`POST /api/v1/principals/:id/retire`, or `factory principals retire <id>`, or the MCP tool `retire_principal`). One step revokes every grant, group membership, session and key (API keys included, which steps 2 and 4 do separately), marks the record retired (`retiredAt`, `retiredBy`) and ledgers `PRINCIPAL_RETIRED`. A retired person is hidden from the default principals list (`GET /api/v1/principals?includeRetired=true` or `factory principals --retired` shows them), cannot sign in, and their email can be given to a new person. The factory refuses with `409 last_admin` when it would leave no active admin, including when you retire yourself. `POST /api/v1/principals/:id/restore` (`factory principals restore <id>`, ledgered `PRINCIPAL_RESTORED`) brings them back with no roles; old grants do not return, and restore is refused if their email has since been given to someone else. The record and its id stay so earlier ledger entries still resolve. In the console, People & Access has a **Retire person** action with a confirm card (it says it revokes all access and is recorded), a **Show retired** toggle (retired people are hidden by default and carry a **Retired** badge naming who retired them and when), a **Restore** action, and a person picker that never offers a retired person. A refusal such as the last-admin rule is shown in plain words.
+4. In Your API Keys — or `GET /api/v1/keys?owner=user:…` as a signed-in admin — **revoke every remaining key**, including `mcp`, `service`, and `automation` keys. “Revoke all access” does **not** revoke long-lived keys (`packages/control-plane/src/grants-routes.ts`).
+5. If they were on a speak-as grant, unenroll them or revoke the grant (`DELETE /api/v1/speak-as-grants/:id/members/:principalId` or delete the grant). There is no console screen (**needs** an admin who can use the CLI, or the factory team).
+6. Disconnect any OAuth connections or personal model subscriptions that were theirs (`subscriptions.own` / admin subscription tools).
+7. Collect devices, password-manager access, and any printed key material.
+8. If they had Discord (or another) identity linked for approvals or chat, have an admin remove that identity link (`identity.links.set`).
+9. Write a short note: who was removed, when, by whom, and which key ids / grant ids were revoked. The ledger already has rows; the note is for the personnel file.
 
 **Within a week (data and role handover)**
 
-9. Reassign agent ownership and approval duty so holds are not stranded.
-10. Ask the factory team to help inspect that person’s conversation memories for preschool, donor, or address data and to remove what can lawfully be removed. **Not possible yet** as a self-serve export/delete. Be honest with the person if they asked for erasure: the ledger and some backups may remain.
-11. Rotate any shared secret they may have seen (this should have been rare).
-12. If they were a preschool staff member or an SHP volunteer, run your ordinary licensing or chapter clearance close-out *outside* the factory (badge, fingerprint file, national chapter roster).
+10. Reassign agent ownership and approval duty so holds are not stranded.
+11. Ask the factory team to help inspect that person’s conversation memories for preschool, donor, or address data and to remove what can lawfully be removed. **Not possible yet** as a self-serve export/delete. Be honest with the person if they asked for erasure: the ledger and some backups may remain.
+12. Rotate any shared secret they may have seen (this should have been rare).
+13. If they were a preschool staff member or an SHP volunteer, run your ordinary licensing or chapter clearance close-out *outside* the factory (badge, fingerprint file, national chapter roster).
 
 **Do not** delete the principal record just to “make them disappear.” There is no supported people-delete that also wipes history, and you may need the id to explain old ledger rows.
 

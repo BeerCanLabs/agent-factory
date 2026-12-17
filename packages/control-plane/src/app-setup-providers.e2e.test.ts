@@ -17,6 +17,7 @@ const KINDS: Array<SetupAction['kind']> = ['secret', 'browser-post', 'list'];
 describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
   let cp: http.Server;
   let port = 0;
+  let state0: any;
   const stored = new Map<string, string>();
   const dir = mkdtempSync(join(tmpdir(), 'app-setup-'));
   const stub: AppSetupProvider = {
@@ -32,7 +33,7 @@ describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
 
   before(async () => {
     registerAppSetupProvider(stub);
-    const state = {
+    const state = state0 = {
       registryDir: dir,
       agents: new Map([['archie', { id: 'archie', name: 'Archie', state: 'IDLE', roles: [], requires: [] } as any]]),
       ledger: new MemoryLedger(),
@@ -84,5 +85,53 @@ describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
   it('refuses a step that is not a secret step, or an unknown provider', async () => {
     assert.equal((await call('POST', agentPath('archie', 'app-setup/stub/portal'), ADMIN, { value: 'x' })).status, 404);
     assert.equal((await call('POST', agentPath('archie', 'app-setup/nope/key'), ADMIN, { value: 'x' })).status, 404);
+  });
+
+  it('the sign-in provider listing carries per-provider requirements and hosts, no secret (E3-S5)', async () => {
+    const { IdpConfigStore } = await import('./idp-config.js');
+    const idp = await IdpConfigStore.open();
+    await idp.put({ providers: [{ id: 'oidc', clientId: 'c1', issuer: 'https://idp.example.com', clientSecretRef: 'super-secret-value' }] }, 'test');
+    state0.idpConfig = idp;
+    state0.oauthFetch = async () => new Response('{}', { status: 404 }); // discovery unreachable: the issuer host alone is listed
+    const r = await call('GET', '/setup/idp', ADMIN);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.requirements[0].hosts, ['idp.example.com']);
+    assert.equal(r.body.requirements[0].redirectPath, '/api/v1/auth/oidc/callback');
+    assert.ok(!JSON.stringify(r.body.requirements).includes('super-secret-value'));
+    await idp.put({ providers: [{ id: 'cloudflare', clientId: 'c2', issuer: 'https://team.example.com' }, { id: 'meta', clientId: 'c3' }] }, 'test');
+    const r2 = await call('GET', '/setup/idp', ADMIN);
+    assert.deepEqual(r2.body.requirements[0].hosts, ['team.example.com']);
+    assert.equal(r2.body.requirements[0].redirectPath, '/api/v1/auth/cloudflare/callback');
+    assert.equal(r2.body.requirements[1].redirectPath, '/api/v1/auth/meta/callback');
+  });
+
+  it('the listing adds token and userinfo hosts read from the issuer discovery document (E3-S5 AC2)', async () => {
+    const { IdpConfigStore } = await import('./idp-config.js');
+    const idp = await IdpConfigStore.open();
+    await idp.put({ providers: [{ id: 'oidc', clientId: 'c1', issuer: 'https://idp.example.com', clientSecretRef: 'ref' }] }, 'test');
+    state0.idpConfig = idp;
+    state0.oauthFetch = async () => new Response(JSON.stringify({
+      authorization_endpoint: 'https://idp.example.com/authorize',
+      token_endpoint: 'https://tokens.example.net/oauth/token',
+      userinfo_endpoint: 'https://userinfo.example.org/me',
+    }), { status: 200 });
+    const r = await call('GET', '/setup/idp', ADMIN);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.requirements[0].hosts, ['idp.example.com', 'tokens.example.net', 'userinfo.example.org']);
+    state0.oauthFetch = async () => { throw new Error('network down'); };
+    const r2 = await call('GET', '/setup/idp', ADMIN);
+    assert.deepEqual(r2.body.requirements[0].hosts, ['idp.example.com']);
+  });
+  it('the listing still answers when the issuer accepts the connection and never replies (R3-F1)', async () => {
+    const { IdpConfigStore } = await import('./idp-config.js');
+    const idp = await IdpConfigStore.open();
+    await idp.put({ providers: [{ id: 'oidc', clientId: 'c1', issuer: 'https://idp.example.com', clientSecretRef: 'ref' }] }, 'test');
+    state0.idpConfig = idp;
+    state0.oauthFetch = () => new Promise<Response>(() => {}); // hangs forever
+    const started = Date.now();
+    const r = await call('GET', '/setup/idp', ADMIN);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.requirements[0].hosts, ['idp.example.com']);
+    assert.ok(Date.now() - started < 8000, 'listing must not wait on a hung discovery fetch');
   });
 });

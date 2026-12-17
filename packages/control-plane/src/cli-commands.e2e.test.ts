@@ -152,6 +152,8 @@ describe('§6.17 CL11 commands against the real control plane', () => {
           'channel-add',
           'channel-remove',
           'channel-test',
+          'principals retire',
+          'principals restore',
           'grants',
           'grant',
           'revoke-grant',
