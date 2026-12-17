@@ -87,3 +87,21 @@ export function setupCodeConsumed(state: FactoryState, digest: { issueId: string
   const bootstrapped = `BOOTSTRAP_TOKEN_CONSUMED:${digest.sha256.slice(0, 16)}`;
   return state.ledger.query().some((e) => e.action === claimed || e.action === bootstrapped);
 }
+
+/**
+ * E3-S2: where a setup stands, from the store's phase alone (never the code). A code that was claimed and whose setup did
+ * not lock is "unfinished": the session that claimed it resumes at `resumeStep`; anyone else is offered a new code.
+ */
+export type SetupProgress = 'unclaimed' | 'unfinished' | 'finished';
+
+export function setupProgress(phase: 'unconfigured' | 'claimed' | 'verifying' | 'locked'): SetupProgress {
+  if (phase === 'locked') return 'finished';
+  return phase === 'unconfigured' ? 'unclaimed' : 'unfinished';
+}
+
+/** The step a resumed setup opens at: the provider form until one is saved, then the test sign-in. */
+export function resumeStep(doc: { pending?: unknown }): 'provider' | 'test' {
+  return doc.pending ? 'test' : 'provider';
+}
+
+export const SETUP_REISSUE_COMMAND = 'factory setup reissue --deployment <id>';
