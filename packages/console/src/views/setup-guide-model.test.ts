@@ -7,6 +7,13 @@ import {
   firstScreen,
   guideSteps,
   isFreshInstall,
+  admitAndDeploy,
+  admitFailure,
+  builderOffers,
+  deployFailure,
+  HANDOFF_LIMIT,
+  type AdmitDeployApi,
+  type AdmitDeployProgress,
   modelStepState,
   type GuideProbe,
 } from './setup-guide-model.js';
@@ -63,7 +70,7 @@ describe('E5-S8 AC3: a success within seven days unlocks the next step', () => {
     const s = modelStepState({ defaultModel: 'm', probe: ok(DAY), now: NOW });
     assert.equal(s.status, 'passed');
     assert.equal(s.locked, false);
-    assert.ok(guideSteps(s).slice(1).every((step) => !step.locked));
+    assert.equal(guideSteps(s)[1].locked, false);
   });
   it('exactly seven days is still within the window', () => {
     assert.equal(modelStepState({ defaultModel: 'm', probe: ok(STALE_AFTER_MS), now: NOW }).status, 'passed');
@@ -76,6 +83,127 @@ describe('E5-S8 AC4: a success older than seven days shows stale and does not lo
     assert.equal(s.status, 'stale');
     assert.equal(s.locked, false);
     assert.match(s.message, /stale/i);
-    assert.ok(guideSteps(s).slice(1).every((step) => !step.locked));
+    assert.equal(guideSteps(s)[1].locked, false);
+  });
+});
+
+// ---- E5-S10 (#1169) ----
+const passed = modelStepState({ defaultModel: 'm', probe: ok(DAY), now: NOW });
+const err = (status: number, body: Record<string, unknown> | null, message = 'x') => Object.assign(new Error(message), { status, body });
+
+describe('E5-S10 AC1: after a passing model test one action admits the manager with the default budget', () => {
+  it('the admit step is open after a pass, and the one action calls admit then deploys', async () => {
+    assert.equal(guideSteps(passed)[1].id, 'admit-agent');
+    assert.equal(guideSteps(passed)[1].locked, false);
+    const calls: string[] = [];
+    let state = 'PENDING_DEPLOY';
+    const api: AdmitDeployApi = {
+      admit: async () => { calls.push('admit'); return { agentId: 'a1', state }; },
+      deploy: async () => { calls.push('deploy'); state = 'SLEEPING'; return {}; },
+      getState: async () => state,
+    };
+    const out = await admitAndDeploy(api, () => {}, { sleep: async () => {} });
+    assert.deepEqual(calls, ['admit', 'deploy']);
+    assert.deepEqual(out, { kind: 'done', agentId: 'a1' });
+  });
+  it('a refused admission (409 model_route_not_ready) names the cause and sends the person back to step 1', () => {
+    for (const [cause, re] of [['no_default_model', /add a model/], ['model_not_probed', /test call/], ['model_probe_failed', /fix the model route/]] as const) {
+      const f = admitFailure(err(409, { error: 'model_route_not_ready', cause, message: `cause ${cause}` }));
+      assert.match(f.message, new RegExp(cause));
+      assert.match(f.next, re);
+    }
+  });
+  it('an admit already done (idempotent) and already deployed ends at once without a second deploy', async () => {
+    const calls: string[] = [];
+    const out = await admitAndDeploy({ admit: async () => ({ agentId: 'a1', state: 'SLEEPING' }), deploy: async () => { calls.push('deploy'); }, getState: async () => 'SLEEPING' }, () => {}, { sleep: async () => {} });
+    assert.equal(out.kind, 'done');
+    assert.deepEqual(calls, []);
+  });
+  it('a refused admit ends as a failure with the refusal and does not deploy', async () => {
+    const calls: string[] = [];
+    const out = await admitAndDeploy({ admit: async () => { throw err(409, { error: 'model_route_not_ready', cause: 'model_not_probed', message: 'not probed' }); }, deploy: async () => { calls.push('deploy'); }, getState: async () => 'x' }, () => {}, { sleep: async () => {} });
+    assert.equal(out.kind, 'failed');
+    assert.deepEqual(calls, []);
+  });
+});
+
+describe('E5-S10: the deploy is long, watched by polling, and always ends', () => {
+  it('polls the agent state while the deploy call is still open, and ends when it is SLEEPING', async () => {
+    let t = 0;
+    const seen: AdmitDeployProgress[] = [];
+    let polls = 0;
+    const api: AdmitDeployApi = {
+      admit: async () => ({ agentId: 'a1', state: 'PENDING_DEPLOY' }),
+      deploy: () => new Promise(() => {}), // never answers: the browser or a proxy gave up on it
+      getState: async () => (++polls < 4 ? 'DEPLOYING' : 'SLEEPING'),
+    };
+    const out = await admitAndDeploy(api, (p) => seen.push(p), { sleep: async (ms) => { t += ms; }, now: () => t, pollMs: 1000 });
+    assert.equal(out.kind, 'done');
+    assert.ok(seen.filter((p) => p.phase === 'deploying' && p.state === 'DEPLOYING').length >= 3, 'progress shown while deploying');
+  });
+  it('a dropped connection (no JSON body) does not fail the deploy: the poll decides', async () => {
+    let state = 'DEPLOYING';
+    let n = 0;
+    const api: AdmitDeployApi = {
+      admit: async () => ({ agentId: 'a1', state: 'PENDING_DEPLOY' }),
+      deploy: async () => { throw err(504, null, 'HTTP 504 Timeout'); },
+      getState: async () => { if (++n === 3) state = 'SLEEPING'; return state; },
+    };
+    assert.equal((await admitAndDeploy(api, () => {}, { sleep: async () => {} })).kind, 'done');
+  });
+  it('a real error from the control plane is shown as it came, with a plain next step, and stops the wait', async () => {
+    const e = err(502, { error: 'deploy_failed', message: 'connect ETIMEDOUT: the iam service at example.com is unreachable' }, 'deploy_failed');
+    const out = await admitAndDeploy({ admit: async () => ({ agentId: 'a1', state: 'PENDING_DEPLOY' }), deploy: async () => { throw e; }, getState: async () => 'DEPLOYING' }, () => {}, { sleep: async () => {} });
+    assert.equal(out.kind, 'failed');
+    if (out.kind === 'failed') {
+      assert.match(out.message, /ETIMEDOUT.*unreachable/);
+      assert.match(out.message, /deploy_failed/);
+      assert.match(out.next, /reach/);
+    }
+    assert.match(deployFailure(err(502, { error: 'smoke_failed', message: 'no answer' })).next, /first check/);
+  });
+  it('an agent that falls back to waiting for a deploy, or lands in ERROR, is reported failed', async () => {
+    const back = await admitAndDeploy({ admit: async () => ({ agentId: 'a1', state: 'PENDING_DEPLOY' }), deploy: async () => { throw err(502, null); }, getState: async () => 'PENDING_DEPLOY' }, () => {}, { sleep: async () => {} });
+    assert.equal(back.kind, 'failed');
+    const bad = await admitAndDeploy({ admit: async () => ({ agentId: 'a1', state: 'PENDING_DEPLOY' }), deploy: () => new Promise(() => {}), getState: async () => 'ERROR' }, () => {}, { sleep: async () => {} });
+    assert.equal(bad.kind, 'failed');
+  });
+  it('never waits forever: after the cap it says so and names a next step', async () => {
+    let t = 0;
+    const out = await admitAndDeploy({ admit: async () => ({ agentId: 'a1', state: 'PENDING_DEPLOY' }), deploy: () => new Promise(() => {}), getState: async () => 'DEPLOYING' }, () => {}, { sleep: async (ms) => { t += ms; }, now: () => t, pollMs: 1000, giveUpMs: 5000 });
+    assert.equal(out.kind, 'failed');
+    if (out.kind === 'failed') {
+      assert.match(out.message, /still not ready/);
+      assert.ok(out.next.length > 0);
+    }
+  });
+});
+
+describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup limit', () => {
+  it('the steps after admission open once the manager is deployed, in order', () => {
+    const before = guideSteps(passed, { admitted: false });
+    assert.deepEqual(before.map((x) => x.id), ['model', 'admit-agent', 'handoff', 'first-question']);
+    assert.deepEqual(before.map((x) => x.locked), [false, false, true, true]);
+    assert.deepEqual(guideSteps(passed, { admitted: true }).map((x) => x.locked), [false, false, false, false]);
+  });
+  it('offers the Agent Builder and the Skill Builder, marking which exist', () => {
+    const o = builderOffers(['agent-builder']);
+    assert.deepEqual(o.map((b) => [b.name, b.admitted]), [['Agent Builder', true], ['Skill Builder', false]]);
+  });
+  it('the limit text names the missing popup', () => {
+    assert.match(HANDOFF_LIMIT, /popup/);
+    assert.match(HANDOFF_LIMIT, /not built/);
+  });
+});
+
+describe('E5-S10 AC4: chat blocked by E5-S1 blocks only the first question', () => {
+  it('marks the last step blocked with the cause and leaves the others working', () => {
+    const steps = guideSteps(passed, { admitted: true, chatBlockedCause: 'the agent runtime never calls the reply route' });
+    assert.equal(steps[3].blocked, true);
+    assert.match(steps[3].blockedCause ?? '', /reply route/);
+    assert.ok(steps.slice(0, 3).every((x) => !x.blocked && !x.locked));
+  });
+  it('is not blocked when no cause is given', () => {
+    assert.equal(guideSteps(passed, { admitted: true })[3].blocked, undefined);
   });
 });

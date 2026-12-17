@@ -1073,7 +1073,8 @@ export async function deployConfigured(state: FactoryState, agent: AgentRecord, 
     registryOf(state).save(agent);
     console.error(`[control-plane] deploy of ${agent.id} failed: ${err instanceof Error ? err.message : String(err)}`);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'AGENT_DEPLOY_FAILED', actor, commit: pin.commit });
-    json(res, 502, { error: 'deploy_failed' });
+    // E5-S10: the admin who pressed deploy sees why it failed (an unreachable AWS service, for example), not just that it did.
+    json(res, 502, { error: 'deploy_failed', message: err instanceof Error ? err.message : String(err) });
   }
 }
 
