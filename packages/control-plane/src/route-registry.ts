@@ -1400,6 +1400,7 @@ const SubscriptionUpdateBodySchema: JsonSchemaObject = jsonSchema.object({
 const IdentityLinkBodySchema: JsonSchemaObject = jsonSchema.object({
   actor: jsonSchema.string({ description: 'Legacy principal actor (cloudflare:, oidc:, token:, or user:). Stored as given. Required when principalName is omitted.' }),
   principalName: jsonSchema.string({ description: "Friendly name of the factory person (exact display name, case-insensitive). The link is stored as that principal's id. Required when actor is omitted. An ambiguous name is refused." }),
+  channel: jsonSchema.string({ description: 'The id of the slack or discord channel to link through. Needed for a new slack or discord link when more than one channel of that kind is set up.' }),
   name: jsonSchema.string({ description: 'External display name' }),
   roles: jsonSchema.array(jsonSchema.string(), { description: 'Global roles mapped to this identity' }),
   agentRoles: jsonSchema.object({}, { description: 'Agent-scoped role mappings' }),

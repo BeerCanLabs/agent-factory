@@ -17,6 +17,7 @@ import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { IdentityLinkStore } from './identity-links.js';
 import { ChannelStore } from './channels.js';
+import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 
 const ADMIN = 'admin-channels';
 const OPERATOR = 'operator-channels';
@@ -193,5 +194,11 @@ describe('channels (CH-API)', { concurrency: false }, () => {
     writeFileSync(file, '{ not json');
     assert.throws(() => new ChannelStore(file), /unreadable or corrupt/);
     assert.equal(readFileSync(file, 'utf8'), '{ not json');
+  });
+
+  it('the link tool schema lets the CLI and MCP name a channel, so a second channel of a kind can be linked from them', () => {
+    const route = CONTROL_PLANE_ROUTES.find((r) => r.operationId === 'set_identity_link');
+    const props = (route?.requestBodySchema as { properties?: Record<string, unknown> } | undefined)?.properties ?? {};
+    assert.ok('channel' in props, 'set_identity_link must accept channel');
   });
 });
