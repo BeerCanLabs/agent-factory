@@ -636,19 +636,30 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
   });
 });
 
-describe('X1207 (#1207): a house-staff agent is never held for budget when it is created', { concurrency: false }, () => {
-  it('house staff go to PENDING_DEPLOY with no budget; any other agent is still held', async () => {
+describe('X1207 (#1207): a house-staff id is reserved; only the admit action creates it without a budget', { concurrency: false }, () => {
+  it('an ordinary create or register naming a house-staff id is refused; any other agent is still held for budget', async () => {
     const f = await fmFixture();
     try {
-      for (const [id, expected] of [['skill-builder', 'PENDING_DEPLOY'], ['plain-agent', 'PENDING_BUDGET']] as const) {
-        const res = await fetch(`http://127.0.0.1:${f.port}/api/v1/agents`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
-          body: JSON.stringify({ id, name: id, role: id, soul: 'Do the job.', memory: { archetype: 'purpose-built' } }),
-        });
-        assert.ok(res.status < 300, await res.text());
-        assert.equal(f.state.agents.get(id)!.state, expected, id);
-      }
+      const create = (id: string) => fetch(`http://127.0.0.1:${f.port}/api/v1/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ id, name: id, role: id, soul: 'Do the job.', memory: { archetype: 'purpose-built' } }),
+      });
+      const taken = await create('skill-builder');
+      assert.equal(taken.status, 409, await taken.clone().text());
+      assert.equal(((await taken.json()) as { error: string }).error, 'reserved_house_staff_id');
+      assert.equal(f.state.agents.has('skill-builder'), false);
+      const reg = await fetch(`http://127.0.0.1:${f.port}/api/v1/registry/agents`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
+        body: JSON.stringify({ repo: 'https://github.com/example/SM-agent-builder', commit: 'a'.repeat(40), cartridge: { id: 'agent-builder', name: 'agent-builder', role: 'x' } }),
+      });
+      assert.equal(reg.status, 409, await reg.clone().text());
+      assert.equal(((await reg.json()) as { error: string }).error, 'reserved_house_staff_id');
+      assert.equal(f.state.agents.has('agent-builder'), false);
+      const plain = await create('plain-agent');
+      assert.ok(plain.status < 300, await plain.text());
+      assert.equal(f.state.agents.get('plain-agent')!.state, 'PENDING_BUDGET');
     } finally {
       f.cp.close();
       rmSync(f.dir, { recursive: true, force: true });

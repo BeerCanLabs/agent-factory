@@ -79,7 +79,7 @@ describe('X1207 (#1207): house staff have no per-agent budget and a fixed set of
       secretValues: new Set<string>(),
       sharedRuntime: { repo: 'https://github.com/example/agent-factory', commit: 'd'.repeat(40), image: 'registry.example.com/factory-agent-runtime:test' },
     } as unknown as FactoryState;
-    for (const id of ['agent-builder', 'donna']) state.agents.set(id, agent(id));
+    for (const id of ['agent-builder', 'skill-builder', 'donna']) state.agents.set(id, agent(id));
     // Even a tiny budget on a house-staff agent never holds or blocks it.
     state.policies.set('agent-builder', { routes: ['models'], budgetUsd: { perDay: 0.0001, perMonth: 0.0001 } });
     state.policies.set('donna', { routes: ['models'], budgetUsd: { perDay: 100, perMonth: 1000 } });
@@ -125,13 +125,36 @@ describe('X1207 (#1207): house staff have no per-agent budget and a fixed set of
   });
 
   it('a role, group or skill grant does not widen a house-staff set; the set is the code-declared one', async () => {
-    // The check runs before grants are read, so every route behind a privilege outside the set stays closed.
-    for (const path of ['/api/v1/ledger', '/api/v1/policies', '/api/v1/skills']) {
-      const r = await call(port, path, 'GET', 'builder-caller-token');
-      if (r.status === 403) assert.equal(r.body.error, 'outside_house_staff_job', path);
+    // A caller that holds the admin role, and also a role added after the fact, is still held to the declared set.
+    state.auth = bearerAuth([
+      { name: 'admin', token: ADMIN, roles: ['admin'] },
+      { name: 'gatekeeper-egress', token: GATEKEEPER_EGRESS, roles: ['gatekeeper-egress'] },
+      { name: BUILDER, token: 'builder-caller-token', roles: ['admin'] },
+      { name: BUILDER, token: 'builder-widened-token', roles: ['admin', 'gatekeeper-egress'] },
+    ]);
+    for (const token of ['builder-caller-token', 'builder-widened-token']) {
+      for (const path of ['/api/v1/spend', '/api/v1/ledger', '/api/v1/metrics']) {
+        const r = await call(port, path, 'GET', token);
+        assert.equal(r.status, 403, `${token} ${path}: ${r.text}`);
+        assert.equal(r.body.error, 'outside_house_staff_job', `${token} ${path}`);
+      }
     }
     const denied = state.ledger.query().filter((e) => e.action === 'AUTHZ_DENIED' && e.agentId === 'agent-builder');
-    assert.ok(denied.length >= 1);
+    assert.ok(denied.length >= 6);
+  });
+
+  it('an agent without skills.register in its set cannot reach skills.register through a verified human requester', async () => {
+    const run = state.runs.create({ agentId: 'agent-builder', state: 'WORKING', actor: 'admin', trigger: 'http' });
+    const token = await runTokens.mint({ runId: run.runId, agentId: 'agent-builder' });
+    const r = await call(port, '/api/v1/registry/skills', 'POST', token, {});
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.body.error, 'outside_house_staff_job');
+    assert.ok(state.ledger.query().some((e) => e.action === 'AUTHZ_DENIED' && e.agentId === 'agent-builder' && e.privilege === 'skills.register'));
+    // An agent whose declared set holds skills.register still reaches the human-requester check.
+    const sb = state.runs.create({ agentId: 'skill-builder', state: 'WORKING', actor: 'admin', trigger: 'http' });
+    const sbToken = await runTokens.mint({ runId: sb.runId, agentId: 'skill-builder' });
+    const ok = await call(port, '/api/v1/registry/skills', 'POST', sbToken, {});
+    assert.notEqual(ok.body?.error, 'outside_house_staff_job', ok.text);
   });
 
   it('the agent detail shows the fixed privilege set and that no budget applies', async () => {

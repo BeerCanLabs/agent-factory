@@ -75,6 +75,10 @@ export function registrationRefusal(state: FactoryState, agentId: string): { sta
   if (state.agents.get(agentId)?.createdFrom === 'configuration') {
     return { status: 409, error: 'configuration_agent', message: `${agentId} was created from a configuration and has no repository; change it with PUT /api/v1/agents/${agentId}/settings` };
   }
+  // X1207: a house-staff id that is neither registered nor named by the operator (L2) is reserved: naming an agent so gives no budget exemption.
+  if (isHouseStaff(agentId) && !state.agents.has(agentId) && !state.repositoryAgentIds?.has(agentId)) {
+    return { status: 409, error: 'reserved_house_staff_id', message: `${agentId} is reserved for house staff` };
+  }
   if (!state.newAgentsFromConfigurationOnly) return undefined;
   // An id the factory has registered and not purged keeps its repository flow: retired and reinstated agents, and every
   // agent running today. Ids the operator names as admitted from source (L2, FACTORY_REPOSITORY_AGENT_IDS) are exempt. A purged id is new.
@@ -687,12 +691,15 @@ export async function createFromConfiguration(
   state: FactoryState,
   principal: { actor: string; roles?: readonly Role[]; onBehalfOf?: string },
   spec: NewConfiguredAgent,
+  opts: { admitHouseStaff?: boolean } = {},
 ): Promise<Created> {
   const pin = state.sharedRuntime;
   if (!state.configs || !pin || !FULL_SHA.test(pin.commit) || !pin.image) return { status: 503, body: { error: 'shared_runtime_not_configured', message: 'this factory has no pinned shared runtime (FACTORY_RUNTIME_IMAGE, FACTORY_RUNTIME_COMMIT)' } };
 
   const id = typeof spec.id === 'string' ? spec.id : '';
   if (!AGENT_ID.test(id) || id.startsWith('__')) return { status: 400, body: { error: 'invalid_id', message: 'id must be 1 to 128 letters, digits, dot, dash or underscore, starting with a letter or digit' } };
+  // X1207: a house-staff id is reserved; only the operator-run admit action may create it, so no one else gets the budget exemption by naming an agent so.
+  if (isHouseStaff(id) && !opts.admitHouseStaff) return { status: 409, body: { error: 'reserved_house_staff_id', message: `${id} is reserved for house staff` } };
   // The id is taken before anything is awaited, so two creations of one id cannot both succeed.
   if (state.agents.has(id) || SYSTEM_SERVICE_IDS.has(id) || state.repositoryAgentIds?.has(id)) return { status: 409, body: { error: 'agent_exists', message: `${id} already exists (or is reserved)` } };
   if (state.configs.current(id)) return { status: 409, body: { error: 'configuration_exists', message: `a configuration for ${id} is still stored` } };

@@ -42,7 +42,7 @@ describe('§6.17 CL2 the manager is house staff, not a platform service (SV1, L2
     }
     const kernel = files('packages', (f) => /\.(ts|tsx|json)$/.test(f) && !f.startsWith('packages/cli/') && !f.startsWith('packages/conformance/') && !f.endsWith('package-lock.json') && !f.endsWith('.test.ts'));
     // E5-S9 (#1168): the one-action admission is the control plane's only mention. It names the house-staff id, the route
-    // and the default budget so an admin can admit the manager in one call; the manager's reasoning (soul, tools) stays in
+    // so an admin can admit the manager in one call; the manager's reasoning (soul, tools) stays in
     // the cartridge. The contract file lists the module as owned by its service.
     // Each file names the manager an exact number of times; any added or removed mention fails and must be reviewed here.
     const ADMISSION_MENTIONS: Record<string, number> = {

@@ -93,7 +93,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
       roles: [],
       includeDefaultSkills: false,
       reason: reason ?? 'admitted by the one-action Factory Manager admission',
-    });
+    }, { admitHouseStaff: true });
     if (!created.record) return { status: created.status, body: created.body };
     agent = created.record;
   }

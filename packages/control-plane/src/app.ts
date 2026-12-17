@@ -2052,6 +2052,24 @@ export async function requirePrivilege(
     return null;
   }
 
+  // X1207: a house-staff caller does only its own job. The declared set is checked before any role, group, skill or
+  // grant is read, so none of them widens it.
+  const houseId = houseStaffActorId(result.principal.actor) ?? (requestRun.get(req) && isHouseStaff(requestRun.get(req)!.agentId) ? requestRun.get(req)!.agentId.toLowerCase() : undefined);
+  if (houseId && !houseStaffPrivileges(houseId).includes(privilege)) {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: houseId,
+      type: 'action',
+      action: 'AUTHZ_DENIED',
+      privilege,
+      actor: result.principal.actor,
+      reason: 'outside_house_staff_job',
+      scope: { kind: 'agent', id: houseId },
+    });
+    json(res, 403, { error: 'outside_house_staff_job', privilege, message: HOUSE_STAFF_FIXED_REASON });
+    return null;
+  }
+
   // A11, H4: An agent registers content only on behalf of a verified human requester who holds skills.register
   const isAgent = result.principal.actor.startsWith('agent:') || result.principal.actor.startsWith('token:agent:');
   if (privilege === 'skills.register' && isAgent) {
@@ -2073,24 +2091,6 @@ export async function requirePrivilege(
     }
     requestRunRequester.set(req, verifiedRequester);
     return result.principal;
-  }
-
-  // X1207: a house-staff caller does only its own job. The declared set is checked before any role, group, skill or
-  // grant is read, so none of them widens it.
-  const houseId = houseStaffActorId(result.principal.actor) ?? (requestRun.get(req) && isHouseStaff(requestRun.get(req)!.agentId) ? requestRun.get(req)!.agentId.toLowerCase() : undefined);
-  if (houseId && !houseStaffPrivileges(houseId).includes(privilege)) {
-    state.ledger.append({
-      timestamp: new Date().toISOString(),
-      agentId: houseId,
-      type: 'action',
-      action: 'AUTHZ_DENIED',
-      privilege,
-      actor: result.principal.actor,
-      reason: 'outside_house_staff_job',
-      scope: { kind: 'agent', id: houseId },
-    });
-    json(res, 403, { error: 'outside_house_staff_job', privilege, message: HOUSE_STAFF_FIXED_REASON });
-    return null;
   }
 
   const grantRes = authorizationGrantsFor(state, result.principal);
@@ -5767,7 +5767,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  // E5-S9 (#1168): one admin action admits the Factory Manager with its default budget (idempotent, ledgered).
+  // E5-S9 (#1168): one admin action admits the Factory Manager, which carries no budget (idempotent, ledgered).
   if (path === '/api/v1/factory-manager/admit' && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'registry.register');
     if (!principal) return;
