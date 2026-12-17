@@ -100,4 +100,18 @@ describe('docs lookup route (#1215)', { concurrency: false }, () => {
     assert.ok(results.length > 0);
     for (const x of results) assert.match(x.excerpt, /^UNTRUSTED DOCUMENT TEXT/);
   });
+  it('the lookup is listed and callable for a Manager session that asks only for the access toolset, and for an agent-scoped key', async () => {
+    const scoped = { actor: 'token:viewer', roles: ['viewer'], keyScopes: { agents: ['some-agent'] } };
+    const plain = { actor: 'token:viewer', roles: ['viewer'] };
+    for (const principal of [plain, scoped]) {
+      const list = (await handleMcp(makeState(), { jsonrpc: '2.0', id: 1, method: 'tools/list' }, principal, { toolsets: ['access'] })) as { result?: { tools?: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> } };
+      const tool = list.result?.tools?.find((t) => t.name === 'lookup_docs');
+      assert.ok(tool, 'lookup_docs is offered');
+      assert.equal(tool.annotations?.readOnlyHint, true);
+      const ro = (await handleMcp(makeState(), { jsonrpc: '2.0', id: 3, method: 'tools/list' }, principal, { toolsets: ['access'], readOnly: true })) as { result?: { tools?: Array<{ name: string }> } };
+      assert.ok(ro.result?.tools?.some((t) => t.name === 'lookup_docs'), 'offered on a read-only session');
+      const called = (await handleMcp(makeState(), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'lookup_docs', arguments: { q: 'how do I probe the first model' } } }, principal)) as { result?: { structuredContent?: { results?: unknown[] } } };
+      assert.ok((called.result?.structuredContent?.results ?? []).length > 0);
+    }
+  });
 });
