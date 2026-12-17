@@ -840,7 +840,8 @@ resource "aws_vpc_endpoint" "dynamodb" {
 
 resource "aws_service_discovery_private_dns_namespace" "factory" {
   name = local.ns
-  # Island placement (S14): the zone lives in the island VPC, where the services and agents run, so no association is needed.
+  # Island placement (S14): the zone lives in the island VPC, where the services and agents run; the edge VPC is associated with it
+  # (aws_route53_zone_association.edge) so edge-side callers resolve the factory's private names too.
   # Otherwise it lives in the edge VPC (the factory VPC in default mode, the existing VPC under placement existing).
   vpc = var.existing_vpc_id != null && var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].id : local.edge_vpc_id
 }
@@ -853,6 +854,15 @@ resource "aws_route53_zone_association" "island" {
   zone_id    = aws_service_discovery_private_dns_namespace.factory.hosted_zone
   vpc_id     = aws_vpc.island[0].id
   depends_on = [aws_service_discovery_private_dns_namespace.factory, aws_vpc.island]
+}
+
+# Island placement: the namespace zone lives in the island VPC, but the gatekeeper tasks run in the existing (edge) VPC and
+# must resolve the control plane by its private name (catalog, policy and ledger calls). Associate the edge VPC with the zone.
+resource "aws_route53_zone_association" "edge" {
+  count      = var.existing_vpc_id != null && var.existing_vpc_service_placement == "island" ? 1 : 0
+  zone_id    = aws_service_discovery_private_dns_namespace.factory.hosted_zone
+  vpc_id     = local.edge_vpc_id
+  depends_on = [aws_service_discovery_private_dns_namespace.factory]
 }
 
 resource "aws_service_discovery_service" "svc" {

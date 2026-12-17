@@ -111,7 +111,11 @@ run "island_efs_and_namespace" {
   }
   assert {
     condition     = length(aws_route53_zone_association.island) == 0
-    error_message = "island placement: no zone association"
+    error_message = "island placement: no island zone association"
+  }
+  assert {
+    condition     = length(aws_route53_zone_association.edge) == 1 && aws_route53_zone_association.edge[0].vpc_id == "vpc-0example"
+    error_message = "island placement: the zone is associated with the edge VPC so the gatekeepers resolve the control plane"
   }
 }
 
@@ -135,5 +139,19 @@ run "existing_placement_baseline" {
   assert {
     condition     = aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-0example" && length(aws_route53_zone_association.island) == 1
     error_message = "placement existing: namespace in the operator's VPC and the island zone association kept"
+  }
+  assert {
+    condition     = length(aws_route53_zone_association.edge) == 0
+    error_message = "placement existing: no edge zone association"
+  }
+}
+
+# Any other placement (no existing VPC): no edge zone association.
+run "default_no_edge_association" {
+  command = plan
+
+  assert {
+    condition     = length(aws_route53_zone_association.edge) == 0
+    error_message = "default placement: no edge zone association"
   }
 }

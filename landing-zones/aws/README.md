@@ -193,7 +193,7 @@ All are off by default, so the allowlist equals `gatekeeper_egress_routes`. Any 
 - The island agents security group: egress to the service subnets on 8088 and 8081, and to the endpoints on 443.
 - Interface endpoints `ecr.api`, `ecr.dkr` and `logs`, plus `secretsmanager` only when some agent defines secrets. The other endpoints in the table above are not created in the island.
 - An S3 gateway endpoint on the agents route table, with the mind-bucket policy.
-- An association of the island VPC with the factory namespace's private hosted zone, so agents resolve the factory's private names.
+- An association of the island VPC with the factory namespace's private hosted zone, so agents resolve the factory's private names. Under island placement the zone lives in the island VPC instead, and the edge VPC is associated with it.
 
 ### Resources not created in this mode
 
@@ -212,7 +212,7 @@ Each must return the private address of a service-subnet task. If one does not r
 
 ### Existing-VPC mode: route53 permissions
 
-In existing-VPC mode the island VPC is associated with the factory namespace's private hosted zone. The principal that runs the deploy needs these route53 actions: `route53:AssociateVPCWithHostedZone`, `route53:DisassociateVPCFromHostedZone`, `route53:GetHostedZone` and `route53:ListHostedZonesByVPC`. The bootstrap IAM in `bootstrap/main.tf` is unchanged, because the deploy role already holds `AdministratorAccess`. A deploy through a narrower role must add these four actions to it.
+In existing-VPC mode the island VPC is associated with the factory namespace's private hosted zone (placement existing), or the edge VPC is associated with it (placement island). The principal that runs the deploy needs these route53 actions: `route53:AssociateVPCWithHostedZone`, `route53:DisassociateVPCFromHostedZone`, `route53:GetHostedZone` and `route53:ListHostedZonesByVPC`. The bootstrap IAM in `bootstrap/main.tf` is unchanged, because the deploy role already holds `AdministratorAccess`. A deploy through a narrower role must add these four actions to it.
 
 ## Island placement (services in the island)
 

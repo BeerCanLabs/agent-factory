@@ -9,6 +9,7 @@ import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { installGracefulShutdown } from '../shutdown.js';
 import { createBuzzExchangeClient } from '../buzz-exchange.js';
 import { gcpBillingProjectFromEnv } from './gcp-billing.js';
+import { controlFetch } from './control-fetch-error.js';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -24,7 +25,7 @@ const config = process.env.FACTORY_GATEKEEPER_EGRESS_CONFIG
 // Offered models (§6.9 M3): FACTORY_MODEL_CATALOG wins over a config file's `models`.
 const modelCatalog = process.env.FACTORY_MODEL_CATALOG ? parseModelCatalog(process.env.FACTORY_MODEL_CATALOG) : parseModelCatalog(JSON.stringify(config.models ?? {}));
 async function call(method: string, path: string, body?: unknown): Promise<Response> {
-  return fetch(`${FACTORY_URL}${path}`, {
+  return controlFetch(FACTORY_URL, `${FACTORY_URL}${path}`, {
     method,
     headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -151,7 +152,7 @@ const control: ControlClient = {
   },
   async getRunModels(req: { runId: string; runToken: string }) {
     try {
-      const res = await fetch(`${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
+      const res = await controlFetch(FACTORY_URL, `${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${req.runToken}` },
         signal: AbortSignal.timeout(10_000),
@@ -168,7 +169,7 @@ const control: ControlClient = {
   },
   async setRunModels(req: { runId: string; runToken: string; currentModel?: string; primaryModel?: string; secondaryModel?: string }) {
     try {
-      const res = await fetch(`${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
+      const res = await controlFetch(FACTORY_URL, `${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/models`, {
         method: 'PUT',
         headers: { Authorization: `Bearer ${req.runToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -191,7 +192,7 @@ const control: ControlClient = {
   async buzzDmTarget(req: { runId: string; runToken: string; to?: string }) {
     try {
       const qs = req.to ? `?to=${encodeURIComponent(req.to)}` : '';
-      const res = await fetch(`${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/buzz-dm-target${qs}`, {
+      const res = await controlFetch(FACTORY_URL, `${FACTORY_URL}/api/v1/runs/${encodeURIComponent(req.runId)}/buzz-dm-target${qs}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${req.runToken}` },
         signal: AbortSignal.timeout(10_000),

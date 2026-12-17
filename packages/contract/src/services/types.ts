@@ -54,6 +54,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/gatekeeper/src/run-token/index.ts',
       'packages/gatekeeper/src/egress/aws-billing.ts',
       'packages/gatekeeper/src/egress/buzz.ts',
+      'packages/gatekeeper/src/egress/control-fetch-error.ts',
       'packages/gatekeeper/src/egress/gcp-billing.ts',
       'packages/gatekeeper/src/egress/gatekeeper-egress.ts',
       'packages/gatekeeper/src/egress/grounding.ts',
