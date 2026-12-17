@@ -450,8 +450,19 @@ When sign-in is locked and the control plane is still running, an operator with 
 The control plane takes a person's identity only from the Access assertion it verifies itself (Design Authority §6.12 A2): an RS256 JWT in `cf-access-jwt-assertion` or the `CF_Authorization` cookie, checked against `https://<access_team_domain>/cdn-cgi/access/certs`, issuer `https://<access_team_domain>`, and `access_aud`. The `cf-access-authenticated-user-email` header grants nothing. The dashboard adds no token; it forwards each caller's assertion.
 
 - `access_team_domain`, `access_aud`: both empty (default) disables Access identity, so only factory tokens work and the dashboard cannot act for anyone. List every Access application that fronts the dashboard or the control plane in `access_aud` (comma-separated).
-- `admin_emails`: deprecated; the control plane ignores it for roles (admins come from stored role assignments), but it still feeds the Cloudflare Access allowed-email list, which decides who can reach the front door. Do not empty it while Cloudflare Access is in use. It remains until a later change removes it.
+- `cloudflare_admin_emails`: comma-separated emails the Cloudflare Access policy admits to the front door (used only when `cloudflare_zone_id` is set). It grants no factory role: admins come from stored role assignments. See "Rename: admin_emails to cloudflare_admin_emails" below.
+- `admin_emails`: deprecated alias of `cloudflare_admin_emails`; the two lists are merged. Setting it still works and plans a warning (`check.admin_emails_deprecated`).
 - Access service tokens authenticate as `cloudflare-service:<common name>` with no roles; machine callers also send a factory bearer token.
+
+### Rename: admin_emails to cloudflare_admin_emails
+
+`admin_emails` only ever fed the Cloudflare Access allow list (the control plane no longer reads roles from it), so it is now `cloudflare_admin_emails`. The old name keeps working as a deprecated alias: both lists are merged, the Access policy is unchanged, and the plan prints a deprecation warning while `admin_emails` is set. To migrate, rename the key in your tfvars:
+
+```hcl
+cloudflare_admin_emails = "admin@example.com"
+```
+
+The control plane no longer receives `FACTORY_ADMIN_EMAILS`. That changes the control-plane task definition, so the next apply rolls the control plane once: the single task stops before the new one starts, so every existing install restarts once (a short outage). Apply in a quiet window. With no Cloudflare zone, the removed environment entry is the only plan difference. The alias will be removed in a later change.
 
 ## First admin (bootstrap token)
 

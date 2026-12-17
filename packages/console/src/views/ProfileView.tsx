@@ -1,0 +1,88 @@
+import React, { useEffect, useState } from 'react';
+import { ApiError, factoryApi } from '../api/client.js';
+import { IDENTITY_PROVIDERS, type IdentityProvider } from '../api/types.js';
+import { OPTIONAL_PROVIDERS, PROVIDER_LABELS, addRefusal, confirmUnlinkText, profileRows, withoutLink, type ProfileLink } from './profile-model.js';
+
+const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
+
+/** E6-S4: the signed-in person's own linked channels. */
+export const ProfileView: React.FC = () => {
+  const [links, setLinks] = useState<ProfileLink[]>([]);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [provider, setProvider] = useState<IdentityProvider>('discord');
+  const [id, setId] = useState('');
+
+  const load = async () => {
+    try {
+      setLinks(await factoryApi.listMyIdentities());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  useEffect(() => void load(), []);
+
+  const add = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    try {
+      await factoryApi.addMyIdentity(provider, id.trim());
+      setId('');
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError) setNotice(addRefusal(provider, err.status, err.body?.error));
+      else setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const unlink = async (row: ReturnType<typeof profileRows>[number]) => {
+    if (!window.confirm(confirmUnlinkText(row))) return;
+    setError('');
+    try {
+      await factoryApi.unlinkMyIdentity(row.provider, row.id);
+      setLinks((cur) => withoutLink(cur, row.provider, row.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div className="space-y-4 text-sm">
+      <h2 className="text-lg font-semibold">Profile</h2>
+      {error && <p className="text-rose-600">{error}</p>}
+      <section aria-label="Linked channels">
+        <h3 className="font-medium mb-2">Linked channels</h3>
+        <ul className="space-y-1">
+          {profileRows(links).map((row) => (
+            <li key={row.key} className="flex items-center gap-2">
+              <span className="font-medium">{row.label}</span>
+              <span className="text-slate-500">{row.id}</span>
+              {row.badge && <span className="text-[11px] px-1.5 rounded bg-slate-200 dark:bg-slate-800">{row.badge}</span>}
+              {row.canUnlink && (
+                <button className={btn} onClick={() => void unlink(row)}>
+                  Unlink
+                </button>
+              )}
+            </li>
+          ))}
+          {links.length === 0 && <li className="text-slate-500">No linked channels.</li>}
+        </ul>
+      </section>
+      <form onSubmit={add} className="flex items-center gap-2" aria-label="Add a channel">
+        <select value={provider} onChange={(e) => setProvider(e.target.value as IdentityProvider)} className="border rounded px-1 py-1 bg-transparent">
+          {OPTIONAL_PROVIDERS.filter((p) => (IDENTITY_PROVIDERS as readonly string[]).includes(p)).map((p) => (
+            <option key={p} value={p}>
+              {PROVIDER_LABELS[p]}
+            </option>
+          ))}
+        </select>
+        <input value={id} onChange={(e) => setId(e.target.value)} placeholder="Your id on that channel" className="border rounded px-2 py-1 bg-transparent" />
+        <button className={btn} type="submit" disabled={!id.trim()}>
+          Add
+        </button>
+      </form>
+      {notice && <p role="status" className="text-amber-600">{notice}</p>}
+    </div>
+  );
+};

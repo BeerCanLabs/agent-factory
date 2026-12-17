@@ -39,7 +39,7 @@ const JS = `
   }
   function step(n) {
     for (const i of [1, 2, 3]) $('s' + i).style.fontWeight = i === n ? '700' : '400';
-    show('code', n === 1); show('provider', n === 2); show('test', n === 3);
+    show('code', n === 1 || n === 0); show('claimed', n === 0); show('used', n === -1); show('provider', n === 2); show('test', n === 3);
   }
   function kindChanged() {
     const k = $('kind').value;
@@ -71,12 +71,16 @@ const JS = `
     if (st.status >= 500 || st.status === 0) throw new Error('unreachable');
     const recovering = location.pathname === '/setup' && st.body.recoveryOpen === true;
     if (st.status === 200 && st.body.state === 'locked' && !recovering) {
-      const last = Number(sessionStorage.getItem('setup-locked-redirect') || 0);
-      if (Date.now() - last > 60000) { sessionStorage.setItem('setup-locked-redirect', String(Date.now())); location.replace('/'); return; }
-      return say('codeMsg', 'This factory is already set up. Sign in instead.');
+      // On the setup page itself, show the used state at once; elsewhere send the visitor to sign-in (at most once a minute).
+      const last = location.pathname === '/setup' ? Infinity : Number(sessionStorage.getItem('setup-locked-redirect') || 0);
+      if (last !== Infinity && Date.now() - last > 60000) { sessionStorage.setItem('setup-locked-redirect', String(Date.now())); location.replace('/'); return; }
+      show('code', false); show('provider', false); show('test', false); show('used', true);
+      return;
     }
     const s = await api('GET', '/api/v1/setup/session');
     if (s.status === 200) return render(s.body);
+    // Claimed in another session and not finished: no access from here, only the way to a new code.
+    if (st.body.unfinished === true) return step(0);
     step(1);
   }
   $('codeForm').addEventListener('submit', async (e) => {
@@ -137,6 +141,11 @@ export function setupPageHtml(nonce: string): string {
 <form id="codeForm" autocomplete="off"><label for="codeInput">Setup code</label>
 <input id="codeInput" name="code" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autocapitalize="characters" spellcheck="false" required maxlength="64">
 <button id="codeBtn" type="submit">Continue</button> <span id="codeMsg"></span></form></section>
+<section id="claimed" class="hide"><h2>This setup was started in another session</h2>
+<p>Its code was already claimed and setup is not finished. Continue in the browser that started it, or replace it with a new code:</p>
+<p class="mono"><code>factory setup reissue --deployment &lt;id&gt;</code></p></section>
+<section id="used" class="hide"><h2>Already set up</h2>
+<p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code>factory setup reissue --deployment &lt;id&gt;</code>.</p></section>
 <section id="provider" class="hide"><h2>Choose how people sign in</h2>
 <form id="providerForm" autocomplete="off"><label for="kind">Provider</label>
 <select id="kind"><option value="google">Google</option><option value="entra">Microsoft Entra ID</option><option value="cloudflare">Cloudflare Access</option><option value="oidc">Other OpenID Connect</option></select>
