@@ -57,6 +57,20 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'models', tool: 'list_models', usage: '/models', summary: 'models the factory offers', group: 'Look', parse: (a) => none(a) },
   { name: 'skills', tool: 'list_skills', usage: '/skills', summary: 'the skills catalog', group: 'Look', parse: (a) => none(a) },
   { name: 'incidents', tool: 'get_triage', usage: '/incidents', summary: 'open faults', group: 'Look', parse: (a) => none(a) },
+  { name: 'channels', tool: 'list_channels', usage: '/channels [list]', summary: 'the Slack and Discord channels set up for agents (none by default)', group: 'People', parse: (a) => none(a.filter((w, i) => !(i === 0 && w === 'list'))) },
+  {
+    name: 'channel-add',
+    tool: 'add_channel',
+    usage: '/channels add <slack|discord> <display name> <credential name>',
+    summary: 'set up a channel; name a stored credential, never paste a secret',
+    group: 'People',
+    parse: (a) => {
+      if (a.length !== 3) throw new UsageError('give slack or discord, a display name (in quotes if it has spaces) and the name of a stored credential');
+      return { kind: a[0], displayName: a[1], credentialRef: a[2] };
+    },
+  },
+  { name: 'channel-remove', tool: 'remove_channel', usage: '/channels remove <id>', summary: 'remove a channel (linked ids stay, shown as channel removed)', group: 'People', parse: idOf('a channel id') },
+  { name: 'channel-test', tool: 'test_channel', usage: '/channels test <id>', summary: 'check a channel is reachable', group: 'People', parse: idOf('a channel id') },
   { name: 'schedules', tool: 'list_schedules', usage: '/schedules', summary: 'scheduled wake-ups', group: 'Look', parse: (a) => none(a) },
 
   { name: 'spend', tool: 'get_spend', usage: '/spend', summary: 'spend so far, by agent', group: 'Money', parse: (a) => none(a) },
@@ -298,6 +312,14 @@ export const COMMANDS: CommandSpec[] = [
     parse: idOf('a subscription connection id'),
   },
 ];
+
+/** `channels add|remove|test ...` is the command `channel-add|remove|test`; `channels list` is `channels`. */
+export function resolveSubcommand(words: string[]): string[] {
+  const [name, sub, ...rest] = words;
+  if (name?.replace(/^\//, '').toLowerCase() !== 'channels' || !sub) return words;
+  if (sub === 'add' || sub === 'remove' || sub === 'test') return [`channel-${sub}`, ...rest];
+  return words;
+}
 
 export const findCommand = (name: string): CommandSpec | undefined => COMMANDS.find((c) => c.name === name.replace(/^\//, '').toLowerCase());
 

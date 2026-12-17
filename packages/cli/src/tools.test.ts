@@ -45,6 +45,9 @@ describe('§6.17 CL3 the person\'s roles decide what is offered', () => {
       'add_subscription_model',
       'retire_subscription_model',
       'disconnect_subscription',
+      'add_channel',
+      'remove_channel',
+      'test_channel',
     ];
     for (const t of TOOLS) assert.equal(t.spec.mutating, changing.includes(t.spec.name), t.spec.name);
   });

@@ -236,6 +236,17 @@ export const TOOLS: Tool[] = [
   }),
   cliTool('retire_subscription_model', (c, a) => c.request('DELETE', `/api/v1/subscriptions/${id(a, 'id')}/models/${catalogModelName(a, 'model')}`)),
   cliTool('disconnect_subscription', (c, a) => c.request('DELETE', `/api/v1/subscriptions/${id(a, 'id')}`)),
+
+  // CH-API: channels an admin sets up. The credential is named, never sent.
+  cliTool('list_channels', (c) => c.request('GET', '/api/v1/channels')),
+  cliTool('add_channel', (c, a) => {
+    if (a.kind !== 'slack' && a.kind !== 'discord') throw new ToolArgumentError('kind must be slack or discord');
+    if (typeof a.displayName !== 'string' || !a.displayName.trim() || a.displayName.length > 64) throw new ToolArgumentError('displayName must be 1 to 64 characters');
+    if (typeof a.credentialRef !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{1,127}$/.test(a.credentialRef)) throw new ToolArgumentError('credentialRef must be the name of a stored credential, never the secret itself');
+    return c.request('POST', '/api/v1/channels', { kind: a.kind, displayName: a.displayName.trim(), credentialRef: a.credentialRef });
+  }),
+  cliTool('remove_channel', (c, a) => c.request('DELETE', `/api/v1/channels/${id(a, 'id')}`)),
+  cliTool('test_channel', (c, a) => c.request('POST', `/api/v1/channels/${id(a, 'id')}/test`, {})),
 ];
 
 /** Handled by the CLI itself, not the factory: it moves the person into a conversation with an agent (CL5). */

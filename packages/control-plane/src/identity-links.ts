@@ -32,6 +32,7 @@ import {
 } from '@beercanlabs/factory-bouncer';
 import { requirePrivilege, json, readJson, unverifiedOidcEmailPrincipal, type FactoryState } from './app.js';
 import { effectiveRoles } from './agent-settings.js';
+import { channelRemovedFor } from './channels.js';
 import { proveChannel, type ChannelProofRequest } from './identity-proof.js';
 
 export {
@@ -120,7 +121,8 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   if (path === '/api/v1/identity-links' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'identity.links.read'))) return true;
     if (!state.identityLinks) return json(res, 503, { error: 'identity_links_unavailable' }), true;
-    json(res, 200, { links: state.identityLinks.list() });
+    // CH-API: a link whose channel was removed stays recorded and is shown as such.
+    json(res, 200, { links: state.identityLinks.list().map((l) => (channelRemovedFor(state, l.provider) ? { ...l, channel: 'channel removed' } : l)) });
     return true;
   }
   if (!one || (req.method !== 'PUT' && req.method !== 'DELETE')) return false;

@@ -1317,6 +1317,52 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
     pathTemplate: '/api/v1/subscriptions/:id',
     parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
   },
+
+  // Channels (CH-API): where agents engage people. An admin sets them up; none exist by default.
+  {
+    name: 'list_channels',
+    description: 'The chat channels (Slack or Discord) an admin has set up. None by default. Never shows a secret.',
+    privilege: 'identity.links.read',
+    mutating: false,
+    method: 'GET',
+    pathTemplate: '/api/v1/channels',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'add_channel',
+    description: 'Set up a Slack or Discord channel for the factory. Give the name of a stored credential, never the secret itself.',
+    privilege: 'identity.links.set',
+    mutating: true,
+    method: 'POST',
+    pathTemplate: '/api/v1/channels',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['slack', 'discord'] },
+        displayName: { type: 'string' },
+        credentialRef: { type: 'string', description: 'The name of the stored credential holding the bot token.' },
+      },
+      required: ['kind', 'displayName', 'credentialRef'],
+    },
+  },
+  {
+    name: 'remove_channel',
+    description: 'Remove a channel. People linked through it stay recorded and show as channel removed.',
+    privilege: 'identity.links.set',
+    mutating: true,
+    method: 'DELETE',
+    pathTemplate: '/api/v1/channels/:id',
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
+    name: 'test_channel',
+    description: 'Check a channel is reachable with its stored credential (a harmless read; nothing is posted).',
+    privilege: 'identity.links.set',
+    mutating: true,
+    method: 'POST',
+    pathTemplate: '/api/v1/channels/:id/test',
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
 ];
 
 /**
