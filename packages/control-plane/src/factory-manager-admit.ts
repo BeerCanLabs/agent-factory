@@ -133,9 +133,14 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   // No budget is set. A legacy record held for budget is released; the saves are idempotent (same file, no new config version).
   if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';
   // The first-run grant is always present, added to whatever the policy already delegates (a prior admit never had it).
-  const existing = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
-  if (!(existing?.delegatedOps ?? []).includes('factory.setup')) {
-    const granted = validatePolicy({ ...(existing ?? { routes: ['models'] }), delegatedOps: [...new Set([...(existing?.delegatedOps ?? []), 'factory.setup'])] });
+  // With no own policy, seed from the fallback (the default policy) so its model, host, tool, budget and env limits carry over.
+  const existing = state.policies.get(FACTORY_MANAGER_ID);
+  if (!(existing.delegatedOps ?? []).includes('factory.setup')) {
+    const granted = validatePolicy({
+      ...existing,
+      routes: existing.routes.includes('models') ? existing.routes : [...existing.routes, 'models'],
+      delegatedOps: [...new Set([...(existing.delegatedOps ?? []), 'factory.setup'])],
+    });
     if (!granted.ok) return { status: 500, body: { error: 'setup_grant_invalid', message: granted.error } };
     state.policies.set(FACTORY_MANAGER_ID, granted.policy);
   }

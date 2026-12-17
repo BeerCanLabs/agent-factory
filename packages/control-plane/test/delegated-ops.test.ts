@@ -265,7 +265,7 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.equal(systemsStoreHas(state, 'api.example-declined.io'), false);
   });
 
-  const RISKY_FIRST_RUN = ['set_spend_budgets', 'allocate_agent_budget', 'allocate_submission_budget', 'set_registry_agent_budget', 'assign_agent_role', 'create_principal', 'set_idp_config', 'set_idp_group_mappings', 'admit_factory_manager', 'create_grant'];
+  const RISKY_FIRST_RUN = ['set_spend_budgets', 'allocate_agent_budget', 'allocate_submission_budget', 'set_registry_agent_budget', 'assign_agent_role', 'create_principal', 'set_idp_config', 'set_idp_group_mappings', 'admit_factory_manager', 'admit_agent_builder', 'create_grant'];
 
   // E7-S10 (#1221): first-run actions through the setup-action route.
   const SETUP = (runId: string) => `/api/v1/runs/${runId}/setup-action`;

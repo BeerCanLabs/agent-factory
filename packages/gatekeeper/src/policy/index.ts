@@ -148,6 +148,7 @@ export const DEFAULT_RISKY_OPS: readonly string[] = [
   'set_idp_config',
   'set_idp_group_mappings',
   'admit_factory_manager',
+  'admit_agent_builder',
 ];
 
 /** E7-S10 (#1221): ordinary first-run actions (no spend, access or sign-in change); they run without a card. */

@@ -550,6 +550,23 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
     });
   });
 
+  it('a Manager admitted with no own policy keeps the default policy limits and gains only models and factory.setup', async () => {
+    await withFixture(async (g) => {
+      const fallback = { routes: ['anthropic'], models: ['example-model'], hosts: ['api.example.com'], tools: { anthropic: { allow: ['read_file'] } } };
+      g.state.policies = new PolicyStore(undefined, fallback as never);
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      assert.equal(g.state.policies.has(FACTORY_MANAGER_ID), false);
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const own = g.state.policies.get(FACTORY_MANAGER_ID);
+      assert.deepEqual(own.models, ['example-model']);
+      assert.deepEqual(own.hosts, ['api.example.com']);
+      assert.deepEqual(own.tools, { anthropic: { allow: ['read_file'] } });
+      assert.deepEqual(own.routes, ['anthropic', 'models']);
+      assert.deepEqual(own.delegatedOps, ['factory.setup']);
+    });
+  });
+
   it('re-admitting an already admitted Manager grants factory.setup and keeps its other delegations', async () => {
     await withFixture(async (g) => {
       assert.equal((await fmCall(g.port)).status, 200);
