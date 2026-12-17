@@ -22,6 +22,12 @@ describe('provider requirements (E3-S5)', () => {
     assert.equal(requirementsFor('constructor'), undefined);
     assert.deepEqual(hostsForProvider({ id: 'nope', issuer: 'https://x.example.com' }), []);
   });
+  it('meta and cloudflare have requirements; cloudflare hosts include the team domain', () => {
+    assert.equal(requirementsFor('meta')!.redirectPath, '/api/v1/auth/meta/callback');
+    assert.ok(hostsForProvider({ id: 'meta' }).includes('graph.facebook.com'));
+    assert.equal(requirementsFor('cloudflare')!.redirectPath, '/api/v1/auth/cloudflare/callback');
+    assert.deepEqual(hostsForProvider({ id: 'cloudflare', issuer: 'https://team.example.com' }), ['team.example.com']);
+  });
   it('carries no secret', () => {
     assert.ok(!/secret|password|private/i.test(Object.keys(allRequirements()[0]).join(' ')));
     assert.ok(!/client_?secret|BEGIN /i.test(JSON.stringify(allRequirements().map((r) => ({ ...r, adminConsent: r.adminConsent.required })))));

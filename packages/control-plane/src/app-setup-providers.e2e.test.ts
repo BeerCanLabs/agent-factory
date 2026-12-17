@@ -90,12 +90,17 @@ describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
   it('the sign-in provider listing carries per-provider requirements and hosts, no secret (E3-S5)', async () => {
     const { IdpConfigStore } = await import('./idp-config.js');
     const idp = await IdpConfigStore.open();
-    await idp.put({ providers: [{ id: 'oidc', clientId: 'c1', issuer: 'https://idp.example.com', clientSecretRef: 'idp/oidc-secret' }] }, 'test');
+    await idp.put({ providers: [{ id: 'oidc', clientId: 'c1', issuer: 'https://idp.example.com', clientSecretRef: 'super-secret-value' }] }, 'test');
     state0.idpConfig = idp;
     const r = await call('GET', '/setup/idp', ADMIN);
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.requirements[0].hosts, ['idp.example.com']);
     assert.equal(r.body.requirements[0].redirectPath, '/api/v1/auth/oidc/callback');
     assert.ok(!r.text.includes('super-secret-value'));
+    await idp.put({ providers: [{ id: 'cloudflare', clientId: 'c2', issuer: 'https://team.example.com' }, { id: 'meta', clientId: 'c3' }] }, 'test');
+    const r2 = await call('GET', '/setup/idp', ADMIN);
+    assert.deepEqual(r2.body.requirements[0].hosts, ['team.example.com']);
+    assert.equal(r2.body.requirements[0].redirectPath, '/api/v1/auth/cloudflare/callback');
+    assert.equal(r2.body.requirements[1].redirectPath, '/api/v1/auth/meta/callback');
   });
 });

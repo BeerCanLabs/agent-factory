@@ -36,6 +36,20 @@ const TABLE: Record<string, ProviderRequirements> = {
     adminConsent: { required: false, note: 'Depends on the issuer; Okta-style issuers need none by default.' },
     hosts: [],
   },
+  meta: {
+    type: 'meta',
+    redirectPath: callback('meta'),
+    scopes: ['openid', 'email', 'public_profile'],
+    adminConsent: { required: false, note: 'No admin consent step.' },
+    hosts: ['www.facebook.com', 'graph.facebook.com'],
+  },
+  cloudflare: {
+    type: 'cloudflare',
+    redirectPath: callback('cloudflare'),
+    scopes: ['openid', 'email', 'profile'],
+    adminConsent: { required: false, note: 'An Access administrator adds the application to the team domain and its policy.' },
+    hosts: [],
+  },
   github: {
     type: 'github',
     redirectPath: callback('github'),
@@ -73,7 +87,7 @@ function hostOf(url: string | undefined): string | undefined {
 }
 
 /**
- * Hosts a configured provider needs: its type's fixed hosts plus, for an issuer-based type (generic OIDC), the issuer's
+ * Hosts a configured provider needs: its type's fixed hosts plus, for an issuer-based type (generic OIDC, Cloudflare Access team domain), the issuer's
  * host, which serves both discovery (`/.well-known/openid-configuration`) and, for issuers of that kind, the token endpoint.
  * An unknown type yields an empty list.
  */
@@ -81,7 +95,7 @@ export function hostsForProvider(config: ProviderHostConfig): string[] {
   const r = requirementsFor(config.id);
   if (!r) return [];
   const hosts = [...r.hosts];
-  if (config.id === 'oidc') {
+  if (config.id === 'oidc' || config.id === 'cloudflare') {
     const h = hostOf(config.issuer);
     if (h) hosts.push(h);
   }
