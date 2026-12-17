@@ -373,6 +373,8 @@ describe('Operations Contract & Schema Conformance (GAP-249, CL11, TSK-336)', ()
       'revoke_account_session',
       'revoke_refresh_family',
       'cutover_auth_migration',
+      'retire_principal',
+      'restore_principal',
       'pause_agent',
       'resume_agent',
       'isolate_agent',

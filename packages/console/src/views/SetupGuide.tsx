@@ -323,6 +323,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         }}
         tour={
           setupTourDue({ managerAdmitted, admitDone: admit.phase === 'done', seen: flags ? flags.setup : null, reopened, closed })
+            // No onVisit here on purpose: leaving the guide screen would unmount the tour and lose its place, so every step is a plain Next.
             ? <SetupTour done={done} onGo={onGo} onDone={closeTour} onSkip={closeTour} />
             : undefined
         }

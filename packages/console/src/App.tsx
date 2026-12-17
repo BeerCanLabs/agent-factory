@@ -249,6 +249,7 @@ const MainLayout: React.FC = () => {
                   setCurrentScreen(screen);
                   closeWelcome();
                 }}
+                onVisit={(screen) => setCurrentScreen(screen)}
                 onSkip={closeWelcome}
                 onDone={closeWelcome}
               />

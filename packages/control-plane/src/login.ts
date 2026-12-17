@@ -11,6 +11,7 @@ import { isSnapshotConflict } from './revocation-set.js';
 import { holdsAnyRole, recordSignedInPerson } from './role-assignments.js';
 import { linkWebuiAtSignIn } from './identity-links.js';
 import { finishSetupTest, recordSetupTestFailure, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
+import { META_SCOPE, OIDC_SCOPE } from './provider-requirements.js';
 import { classifyCallbackError, classifyProviderResponse, failure, SignInFailureError, type SignInFailure } from './sign-in-causes.js';
 
 export const SESSION_COOKIE = 'factory_session';
@@ -451,13 +452,13 @@ async function failSignIn(state: FactoryState, res: http.ServerResponse, p: IdpP
   return sendLoginPage(state, res, status, fallback), true;
 }
 
-async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoints | undefined> {
+export async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoints | undefined> {
   if (p.id === 'google') {
-    return { authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', userinfo: 'https://openidconnect.googleapis.com/v1/userinfo', scope: 'openid email profile' };
+    return { authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', userinfo: 'https://openidconnect.googleapis.com/v1/userinfo', scope: OIDC_SCOPE };
   }
   if (p.id === 'meta') {
     // Meta's Graph API names no email_verified claim, so R13 refuses its sign-ins until it does (fail closed).
-    return { authorize: 'https://www.facebook.com/v19.0/dialog/oauth', token: 'https://graph.facebook.com/v19.0/oauth/access_token', userinfo: 'https://graph.facebook.com/me?fields=id,email', scope: 'email' };
+    return { authorize: 'https://www.facebook.com/v19.0/dialog/oauth', token: 'https://graph.facebook.com/v19.0/oauth/access_token', userinfo: 'https://graph.facebook.com/me?fields=id,email', scope: META_SCOPE };
   }
   if (p.id === 'entra') return entraEndpoints(state, p);
   if (!p.issuer) return undefined;
@@ -467,7 +468,7 @@ async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoi
   const d = (await r.json()) as { authorization_endpoint?: string; token_endpoint?: string; userinfo_endpoint?: string };
   const https = (u?: string) => typeof u === 'string' && u.startsWith('https://');
   if (!https(d.authorization_endpoint) || !https(d.token_endpoint) || !https(d.userinfo_endpoint)) return undefined;
-  return { authorize: d.authorization_endpoint!, token: d.token_endpoint!, userinfo: d.userinfo_endpoint!, scope: 'openid email profile' };
+  return { authorize: d.authorization_endpoint!, token: d.token_endpoint!, userinfo: d.userinfo_endpoint!, scope: OIDC_SCOPE };
 }
 
 /**
@@ -481,7 +482,7 @@ async function entraEndpoints(state: FactoryState, p: IdpProvider): Promise<Endp
   const d = (await r.json()) as { authorization_endpoint?: string; token_endpoint?: string; userinfo_endpoint?: string; issuer?: string };
   const https = (u?: string) => typeof u === 'string' && u.startsWith('https://');
   if (!https(d.authorization_endpoint) || !https(d.token_endpoint) || !https(d.userinfo_endpoint) || !https(d.issuer)) return undefined;
-  return { authorize: d.authorization_endpoint!, token: d.token_endpoint!, userinfo: d.userinfo_endpoint!, scope: 'openid email profile', issuer: d.issuer };
+  return { authorize: d.authorization_endpoint!, token: d.token_endpoint!, userinfo: d.userinfo_endpoint!, scope: OIDC_SCOPE, issuer: d.issuer };
 }
 
 /**
