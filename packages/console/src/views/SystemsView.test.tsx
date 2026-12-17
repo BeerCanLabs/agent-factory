@@ -3,13 +3,22 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { SystemTemplateView } from '../api/types.js';
-import { AddFromTemplateDialog, SystemsEmptyState, submitAdd, NO_TEMPLATES_TEXT } from './SystemsView.js';
+import { AddFromTemplateDialog, SystemsEmptyState, submitAdd, loadTemplatesFor, NO_TEMPLATES_TEXT } from './SystemsView.js';
 
 const templates: SystemTemplateView[] = [
   { id: 'notion', name: 'Notion', description: 'Pages and databases', upstream: 'https://api.example.com', credentials: [{ name: 'NOTION_API_KEY', header: 'authorization', format: 'Bearer {}' }] },
 ];
 
 describe('E4-S5 SystemsView', () => {
+  it('a non-admin never requests templates; an admin does', async () => {
+    let calls = 0;
+    const list = async () => { calls++; return templates; };
+    assert.deepEqual(await loadTemplatesFor(false, list), []);
+    assert.equal(calls, 0);
+    assert.deepEqual(await loadTemplatesFor(true, list), templates);
+    assert.equal(calls, 1);
+    assert.deepEqual(await loadTemplatesFor(true, async () => { throw new Error('x'); }), []);
+  });
   it('an install with no systems is empty and offers Add from template', () => {
     const html = renderToStaticMarkup(<SystemsEmptyState onAdd={() => {}} />);
     assert.match(html, /No systems yet/);

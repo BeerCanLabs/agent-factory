@@ -53,6 +53,15 @@ const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; ico
 /** E4-S5: pick a template, enter its one credential. The credential field is write-only and cleared after save. */
 export const NO_TEMPLATES_TEXT = 'No templates are available right now. Close this dialog and try again, or check the console connection.';
 
+/** Templates are admin-only on the server; other viewers must not call it (a 403 marks grants stale). */
+export async function loadTemplatesFor(
+  isAdmin: boolean,
+  list: () => Promise<SystemTemplateView[]>,
+): Promise<SystemTemplateView[]> {
+  if (!isAdmin) return [];
+  return list().catch(() => []);
+}
+
 /** Send the add request; on success clear the credential, on failure return redacted error text. */
 export async function submitAdd(
   form: AddFromTemplateForm,
@@ -184,13 +193,13 @@ export const SystemsView: React.FC = () => {
       setLoading(true);
       const list = await factoryApi.listSystems();
       setSystems(list);
-      setTemplates(await factoryApi.listSystemTemplates().catch(() => []));
+      setTemplates(await loadTemplatesFor(isAdmin, () => factoryApi.listSystemTemplates()));
     } catch (err) {
       console.error('Failed to load systems:', err);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     void loadData();
