@@ -47,3 +47,25 @@ export function houseStaffActorId(actor: string): string | undefined {
 /** Why the console shows the set as fixed. */
 export const HOUSE_STAFF_FIXED_REASON =
   'House staff do only their own job. Their privileges are fixed and no role, group, skill or setting widens them. No budget applies to them.';
+
+const OWN_RUN_OPS = [
+  'run_get_input', 'run_post_result', 'run_post_heartbeat', 'run_poll_mailbox', 'run_post_reply', 'run_get_agent_config',
+  'run_get_approved_models', 'run_get_models', 'run_stream_events', 'invoke_run_mcp',
+] as const;
+const DM_OPS = ['run_post_dm', 'run_post_console_dm', 'run_get_dm_surfaces', 'run_get_buzz_dm_target', 'run_get_preferred_dm'] as const;
+
+/**
+ * The run-scoped (run-token) operations a house-staff run may call, by operationId. A run reads and answers its own run
+ * and does its own job; waking, starting helpers, changing models, requesting roles, fleet state, holds and secret
+ * checkout are outside every house-staff job. Anything not listed is refused with the same 403 and ledger row.
+ */
+export const HOUSE_STAFF_RUN_OPERATIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  [MANAGER_ID]: Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
+  'agent-builder': Object.freeze([...OWN_RUN_OPS, 'run_agent_builder']),
+  'skill-builder': Object.freeze([...OWN_RUN_OPS, 'run_skill_builder']),
+  'personal-trainer': Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
+});
+
+export function houseStaffMayCallRunOperation(agentId: string, operationId: string): boolean {
+  return isHouseStaff(agentId) && (HOUSE_STAFF_RUN_OPERATIONS[agentId.toLowerCase()] ?? []).includes(operationId);
+}

@@ -8,7 +8,8 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { SpendTracker, type CloudCostSource, type ComputeSource, type CostAllocation } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { houseStaffPrivileges } from './house-staff.js';
+import { houseStaffPrivileges, houseStaffMayCallRunOperation, HOUSE_STAFF_RUN_OPERATIONS } from './house-staff.js';
+import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
 const KEY = 'house-staff-e2e-run-token-key-0123456789abcdef';
@@ -168,5 +169,36 @@ describe('X1207 (#1207): house staff have no per-agent budget and a fixed set of
     assert.equal((a.budget as { standing: string }).standing, 'exempt');
     const d = (list.body as Array<Record<string, unknown>>).find((x) => x.id === 'donna')!;
     assert.equal(d.houseStaff, undefined);
+  });
+
+  it('every run-token route is refused with 403 and a ledger row for a house-staff run unless its job declares it', async () => {
+    const routes = CONTROL_PLANE_ROUTES.filter((r) => r.exception === 'run-token');
+    assert.ok(routes.length > 20, 'the registry lists the run-scoped routes');
+    for (const id of Object.keys(HOUSE_STAFF_RUN_OPERATIONS)) {
+      for (const op of HOUSE_STAFF_RUN_OPERATIONS[id]) assert.ok(routes.some((r) => r.operationId === op), `${id} declares unknown operation ${op}`);
+    }
+    const run = state.runs.create({ agentId: 'agent-builder', state: 'WORKING', actor: 'admin', trigger: 'http' });
+    const token = await runTokens.mint({ runId: run.runId, agentId: 'agent-builder' });
+    let refused = 0;
+    for (const r of routes) {
+      const p = r.pattern.replace(/:[A-Za-z0-9_]+/g, (m) => (m === ':id' && r.pattern.startsWith('/api/v1/runs/') ? run.runId : 'x'));
+      const before = state.ledger.query().filter((e) => e.action === 'AUTHZ_DENIED' && e.reason === `outside_house_staff_job_${r.operationId}`).length;
+      const res = await call(port, p, r.method, token, r.method === 'GET' ? undefined : {});
+      if (houseStaffMayCallRunOperation('agent-builder', r.operationId)) {
+        assert.notEqual(res.body?.error, 'outside_house_staff_job', `${r.method} ${p} is in the declared job`);
+        continue;
+      }
+      refused++;
+      assert.equal(res.status, 403, `${r.method} ${p}: ${res.text}`);
+      assert.equal(res.body.error, 'outside_house_staff_job', `${r.method} ${p}`);
+      const after = state.ledger.query().filter((e) => e.action === 'AUTHZ_DENIED' && e.reason === `outside_house_staff_job_${r.operationId}`).length;
+      assert.equal(after, before + 1, `${r.operationId} left a ledger row`);
+    }
+    assert.ok(refused > 10);
+    // A non-house agent's run token is untouched by the gate.
+    const don = state.runs.create({ agentId: 'donna', state: 'WORKING', actor: 'admin', trigger: 'http' });
+    const donToken = await runTokens.mint({ runId: don.runId, agentId: 'donna' });
+    const ok = await call(port, `/api/v1/runs/${don.runId}/approved-models`, 'GET', donToken);
+    assert.equal(ok.status, 200, ok.text);
   });
 });

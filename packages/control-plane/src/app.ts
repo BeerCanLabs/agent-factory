@@ -7,7 +7,7 @@ import { installOutboundProxy } from './outbound-proxy.js';
 import { handleAuthMigration } from './auth-migration.js';
 import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
 import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
-import { HOUSE_STAFF_FIXED_REASON, houseStaffActorId, houseStaffPrivileges, isHouseStaff } from './house-staff.js';
+import { HOUSE_STAFF_FIXED_REASON, houseStaffMayCallRunOperation, houseStaffActorId, houseStaffPrivileges, isHouseStaff } from './house-staff.js';
 import {
   bearerAuthMethod,
   buildAuthRequestLogEntry,
@@ -3917,7 +3917,7 @@ export function getKeymaster(state: FactoryState): Keymaster {
 }
 
 import { UI_HTML } from './ui.js';
-import { getOpenApiDocument, getMcpSchemaCatalog } from './route-registry.js';
+import { getOpenApiDocument, getMcpSchemaCatalog, matchRoute } from './route-registry.js';
 
 export function createFactoryServer(state: FactoryState): http.Server {
   // Opt-in outbound HTTPS proxy (FACTORY_OUTBOUND_HTTPS_PROXY). Unset: nothing happens. Malformed: start-up fails here.
@@ -4125,9 +4125,33 @@ export async function verifyApiKeyBeforeRouting(state: FactoryState, req: http.I
   return verifyResourceRequest(state, req, res);
 }
 
+async function refuseHouseStaffRunRoute(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
+  if (!req.headers.authorization?.startsWith('Bearer ') || !state.runTokens) return false;
+  const route = matchRoute(req.method ?? 'GET', path);
+  if (!route || route.exception !== 'run-token') return false;
+  const claims = await state.runTokens.verify(bearerOf(req));
+  if (!claims || !isHouseStaff(claims.agentId) || houseStaffMayCallRunOperation(claims.agentId, route.operationId)) return false;
+  const houseId = claims.agentId.toLowerCase();
+  state.ledger.append({
+    timestamp: new Date().toISOString(),
+    agentId: houseId,
+    type: 'action',
+    action: 'AUTHZ_DENIED',
+    actor: `agent:${houseId}`,
+    reason: `outside_house_staff_job_${route.operationId}`,
+    scope: { kind: 'agent', id: houseId },
+  });
+  json(res, 403, { error: 'outside_house_staff_job', operation: route.operationId, message: HOUSE_STAFF_FIXED_REASON });
+  return true;
+}
+
 async function routeInner(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse) {
   const path = (req.url ?? '/').split('?')[0];
   const started = Number(process.env.FACTORY_STARTED_AT ?? Date.now());
+
+  // X1207: a house-staff run reaches only the run-scoped routes of its own job. Run-scoped routes do not call
+  // requirePrivilege, so the declared set is enforced here, once, for every route that is guarded by a run token.
+  if (await refuseHouseStaffRunRoute(state, req, res, path)) return;
 
   if (await handleAsDiscoveryRoutes(state, req, res, path)) return;
   if (await handleLegacyCredentialRoutes(state, req, res, path)) return;
