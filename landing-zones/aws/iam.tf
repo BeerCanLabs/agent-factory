@@ -55,7 +55,7 @@ locals {
   # Gatekeeper-egress routes from variables (model routes only per E10; non-model routes are resolved dynamically via Control Plane)
   gatekeeper_egress_routes = var.gatekeeper_egress_routes
   # S19: the allowlist (what the gatekeeper-egress task receives) follows the enabled features. Each feature adds only
-  # routes already declared in systems_import, never a new host; a disabled feature adds nothing. With every feature off the value is
+  # routes from the built-in feature_route_catalog_default (or a same-id systems_import override), never a new host; a disabled feature adds nothing. With every feature off the value is
   # gatekeeper_egress_routes unchanged, byte for byte, so default mode is unchanged. Hosts of any other feature are
   # unsupported behind the gatekeeper-egress in island placement until a route is added here (README, island egress).
   feature_route_ids = {
@@ -68,7 +68,7 @@ locals {
     var.enable_github_egress ? ["github"] : [],
     distinct(var.signin_egress_providers),
   )
-  # Filtered from systems_import by id, so each route matches it exactly and no host systems_import does not list can appear.
+  # Filtered from the route catalog by id, so each route matches it exactly and no host the catalog does not list can appear.
   feature_route_id_set = toset(flatten([for f in local.enabled_features : local.feature_route_ids[f]]))
   # The catalog the feature flags draw from is built in, so an empty systems_import (the default) does not drop the egress
   # routes of an enabled feature. A route in systems_import with the same id replaces the built-in one.
