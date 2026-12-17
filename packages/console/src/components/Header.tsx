@@ -38,6 +38,8 @@ interface HeaderProps {
   isRefreshing: boolean;
   updateCount?: number;
   onOpenUpdates?: () => void;
+  /** X1204: reopen the welcome and tour from the user menu. */
+  onOpenTour?: () => void;
   activeHead?: FactoryHeadId;
   /** Overrides the installed heads from `/console-config.json` (tests, embedding). */
   heads?: readonly FactoryHeadItem[];
@@ -83,6 +85,7 @@ export const Header: React.FC<HeaderProps> = ({
   isRefreshing,
   updateCount,
   onOpenUpdates,
+  onOpenTour,
   activeHead,
   heads: headsOverride,
   environmentLabel: labelOverride,
@@ -263,6 +266,16 @@ export const Header: React.FC<HeaderProps> = ({
             ({user.provider})
           </span>
         </div>
+        {onOpenTour && (
+          <button
+            type="button"
+            onClick={onOpenTour}
+            data-testid="reopen-tour"
+            className="text-xs px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition"
+          >
+            Tour
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void signOut()}

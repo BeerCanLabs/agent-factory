@@ -143,6 +143,7 @@ import { consoleReaderAliases, consoleSendCause, consoleFeedCause, consoleDmStor
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
 import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js';
+import { handleMyTour, type TourSeenStore } from './first-sign-in.js';
 import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from './identity-links.js';
 import { handleGroupRoutes } from './group-routes.js';
 import { handleKeysRoutes } from './keys-routes.js';
@@ -381,6 +382,8 @@ export type FactoryState = {
   schedules?: ScheduleStore;
   /** GAP-088: which person a Discord user is, set by an admin. Absent: nobody is linked. */
   identityLinks?: IdentityLinkStore;
+  /** X1204: who has seen the first-sign-in tour. Created on first use when absent. */
+  tourSeen?: TourSeenStore;
   /** GAP-260: the fleet's go/stop state; in memory (reads paused until set) when absent. */
   fleetState?: FleetStateStore;
   /** GAP-261: spend charged to a plan, and who is told; in memory when absent. */
@@ -4236,6 +4239,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handlePrivacyRoutes(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
+  if (path === '/api/v1/me/tour' && (await handleMyTour(state, req, res, path))) return;
   if (path.startsWith('/api/v1/me/identities') && (await handleMyIdentities(state, req, res, path))) return;
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
   if (path.startsWith('/api/v1/groups') && (await handleGroupRoutes(state, req, res, path))) return;

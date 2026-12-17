@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle, Lock, AlertTriangle, Play } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
+import { SetupTour, useTourFlags } from './FirstSignInTour.js';
+import { setupTourDue } from './tour-model.js';
+import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
   FIRST_QUESTION,
@@ -36,7 +39,10 @@ export const GuideSteps: React.FC<{
   builders?: BuilderOffer[];
   builderLinks?: BuilderLinks;
   onOpenConversation?: () => void;
-}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation }) => {
+  /** X1204: the tour and next steps after the last step, when there is one to show. */
+  tour?: React.ReactNode;
+  onReopenTour?: () => void;
+}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour }) => {
   const steps = guideSteps(state, { admitted: admit.phase === 'done', chatBlockedCause });
   const stale = state.status === 'stale';
   const working = admit.phase === 'admitting' || admit.phase === 'deploying';
@@ -46,6 +52,7 @@ export const GuideSteps: React.FC<{
       <header>
         <h1 className="text-xl font-semibold">Set up your factory</h1>
         <p className="text-xs text-slate-500 mt-1">Start with a model. The next steps open once a test call to the default model has passed.</p>
+        {onReopenTour && <button className="text-xs underline mt-1" data-testid="reopen-setup-tour" onClick={onReopenTour}>Show the tour</button>}
       </header>
       <ol className="space-y-3">
         {steps.map((step, i) => (
@@ -144,6 +151,7 @@ export const GuideSteps: React.FC<{
           </li>
         ))}
       </ol>
+      {tour}
     </div>
   );
 };
@@ -159,9 +167,21 @@ interface SetupGuideProps {
   chatBlockedCause?: string | null;
   /** Called once the new agent is deployed, so the fleet reloads. */
   onAdmitted?: () => void;
+  /** X1204: go to a screen from the tour's stops and next steps. */
+  onGo?: (screen: ScreenId) => void;
+  /** X1204: the manager already exists in the fleet (from persisted state), so the tour is due even after a reload. */
+  managerAdmitted?: boolean;
 }
 
-export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted }) => {
+export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false }) => {
+  const { flags, mark } = useTourFlags();
+  const [reopened, setReopened] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const closeTour = () => {
+    setReopened(false);
+    setClosed(true);
+    void mark({ setup: true });
+  };
   const [admit, setAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [managerId, setManagerId] = useState<string | null>(null);
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
@@ -228,6 +248,15 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         chatBlockedCause={chatBlockedCause}
         builders={builderOffers(agentIds)}
         builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation }}
+        onReopenTour={() => {
+          setClosed(false);
+          setReopened(true);
+        }}
+        tour={
+          setupTourDue({ managerAdmitted, admitDone: admit.phase === 'done', seen: flags ? flags.setup : null, reopened, closed })
+            ? <SetupTour onGo={onGo} onDone={closeTour} onSkip={closeTour} />
+            : undefined
+        }
         onOpenConversation={managerId && onOpenConversation ? () => onOpenConversation(managerId) : undefined}
       >
         <ExecutiveOfficeView
