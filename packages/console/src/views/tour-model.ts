@@ -184,3 +184,8 @@ export function avatarMood(i: number, count: number, chars: number, textLength: 
 export function charsForStep(reveal: { index: number; chars: number }, index: number): number {
   return reveal.index === index ? reveal.chars : 0;
 }
+
+/** Where focus goes when the tour reaches its completion state: the Done button when there is one, else the dialog itself. */
+export function completionFocus(hasDone: boolean): 'done' | 'panel' {
+  return hasDone ? 'done' : 'panel';
+}

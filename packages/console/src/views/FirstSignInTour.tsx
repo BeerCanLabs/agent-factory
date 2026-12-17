@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { factoryApi } from '../api/client.js';
 import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
-import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, isComplete, nextIndex, nextSteps, prevIndex, revealedText, shouldShowTour, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
+import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, revealedText, shouldShowTour, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
 export function useReducedMotion(): boolean {
@@ -58,6 +58,15 @@ export const TourPanel: React.FC<{
     return () => clearInterval(t);
   }, [index, reduced, line.length]);
 
+  const panelRef = useRef<HTMLElement>(null);
+  const doneRef = useRef<HTMLButtonElement>(null);
+  const wasDone = useRef(done);
+  useEffect(() => {
+    // The step button that had focus unmounts on completion: move focus on, so keyboard and screen-reader users stay in the dialog.
+    if (done && !wasDone.current) (completionFocus(Boolean(onDone)) === 'done' ? doneRef.current : panelRef.current)?.focus();
+    wasDone.current = done;
+  }, [done, onDone]);
+
   const mood = avatarMood(index, count, chars, line.length, reduced);
   const shown = revealedText(line, chars, reduced);
   const next = () => setIndex((i) => nextIndex(i, count));
@@ -74,7 +83,7 @@ export const TourPanel: React.FC<{
   const btn = 'px-3 py-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40';
 
   return (
-    <section role="dialog" aria-label={heading} data-testid={testId} data-step={done ? 'complete' : step?.id} onKeyDown={onKey} className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-xl p-4 space-y-3 text-xs">
+    <section ref={panelRef} tabIndex={-1} role="dialog" aria-label={heading} data-testid={testId} data-step={done ? 'complete' : step?.id} onKeyDown={onKey} className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-xl p-4 space-y-3 text-xs">
       <h2 className="text-base font-semibold">{heading}</h2>
       {count > 1 && (
         <ol className="flex flex-wrap gap-1" data-testid="tour-trail" aria-label={`Step ${Math.min(index + 1, count)} of ${count}`}>
@@ -117,7 +126,7 @@ export const TourPanel: React.FC<{
         {!done && visit && <button className={btn} data-testid="tour-next" onClick={next}>Next</button>}
         <button className={btn} data-testid="tour-back" disabled={index === 0} onClick={back}>Back</button>
         {!done && <button className={btn} data-testid="tour-skip-step" onClick={next}>Skip step</button>}
-        {done && onDone && <button className="px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" data-testid="tour-close" onClick={onDone}>Done</button>}
+        {done && onDone && <button className="px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900" data-testid="tour-close" ref={doneRef} onClick={onDone}>Done</button>}
         {onSkip && !done && <button className={btn} onClick={onSkip}>Skip the tour</button>}
       </div>
     </section>
