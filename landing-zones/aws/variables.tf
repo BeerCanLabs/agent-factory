@@ -115,9 +115,9 @@ variable "extra_provider_secret_names" {
 }
 
 variable "systems_import" {
-  description = "TRANSITIONAL (GAP-068, TSK-066): the non-model routes this landing zone used to give the gatekeeper-egress, imported once into the factory's systems store as approved systems, with the OAuth providers the Keymaster used to define in code (TSK-067) (actor migration:landing-zone; an existing system is never overwritten). The gatekeeper-egress receives none of them by default; only the routes of enabled features (enable_discord_egress, enable_github_egress, signin_egress_providers) are forwarded to it. Removed once every deployment has imported them."
+  description = "TRANSITIONAL (GAP-068, TSK-066): a JSON array of systems imported once into the factory's systems store as approved systems (actor migration:landing-zone; an existing system is never overwritten). Defaults to empty: a new install starts with an empty catalog. An install that already has seeded systems keeps them in the store; set this only to import more. The gatekeeper-egress receives none of them; the routes of enabled features (enable_discord_egress, enable_github_egress, signin_egress_providers) come from the built-in feature route catalog in iam.tf unless this value defines a route with the same id. Removed once every deployment has imported them."
   type        = string
-  default     = "[{\"id\":\"discord\",\"kind\":\"http\",\"upstream\":\"https://discord.com/api/v10\",\"credential\":{\"secret\":\"{agent}_DISCORD_BOT_TOKEN\",\"header\":\"authorization\",\"format\":\"Bot {}\"},\"stripSignInLinks\":true,\"maxContentChars\":2000},{\"id\":\"notion\",\"kind\":\"http\",\"upstream\":\"https://api.notion.com\",\"credential\":{\"secret\":\"NOTION_API_KEY\",\"header\":\"authorization\",\"format\":\"Bearer {}\"}},{\"id\":\"google-calendar\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/calendar/v3\",\"connection\":\"google\"},{\"id\":\"google-oauth\",\"kind\":\"http\",\"upstream\":\"https://oauth2.googleapis.com\"},{\"id\":\"google-gmail\",\"kind\":\"http\",\"upstream\":\"https://gmail.googleapis.com\",\"connection\":\"google\"},{\"id\":\"google-drive\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/drive/v3\",\"connection\":\"google\"},{\"id\":\"google-drive-upload\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/upload/drive/v3\",\"connection\":\"google\"},{\"id\":\"google-health\",\"kind\":\"http\",\"upstream\":\"https://health.googleapis.com\",\"connection\":\"google\",\"scopes\":[\"https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly\",\"https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly\",\"https://www.googleapis.com/auth/googlehealth.sleep.readonly\"]},{\"id\":\"google-storage\",\"kind\":\"http\",\"upstream\":\"https://storage.googleapis.com\",\"connection\":\"google-service-account\",\"scopes\":[\"https://www.googleapis.com/auth/devstorage.read_write\"]},{\"id\":\"github\",\"kind\":\"http\",\"upstream\":\"https://api.github.com\",\"credential\":{\"secret\":\"{agent}_GITHUB_TOKEN\",\"header\":\"authorization\",\"format\":\"Bearer {}\",\"fallback\":false}},{\"id\":\"motion\",\"kind\":\"http\",\"upstream\":\"https://api.usemotion.com/v1\",\"credential\":{\"secret\":\"MOTION_API_KEY\",\"header\":\"x-api-key\"}},{\"id\":\"linkedin\",\"kind\":\"http\",\"upstream\":\"https://api.linkedin.com\",\"connection\":\"linkedin\",\"hold\":{\"methods\":[\"POST\",\"PUT\",\"PATCH\",\"DELETE\"],\"preview\":\"linkedin-post\"},\"oauth\":{\"kind\":\"oauth-user\",\"authUrl\":\"https://www.linkedin.com/oauth/v2/authorization\",\"tokenUrl\":\"https://www.linkedin.com/oauth/v2/accessToken\",\"clientSecret\":\"LINKEDIN_OAUTH_CLIENT\",\"authParams\":{},\"refresh\":false}},{\"id\":\"google\",\"name\":\"Google (OAuth)\",\"kind\":\"http\",\"upstream\":\"https://accounts.google.com\",\"oauth\":{\"kind\":\"oauth-user\",\"authUrl\":\"https://accounts.google.com/o/oauth2/v2/auth\",\"tokenUrl\":\"https://oauth2.googleapis.com/token\",\"clientSecret\":\"GOOGLE_OAUTH_CLIENT\",\"authParams\":{\"access_type\":\"offline\",\"prompt\":\"consent\",\"include_granted_scopes\":\"true\"}}},{\"id\":\"google-service-account\",\"name\":\"Google service account\",\"kind\":\"http\",\"upstream\":\"https://oauth2.googleapis.com\",\"oauth\":{\"kind\":\"jwt-bearer\",\"tokenUrl\":\"https://oauth2.googleapis.com/token\",\"keySecret\":\"GOOGLE_SERVICE_ACCOUNT\",\"defaultScopes\":[\"https://www.googleapis.com/auth/devstorage.read_write\"]}}]"
+  default     = "[]"
 }
 
 variable "extra_gatekeeper_egress_routes" {
@@ -230,10 +230,16 @@ variable "access_aud" {
   description = "Cloudflare Access application audience tag(s), comma-separated; the assertion's aud must contain one. Empty disables Access identity."
 }
 
+variable "cloudflare_admin_emails" {
+  type        = string
+  default     = ""
+  description = "Comma-separated emails admitted by the root Cloudflare Access application policy (who can reach the front door). Used only when cloudflare_zone_id is set. It grants no factory role: admins come from stored role assignments."
+}
+
 variable "admin_emails" {
   type        = string
   default     = ""
-  description = "Comma-separated emails that get the admin roles when they arrive with a verified Access assertion. Empty: no admins through Access."
+  description = "Deprecated alias of cloudflare_admin_emails; the two lists are merged. Use cloudflare_admin_emails. Setting this plans a warning (check admin_emails_deprecated). Not passed to the control plane."
 }
 
 variable "bootstrap_token_sha256" {
@@ -299,7 +305,7 @@ variable "cloudflare_access_allowed_email_domains" {
 variable "cloudflare_access_allowed_emails" {
   type        = list(string)
   default     = []
-  description = "Individual email addresses admitted by the root Cloudflare Access application policy in addition to admin_emails."
+  description = "Individual email addresses admitted by the root Cloudflare Access application policy in addition to cloudflare_admin_emails."
   validation {
     condition     = alltrue([for e in var.cloudflare_access_allowed_emails : can(regex("^[^@\\s*]+@[^@\\s*]+\\.[^@\\s*]+$", trimspace(e)))])
     error_message = "Each entry in cloudflare_access_allowed_emails must be a valid email address without wildcards."

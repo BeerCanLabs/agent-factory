@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Header } from './Header.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { FACTORY_HEADS, type FactoryHeadItem } from './head-switcher.js';
 
 const render = (props?: { activeHead?: FactoryHeadItem['id']; heads?: readonly FactoryHeadItem[]; environmentLabel?: string | null }) =>
@@ -47,5 +48,17 @@ describe('Header head switcher (#688)', () => {
     assert.match(html, /data-testid="environment-label"[^>]*>Rehearsal<\/span>/);
     assert.doesNotMatch(html, /AWS PROD/);
     assert.doesNotMatch(render({ environmentLabel: null }), /data-testid="environment-label"/);
+  });
+});
+
+describe('Header role line (X1203)', () => {
+  it('shows no role drop-down, only a read-only line', () => {
+    const html = render();
+    assert.doesNotMatch(html, /<select/);
+    assert.doesNotMatch(html, /Super Admin|Approver \(HITL\)/);
+  });
+
+  it('shows no empty role chip before whoami loads or when signed out', () => {
+    assert.doesNotMatch(render(), /data-testid="decide-summary"/);
   });
 });

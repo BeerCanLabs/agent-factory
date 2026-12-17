@@ -29,6 +29,7 @@ const USAGE = `factory ${version}
   factory config set <key> <value>  keys: address, auth (auto|cloudflare-access|oidc), theme, manager
   factory install | plan | upgrade | status | teardown | images | update | config ... --deployment <id>
                                   deploy and run your own factory (factory install --help)
+  factory readiness               what is left before the factory works (readiness rows in fix order)
   factory <module> ...            run a command module you configured (absolute path; see below)
   factory skill pack <dir>        package a skill directory into a conforming .tar.gz
   factory skill register <dir|package.tar.gz>  pack and register a skill package with the factory

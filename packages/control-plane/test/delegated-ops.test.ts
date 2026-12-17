@@ -22,7 +22,7 @@ import { loadSkills } from '../src/skills.js';
 import { SystemsStore } from '../src/systems.js';
 
 const KEY = 'delegated-ops-run-token-key-0123456789ab';
-const AGENT = 'factory-manager';
+const AGENT = 'ops-helper';
 
 async function listen(server: http.Server): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

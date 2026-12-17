@@ -1,4 +1,5 @@
 import { isDeploying, recoverInterruptedDeploys } from './apply.js';
+import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -45,7 +46,7 @@ import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/pol
 import { busSinkFromEnv, createInspector, factoryMetrics } from '@beercanlabs/factory-inspector';
 import { attachEventStream } from './stream.js';
 import { checkRegistry, migrateConfigs, pruneOrphans, pruneRefusal } from './config-store.js';
-import { SystemsStore, systemCatalogIds } from './systems.js';
+import { SystemsStore, systemCatalogIds, importFromEnv } from './systems.js';
 import { seedBuiltinAiProviders } from './ai-providers.js';
 import { syncPlatformCredentials } from './credentials.js';
 import { checkFactoryBudgets, createTreasury } from './spend.js';
@@ -323,6 +324,7 @@ const state: FactoryState = {
   spendAccounts: new SpendAccountStore(join(DATA_DIR, 'spend-accounts.json')),
   ...(Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) > 0 ? { spendUpdateStepUsd: Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) } : {}),
   identityLinks: new IdentityLinkStore(join(DATA_DIR, 'identity-links')),
+  tourSeen: new TourSeenStore(join(DATA_DIR, 'tour-seen.json')),
   // Only the gatekeeper-egress can write costUsd (stripped for other writers), so every priced llm row counts.
   spend: SpendTracker.fromLedger(ledger.query(), () => true),
   secretValues,
@@ -481,8 +483,8 @@ try {
   // E4-S4: an agent's <SYSTEM>_BASE_URL follows the catalog.
   state.systemCatalogIds = () => systemCatalogIds(catalog);
   // GAP-068 migration: the deployment's existing routes, recorded once as approved systems (never overwrites).
-  if (process.env.FACTORY_SYSTEMS_IMPORT) {
-    const { imported, skipped } = await state.systems.importRoutes(JSON.parse(process.env.FACTORY_SYSTEMS_IMPORT), 'migration:landing-zone');
+  {
+    const { imported, skipped } = await importFromEnv(state.systems, process.env.FACTORY_SYSTEMS_IMPORT, 'migration:landing-zone');
     if (imported.length) console.log(`[control-plane] systems imported from the deployment: ${imported.join(', ')}`);
     for (const s of skipped) console.error(`[control-plane] system not imported: ${s}`);
   }

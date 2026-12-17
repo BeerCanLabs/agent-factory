@@ -61,3 +61,8 @@ output "island_endpoint_service_name" {
   description = "Island placement: the endpoint service name (empty otherwise)."
   value       = var.existing_vpc_service_placement == "island" ? aws_vpc_endpoint_service.island[0].service_name : ""
 }
+
+output "setup_code_command" {
+  description = "Run from a checkout of this repository with your own cloud credentials: issues the first-run setup code (add --reissue to replace one) and prints it once. Only its digest stays beside it."
+  value       = "node scripts/issue-setup-code.mjs --deployment ${local.name} --environment ${var.environment} --region ${var.aws_region} --api-host ${var.api_hostname} --install terraform"
+}

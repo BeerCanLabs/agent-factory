@@ -24,7 +24,7 @@ What exists is a **systems catalog** plus a **Keymaster** that stores secrets an
 2. The agent’s policy allows the matching egress route.
 3. The needed credential is present: either a static secret pasted into a write-only field, or an OAuth “Connect” consent for a person. See `packages/keymaster/src/credentials.ts` and the console Credentials view (`packages/console/src/views/CredentialsView.tsx`).
 
-The AWS landing zone seeds a useful starter set of **Google**, **Discord**, **GitHub**, **Notion**, **LinkedIn**, and **Motion** routes once, from `FACTORY_SYSTEMS_IMPORT` (`landing-zones/aws/variables.tf`, variable `systems_import`). It does **not** seed Microsoft 365, Slack as a system, SMS, Google Sheets, or any church-management or preschool product.
+The AWS landing zone seeds **nothing** by default: `systems_import` (`FACTORY_SYSTEMS_IMPORT`) defaults to empty, so a new install starts with an empty catalog. An operator can set it to import a starter set (for example **Google**, **Discord**, **GitHub**, **Notion**, **LinkedIn**, **Motion**) once. The built-in egress route catalog behind the feature flags is separate and never creates systems. Nothing is seeded for Microsoft 365, Slack as a system, SMS, Google Sheets, or any church-management or preschool product.
 
 The control plane also carries a built-in **system template library** (Notion, Discord, GitHub and Motion), listed for an admin at `GET /api/v1/system-templates`. Each template names its hosts, exactly one credential and its agent base URL variable (`<SYSTEM>_BASE_URL`). An admin adds a system from a template with `POST /api/v1/systems/from-template` (`{"template": "notion", "value": "<the credential>"}`): the system is approved, its gatekeeper-egress route exists, and the one credential is written, write-only, under the reserved runtime secret prefix (`FACTORY_RUNTIME_SECRET_PREFIX`), where no agent is injected with it. The response and the ledger name the credential and never carry its value, and it cannot be read back. Without the prefix configured the call is refused. A template that names one credential per agent (Discord, GitHub) cannot take a single credential and is refused. An agent's `<SYSTEM>_BASE_URL` (for example `NOTION_BASE_URL`) is emitted only for systems in the catalog.
 
@@ -78,7 +78,7 @@ The console renders steps without provider-specific UI code: paste a secret, or 
 These are easy to confuse.
 
 - `https://<your-api-host>/mcp` is the **factory control plane** MCP (tools such as `whoami`, waking agents, grants). That is how a client such as Higgins talks *to the factory*. See `packages/control-plane/src/mcp.ts`. **Status: works today** on a running factory, for a signed-in or API-key principal.
-- An *agent* can be allowed to call an **external MCP server** if an approved system of `kind: 'mcp'` exists. The gatekeeper-egress implements that kind (`packages/gatekeeper/src/egress/gatekeeper-egress.ts`). The AWS `systems_import` list does not include any MCP systems. **Status: needs the factory team** to propose and approve each external MCP server. There is no self-serve “add this MCP URL” wizard for a non-technical user.
+- An *agent* can be allowed to call an **external MCP server** if an approved system of `kind: 'mcp'` exists. The gatekeeper-egress implements that kind (`packages/gatekeeper/src/egress/gatekeeper-egress.ts`). The AWS `systems_import` starter set does not include any MCP systems. **Status: needs the factory team** to propose and approve each external MCP server. There is no self-serve “add this MCP URL” wizard for a non-technical user.
 
 ### 2.5 Where credentials live
 
@@ -88,7 +88,9 @@ On AWS, secrets go to AWS Secrets Manager under a prefix such as `factory/prod/`
 
 ## 3. What the AWS landing zone already seeds
 
-`landing-zones/aws/variables.tf` (`systems_import`) imports these as approved systems on first boot (`FACTORY_SYSTEMS_IMPORT` in `landing-zones/aws/ecs.tf`; import logic in `packages/registrar/src/systems.ts`). An admin’s later edits are not overwritten.
+`landing-zones/aws/variables.tf` (`systems_import`) imports the systems an operator lists (empty by default, so none unless set) as approved systems on first boot (`FACTORY_SYSTEMS_IMPORT` in `landing-zones/aws/ecs.tf`; import logic in `packages/registrar/src/systems.ts`). An admin’s later edits are not overwritten.
+
+**An empty `FACTORY_SYSTEMS_IMPORT` is a no-op, never a delete.** A control plane started with no import value (the default) keeps every system and route an earlier import seeded, and a fresh install starts with an empty catalog. **To remove a system, do it explicitly:** reject its approved version (`POST /api/v1/systems/:id/reject`, or the dashboard). The rejected system stays removed across restarts, even if the old import value is still set.
 
 | System id | What it reaches | Credential | Relevance to these orgs |
 |---|---|---|---|
@@ -119,7 +121,7 @@ There is also a catalog (instructions only, not a seeded HTTP system) for **Slac
 
 **What exists:** `google-gmail` is a seeded HTTP system using the `google` OAuth connection. After the factory’s Google OAuth client is stored (`google-oauth-client` catalog entry; `POST` of the client JSON to the platform credential endpoint), a person clicks **Connect** on the agent’s Credentials page, signs in at Google, and grants only the scopes that agent declares. The factory never sees the Google password. Re-consent is prompted when scopes are missing or the grant is revoked.
 
-**Holds:** a system *can* mark write methods as held (LinkedIn already does this in `systems_import`). The seeded `google-gmail` definition does **not** set a `hold` on POST. If the church wants “never send mail until a person approves,” an admin must edit and re-approve that system. **Status: needs the factory team** to add that hold if it is required.
+**Holds:** a system *can* mark write methods as held (LinkedIn's starter definition does this). The starter `google-gmail` definition does **not** set a `hold` on POST. If the church wants “never send mail until a person approves,” an admin must edit and re-approve that system. **Status: needs the factory team** to add that hold if it is required.
 
 **Limits:**
 
@@ -143,7 +145,7 @@ There is also a catalog (instructions only, not a seeded HTTP system) for **Slac
 
 **What exists:** `google-drive` and `google-drive-upload` are seeded on the same `google` connection. **Status: works today** after OAuth client setup and Connect.
 
-**Google Sheets as a first-class API** (read/write tab cells, the usual SIP chapter “source of truth” spreadsheet) is **not** in `systems_import` and is **not** in the instruction catalog. Drive can store a Sheet file, but the Sheets API is a different upstream (`sheets.googleapis.com`) and would be a new system proposal. **Status: not possible yet** out of the box; **needs the factory team** to propose and approve a `google-sheets` system that reuses the `google` connection. That is a small, well-understood addition, not a new product.
+**Google Sheets as a first-class API** (read/write tab cells, the usual SIP chapter “source of truth” spreadsheet) is **not** in the starter set and is **not** in the instruction catalog. Drive can store a Sheet file, but the Sheets API is a different upstream (`sheets.googleapis.com`) and would be a new system proposal. **Status: not possible yet** out of the box; **needs the factory team** to propose and approve a `google-sheets` system that reuses the `google` connection. That is a small, well-understood addition, not a new product.
 
 **Google Workspace admin** (creating users, resetting a preschool teacher’s login) is not a seeded system. **Status: not possible yet.**
 
@@ -155,7 +157,7 @@ There is also a catalog (instructions only, not a seeded HTTP system) for **Slac
 
 - The *schema* allows an `oauth-user` system against `login.microsoftonline.com` (`packages/contract/src/system.test.ts` includes a Microsoft URL as a valid proposal).
 - Identity providers the factory can *sign humans into the dashboard with* include Microsoft Entra ID as its own kind and generic OIDC (`packages/control-plane/src/idp-config.ts`, `IDP_KINDS = google | meta | cloudflare | entra | oidc`), so Microsoft Entra can be configured as the operator login. That is sign-in to the factory, not Graph API access for agents.
-- There is **no** seeded Microsoft system, **no** Microsoft entry in `INSTRUCTION_CATALOG`, **no** app-setup provider, and **no** Microsoft Graph routes in `systems_import`.
+- There is **no** seeded Microsoft system, **no** Microsoft entry in `INSTRUCTION_CATALOG`, **no** app-setup provider, and **no** Microsoft Graph routes in the starter set.
 
 **Status: not possible yet** as a productized integration. An engineer could propose systems and register an Entra app; that is **needs the factory team**, and it is not a documented, click-through path for a church administrator. Nonprofit grants help the *org* obtain Microsoft 365; they do not connect it to the factory by themselves.
 

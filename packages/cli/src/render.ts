@@ -198,6 +198,15 @@ function renderModelsCatalog(body: Record<string, unknown>): string {
   return `default: ${def}\n${table(rows)}`;
 }
 
+/** E5-S5: the readiness route's rows as a table, then the rows not delivered yet. Display only. */
+function renderReadiness(body: Record<string, unknown>): string {
+  const rows = (body.rows as unknown[]).filter(isObj).map((r) => ({ id: r.id, status: r.status, label: r.label, detail: r.detail, fix: r.fix }));
+  const out = [`ready: ${String(body.ready)}`, table(rows)];
+  const pending = Array.isArray(body.notDelivered) ? body.notDelivered.filter(isObj) : [];
+  if (pending.length) out.push('Not delivered yet:', table(pending.map((r) => ({ id: r.id, status: r.status, label: r.label, waitsFor: r.waitsFor }))));
+  return out.join('\n');
+}
+
 /** A list of things as a table, a thing as key-value lines, anything else as it is. */
 export function render(body: unknown): string {
   if (Array.isArray(body)) return body.every(isObj) ? table(body as Record<string, unknown>[]) : body.map((b) => cell(b, 120)).join('\n');
@@ -205,6 +214,7 @@ export function render(body: unknown): string {
     if (Array.isArray(body.connections) && Array.isArray(body.templates)) {
       return renderSubscriptionsList(body);
     }
+    if (Array.isArray(body.rows) && Array.isArray(body.unmet) && 'ready' in body) return renderReadiness(body);
     if (Array.isArray(body.models) && 'default' in body) {
       return renderModelsCatalog(body);
     }

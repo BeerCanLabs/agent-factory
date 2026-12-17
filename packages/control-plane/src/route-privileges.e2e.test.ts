@@ -221,7 +221,9 @@ const ROUTES: RouteRow[] = [
   { method: 'GET', path: '/api/v1/models/cloud-providers', privilege: 'models.manage', role: 'admin' },
   { method: 'POST', path: '/api/v1/models/cloud-scan', privilege: 'models.manage', role: 'admin', body: { provider: 'vertex' } },
   { method: 'POST', path: '/api/v1/models/probe', privilege: 'models.manage', role: 'admin', body: { model: 'claude-haiku-4-5', kind: 'json' } },
+  { method: 'GET', path: '/api/v1/first-run/steps', privilege: 'policy.budget.read', role: 'admin' },
   { method: 'POST', path: '/api/v1/factory-manager/admit', privilege: 'registry.register', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/agent-builder/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/models/admit', privilege: 'models.manage', role: 'admin', body: { name: 'm', provider: 'p', id: 'i' } },
   { method: 'PUT', path: '/api/v1/models/m/pricing', privilege: 'models.manage', role: 'admin', body: { price: { inputPerMTok: 1, outputPerMTok: 2 } } },
   { method: 'DELETE', path: '/api/v1/models/m', privilege: 'models.manage', role: 'admin' },
@@ -237,6 +239,9 @@ const ROUTES: RouteRow[] = [
   { method: 'PUT', path: '/api/v1/identity-links/discord/1', privilege: 'identity.links.set', role: 'admin', body: { actor: 'token:x' } },
   { method: 'PUT', path: '/api/v1/identity-links/slack/U1', privilege: 'identity.links.set', role: 'admin', body: { principalName: 'Dale' } },
   { method: 'DELETE', path: '/api/v1/identity-links/discord/1', privilege: 'identity.links.set', role: 'admin' },
+  { method: 'GET', path: '/api/v1/me/tour', privilege: 'identity.self', role: 'viewer' },
+  { method: 'GET', path: '/api/v1/me/sign-in-context', privilege: 'identity.self', role: 'viewer' },
+  { method: 'PUT', path: '/api/v1/me/tour', privilege: 'identity.self', role: 'viewer', body: { welcome: true } },
   { method: 'GET', path: '/api/v1/me/identities', privilege: 'identity.self', role: 'viewer' },
   { method: 'POST', path: '/api/v1/me/identities', privilege: 'identity.self', role: 'viewer', body: { provider: 'discord', id: '1' } },
   { method: 'DELETE', path: '/api/v1/me/identities/discord/1', privilege: 'identity.self', role: 'viewer' },
@@ -526,6 +531,26 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('E5-S4 (#1163): the readiness route needs only a verified principal, like whoami', async () => {
+    assert.equal((await call(port, 'GET', '/api/v1/readiness', 'none')).status, 401, '/api/v1/readiness without a credential');
+    for (const cred of CREDENTIALS.filter((c) => c !== 'none')) {
+      const r = await call(port, 'GET', '/api/v1/readiness', cred);
+      assert.equal(r.status, 200, `/api/v1/readiness as ${cred}`);
+      assert.ok(Array.isArray((r.body as { rows?: unknown[] })?.rows));
+    }
+  });
+
+  it('E7-S4 (#1215): the docs lookup route needs only a verified principal; a path outside the allow-list is refused', async () => {
+    const lookup = '/api/v1/docs/lookup';
+    assert.equal((await call(port, 'GET', `${lookup}?q=model`, 'none')).status, 401, `${lookup} without a credential`);
+    for (const cred of CREDENTIALS.filter((c) => c !== 'none')) {
+      const r = await call(port, 'GET', `${lookup}?q=model`, cred);
+      assert.equal(r.status, 200, `${lookup} as ${cred}`);
+      assert.ok(Array.isArray((r.body as { results?: unknown[] })?.results));
+      assert.equal((await call(port, 'GET', `${lookup}?path=package.json`, cred)).status, 403);
+    }
+  });
+
   it('S12: logout needs no credential and only clears the cookie', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/logout', cred)).status, 200, `logout as ${cred}`);
   });
@@ -542,7 +567,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     for (const cred of CREDENTIALS) {
       const st = await call(port, 'GET', '/api/v1/setup/state', cred);
       assert.equal(st.status, 200, `setup state as ${cred}`);
-      assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'state'], 'the state says only the phase');
+      assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'reissueCommand', 'state'], 'the state says only the phase and the public reissue command text');
       assert.equal((await call(port, 'POST', '/api/v1/setup/claim', cred, 'code=x', { 'content-type': 'application/x-www-form-urlencoded' })).status, 415, `claim as a form, as ${cred}`);
       assert.equal((await call(port, 'GET', '/api/v1/setup/session', cred)).status, 401, `setup session as ${cred}`);
       assert.equal((await call(port, 'PUT', '/api/v1/setup/session/provider', cred, { kind: 'google' })).status, 401, `set the setup provider as ${cred}`);

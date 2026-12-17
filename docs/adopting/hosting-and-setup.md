@@ -110,7 +110,7 @@ Required skills and accounts the adopter (or their operator) must have:
 - A domain they control
 - Terraform and a CI identity (GitHub Actions in the documented bootstrap)
 - Someone who can complete Google Cloud OAuth consent-screen verification if staff will connect Gmail
-- A named admin who holds an admin role assignment in the factory’s grants (the control plane ignores `admin_emails` for roles; it still feeds the Cloudflare Access allow list)
+- A named admin who holds an admin role assignment in the factory’s grants (the control plane ignores `admin_emails` for roles; `cloudflare_admin_emails`, and the deprecated `admin_emails` alias, feed the Cloudflare Access allow list)
 
 ---
 
@@ -141,7 +141,7 @@ The control plane trusts **only** an Access JWT it verifies itself (`cf-access-j
 Variables that must be set correctly:
 
 - `access_team_domain`, `access_aud` — if both are empty, Access identity is disabled and **only factory tokens work; the dashboard cannot act for a person**
-- `admin_emails` — deprecated Terraform input; the control plane ignores it for roles (admins come from stored role assignments), but it still feeds the Cloudflare Access allow list, so do not empty it while Cloudflare Access is in use, until a later change removes it
+- `cloudflare_admin_emails` — Terraform input listing who Cloudflare Access admits to the front door (it grants no factory role; admins come from stored role assignments). `admin_emails` is its deprecated alias: it still works and warns at plan time, and the control plane no longer receives `FACTORY_ADMIN_EMAILS`
 - Access service tokens authenticate as `cloudflare-service:<name>` **with no roles**
 
 **Status: works today** on a factory the team has wired this way (BeerCanLabs' own deployment is an example of that shape). **Status: needs the factory team** to create the zone, Access app, allowed-email list, and Terraform values. A church administrator cannot be asked to “just add Cloudflare Access.”
@@ -192,7 +192,7 @@ A minimum hosted offer, given the code as it stands, would be **one dedicated fa
 
 1. **Contract and account.** Who owns the AWS account and the data? Who is the record-keeper for child, family, and pastoral information? Who is called when something goes wrong on a Sunday morning?
 2. **Provisioning playbook.** Run (or clone) the AWS landing zone with the org’s domain, or a `factory.<chapter>.org` name on an operator-owned zone. Store Terraform state in the operator’s bootstrap, not in a repo the church must maintain.
-3. **Identity.** Configure Access or Google/OIDC for the org’s staff domain. Give the admin role assignment to the pastor, office manager, or chapter president — not to a shared Gmail (the control plane ignores `admin_emails` for roles, but it still feeds the Cloudflare Access allow list). Create principals and grants without asking the customer to call APIs.
+3. **Identity.** Configure Access or Google/OIDC for the org’s staff domain. Give the admin role assignment to the pastor, office manager, or chapter president — not to a shared Gmail (the control plane ignores `admin_emails` for roles, but `cloudflare_admin_emails` still feeds the Cloudflare Access allow list). Create principals and grants without asking the customer to call APIs.
 4. **Platform connectors.** The operator creates and verifies the Google OAuth app (and later Microsoft, if built), pastes the client into Keymaster, and walks one staff member through the first Connect. See `connectors-and-integrations.md`.
 5. **Budgets.** Set per-agent `budgetUsd` and factory alert budgets on day one; put an AWS billing alarm on the account; decide who pays after nonprofit credits end (`costs-and-billing.md`).
 6. **Support.** A human channel that is not Discord-only. Approvals and incidents should reach email or SMS once those adapters exist; until then, the operator must watch the console with the customer.

@@ -360,3 +360,17 @@ it('E5-S1: factoryApi.converse posts the text as `content` and returns the turn 
     globalThis.fetch = previousFetch;
   }
 });
+
+it('E2-S4 group mappings use the mapping routes', async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify({ claim: 'groups', roles: [], mappings: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  await factoryApi.getGroupMappings();
+  await factoryApi.putGroupMappings('oidc', [{ group: 'g1', role: 'admin' }]);
+  assert.equal(calls[0].url, '/api/v1/setup/idp/group-mappings');
+  assert.equal(calls[1].url, '/api/v1/setup/idp/group-mappings/oidc');
+  assert.equal(calls[1].init?.method, 'PUT');
+  assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { mappings: [{ group: 'g1', role: 'admin' }] });
+});

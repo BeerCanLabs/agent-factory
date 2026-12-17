@@ -362,13 +362,19 @@ Third-party hosts the control plane calls and how each is reached:
 | Any other sign-in provider host | Sign-in | None | Unsupported: `signin_egress_providers` rejects it |
 | `auth.x.ai`, `auth.openai.com` | Keymaster subscription OAuth (defined in `packages/contract/src/system.ts`) | None | Unsupported |
 | `bigquery.googleapis.com`, `iamcredentials.googleapis.com`, `run.googleapis.com` | GCP accountant only (`packages/control-plane/src/gcp/accountant.ts`), wired only when `FACTORY_GCP_PROJECT` is set and no AWS accountant role is set. Not used by the AWS landing zone | None | Unsupported |
-| Hosts of other imported systems (for example `api.notion.com`, `api.usemotion.com`, `api.linkedin.com`, the other Google API hosts in `systems_import`) | Agent tools, not the control plane's own calls | Out of scope here: agent-tool hosts follow the systems store, which the gatekeeper-egress refreshes from the control plane at runtime | Not a control-plane call |
+| Hosts of other systems, when imported (for example `api.notion.com`, `api.usemotion.com`, `api.linkedin.com`, Google API hosts) | Agent tools, not the control plane's own calls | Out of scope here: agent-tool hosts follow the systems store, which the gatekeeper-egress refreshes from the control plane at runtime | Not a control-plane call |
 | `sts.amazonaws.com` (global STS host) | Presigned workload-identity exchange | None | Unsupported. Only the regional host is served, by the `sts` interface endpoint. Presign against the regional host. |
 | `iam.amazonaws.com` | Deploy and admission paths in property-manager | None. IAM has no regional interface endpoint | Unsupported behind gatekeeper-egress. Feature gating was not verified in S1. |
 | `ce.us-east-1.amazonaws.com` (Cost Explorer) | Cost reads | None. No interface endpoint | Unsupported |
 | CodeBuild, SQS and EventBridge hosts | Build strategy, skill checking, SDK CLI helper | None. No interface endpoint | Unsupported |
 
 AWS hosts the island does serve privately are the interface endpoints `ecr.api`, `ecr.dkr`, `logs`, `ecs`, `sts`, `secretsmanager` and `ec2`, and the S3 and DynamoDB gateway endpoints. Anything not on either list is unsupported until a route or endpoint is added.
+
+## Upgrade note: `systems_import` now defaults to empty
+
+`systems_import` (a JSON string, not a list) now defaults to `"[]"`, so `FACTORY_SYSTEMS_IMPORT` is `[]` on a new install and its systems catalog starts empty. An existing install keeps the systems already in its store and its held-secret protections (`provider_secret_names`, `held_secret_names` and the `NeverReadProviderKeys` deny are unchanged). A tfvars that still sets `systems_import` keeps importing those routes. `enable_discord_egress`, `enable_github_egress` and `signin_egress_providers` keep adding the same gatekeeper-egress routes: they come from a built-in catalog in `iam.tf`, and a `systems_import` route with the same id replaces the built-in one.
+
+Operator notice: the only task-definition change is the `FACTORY_SYSTEMS_IMPORT` value. The control plane runs as a single task, which stops before the new one starts, so every existing install restarts once on apply.
 
 ## Prerequisites
 
@@ -450,12 +456,34 @@ When sign-in is locked and the control plane is still running, an operator with 
 The control plane takes a person's identity only from the Access assertion it verifies itself (Design Authority §6.12 A2): an RS256 JWT in `cf-access-jwt-assertion` or the `CF_Authorization` cookie, checked against `https://<access_team_domain>/cdn-cgi/access/certs`, issuer `https://<access_team_domain>`, and `access_aud`. The `cf-access-authenticated-user-email` header grants nothing. The dashboard adds no token; it forwards each caller's assertion.
 
 - `access_team_domain`, `access_aud`: both empty (default) disables Access identity, so only factory tokens work and the dashboard cannot act for anyone. List every Access application that fronts the dashboard or the control plane in `access_aud` (comma-separated).
-- `admin_emails`: deprecated; the control plane ignores it for roles (admins come from stored role assignments), but it still feeds the Cloudflare Access allowed-email list, which decides who can reach the front door. Do not empty it while Cloudflare Access is in use. It remains until a later change removes it.
+- `cloudflare_admin_emails`: comma-separated emails the Cloudflare Access policy admits to the front door (used only when `cloudflare_zone_id` is set). It grants no factory role: admins come from stored role assignments. See "Rename: admin_emails to cloudflare_admin_emails" below.
+- `admin_emails`: deprecated alias of `cloudflare_admin_emails`; the two lists are merged. Setting it still works and plans a warning (`check.admin_emails_deprecated`).
 - Access service tokens authenticate as `cloudflare-service:<common name>` with no roles; machine callers also send a factory bearer token.
+
+### Rename: admin_emails to cloudflare_admin_emails
+
+`admin_emails` only ever fed the Cloudflare Access allow list (the control plane no longer reads roles from it), so it is now `cloudflare_admin_emails`. The old name keeps working as a deprecated alias: both lists are merged, the Access policy is unchanged, and the plan prints a deprecation warning while `admin_emails` is set. To migrate, rename the key in your tfvars:
+
+```hcl
+cloudflare_admin_emails = "admin@example.com"
+```
+
+The control plane no longer receives `FACTORY_ADMIN_EMAILS`. That changes the control-plane task definition, so the next apply rolls the control plane once: the single task stops before the new one starts, so every existing install restarts once (a short outage). Apply in a quiet window. With no Cloudflare zone, the removed environment entry is the only plan difference. The alias will be removed in a later change.
 
 ## First admin (bootstrap token)
 
 - `bootstrap_token_sha256`: lowercase hex SHA-256 of a one-time token, or empty (default). `bootstrap_token_expires_at`: the UTC expiry (`2026-01-01T00:00:00Z`), set exactly when the digest is set. They reach the control plane as `FACTORY_BOOTSTRAP_TOKEN_SHA256` and `FACTORY_BOOTSTRAP_TOKEN_EXPIRES_AT`; only the digest is ever configured, never the token. The installer sets them (`packages/installer/README.md`, "First admin"). With the digest empty, `POST /api/v1/setup/bootstrap` answers 404. Once an admin exists the route answers `409 bootstrap_closed`, so leaving the digest in place after use is harmless, and the installer removes it on the next apply.
+
+## First-run setup code (Terraform-only install)
+
+Without the installer, nothing issues the code that proves you own a new factory. After the apply, print the command and run it from a checkout of this repository with your own AWS credentials (the factory's tasks can neither read nor write the code):
+
+```
+terraform output setup_code_command
+# node scripts/issue-setup-code.mjs --deployment factory-prod --environment prod --region us-east-1 --api-host api.example.com
+```
+
+The script writes `factory/<environment>/SETUP_CODE_DIGEST` and `SETUP_CODE` and prints the code once (valid 24 hours by default; `--ttl-hours 1-168`). It never prints the code again; only its digest persists beside it. If the code was already used, or one already exists, it refuses and names `--reissue`; add that flag to replace the code (the old one stops working at once). `--profile <name>` selects an AWS CLI profile. Design: `docs/design/first-run-setup.md`.
 
 ## Images and the private registry
 
