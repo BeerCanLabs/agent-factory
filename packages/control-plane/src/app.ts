@@ -1,3 +1,4 @@
+import { evaluateReadiness } from './readiness.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
 import { admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
@@ -2670,6 +2671,9 @@ export function resultFootnote(output: string, runRows: ReadonlyArray<Record<str
 }
 
 /** The factory default model: configuration (M2, GAP-181), never a value in code. Undefined when none is set. */
+/** The house-staff agent id the readiness rows look up, under a neutral name (the id itself is pinned to its admit module). */
+export const ADMITTED_MANAGER_ID = FACTORY_MANAGER_ID;
+
 export function defaultModelOf(state: FactoryState): string | undefined {
   return state.modelStore?.getDefault() ?? state.defaultModel;
 }
@@ -4918,6 +4922,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     });
     await settleRun(state, done);
     json(res, 200, done);
+    return;
+  }
+
+  // E5-S4 (#1163): readiness rows in fix order, for any signed-in person. Stored state only; no model call.
+  if (path === '/api/v1/readiness' && req.method === 'GET') {
+    if (!(await identify(req, state)).ok) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    json(res, 200, evaluateReadiness(state));
     return;
   }
 

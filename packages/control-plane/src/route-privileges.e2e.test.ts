@@ -527,6 +527,15 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('E5-S4 (#1163): the readiness route needs only a verified principal, like whoami', async () => {
+    assert.equal((await call(port, 'GET', '/api/v1/readiness', 'none')).status, 401, '/api/v1/readiness without a credential');
+    for (const cred of CREDENTIALS.filter((c) => c !== 'none')) {
+      const r = await call(port, 'GET', '/api/v1/readiness', cred);
+      assert.equal(r.status, 200, `/api/v1/readiness as ${cred}`);
+      assert.ok(Array.isArray((r.body as { rows?: unknown[] })?.rows));
+    }
+  });
+
   it('S12: logout needs no credential and only clears the cookie', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/logout', cred)).status, 200, `logout as ${cred}`);
   });

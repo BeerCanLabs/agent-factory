@@ -179,6 +179,11 @@ export const ROUTE_EXCEPTIONS = {
     protection: 'identity-probe',
     rationale: 'Health for any verified principal (session or machine key, e.g. a health-probe key); 401 otherwise. Load balancers use the private FACTORY_INTERNAL_HEALTH_PORT listener (R17, D18, D22, S16). The console host answers anonymous probes with liveness only (`{"status":"ok"}`, no service or version) until its ALB target groups move to FACTORY_CONSOLE_INTERNAL_HEALTH_PORT (front-door Phase 0)',
   },
+  'readiness-read': {
+    id: 'readiness-read',
+    protection: 'identity-probe',
+    rationale: 'Readiness rows (what is left before the factory works) for any verified principal; read-only from stored state, no model call, rows carry no secret, 401 otherwise (#1163)',
+  },
   'identity-whoami': {
     id: 'identity-whoami',
     protection: 'identity-probe',
@@ -2358,6 +2363,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     staff: "property-manager",
     mcpExposure: "console-or-cli-only",
     privilege: "agents.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_readiness",
+    method: "GET",
+    pattern: "/api/v1/readiness",
+    summary: "Readiness rows in fix order",
+    description: "Lists the unmet readiness rows in the order to fix them (sign-in provider, first admin, default model, model route, Factory Manager, default budget, ledger store) and the rows not delivered yet with the issue each waits for. Reads stored state only; makes no model call.",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "get_readiness",
+    exception: "readiness-read",
     responseSchema: SuccessResponseSchema,
   },
   {
