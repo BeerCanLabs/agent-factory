@@ -18,7 +18,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { IdentityLinkStore } from './identity-links.js';
 import { loadSkills, recordSkillChecks } from './skills.js';
-import './island-placement.e2e.js'; // X1208: island placement suite, run with this file
+import '../test/island-placement.e2e.js'; // X1208: island placement suite, run with this file
 
 const ADMIN = 'admin-create';
 const OPERATOR = 'operator-create';

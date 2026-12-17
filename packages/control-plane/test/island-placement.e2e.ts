@@ -15,11 +15,11 @@ import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
-import { createFactoryServer, type FactoryState } from './app.js';
+import { createFactoryServer, type FactoryState } from '../src/app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { IdentityLinkStore } from './identity-links.js';
-import { loadSkills } from './skills.js';
+import { IdentityLinkStore } from '../src/identity-links.js';
+import { loadSkills } from '../src/skills.js';
 
 const ADMIN = 'admin-island';
 const RUNTIME_SHA = 'd'.repeat(40);
