@@ -26,6 +26,17 @@ const CREDENTIAL_REF = /^[A-Za-z][A-Za-z0-9_]{1,127}$/;
 const TEST_TIMEOUT_MS = 8000;
 const ONE = /^\/api\/v1\/channels\/([a-z0-9-]{1,80})(\/test)?$/;
 
+/**
+ * A credential is tagged for a channel kind by its name: one of its underscore-separated words is the kind (SLACK_BOT_TOKEN,
+ * OPS_DISCORD_BOT_TOKEN) and it names no other kind. Any other stored credential (a GitHub or model key) is refused, so a
+ * channel can never make the factory send it to a chat host.
+ */
+export function credentialFitsKind(name: string, kind: ChannelKind): boolean {
+  const words = name.toUpperCase().split('_');
+  return words.includes(kind.toUpperCase()) && !CHANNEL_KINDS.some((k) => k !== kind && words.includes(k.toUpperCase()));
+}
+const wrongKindMessage = (kind: string) => `that credential is not a ${kind} credential; name one with ${kind.toUpperCase()} as a word in its name (for example ${kind.toUpperCase()}_BOT_TOKEN)`;
+
 /** One channel instance: a channel added again under a removed one's name is a new channel. */
 const channelKey = (c: Channel) => `${c.id}@${c.addedAt}`;
 
@@ -172,6 +183,7 @@ export async function handleChannels(state: FactoryState, req: http.IncomingMess
       return json(res, 400, { error: 'invalid_credential_ref', message: 'credentialRef is the name of a stored credential (letters, digits, underscore), never the secret itself' }), true;
     }
     const kind = b.kind as ChannelKind;
+    if (!credentialFitsKind(b.credentialRef, kind)) return json(res, 400, { error: 'credential_wrong_kind', message: wrongKindMessage(kind) }), true;
     const value = await readSecret(state, b.credentialRef);
     if (!value) return json(res, 400, { error: 'credential_not_found', message: 'no stored credential has that name; store it first' }), true;
     state.secretValues.add(value);
@@ -202,9 +214,11 @@ export async function handleChannels(state: FactoryState, req: http.IncomingMess
     if (!principal) return true;
     const channel = channelStore(state).get(id);
     if (!channel) return json(res, 404, { error: 'not_found' }), true;
-    const token = await readSecret(state, channel.credentialRef);
     let result: TestResult;
-    if (!token) result = { ok: false, detail: 'the stored credential is missing' };
+    // The wrong kind is refused before the secret is read, so it is never sent to a chat host.
+    const token = credentialFitsKind(channel.credentialRef, channel.kind) ? await readSecret(state, channel.credentialRef) : undefined;
+    if (!credentialFitsKind(channel.credentialRef, channel.kind)) result = { ok: false, detail: wrongKindMessage(channel.kind) };
+    else if (!token) result = { ok: false, detail: 'the stored credential is missing' };
     else {
       state.secretValues.add(token);
       result = await reach(state, channel, token);

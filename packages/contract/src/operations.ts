@@ -1340,7 +1340,7 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
       properties: {
         kind: { type: 'string', enum: ['slack', 'discord'] },
         displayName: { type: 'string' },
-        credentialRef: { type: 'string', description: 'The name of the stored credential holding the bot token.' },
+        credentialRef: { type: 'string', description: 'The name of the stored credential holding the bot token. Its name must contain the kind as a word (SLACK_BOT_TOKEN, DISCORD_BOT_TOKEN).' },
       },
       required: ['kind', 'displayName', 'credentialRef'],
     },

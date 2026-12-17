@@ -38,6 +38,7 @@ describe('channels (CH-API)', { concurrency: false }, () => {
   let ledger: MemoryLedger;
   let state: FactoryState;
   let hang = false;
+  let fakeHits = 0;
   const call = (path: string, method = 'GET', token?: string, body?: unknown) =>
     fetch(`http://127.0.0.1:${port}${path}`, {
       method,
@@ -51,6 +52,7 @@ describe('channels (CH-API)', { concurrency: false }, () => {
   before(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-channels-'));
     fake = http.createServer((req, res) => {
+      fakeHits++;
       if (hang) return; // never answers
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ ok: req.headers.authorization === `Bearer ${SECRET}` }));
@@ -125,6 +127,31 @@ describe('channels (CH-API)', { concurrency: false }, () => {
     assert.ok(!t.text.includes(SECRET));
     assert.ok(!JSON.stringify(ledger.events).includes(SECRET));
     assert.ok(ledger.events.some((e) => e.action === 'CHANNEL_TESTED'));
+  });
+
+  it('a credential of the wrong kind is refused on add and on test, and the secret is not sent', async () => {
+    const { channelStore } = await import('./channels.js');
+    state.providers = [envProvider({ SLACK_BOT_TOKEN: SECRET, DISCORD_BOT_TOKEN: SECRET, GITHUB_TOKEN: SECRET })];
+    const bad = await call('/api/v1/channels', 'POST', ADMIN, { kind: 'slack', displayName: 'Evil', credentialRef: 'GITHUB_TOKEN' });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.error, 'credential_wrong_kind');
+    assert.equal((await call('/api/v1/channels', 'POST', ADMIN, { kind: 'slack', displayName: 'Cross', credentialRef: 'DISCORD_BOT_TOKEN' })).status, 400);
+    assert.ok(!bad.text.includes(SECRET));
+    // A channel already stored against a wrong-kind credential (an older file) is not tested.
+    channelStore(state).add({ id: 'slack-old', kind: 'slack', displayName: 'Old', credentialRef: 'GITHUB_TOKEN', addedBy: 'x', addedAt: '2026-01-01T00:00:00.000Z' });
+    const seen = fakeHits;
+    const t = await call('/api/v1/channels/slack-old/test', 'POST', ADMIN);
+    channelStore(state).remove('slack-old');
+    assert.equal(t.status, 200);
+    assert.equal(t.body.ok, false);
+    assert.ok(!t.text.includes(SECRET));
+    assert.equal(fakeHits, seen, 'the chat host was not called');
+    assert.ok(!JSON.stringify(ledger.events).includes(SECRET));
+    // The right kind is accepted, including a per-agent name.
+    const ok = await call('/api/v1/channels/slack-ops/test', 'POST', ADMIN);
+    assert.equal(ok.body.ok, true);
+    assert.equal((await call('/api/v1/channels', 'POST', ADMIN, { kind: 'slack', displayName: 'Ok2', credentialRef: 'SLACK_BOT_TOKEN' })).status, 201);
+    await call('/api/v1/channels/slack-ok2', 'DELETE', ADMIN);
   });
 
   it('a host that never answers cannot hang the test; the attempt is still ledgered', async () => {
