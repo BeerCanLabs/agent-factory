@@ -536,6 +536,17 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('E7-S4 (#1215): the docs lookup route needs only a verified principal; a path outside the allow-list is refused', async () => {
+    const lookup = '/api/v1/docs/lookup';
+    assert.equal((await call(port, 'GET', `${lookup}?q=model`, 'none')).status, 401, `${lookup} without a credential`);
+    for (const cred of CREDENTIALS.filter((c) => c !== 'none')) {
+      const r = await call(port, 'GET', `${lookup}?q=model`, cred);
+      assert.equal(r.status, 200, `${lookup} as ${cred}`);
+      assert.ok(Array.isArray((r.body as { results?: unknown[] })?.results));
+      assert.equal((await call(port, 'GET', `${lookup}?path=package.json`, cred)).status, 403);
+    }
+  });
+
   it('S12: logout needs no credential and only clears the cookie', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/logout', cred)).status, 200, `logout as ${cred}`);
   });

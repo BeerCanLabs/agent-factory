@@ -1,4 +1,5 @@
 import { evaluateReadiness } from './readiness.js';
+import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
 import { admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
@@ -4980,6 +4981,18 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     json(res, 200, evaluateReadiness(state));
+    return;
+  }
+
+  // E7-S4 (#1215): read-only lookup over the bundled, allow-listed docs. Any signed-in person; capped, framed as untrusted data.
+  if (path === '/api/v1/docs/lookup' && req.method === 'GET') {
+    if (!(await identify(req, state)).ok) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    const u = new URL(req.url ?? '/', 'http://x');
+    const r = lookupDocs({ q: u.searchParams.get('q') ?? undefined, path: u.searchParams.get('path') ?? undefined });
+    json(res, r.status, r.body);
     return;
   }
 
