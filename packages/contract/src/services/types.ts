@@ -172,6 +172,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/transfers.ts',
       'packages/control-plane/src/auth-migration.ts',
       'packages/control-plane/src/idp-config.ts',
+      'packages/control-plane/src/provider-requirements.ts',
       'packages/control-plane/src/idp-group-mappings.ts',
       'packages/control-plane/src/login.ts',
       'packages/control-plane/src/account-sessions.ts',
