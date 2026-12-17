@@ -50,6 +50,7 @@ export const COMMANDS: CommandSpec[] = [
   { name: 'agent', tool: 'get_agent', usage: '/agent <id>', summary: 'one agent in detail', group: 'Look', parse: idOf('an agent id') },
   { name: 'policy', tool: 'get_agent_policy', usage: '/policy <agent>', summary: "an agent's routes, models and budget", group: 'Look', parse: idOf('an agent id') },
   { name: 'status', tool: 'factory_metrics', usage: '/status', summary: 'active runs, agents by state, spend against budgets', group: 'Look', parse: (a) => none(a) },
+  { name: 'readiness', tool: 'get_readiness', usage: '/readiness', summary: 'what is left before the factory works, in fix order', group: 'Look', parse: (a) => none(a) },
   { name: 'runs', tool: 'list_runs', usage: '/runs [agent] [--active] [--limit n]', summary: 'recent runs', group: 'Look', parse: (a, f) => ({ ...(a[0] ? { agent: a[0] } : {}), ...(f.active ? { active: true } : {}), ...(f.limit ? { limit: f.limit } : {}) }) },
   { name: 'run', tool: 'get_run', usage: '/run <id>', summary: 'one run', group: 'Look', parse: idOf('a run id') },
   { name: 'ledger', tool: 'query_ledger', usage: '/ledger [agent] [--limit n]', summary: 'recent audit ledger rows', group: 'Look', parse: (a, f) => ({ ...(a[0] ? { agent: a[0] } : {}), ...(f.limit ? { limit: f.limit } : {}) }) },
