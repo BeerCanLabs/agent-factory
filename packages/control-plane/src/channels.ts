@@ -44,7 +44,8 @@ export class ChannelStore {
       for (const k of data.removedIds ?? []) this.removed.add(k);
       for (const [k, v] of Object.entries(data.linkedVia ?? {})) this.linkedVia.set(k, v);
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error('[channels] the channel file was unreadable and is ignored');
+      // Fail loudly: ignoring a corrupt file would let the next save overwrite the removed-channel history and the link map.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('the channel file is unreadable or corrupt; repair or move it aside before starting', { cause: err });
     }
   }
 
@@ -76,6 +77,10 @@ export class ChannelStore {
     if (this.linkedVia.get(`${provider}/${id}`) === key) return;
     this.linkedVia.set(`${provider}/${id}`, key);
     this.save();
+  }
+  /** True when a channel was recorded for this link. */
+  hasLinkRecord(provider: string, id: string): boolean {
+    return this.linkedVia.has(`${provider}/${id}`);
   }
   forgetLink(provider: string, id: string): void {
     if (this.linkedVia.delete(`${provider}/${id}`)) this.save();
@@ -174,8 +179,9 @@ export async function handleChannels(state: FactoryState, req: http.IncomingMess
     const id = `${kind}-${slug(displayName)}`;
     if (store.get(id)) return json(res, 409, { error: 'channel_exists', message: `a ${kind} channel named ${displayName} already exists` }), true;
     const channel: Channel = { id, kind, displayName, credentialRef: b.credentialRef, addedBy: principal.actor, addedAt: new Date().toISOString() };
-    store.add(channel);
+    // Ledger first: if the append throws, no channel exists without a record.
     ledger('CHANNEL_ADDED', principal.actor, { id, kind, displayName, credentialRef: channel.credentialRef });
+    store.add(channel);
     json(res, 201, view(channel));
     return true;
   }
@@ -184,9 +190,10 @@ export async function handleChannels(state: FactoryState, req: http.IncomingMess
   if (!one[2] && req.method === 'DELETE') {
     const principal = await requirePrivilege(req, res, state, 'identity.links.set');
     if (!principal) return true;
-    const removed = channelStore(state).remove(id);
-    if (!removed) return json(res, 404, { error: 'not_found' }), true;
-    ledger('CHANNEL_REMOVED', principal.actor, { id, kind: removed.kind });
+    const existing = channelStore(state).get(id);
+    if (!existing) return json(res, 404, { error: 'not_found' }), true;
+    ledger('CHANNEL_REMOVED', principal.actor, { id, kind: existing.kind });
+    channelStore(state).remove(id);
     json(res, 200, { ok: true });
     return true;
   }

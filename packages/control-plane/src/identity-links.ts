@@ -178,7 +178,9 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   }
   const body = await readJson(req);
   // CH-API: a slack or discord id can be linked only through a channel the admin has set up.
-  const via = channelForLink(state, provider, body.channel);
+  // The gate applies to a new link only: editing a link that exists never needs a channel, and cannot re-attribute it.
+  const existing = store.resolveLink(provider, id);
+  const via = existing ? ({} as ReturnType<typeof channelForLink>) : channelForLink(state, provider, body.channel);
   if (via.status) return json(res, via.status, via.body), true;
   const resolved = actorForIdentityLink(state, body);
   if (!resolved.ok) return json(res, resolved.status, resolved.body), true;

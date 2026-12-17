@@ -4,7 +4,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
@@ -16,6 +16,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { IdentityLinkStore } from './identity-links.js';
+import { ChannelStore } from './channels.js';
 
 const ADMIN = 'admin-channels';
 const OPERATOR = 'operator-channels';
@@ -169,5 +170,28 @@ describe('channels (CH-API)', { concurrency: false }, () => {
     assert.equal(m['slack/U123'], 'channel removed');
     assert.equal((await call('/api/v1/channels/slack-ops', 'DELETE', ADMIN)).status, 200);
     assert.equal((await call('/api/v1/channels/slack-ops', 'DELETE', ADMIN)).status, 404);
+  });
+
+  it('editing an existing link needs no channel and cannot move it to another channel', async () => {
+    const marks = async () => {
+      const links = (await call('/api/v1/identity-links', 'GET', ADMIN)).body.links as { provider: string; id: string; channel?: string }[];
+      return Object.fromEntries(links.map((l) => [`${l.provider}/${l.id}`, l.channel]));
+    };
+    // naming another channel on an edit does not re-attribute a link made through a removed one
+    assert.equal((await call('/api/v1/identity-links/slack/U123', 'PUT', ADMIN, { actor: 'oidc:alice', name: 'Alice', channel: 'slack-eng' })).status, 200);
+    assert.equal((await marks())['slack/U123'], 'channel removed');
+    // with every slack channel gone, an edit still succeeds
+    assert.equal((await call('/api/v1/channels/slack-eng', 'DELETE', ADMIN)).status, 200);
+    assert.equal((await call('/api/v1/channels/slack-ops', 'DELETE', ADMIN)).status, 404);
+    assert.equal((await call('/api/v1/identity-links/slack/U456', 'PUT', ADMIN, { actor: 'oidc:carol', name: 'Carol' })).status, 200);
+    // a new link still needs a channel
+    assert.equal((await call('/api/v1/identity-links/slack/U789', 'PUT', ADMIN, { actor: 'oidc:dan' })).status, 409);
+  });
+
+  it('an unreadable channel file fails loudly instead of being overwritten', () => {
+    const file = join(dir, 'corrupt-channels.json');
+    writeFileSync(file, '{ not json');
+    assert.throws(() => new ChannelStore(file), /unreadable or corrupt/);
+    assert.equal(readFileSync(file, 'utf8'), '{ not json');
   });
 });
