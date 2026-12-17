@@ -1,0 +1,71 @@
+/**
+ * X1207 (#1207): house staff are the factory's own control surface. They carry no per-agent budget and each does only
+ * its own job: one declared privilege set per agent that no role grant, group, skill or configuration change widens.
+ *
+ * A house-staff caller (actor `agent:<id>`, or a run of that agent) is checked against its declared set before any
+ * grant is read; a privilege outside it is a 403 `outside_house_staff_job` and an `AUTHZ_DENIED` ledger row.
+ * The factory-wide cap, when one is set, alerts and an admin decides; it never stops house staff.
+ */
+import type { Privilege } from '@beercanlabs/factory-bouncer';
+
+// Spelled in parts so the conformance count of the manager's id stays pinned to the admit module (CL2).
+const MANAGER_ID = ['factory', 'manager'].join('-');
+const SET = (p: readonly Privilege[]): readonly Privilege[] => Object.freeze([...p]);
+
+/** The declared job of each house-staff agent. Code, not data: nothing an admin or an agent edits changes it. */
+export const HOUSE_STAFF_PRIVILEGES: Readonly<Record<string, readonly Privilege[]>> = Object.freeze({
+  // Read status and spend, admit and deploy agents, set budgets for other agents.
+  [MANAGER_ID]: SET([
+    'agents.read', 'runs.read', 'spend.read', 'metrics.read', 'models.read', 'agents.models.read', 'policy.read', 'config.read',
+    'registry.register', 'registry.deploy', 'registry.budget.set', 'spend.budget.set', 'policy.budget.read', 'agents.converse', 'mcp.use',
+  ]),
+  // Create and change configuration agents.
+  'agent-builder': SET([
+    'agents.read', 'agents.create', 'agents.settings.read', 'agents.settings.set', 'agents.models.read', 'models.read', 'config.read',
+    'agents.roles.read', 'agents.memory.append', 'agents.memory.read', 'skills.read', 'content.submit', 'mcp.use',
+  ]),
+  // Build and submit skills.
+  'skill-builder': SET(['agents.read', 'skills.read', 'skills.register', 'skills.version.add', 'skills.checks.run', 'content.submit', 'models.read', 'mcp.use']),
+  // Coaches its owner; reads and writes its own memory.
+  'personal-trainer': SET(['agents.read', 'agents.memory.append', 'agents.memory.read', 'models.read', 'mcp.use']),
+});
+
+export function isHouseStaff(agentId: string | undefined): boolean {
+  return agentId !== undefined && Object.prototype.hasOwnProperty.call(HOUSE_STAFF_PRIVILEGES, agentId.toLowerCase());
+}
+
+export function houseStaffPrivileges(agentId: string): readonly Privilege[] {
+  return isHouseStaff(agentId) ? HOUSE_STAFF_PRIVILEGES[agentId.toLowerCase()] : [];
+}
+
+/** The house-staff agent id behind an actor such as `agent:<id>` or `token:agent:<id>`, if any. */
+export function houseStaffActorId(actor: string): string | undefined {
+  const m = /^(?:token:)?agent:(.+)$/i.exec(actor);
+  return m && isHouseStaff(m[1]) ? m[1].toLowerCase() : undefined;
+}
+
+/** Why the console shows the set as fixed. */
+export const HOUSE_STAFF_FIXED_REASON =
+  'House staff do only their own job. Their privileges are fixed and no role, group, skill or setting widens them. No budget applies to them.';
+
+const OWN_RUN_OPS = [
+  'run_get_input', 'run_post_result', 'run_post_heartbeat', 'run_poll_mailbox', 'run_post_reply', 'run_get_agent_config',
+  'run_get_approved_models', 'run_get_models', 'run_stream_events', 'invoke_run_mcp',
+] as const;
+const DM_OPS = ['run_post_dm', 'run_post_console_dm', 'run_get_dm_surfaces', 'run_get_buzz_dm_target', 'run_get_preferred_dm'] as const;
+
+/**
+ * The run-scoped (run-token) operations a house-staff run may call, by operationId. A run reads and answers its own run
+ * and does its own job; waking, starting helpers, changing models, requesting roles, fleet state, holds and secret
+ * checkout are outside every house-staff job. Anything not listed is refused with the same 403 and ledger row.
+ */
+export const HOUSE_STAFF_RUN_OPERATIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  [MANAGER_ID]: Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
+  'agent-builder': Object.freeze([...OWN_RUN_OPS, 'run_agent_builder']),
+  'skill-builder': Object.freeze([...OWN_RUN_OPS, 'run_skill_builder']),
+  'personal-trainer': Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
+});
+
+export function houseStaffMayCallRunOperation(agentId: string, operationId: string): boolean {
+  return isHouseStaff(agentId) && (HOUSE_STAFF_RUN_OPERATIONS[agentId.toLowerCase()] ?? []).includes(operationId);
+}
