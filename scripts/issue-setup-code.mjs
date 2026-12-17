@@ -54,8 +54,8 @@ export async function liveUsed(apiHost, fetchImpl = fetch) {
 /** Returns { code, expiresAt } on success; throws an Error whose message names --reissue when it refuses. */
 export async function issue(o, { store, fetchImpl, now = Date.now(), mint = mintSetupCode } = {}) {
   for (const k of ['deployment', 'environment', 'region']) if (!o[k]) throw new Error(`missing --${k} (the setup_code_command output prints the full command)`);
-  const install = o.install ?? 'terraform';
-  if (!['terraform', 'compose'].includes(install)) throw new Error('--install must be terraform or compose');
+  const install = o.install;
+  if (!['terraform', 'compose'].includes(install)) throw new Error('--install terraform or --install compose is required (it decides which reissue command the factory shows)');
   const rec = recordFrom(o);
   const s = store ?? awsStore(rec);
   const ttlHours = o['ttl-hours'] !== undefined ? setupCodeTtlHours({ identity: { setup_code_ttl_hours: o['ttl-hours'] } }) : setupCodeTtlHours(rec);

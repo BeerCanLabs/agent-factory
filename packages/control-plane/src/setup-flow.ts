@@ -385,13 +385,13 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
     const doc = store.get();
     const phase = setupPhase(state, doc);
     const unfinished = setupProgress(phase) === 'unfinished';
-    const digest = phase === 'locked' || unfinished ? await loadSetupDigest(state) : undefined;
+    const digest = await loadSetupDigest(state);
     res.setHeader('cache-control', 'no-store');
     // A claimed, unfinished setup is not resumable from here: the page offers a new code unless the caller's cookie is a live session.
     json(res, 200, {
       state: phase,
       recoveryOpen: phase === 'locked' ? recoveryOpen(state, doc, digest, now()) : false,
-      ...(phase === 'locked' || unfinished ? { reissueCommand: reissueCommandFor(digest?.install) } : {}),
+      reissueCommand: reissueCommandFor(digest?.install),
       ...(unfinished ? { unfinished: true, resumable: Boolean(liveSession(req, doc, now())) } : {}),
     });
     return true;

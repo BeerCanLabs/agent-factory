@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { issue, parseArgs, liveUsed } from '../issue-setup-code.mjs';
 
-const base = { deployment: 'factory-prod', environment: 'prod', region: 'us-east-1' };
+const base = { deployment: 'factory-prod', environment: 'prod', region: 'us-east-1', install: 'terraform' };
 const stub = (digest) => { const s = { writes: [], digest, readDigest: () => s.digest, write: (m) => s.writes.push(m) }; return s; };
 
 test('no existing code: a code and digest are stored and the code is returned once', async () => {
@@ -52,7 +52,12 @@ test('output file block holds no account id, hostname or ARN', () => {
   assert.doesNotMatch(block, /\b\d{12}\b|arn:aws|https?:\/\/|[a-z0-9-]+\.(com|net|org|io)\b/);
 });
 
-test('the digest carries install terraform by default and compose with --install compose', async () => {
+test('--install is required, so a compose operator cannot silently record terraform', async () => {
+  const { install, ...noInstall } = base;
+  await assert.rejects(issue(noInstall, { store: stub(undefined) }), /--install .*required/);
+});
+
+test('the digest carries install terraform and compose with --install compose', async () => {
   const { digestRecord } = await import('../../packages/installer/src/setup-code.mjs');
   const a = stub(undefined);
   await issue(base, { store: a });

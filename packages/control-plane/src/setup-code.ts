@@ -111,11 +111,14 @@ export function resumeStep(doc: { pending?: unknown }): 'provider' | 'test' {
 
 export const SETUP_REISSUE_COMMAND = 'factory setup reissue --deployment <id>';
 export const SETUP_REISSUE_TERRAFORM = 'terraform output -raw setup_code_command, then run it with --reissue';
-export const SETUP_REISSUE_COMPOSE = 'node scripts/issue-setup-code.mjs --reissue';
+export const SETUP_REISSUE_COMPOSE = 'node scripts/issue-setup-code.mjs --reissue --install compose --deployment <id> --environment <env> --region <region>';
+/** A digest written before the install field existed (or no digest at all): the install is unknown, so name both ways. */
+export const SETUP_REISSUE_UNKNOWN = 'factory setup reissue --deployment <id> (installer installs), or run the setup_code_command output with --reissue (Terraform or compose installs)';
 
-/** E3-S4: the command that issues a new code, for how this deployment was made (installer when the record does not say). */
+/** E3-S4: the command that issues a new code, for how this deployment was made (both ways named when the record does not say). */
 export function reissueCommandFor(install?: SetupInstall): string {
   if (install === 'terraform') return SETUP_REISSUE_TERRAFORM;
   if (install === 'compose') return SETUP_REISSUE_COMPOSE;
-  return SETUP_REISSUE_COMMAND;
+  if (install === 'installer') return SETUP_REISSUE_COMMAND;
+  return SETUP_REISSUE_UNKNOWN;
 }
