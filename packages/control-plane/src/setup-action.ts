@@ -9,8 +9,9 @@
 import type http from 'node:http';
 import { authorize } from '@beercanlabs/factory-bouncer';
 import { payloadHash } from '@beercanlabs/factory-ledger';
+import type { Principal } from '@beercanlabs/factory-auth';
 import type { Run } from '@beercanlabs/factory-property-manager';
-import { json, readJson, type FactoryState } from './app.js';
+import { effectiveGrantsForActor, json, readJson, type FactoryState } from './app.js';
 import { delegatedOpsOf } from './agent-creation.js';
 import { resolveHumanCaller } from './agent-builder.js';
 import { confirmationGate } from './delegated-actions.js';
@@ -49,6 +50,14 @@ export function adminNamesOf(state: FactoryState): string[] {
   }
 }
 
+/** True when the person holds any role: a principal role, a fleet-wide privilege, or any effective grant. */
+function holdsAnyRole(state: FactoryState, caller: Principal): boolean {
+  if (authorize({ principal: caller, privilege: 'grants.manage' as never }).allowed) return true;
+  if (Array.isArray((caller as { roles?: unknown }).roles) && (caller as { roles: unknown[] }).roles.length > 0) return true;
+  const g = effectiveGrantsForActor(state, caller.actor);
+  return g.ok && Array.isArray(g.grants) && g.grants.length > 0;
+}
+
 type Route = { operationId?: string; method: string; pattern: string; privilege?: string | readonly string[] };
 
 export async function handleSetupAction(state: FactoryState, run: Run, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -71,16 +80,19 @@ export async function handleSetupAction(state: FactoryState, run: Run, req: http
   // The person's own privileges decide, before any card is drawn: no role, no card, just the refusal to relay.
   // A route may declare several privileges (any one admits the person); a single one is the common case.
   const needed = route.privilege === undefined ? [] : Array.isArray(route.privilege) ? [...route.privilege] : [route.privilege as string];
+  const refuse = (reason: string): void =>
+    json(res, 403, { error: 'forbidden', reason, admins: adminNamesOf(state), message: 'the person has no role for this; do not retry. Tell them the people in admins are who to ask.' });
   if (needed.length > 0 && !needed.some((privilege) => authorize({ principal: caller, privilege: privilege as never }).allowed)) {
-    json(res, 403, { error: 'forbidden', reason: `${needed.join(' or ')} required`, admins: adminNamesOf(state), message: 'the person has no role for this; do not retry. Tell them the people in admins are who to ask.' });
+    refuse(`${needed.join(' or ')} required`);
+    return;
+  }
+  // create_grant has no route privilege (its handler scopes by what the person holds), so a person holding no role at all is refused here.
+  if (op === 'create_grant' && !holdsAnyRole(state, caller)) {
+    refuse('a role is required');
     return;
   }
   const params = input.params && typeof input.params === 'object' ? (input.params as Record<string, unknown>) : {};
   const body = input.body && typeof input.body === 'object' && !Array.isArray(input.body) ? (input.body as Record<string, unknown>) : undefined;
-  // The gate hashes the whole call, so the confirmed call must repeat op, params and body identically.
-  const gateBody: Record<string, unknown> = { op, params, ...(body ? { body } : {}), ...(typeof input.confirmationId === 'string' ? { confirmationId: input.confirmationId } : {}) };
-  if (!confirmationGate(state, run, 'factory.setup', op, gateBody, caller, res)) return;
-
   let url = route.pattern;
   for (const m of route.pattern.match(/:[a-zA-Z0-9_]+/g) ?? []) {
     const v = params[m.slice(1)];
@@ -90,6 +102,10 @@ export async function handleSetupAction(state: FactoryState, run: Run, req: http
     }
     url = url.replace(m, encodeURIComponent(v));
   }
+  // The gate hashes the whole call, so the confirmed call must repeat op, params and body identically.
+  const gateBody: Record<string, unknown> = { op, params, ...(body ? { body } : {}), ...(typeof input.confirmationId === 'string' ? { confirmationId: input.confirmationId } : {}) };
+  if (!confirmationGate(state, run, 'factory.setup', op, gateBody, caller, res)) return;
+
   // Any params that are not path values go on the query string (scalars only).
   const pathNames = new Set((route.pattern.match(/:[a-zA-Z0-9_]+/g) ?? []).map((m) => m.slice(1)));
   const query = new URLSearchParams();

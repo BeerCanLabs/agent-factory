@@ -352,6 +352,40 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.match(DEFAULT_SOUL, /name the admins they should ask/);
   });
 
+  it('first-run: a person with no role who asks to create a grant is refused before any card, with who to ask', async () => {
+    grantSetup();
+    const run = await openRun(AGENT, { actor: 'token:nobody', caller: { actor: 'token:nobody', roles: [], provider: 'token' } });
+    const out = await post(SETUP(run.runId), run.token, { op: 'create_grant', body: { subject: 'user:bea', scope: { kind: 'fleet' }, role: 'viewer' } });
+    assert.equal(out.status, 403, JSON.stringify(out.body));
+    assert.ok(Array.isArray(out.body.admins), 'the refusal carries the admin names');
+    assert.equal(out.body.confirmationId, undefined);
+    assert.equal(state.ledger.query({}).some((e: any) => e.action === 'DELEGATED_ACTION_PENDING' && e.onBehalfOf === 'token:nobody'), false);
+  });
+
+  it('first-run: the card states the amount, subject and role the person is confirming', async () => {
+    grantSetup();
+    setGlobalRisky(['set_spend_budgets', 'create_grant']);
+    const run = await openRun(AGENT);
+    const budget = await post(SETUP(run.runId), run.token, { op: 'set_spend_budgets', body: { totalMonthUsd: 4321 } });
+    assert.equal(budget.status, 202, JSON.stringify(budget.body));
+    assert.match(budget.body.pendingAction.summary, /totalMonthUsd=4321/);
+    const grant = await post(SETUP(run.runId), run.token, { op: 'create_grant', body: { subject: 'user:bea', scope: { kind: 'fleet' }, role: 'viewer' } });
+    assert.equal(grant.status, 202, JSON.stringify(grant.body));
+    assert.match(grant.body.pendingAction.summary, /subject=user:bea/);
+    assert.match(grant.body.pendingAction.summary, /role=viewer/);
+    assert.match(grant.body.pendingAction.summary, /scope\.kind=fleet/);
+  });
+
+  it('first-run: a missing path parameter is refused with 400 before any card is drawn', async () => {
+    grantSetup();
+    const run = await openRun(AGENT);
+    const before = state.ledger.query({}).filter((e: any) => e.action === 'DELEGATED_ACTION_PENDING').length;
+    const out = await post(SETUP(run.runId), run.token, { op: 'allocate_agent_budget', body: { budgetUsd: 5 } });
+    assert.equal(out.status, 400, JSON.stringify(out.body));
+    assert.equal(out.body.error, 'missing_path_parameter');
+    assert.equal(state.ledger.query({}).filter((e: any) => e.action === 'DELEGATED_ACTION_PENDING').length, before, 'no card was drawn');
+  });
+
   it('first-run: the refusal for a person with no role names the admins who can help', async () => {
     grantSetup();
     const prevGrants = state.grants;

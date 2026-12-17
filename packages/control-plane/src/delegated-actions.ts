@@ -125,7 +125,29 @@ export function summarize(op: string, body: Record<string, unknown>): string {
   if (op === 'attach_skill') return `Attach skill ${str(body.skillId) || '?'}@${str(body.version) || '?'} to agent ${str(body.agentId) || '?'}`;
   if (op === 'propose_system') return `Propose external system ${str(body.domain) || str(body.url) || str(body.name) || '?'} for admin approval`;
   const route = (CONTROL_PLANE_ROUTES as readonly { operationId?: string; summary?: string }[]).find((r) => r.operationId === op);
-  return route?.summary ? `${route.summary} (${op})` : `Run ${op}`;
+  const base = route?.summary ? `${route.summary} (${op})` : `Run ${op}`;
+  // A first-run call carries its params and body: the card states the amounts, subjects, roles and providers it will use.
+  if (body.op === op) {
+    const details = [...describeFields(body.params), ...describeFields(body.body)];
+    if (details.length) return `${base}: ${details.join(', ')}`.slice(0, 600);
+  }
+  return base;
+}
+
+const SENSITIVE_KEY = /secret|token|password|credential|api[-_]?key|private/i;
+
+/** `key=value` pairs for the scalar fields (one level of nesting) of a first-run call; credential-like fields are never shown. */
+function describeFields(v: unknown, prefix = '', depth = 0): string[] {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return [];
+  const out: string[] = [];
+  for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+    const name = `${prefix}${k}`;
+    if (SENSITIVE_KEY.test(k)) out.push(`${name}=(hidden)`);
+    else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') out.push(`${name}=${String(val).slice(0, 80)}`);
+    else if (Array.isArray(val)) out.push(`${name}=[${val.filter((x) => typeof x !== 'object').map((x) => String(x).slice(0, 40)).join(' ')}]`);
+    else if (depth < 1) out.push(...describeFields(val, `${name}.`, depth + 1));
+  }
+  return out;
 }
 
 const LEGACY_IDS: Record<DelegatedOpSet, string | undefined> = { 'agents.build': 'agent-builder', 'skills.build': 'skill-builder', 'factory.setup': undefined };
