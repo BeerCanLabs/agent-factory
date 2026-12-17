@@ -4,7 +4,7 @@ import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { askAgent, type AskOutcome } from './tour-ask.js';
-import { FIRST_RUN_STEPS, checklist, replyBelongsHere, doneStepIds, managerAdmitted, onProgress, type ChecklistMark } from './tour-progress.js';
+import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, startReadinessPoll, submitAsk, type ChecklistMark } from './tour-progress.js';
 import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
@@ -49,7 +49,13 @@ export const TourPanel: React.FC<{
   const reduced = reducedMotion ?? systemReduced;
   const spoken = spokenSteps(intro, stops);
   const count = spoken.length;
-  const [index, setIndex] = useState(initialIndex);
+  const [index, setIndexRaw] = useState(initialIndex);
+  // Set once the admin moves by hand, so a late first readiness read does not pull them away.
+  const touched = useRef(false);
+  const setIndex = useCallback((v: React.SetStateAction<number>) => {
+    touched.current = true;
+    setIndexRaw(v);
+  }, []);
   const [reveal, setReveal] = useState({ index: initialIndex, chars: 0 });
   const chars = charsForStep(reveal, index);
   const done = isComplete(index, count);
@@ -79,9 +85,9 @@ export const TourPanel: React.FC<{
   useEffect(() => {
     if (!progressDone) return;
     const withHello = new Set<string>([...progressDone, 'hello']);
-    const move = onProgress(seenDone.current, withHello, index, spoken);
+    const move = onProgress(seenDone.current, withHello, index, spoken, touched.current);
     seenDone.current = withHello;
-    if (move.index !== index) setIndex(move.index);
+    if (move.index !== index) setIndexRaw(move.index);
     if (!move.celebrate) return;
     setCheering(true);
     // Not cancelled when progressDone changes: a poll that rebuilds the set must not leave the avatar celebrating.
@@ -114,10 +120,10 @@ export const TourPanel: React.FC<{
     setAsking(true);
     const asked = indexRef.current;
     try {
-      const reply = await ask(question);
       // A reply that lands after the admin moved to another step belongs to the old step: drop it.
-      if (replyBelongsHere(asked, indexRef.current)) {
-        setAnswer(reply);
+      const out = await submitAsk(ask, question, asked, () => indexRef.current);
+      if (out.show) {
+        setAnswer(out.reply);
         setQuestion('');
       }
     } finally {
@@ -223,14 +229,7 @@ export function useFirstRunProps(intervalMs = 5000, read: () => Promise<Readines
   const [rows, setRows] = useState<ReadinessRead['rows'] | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let live = true;
-    const tick = () => read().then((r) => { if (live) { setRows(r.rows); setFailed(false); } }, () => { if (live) setFailed(true); });
-    void tick();
-    const t = setInterval(tick, intervalMs);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
+    return startReadinessPoll(read, intervalMs, { ok: (r) => { setRows(r.rows); setFailed(false); }, fail: () => setFailed(true) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [intervalMs]);
   const admitted = managerAdmitted(rows);

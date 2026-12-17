@@ -6,7 +6,7 @@ import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
 import { charsForStep, SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour, completionFocus, startTypewriter, runPrimary, keyAction } from './tour-model.js';
-import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, replyBelongsHere, resumeIndex } from './tour-progress.js';
+import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, replyBelongsHere, startReadinessPoll, submitAsk, resumeIndex } from './tour-progress.js';
 import { NOT_SET_UP_LINE, askAgent, type AskClient } from './tour-ask.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
@@ -418,5 +418,49 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
 
   it('the avatar lines come from the step data, not the Manager', () => {
     for (const s of FIRST_RUN_STEPS) assert.ok(page(FIRST_RUN_STEPS.indexOf(s) + 1, firstRun([])).includes(s.text.replace(/'/g, '&#x27;')));
+  });
+
+  it('R4-F2: a first read that lands after the admin moved by hand keeps them where they are', () => {
+    const steps = [{ id: 'hello' }, ...FIRST_RUN_STEPS];
+    const done = new Set(['hello', 'add-models', 'manager-model']);
+    assert.deepEqual(onProgress(null, done, 1, steps, true), { celebrate: false, index: 1 });
+    assert.deepEqual(onProgress(null, done, 0, steps, false), { celebrate: false, index: 3 });
+    // later changes still celebrate and advance from where the admin is
+    assert.deepEqual(onProgress(done, new Set([...done, 'agent-builder']), 3, steps, true), { celebrate: true, index: 4 });
+  });
+
+  it('R4-F1: the readiness poll reads at once and on each interval, reports failure, and stops when closed', async () => {
+    const seen: string[] = [];
+    let n = 0;
+    const stop = startReadinessPoll(async () => { n += 1; if (n === 2) throw new Error('down'); return n; }, 5, { ok: (r) => seen.push(`ok${r}`), fail: () => seen.push('fail') });
+    await new Promise((r) => setTimeout(r, 40));
+    stop();
+    const atStop = seen.length;
+    assert.deepEqual(seen.slice(0, 3), ['ok1', 'fail', 'ok3']);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(seen.length, atStop);
+  });
+
+  it('R4-F1: a poll result that lands after the tour closed is dropped', async () => {
+    const seen: number[] = [];
+    let release: (v: number) => void = () => {};
+    const stop = startReadinessPoll(() => new Promise<number>((r) => { release = r; }), 1000, { ok: (r) => seen.push(r), fail: () => seen.push(-1) });
+    stop();
+    release(9);
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(seen, []);
+  });
+
+  it('R4-F1: the ask flow with a fake client shows the reply on the same step and drops it after the admin moved', async () => {
+    const client: AskClient = {
+      converse: async () => ({ ok: true, runId: 'r1' }),
+      getRun: async () => ({ state: 'DONE' }),
+      replies: async () => ({ replies: [{ seq: 1, content: 'Add a model first.', runId: 'r1' }] }),
+    };
+    const ask = (q: string) => askAgent(client, 'mgr', q, { admitted: true, wait: async () => {} });
+    const same = await submitAsk(ask, 'what next?', 1, () => 1);
+    assert.deepEqual(same, { show: true, reply: { kind: 'reply', text: 'Add a model first.' } });
+    const moved = await submitAsk(ask, 'what next?', 1, () => 2);
+    assert.equal(moved.show, false);
   });
 });

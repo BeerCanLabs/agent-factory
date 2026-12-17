@@ -81,8 +81,9 @@ export interface ProgressMove {
  * celebration. Later, a newly done step celebrates, and the tour advances only if it was the step being shown, so a
  * person who looked back at another step is not pulled away.
  */
-export function onProgress(prev: ReadonlySet<string> | null, next: ReadonlySet<string>, index: number, steps: readonly { id: string }[]): ProgressMove {
-  if (prev === null) return { celebrate: false, index: resumeIndex(next, steps) };
+export function onProgress(prev: ReadonlySet<string> | null, next: ReadonlySet<string>, index: number, steps: readonly { id: string }[], touched = false): ProgressMove {
+  // A first read that lands after the admin already moved by hand does not pull them away.
+  if (prev === null) return { celebrate: false, index: touched ? index : resumeIndex(next, steps) };
   const fresh = [...next].filter((id) => !prev.has(id));
   const showing = steps[index]?.id;
   return { celebrate: fresh.length > 0, index: showing !== undefined && fresh.includes(showing) ? resumeIndex(next, steps) : index };
@@ -97,4 +98,22 @@ export function managerAdmitted(rows: readonly ProgressRow[] | null | undefined)
 /** A Manager reply belongs on the step it was asked on; one that lands after the admin moved on is dropped. */
 export function replyBelongsHere(askedAt: number, nowAt: number): boolean {
   return askedAt === nowAt;
+}
+
+/** Reads readiness now and then every intervalMs until the returned stop is called; a result that lands after stop is dropped. */
+export function startReadinessPoll<R>(read: () => Promise<R>, intervalMs: number, on: { ok: (r: R) => void; fail: () => void }): () => void {
+  let live = true;
+  const tick = () => read().then((r) => { if (live) on.ok(r); }, () => { if (live) on.fail(); });
+  void tick();
+  const t = setInterval(tick, intervalMs);
+  return () => {
+    live = false;
+    clearInterval(t);
+  };
+}
+
+/** Sends one question and says whether the reply should be shown: it is dropped when the admin moved to another step meanwhile. */
+export async function submitAsk<O>(ask: (q: string) => Promise<O>, question: string, askedAt: number, nowAt: () => number): Promise<{ show: boolean; reply: O }> {
+  const reply = await ask(question);
+  return { show: replyBelongsHere(askedAt, nowAt()), reply };
 }
