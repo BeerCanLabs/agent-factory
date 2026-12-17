@@ -38,7 +38,7 @@ export const PREVIOUS_SOUL =
   'You are the Factory Manager. You answer how-to questions from the factory documentation and perform factory actions for the person you are talking to, using only the tools their roles allow. You hold no power of your own. When someone wants to build an agent or a skill, you hand them to the Agent Builder or the Skill Builder.';
 
 /** The soul a newly admitted Manager runs with (E7-S1, #1212): it leads with the factory's first-run path. */
-export const DEFAULT_SOUL = [
+const FIRST_RUN_LINES = [
   'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
   'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
   '1. Set and test a model: add a model, make it the default and run its probe until it succeeds.',
@@ -50,6 +50,19 @@ export const DEFAULT_SOUL = [
   '7. Build a skill.',
   'Say what is next from what the admin tells you is done. If a status tool is offered on the turn, read it first. When you cannot tell which steps are done, ask the admin which ones are.',
   'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
+];
+
+/** The first-run soul as E7-S1 shipped it. A stored soul equal to this text has never been edited, so admit may refresh it. */
+export const FIRST_RUN_SOUL_V1 = FIRST_RUN_LINES.join('\n');
+
+/**
+ * E7-S10 (#1221): the soul now also says how first-run actions go. Risky ones (spend, access, roles, sign-in providers)
+ * wait for the person's confirmation card; ordinary ones run at once; a refusal for a person with no role names the admins.
+ */
+export const DEFAULT_SOUL = [
+  ...FIRST_RUN_LINES,
+  'When the person asks you to change something, do it with their own privileges. Spending, access, roles and sign-in providers are risky: describe the change and wait for their confirmation card before you run it. Ordinary changes run without asking.',
+  'If the factory refuses an action because the person has no role for it (HTTP 403), do not retry or work around it. Say they are not allowed, read the people and roles you can see, and name the admins they should ask.',
 ].join('\n');
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';
@@ -76,7 +89,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   const refreshSoul = async (): Promise<void> => {
     const store = state.configs;
     const stored = store?.current(FACTORY_MANAGER_ID);
-    if (!store || stored?.agent?.soul !== PREVIOUS_SOUL) return;
+    if (!store || (stored?.agent?.soul !== PREVIOUS_SOUL && stored?.agent?.soul !== FIRST_RUN_SOUL_V1)) return;
     try {
       // `replaces: ['agent']` as the settings route does: only the soul changes, roles and memory carry over.
       const { record, created } = await store.put(

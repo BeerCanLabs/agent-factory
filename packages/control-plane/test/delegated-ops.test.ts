@@ -14,10 +14,12 @@ import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
-import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
+import { PolicyStore, validatePolicy, DEFAULT_RISKY_OPS, ORDINARY_FIRST_RUN_OPS } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from '../src/app.js';
 import { delegatedOpsOf } from '../src/agent-creation.js';
 import { riskyOpsFor, summarize } from '../src/delegated-actions.js';
+import { DEFAULT_SOUL } from '../src/factory-manager-admit.js';
+import { CONTROL_PLANE_ROUTES } from '../src/route-registry.js';
 import { loadSkills } from '../src/skills.js';
 import { SystemsStore } from '../src/systems.js';
 
@@ -76,6 +78,7 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
       auth: bearerAuth([
         { name: 'dale', token: 'dale-token', roles: ['admin'] },
         { name: 'bob', token: 'bob-token', roles: ['admin'] },
+        { name: 'nobody', token: 'nobody-token', roles: [] },
       ]),
       version: '0.1.0',
       providers: [envProvider({})],
@@ -248,6 +251,46 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.equal(refused.status, 409);
     assert.equal(refused.body.error, 'confirmation_declined');
     assert.equal(systemsStoreHas(state, 'api.example-declined.io'), false);
+  });
+
+  // E7-S10 (#1221): first-run actions.
+  const RISKY_FIRST_RUN = ['set_spend_budgets', 'allocate_agent_budget', 'set_registry_agent_budget', 'assign_agent_role', 'create_principal', 'set_idp_config', 'set_idp_group_mappings', 'admit_factory_manager', 'create_grant'];
+
+  it('first-run: every risky op is in the default list, ordinary ones are not, and each names a real route', () => {
+    const risky = riskyOpsFor({ policies: new PolicyStore() } as unknown as FactoryState, AGENT);
+    for (const op of RISKY_FIRST_RUN) assert.equal(risky.has(op), true, `${op} asks first`);
+    for (const op of ORDINARY_FIRST_RUN_OPS) assert.equal(risky.has(op), false, `${op} runs without asking`);
+    const ids = new Set((CONTROL_PLANE_ROUTES as readonly { operationId?: string }[]).map((r) => r.operationId));
+    for (const op of [...RISKY_FIRST_RUN, ...ORDINARY_FIRST_RUN_OPS]) assert.ok(ids.has(op), `${op} is a route`);
+    assert.ok(RISKY_FIRST_RUN.every((op) => DEFAULT_RISKY_OPS.includes(op)));
+  });
+
+  it('first-run: a person with no role gets the 403 and the soul says to name the admins', async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/spend/budgets`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer nobody-token' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(res.status, 403);
+    assert.match(DEFAULT_SOUL, /HTTP 403/);
+    assert.match(DEFAULT_SOUL, /name the admins they should ask/);
+    assert.match(DEFAULT_SOUL, /confirmation card/);
+  });
+
+  it('first-run: an admin edit of riskyOps is followed on the next turn', async () => {
+    state.policies.set(AGENT, { routes: [], delegatedOps: ['skills.build'] });
+    const put = (riskyOps: string[]) =>
+      fetch(`http://127.0.0.1:${port}/api/v1/policies/budget`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer dale-token' },
+        body: JSON.stringify({ routes: [], riskyOps }),
+      });
+    assert.equal((await put(['set_spend_budgets'])).status, 200);
+    assert.equal(riskyOpsFor(state, AGENT).has('set_spend_budgets'), true);
+    assert.equal(riskyOpsFor(state, AGENT).has('set_idp_config'), false);
+    assert.equal((await put(['set_idp_config'])).status, 200);
+    assert.equal(riskyOpsFor(state, AGENT).has('set_spend_budgets'), false);
+    assert.equal(riskyOpsFor(state, AGENT).has('set_idp_config'), true);
   });
 
   it('the global policy may not carry delegatedOps', async () => {
