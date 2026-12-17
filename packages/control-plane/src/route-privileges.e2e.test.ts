@@ -950,6 +950,8 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
       { method: 'POST', path: '/api/v1/runs/nope/subagents/spawn', body: {} },
       { method: 'GET', path: '/api/v1/runs/nope/subagents/runs/h1' },
       { method: 'POST', path: '/api/v1/runs/nope/wake/pr-reviewer', body: {} },
+      { method: 'POST', path: '/api/v1/runs/nope/handoff', body: {} },
+      { method: 'POST', path: '/api/v1/runs/nope/handback', body: {} },
       { method: 'PUT', path: '/api/v1/agents/castle/holds/plan-budget', body: {} },
       { method: 'POST', path: '/api/v1/keymaster/checkout', body: {} },
       { method: 'POST', path: '/mcp/run', body: {} },
