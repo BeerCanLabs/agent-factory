@@ -29,7 +29,7 @@ export type AdmitView =
   | { phase: 'failed'; message: string; next: string }
   | { phase: 'done' };
 
-export type BuilderLinks = { onOpenStudio?: () => void; onOpenAgent?: (id: string) => void; onOpenProfile?: () => void; onOpenIdentities?: () => void };
+export type BuilderLinks = { onOpenStudio?: () => void; onOpenAgent?: (id: string) => void; onOpenProfile?: () => void; onOpenIdentities?: () => void; onOpenChannels?: () => void };
 
 export type StepDone = Partial<Record<GuideStepId, boolean>>;
 
@@ -136,7 +136,7 @@ export const GuideSteps: React.FC<{
             {step.id === 'channels' && !step.locked && (
               <div className="mt-2 text-xs" data-testid="channels-panel">
                 <p>Set up at least one channel, such as Slack or Discord, to engage agents through. A new factory has none, and nobody can link their account until one exists.</p>
-                {!step.done && <p className="text-slate-500">The channel setup surface lands in a separate story, so this step cannot be completed from here yet.</p>}
+                {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? 'Open Channels' : 'Set up a channel'}</button>}
               </div>
             )}
             {step.id === 'link-ids' && (
@@ -313,7 +313,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         onAdmit={runAdmit}
         chatBlockedCause={chatBlockedCause}
         builders={builderOffers(agentIds)}
-        builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation, onOpenProfile: onGo ? () => onGo('profile') : undefined, onOpenIdentities: onGo ? () => onGo('identities') : undefined }}
+        builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation, onOpenProfile: onGo ? () => onGo('profile') : undefined, onOpenIdentities: onGo ? () => onGo('identities') : undefined, onOpenChannels: onGo ? () => onGo('channels') : undefined }}
         done={done}
         onAdmitBuilder={runAdmitBuilder}
         builderAdmit={builderAdmit}

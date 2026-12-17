@@ -51,7 +51,7 @@ export type GuideProgress = {
 /**
  * The guide's steps, in the one shared first-run order (add models, give the Manager a model, add the Agent Builder,
  * set up channels, link ids, hand off). Only step 1 is open while the model step is locked. Steps after the Manager's
- * need the Manager deployed. Linking is not gated on a channel: the channel setup surface is a separate story, so the guide cannot know yet.
+ * need the Manager deployed. Linking is not gated on a channel: the channel step opens the Channels screen.
  * The hand-off is shown as blocked (the rest still works) when the chat cannot work.
  */
 export function guideSteps(model: ModelStepState, progress: GuideProgress = {}): GuideStep[] {

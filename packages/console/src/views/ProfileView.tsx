@@ -24,7 +24,7 @@ export const NoChannelsNotice: React.FC<{ channels: ReadonlyArray<string> | null
 };
 
 /** E6-S4: the signed-in person's own linked channels. */
-export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () => void }> = ({ isAdmin = false, onOpenChannelSetup }) => {
+export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () => void; onOpenChannels?: () => void }> = ({ isAdmin = false, onOpenChannelSetup, onOpenChannels }) => {
   const [links, setLinks] = useState<ProfileLink[]>([]);
   const [channels, setChannels] = useState<string[] | null>(null);
   const [error, setError] = useState('');
@@ -89,6 +89,12 @@ export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () 
           ))}
           {links.length === 0 && <li className="text-slate-500">No linked channels.</li>}
         </ul>
+        {onOpenChannels && profileRows(links).every((r) => r.builtIn) && (
+          <p className="mt-2 text-xs text-slate-500" data-testid="profile-channels-link">
+            No channel to link to yet? An admin sets them up on the{' '}
+            <button className="underline" onClick={onOpenChannels}>Channels screen</button>.
+          </p>
+        )}
       </section>
       <NoChannelsNotice channels={channels} isAdmin={isAdmin} onOpenChannelSetup={onOpenChannelSetup} />
       <form onSubmit={add} className="flex items-center gap-2" aria-label="Add a channel">

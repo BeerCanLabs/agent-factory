@@ -85,10 +85,11 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     assert.equal((html.match(/data-testid="step-done"/g) ?? []).length, 2);
     assert.match(html, /2 of 6 done. Next: Add the Agent Builder./);
   });
-  it('R1-F3: linking is not gated on a channel, and the channel step says setup is a separate story', () => {
-    const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} />);
+  it('R1-F3: linking is not gated on a channel, and the channel step links to the Channels screen', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} builderLinks={{ onOpenChannels: () => {} }} />);
     assert.match(html, /data-step="link-ids" data-locked="false"/);
     assert.doesNotMatch(html, /nothing to link to/);
-    assert.match(html, /separate story/);
+    assert.match(html, /Set up a channel/);
+    assert.doesNotMatch(html, /separate story/);
   });
 });

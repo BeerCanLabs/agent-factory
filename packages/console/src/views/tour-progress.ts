@@ -31,7 +31,7 @@ export const FIRST_RUN_STEPS: FirstRunStep[] = [
   { id: 'add-models', title: 'Add models', text: 'First, give the factory a model to think with. Add one and make it the default.', screen: 'models', where: 'Models & Providers', rows: ['default_model'] },
   { id: 'manager-model', title: 'Give the Manager a model', text: 'Now admit me and give me that model, so I can help with the rest.', screen: 'guide', where: 'the setup guide', rows: ['factory_manager', 'model_route'] },
   { id: 'agent-builder', title: 'Add the Agent Builder', text: 'Next, add the Agent Builder. It builds new agents for you.', screen: 'guide', where: 'the setup guide', rows: ['agent_builder'] },
-  { id: 'channels', title: 'Set up channels', text: 'Agents need a channel such as Slack or Discord to talk to people. Set up at least one.', screen: 'guide', where: 'the setup guide', rows: ['channels_configured'] },
+  { id: 'channels', title: 'Set up channels', text: 'Agents need a channel such as Slack or Discord to talk to people. Set up at least one.', screen: 'channels', where: 'Channels', rows: ['channels_configured'] },
   { id: 'link-ids', title: 'Link channel ids', text: 'Link each person\'s channel id to their factory id, so agents know who is asking.', screen: 'profile', where: 'Profile', rows: ['identity_linked'] },
   { id: 'hand-off', title: 'Hand off to the Agent Builder', text: 'Last, hand off to the Agent Builder and build your first agent.', screen: 'workbench', where: 'Agent Workbench', rows: ['handed_off'] },
 ];
