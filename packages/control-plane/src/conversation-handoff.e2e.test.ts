@@ -140,6 +140,15 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     assert.equal((await call(port, '/api/v1/agents/manager/policy', 'PUT', ADMIN, { routes: [], handoffAgents: ['builder'] })).status, 200);
   });
 
+  it('a chained hand-off is checked against the granting holder allow-list', async () => {
+    const holders = (state as any).conversationHolders as ConversationHolders;
+    holders.set(PERSON, 'console', { from: 'manager', grantedBy: 'builder', holder: 'other', summary: 's', at: new Date().toISOString() });
+    assert.equal((await call(port, '/api/v1/agents/builder/policy', 'PUT', ADMIN, { routes: [], handoffAgents: ['other'] })).status, 200);
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'other');
+    assert.equal((await call(port, '/api/v1/agents/builder/policy', 'PUT', ADMIN, { routes: [], handoffAgents: [] })).status, 200);
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'manager');
+  });
+
   it('ledgers validation refusals', async () => {
     const before = actions('HANDOFF_REFUSED').length;
     assert.equal((await handoff('manager', { to: 'builder', summary: '' })).status, 400);
