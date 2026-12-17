@@ -1,6 +1,6 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { NO_ROLE_LABEL, filterAccess, grantsToCreate, groupGrants } from './people-model.js';
+import { NO_ROLE_LABEL, filterAccess, grantsToCreate, groupGrants, clearRetiredSubject } from './people-model.js';
 
 const principals = [{ id: 'user:dale', displayName: 'Dale' }, { id: 'user:ada', displayName: 'Ada' }];
 const grants = [

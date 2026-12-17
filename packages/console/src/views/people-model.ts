@@ -125,3 +125,8 @@ export function retireErrorMessage(err: unknown): string {
   if (code === 'duplicate_email' || e?.status === 409) return detail ?? 'That email now belongs to someone else, so this person cannot be restored.';
   return detail ?? (err instanceof Error ? err.message : String(err));
 }
+
+/** #1196: after a retire, a grant form still pointing at that person is cleared so a later submit cannot target them. */
+export function clearRetiredSubject<T extends { subject: string }>(form: T, retiredId: string): T {
+  return form.subject === retiredId ? { ...form, subject: '' } : form;
+}

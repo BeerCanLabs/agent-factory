@@ -4,7 +4,7 @@ import type { AgentRecord } from '../api/types.js';
 import { factoryApi, type AccountSession, type GrantView, type PrincipalView, type RefreshFamily } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { validActAs } from '../auth/access-gate.js';
-import { AGENT_ROLES, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants, pickerPrincipals, retireConfirmCopy, retireErrorMessage, visibleAccess, visiblePrincipals } from './people-model.js';
+import { AGENT_ROLES, clearRetiredSubject, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants, pickerPrincipals, retireConfirmCopy, retireErrorMessage, visibleAccess, visiblePrincipals } from './people-model.js';
 import { sessionLifetimeCopy } from './keys-model.js';
 
 /** Admin list/revoke of one person's sessions and refresh families (D-4, #436). */
@@ -125,9 +125,10 @@ export const PeopleView: React.FC = () => {
     }
   };
   /** #1196: retire and restore show the server's reason in plain words (last admin, email taken). */
-  const actPlain = async (f: () => Promise<unknown>) => {
+  const actPlain = async (f: () => Promise<unknown>, onDone?: () => void) => {
     try {
       await f();
+      onDone?.();
       setRetiring(null);
       await load();
     } catch (e) {
@@ -189,7 +190,7 @@ export const PeopleView: React.FC = () => {
                     <span className="font-medium">{p.displayName || p.id}</span>{' '}
                     <span className="font-mono text-slate-500">{p.id}</span>{' '}
                     {p.retiredAt ? <RetiredBadge at={p.retiredAt} by={p.retiredBy ?? 'unknown'} /> : <button className={btn} onClick={() => setRename({ id: p.id, name: p.displayName ?? '' })}>Edit</button>}
-                    {retiring === p.id && <RetireConfirmCard name={p.displayName || p.id} id={p.id} onConfirm={() => void actPlain(() => factoryApi.retirePrincipal(p.id))} onCancel={() => setRetiring(null)} />}
+                    {retiring === p.id && <RetireConfirmCard name={p.displayName || p.id} id={p.id} onConfirm={() => void actPlain(() => factoryApi.retirePrincipal(p.id), () => setForm((f) => clearRetiredSubject(f, p.id)))} onCancel={() => setRetiring(null)} />}
                   </>
                 )}
               </td>
