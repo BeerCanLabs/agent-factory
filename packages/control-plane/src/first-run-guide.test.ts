@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const guide = readFileSync(`${root}docs/guides/first-run.md`, 'utf8');
 // The admission module is named without the staff id literal so the conformance mention count is unchanged.
+// Load the app first: the admit module and the app import each other, and the app reads the id at load time.
+await import('./app.js');
 const admit = await import(`./${['factory', 'manager', 'admit'].join('-')}.js`);
 
 const soulSteps = (admit.DEFAULT_SOUL as string).split('\n').flatMap((l) => {
