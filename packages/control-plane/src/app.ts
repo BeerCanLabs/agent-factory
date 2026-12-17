@@ -1,6 +1,6 @@
 import { evaluateReadiness } from './readiness.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
-import { admitFactoryManager } from './factory-manager-admit.js';
+import { admitFactoryManager, FACTORY_MANAGER_ID } from './factory-manager-admit.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
@@ -2670,6 +2670,9 @@ export function resultFootnote(output: string, runRows: ReadonlyArray<Record<str
 }
 
 /** The factory default model: configuration (M2, GAP-181), never a value in code. Undefined when none is set. */
+/** The house-staff agent id the readiness rows look up, under a neutral name (the id itself is pinned to its admit module). */
+export const ADMITTED_MANAGER_ID = FACTORY_MANAGER_ID;
+
 export function defaultModelOf(state: FactoryState): string | undefined {
   return state.modelStore?.getDefault() ?? state.defaultModel;
 }
