@@ -116,6 +116,21 @@ run "island_rules_route_three_hostnames_to_console" {
   }
 }
 
+run "island_garrison_target_group_is_in_island_vpc" {
+  command = plan
+
+  variables {
+    enable_garrison   = true
+    garrison_image    = "123456789012.dkr.ecr.us-example-1.amazonaws.com/garrison:example"
+    garrison_hostname = "garrison.internal.example"
+  }
+
+  assert {
+    condition     = aws_lb_target_group.garrison[0].vpc_id == "vpc-island0"
+    error_message = "island: the garrison target group is in the island VPC where its targets run"
+  }
+}
+
 run "island_default_action_is_fixed_404" {
   command = plan
 
