@@ -117,8 +117,8 @@ function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length > 0);
 }
 
-/** #962: the operation sets an agent can be delegated: `agents.build` (POST /runs/:id/builder), `skills.build` (/skill-builder). */
-export const DELEGATED_OP_SETS = ['agents.build', 'skills.build'] as const;
+/** #962: the operation sets an agent can be delegated: `agents.build` (POST /runs/:id/builder), `skills.build` (/skill-builder), `factory.setup` (/setup-action: the first-run actions, E7-S10). */
+export const DELEGATED_OP_SETS = ['agents.build', 'skills.build', 'factory.setup'] as const;
 export type DelegatedOpSet = (typeof DELEGATED_OP_SETS)[number];
 
 /**
@@ -141,7 +141,20 @@ export const DEFAULT_RISKY_OPS: readonly string[] = [
   'set_agent_credential',
   'adopt_skill',
   'add_login_provider',
+  // E7-S10 (#1221): the first-run actions that spend, grant access or change who can sign in, by route operationId.
+  'set_spend_budgets',
+  'allocate_agent_budget',
+  'allocate_submission_budget',
+  'set_registry_agent_budget',
+  'create_principal',
+  'set_idp_config',
+  'set_idp_group_mappings',
+  'admit_factory_manager',
+  'admit_agent_builder',
 ];
+
+/** E7-S10 (#1221): ordinary first-run actions (no spend, access or sign-in change); they run without a card. */
+export const ORDINARY_FIRST_RUN_OPS: readonly string[] = ['admit_catalog_model', 'set_default_model', 'probe_model'];
 const RISKY_OP_KEY = /^[a-z][a-z0-9_.-]{0,63}(:[a-z][a-z0-9_]{0,63})?$/;
 
 function positive(v: unknown): v is number {

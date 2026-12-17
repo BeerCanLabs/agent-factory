@@ -261,7 +261,7 @@ export function handoffSecretParamNames(op: OperationContract): string[] {
   return Object.keys(op.requestBodySchema?.properties ?? {}).filter(isSecretShapedParam);
 }
 
-function createInProcessRequest(opts: {
+export function createInProcessRequest(opts: {
   method: string;
   url: string;
   headers?: http.IncomingHttpHeaders;
@@ -363,7 +363,7 @@ export async function runInProcess(
   return res.finishedPromise;
 }
 
-async function dispatchInProcess(
+export async function dispatchInProcess(
   state: FactoryState,
   req: http.IncomingMessage,
   principal: Principal,
@@ -380,7 +380,7 @@ async function dispatchInProcess(
   );
 }
 
-function redactBody(body: unknown, secrets?: Iterable<string>, extra: readonly string[] = []): unknown {
+export function redactBody(body: unknown, secrets?: Iterable<string>, extra: readonly string[] = []): unknown {
   const all = [...(secrets ?? []), ...extra];
   if (typeof body === 'string') return redactMcpSecretText(body, all);
   try {

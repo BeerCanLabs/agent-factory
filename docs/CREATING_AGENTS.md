@@ -210,6 +210,13 @@ to that agent's runs. The shared runtime offers matching tools (`agent_catalog`,
 - Loosening access still goes to Approvals inside the operation (skill adoption requests on publish, system proposals).
 - The ledger records `DELEGATED_ACTION_RUN` (an ordinary change), `DELEGATED_ACTION_PENDING`, `_CONFIRMED`, `_DECLINED`, `_EXECUTED` and `_REFUSED` with the agent as
   actor (`agent:<id>`) on behalf of the person (`onBehalfOf`), plus each operation's own row.
+- `"factory.setup"` opens `POST /api/v1/runs/:id/setup-action` `{op, params?, body?, confirmationId?}` (runtime tool
+  `setup_action`) for first-run configuration: models (`admit_catalog_model`, `set_default_model`, `probe_model`), spend
+  budgets (`set_spend_budgets`, `allocate_agent_budget`, `allocate_submission_budget`, `set_registry_agent_budget`), people and
+  access (`create_principal`, `assign_agent_role`, `create_grant`) sign-in (`set_idp_config`, `set_idp_group_mappings`) and house-staff admission (`admit_factory_manager`, `admit_agent_builder`).
+  The risky ones (budgets, roles, grants, sign-in, admission) show a card first that states the amounts, subjects and roles; the call
+  is validated before a card is drawn. A person with no role is refused with `403` and the names of the admins to ask, before
+  any card.
 - `delegatedOps` is per agent only; the global policy refuses it.
 
 ### Admitting the Factory Manager in one action (`POST /api/v1/factory-manager/admit`, E5-S9)

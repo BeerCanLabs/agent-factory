@@ -15,6 +15,7 @@
  * answer is 409 `model_route_not_ready` with a `cause`: `no_default_model`, `model_not_probed` or `model_probe_failed`.
  */
 import { payloadHash } from '@beercanlabs/factory-ledger';
+import { validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { registryOf } from '@beercanlabs/factory-registrar';
 import { defaultModelOf, type FactoryState } from './app.js';
 import { createFromConfiguration } from './agent-creation.js';
@@ -28,7 +29,7 @@ export const PREVIOUS_SOUL =
   'You are the Factory Manager. You answer how-to questions from the factory documentation and perform factory actions for the person you are talking to, using only the tools their roles allow. You hold no power of your own. When someone wants to build an agent or a skill, you hand them to the Agent Builder or the Skill Builder.';
 
 /** The soul a newly admitted Manager runs with (E7-S1, #1212): it leads with the factory's first-run path. */
-export const FIRST_RUN_SOUL = [
+const FIRST_RUN_LINES = [
   'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
   'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
   '1. Set and test a model: add a model, make it the default and run its probe until it succeeds.',
@@ -40,6 +41,18 @@ export const FIRST_RUN_SOUL = [
   '7. Build a skill.',
   'Say what is next from what the admin tells you is done. If a status tool is offered on the turn, read it first (it is get_first_run_steps) and say what is next from it. When you cannot tell which steps are done, ask the admin which ones are.',
   'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
+];
+
+/** The first-run soul as E7-S1 shipped it. */
+export const FIRST_RUN_SOUL = FIRST_RUN_LINES.join('\n');
+
+/**
+ * E7-S10 (#1221): how first-run actions go. Risky ones (spend, access, roles, sign-in providers)
+ * wait for the person's confirmation card; ordinary ones run at once; a refusal for a person with no role names the admins.
+ */
+export const SETUP_ACTION_SOUL_ADDITION = [
+  'To change something, call your setup_action tool with the operation, its parameters and body; it acts with the person\'s own privileges. Spending, access, roles and sign-in providers are risky: the first call answers confirmation_required with a card. Tell the person what the card says and wait for them to confirm it, then repeat the identical call with the confirmationId. Ordinary changes run at once.',
+  'If the route answers 403 the person has no role for it: do not retry or work around it. Say they are not allowed, then name the admins they should ask: the 403 answer lists them in its admins field, so use that list and do not guess.',
 ].join('\n');
 
 /** E7-S11 (#1222): the greeting added to the soul. It speaks only from the first-sign-in context the turn carries. */
@@ -49,7 +62,15 @@ export const GREETING_SOUL_ADDITION = [
   'When there is no first sign-in context, do not greet. Never name a group, a hostname or an account id in a greeting.',
 ].join('\n');
 
-export const DEFAULT_SOUL = `${FIRST_RUN_SOUL}\n${GREETING_SOUL_ADDITION}`;
+/** Earlier shipped souls, never edited when equal to one of these, so admit may refresh them. */
+const REFRESHABLE_SOULS = new Set([
+  PREVIOUS_SOUL,
+  FIRST_RUN_SOUL,
+  `${FIRST_RUN_SOUL}\n${GREETING_SOUL_ADDITION}`,
+  `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}`,
+]);
+
+export const DEFAULT_SOUL = `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}`;
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';
 
@@ -72,7 +93,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   const refreshSoul = async (): Promise<void> => {
     const store = state.configs;
     const stored = store?.current(FACTORY_MANAGER_ID);
-    if (!store || (stored?.agent?.soul !== PREVIOUS_SOUL && stored?.agent?.soul !== FIRST_RUN_SOUL)) return;
+    if (!store || !stored || !REFRESHABLE_SOULS.has(stored.agent?.soul ?? '')) return;
     try {
       // `replaces: ['agent']` as the settings route does: only the soul changes, roles and memory carry over.
       const { record, created } = await store.put(
@@ -111,6 +132,18 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
 
   // No budget is set. A legacy record held for budget is released; the saves are idempotent (same file, no new config version).
   if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';
+  // The first-run grant is always present, added to whatever the policy already delegates (a prior admit never had it).
+  // With no own policy, seed from the fallback (the default policy) so its model, host, tool, budget and env limits carry over.
+  const existing = state.policies.get(FACTORY_MANAGER_ID);
+  if (!(existing.delegatedOps ?? []).includes('factory.setup')) {
+    const granted = validatePolicy({
+      ...existing,
+      routes: existing.routes.includes('models') ? existing.routes : [...existing.routes, 'models'],
+      delegatedOps: [...new Set([...(existing.delegatedOps ?? []), 'factory.setup'])],
+    });
+    if (!granted.ok) return { status: 500, body: { error: 'setup_grant_invalid', message: granted.error } };
+    state.policies.set(FACTORY_MANAGER_ID, granted.policy);
+  }
   if (!admittedRowExists()) {
     state.ledger.append({
       timestamp: new Date().toISOString(),
