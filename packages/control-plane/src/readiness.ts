@@ -3,7 +3,8 @@
  * It makes no model call: the model route row reads the last recorded probe (`readModelProbe`).
  * Rows carry no secret. Three rows are listed as not delivered (not computed), each with the issue it waits for.
  */
-import { ADMITTED_MANAGER_ID, defaultModelOf, type FactoryState } from './app.js';
+import { defaultModelOf, type FactoryState } from './app.js';
+import { FACTORY_MANAGER_ID as ADMITTED_MANAGER_ID } from './factory-manager-admit.js';
 import { activeHumanAdmins } from './recover.js';
 import { readModelProbe } from './model-probe-state.js';
 
