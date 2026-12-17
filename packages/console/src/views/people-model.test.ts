@@ -1,6 +1,6 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
-import { NO_ROLE_LABEL, filterAccess, grantsToCreate, groupGrants } from './people-model.js';
+import { NO_ROLE_LABEL, filterAccess, grantsToCreate, groupGrants, clearRetiredSubject } from './people-model.js';
 
 const principals = [{ id: 'user:dale', displayName: 'Dale' }, { id: 'user:ada', displayName: 'Ada' }];
 const grants = [
@@ -68,4 +68,53 @@ it('a person who holds access only through a domain grant is not shown as No rol
   assert.equal(dana.noRole, false);
   assert.notEqual(dana.roleLabel, NO_ROLE_LABEL);
   assert.equal(rows.find((r) => r.subject === 'user:eli')!.noRole, true, 'another domain is unaffected');
+});
+
+// #1196: retire and restore in the console.
+import type { PrincipalView } from '../api/client.js';
+import { pickerPrincipals, retireConfirmCopy, retireErrorMessage, retiredSelf, retiredSelfMessage, visibleAccess, visiblePrincipals } from './people-model.js';
+const withRetired: PrincipalView[] = [...principals, { id: 'user:old', displayName: 'Old', retiredAt: '2026-12-01T00:00:00.000Z', retiredBy: 'user:dale' }];
+
+it('#1196: retired people are hidden by default and listed with who and when under Show retired', () => {
+  assert.deepEqual(visiblePrincipals(withRetired, false).map((p) => p.id), ['user:dale', 'user:ada']);
+  assert.equal(visiblePrincipals(withRetired, true).length, 3);
+  const rows = groupGrants(withRetired, grants);
+  assert.deepEqual(visibleAccess(rows, false).map((r) => r.subject), ['user:ada', 'user:dale']);
+  const old = visibleAccess(rows, true).find((r) => r.subject === 'user:old');
+  assert.deepEqual(old?.retired, { at: '2026-12-01T00:00:00.000Z', by: 'user:dale' });
+});
+
+it('#1196: the person picker excludes retired people', () => {
+  assert.deepEqual(pickerPrincipals(withRetired).map((p) => p.id), ['user:dale', 'user:ada']);
+});
+
+it('#1196: the confirm card says all access is revoked and that it is recorded', () => {
+  const t = retireConfirmCopy('Ada', 'user:ada');
+  assert.match(t, /revokes all of their access/);
+  assert.match(t, /recorded in the ledger/);
+});
+
+it('#1196: the last-admin refusal and a taken email are shown in plain words', () => {
+  const lastAdmin = Object.assign(new Error('last_admin'), { status: 409, body: { error: 'last_admin', message: "refused: 'user:dale' is the last active admin. Grant admin to someone else first." } });
+  const msg = retireErrorMessage(lastAdmin);
+  assert.match(msg, /last active admin/);
+  assert.doesNotMatch(msg, /^last_admin$/);
+  const taken = Object.assign(new Error('duplicate_email'), { status: 409, body: { error: 'duplicate_email', message: "cannot restore 'user:old': a@example.com now belongs to user:new" } });
+  assert.match(retireErrorMessage(taken), /now belongs to user:new/);
+});
+
+it('#1196: a retired person gets no role label from a domain grant', () => {
+  const ps = [{ id: 'user:dana', displayName: 'Dana', emails: ['dana@partner.example.com'], retiredAt: '2026-12-01T00:00:00.000Z', retiredBy: 'user:dale' }];
+  const gs = [{ id: 'd1', subject: 'domain:partner.example.com', role: 'viewer', scope: { kind: 'fleet' } }];
+  const dana = groupGrants(ps, gs).find((r) => r.subject === 'user:dana')!;
+  assert.equal(dana.roleLabel, NO_ROLE_LABEL);
+  assert.equal(dana.noRole, true);
+  assert.ok(dana.retired);
+});
+
+it('#1196: retiring your own account is recognised and explained instead of a raw sign-in error', () => {
+  assert.equal(retiredSelf('user:dale', 'user:dale'), true);
+  assert.equal(retiredSelf('user:dale', 'user:ada'), false);
+  assert.equal(retiredSelf(undefined, 'user:ada'), false);
+  assert.match(retiredSelfMessage(), /retired your own account/);
 });

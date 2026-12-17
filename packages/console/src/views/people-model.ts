@@ -15,6 +15,8 @@ export interface PersonAccess {
   roleLabel: string;
   /** True when the person holds no active grant at all, their own or through their email domain: a person who signed in and is waiting for a role (E2-S5). */
   noRole: boolean;
+  /** #1196: set when the person is retired (hidden unless Show retired is on). */
+  retired?: { at: string; by: string };
 }
 
 export const NO_ROLE_LABEL = 'No role';
@@ -32,6 +34,7 @@ export function roleLabelOf(p: Pick<PersonAccess, 'fleet' | 'agents' | 'other'>)
 const active = (g: GrantView) => !g.state || g.state === 'active';
 
 export function groupGrants(principals: PrincipalView[], grants: GrantView[], agentNames: Record<string, string> = {}): PersonAccess[] {
+  const byId = new Map(principals.map((p) => [p.id, p]));
   const names = new Map(principals.map((p) => [p.id, p.displayName || p.id]));
   const by = new Map<string, PersonAccess>();
   const get = (subject: string) => {
@@ -60,7 +63,10 @@ export function groupGrants(principals: PrincipalView[], grants: GrantView[], ag
   }
   for (const p of by.values()) {
     p.roleLabel = roleLabelOf(p);
-    const domain = viaDomain.get(p.subject);
+    const pr = byId.get(p.subject);
+    if (pr?.retiredAt) p.retired = { at: pr.retiredAt, by: pr.retiredBy ?? 'unknown' };
+    // A retired person cannot sign in, so a domain grant gives them no role.
+    const domain = pr?.retiredAt ? undefined : viaDomain.get(p.subject);
     p.noRole = p.fleet.length + p.agents.length + p.other.length === 0 && !domain;
     if (domain && p.roleLabel === NO_ROLE_LABEL) p.roleLabel = `${[...domain].sort()[0]} (domain)`;
     p.fleet.sort((a, b) => a.role.localeCompare(b.role));
@@ -86,4 +92,50 @@ export function grantsToCreate(subject: string, role: string, scope: 'fleet' | '
   if (scope === 'fleet') return (FLEET_ROLES as readonly string[]).includes(role) ? [{ subject, role, scope: { kind: 'fleet' } }] : [];
   if (!(AGENT_ROLES as readonly string[]).includes(role)) return [];
   return [...new Set(agentIds)].map((id) => ({ subject, role, scope: { kind: 'agent', id } }));
+}
+
+/** #1196: the people to list. Retired people are hidden unless `showRetired`. */
+export function visiblePrincipals<T extends { retiredAt?: string }>(principals: T[], showRetired: boolean): T[] {
+  return showRetired ? principals : principals.filter((p) => !p.retiredAt);
+}
+
+/** #1196: the person picker never offers a retired person, whatever the toggle says. */
+export function pickerPrincipals<T extends { retiredAt?: string }>(principals: T[]): T[] {
+  return principals.filter((p) => !p.retiredAt);
+}
+
+/** #1196: Access-by-person rows, hiding retired people unless `showRetired`. */
+export function visibleAccess(rows: PersonAccess[], showRetired: boolean): PersonAccess[] {
+  return showRetired ? rows : rows.filter((r) => !r.retired);
+}
+
+/** #1196: what the confirm card says before an admin retires someone. */
+export function retireConfirmCopy(name: string, id: string): string {
+  return `Retire ${name} (${id})? This revokes all of their access: every grant, group membership, sign-in session and API key. They are hidden from the list, cannot sign in, and their email can be reused. The retirement is recorded in the ledger. You can restore them later, but their old access does not come back.`;
+}
+
+/** #1196: plain words for a failed retire or restore. The last-admin refusal and an email taken since are explained, not shown as a code. */
+export function retireErrorMessage(err: unknown): string {
+  const e = err as { message?: string; status?: number; body?: { error?: string; message?: string } | null };
+  const code = e?.body?.error;
+  const detail = e?.body?.message;
+  if (code === 'last_admin') return `${detail ?? 'This person is the last active admin.'} Nobody can be retired if it would leave the factory with no admin.`;
+  if (code === 'already_retired') return 'This person is already retired.';
+  if (code === 'not_retired') return 'This person is not retired.';
+  if (code === 'duplicate_email' || e?.status === 409) return detail ?? 'That email now belongs to someone else, so this person cannot be restored.';
+  return detail ?? (err instanceof Error ? err.message : String(err));
+}
+
+/** #1196: after a retire, a grant form still pointing at that person is cleared so a later submit cannot target them. */
+export function clearRetiredSubject<T extends { subject: string }>(form: T, retiredId: string): T {
+  return form.subject === retiredId ? { ...form, subject: '' } : form;
+}
+
+/** #1196: an admin who retires their own account has their session ended by the server, so the next load would fail with a sign-in error. */
+export function retiredSelf(me: string | undefined, retiredId: string): boolean {
+  return !!me && me === retiredId;
+}
+
+export function retiredSelfMessage(): string {
+  return 'You retired your own account, so your session has ended. Sign in again if you still have access.';
 }

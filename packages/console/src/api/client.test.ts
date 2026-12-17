@@ -374,3 +374,21 @@ it('E2-S4 group mappings use the mapping routes', async () => {
   assert.equal(calls[1].init?.method, 'PUT');
   assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { mappings: [{ group: 'g1', role: 'admin' }] });
 });
+
+it('#1196: retire and restore post to the principal routes; the list asks for retired people on request', async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return new Response('{"principals":[],"principal":{"id":"user:ada"}}', { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  await factoryApi.retirePrincipal('user:ada');
+  await factoryApi.restorePrincipal('user:ada');
+  await factoryApi.listPrincipals({ includeRetired: true });
+  await factoryApi.listPrincipals();
+  assert.deepEqual(calls.map((c) => [c.url, c.init?.method]), [
+    ['/api/v1/principals/user%3Aada/retire', 'POST'],
+    ['/api/v1/principals/user%3Aada/restore', 'POST'],
+    ['/api/v1/principals?includeRetired=true', undefined],
+    ['/api/v1/principals', undefined],
+  ]);
+});
