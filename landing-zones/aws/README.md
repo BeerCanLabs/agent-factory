@@ -370,6 +370,22 @@ Third-party hosts the control plane calls and how each is reached:
 
 AWS hosts the island does serve privately are the interface endpoints `ecr.api`, `ecr.dkr`, `logs`, `ecs`, `sts`, `secretsmanager` and `ec2`, and the S3 and DynamoDB gateway endpoints. Anything not on either list is unsupported until a route or endpoint is added.
 
+## Upgrade note: the paas orchestration policy is now a managed policy
+
+The control plane role's inline policies share one 10240-byte limit, and `control-plane` plus `control-plane-paas-orchestration` together exceeded it, so a pin bump failed at apply with `LimitExceeded` after the services had already rolled. `control-plane-paas-orchestration` is now a managed policy (`aws_iam_policy.control_plane_paas`, named `<env>-control-plane-paas-orchestration`) attached with `aws_iam_role_policy_attachment.control_plane_paas`. A managed policy has its own 6144-character limit and a role takes up to 10 attachments, so put any further large control plane policy there rather than inline. `tests/iam_policy_size.tftest.hcl` fails in CI when the inline policies on a role exceed 10240 bytes combined.
+
+Two-step apply for an existing install. Terraform can run the managed-policy create, the old inline policy destroy and the `control-plane` inline update in parallel, and the update is the one that hits the limit while the old inline policy still exists. Create the new policy and attachment first:
+
+```sh
+terraform apply \
+  -target=aws_iam_policy.control_plane_paas \
+  -target=aws_iam_role_policy_attachment.control_plane_paas \
+  -var="account_id=<YOUR_AWS_ACCOUNT_ID>" -var="github_repo=<OWNER>/<OPS_REPO>"
+terraform apply -var="account_id=<YOUR_AWS_ACCOUNT_ID>" -var="github_repo=<OWNER>/<OPS_REPO>"
+```
+
+Pass the same variables you normally use. The first apply adds the managed policy and attaches it, so the role holds both the old inline policy and the new attachment for a moment and loses no permission. The second apply destroys the old inline policy and applies the rest. A new install needs only one plain apply.
+
 ## Upgrade note: `systems_import` now defaults to empty
 
 `systems_import` (a JSON string, not a list) now defaults to `"[]"`, so `FACTORY_SYSTEMS_IMPORT` is `[]` on a new install and its systems catalog starts empty. An existing install keeps the systems already in its store and its held-secret protections (`provider_secret_names`, `held_secret_names` and the `NeverReadProviderKeys` deny are unchanged). A tfvars that still sets `systems_import` keeps importing those routes. `enable_discord_egress`, `enable_github_egress` and `signin_egress_providers` keep adding the same gatekeeper-egress routes: they come from a built-in catalog in `iam.tf`, and a `systems_import` route with the same id replaces the built-in one.

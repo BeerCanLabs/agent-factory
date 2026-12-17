@@ -558,10 +558,13 @@ locals {
   ]
 }
 
-# Extruded policy for Factory PaaS native deployments
-resource "aws_iam_role_policy" "control_plane_paas" {
-  name = "control-plane-paas-orchestration"
-  role = aws_iam_role.control_plane.id
+# Extruded policy for Factory PaaS native deployments.
+# This is a managed policy, not an inline one. All inline policies on a role share one 10240-byte limit, and
+# control-plane plus this policy together exceed it. A managed policy has its own 6144-character limit and a role takes
+# up to 10 attachments. Put any further large control plane policy here too, not inline.
+# tests/iam_policy_size.tftest.hcl fails when the inline policies on a role exceed the shared limit.
+resource "aws_iam_policy" "control_plane_paas" {
+  name = "${local.name}-control-plane-paas-orchestration"
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -713,4 +716,9 @@ resource "aws_iam_role_policy" "control_plane_paas" {
       }
     ])
   })
+}
+
+resource "aws_iam_role_policy_attachment" "control_plane_paas" {
+  role       = aws_iam_role.control_plane.name
+  policy_arn = aws_iam_policy.control_plane_paas.arn
 }
