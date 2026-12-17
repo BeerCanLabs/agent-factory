@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
-import { noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour } from './tour-model.js';
+import { SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -94,7 +94,7 @@ describe('X1204 setup tour', () => {
   it('AC4: the tour and next steps appear after the last step', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} tour={<SetupTour />} />);
     assert.ok(html.indexOf('data-testid="setup-tour"') > html.indexOf('data-step="first-question"'));
-    assert.match(html, /data-testid="tour-next-steps"/);
+    assert.match(renderToStaticMarkup(<SetupTour initialIndex={SETUP_TOUR.length + 1} />), /data-testid="tour-next-steps"/);
   });
   it('is not drawn when the guide is given no tour, and can be reopened from the guide', () => {
     assert.doesNotMatch(renderToStaticMarkup(<GuideSteps state={passed} />), /setup-tour/);
@@ -127,5 +127,75 @@ describe('X1204 review fixes: when the tours are due', () => {
     assert.notEqual(next, 'guide');
     assert.equal(welcomeVisible(true, next), true);
     assert.equal(screenForReopenedTour('fleet'), 'fleet');
+  });
+});
+
+describe('TOUR-1 animated tutorial', () => {
+  const count = spokenSteps('hi', tourStops(admin)).length;
+  const html = (i = 0, reduced = false) => renderToStaticMarkup(<WelcomeTour whoami={admin} initialIndex={i} reducedMotion={reduced} />);
+  const speech = (h: string) => /data-testid="tour-speech"[^>]*>([^<]*)</.exec(h)?.[1] ?? '';
+
+  it('AC1: a fresh tour shows the avatar, the speech for step 1 only, and a trail of every step', () => {
+    const h = html();
+    assert.match(h, /data-testid="tour-avatar"/);
+    assert.match(h, /data-step="hello"/);
+    assert.match(speech(h), /You are Admin/);
+    assert.doesNotMatch(h, /See every agent/);
+    assert.equal((h.match(/data-trail=/g) ?? []).length, count);
+    assert.equal((h.match(/data-trail="current"/g) ?? []).length, 1);
+    assert.doesNotMatch(h, /data-testid="tour-next-steps"/);
+  });
+  it('AC2: Next and the primary action advance, Back returns, with a transition class', () => {
+    assert.equal(nextIndex(0, count), 1);
+    assert.equal(prevIndex(1, count), 0);
+    assert.equal(prevIndex(0, count), 0);
+    assert.equal(nextIndex(count - 1, count), count);
+    assert.equal(nextIndex(count, count), count);
+    assert.match(speech(html(1)), /Your agents|See every agent/);
+    assert.match(html(1), /tour-step/);
+    assert.match(html(1), /data-testid="tour-primary"/);
+    assert.match(html(1), /data-testid="tour-skip-step"/);
+    assert.match(html(0), /data-testid="tour-back"[^>]*disabled/);
+    assert.deepEqual(trailStates(2, 4), ['done', 'done', 'current', 'todo']);
+  });
+  it('AC3: reduced motion shows the full line at once, a still avatar, no transition class, and every step is reachable', () => {
+    const line = 'A line of speech';
+    assert.equal(revealedText(line, 0, true), line);
+    assert.equal(revealedText(line, 3, false), 'A l');
+    assert.equal(avatarMood(0, 3, 0, line.length, true), 'idle');
+    assert.equal(avatarMood(0, 3, 0, line.length, false), 'talking');
+    assert.equal(avatarMood(0, 3, line.length, line.length, false), 'idle');
+    const h = html(1, true);
+    assert.doesNotMatch(h, /tour-step/);
+    assert.match(h, /data-mood="idle"/);
+    assert.match(/data-testid="tour-speech-visible">([^<]*)</.exec(h)![1], /See every agent|Your agents/);
+    for (let i = 0; i < count; i++) assert.match(html(i, true), /data-testid="tour-primary"/);
+  });
+  it('AC4: controls are real buttons (keyboard reachable) and the speech is real text in a live region', () => {
+    const h = html(1);
+    for (const id of ['tour-primary', 'tour-back', 'tour-skip-step']) assert.match(h, new RegExp(`<button[^>]*data-testid="${id}"`));
+    assert.doesNotMatch(h, /tabindex="-1"/i);
+    assert.match(h, /<p class="sr-only" role="status" aria-live="polite" data-testid="tour-speech">[^<]+</);
+    assert.match(h, /aria-hidden="true" data-testid="tour-speech-visible"/);
+    assert.match(h, /aria-current="step"/);
+    assert.match(h, /aria-label="The Factory Manager"/);
+  });
+  it('AC5: the last step leads to a completion state that can be closed, and the tour reopens from the Setup entry', () => {
+    assert.equal(isComplete(count, count), true);
+    assert.equal(isComplete(count - 1, count), false);
+    assert.equal(prevIndex(count, count), count - 1);
+    const h = html(count);
+    assert.match(h, /data-step="complete"/);
+    assert.match(h, /data-mood="celebrating"/);
+    assert.match(h, /data-testid="tour-next-steps"/);
+    assert.doesNotMatch(renderToStaticMarkup(<WelcomeTour whoami={admin} initialIndex={count} onDone={() => {}} />), /tour-primary/);
+    assert.match(renderToStaticMarkup(<WelcomeTour whoami={admin} initialIndex={count} onDone={() => {}} />), /data-testid="tour-close"/);
+    assert.equal(shouldShowTour(true, true), true);
+    assert.match(renderToStaticMarkup(<GuideSteps state={modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T12:30:00.000Z') })} onReopenTour={() => {}} />), /reopen-setup-tour/);
+  });
+  it('works for the setup tour too, from the same step data', () => {
+    const h = renderToStaticMarkup(<SetupTour />);
+    assert.match(h, /data-step="hello"/);
+    assert.equal((h.match(/data-trail=/g) ?? []).length, SETUP_TOUR.length + 1);
   });
 });
