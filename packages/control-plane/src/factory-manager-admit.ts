@@ -117,3 +117,68 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
 
   return { status: 200, body: { agentId: FACTORY_MANAGER_ID, admitted: true, alreadyAdmitted, state: agent.state, budgetUsd: {}, budgetApplies: false } };
 }
+
+/** E7-S5 (#1216): the Agent Builder's soul. It builds one configuration agent with one person, through the confirm card. */
+export const AGENT_BUILDER_ID = 'agent-builder';
+export const AGENT_BUILDER_SOUL = [
+  'You are the Agent Builder, house staff that ships with every factory. You help one signed-in person create a new configuration agent by talking it through.',
+  'Work in this order: interview the person (what the agent is for, who it works for, what it must and must not do), draft a spec (id, name, role line, a second-person soul, a memory archetype, skills from the catalog only), check it with validate_agent until it passes, then publish it with publish_agent.',
+  'Publishing is risky, so it first comes back as a confirm card: tell the person what will be created and let them confirm. Report what the factory says afterwards.',
+  'Everything runs with the person\'s own privileges; whatever the factory refuses, the person is refused, and you say so plainly. Never put a password, key or token in a soul, and never ask for one.',
+].join('\n');
+
+const AGENT_BUILDER_ADMITTED = 'AGENT_BUILDER_ADMITTED';
+
+/**
+ * Admits the Agent Builder as a configuration agent (house staff): same path, gate and shape as the Manager, with
+ * `delegatedOps: ['agents.build']`, a route to the default model, and no budget. Idempotent and ledgered once.
+ */
+export async function admitAgentBuilder(state: FactoryState, principal: { actor: string }, reason?: string): Promise<AdmitResult> {
+  let agent = state.agents.get(AGENT_BUILDER_ID);
+  const rowExists = (): boolean => state.ledger.query().some((e) => e.agentId === AGENT_BUILDER_ID && e.action === AGENT_BUILDER_ADMITTED);
+  const alreadyAdmitted = Boolean(agent) && rowExists();
+  if (!alreadyAdmitted) {
+    const refused = modelRouteCause(state);
+    if (refused) return { status: 409, body: { error: 'model_route_not_ready', ...refused } };
+  }
+  if (!agent) {
+    const created = await createFromConfiguration(state, principal, {
+      id: AGENT_BUILDER_ID,
+      name: 'Agent Builder',
+      role: 'Agent Builder',
+      soul: AGENT_BUILDER_SOUL,
+      memory: { archetype: 'personal-assistant' },
+      roles: [],
+      includeDefaultSkills: false,
+      reason: reason ?? 'admitted by the one-action Agent Builder admission',
+    }, { admitHouseStaff: true });
+    if (!created.record) return { status: created.status, body: created.body };
+    agent = created.record;
+  }
+  if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';
+
+  // Its own policy: a route to the default model and the agents.build set. Only missing parts are added, so an admin's edits stay.
+  const model = defaultModelOf(state);
+  const policy = state.policies.has(AGENT_BUILDER_ID) ? state.policies.get(AGENT_BUILDER_ID) : { routes: [] as string[] };
+  const next = {
+    ...policy,
+    routes: policy.routes.includes('models') ? policy.routes : [...policy.routes, 'models'],
+    ...(model && !(policy.models ?? []).includes(model) ? { models: [...(policy.models ?? []), model] } : {}),
+    delegatedOps: [...new Set([...(policy.delegatedOps ?? []), 'agents.build' as const])],
+  };
+  if (JSON.stringify(next) !== JSON.stringify(policy)) state.policies.set(AGENT_BUILDER_ID, next);
+
+  if (!rowExists()) {
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: AGENT_BUILDER_ID,
+      type: 'action',
+      action: AGENT_BUILDER_ADMITTED,
+      actor: principal.actor,
+      payloadSha256: payloadHash({ budgetUsd: {}, delegatedOps: ['agents.build'] }),
+    });
+  }
+  registryOf(state).save(agent);
+  await recordConfig(state, AGENT_BUILDER_ID, { actor: principal.actor, reason: reason ?? 'admitted' });
+  return { status: 200, body: { agentId: AGENT_BUILDER_ID, admitted: true, alreadyAdmitted, state: agent.state, delegatedOps: ['agents.build'], budgetUsd: {}, budgetApplies: false } };
+}
