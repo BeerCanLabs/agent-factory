@@ -1267,6 +1267,16 @@ const AgentBuilderAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
   budgetApplies: jsonSchema.boolean({ description: 'Always false' }),
 });
 
+const SkillBuilderAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
+  agentId: jsonSchema.string({ description: 'The admitted agent id (skill-builder)' }),
+  admitted: jsonSchema.boolean({ description: 'Always true on success' }),
+  alreadyAdmitted: jsonSchema.boolean({ description: 'True when the Skill Builder was admitted before this call' }),
+  state: jsonSchema.string({ description: 'Agent state after admission' }),
+  delegatedOps: jsonSchema.array(jsonSchema.string(), { description: 'The operation sets it may call for the person it talks to (skills.build)' }),
+  budgetUsd: jsonSchema.object({}, { description: 'Always empty: house staff carry no budget' }),
+  budgetApplies: jsonSchema.boolean({ description: 'Always false' }),
+});
+
 const RegistryAgentBodySchema: JsonSchemaObject = jsonSchema.object({
   repo: jsonSchema.string({ description: 'HTTPS Git repository URL' }),
   commit: jsonSchema.string({ description: 'Pinned 40-character git commit SHA' }),
@@ -4266,6 +4276,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "registry.register",
     noRequestBody: true,
     responseSchema: AgentBuilderAdmitResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "admit_skill_builder",
+    method: "POST",
+    pattern: "/api/v1/skill-builder/admit",
+    summary: "Admit the Skill Builder (no budget applies)",
+    description: "One admin action: admits the Skill Builder (house staff, created from a configuration) with delegatedOps skills.build and a route to the default model; no budget. Idempotent; ledgered. Answers 409 model_route_not_ready with a cause when the default model has no successful probe.",
+    staff: "registrar",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "admit_skill_builder",
+    privilege: "registry.register",
+    noRequestBody: true,
+    responseSchema: SkillBuilderAdmitResponseSchema,
     statusCodes: [200],
   },
   {
