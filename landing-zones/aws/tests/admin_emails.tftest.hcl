@@ -1,6 +1,6 @@
 # E2-S2: cloudflare_admin_emails, the deprecated admin_emails alias, and no FACTORY_ADMIN_EMAILS in the control plane.
-# Mocked providers, example values only. The task definition JSON is only known after apply under mocks, so the
-# environment assertions use command = plan against the mock providers (no account, no network).
+# Mocked providers, example values only. The task definition JSON depends on generated ids and ARNs, so the environment
+# assertions use command = plan with override_resource blocks pinning those values (no account, no network).
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = {
@@ -10,7 +10,7 @@ mock_provider "aws" {
   mock_data "aws_iam_policy_document" {
     defaults = { json = "{\"Version\":\"2012-10-17\",\"Statement\":[]}" }
   }
-  # Apply under mocks validates ARN-typed arguments, so the referenced resources get well-formed example ARNs.
+  # Mocked resources return well-formed example ARNs so ARN-typed arguments validate during plan.
   mock_resource "aws_lb" {
     defaults = { arn = "arn:aws:elasticloadbalancing:us-example-1:123456789012:loadbalancer/app/example/0000000000000000" }
   }
