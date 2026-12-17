@@ -4,7 +4,7 @@ import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { askAgent, type AskOutcome } from './tour-ask.js';
-import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, type ChecklistMark } from './tour-progress.js';
+import { FIRST_RUN_STEPS, checklist, replyBelongsHere, doneStepIds, managerAdmitted, onProgress, type ChecklistMark } from './tour-progress.js';
 import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
@@ -59,6 +59,8 @@ export const TourPanel: React.FC<{
   const [question, setQuestion] = useState('');
   const [cheering, setCheering] = useState(false);
   // A step the admin looked at is replaced by its answer only until they move on.
+  const indexRef = useRef(index);
+  indexRef.current = index;
   useEffect(() => setAnswer(undefined), [index]);
   const base = done ? 'That is the tour. You can open it again from the Setup entry.' : step?.text ?? '';
   const line = answer ? answer.text : base;
@@ -98,15 +100,20 @@ export const TourPanel: React.FC<{
   }, [done, onDone]);
 
   const mood = cheering ? 'celebrating' : avatarMood(index, count, chars, line.length, reduced);
-  const list = progress?.done ? checklist(progress.done, stops.map((x) => ({ id: x.id ?? x.screen, title: x.title }))) : null;
+  const list = progress ? checklist(progress.done ?? new Set<string>(), stops.map((x) => ({ id: x.id ?? x.screen, title: x.title })), progress.done === null) : null;
   const firstRun = progress ? FIRST_RUN_STEPS.find((f) => f.id === step?.id) : undefined;
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ask || asking || !question.trim()) return;
     setAsking(true);
+    const asked = indexRef.current;
     try {
-      setAnswer(await ask(question));
-      setQuestion('');
+      const reply = await ask(question);
+      // A reply that lands after the admin moved to another step belongs to the old step: drop it.
+      if (replyBelongsHere(asked, indexRef.current)) {
+        setAnswer(reply);
+        setQuestion('');
+      }
     } finally {
       setAsking(false);
     }

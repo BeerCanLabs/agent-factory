@@ -24,8 +24,9 @@ export interface FirstRunStep {
  * Dependency: the Agent Builder, channels, linked ids and hand-off rows (agent_builder, channels_configured, identity_linked,
  * handed_off) are not reported by the readiness route today; they depend on #1256. Until it lands those four steps stay
  * Left and the checklist stops at the Agent Builder step. That is deliberate, never a false "done".
+ *
+ * The shared first-run order: models, the Manager's model, the Agent Builder, channels, linked ids, hand-off.
  */
-/** The shared first-run order: models, the Manager's model, the Agent Builder, channels, linked ids, hand-off. */
 export const FIRST_RUN_STEPS: FirstRunStep[] = [
   { id: 'add-models', title: 'Add models', text: 'First, give the factory a model to think with. Add one and make it the default.', screen: 'models', where: 'Models & Providers', rows: ['default_model'] },
   { id: 'manager-model', title: 'Give the Manager a model', text: 'Now admit me and give me that model, so I can help with the rest.', screen: 'guide', where: 'the setup guide', rows: ['factory_manager', 'model_route'] },
@@ -61,9 +62,9 @@ export interface ChecklistItem {
 }
 
 /** Every step marked Done, Current (the first not done) or Left, with the count and what remains. */
-export function checklist(done: ReadonlySet<string>, steps: readonly { id: string; title: string }[]): { items: ChecklistItem[]; count: string; remaining: string[] } {
+export function checklist(done: ReadonlySet<string>, steps: readonly { id: string; title: string }[], unknown = false): { items: ChecklistItem[]; count: string; remaining: string[] } {
   const current = resumeIndex(done, steps);
-  const items = steps.map((s, k): ChecklistItem => ({ id: s.id, title: s.title, mark: done.has(s.id) ? 'done' : k === current ? 'current' : 'left' }));
+  const items = steps.map((s, k): ChecklistItem => ({ id: s.id, title: s.title, mark: unknown ? 'left' : done.has(s.id) ? 'done' : k === current ? 'current' : 'left' }));
   const n = items.filter((i) => i.mark === 'done').length;
   return { items, count: `${n} of ${steps.length} done`, remaining: items.filter((i) => i.mark !== 'done').map((i) => i.title) };
 }
@@ -91,4 +92,9 @@ export function onProgress(prev: ReadonlySet<string> | null, next: ReadonlySet<s
 export function managerAdmitted(rows: readonly ProgressRow[] | null | undefined): boolean | null {
   if (!rows) return null;
   return rows.some((r) => norm(r.id) === 'factory_manager' && r.status === 'green');
+}
+
+/** A Manager reply belongs on the step it was asked on; one that lands after the admin moved on is dropped. */
+export function replyBelongsHere(askedAt: number, nowAt: number): boolean {
+  return askedAt === nowAt;
 }

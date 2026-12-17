@@ -6,7 +6,7 @@ import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
 import { charsForStep, SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour, completionFocus, startTypewriter, runPrimary, keyAction } from './tour-model.js';
-import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, resumeIndex } from './tour-progress.js';
+import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, replyBelongsHere, resumeIndex } from './tour-progress.js';
 import { NOT_SET_UP_LINE, askAgent, type AskClient } from './tour-ask.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
@@ -313,6 +313,19 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.equal(three.count, '3 of 6 done');
     assert.deepEqual(three.items.map((i) => i.mark), ['done', 'done', 'done', 'current', 'left', 'left']);
     assert.deepEqual(three.remaining, ['Set up channels', 'Link channel ids', 'Hand off to the Agent Builder']);
+  });
+
+  it('R2-F1: the checklist shows every step as Left while progress is unknown', () => {
+    const h = page(0, firstRun(null));
+    assert.equal((h.match(/data-check="/g) ?? []).length, 6);
+    assert.equal((h.match(/data-mark="left"/g) ?? []).length, 6);
+    assert.doesNotMatch(h, /data-mark="(done|current)"/);
+    assert.match(page(0, firstRun(null, { failed: true })), /data-testid="tour-checklist-count">0 of 6 done/);
+  });
+
+  it('R2-F2: a reply that lands after the admin moved to another step is dropped', () => {
+    assert.equal(replyBelongsHere(1, 1), true);
+    assert.equal(replyBelongsHere(1, 2), false);
   });
 
   it('the checklist shows on every step, and each step says where to do it', () => {
