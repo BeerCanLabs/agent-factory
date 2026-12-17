@@ -1,3 +1,4 @@
+import { evaluateReadiness } from './readiness.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
 import { admitFactoryManager } from './factory-manager-admit.js';
 import http from 'node:http';
@@ -4917,6 +4918,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     });
     await settleRun(state, done);
     json(res, 200, done);
+    return;
+  }
+
+  // E5-S4 (#1163): readiness rows in fix order, for any signed-in person. Stored state only; no model call.
+  if (path === '/api/v1/readiness' && req.method === 'GET') {
+    if (!(await identify(req, state)).ok) {
+      json(res, 401, { error: 'unauthorized' });
+      return;
+    }
+    json(res, 200, evaluateReadiness(state));
     return;
   }
 
