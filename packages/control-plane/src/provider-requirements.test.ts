@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { requirementsFor, hostsForProvider, redirectUriFor, allRequirements } from './provider-requirements.js';
+import { OIDC_SCOPE, META_SCOPE, requirementsFor, hostsForProvider, redirectUriFor, allRequirements } from './provider-requirements.js';
 
 describe('provider requirements (E3-S5)', () => {
   it('entra: redirect URI, scopes and tenant admin consent', () => {
@@ -31,5 +31,15 @@ describe('provider requirements (E3-S5)', () => {
   it('carries no secret', () => {
     assert.ok(!/secret|password|private/i.test(Object.keys(allRequirements()[0]).join(' ')));
     assert.ok(!/client_?secret|BEGIN /i.test(JSON.stringify(allRequirements().map((r) => ({ ...r, adminConsent: r.adminConsent.required })))));
+  });
+  it('scopes listed are the ones sign-in requests (shared source)', () => {
+    assert.deepEqual(requirementsFor('meta')!.scopes, META_SCOPE.split(' '));
+    assert.deepEqual(requirementsFor('meta')!.scopes, ['email']);
+    for (const t of ['entra', 'google', 'oidc', 'cloudflare']) assert.deepEqual(requirementsFor(t)!.scopes, OIDC_SCOPE.split(' '));
+  });
+  it('oidc: token and userinfo hosts on other hosts are included when discovered, deduplicated', () => {
+    const hosts = hostsForProvider({ id: 'oidc', issuer: 'https://idp.example.com', discoveredEndpoints: ['https://tokens.example.net/oauth/token', 'https://idp.example.com/userinfo', 'http://insecure.example.org/x', 'bad'] });
+    assert.deepEqual(hosts, ['idp.example.com', 'tokens.example.net']);
+    assert.deepEqual(hostsForProvider({ id: 'cloudflare', issuer: 'https://team.example.com', discoveredEndpoints: ['https://cf.example.net/token'] }), ['team.example.com', 'cf.example.net']);
   });
 });

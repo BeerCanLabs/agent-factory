@@ -12,41 +12,45 @@ export type ProviderRequirements = {
   hosts: string[];
 };
 
+/** Scopes sign-in requests, shared with login.ts so the listing cannot drift from what is actually asked for. */
+export const OIDC_SCOPE = 'openid email profile';
+export const META_SCOPE = 'email';
+
 const callback = (type: string) => `/api/v1/auth/${type}/callback`;
 
 const TABLE: Record<string, ProviderRequirements> = {
   entra: {
     type: 'entra',
     redirectPath: callback('entra'),
-    scopes: ['openid', 'email', 'profile'],
+    scopes: OIDC_SCOPE.split(' '),
     adminConsent: { required: true, note: 'A tenant admin grants consent for the tenant before its users can sign in.' },
     hosts: ['login.microsoftonline.com', 'graph.microsoft.com'],
   },
   google: {
     type: 'google',
     redirectPath: callback('google'),
-    scopes: ['openid', 'email', 'profile'],
+    scopes: OIDC_SCOPE.split(' '),
     adminConsent: { required: false, note: 'No admin consent step.' },
     hosts: ['accounts.google.com', 'oauth2.googleapis.com', 'openidconnect.googleapis.com'],
   },
   oidc: {
     type: 'oidc',
     redirectPath: callback('oidc'),
-    scopes: ['openid', 'email', 'profile'],
+    scopes: OIDC_SCOPE.split(' '),
     adminConsent: { required: false, note: 'Depends on the issuer; Okta-style issuers need none by default.' },
     hosts: [],
   },
   meta: {
     type: 'meta',
     redirectPath: callback('meta'),
-    scopes: ['openid', 'email', 'public_profile'],
+    scopes: META_SCOPE.split(' '),
     adminConsent: { required: false, note: 'No admin consent step.' },
     hosts: ['www.facebook.com', 'graph.facebook.com'],
   },
   cloudflare: {
     type: 'cloudflare',
     redirectPath: callback('cloudflare'),
-    scopes: ['openid', 'email', 'profile'],
+    scopes: OIDC_SCOPE.split(' '),
     adminConsent: { required: false, note: 'An Access administrator adds the application to the team domain and its policy.' },
     hosts: [],
   },
@@ -74,7 +78,13 @@ export function redirectUriFor(type: string, baseUrl: string): string | undefine
   return r ? `${baseUrl.replace(/\/+$/, '')}${r.redirectPath}` : undefined;
 }
 
-export type ProviderHostConfig = { id: string; issuer?: string; tenant?: string };
+export type ProviderHostConfig = {
+  id: string;
+  issuer?: string;
+  tenant?: string;
+  /** Endpoint URLs read from the issuer's discovery document (token, userinfo, authorize); their hosts are added. */
+  discoveredEndpoints?: string[];
+};
 
 function hostOf(url: string | undefined): string | undefined {
   if (!url) return undefined;
@@ -88,7 +98,9 @@ function hostOf(url: string | undefined): string | undefined {
 
 /**
  * Hosts a configured provider needs: its type's fixed hosts plus, for an issuer-based type (generic OIDC, Cloudflare Access team domain), the issuer's
- * host, which serves both discovery (`/.well-known/openid-configuration`) and, for issuers of that kind, the token endpoint.
+ * host (discovery is read there). The token and userinfo endpoints come from the discovery document and may sit on other hosts (Okta custom
+ * domains, separate token hosts): without `discoveredEndpoints` only the issuer host is returned, so a caller building an allow-list must
+ * pass the endpoints it discovered. Their hosts are added when given.
  * An unknown type yields an empty list.
  */
 export function hostsForProvider(config: ProviderHostConfig): string[] {
@@ -98,6 +110,10 @@ export function hostsForProvider(config: ProviderHostConfig): string[] {
   if (config.id === 'oidc' || config.id === 'cloudflare') {
     const h = hostOf(config.issuer);
     if (h) hosts.push(h);
+    for (const u of config.discoveredEndpoints ?? []) {
+      const dh = hostOf(u);
+      if (dh) hosts.push(dh);
+    }
   }
   return [...new Set(hosts)];
 }

@@ -165,6 +165,8 @@ Supported IdP kinds are configured as data, not hardcoded, at `GET`/`PUT /api/v1
 - `cloudflare`
 - generic `oidc` (this is how **Microsoft Entra** would be attached as a *dashboard* login)
 
+`GET /api/v1/setup/idp` also returns a `requirements` array, one entry per configured provider: the `redirectPath` to register (append it to the public base URL), the `scopes` sign-in requests, `adminConsent` (whether an admin must grant consent), and the `hosts` the control plane must reach. For generic OIDC and Cloudflare the listed host is the issuer's only; the token and userinfo endpoints come from the issuer's discovery document and may sit on other hosts (for example an Okta custom domain), so allow those too. The array carries no client id, secret reference or secret.
+
 `GET /api/v1/setup/status` tells a signed-in caller whether setup is complete. A first-time factory still needs a break-glass token or the first Access admin to put IdP config in place.
 
 Kernel auth also includes JWKS-verified OIDC and named service tokens (`packages/auth/src/index.ts`, `README.md`). Roles (`viewer`, `operator`, `approver`, `ingest`, `gatekeeper-egress`, `gatekeeper-ingress`, `admin`) are assigned *inside* the factory.
