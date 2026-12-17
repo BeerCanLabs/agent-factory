@@ -65,7 +65,8 @@ export function groupGrants(principals: PrincipalView[], grants: GrantView[], ag
     p.roleLabel = roleLabelOf(p);
     const pr = byId.get(p.subject);
     if (pr?.retiredAt) p.retired = { at: pr.retiredAt, by: pr.retiredBy ?? 'unknown' };
-    const domain = viaDomain.get(p.subject);
+    // A retired person cannot sign in, so a domain grant gives them no role.
+    const domain = pr?.retiredAt ? undefined : viaDomain.get(p.subject);
     p.noRole = p.fleet.length + p.agents.length + p.other.length === 0 && !domain;
     if (domain && p.roleLabel === NO_ROLE_LABEL) p.roleLabel = `${[...domain].sort()[0]} (domain)`;
     p.fleet.sort((a, b) => a.role.localeCompare(b.role));

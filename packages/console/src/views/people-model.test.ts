@@ -102,3 +102,12 @@ it('#1196: the last-admin refusal and a taken email are shown in plain words', (
   const taken = Object.assign(new Error('duplicate_email'), { status: 409, body: { error: 'duplicate_email', message: "cannot restore 'user:old': a@example.com now belongs to user:new" } });
   assert.match(retireErrorMessage(taken), /now belongs to user:new/);
 });
+
+it('#1196: a retired person gets no role label from a domain grant', () => {
+  const ps = [{ id: 'user:dana', displayName: 'Dana', emails: ['dana@partner.example.com'], retiredAt: '2026-12-01T00:00:00.000Z', retiredBy: 'user:dale' }];
+  const gs = [{ id: 'd1', subject: 'domain:partner.example.com', role: 'viewer', scope: { kind: 'fleet' } }];
+  const dana = groupGrants(ps, gs).find((r) => r.subject === 'user:dana')!;
+  assert.equal(dana.roleLabel, NO_ROLE_LABEL);
+  assert.equal(dana.noRole, true);
+  assert.ok(dana.retired);
+});
