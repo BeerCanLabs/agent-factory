@@ -49,7 +49,6 @@ export function systemCatalogIds(store: SystemsStore): ReadonlySet<string> {
   return new Set(store.activeRoutes().map((r) => r.id));
 }
 
-/** The Registrar's systems store, plus the connection providers the Keymaster derives from its OAuth systems. */
 /**
  * E4-S6: apply the deployment's `FACTORY_SYSTEMS_IMPORT` value. An empty, blank or empty-list value is a no-op: it never
  * deletes or changes a system the store already holds (an install seeded by an earlier import keeps its systems and routes).
@@ -63,6 +62,7 @@ export async function importFromEnv(
   return store.importRoutes(JSON.parse(value), actor);
 }
 
+/** The Registrar's systems store, plus the connection providers the Keymaster derives from its OAuth systems. */
 export class SystemsStore extends RegistrarSystemsStore {
   getConnectionProvider(id: string): ConnectionProvider | undefined {
     const sys = this.current.get(id);
