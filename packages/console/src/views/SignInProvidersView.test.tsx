@@ -2,7 +2,7 @@
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { GroupMappingsPanel } from './SignInProvidersView.js';
+import { GroupMappingsPanel, ProviderMappingPanels } from './SignInProvidersView.js';
 
 const mappings = [{ group: 'g1', role: 'admin' as const }];
 

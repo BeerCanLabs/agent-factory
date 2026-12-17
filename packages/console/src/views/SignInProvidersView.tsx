@@ -66,6 +66,27 @@ export const GroupMappingsPanel: React.FC<{
   );
 };
 
+/** One panel per provider. Only an admin gets them: a non-admin never loads the mappings, so a panel would wrongly say none are mapped. */
+export const ProviderMappingPanels: React.FC<{
+  providers: Pick<IdpProviderView, 'id'>[];
+  maps: IdpGroupMappings;
+  isAdmin: boolean;
+  busy?: boolean;
+  mapError: { provider: string; message: string } | null;
+  loadError?: string;
+  onSave: (provider: string, mappings: GroupMapping[]) => void;
+}> = ({ providers, maps, isAdmin, busy, mapError, loadError, onSave }) => {
+  if (!isAdmin) return null;
+  return (
+    <>
+      {providers.map((p) => (
+        <GroupMappingsPanel key={p.id} provider={p.id} claim={maps.claim} canEdit busy={busy} error={mapError?.provider === p.id ? mapError.message : ''} loadError={loadError}
+          mappings={maps.mappings.filter((m) => m.provider === p.id).map(({ group, role }) => ({ group, role }))} onSave={(m) => onSave(p.id, m)} />
+      ))}
+    </>
+  );
+};
+
 /**
  * #944: admin view of the factory's sign-in providers. Adding or changing one stages it and sends you through a test
  * sign-in; it goes live only if that works. Removing one is a plain save that the factory refuses when no
@@ -80,7 +101,7 @@ export const SignInProvidersView: React.FC = () => {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [maps, setMaps] = useState<IdpGroupMappings>({ claim: 'groups', roles: [], mappings: [] });
-  const [mapError, setMapError] = useState('');
+  const [mapError, setMapError] = useState<{ provider: string; message: string } | null>(null);
   const [mapLoadError, setMapLoadError] = useState('');
   const { hasRole } = useAuth();
   const isAdmin = hasRole('admin');
@@ -139,11 +160,11 @@ export const SignInProvidersView: React.FC = () => {
   };
 
   const saveFor = (provider: string) => async (mappings: GroupMapping[]) => {
-    setMapError('');
+    setMapError(null);
     setBusy(true);
     const out = await saveMappings(factoryApi.putGroupMappings, provider, mappings);
     if (out.ok) setMaps((m) => ({ ...m, mappings: [...m.mappings.filter((x) => x.provider !== provider), ...out.mappings.map((x) => ({ provider, ...x }))] }));
-    else setMapError(out.error);
+    else setMapError({ provider, message: out.error });
     setBusy(false);
   };
 
@@ -197,10 +218,7 @@ export const SignInProvidersView: React.FC = () => {
         </div>
       )}
 
-      {providers.map((p) => (
-        <GroupMappingsPanel key={p.id} provider={p.id} claim={maps.claim} canEdit={isAdmin} busy={busy} error={mapError} loadError={isAdmin ? mapLoadError : ''}
-          mappings={maps.mappings.filter((m) => m.provider === p.id).map(({ group, role }) => ({ group, role }))} onSave={(m) => void saveFor(p.id)(m)} />
-      ))}
+      <ProviderMappingPanels providers={providers} maps={maps} isAdmin={isAdmin} busy={busy} mapError={mapError} loadError={mapLoadError} onSave={(prov, m) => void saveFor(prov)(m)} />
 
       <div className="rounded border border-slate-200 dark:border-slate-800 p-3 space-y-2 max-w-xl">
         <h3 className="font-semibold">{editing ? `Change ${PROVIDER_LABELS[editing]}` : 'Add a provider'}</h3>
