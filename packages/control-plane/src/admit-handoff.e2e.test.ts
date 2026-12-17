@@ -137,4 +137,23 @@ describe('E7-S9 (#1220): the Manager hands off to the builders and takes the con
     assert.equal((await call('/api/v1/skill-builder/admit')).status, 200);
     assert.deepEqual(handoffs(), ['agent-builder', 'skill-builder', 'extra-agent']);
   });
+
+  it('a builder admitted before the hand-back line has its soul refreshed on the next admit; an edited soul stays; a removed builder returns on a Manager admit', async () => {
+    const hb = 'call handback_conversation';
+    const old = AGENT_BUILDER_SOUL.split('\n').filter((l) => !l.includes(hb)).join('\n');
+    const cfg = (id: string) => state.configs!.current(id)!;
+    await state.configs!.put({ ...cfg('agent-builder'), agent: { ...cfg('agent-builder').agent, soul: old } }, { updatedBy: 'test', reason: 'simulate an older admit', replaces: ['agent'] });
+    assert.doesNotMatch(cfg('agent-builder').agent?.soul ?? '', /handback_conversation/);
+    assert.equal((await call('/api/v1/agent-builder/admit')).status, 200);
+    assert.equal(cfg('agent-builder').agent?.soul, AGENT_BUILDER_SOUL);
+
+    const edited = `${old}\nAn admin line.`;
+    await state.configs!.put({ ...cfg('skill-builder'), agent: { ...cfg('skill-builder').agent, soul: edited } }, { updatedBy: 'test', reason: 'admin edit', replaces: ['agent'] });
+    assert.equal((await call('/api/v1/skill-builder/admit')).status, 200);
+    assert.equal(cfg('skill-builder').agent?.soul, edited);
+
+    state.policies.set(MANAGER, { ...state.policies.get(MANAGER), handoffAgents: ['skill-builder', 'extra-agent'] });
+    assert.equal((await call('/api/v1/factory-manager/admit')).status, 200);
+    assert.deepEqual(handoffs(), ['skill-builder', 'extra-agent', 'agent-builder']);
+  });
 });
