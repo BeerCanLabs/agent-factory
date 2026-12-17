@@ -18,6 +18,8 @@ import type {
   SkillVersion,
   SystemDefinition,
   SystemSummary,
+  SystemTemplateView,
+  SystemFromTemplateRequest,
   TriageIncident,
   StoredModel,
   StagedModel,
@@ -48,6 +50,15 @@ const API_BASE = '/api/v1';
 
 /** Pseudo-agent id for the platform credentials page (never a real agent id: agent ids are lowercase). */
 export const PLATFORM_CREDENTIALS = '__platform__';
+
+/** E6-S4: one of the signed-in person's own links, as `GET /me/identities` lists it. */
+export interface MyIdentity {
+  provider: IdentityProvider;
+  id: string;
+  name?: string;
+  built_in?: boolean;
+  linkedAt: string;
+}
 
 /** A failed call: the HTTP status and the control plane's JSON body (reasons, agents, ...), when it sent one. */
 export class ApiError extends Error {
@@ -748,6 +759,16 @@ export const factoryApi = {
     return request(`/keymaster/providers/${encodeURIComponent(id)}/client`, { method: 'POST', body: JSON.stringify(body) });
   },
 
+  async listSystemTemplates(): Promise<SystemTemplateView[]> {
+    const res = await request<{ templates: SystemTemplateView[] }>('/system-templates');
+    return res.templates ?? [];
+  },
+
+  /** E4-S4: the credential is write-only; the response carries its name and status, never its value. */
+  async addSystemFromTemplate(body: SystemFromTemplateRequest): Promise<{ system: SystemDefinition; credential: { name: string; status: string } }> {
+    return request('/systems/from-template', { method: 'POST', body: JSON.stringify(body) });
+  },
+
   async proposeSystem(payload: unknown): Promise<{ system: SystemDefinition }> {
     return request<{ system: SystemDefinition }>('/systems', {
       method: 'POST',
@@ -791,6 +812,20 @@ export const factoryApi = {
   async getAgentRoles(agentId: string, held?: string[]): Promise<AgentRolesInfo> {
     const q = held ? `?held=${encodeURIComponent(held.join(','))}` : '';
     return request<AgentRolesInfo>(`/agents/${encodeURIComponent(agentId)}/roles${q}`);
+  },
+
+  // E6-S4: the signed-in person's own linked channels. `built_in` marks the web console chat link made at sign-in.
+  async listMyIdentities(): Promise<MyIdentity[]> {
+    const res = await request<{ identities: MyIdentity[] }>('/me/identities');
+    return res.identities ?? [];
+  },
+
+  async addMyIdentity(provider: IdentityProvider, id: string): Promise<unknown> {
+    return request<unknown>('/me/identities', { method: 'POST', body: JSON.stringify({ provider, id }) });
+  },
+
+  async unlinkMyIdentity(provider: IdentityProvider, id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/me/identities/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
   async unlinkIdentity(provider: IdentityProvider, id: string): Promise<{ ok: boolean }> {

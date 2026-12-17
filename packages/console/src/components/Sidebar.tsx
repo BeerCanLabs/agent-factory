@@ -37,6 +37,7 @@ export type ScreenId =
   | 'triage'
   | 'studio'
   | 'people'
+  | 'profile'
   | 'keys'
   | 'sign-in'
   | 'legacy-credentials';
@@ -162,6 +163,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           badgeColor: 'bg-amber-950 text-amber-400 border border-amber-800/80',
         },
         { id: 'keys' as const, label: 'Your API Keys', icon: <KeyRound className="w-4 h-4" /> },
+        { id: 'profile' as const, label: 'Profile', icon: <Users className="w-4 h-4" /> },
         ...(seesLegacyCredentials
           ? [{ id: 'legacy-credentials' as const, label: 'Who uses old keys', icon: <KeyRound className="w-4 h-4" /> }]
           : []),

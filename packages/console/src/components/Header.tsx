@@ -17,6 +17,7 @@ import {
   Plug,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
+import { usePermissions } from '../auth/usePermissions.js';
 import { decideSummary } from '../auth/decide-model.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
@@ -87,6 +88,7 @@ export const Header: React.FC<HeaderProps> = ({
   environmentLabel: labelOverride,
 }) => {
   const { user, whoami } = useAuth();
+  const { realRole } = usePermissions();
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
   const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>('verified');
@@ -247,6 +249,7 @@ export const Header: React.FC<HeaderProps> = ({
         <div data-testid="decide-summary" className="flex items-center bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-500 mr-1.5" />
           <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{decideSummary(whoami)}</span>
+          <span className="ml-2 text-slate-500 dark:text-slate-400" data-testid="real-role">Real role: <span className="font-semibold text-slate-800 dark:text-slate-200">{realRole ?? 'none'}</span></span>
         </div>
         )}
 

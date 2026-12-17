@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Header } from './Header.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { FACTORY_HEADS, type FactoryHeadItem } from './head-switcher.js';
 
 const render = (props?: { activeHead?: FactoryHeadItem['id']; heads?: readonly FactoryHeadItem[]; environmentLabel?: string | null }) =>
