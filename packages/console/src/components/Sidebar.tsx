@@ -16,10 +16,12 @@ import {
   Sparkles,
   LogIn,
   ListChecks,
+  MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { canAccessSubscriptions, canManageFactorySubscriptions, canManagePeople, holds } from '../auth/access-gate.js';
 import type { AgentRecord } from '../api/types.js';
+import { channelsOffered } from '../views/channels-model.js';
 import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from './unread-dm-model.js';
 
 export type ScreenId =
@@ -42,6 +44,7 @@ export type ScreenId =
   | 'profile'
   | 'keys'
   | 'sign-in'
+  | 'channels'
   | 'legacy-credentials';
 
 interface SidebarProps {
@@ -171,6 +174,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           ? [{ id: 'legacy-credentials' as const, label: 'Who uses old keys', icon: <KeyRound className="w-4 h-4" /> }]
           : []),
         ...(managesPeople ? [{ id: 'people' as const, label: 'People & Access', icon: <Users className="w-4 h-4" /> }] : []),
+        ...(channelsOffered(isAdmin) ? [{ id: 'channels' as const, label: 'Channels', icon: <MessageSquare className="w-4 h-4" /> }] : []),
         ...(isAdmin ? [{ id: 'sign-in' as const, label: 'Sign-in providers', icon: <LogIn className="w-4 h-4" /> }] : []),
         ...(isAdmin
           ? [

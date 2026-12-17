@@ -45,6 +45,7 @@ import type {
   ConsoleReplyItem,
 } from './types.js';
 
+import type { ChannelKind, ChannelRow } from '../views/channels-model.js';
 
 const API_BASE = '/api/v1';
 
@@ -845,6 +846,16 @@ export const factoryApi = {
     const q = held ? `?held=${encodeURIComponent(held.join(','))}` : '';
     return request<AgentRolesInfo>(`/agents/${encodeURIComponent(agentId)}/roles${q}`);
   },
+
+  // CH-CONSOLE (#1258): the chat channels an admin sets up. The reference names a stored credential; no route returns a secret.
+  async listChannels(): Promise<ChannelRow[]> {
+    const res = await request<{ channels: ChannelRow[] }>('/channels');
+    return res.channels ?? [];
+  },
+  addChannel: (input: { kind: ChannelKind; displayName: string; credentialRef: string }) =>
+    request<ChannelRow>('/channels', { method: 'POST', body: JSON.stringify(input) }),
+  removeChannel: (id: string) => request<unknown>(`/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testChannel: (id: string) => request<{ ok: boolean; detail?: string }>(`/channels/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
   // E6-S4: the signed-in person's own linked channels. `built_in` marks the web console chat link made at sign-in.
   async listMyIdentities(): Promise<MyIdentity[]> {

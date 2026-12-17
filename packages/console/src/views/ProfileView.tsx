@@ -6,7 +6,7 @@ import { OPTIONAL_PROVIDERS, PROVIDER_LABELS, addRefusal, confirmUnlinkText, pro
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 
 /** E6-S4: the signed-in person's own linked channels. */
-export const ProfileView: React.FC = () => {
+export const ProfileView: React.FC<{ onOpenChannels?: () => void }> = ({ onOpenChannels }) => {
   const [links, setLinks] = useState<ProfileLink[]>([]);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -68,6 +68,12 @@ export const ProfileView: React.FC = () => {
           ))}
           {links.length === 0 && <li className="text-slate-500">No linked channels.</li>}
         </ul>
+        {onOpenChannels && profileRows(links).every((r) => r.builtIn) && (
+          <p className="mt-2 text-xs text-slate-500" data-testid="profile-channels-link">
+            No channel to link to yet? An admin sets them up on the{' '}
+            <button className="underline" onClick={onOpenChannels}>Channels screen</button>.
+          </p>
+        )}
       </section>
       <form onSubmit={add} className="flex items-center gap-2" aria-label="Add a channel">
         <select value={provider} onChange={(e) => setProvider(e.target.value as IdentityProvider)} className="border rounded px-1 py-1 bg-transparent">

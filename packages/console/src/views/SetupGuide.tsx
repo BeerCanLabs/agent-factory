@@ -3,6 +3,7 @@ import { CheckCircle, Lock, AlertTriangle, Play } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
 import { SetupTour, useTourFlags } from './FirstSignInTour.js';
 import { setupTourDue } from './tour-model.js';
+import { CHANNEL_STEP_TITLE, channelStepDone } from './channels-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -42,7 +43,9 @@ export const GuideSteps: React.FC<{
   /** X1204: the tour and next steps after the last step, when there is one to show. */
   tour?: React.ReactNode;
   onReopenTour?: () => void;
-}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour }) => {
+  /** CH-CONSOLE: the "Set up a channel" step. Shown when given; done comes from the readiness row `channels configured`. */
+  channelStep?: { done: boolean; onOpen?: () => void };
+}> = ({ channelStep, state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour }) => {
   const steps = guideSteps(state, { admitted: admit.phase === 'done', chatBlockedCause });
   const stale = state.status === 'stale';
   const working = admit.phase === 'admitting' || admit.phase === 'deploying';
@@ -151,6 +154,16 @@ export const GuideSteps: React.FC<{
           </li>
         ))}
       </ol>
+      {channelStep && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-sm" data-step="channels" data-done={channelStep.done}>
+          <div className="flex items-center gap-2 font-semibold">
+            <span>{CHANNEL_STEP_TITLE}</span>
+            {channelStep.done && <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle size={12} /> Done</span>}
+          </div>
+          <p className="mt-2 text-xs">Agents talk to people through a channel such as Slack or Discord.</p>
+          {channelStep.onOpen && <button className={`${btn} mt-2`} onClick={channelStep.onOpen}>{channelStep.done ? 'Open Channels' : 'Set up a channel'}</button>}
+        </div>
+      )}
       {tour}
     </div>
   );
@@ -188,6 +201,14 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   const [probe, setProbe] = useState<GuideProbe | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const [channelDone, setChannelDone] = useState(false);
+  useEffect(() => {
+    // A failed read leaves the step not done: never a false "done".
+    void Promise.all([factoryApi.getReadiness().catch(() => null), factoryApi.listChannels().catch(() => null)]).then(([r, c]) =>
+      setChannelDone(channelStepDone(r?.rows, c ? c.length : null)),
+    );
+  }, []);
 
   const reload = useCallback(async () => {
     try {
@@ -248,6 +269,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         chatBlockedCause={chatBlockedCause}
         builders={builderOffers(agentIds)}
         builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation }}
+        channelStep={{ done: channelDone, onOpen: onGo ? () => onGo('channels') : undefined }}
         onReopenTour={() => {
           setClosed(false);
           setReopened(true);
