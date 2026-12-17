@@ -63,7 +63,7 @@ describe('channels (CH-API)', { concurrency: false }, () => {
         { name: 'operator', token: OPERATOR, roles: ['operator'] },
       ]),
       version: '0.1.0',
-      providers: [envProvider({ SLACK_BOT_TOKEN: SECRET })],
+      providers: [envProvider({ SLACK_BOT_TOKEN: SECRET, DISCORD_BOT_TOKEN: SECRET })],
       runtime: noopRuntime(),
       runs: new MemoryRunStore(),
       approvals: new ApprovalStore(),
@@ -137,14 +137,37 @@ describe('channels (CH-API)', { concurrency: false }, () => {
     assert.equal(ledger.events.filter((e) => e.action === 'CHANNEL_TESTED').length, before + 1);
   });
 
-  it('a removed channel leaves its links shown as channel removed', async () => {
-    assert.equal((await call('/api/v1/identity-links/slack/U123', 'PUT', ADMIN, { actor: 'oidc:alice' })).status, 200);
+  it('a chat id cannot be linked until a channel of its kind exists', async () => {
+    const r = await call('/api/v1/identity-links/discord/42', 'PUT', ADMIN, { actor: 'oidc:bob' });
+    assert.equal(r.status, 409);
+    assert.equal(r.body.error, 'no_channel');
+    assert.equal((await call('/api/v1/channels', 'POST', ADMIN, { kind: 'discord', displayName: 'Guild', credentialRef: 'DISCORD_BOT_TOKEN' })).status, 201);
     assert.equal((await call('/api/v1/identity-links/discord/42', 'PUT', ADMIN, { actor: 'oidc:bob' })).status, 200);
+  });
+
+  it('removal is per channel: a removed channel marks only its own links, and a new channel of the kind does not clear it', async () => {
+    assert.equal((await call('/api/v1/channels', 'POST', ADMIN, { kind: 'slack', displayName: 'Eng', credentialRef: 'SLACK_BOT_TOKEN' })).status, 201);
+    // two slack channels now: the link must say which
+    const amb = await call('/api/v1/identity-links/slack/U123', 'PUT', ADMIN, { actor: 'oidc:alice' });
+    assert.equal(amb.status, 400);
+    assert.equal(amb.body.error, 'channel_required');
+    assert.equal((await call('/api/v1/identity-links/slack/U123', 'PUT', ADMIN, { actor: 'oidc:alice', channel: 'slack-ops' })).status, 200);
+    assert.equal((await call('/api/v1/identity-links/slack/U456', 'PUT', ADMIN, { actor: 'oidc:carol', channel: 'slack-eng' })).status, 200);
     assert.equal((await call('/api/v1/channels/slack-ops', 'DELETE', ADMIN)).status, 200);
     assert.ok(ledger.events.some((e) => e.action === 'CHANNEL_REMOVED'));
-    const links = (await call('/api/v1/identity-links', 'GET', ADMIN)).body.links as { provider: string; channel?: string }[];
-    assert.equal(links.find((l) => l.provider === 'slack')?.channel, 'channel removed');
-    assert.equal(links.find((l) => l.provider === 'discord')?.channel, undefined);
+    const marks = async () => {
+      const links = (await call('/api/v1/identity-links', 'GET', ADMIN)).body.links as { provider: string; id: string; channel?: string }[];
+      return Object.fromEntries(links.map((l) => [`${l.provider}/${l.id}`, l.channel]));
+    };
+    let m = await marks();
+    assert.equal(m['slack/U123'], 'channel removed');
+    assert.equal(m['slack/U456'], undefined, 'a link on the surviving channel is not marked');
+    assert.equal(m['discord/42'], undefined);
+    // a new channel of the same kind does not clear the mark
+    assert.equal((await call('/api/v1/channels', 'POST', ADMIN, { kind: 'slack', displayName: 'Ops', credentialRef: 'SLACK_BOT_TOKEN' })).status, 201);
+    m = await marks();
+    assert.equal(m['slack/U123'], 'channel removed');
+    assert.equal((await call('/api/v1/channels/slack-ops', 'DELETE', ADMIN)).status, 200);
     assert.equal((await call('/api/v1/channels/slack-ops', 'DELETE', ADMIN)).status, 404);
   });
 });

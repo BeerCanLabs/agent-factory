@@ -1,9 +1,10 @@
 // CH-API (#1257): the chat channels an admin sets up for the factory. A new factory has none, and an agent engages people
-// only through a channel set up here. People cannot link their chat ids (identity-links.ts) until their channel exists.
+// only through a channel set up here. An admin cannot link a slack or discord id (identity-links.ts) until a channel of that
+// kind exists: the link route refuses with no_channel. A link is tied to the channel it was made through.
 //
 //   GET    /api/v1/channels            the channels, without any secret (identity.links.read)
 //   POST   /api/v1/channels            { kind: slack|discord, displayName, credentialRef }: add (identity.links.set; ledgered)
-//   DELETE /api/v1/channels/:id        remove (identity.links.set; ledgered). Links made through it stay, shown as channel removed
+//   DELETE /api/v1/channels/:id        remove (identity.links.set; ledgered). Links made through it stay, each shown as channel removed
 //   POST   /api/v1/channels/:id/test   a harmless read with the stored credential (identity.links.set; ledgered)
 //
 // `credentialRef` names a secret already in the credential store. The value is read only to test the channel, is never
@@ -25,17 +26,23 @@ const CREDENTIAL_REF = /^[A-Za-z][A-Za-z0-9_]{1,127}$/;
 const TEST_TIMEOUT_MS = 8000;
 const ONE = /^\/api\/v1\/channels\/([a-z0-9-]{1,80})(\/test)?$/;
 
-/** The channels, in memory and (when given a file) on disk. `removedKinds` remembers kinds that once had a channel. */
+/** One channel instance: a channel added again under a removed one's name is a new channel. */
+const channelKey = (c: Channel) => `${c.id}@${c.addedAt}`;
+
+/** The channels, in memory and (when given a file) on disk. `removedIds` remembers channel instances that were removed, and
+ * `linkedVia` which channel instance each chat link (`provider/id`) was made through. */
 export class ChannelStore {
   private readonly items = new Map<string, Channel>();
-  private readonly removed = new Set<ChannelKind>();
+  private readonly removed = new Set<string>();
+  private readonly linkedVia = new Map<string, string>();
 
   constructor(private readonly file?: string) {
     if (!file) return;
     try {
-      const data = JSON.parse(readFileSync(file, 'utf8')) as { channels?: Channel[]; removedKinds?: ChannelKind[] };
+      const data = JSON.parse(readFileSync(file, 'utf8')) as { channels?: Channel[]; removedIds?: string[]; linkedVia?: Record<string, string> };
       for (const c of data.channels ?? []) this.items.set(c.id, c);
-      for (const k of data.removedKinds ?? []) this.removed.add(k);
+      for (const k of data.removedIds ?? []) this.removed.add(k);
+      for (const [k, v] of Object.entries(data.linkedVia ?? {})) this.linkedVia.set(k, v);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.error('[channels] the channel file was unreadable and is ignored');
     }
@@ -55,20 +62,35 @@ export class ChannelStore {
     const c = this.items.get(id);
     if (!c) return undefined;
     this.items.delete(id);
-    this.removed.add(c.kind);
+    this.removed.add(channelKey(c));
     this.save();
     return c;
   }
-  /** True when a channel of this kind was set up and every one of them has since been removed. */
-  channelRemoved(kind: string): boolean {
-    return this.removed.has(kind as ChannelKind) && ![...this.items.values()].some((c) => c.kind === kind);
+  /** The channels of one kind. */
+  ofKind(kind: string): Channel[] {
+    return this.list().filter((c) => c.kind === kind);
+  }
+  /** Records the channel a chat link was made through (a re-link through another channel replaces it). */
+  recordLink(provider: string, id: string, channel: Channel): void {
+    const key = channelKey(channel);
+    if (this.linkedVia.get(`${provider}/${id}`) === key) return;
+    this.linkedVia.set(`${provider}/${id}`, key);
+    this.save();
+  }
+  forgetLink(provider: string, id: string): void {
+    if (this.linkedVia.delete(`${provider}/${id}`)) this.save();
+  }
+  /** True when this link was made through a channel that has since been removed. Another channel of the same kind does not clear it. */
+  linkChannelRemoved(provider: string, id: string): boolean {
+    const via = this.linkedVia.get(`${provider}/${id}`);
+    return via !== undefined && this.removed.has(via);
   }
 
   private save(): void {
     if (!this.file) return;
     mkdirSync(dirname(this.file), { recursive: true });
     const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ channels: this.list(), removedKinds: [...this.removed] }), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ channels: this.list(), removedIds: [...this.removed], linkedVia: Object.fromEntries(this.linkedVia) }), { mode: 0o600 });
     renameSync(tmp, this.file);
   }
 }
@@ -79,8 +101,21 @@ export function channelStore(state: FactoryState): ChannelStore {
 }
 
 /** The identity link list marks a link whose channel was removed; a link of a kind that never had a channel is untouched. */
-export function channelRemovedFor(state: FactoryState, provider: string): boolean {
-  return state.channels?.channelRemoved(provider) ?? false;
+export function channelRemovedFor(state: FactoryState, provider: string, id: string): boolean {
+  return state.channels?.linkChannelRemoved(provider, id) ?? false;
+}
+
+/** The channel a slack or discord link goes through: the named one, or the only one of its kind. An error reply when there is none. */
+export function channelForLink(state: FactoryState, provider: string, named: unknown): { channel?: Channel; status?: number; body?: Record<string, unknown> } {
+  if (!(CHANNEL_KINDS as readonly string[]).includes(provider)) return {};
+  const ofKind = channelStore(state).ofKind(provider);
+  if (ofKind.length === 0) return { status: 409, body: { error: 'no_channel', message: `no ${provider} channel is set up; add one before linking ${provider} ids` } };
+  if (typeof named === 'string' && named) {
+    const hit = ofKind.find((c) => c.id === named);
+    return hit ? { channel: hit } : { status: 400, body: { error: 'unknown_channel', message: `no ${provider} channel has that id` } };
+  }
+  if (ofKind.length > 1) return { status: 400, body: { error: 'channel_required', message: `more than one ${provider} channel exists; name one with channel` } };
+  return { channel: ofKind[0] };
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48);
@@ -172,4 +207,11 @@ export async function handleChannels(state: FactoryState, req: http.IncomingMess
     return true;
   }
   return false;
+}
+
+/** A store holding one slack and one discord channel, for tests that link chat ids and are not about channels. */
+export function seededChannels(): ChannelStore {
+  const store = new ChannelStore();
+  for (const kind of CHANNEL_KINDS) store.add({ id: `${kind}-test`, kind, displayName: 'Test', credentialRef: 'TEST_TOKEN', addedBy: 'test', addedAt: '2026-01-01T00:00:00.000Z' });
+  return store;
 }
