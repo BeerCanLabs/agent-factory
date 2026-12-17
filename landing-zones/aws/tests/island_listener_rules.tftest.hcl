@@ -107,8 +107,27 @@ run "island_rules_route_three_hostnames_to_console" {
     error_message = "island: the ui, auth and api hostnames forward to the console target group"
   }
   assert {
+    condition     = aws_lb_target_group.control.vpc_id == "vpc-island0" && aws_lb_target_group.console[0].vpc_id == "vpc-island0"
+    error_message = "island: the control and console target groups are in the island VPC where their targets run"
+  }
+  assert {
     condition     = contains(flatten([for c in aws_lb_listener_rule.api_hooks.condition : [for h in c.host_header : h.values]]), "api.internal.example") && endswith(aws_lb_listener_rule.api_hooks.action[0].target_group_arn, "targetgroup/control/0example")
     error_message = "island: webhook paths on the api host forward to the control plane target group"
+  }
+}
+
+run "island_garrison_target_group_is_in_island_vpc" {
+  command = plan
+
+  variables {
+    enable_garrison   = true
+    garrison_image    = "123456789012.dkr.ecr.us-example-1.amazonaws.com/garrison:example"
+    garrison_hostname = "garrison.internal.example"
+  }
+
+  assert {
+    condition     = aws_lb_target_group.garrison[0].vpc_id == "vpc-island0"
+    error_message = "island: the garrison target group is in the island VPC where its targets run"
   }
 }
 

@@ -5,7 +5,7 @@ import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { getGlobalDispatcher, setGlobalDispatcher, fetch as undiciFetch } from 'undici';
-import { OUTBOUND_PROXY_ENV, createOutboundProxyDispatcher, installOutboundProxy, parseOutboundProxy } from './outbound-proxy.js';
+import { OUTBOUND_PROXY_ENV, OUTBOUND_PROXY_AUTH_ENV, createOutboundProxyDispatcher, installOutboundProxy, parseOutboundProxy, parseOutboundProxyToken } from './outbound-proxy.js';
 
 const EXAMPLE = 'http://proxy.example.internal:8081';
 
@@ -103,4 +103,38 @@ test('flag unset: loading the module and installing leaves the undici global dis
   const run = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { env, encoding: 'utf8', cwd: new URL('..', import.meta.url) });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout.trim().split('\n').pop() as string), { slot: 'undefined' });
+});
+
+test('proxy auth: unset sends nothing; service-key sends the gatekeeper-egress service key as a Bearer; anything else is an error that never echoes the key', () => {
+  assert.equal(parseOutboundProxyToken({}), undefined);
+  assert.equal(parseOutboundProxyToken({ [OUTBOUND_PROXY_AUTH_ENV]: '  ' }), undefined);
+  assert.equal(parseOutboundProxyToken({ [OUTBOUND_PROXY_AUTH_ENV]: 'service-key', FACTORY_GATEKEEPER_EGRESS_TOKEN: 'fk_example' }), 'Bearer fk_example');
+  assert.throws(() => parseOutboundProxyToken({ [OUTBOUND_PROXY_AUTH_ENV]: 'service-key' }), /needs FACTORY_GATEKEEPER_EGRESS_TOKEN/);
+  assert.throws(
+    () => parseOutboundProxyToken({ [OUTBOUND_PROXY_AUTH_ENV]: 'basic', FACTORY_GATEKEEPER_EGRESS_TOKEN: 'fk_example' }),
+    (err: Error) => err.name === 'OutboundProxyConfigError' && !err.message.includes('fk_example'),
+  );
+});
+
+test('proxy auth: the CONNECT carries Proxy-Authorization: Bearer when a token is given, and none otherwise', async () => {
+  const seen: string[] = [];
+  const proxy = net.createServer((sock) => {
+    sock.once('data', (buf) => {
+      seen.push(buf.toString().toLowerCase().split('\r\n').find((l) => l.startsWith('proxy-authorization')) ?? 'none');
+      sock.end('HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\n\r\n');
+    });
+  });
+  await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+  const url = new URL(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}`);
+  try {
+    const withToken = createOutboundProxyDispatcher(url, 'Bearer fk_example');
+    await assert.rejects(undiciFetch('https://login.example.com/x', { dispatcher: withToken }));
+    await withToken.close();
+    const without = createOutboundProxyDispatcher(url);
+    await assert.rejects(undiciFetch('https://login.example.com/x', { dispatcher: without }));
+    await without.close();
+    assert.deepEqual(seen, ['proxy-authorization: bearer fk_example', 'none']);
+  } finally {
+    proxy.close();
+  }
 });

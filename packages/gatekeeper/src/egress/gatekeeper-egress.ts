@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import stream from 'node:stream';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { RunTokens } from '@beercanlabs/factory-auth';
 import { canonicalizeRouteRequest, checkHold, checkToolApproval, describeHeldRequest, type HoldRule, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
@@ -224,6 +224,12 @@ export type GatekeeperEgressOptions = {
   runTokens: RunTokens;
   control: ControlClient;
   providers: SecretProvider[];
+  /**
+   * The control plane's own HTTPS tunnels (its sign-in provider calls, when it has no other way out). A CONNECT that
+   * presents `serviceToken` (the control plane's gatekeeper-egress service key) may open port 443 to a host in `hosts`
+   * and nowhere else. No hosts: such tunnels are refused. Agent tunnels are unchanged and still need a live run token.
+   */
+  controlTunnel?: { serviceToken: string; hosts: string[]; /** Tests only: the one port allowed. Default 443. */ port?: number };
   traces?: TraceConfig;
   contextTtlMs?: number;
   /** #334: hosts whose routes may carry an agent's GitHub App key: `api` (REST, org from /repos|/orgs) or `git` (org first). Tests point these at local servers. */
@@ -361,6 +367,11 @@ function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+/** Constant-time string comparison (hashes first so the lengths always match). */
+function sameSecret(a: string, b: string): boolean {
+  return timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 }
 
 /**
@@ -2969,6 +2980,32 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   server.on('connect', async (req: http.IncomingMessage, clientSocket: stream.Duplex, head: Buffer) => {
     try {
+      const cpTunnel = opts.controlTunnel;
+      const presented = presentedToken(req);
+      if (cpTunnel && cpTunnel.hosts.length > 0 && presented && sameSecret(presented, cpTunnel.serviceToken)) {
+        const [host = '', portStr = ''] = (req.url ?? '').split(':');
+        const dest = host.toLowerCase();
+        const allowedPort = cpTunnel.port ?? 443;
+        if (!cpTunnel.hosts.includes(dest) || Number(portStr || '443') !== allowedPort) {
+          console.warn(`[gatekeeper-egress] control-plane tunnel refused: ${dest || '(none)'}`);
+          clientSocket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+          clientSocket.destroy();
+          return;
+        }
+        const upstream = net.connect(allowedPort, dest, () => {
+          clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          if (head && head.length) upstream.write(head);
+          upstream.pipe(clientSocket);
+          clientSocket.pipe(upstream);
+        });
+        upstream.on('error', (err) => {
+          console.warn(`[gatekeeper-egress] control-plane tunnel to ${dest}: ${err.message}`);
+          if (clientSocket.writable) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+          else clientSocket.destroy();
+        });
+        clientSocket.on('error', () => upstream.destroy());
+        return;
+      }
       // Circuit breaker: refuse tunnels if the ledger is unreachable.
       if (opts.control.ledgerAvailable?.() === false) {
         clientSocket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');

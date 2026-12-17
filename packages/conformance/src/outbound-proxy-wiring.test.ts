@@ -10,9 +10,22 @@ describe('S20 control plane outbound proxy wiring', () => {
     const controlPlane = ecs.slice(ecs.indexOf('name         = "control-plane"'), ecs.indexOf('local.otel,\n  ])'));
     assert.ok(controlPlane.includes('local.control_plane_outbound_proxy_env'), 'ecs.tf must add the proxy env to the control-plane container');
   });
-  it('the local sets FACTORY_OUTBOUND_HTTPS_PROXY only for island placement with a non-empty input', () => {
+  it('the local is empty outside island placement', () => {
     const local = ecs.slice(ecs.indexOf('control_plane_outbound_proxy_env = '));
-    assert.match(local, /var\.existing_vpc_service_placement == "island" && var\.control_plane_outbound_https_proxy != ""/);
-    assert.match(local, /name = "FACTORY_OUTBOUND_HTTPS_PROXY"/);
+    assert.match(local, /var\.existing_vpc_service_placement != "island" \? \[\]/);
+  });
+  it('via-gatekeeper points the proxy at the gatekeeper-egress and authenticates with the service key', () => {
+    const local = ecs.slice(ecs.indexOf('control_plane_outbound_proxy_env = '));
+    assert.match(local, /var\.control_plane_outbound_via_gatekeeper \? \[/);
+    assert.match(local, /name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = local\.gatekeeper_egress_url/);
+    assert.match(local, /name = "FACTORY_OUTBOUND_HTTPS_PROXY_AUTH", value = "service-key"/);
+  });
+  it('otherwise the explicit proxy is used only when non-empty', () => {
+    const local = ecs.slice(ecs.indexOf('control_plane_outbound_proxy_env = '));
+    assert.match(local, /var\.control_plane_outbound_https_proxy != "" \? \[/);
+    assert.match(local, /name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = var\.control_plane_outbound_https_proxy/);
+  });
+  it('the gatekeeper-egress receives the tunnel host allowlist', () => {
+    assert.match(ecs, /name = "FACTORY_GATEKEEPER_CONTROL_TUNNEL_HOSTS", value = join\(",", var\.control_plane_tunnel_hosts\)/);
   });
 });

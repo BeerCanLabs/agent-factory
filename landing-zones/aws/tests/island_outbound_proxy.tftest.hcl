@@ -156,3 +156,67 @@ run "proxy_input_without_host_is_rejected" {
 
   expect_failures = [var.control_plane_outbound_https_proxy]
 }
+
+run "island_via_gatekeeper_sets_proxy_and_service_key_auth" {
+  command = plan
+
+  variables {
+    egress_mode                           = "nat"
+    existing_vpc_id                       = "vpc-0example"
+    existing_edge_subnet_ids              = ["subnet-0e1", "subnet-0e2"]
+    island_vpc_cidr                       = "10.99.0.0/16"
+    existing_vpc_service_placement        = "island"
+    island_egress                         = "own_nat"
+    control_plane_outbound_via_gatekeeper = true
+    control_plane_tunnel_hosts            = ["login.example.com"]
+  }
+
+  assert {
+    condition     = length(local.control_plane_outbound_proxy_env) == 2 && local.control_plane_outbound_proxy_env[0].name == "FACTORY_OUTBOUND_HTTPS_PROXY" && local.control_plane_outbound_proxy_env[0].value == local.gatekeeper_egress_url && local.control_plane_outbound_proxy_env[1].name == "FACTORY_OUTBOUND_HTTPS_PROXY_AUTH" && local.control_plane_outbound_proxy_env[1].value == "service-key"
+    error_message = "via the gatekeeper: the proxy is the gatekeeper-egress URL and the auth mode is service-key"
+  }
+}
+
+run "via_gatekeeper_needs_tunnel_hosts" {
+  command = plan
+
+  variables {
+    egress_mode                           = "nat"
+    existing_vpc_id                       = "vpc-0example"
+    existing_edge_subnet_ids              = ["subnet-0e1", "subnet-0e2"]
+    island_vpc_cidr                       = "10.99.0.0/16"
+    existing_vpc_service_placement        = "island"
+    island_egress                         = "own_nat"
+    control_plane_outbound_via_gatekeeper = true
+  }
+
+  expect_failures = [var.control_plane_outbound_via_gatekeeper]
+}
+
+run "via_gatekeeper_excludes_explicit_proxy" {
+  command = plan
+
+  variables {
+    egress_mode                           = "nat"
+    existing_vpc_id                       = "vpc-0example"
+    existing_edge_subnet_ids              = ["subnet-0e1", "subnet-0e2"]
+    island_vpc_cidr                       = "10.99.0.0/16"
+    existing_vpc_service_placement        = "island"
+    island_egress                         = "own_nat"
+    control_plane_outbound_via_gatekeeper = true
+    control_plane_tunnel_hosts            = ["login.example.com"]
+    control_plane_outbound_https_proxy    = "http://proxy.example.internal:8081"
+  }
+
+  expect_failures = [var.control_plane_outbound_via_gatekeeper]
+}
+
+run "tunnel_hosts_must_be_plain_hostnames" {
+  command = plan
+
+  variables {
+    control_plane_tunnel_hosts = ["https://login.example.com/path"]
+  }
+
+  expect_failures = [var.control_plane_tunnel_hosts]
+}

@@ -7,6 +7,8 @@ const loadUndici = (): typeof import('undici') => createRequire(import.meta.url)
 
 /** Opt-in outbound HTTPS proxy for the control plane's own third-party calls (fetch). Unset: today's direct behaviour. */
 export const OUTBOUND_PROXY_ENV = 'FACTORY_OUTBOUND_HTTPS_PROXY';
+/** `service-key`: send the control plane's gatekeeper-egress service key to the proxy as `Proxy-Authorization: Bearer`. Unset: no proxy credentials. */
+export const OUTBOUND_PROXY_AUTH_ENV = 'FACTORY_OUTBOUND_HTTPS_PROXY_AUTH';
 
 export class OutboundProxyConfigError extends Error {
   constructor(reason: string) {
@@ -37,7 +39,17 @@ export function proxyLabel(url: URL): string {
   return url.host;
 }
 
-export function createOutboundProxyDispatcher(proxy: URL): Dispatcher {
+/** The Proxy-Authorization value when FACTORY_OUTBOUND_HTTPS_PROXY_AUTH=service-key, else undefined. Throws on any other value or a missing key. */
+export function parseOutboundProxyToken(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const mode = env[OUTBOUND_PROXY_AUTH_ENV]?.trim();
+  if (!mode) return undefined;
+  if (mode !== 'service-key') throw new OutboundProxyConfigError(`${OUTBOUND_PROXY_AUTH_ENV} must be service-key or unset`);
+  const key = env.FACTORY_GATEKEEPER_EGRESS_TOKEN?.trim();
+  if (!key) throw new OutboundProxyConfigError(`${OUTBOUND_PROXY_AUTH_ENV}=service-key needs FACTORY_GATEKEEPER_EGRESS_TOKEN`);
+  return `Bearer ${key}`;
+}
+
+export function createOutboundProxyDispatcher(proxy: URL, token?: string): Dispatcher {
   const { Agent, Dispatcher: DispatcherBase, ProxyAgent } = loadUndici();
   /** Sends https: requests through the proxy and everything else (plain http to internal services) direct. */
   class HttpsViaProxyDispatcher extends DispatcherBase {
@@ -55,7 +67,7 @@ export function createOutboundProxyDispatcher(proxy: URL): Dispatcher {
       await Promise.all([this.direct.destroy(), this.proxied.destroy()]);
     }
   }
-  return new HttpsViaProxyDispatcher(new Agent(), new ProxyAgent({ uri: proxy.href }));
+  return new HttpsViaProxyDispatcher(new Agent(), new ProxyAgent(token ? { uri: proxy.href, token } : { uri: proxy.href }));
 }
 
 let installedFor: string | undefined;
@@ -68,7 +80,7 @@ export function installOutboundProxy(env: NodeJS.ProcessEnv = process.env, log: 
   const proxy = parseOutboundProxy(env);
   if (!proxy) return undefined;
   if (installedFor !== proxy.href) {
-    loadUndici().setGlobalDispatcher(createOutboundProxyDispatcher(proxy));
+    loadUndici().setGlobalDispatcher(createOutboundProxyDispatcher(proxy, parseOutboundProxyToken(env)));
     installedFor = proxy.href;
     log(`[control-plane] outbound HTTPS goes via proxy ${proxyLabel(proxy)}`);
   }
