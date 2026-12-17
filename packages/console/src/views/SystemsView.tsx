@@ -23,6 +23,7 @@ import {
   ADD_FROM_TEMPLATE_LABEL,
   CREDENTIAL_NOT_SHOWN_TEXT,
   SYSTEMS_EMPTY_TEXT,
+  emptyText,
   addErrorText,
   afterSave,
   canSaveAdd,
@@ -462,7 +463,7 @@ export const SystemsView: React.FC = () => {
               {systems.length === 0 && !loading && (
                 <tr>
                   <td colSpan={8}>
-                    {isAdmin ? <SystemsEmptyState onAdd={() => setIsAddOpen(true)} /> : <div className="py-8 text-center text-slate-500">{SYSTEMS_EMPTY_TEXT}</div>}
+                    {isAdmin ? <SystemsEmptyState onAdd={() => setIsAddOpen(true)} /> : <div className="py-8 text-center text-slate-500">{emptyText(isAdmin)}</div>}
                   </td>
                 </tr>
               )}

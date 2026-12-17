@@ -2,6 +2,7 @@
 import type { SystemTemplateView, SystemFromTemplateRequest } from '../api/types.js';
 
 export const SYSTEMS_EMPTY_TEXT = 'No systems yet. Add one from a template to give agents a place to work.';
+export const SYSTEMS_EMPTY_NON_ADMIN_TEXT = 'No systems yet. An administrator can add one from a template.';
 export const ADD_FROM_TEMPLATE_LABEL = 'Add from template';
 export const CREDENTIAL_NOT_SHOWN_TEXT = 'Write-only. Stored once and never shown again.';
 
@@ -37,4 +38,9 @@ export function afterSave(form: AddFromTemplateForm): AddFromTemplateForm {
 export function addErrorText(message: string, value: string): string {
   const text = message || 'Failed to add system';
   return value && text.includes(value) ? text.split(value).join('[hidden]') : text;
+}
+
+/** Empty-state wording: only admins get the Add button, so only they are told to add one. */
+export function emptyText(isAdmin: boolean): string {
+  return isAdmin ? SYSTEMS_EMPTY_TEXT : SYSTEMS_EMPTY_NON_ADMIN_TEXT;
 }

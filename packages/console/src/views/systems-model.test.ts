@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SystemTemplateView } from '../api/types.js';
-import { SYSTEMS_EMPTY_TEXT, addErrorText, afterSave, canSaveAdd, emptyAddForm, offeredTemplates, toAddRequest } from './systems-model.js';
+import { SYSTEMS_EMPTY_TEXT, emptyText, addErrorText, afterSave, canSaveAdd, emptyAddForm, offeredTemplates, toAddRequest } from './systems-model.js';
 
 const tpl = (id: string, name: string): SystemTemplateView => ({
   id, name, upstream: 'https://api.example.com', credentials: [{ name, header: 'authorization' }],
@@ -11,6 +11,11 @@ const tpl = (id: string, name: string): SystemTemplateView => ({
 describe('E4-S5 systems model', () => {
   it('empty text names the way forward', () => {
     assert.match(SYSTEMS_EMPTY_TEXT, /template/);
+  });
+  it('non-admins are not told to add a system', () => {
+    assert.equal(emptyText(true), SYSTEMS_EMPTY_TEXT);
+    assert.doesNotMatch(emptyText(false), /^No systems yet\. Add/);
+    assert.match(emptyText(false), /administrator/);
   });
   it('offers single-credential templates, not per-agent ones', () => {
     const got = offeredTemplates([tpl('notion', 'NOTION_API_KEY'), tpl('github', '{agent}_GITHUB_TOKEN')]);
