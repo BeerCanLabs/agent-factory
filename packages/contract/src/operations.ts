@@ -849,12 +849,30 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
   // People, grants, access
   {
     name: 'list_principals',
-    description: 'The people and services the factory knows, with their emails.',
+    description: 'The people and services the factory knows, with their emails. Retired people are hidden unless includeRetired is true; they carry retired, retiredBy and retiredAt.',
     privilege: 'grants.manage',
     mutating: false,
     method: 'GET',
     pathTemplate: '/api/v1/principals',
-    parameters: { type: 'object', properties: {} },
+    parameters: { type: 'object', properties: { includeRetired: { type: 'boolean' } } },
+  },
+  {
+    name: 'retire_principal',
+    description: 'Retire a person: revoke every grant, session and key and hide them from the people list. Refused for the last active admin.',
+    privilege: 'grants.manage',
+    mutating: true,
+    method: 'POST',
+    pathTemplate: '/api/v1/principals/:id/retire',
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+  },
+  {
+    name: 'restore_principal',
+    description: 'Restore a retired person. They come back with no roles; their old grants do not return.',
+    privilege: 'grants.manage',
+    mutating: true,
+    method: 'POST',
+    pathTemplate: '/api/v1/principals/:id/restore',
+    parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
   },
   {
     name: 'list_grants',

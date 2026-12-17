@@ -1765,6 +1765,10 @@ const KeysQuerySchema: JsonSchemaObject = jsonSchema.object({
   owner: jsonSchema.string({ description: 'Filter keys by owner principal ID' }),
 });
 
+const PrincipalsQuerySchema: JsonSchemaObject = jsonSchema.object({
+  includeRetired: jsonSchema.string({ description: 'Set to true to include retired people (default: hidden)', enum: ['true', 'false'] }),
+});
+
 const SchedulesQuerySchema: JsonSchemaObject = jsonSchema.object({
   agent: jsonSchema.string({ description: 'Filter schedules by agent ID' }),
   agentId: jsonSchema.string({ description: 'Filter schedules by agent ID (alias)' }),
@@ -2731,6 +2735,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     toolset: "access",
     mcpToolName: "list_principals",
     privilege: "grants.manage",
+    querySchema: PrincipalsQuerySchema,
     responseSchema: SuccessResponseSchema,
   },
   {
@@ -2760,6 +2765,36 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "get_principal",
     privilege: "grants.manage",
     responseSchema: PrincipalRecordResponseSchema,
+  },
+  {
+    operationId: "retire_principal",
+    method: "POST",
+    pattern: "/api/v1/principals/:id/retire",
+    summary: "Retire principal",
+    description: "Retire a person: revoke every grant, session and key, hide them from the default list; refuses the last active admin (#1196)",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "danger",
+    mcpToolName: "retire_principal",
+    privilege: "grants.manage",
+    noRequestBody: true,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 409],
+  },
+  {
+    operationId: "restore_principal",
+    method: "POST",
+    pattern: "/api/v1/principals/:id/restore",
+    summary: "Restore principal",
+    description: "Restore a retired person with no roles; earlier grants do not return (#1196)",
+    staff: "bouncer",
+    mcpExposure: "tool-confirm",
+    toolset: "danger",
+    mcpToolName: "restore_principal",
+    privilege: "grants.manage",
+    noRequestBody: true,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 409],
   },
   {
     operationId: "revoke_principal_access",

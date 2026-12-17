@@ -37,6 +37,8 @@ describe('§6.17 CL3 the person\'s roles decide what is offered', () => {
       'reinstate_agent',
       'grant_role',
       'revoke_grant',
+      'retire_principal',
+      'restore_principal',
       'connect_subscription',
       'reconnect_subscription',
       'rename_subscription',

@@ -1046,6 +1046,133 @@ describe('S3: Principals & Grants API, admin act-as, private skill assignment, a
     }
   });
 
+  it('#1196: retire revokes every grant, session and key, ledgers PRINCIPAL_RETIRED, hides the person, and refuses the last admin', async () => {
+    const savedKeys = state.keys;
+    const savedSessions = state.sessions;
+    state.keys = await ApiKeyStore.open();
+    state.sessions = new SessionStore();
+    try {
+      await principals.create({ id: 'user:leaver', displayName: 'Leaver', emails: ['leaver@example.com'], by: 'user:admin' } as never);
+      await grants.grant({ subject: 'user:leaver', scope: { kind: 'fleet' }, role: 'viewer', by: 'user:admin', granterIsAdmin: true });
+      await grants.grant({ subject: 'user:leaver', scope: { kind: 'agent', id: 'higgins' }, role: 'member', by: 'user:admin', granterIsAdmin: true });
+      groups.addMember('ops-team', 'user:leaver');
+      const apiKey = await state.keys.create({ owner: 'user:leaver', deviceFamily: 'laptop', roles: [], expiresAt: null, by: 'user:admin' } as never);
+      const cliKey = await state.keys.create({ owner: 'user:leaver', deviceFamily: 'cli', roles: [], expiresAt: null, by: 'user:leaver' } as never);
+      const sid = state.sessions.create('leaver@example.com', 'google');
+      const path = '/api/v1/principals/user:leaver/retire';
+
+      assert.equal((await call('POST', path, { token: TOKENS.bob })).status, 403, 'identity-admin only');
+      assert.equal((await call('POST', path)).status, 401);
+      assert.equal((await call('POST', '/api/v1/principals/user:nobody/retire', { token: TOKENS.admin })).status, 404);
+
+      const out = await call('POST', path, { token: TOKENS.admin });
+      assert.equal(out.status, 200, JSON.stringify(out.body));
+      assert.equal(out.body.principal.retiredBy, 'user:admin');
+      assert.ok(out.body.principal.retiredAt);
+      assert.equal(out.body.revoked.grants.length, 2);
+      assert.deepEqual(out.body.revoked.groups, ['ops-team']);
+      assert.equal(out.body.revoked.sessions, 1);
+      assert.equal(grants.list({ subject: 'user:leaver' } as never).filter((g: any) => !g.revokedAt && (g.state ?? 'active') === 'active').length, 0, 'every grant revoked');
+      assert.equal(groups.listUserGroups('user:leaver').length, 0);
+      assert.equal(state.sessions.get(sid), undefined, 'sessions end');
+      const keysNow = state.keys.list({ owner: 'user:leaver', includeRevoked: true });
+      assert.ok(keysNow.find((k) => k.id === cliKey.record.id)?.revokedAt, 'cli key revoked');
+      assert.ok(keysNow.find((k) => k.id === apiKey.record.id)?.revokedAt, 'API key revoked too (unlike revoke-access)');
+      const row = ledger.query().find((e) => e.action === 'PRINCIPAL_RETIRED' && e.subject === 'user:leaver');
+      assert.equal(row?.actor, 'user:admin');
+      assert.equal(ledger.query().filter((e) => e.action === 'GRANT_REVOKED' && e.subject === 'user:leaver').length, 2);
+      assert.ok(ledger.query().filter((e) => e.subject === 'user:leaver').length >= 3, 'the retired person stays named in the ledger');
+
+      const again = await call('POST', path, { token: TOKENS.admin });
+      assert.equal(again.status, 409);
+      assert.equal(again.body.error, 'already_retired');
+
+      // Hidden from the default list; includeRetired shows who and when.
+      const def = await call('GET', '/api/v1/principals', { token: TOKENS.admin });
+      assert.ok(!def.body.principals.some((p: any) => p.id === 'user:leaver'));
+      const all = await call('GET', '/api/v1/principals?includeRetired=true', { token: TOKENS.admin });
+      const listed = all.body.principals.find((p: any) => p.id === 'user:leaver');
+      assert.equal(listed.retiredBy, 'user:admin');
+      assert.ok(listed.retiredAt);
+
+      // A retired person cannot sign in, even when a domain grant would admit an unknown email.
+      await grants.grant({ subject: 'domain:example.com', scope: { kind: 'fleet' }, role: 'viewer', by: 'user:admin', granterIsAdmin: true });
+      try {
+        const signIn = await grants.materializeOnVerifiedSignIn({ idp: 'google', sub: 'leaver-sub', email: 'leaver@example.com', emailVerified: true } as never);
+        assert.equal(signIn.ok && signIn.admitted, false);
+        assert.equal(principals.get('user:leaver')!.idpBindings.length, 0);
+        assert.equal(principals.list({ includeRetired: true }).filter((p) => p.emails.includes('leaver@example.com')).length, 1, 'no new person materialized');
+      } finally {
+        const dg = grants.list({ subject: 'domain:example.com' } as never) as any[];
+        for (const g of dg) await grants.revoke(g.id, { by: 'user:admin' } as never);
+      }
+      const granting = await call('POST', '/api/v1/grants', { token: TOKENS.admin, body: { subject: 'user:leaver', role: 'viewer', scope: { kind: 'fleet' } } });
+      assert.equal(granting.status, 409, 'no grants to a retired person');
+      assert.equal(granting.body.error, 'principal_retired');
+
+      // MCP parity: a tool in the registry, confirm-gated, admin only.
+      const listAll = async (token: string) => {
+        const r = await call('POST', '/mcp/x/all', { token, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
+        return (r.body.result.tools as any[]).map((t) => t.name);
+      };
+      const adminTools = await listAll(TOKENS.admin);
+      assert.ok(adminTools.includes('retire_principal') && adminTools.includes('restore_principal'));
+      const opTools = await listAll(TOKENS.op);
+      assert.ok(!opTools.includes('retire_principal'));
+    } finally {
+      state.keys = savedKeys;
+      state.sessions = savedSessions;
+    }
+  });
+
+  it('#1196: the last active admin cannot be retired, by anyone, and a caller cannot retire themselves into no admin', async () => {
+    const before = grants.list({ subject: 'user:admin' } as never).length;
+    const byOther = await call('POST', '/api/v1/principals/user:admin/retire', { token: TOKENS.admin });
+    assert.equal(byOther.status, 409, JSON.stringify(byOther.body));
+    assert.equal(byOther.body.error, 'last_admin');
+    assert.match(byOther.body.message, /last active admin/);
+    assert.equal(principals.get('user:admin')!.retiredAt, undefined, 'still active');
+    assert.equal(grants.list({ subject: 'user:admin' } as never).length, before, 'no grant touched');
+
+    // With a second admin in place, an admin may retire themselves; then the remaining admin is the last.
+    await principals.create({ id: 'user:tmpadmin', displayName: 'Temp Admin', emails: ['tmpadmin@example.com'], by: 'user:admin' } as never);
+    await grants.grant({ subject: 'user:tmpadmin', scope: { kind: 'fleet' }, role: 'admin', by: 'user:admin', granterIsAdmin: true });
+    ACTORS['tok-1196-tmpadmin'] = { actor: 'user:tmpadmin' };
+    const self = await call('POST', '/api/v1/principals/user:tmpadmin/retire', { token: 'tok-1196-tmpadmin' });
+    assert.equal(self.status, 200, JSON.stringify(self.body));
+    const selfLast = await call('POST', '/api/v1/principals/user:admin/retire', { token: TOKENS.admin });
+    assert.equal(selfLast.status, 409);
+    assert.match(selfLast.body.message, /you are the last active admin/);
+    assert.ok(principals.get('user:tmpadmin')!.retiredAt);
+  });
+
+  it('#1196: restore brings the person back with no roles; email reuse by a new person succeeds and then restore is refused with a message', async () => {
+    const path = '/api/v1/principals/user:leaver/restore';
+    assert.equal((await call('POST', path, { token: TOKENS.bob })).status, 403);
+    assert.equal((await call('POST', '/api/v1/principals/user:alice/restore', { token: TOKENS.admin })).body.error, 'not_retired');
+
+    // Email reuse: a new person takes the retired person's email.
+    const reuse = await call('POST', '/api/v1/principals', { token: TOKENS.admin, body: { id: 'user:leaver2', displayName: 'Leaver Two', emails: ['leaver@example.com'] } });
+    assert.equal(reuse.status, 201, JSON.stringify(reuse.body));
+    const blocked = await call('POST', path, { token: TOKENS.admin });
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.body.error, 'duplicate_principal_email');
+    assert.match(blocked.body.message, /now belongs to user:leaver2/);
+    await principals.addEmail('user:leaver2', 'leaver2@example.com', 'user:admin');
+    await principals.removeEmail('user:leaver2', 'leaver@example.com', 'user:admin');
+
+    const out = await call('POST', path, { token: TOKENS.admin });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    assert.equal(out.body.principal.retiredAt, undefined);
+    assert.equal(out.body.principal.retiredBy, undefined);
+    const back = await call('GET', '/api/v1/principals', { token: TOKENS.admin });
+    assert.ok(back.body.principals.some((p: any) => p.id === 'user:leaver'));
+    assert.equal(grants.list({ subject: 'user:leaver' } as never).filter((g: any) => !g.revokedAt && (g.state ?? 'active') === 'active').length, 0, 'old grants do not return');
+    const row = ledger.query().find((e) => e.action === 'PRINCIPAL_RESTORED' && e.subject === 'user:leaver');
+    assert.equal(row?.actor, 'user:admin');
+    assert.equal(principals.findByEmail('leaver@example.com')?.id, 'user:leaver', 'email is theirs again');
+  });
+
   it('creates a principal with an explicit id and no email', async () => {
     const missing = await call('POST', '/api/v1/principals', {
       token: TOKENS.admin,

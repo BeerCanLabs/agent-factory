@@ -48,6 +48,7 @@ const AUTH_ROLE_SET: ReadonlySet<string> = new Set<string>(ROLES);
 
 const PRINCIPAL_ONE = /^\/api\/v1\/principals\/([^/]+)$/;
 const PRINCIPAL_REVOKE_ALL = /^\/api\/v1\/principals\/([^/]+)\/revoke-access$/;
+const PRINCIPAL_RETIRE = /^\/api\/v1\/principals\/([^/]+)\/(retire|restore)$/;
 const PRINCIPAL_EMAILS = /^\/api\/v1\/principals\/([^/]+)\/emails$/;
 const PRINCIPAL_EMAIL_ONE = /^\/api\/v1\/principals\/([^/]+)\/emails\/([^/]+)$/;
 const GRANT_ONE = /^\/api\/v1\/grants\/([^/]+)$/;
@@ -505,11 +506,11 @@ function assertGrantStoreReady(state: FactoryState): RouteOutcome | null {
   return null;
 }
 
-export function listPrincipals(state: FactoryState): RouteOutcome {
+export function listPrincipals(state: FactoryState, opts?: { includeRetired?: boolean }): RouteOutcome {
   const unready = assertPrincipalStoreReady(state);
   if (unready) return unready;
   try {
-    return { status: 200, body: { principals: state.principals!.list() } };
+    return { status: 200, body: { principals: state.principals!.list(opts) } };
   } catch (err) {
     if (err instanceof PrincipalStoreUnavailableError) {
       return { status: 503, body: { error: err.code, message: err.message } };
@@ -627,11 +628,115 @@ export async function revokeAllAccess(state: FactoryState, principal: Principal,
   if (body.confirm !== target.id) {
     return { status: 400, body: { error: 'confirmation_required', message: `send { "confirm": "${target.id}" } to revoke all access` } };
   }
+  const ended = await endPersonAccess(state, principal, target, { allKeys: false });
+  if ('status' in ended) return ended;
+  await ended.commit();
+  const by = { actor: principal.actor, ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}) };
+  state.ledger.append({ timestamp: new Date().toISOString(), agentId: 'control-plane', type: 'action', action: 'ACCESS_REVOKED_ALL', ...by, subject: target.id, after: ended.summary });
+  return { status: 200, body: { ok: true, principal: target.id, revoked: ended.summary } };
+}
+
+/**
+ * #1196: POST /api/v1/principals/:id/retire (grants.manage). Revokes every grant, group membership, session and key in
+ * one step, then marks the person retired (record and id stay, so earlier ledger rows still resolve). Refused 409
+ * last_admin when it would leave no active admin (including the caller retiring themselves). Ledgered PRINCIPAL_RETIRED.
+ */
+export async function retirePrincipal(state: FactoryState, principal: Principal, rawId: string): Promise<RouteOutcome> {
+  const unready = assertPrincipalStoreReady(state) ?? assertGrantStoreReady(state);
+  if (unready) return unready;
+  const target = state.principals!.get(rawId.trim().toLowerCase());
+  if (!target) return { status: 404, body: { error: 'not_found', message: `principal '${rawId}' not found` } };
+  if (target.retiredAt) {
+    return { status: 409, body: { error: 'already_retired', message: `principal '${target.id}' is already retired` } };
+  }
+  const ended = await endPersonAccess(state, principal, target, { allKeys: true });
+  if ('status' in ended) return ended;
+  await ended.commit();
+  try {
+    const after = await state.principals!.retire(target.id, principal.actor);
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: 'control-plane',
+      type: 'action',
+      action: 'PRINCIPAL_RETIRED',
+      actor: principal.actor,
+      ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}),
+      subject: after.id,
+      before: target,
+      after: { ...after, revoked: ended.summary },
+    });
+    return { status: 200, body: { principal: after, revoked: ended.summary } };
+  } catch (err) {
+    if (err instanceof PrincipalStoreUnavailableError) return { status: 503, body: { error: err.code, message: err.message } };
+    throw err;
+  }
+}
+
+/** #1196: POST /api/v1/principals/:id/restore (grants.manage). Back in the list with no roles; old grants do not return. Ledgered PRINCIPAL_RESTORED. */
+export async function restorePrincipal(state: FactoryState, principal: Principal, rawId: string): Promise<RouteOutcome> {
+  const unready = assertPrincipalStoreReady(state);
+  if (unready) return unready;
+  const target = state.principals!.get(rawId.trim().toLowerCase());
+  if (!target) return { status: 404, body: { error: 'not_found', message: `principal '${rawId}' not found` } };
+  if (!target.retiredAt) {
+    return { status: 409, body: { error: 'not_retired', message: `principal '${target.id}' is not retired` } };
+  }
+  try {
+    const after = await state.principals!.restore(target.id, principal.actor);
+    state.ledger.append({
+      timestamp: new Date().toISOString(),
+      agentId: 'control-plane',
+      type: 'action',
+      action: 'PRINCIPAL_RESTORED',
+      actor: principal.actor,
+      ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}),
+      subject: after.id,
+      before: target,
+      after,
+    });
+    return { status: 200, body: { principal: after } };
+  } catch (err) {
+    if (err instanceof DuplicatePrincipalEmailError) {
+      return {
+        status: 409,
+        body: {
+          error: err.code,
+          message: `cannot restore '${target.id}': ${err.email} now belongs to ${err.existingPrincipalId}`,
+          email: err.email,
+          existingPrincipalId: err.existingPrincipalId,
+        },
+      };
+    }
+    if (err instanceof PrincipalStoreUnavailableError) return { status: 503, body: { error: err.code, message: err.message } };
+    throw err;
+  }
+}
+
+type EndedAccess = { summary: { grants: string[]; groups: string[]; cliTokens: string[]; sessions: number; refreshFamilies: unknown }; commit: () => Promise<void> };
+
+/**
+ * Ends everything a person holds: grants (atomically, refused 409 last_admin before any write), group memberships, sessions,
+ * refresh families and keys. `allKeys` revokes every key (retire); otherwise only the CLI login tokens (#436 revoke-access).
+ * `commit` writes the per-grant ledger rows.
+ */
+async function endPersonAccess(
+  state: FactoryState,
+  principal: Principal,
+  target: { id: string; emails: string[] },
+  opts: { allKeys: boolean },
+): Promise<EndedAccess | RouteOutcome> {
   let grants: GrantRecord[];
   try {
     grants = await state.grants!.revokeAllForSubject(target.id, { by: principal.actor, ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}) });
   } catch (err) {
-    if (err instanceof GrantStoreError) return { status: err.status, body: { error: err.code, message: err.message } };
+    if (err instanceof GrantStoreError) {
+      const message = err.code === 'last_admin'
+        ? target.id === principal.actor
+          ? `refused: you are the last active admin, and no admin would remain. Grant admin to someone else first.`
+          : `refused: '${target.id}' is the last active admin. Grant admin to someone else first.`
+        : err.message;
+      return { status: err.status, body: { error: err.code, message } };
+    }
     if (err instanceof GrantStoreUnavailableError || err instanceof PrincipalStoreUnavailableError) return { status: 503, body: { error: err.code, message: err.message } };
     throw err;
   }
@@ -640,11 +745,11 @@ export async function revokeAllAccess(state: FactoryState, principal: Principal,
     state.groups!.removeMember(g.id, target.id);
     groups.push(g.id);
   }
-  // Long-lived fk_ API keys stay (powerless without grants; revoking one is a separate action). Sign-in-issued
+  // Without allKeys, long-lived fk_ API keys stay (powerless without grants; revoking one is a separate action). Sign-in-issued
   // credentials end: the CLI login token is a key minted by the sign-in flow (deviceFamily 'cli').
   const cliTokens: string[] = [];
   for (const k of state.keys?.list({ owner: target.id }) ?? []) {
-    if (k.revokedAt || k.deviceFamily !== 'cli') continue;
+    if (k.revokedAt || (!opts.allKeys && k.deviceFamily !== 'cli')) continue;
     await state.keys!.revoke(k.id, { by: principal.actor });
     cliTokens.push(k.id);
   }
@@ -656,17 +761,18 @@ export async function revokeAllAccess(state: FactoryState, principal: Principal,
   }
   const { endPrincipalRefresh } = await import('./account-sessions.js');
   const refreshFamilies = await endPrincipalRefresh(state, target.id, ended.sids);
-  const ts = new Date().toISOString();
-  const by = { actor: principal.actor, ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}) };
-  for (const g of grants) {
-    state.ledger.append({ timestamp: ts, agentId: g.scope.kind === 'agent' ? g.scope.id : 'control-plane', type: 'action', action: 'GRANT_REVOKED', ...by, subject: g.subject, scope: g.scope, before: g, after: null });
-    if (g.scope.kind === 'agent' && g.role === 'content-owner') {
-      await detachDisallowedPersonalModelsOnAgent(state, g.scope.id, principal.actor, 'principal access revoked (D15)');
-    }
-  }
   const summary = { grants: grants.map((g) => g.id), groups, cliTokens, sessions: ended.ended, refreshFamilies };
-  state.ledger.append({ timestamp: ts, agentId: 'control-plane', type: 'action', action: 'ACCESS_REVOKED_ALL', ...by, subject: target.id, after: summary });
-  return { status: 200, body: { ok: true, principal: target.id, revoked: summary } };
+  const commit = async (): Promise<void> => {
+    const ts = new Date().toISOString();
+    const by = { actor: principal.actor, ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}) };
+    for (const g of grants) {
+      state.ledger.append({ timestamp: ts, agentId: g.scope.kind === 'agent' ? g.scope.id : 'control-plane', type: 'action', action: 'GRANT_REVOKED', ...by, subject: g.subject, scope: g.scope, before: g, after: null });
+      if (g.scope.kind === 'agent' && g.role === 'content-owner') {
+        await detachDisallowedPersonalModelsOnAgent(state, g.scope.id, principal.actor, 'principal access revoked (D15)');
+      }
+    }
+  };
+  return { summary, commit };
 }
 
 /** #434: PATCH /api/v1/principals/:id { displayName } (grants.manage), ledgered PRINCIPAL_RENAMED. */
@@ -1386,7 +1492,8 @@ export async function handleGrantsRoutes(
 
   if (path === '/api/v1/principals' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'grants.manage'))) return true;
-    const out = listPrincipals(state);
+    const flag = new URL(req.url ?? '/', 'http://factory.local').searchParams.get('includeRetired');
+    const out = listPrincipals(state, { includeRetired: flag === 'true' || flag === '1' });
     json(res, out.status, out.body);
     return true;
   }
@@ -1403,6 +1510,15 @@ export async function handleGrantsRoutes(
     const principal = await requirePrivilege(req, res, state, 'grants.manage');
     if (!principal) return true;
     const out = await revokeAllAccess(state, principal, decodeURIComponent(revokeAllMatch[1]), await readJson(req));
+    json(res, out.status, out.body);
+    return true;
+  }
+  const retireMatch = path.match(PRINCIPAL_RETIRE);
+  if (retireMatch && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'grants.manage');
+    if (!principal) return true;
+    const id = decodeURIComponent(retireMatch[1]);
+    const out = retireMatch[2] === 'retire' ? await retirePrincipal(state, principal, id) : await restorePrincipal(state, principal, id);
     json(res, out.status, out.body);
     return true;
   }

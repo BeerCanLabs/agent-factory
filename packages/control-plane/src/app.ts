@@ -4022,7 +4022,7 @@ export async function dispatchControlPlaneHttp(state: FactoryState, req: http.In
 function sessionReloadNeeded(req: http.IncomingMessage, path: string): boolean {
   if (cookieValue(req, SESSION_COOKIE)) return true;
   if (path.startsWith('/api/v1/account/')) return true;
-  return req.method === 'POST' && /^\/api\/v1\/principals\/[^/]+\/revoke-access$/.test(path);
+  return req.method === 'POST' && /^\/api\/v1\/principals\/[^/]+\/(?:revoke-access|retire)$/.test(path);
 }
 
 /** RFC 9728: an unauthenticated `/api/v1/*` 401 points clients at the API protected-resource document. */
