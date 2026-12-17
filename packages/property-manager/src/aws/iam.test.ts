@@ -384,7 +384,7 @@ describe('agent role permissions boundary and the control plane\'s IAM and CodeB
 
   it('the control plane writes and passes only agent roles carrying the boundary, and starts only the factory builders', () => {
     const iam = tf('iam.tf');
-    const paas = resourceBlock(iam, 'resource "aws_iam_role_policy" "control_plane_paas"');
+    const paas = resourceBlock(iam, 'resource "aws_iam_policy" "control_plane_paas"');
     const sid = (name: string) => {
       const i = paas.indexOf(`Sid       = "${name}"`) >= 0 ? paas.indexOf(`Sid       = "${name}"`) : paas.indexOf(`Sid      = "${name}"`);
       assert.ok(i >= 0, name);
@@ -561,7 +561,7 @@ describe('readAgentTaskRole (KPF F6, #607)', () => {
     });
 
     const iam = readFileSync(fileURLToPath(new URL('../../../../landing-zones/aws/iam.tf', import.meta.url)), 'utf8');
-    const paasStart = iam.indexOf('resource "aws_iam_role_policy" "control_plane_paas"');
+    const paasStart = iam.indexOf('resource "aws_iam_policy" "control_plane_paas"');
     const paas = iam.slice(paasStart, iam.indexOf('\n}\n', paasStart) + 2);
     const at = paas.indexOf('Sid      = "ReadAgentRoles"');
     const stmt = paas.slice(at, paas.indexOf('\n      }', at));

@@ -218,7 +218,7 @@ describe('accountant IAM stays a read of the export prefix (#457, GAP-265)', () 
     assert.doesNotMatch(deny, /"s3:GetObject"/);
     assert.doesNotMatch(deny, /"s3:ListBucket"/);
     assert.doesNotMatch(deny, /"ce:GetCostAndUsage"/);
-    const paas = block(iam, 'resource "aws_iam_role_policy" "control_plane_paas"');
+    const paas = block(iam, 'resource "aws_iam_policy" "control_plane_paas"');
     assert.equal(paas.includes('data_exports'), false);
     assert.equal(paas.includes('bcm-data-exports'), false);
     assert.doesNotMatch(iam, HARDCODED_ACCOUNT);
