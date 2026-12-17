@@ -96,7 +96,6 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     const ok = await handoff('manager', { to: 'builder', summary: 'wants a new agent', pageContext: { page: '/agents' } });
     assert.equal(ok.status, 200);
     assert.equal(actions('HANDOFF').length, 1);
-    const before = state.runs.list({ agentId: 'builder' }).length;
     const turn = await call(port, '/api/v1/agents/manager/conversation', 'POST', ADMIN, { content: 'make it' });
     assert.equal(turn.status < 300, true, JSON.stringify(turn.body));
     // The turn lands on the builder's run (its mailbox), carrying the summary and page context; the manager gets nothing.
@@ -105,7 +104,6 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     assert.match(seen, /\/agents/);
     const managerSeen = JSON.stringify([state.runs.list({ agentId: 'manager' }), state.ledger.query({})]);
     assert.doesNotMatch(managerSeen, /make it/);
-    void before;
   });
 
   it('a hand-back returns the next turn to the manager', async () => {
