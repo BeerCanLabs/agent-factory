@@ -52,6 +52,7 @@ describe('island placement endpoints cover every AWS SDK client (X1208)', () => 
     assert.match(doc, /\| iam \| interface endpoint \|/);
     assert.doesNotMatch(doc, /no regional interface endpoint/);
     assert.doesNotMatch(doc, /iam via egress/);
+    assert.doesNotMatch(doc, /E4 must also decide/);
     assert.doesNotMatch(doc, /\| iam \| route through egress/);
   });
 });
