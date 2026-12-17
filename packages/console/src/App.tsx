@@ -19,6 +19,7 @@ import { SetupGuide } from './views/SetupGuide.js';
 import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
+import { ProfileView } from './views/ProfileView.js';
 import { PeopleView } from './views/PeopleView.js';
 import { KeysView } from './views/KeysView.js';
 import { SignInProvidersView } from './views/SignInProvidersView.js';
@@ -47,6 +48,7 @@ function initialLocation(): { screen: ScreenId; agentId?: string } {
       view === 'subscriptions' ||
       view === 'studio' ||
       view === 'keys' ||
+      view === 'profile' ||
       view === 'sign-in' ||
       view === 'legacy-credentials'
         ? view
@@ -282,6 +284,7 @@ const MainLayout: React.FC = () => {
 
           {currentScreen === 'people' && canManagePeople(whoami) && <PeopleView />}
           {currentScreen === 'keys' && <KeysView />}
+          {currentScreen === 'profile' && <ProfileView />}
           {currentScreen === 'sign-in' && hasRole('admin') && <SignInProvidersView />}
           {currentScreen === 'legacy-credentials' && holds(whoami, 'ledger.read') && <LegacyCredentialsView />}
           {currentScreen === 'models' && (

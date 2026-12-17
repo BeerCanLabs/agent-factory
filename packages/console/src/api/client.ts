@@ -50,6 +50,15 @@ const API_BASE = '/api/v1';
 export const PLATFORM_CREDENTIALS = '__platform__';
 
 /** A failed call: the HTTP status and the control plane's JSON body (reasons, agents, ...), when it sent one. */
+/** E6-S4: one of the signed-in person's own links, as `GET /me/identities` lists it. */
+export interface MyIdentity {
+  provider: IdentityProvider;
+  id: string;
+  name?: string;
+  built_in?: boolean;
+  linkedAt: string;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -791,6 +800,20 @@ export const factoryApi = {
   async getAgentRoles(agentId: string, held?: string[]): Promise<AgentRolesInfo> {
     const q = held ? `?held=${encodeURIComponent(held.join(','))}` : '';
     return request<AgentRolesInfo>(`/agents/${encodeURIComponent(agentId)}/roles${q}`);
+  },
+
+  // E6-S4: the signed-in person's own linked channels. `built_in` marks the web console chat link made at sign-in.
+  async listMyIdentities(): Promise<MyIdentity[]> {
+    const res = await request<{ identities: MyIdentity[] }>('/me/identities');
+    return res.identities ?? [];
+  },
+
+  async addMyIdentity(provider: IdentityProvider, id: string): Promise<unknown> {
+    return request<unknown>('/me/identities', { method: 'POST', body: JSON.stringify({ provider, id }) });
+  },
+
+  async unlinkMyIdentity(provider: IdentityProvider, id: string): Promise<{ ok: boolean }> {
+    return request<{ ok: boolean }>(`/me/identities/${encodeURIComponent(provider)}/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 
   async unlinkIdentity(provider: IdentityProvider, id: string): Promise<{ ok: boolean }> {
