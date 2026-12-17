@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { issue, parseArgs, liveUsed } from '../issue-setup-code.mjs';
 
-const base = { deployment: 'factory-prod', environment: 'prod', region: 'us-east-1' };
+const base = { deployment: 'factory-prod', environment: 'prod', region: 'us-east-1', install: 'terraform' };
 const stub = (digest) => { const s = { writes: [], digest, readDigest: () => s.digest, write: (m) => s.writes.push(m) }; return s; };
 
 test('no existing code: a code and digest are stored and the code is returned once', async () => {
@@ -50,4 +50,27 @@ test('output file block holds no account id, hostname or ARN', () => {
   const block = out.slice(out.indexOf('output "setup_code_command"'));
   assert.ok(block.length > 20);
   assert.doesNotMatch(block, /\b\d{12}\b|arn:aws|https?:\/\/|[a-z0-9-]+\.(com|net|org|io)\b/);
+});
+
+test('--install is required, so a compose operator cannot silently record terraform', async () => {
+  const { install, ...noInstall } = base;
+  await assert.rejects(issue(noInstall, { store: stub(undefined) }), /--install .*required/);
+});
+
+test('the digest carries install terraform and compose with --install compose', async () => {
+  const { digestRecord } = await import('../../packages/installer/src/setup-code.mjs');
+  const a = stub(undefined);
+  await issue(base, { store: a });
+  assert.equal(a.writes[0].install, 'terraform');
+  assert.equal(JSON.parse(digestRecord(a.writes[0])).install, 'terraform');
+  const b = stub(undefined);
+  await issue({ ...base, install: 'compose' }, { store: b });
+  assert.equal(JSON.parse(digestRecord(b.writes[0])).install, 'compose');
+  await assert.rejects(issue({ ...base, install: 'x' }, { store: stub(undefined) }), /--install/);
+  assert.equal(parseArgs(['--install', 'compose']).install, 'compose');
+});
+
+test('a missing --install tells a legacy Terraform operator to apply first (R3-F2)', async () => {
+  const { install, ...noInstall } = base;
+  await assert.rejects(issue(noInstall, { store: stub(undefined) }), /terraform apply first/);
 });

@@ -12,7 +12,11 @@ import { readSecretCached } from './app-setup-providers.js';
 export const SETUP_CODE_DIGEST_SECRET = 'SETUP_CODE_DIGEST';
 export const SETUP_DIGEST_TTL_MS = 30_000;
 
-export type SetupDigest = { sha256: string; expiresAt: string; issueId: string; issuedAt?: string; source: 'secret' | 'env' };
+export type SetupDigest = { sha256: string; expiresAt: string; issueId: string; issuedAt?: string; install?: SetupInstall; source: 'secret' | 'env' };
+
+/** How the deployment was made, which decides the reissue command the messages name. Absent means unknown (see SETUP_REISSUE_UNKNOWN); the installer writes 'installer'. */
+export type SetupInstall = 'installer' | 'terraform' | 'compose';
+const INSTALLS: readonly string[] = ['installer', 'terraform', 'compose'];
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 const ISSUE_ID = /^[A-Za-z0-9-]{8,64}$/;
@@ -39,7 +43,8 @@ export function parseSetupDigest(raw: string | undefined): SetupDigest | undefin
   const issueId = typeof v.issueId === 'string' ? v.issueId : '';
   if (!SHA256_HEX.test(sha256) || Number.isNaN(Date.parse(expiresAt)) || !ISSUE_ID.test(issueId)) return undefined;
   const issuedAt = typeof v.issuedAt === 'string' && !Number.isNaN(Date.parse(v.issuedAt)) ? new Date(v.issuedAt).toISOString() : undefined;
-  return { sha256, expiresAt: new Date(expiresAt).toISOString(), issueId, ...(issuedAt ? { issuedAt } : {}), source: 'secret' };
+  const install = typeof v.install === 'string' && INSTALLS.includes(v.install) ? (v.install as SetupInstall) : undefined;
+  return { sha256, expiresAt: new Date(expiresAt).toISOString(), issueId, ...(issuedAt ? { issuedAt } : {}), ...(install ? { install } : {}), source: 'secret' };
 }
 
 /** The current code's digest record: the SETUP_CODE_DIGEST secret (cached at most 30 s), else the #865 env digest. */
@@ -105,3 +110,15 @@ export function resumeStep(doc: { pending?: unknown }): 'provider' | 'test' {
 }
 
 export const SETUP_REISSUE_COMMAND = 'factory setup reissue --deployment <id>';
+export const SETUP_REISSUE_TERRAFORM = 'terraform output -raw setup_code_command, then run it with --reissue (run terraform apply first if that output has no --install)';
+export const SETUP_REISSUE_COMPOSE = 'node scripts/issue-setup-code.mjs --reissue --install compose --deployment <id> --environment <env> --region <region>';
+/** A digest written before the install field existed (or no digest at all): the install is unknown, so name both ways. */
+export const SETUP_REISSUE_UNKNOWN = 'factory setup reissue --deployment <id> (installer installs), or run the setup_code_command output with --reissue (Terraform or compose installs)';
+
+/** E3-S4: the command that issues a new code, for how this deployment was made (both ways named when the record does not say). */
+export function reissueCommandFor(install?: SetupInstall): string {
+  if (install === 'terraform') return SETUP_REISSUE_TERRAFORM;
+  if (install === 'compose') return SETUP_REISSUE_COMPOSE;
+  if (install === 'installer') return SETUP_REISSUE_COMMAND;
+  return SETUP_REISSUE_UNKNOWN;
+}
