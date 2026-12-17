@@ -840,7 +840,8 @@ resource "aws_vpc_endpoint" "dynamodb" {
 
 resource "aws_service_discovery_private_dns_namespace" "factory" {
   name = local.ns
-  # Island placement (S14): the zone lives in the island VPC, where the services and agents run, so no association is needed.
+  # Island placement (S14): the zone lives in the island VPC, where the services and agents run; the edge VPC is associated with it
+  # (aws_route53_zone_association.edge) so edge-side callers resolve the factory's private names too.
   # Otherwise it lives in the edge VPC (the factory VPC in default mode, the existing VPC under placement existing).
   vpc = var.existing_vpc_id != null && var.existing_vpc_service_placement == "island" ? aws_vpc.island[0].id : local.edge_vpc_id
 }
