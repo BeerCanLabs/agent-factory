@@ -468,6 +468,17 @@ The control plane no longer receives `FACTORY_ADMIN_EMAILS`. That changes the co
 
 - `bootstrap_token_sha256`: lowercase hex SHA-256 of a one-time token, or empty (default). `bootstrap_token_expires_at`: the UTC expiry (`2026-01-01T00:00:00Z`), set exactly when the digest is set. They reach the control plane as `FACTORY_BOOTSTRAP_TOKEN_SHA256` and `FACTORY_BOOTSTRAP_TOKEN_EXPIRES_AT`; only the digest is ever configured, never the token. The installer sets them (`packages/installer/README.md`, "First admin"). With the digest empty, `POST /api/v1/setup/bootstrap` answers 404. Once an admin exists the route answers `409 bootstrap_closed`, so leaving the digest in place after use is harmless, and the installer removes it on the next apply.
 
+## First-run setup code (Terraform-only install)
+
+Without the installer, nothing issues the code that proves you own a new factory. After the apply, print the command and run it from a checkout of this repository with your own AWS credentials (the factory's tasks can neither read nor write the code):
+
+```
+terraform output setup_code_command
+# node scripts/issue-setup-code.mjs --deployment factory-prod --environment prod --region us-east-1 --api-host api.example.com
+```
+
+The script writes `factory/<environment>/SETUP_CODE_DIGEST` and `SETUP_CODE` and prints the code once (valid 24 hours by default; `--ttl-hours 1-168`). It never prints the code again; only its digest persists beside it. If the code was already used, or one already exists, it refuses and names `--reissue`; add that flag to replace the code (the old one stops working at once). `--profile <name>` selects an AWS CLI profile. Design: `docs/design/first-run-setup.md`.
+
 ## Images and the private registry
 
 Every task image comes from a variable (`control_plane_image`, `gatekeeper_egress_image`, `gatekeeper_ingress_image`, `console_image`, `shared_runtime_image`, `otel_collector_image`) and must be in this account's private ECR: the service and agent subnets have no route to `public.ecr.aws` (no NAT or internet gateway is added for them; the edge subnets' internet gateway serves only the load balancer and the egress point). Pulls use the `ecr.api` and `ecr.dkr` interface endpoints (private DNS, reachable from the whole VPC on 443) and the S3 gateway endpoints on the service and agent route tables. This module owns the private repositories (`factory-control-plane`, `-gatekeeper-ingress`, `-gatekeeper-egress`, `-garrison`, `-agent-runtime`, `-console`, `-otel-collector`). The installer copies a release's public images into them by digest before the apply (`packages/installer/README.md`, "Images: private ECR only"); a team that applies this module by hand copies them itself and passes the private URIs. `otel_collector_image` still defaults to the public AWS image for that case; set it to your private copy on a deployment without internet egress. A repository an older deployment made by hand (for example `factory-console`) needs `terraform import 'aws_ecr_repository.repo["console"]' factory-console` once; the installer does it for you.
