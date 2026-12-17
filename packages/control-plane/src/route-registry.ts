@@ -1444,7 +1444,7 @@ const GroupMappingSetResponseSchema: JsonSchemaObject = jsonSchema.object({
 const GroupMappingSetBodySchema: JsonSchemaObject = jsonSchema.object({
   mappings: jsonSchema.array(jsonSchema.object({
     group: jsonSchema.string({ description: 'Group name as the provider sends it in the groups claim' }),
-    role: jsonSchema.string({ enum: ['admin', 'operator', 'approver', 'viewer'], description: 'Role members receive at their next sign-in' }),
+    role: jsonSchema.string({ enum: ['admin', 'operator', 'viewer'], description: 'Role members receive at their next sign-in' }),
   }, { required: ['group', 'role'] }), { description: 'The full list of mappings for this provider; replaces what was there' }),
 }, { required: ['mappings'] });
 
@@ -4214,6 +4214,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: ModelProbeBodySchema,
     responseSchema: ModelProbeResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "get_first_run_steps",
+    method: "GET",
+    pattern: "/api/v1/first-run/steps",
+    summary: "Which first-run steps are done",
+    description: "Read-only. Returns each first-run step as done or not (model, assistant, people, sign_in, budget, agent, skill) and the next step to do. Booleans and step names only.",
+    staff: "executive",
+    mcpExposure: "tool",
+    toolset: "agents",
+    mcpToolName: "get_first_run_steps",
+    privilege: "policy.budget.read",
+    responseSchema: SuccessResponseSchema,
   },
   {
     operationId: "admit_factory_manager",

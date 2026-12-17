@@ -215,7 +215,7 @@ export interface AuthUser {
   /** The principal actor the factory knows this person by, e.g. `user:alice@example.com`. */
   actor?: string;
   name: string;
-  roles: Array<'viewer' | 'operator' | 'approver' | 'admin'>;
+  roles: Array<'viewer' | 'operator' | 'admin'>;
   provider: string;
 }
 
@@ -527,7 +527,7 @@ export interface SystemSummary {
 export const IDENTITY_PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli', 'github', 'buzz'] as const;
 export type IdentityProvider = (typeof IDENTITY_PROVIDERS)[number];
 
-export type FactoryRole = 'admin' | 'operator' | 'approver' | 'viewer' | 'ingest';
+export type FactoryRole = 'admin' | 'operator' | 'viewer' | 'ingest';
 
 export interface IdentityLink {
   provider: IdentityProvider;
