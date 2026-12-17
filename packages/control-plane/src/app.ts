@@ -4129,7 +4129,8 @@ async function refuseHouseStaffRunRoute(state: FactoryState, req: http.IncomingM
   if (!req.headers.authorization?.startsWith('Bearer ') || !state.runTokens) return false;
   const route = matchRoute(req.method ?? 'GET', path);
   if (!route || route.exception !== 'run-token') return false;
-  const claims = await state.runTokens.verify(bearerOf(req));
+  const verdict = await verifyRun({ tokens: state.runTokens, token: bearerOf(req), runOf: (id) => state.runs.get(id), ended: () => false });
+  const claims = verdict.kind === 'ok' ? verdict.claims : undefined;
   if (!claims || !isHouseStaff(claims.agentId) || houseStaffMayCallRunOperation(claims.agentId, route.operationId)) return false;
   const houseId = claims.agentId.toLowerCase();
   state.ledger.append({
