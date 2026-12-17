@@ -201,6 +201,13 @@ export type RefreshFamily = {
   generation: number;
 };
 
+export type ReadinessRead = {
+  ready: boolean;
+  rows: Array<{ id: string; label: string; status: 'green' | 'amber' | 'red'; detail: string; fix: string }>;
+  unmet: Array<{ id: string; label: string; status: 'green' | 'amber' | 'red'; detail: string; fix: string }>;
+  notDelivered: Array<{ id: string; label: string; status: 'not delivered'; waitsFor: string }>;
+};
+
 export const factoryApi = {
   // S9: people, grants and keys.
   listPrincipals: () => request<{ principals: PrincipalView[] }>('/principals'),
@@ -359,7 +366,7 @@ export const factoryApi = {
     });
   },
 
-  // E5-S10: one action admits the Factory Manager with its default budget (idempotent). 409 model_route_not_ready names the cause.
+  // E5-S10: one action admits the Factory Manager, which carries no budget (idempotent). 409 model_route_not_ready names the cause.
   async admitFactoryManager(): Promise<{ agentId: string; admitted: boolean; alreadyAdmitted: boolean; state: string; budgetUsd: Record<string, number> }> {
     return request(ADMIT_ROUTE, { method: 'POST' });
   },
@@ -457,6 +464,11 @@ export const factoryApi = {
     return request<{ ok: boolean; retired: string; affectedAgents: string[] }>(`/models/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     });
+  },
+
+  // E5-S6: readiness rows in fix order (E5-S4 route). Stored state only.
+  async getReadiness(): Promise<ReadinessRead> {
+    return request<ReadinessRead>('/readiness');
   },
 
   // E5-S8: the last recorded probe of a model (the default when none is named). Reads the stored record; no live call.

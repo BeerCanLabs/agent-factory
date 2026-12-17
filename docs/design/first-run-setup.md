@@ -174,6 +174,18 @@ Someone with cloud access can always get back in, without the factory's own sign
 
 With no installer there is no `factory setup` command. The AWS landing zone prints one: the `setup_code_command` output gives `node scripts/issue-setup-code.mjs --deployment factory-prod --environment prod --region us-east-1 --api-host api.example.com`. The script reuses the installer's code helpers (`packages/installer/src/setup-code.mjs`), writes the digest and the code, and prints the code once. If the factory reports the code claimed or setup locked, or a code already exists, it refuses and names `--reissue`; with `--reissue` it replaces the code, exactly like `factory setup reissue`. GCP and Azure outputs are out of scope here.
 
+#### Where the code lives, and when it expires (E3-S4)
+
+The digest record optionally carries `install` (`installer`, `terraform` or `compose`; absent means unknown; the installer always writes `installer`, so absent only appears on records written before this field, and Terraform-only installs that predate `--install terraform`, get a message naming both the installer command and the `setup_code_command` output until the code is reissued). The "already used", "expired" and "unfinished" messages, and `reissueCommand` on `GET /api/v1/setup/state`, name the command for that install: `factory setup reissue --deployment <id>` (installer), the `setup_code_command` output run with `--reissue` (Terraform-only AWS), or `node scripts/issue-setup-code.mjs --reissue --install compose --deployment <id> --environment <env> --region <region>` (compose; the script's secret store is AWS only). `--install terraform|compose` is required so the digest records it (a Terraform-only operator whose stored `setup_code_command` output lacks it runs `terraform apply` first to refresh the output); the `setup_code_command` output passes `--install terraform`. `reissueCommand` is returned in every state, so the setup page shows the right command in the code-entry section too.
+
+| Install | Code (`SETUP_CODE`, owner credentials only) | Digest record (`SETUP_CODE_DIGEST`, read by the control plane) |
+|---|---|---|
+| AWS, installer or Terraform-only | Secrets Manager secret `factory/<environment>/SETUP_CODE` in the deployment's account (for example 123456789012) | Secrets Manager secret `factory/<environment>/SETUP_CODE_DIGEST` beside it |
+| GCP, installer | Secret Manager secret `factory-<environment>-SETUP_CODE` in the deployment's project | Secret Manager secret `factory-<environment>-SETUP_CODE_DIGEST` |
+| Compose | Printed once by `scripts/issue-setup-code.mjs`, which also writes it to AWS Secrets Manager as `factory/<environment>/SETUP_CODE` (the script's store is AWS only) | `factory/<environment>/SETUP_CODE_DIGEST` in AWS Secrets Manager, read by the compose control plane through its secret provider |
+
+Every code expires 24 hours after it is issued by default (`identity.setup_code_ttl_hours`, 1 to 168), works once, and is replaced by a reissue.
+
 ## Installed heads, not hardcoded links
 
 The console header shows a head (Garrison, Overworld, later Web Chat or Connect) only when that head is installed on

@@ -17,6 +17,7 @@ import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
 import { WelcomeTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
 import { noAccessMessage, screenForReopenedTour, welcomeVisible } from './views/tour-model.js';
+import { ReadinessView } from './views/ReadinessView.js';
 import { SetupGuide } from './views/SetupGuide.js';
 import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
@@ -42,6 +43,7 @@ function initialLocation(): { screen: ScreenId; agentId?: string } {
   const view = q.get('view');
   return {
     screen:
+      view === 'readiness' ||
       view === 'credentials' ||
       view === 'identities' ||
       view === 'skills' ||
@@ -104,6 +106,7 @@ const MainLayout: React.FC = () => {
   const { hasRole, whoami } = useAuth();
   const [initial] = useState(initialLocation);
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(initial.screen);
+  const [readinessReopened, setReadinessReopened] = useState(false);
   const [allAgents, setAgents] = useState<AgentRecord[]>([]);
   // E5-S8: the first admin on a fresh install lands on the setup guide, once the fleet has loaded and is empty.
   const [fleetLoaded, setFleetLoaded] = useState(false);
@@ -223,7 +226,10 @@ const MainLayout: React.FC = () => {
       <div className="flex flex-1 overflow-hidden">
         <Sidebar
           currentScreen={currentScreen}
-          onSelectScreen={setCurrentScreen}
+          onSelectScreen={(id) => {
+            setReadinessReopened(id === 'readiness');
+            setCurrentScreen(id);
+          }}
           pendingApprovalsCount={approvals.length}
           activeAgentsCount={activeAgentsCount}
           outstandingCredentialsCount={Object.values(outstanding).reduce((n, c) => n + c, 0)}
@@ -248,6 +254,8 @@ const MainLayout: React.FC = () => {
               />
             </div>
           )}
+          {currentScreen === 'readiness' && <ReadinessView reopened={readinessReopened} onOpenGuide={() => setCurrentScreen('guide')} />}
+
           {currentScreen === 'guide' && (
             <SetupGuide
               onModelsChanged={loadData}

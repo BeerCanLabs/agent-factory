@@ -64,6 +64,7 @@ const JS = `
     kindChanged();
     step(2);
   }
+  function fillCmds(c) { if (c) for (const id of ['usedCmd', 'claimedCmd', 'lostCmd']) $(id).textContent = c; }
   async function load() {
     // The console serves this page when the factory did not answer; if it is in fact set up, go to sign-in (once a minute
     // at most, so a console that still cannot see the state never loops).
@@ -74,9 +75,11 @@ const JS = `
       // On the setup page itself, show the used state at once; elsewhere send the visitor to sign-in (at most once a minute).
       const last = location.pathname === '/setup' ? Infinity : Number(sessionStorage.getItem('setup-locked-redirect') || 0);
       if (last !== Infinity && Date.now() - last > 60000) { sessionStorage.setItem('setup-locked-redirect', String(Date.now())); location.replace('/'); return; }
+      fillCmds(st.body.reissueCommand);
       show('code', false); show('provider', false); show('test', false); show('used', true);
       return;
     }
+    fillCmds(st.body.reissueCommand);
     const s = await api('GET', '/api/v1/setup/session');
     if (s.status === 200) return render(s.body);
     // Claimed in another session and not finished: no access from here, only the way to a new code.
@@ -137,15 +140,15 @@ export function setupPageHtml(nonce: string): string {
 <section id="code" class="hide"><h2>Prove you own this factory</h2>
 <p>The installer stored a one-time setup code in this factory's cloud secret store. Read it with the cloud credentials you installed with:</p>
 <p class="mono"><code>factory setup code --deployment &lt;id&gt;</code></p>
-<p class="muted">Lost or expired? <code>factory setup reissue --deployment &lt;id&gt;</code> issues a new one (24 hours by default).</p>
+<p class="muted">Lost or expired? <code id="lostCmd">factory setup reissue --deployment &lt;id&gt;</code> issues a new one (24 hours by default).</p>
 <form id="codeForm" autocomplete="off"><label for="codeInput">Setup code</label>
 <input id="codeInput" name="code" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autocapitalize="characters" spellcheck="false" required maxlength="64">
 <button id="codeBtn" type="submit">Continue</button> <span id="codeMsg"></span></form></section>
 <section id="claimed" class="hide"><h2>This setup was started in another session</h2>
 <p>Its code was already claimed and setup is not finished. Continue in the browser that started it, or replace it with a new code:</p>
-<p class="mono"><code>factory setup reissue --deployment &lt;id&gt;</code></p></section>
+<p class="mono"><code id="claimedCmd">factory setup reissue --deployment &lt;id&gt;</code></p></section>
 <section id="used" class="hide"><h2>Already set up</h2>
-<p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code>factory setup reissue --deployment &lt;id&gt;</code>.</p></section>
+<p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code id="usedCmd">factory setup reissue --deployment &lt;id&gt;</code>.</p></section>
 <section id="provider" class="hide"><h2>Choose how people sign in</h2>
 <form id="providerForm" autocomplete="off"><label for="kind">Provider</label>
 <select id="kind"><option value="google">Google</option><option value="entra">Microsoft Entra ID</option><option value="cloudflare">Cloudflare Access</option><option value="oidc">Other OpenID Connect</option></select>

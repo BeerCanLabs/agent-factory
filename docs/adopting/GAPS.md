@@ -233,7 +233,7 @@ Each gap states what the adopter wants, why it fails today (with a repo citation
 
 **Wanted:** agents that use Outlook mail and calendar, OneDrive/SharePoint, Teams, and Excel — including mailboxes obtained through [Microsoft’s nonprofit grant](https://www.microsoft.com/en-us/nonprofits/offers-for-nonprofits).
 
-**Why it fails today:** `systems_import` in `landing-zones/aws/variables.tf` seeds Google mail/calendar/drive, not Graph. `INSTRUCTION_CATALOG` (`packages/keymaster/src/catalog.ts`) has no Microsoft entry. There is no Microsoft app-setup provider (`packages/control-plane/src/app-setup-providers.ts` registers GitHub and Discord). The schema *allows* an `oauth-user` system aimed at `login.microsoftonline.com` (`packages/contract/src/system.test.ts`), and generic OIDC can sign *people* into the dashboard (`idp-config.ts`), but agents still have no Graph route.
+**Why it fails today:** `systems_import` in `landing-zones/aws/variables.tf` is empty by default (it can import Google mail/calendar/drive routes, but has no Graph route). `INSTRUCTION_CATALOG` (`packages/keymaster/src/catalog.ts`) has no Microsoft entry. There is no Microsoft app-setup provider (`packages/control-plane/src/app-setup-providers.ts` registers GitHub and Discord). The schema *allows* an `oauth-user` system aimed at `login.microsoftonline.com` (`packages/contract/src/system.test.ts`), and generic OIDC can sign *people* into the dashboard (`idp-config.ts`), but agents still have no Graph route.
 
 **Suggested fix:** add official system definitions (Outlook, Calendar, OneDrive, optionally Teams and Excel) with a Keymaster catalog entry and a once-per-factory Entra app, mirroring the Google OAuth client pattern (`shared/<id>/oauth-client`, `packages/keymaster/src/connections.ts`). Ship held writes on send/delete. Until then, only accept Google-workspace pilots, or have the factory team do a one-off Graph system (still undocumented for the adopter).
 
@@ -265,7 +265,7 @@ Each gap states what the adopter wants, why it fails today (with a repo citation
 
 **Wanted:** the office already uses Slack; they want the agent there, and they want to approve work there.
 
-**Why it fails today:** `SPEC.md` says Slack RTM / socket transfer remain deferred. Ingress is Discord + HTTP only. `docs/APPROVAL_ADAPTERS.md` marks Slack “Not built.” The catalog has unapproved static-token instructions (`packages/keymaster/src/catalog.ts`, id `slack`) but `systems_import` does not seed a Slack HTTP system, so even “post with a bot token” needs a custom system proposal.
+**Why it fails today:** `SPEC.md` says Slack RTM / socket transfer remain deferred. Ingress is Discord + HTTP only. `docs/APPROVAL_ADAPTERS.md` marks Slack “Not built.” The catalog has unapproved static-token instructions (`packages/keymaster/src/catalog.ts`, id `slack`) but `systems_import` has no Slack HTTP system, so even “post with a bot token” needs a custom system proposal.
 
 **Suggested fix:** seed a Slack HTTP system and catalog-approve the token instructions for egress; treat Slack ingress and Slack approvals as a larger gatekeeper-ingress project. Do not advertise Slack as supported until ingress exists.
 
@@ -275,7 +275,7 @@ Each gap states what the adopter wants, why it fails today (with a repo citation
 
 **Wanted:** a SIP chapter’s bed, child, and delivery roster lives in a spreadsheet; the church volunteer list often does too. An agent should read and update rows, with holds on writes.
 
-**Why it fails today:** `google-drive` and `google-drive-upload` are seeded; a Sheets API system is not (`landing-zones/aws/variables.tf` `systems_import`). There is no Excel / Graph spreadsheet system (see GAP-P4). Drive can store a file; it is not a cell-level API.
+**Why it fails today:** `google-drive` and `google-drive-upload` can be imported via `systems_import` (empty by default); a Sheets API system cannot (`landing-zones/aws/variables.tf` `systems_import`). There is no Excel / Graph spreadsheet system (see GAP-P4). Drive can store a file; it is not a cell-level API.
 
 **Suggested fix:** approve a `google-sheets` HTTP system with `connection: "google"` and upstream `https://sheets.googleapis.com`, plus catalog notes and a default hold on write methods. This is a small, high-leverage addition relative to a new vendor integration.
 

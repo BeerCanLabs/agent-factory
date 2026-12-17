@@ -554,7 +554,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     for (const cred of CREDENTIALS) {
       const st = await call(port, 'GET', '/api/v1/setup/state', cred);
       assert.equal(st.status, 200, `setup state as ${cred}`);
-      assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'state'], 'the state says only the phase');
+      assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'reissueCommand', 'state'], 'the state says only the phase and the public reissue command text');
       assert.equal((await call(port, 'POST', '/api/v1/setup/claim', cred, 'code=x', { 'content-type': 'application/x-www-form-urlencoded' })).status, 415, `claim as a form, as ${cred}`);
       assert.equal((await call(port, 'GET', '/api/v1/setup/session', cred)).status, 401, `setup session as ${cred}`);
       assert.equal((await call(port, 'PUT', '/api/v1/setup/session/provider', cred, { kind: 'google' })).status, 401, `set the setup provider as ${cred}`);
