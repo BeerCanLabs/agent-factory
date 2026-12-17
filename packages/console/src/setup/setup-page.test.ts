@@ -12,3 +12,18 @@ describe('setup page failed-test text', () => {
     assert.ok(!html.includes('s.lastTest.host'));
   });
 });
+
+describe('setup page unfinished and used states (E3-S2)', () => {
+  const html = setupPageHtml('nonce');
+  it('resumes at the step the session left', () => {
+    assert.match(html, /step\(s\.step === 'provider' \? 2 : 3\)/);
+  });
+  it('offers a new code with the command to another session', () => {
+    assert.match(html, /id="claimed"[\s\S]*factory setup reissue --deployment/);
+    assert.match(html, /st\.body\.unfinished === true\) return step\(0\)/);
+  });
+  it('shows the already-used state when finished', () => {
+    assert.match(html, /id="used"[\s\S]*Already set up/);
+    assert.match(html, /show\('used', true\)/);
+  });
+});
