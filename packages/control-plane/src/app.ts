@@ -135,6 +135,7 @@ import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
+import { handleConversationHandoff, routeToHolder } from './conversation-handoff.js';
 import { consoleReaderAliases, consoleSendCause, consoleFeedCause, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
@@ -4687,6 +4688,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
+  const runHandoff = path.match(/^\/api\/v1\/runs\/([^/]+)\/(handoff|handback)$/);
+  if (runHandoff && req.method === 'POST') {
+    const run = await authenticateRun(req, res, state, runHandoff[1]);
+    if (!run) return;
+    await handleConversationHandoff(state, run, runHandoff[2] as 'handoff' | 'handback', req, res);
+    return;
+  }
+
   const runModels = path.match(/^\/api\/v1\/runs\/([^/]+)\/models$/);
   if (runModels && (req.method === 'GET' || req.method === 'PUT')) {
     const run = await authenticateRun(req, res, state, runModels[1]);
@@ -5430,8 +5439,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, agent.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId });
 
     // E5-S2: read before the hand-off, which may start a run that did not exist when the person sent the turn.
-    const causeBeforeSend = consoleSendCause(state, agent.id);
-    const handed = await handOff(state, agent, principal.actor, payload, { requestedBy, caller });
+    // E7-S7: a conversation handed to another agent routes there, with the hand-off summary and page context.
+    const routed = caller ? routeToHolder(state, agent.id, caller.actor, caller.channel ?? 'console', payload) : { agentId: agent.id, payload };
+    const target = routed.agentId === agent.id ? agent : (state.agents.get(routed.agentId) ?? agent);
+    const causeBeforeSend = consoleSendCause(state, target.id);
+    const handed = await handOff(state, target, principal.actor, routed.payload, { requestedBy, caller });
 
     let replyText: string | undefined;
     const waitSeconds = typeof rawBody?.waitSeconds === 'number' && Number.isFinite(rawBody.waitSeconds)
@@ -7636,6 +7648,11 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // #319: a wake allow-list is per agent only; a global/default policy may not carry one.
     if (checked.policy.wakeAgents !== undefined) {
       json(res, 400, { error: 'wakeAgents are set per agent, never in the global policy' });
+      return;
+    }
+    // E7-S7: a hand-off allow-list is per agent only.
+    if (checked.policy.handoffAgents !== undefined) {
+      json(res, 400, { error: 'handoffAgents are set per agent, never in the global policy' });
       return;
     }
     // #962: delegated operations are per agent only.
