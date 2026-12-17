@@ -47,6 +47,12 @@ it('E3-S6: a provider with no extra requirements says there are none', () => {
   assert.match(html, /No extra requirements\./);
 });
 
+it('E3-S6: an empty host list reads "none", matching the setup page', () => {
+  const html = renderToStaticMarkup(<ProviderRequirementsPanel kind="oidc" loginBase="" />);
+  assert.match(html, /Hosts to allow: none(<|$)/);
+  assert.doesNotMatch(html, /none yet/);
+});
+
 it('E3-S6: the consent request names the permission and the application', () => {
   const html = renderToStaticMarkup(<EntraConsentRequest clientId="app-1" tenant="example.com" />);
   assert.match(html, /Ask the Entra tenant admin to grant/);

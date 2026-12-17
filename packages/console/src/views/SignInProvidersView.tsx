@@ -107,7 +107,7 @@ export const ProviderRequirementsPanel: React.FC<{ kind: string; loginBase: stri
       <h4 className="font-semibold">What this provider needs</h4>
       <p>Redirect URI: {r.redirectUri ? <code>{r.redirectUri}</code> : 'not known until the factory public URL is set'}</p>
       <p>Scopes: <code>{r.scopes.join(' ')}</code></p>
-      <p>Hosts to allow: {r.hosts.length ? r.hosts.map((h) => <code key={h} className="mr-2">{h}</code>) : 'none yet'}{r.hostNote && <span className="block text-slate-500">{r.hostNote}</span>}</p>
+      <p>Hosts to allow: {r.hosts.length ? r.hosts.map((h) => <code key={h} className="mr-2">{h}</code>) : 'none'}{r.hostNote && <span className="block text-slate-500">{r.hostNote}</span>}</p>
       {r.extra.length ? r.extra.map((x) => <p key={x}>{x}</p>) : <p>{NO_EXTRA_REQUIREMENTS}</p>}
     </div>
   );
