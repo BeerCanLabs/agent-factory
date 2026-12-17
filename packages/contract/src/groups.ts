@@ -75,6 +75,7 @@ export const ALLOWED_GROUP_ROLES: Record<string, readonly string[]> = {
   'skills.register': ['skills.register'],
 };
 
+// `approver` stays here on purpose: it is a retired legacy role that older grants may still carry, so it must stay refused for groups.
 export const FORBIDDEN_GROUP_ROLES = new Set([
   'admin',
   'operator',

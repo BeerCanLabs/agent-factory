@@ -196,6 +196,34 @@ describe('E2-S3: groups claim to role mapping (#1122)', { concurrency: false }, 
     assert.ok(rows().some((r) => r.action === 'GROUP_MAPPING_ROLE_REVOKED' && r.subject === 'entra:carol@example.com'));
   });
 
+  it('a grant an old mapping minted for the retired approver role is revoked at next sign-in', async () => {
+    const { applyGroupRoles } = await import('./idp-group-mappings.js');
+    await state.idpConfig!.setGroupMappings('entra', [{ group: 'g1', role: 'viewer' }], 'user:admin');
+    const gdir = join(dir, 'grants-legacy');
+    const first = await GrantStore.open(new FileDocBackend<GrantsDoc>(gdir), { principals: state.principals! });
+    const s1 = { ...state, grants: first } as FactoryState;
+    await applyGroupRoles(s1, { provider: 'entra', email: 'dana@example.com', groups: ['g1'] });
+    const subject = state.principals!.findByEmail('dana@example.com')!.id;
+    const viewerId = first.list({ subject, scopeKind: 'fleet' }).find((x) => x.id.startsWith('gm-entra-viewer-'))!.id;
+    const legacyId = viewerId.replace('-viewer-', '-approver-');
+    // Simulate a grant minted by an old mapping to approver: the stored snapshot, as it would exist before the upgrade.
+    const inner = new FileDocBackend<GrantsDoc>(gdir);
+    const rewrite = <S extends { data: GrantsDoc } | undefined>(snap: S): S =>
+      snap && ({ ...snap, data: { grants: snap.data.grants.map((g) => (g.id === viewerId ? { ...g, id: legacyId, role: 'approver' } : g)) } } as unknown as S);
+    const legacyBackend = {
+      description: inner.description,
+      loadState: async () => { const st = await inner.loadState(); return { ...st, snapshot: rewrite(st.snapshot as never) } as never; },
+      loadLatest: async () => rewrite((await inner.loadLatest()) as never),
+      write: (snap: never) => inner.write(snap),
+    };
+    const reopened = await GrantStore.open(legacyBackend as never, { principals: state.principals! });
+    const stateOf = () => reopened.list({ subject, scopeKind: 'fleet' }).find((x) => x.id === legacyId)?.state;
+    assert.equal(stateOf(), 'active');
+    await applyGroupRoles({ ...state, grants: reopened } as FactoryState, { provider: 'entra', email: 'dana@example.com', groups: ['g1'] });
+    assert.notEqual(stateOf(), 'active');
+    assert.ok(rows().some((r) => r.action === 'GROUP_MAPPING_ROLE_REVOKED' && r.role === 'approver' && r.subject === 'entra:dana@example.com'));
+  });
+
   it('the groups claim is read from an Entra id_token too', async () => {
     const { entraIdTokenClaims } = await import('./login.js');
     const payload = Buffer.from(JSON.stringify({ iss: 'https://login.example.test/t/v2.0', aud: 'cid', exp: 4102444800, email: 'a@example.com', groups: ['g1'] })).toString('base64url');

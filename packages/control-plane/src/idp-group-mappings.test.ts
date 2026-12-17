@@ -35,6 +35,7 @@ describe('E2-S3: group to role mapping evaluation (#1122)', () => {
     assert.deepEqual(validateGroupMappings([{ group: 'g1', role: 'admin' }, { group: 'G1 ', role: 'admin' }]), { ok: true, mappings: [{ group: 'g1', role: 'admin' }] });
     assert.equal(validateGroupMappings([{ group: 'g1', role: 'gatekeeper-egress' }]).ok, false);
     assert.equal(validateGroupMappings([{ group: 'g1', role: 'budget-owner' }]).ok, false);
+    assert.equal(validateGroupMappings([{ group: 'g1', role: 'approver' }]).ok, false, 'X1203: no fleet approver role to map to');
     assert.equal(validateGroupMappings([{ group: '', role: 'viewer' }]).ok, false);
     assert.equal(validateGroupMappings([{ group: 'g', role: 'viewer', extra: 1 }]).ok, false);
     assert.equal(validateGroupMappings('x').ok, false);

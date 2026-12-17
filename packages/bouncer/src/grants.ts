@@ -34,7 +34,9 @@ export const GRANT_SUBJECT = new RegExp(
   `^(?:${PRINCIPAL_ID.source.slice(1, -1)}|domain:${EMAIL_DOMAIN_BODY}|group:${GROUP_ID_BODY}|${SERVICE_PRINCIPAL_ID.source.slice(1, -1)}|${AGENT_PRINCIPAL_ID.source.slice(1, -1)})$`,
 );
 
-export const FLEET_HUMAN_ROLES = ['viewer', 'operator', 'approver', 'admin', 'budget-owner'] as const;
+export const FLEET_HUMAN_ROLES = ['viewer', 'operator', 'admin', 'budget-owner'] as const;
+/** X1203: the fleet-wide `approver` role is gone. Grants that already hold it stay readable but cannot be made, and it decides nothing. */
+export const LEGACY_FLEET_ROLES = ['approver'] as const;
 export type FleetHumanRole = (typeof FLEET_HUMAN_ROLES)[number];
 
 export const FLEET_SERVICE_ROLES = ['ingest', 'gatekeeper-egress', 'gatekeeper-ingress'] as const;
@@ -362,7 +364,7 @@ export function parseIsoTimestamp(raw: unknown, field = 'expiresAt'): { iso: str
   return { iso: new Date(ms).toISOString(), ms };
 }
 
-function validateAndNormalizeRole(scope: GrantScope, rawRole: unknown, subjectKind: GrantSubjectKind): string {
+function validateAndNormalizeRole(scope: GrantScope, rawRole: unknown, subjectKind: GrantSubjectKind, opts: { legacy?: boolean } = {}): string {
   if (typeof rawRole !== 'string' || !rawRole.trim()) {
     throw new GrantStoreError(400, 'invalid_role', 'grant role must be a non-empty string');
   }
@@ -393,6 +395,7 @@ function validateAndNormalizeRole(scope: GrantScope, rawRole: unknown, subjectKi
     if (FLEET_HUMAN_ROLE_SET.has(lower)) {
       return lower;
     }
+    if (opts.legacy && (LEGACY_FLEET_ROLES as readonly string[]).includes(lower)) return lower;
     throw new GrantStoreError(400, 'invalid_role', `invalid fleet role: ${JSON.stringify(rawRole)}`);
   }
 
@@ -867,7 +870,7 @@ export class GrantStore {
         }
         const { subject, kind: subjectKind } = parseGrantSubject(raw.subject);
         const scope = normalizeGrantScope(raw.scope);
-        const role = validateAndNormalizeRole(scope, raw.role, subjectKind);
+        const role = validateAndNormalizeRole(scope, raw.role, subjectKind, { legacy: true });
         if (typeof raw.state !== 'string' || !(GRANT_STATES as readonly string[]).includes(raw.state)) {
           throw new Error(`invalid grant state on ${raw.id}: ${JSON.stringify(raw.state)}`);
         }
@@ -2138,7 +2141,7 @@ export class GrantStore {
       const onBehalfOf = resolveOnBehalfOf(opts.onBehalfOf, this.principals);
       const { subject, kind: subjectKind } = resolveCanonicalSubject(criteria.subject, this.principals);
       const scope = normalizeGrantScope(criteria.scope);
-      const role = validateAndNormalizeRole(scope, criteria.role, subjectKind);
+      const role = validateAndNormalizeRole(scope, criteria.role, subjectKind, { legacy: true });
 
       const now = this.now();
       const nowMs = now.getTime();

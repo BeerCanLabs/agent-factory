@@ -213,6 +213,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/agent-creation.ts',
       'packages/control-plane/src/factory-manager-admit.ts',
       'packages/control-plane/src/house-staff.ts',
+      'packages/control-plane/src/first-run-steps.ts',
       'packages/control-plane/src/owner-contacts.ts',
       'packages/control-plane/src/dm-surfaces.ts',
       'packages/control-plane/src/subagents.ts',

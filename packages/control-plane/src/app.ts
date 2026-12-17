@@ -1,6 +1,7 @@
 import { evaluateReadiness } from './readiness.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
-import { admitFactoryManager, FACTORY_MANAGER_ID } from './factory-manager-admit.js';
+import { admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
+import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
@@ -2691,8 +2692,8 @@ export function resultFootnote(output: string, runRows: ReadonlyArray<Record<str
 }
 
 /** The factory default model: configuration (M2, GAP-181), never a value in code. Undefined when none is set. */
-/** The house-staff agent id the readiness rows look up, under a neutral name (the id itself is pinned to its admit module). */
-export const ADMITTED_MANAGER_ID = FACTORY_MANAGER_ID;
+/** The house-staff agent id the readiness rows look up, under a neutral name (the id itself is pinned to its admit module). A function, so the admit module's import cycle with this one never reads it early. */
+export const admittedManagerId = (): string => FACTORY_MANAGER_ID;
 
 export function defaultModelOf(state: FactoryState): string | undefined {
   return state.modelStore?.getDefault() ?? state.defaultModel;
@@ -3632,7 +3633,7 @@ export function stageDiscovered(state: FactoryState, vendorId: string, discovere
 }
 
 /**
- * E9, E4: who may decide what an agent did. The global `admin` and `approver` roles decide any agent's; otherwise the
+ * E9, E4: who may decide what an agent did. The global `admin` role decides any agent's; otherwise the
  * requesting user of the run decides, or, when the run has no requesting user, any owner of the agent. A requester whose
  * Discord id is not linked to a person lets no owner decide. This runs before anything changes, and a caller who may
  * not decide is refused whether or not the approval exists.
@@ -3662,7 +3663,7 @@ export function mayDecide(state: FactoryState, principal: { actor: string; roles
   });
   const approval = state.approvals.get(approvalId);
   // CF4: a configuration change is the agent's owners' to decide, or an admin's; the run's requester rule (E9) does not apply,
-  // so any owner of the agent may, and a run that is gone changes nothing. The global approver role does not decide it.
+  // so any owner of the agent may, and a run that is gone changes nothing. No fleet-wide approver role exists (X1203).
   if (approval?.kind === 'change') return mayApproveChange(state, principal, approval.agentId) ? { ok: true } : { ok: false, required: 'admin' };
   if (global.allowed) return { ok: true };
   if (!approval) return { ok: false, required: global.required };
@@ -5806,7 +5807,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  // E5-S9 (#1168): one admin action admits the Factory Manager, which carries no budget (idempotent, ledgered).
+  // E7-S3 (#1214): which first-run steps are done (booleans and step names only; a read of live state).
+  if (path === '/api/v1/first-run/steps' && req.method === 'GET') {
+    if (!(await requirePrivilege(req, res, state, 'policy.budget.read'))) return;
+    json(res, 200, firstRunSteps(state, FACTORY_MANAGER_ID, modelRouteCause(state) === undefined));
+    return;
+  }
+
+  // E5-S9 (#1168): one admin action admits the Factory Manager which carries no budget (idempotent, ledgered).
   if (path === '/api/v1/factory-manager/admit' && req.method === 'POST') {
     const principal = await requirePrivilege(req, res, state, 'registry.register');
     if (!principal) return;

@@ -291,7 +291,7 @@ describe('GrantStore & domain grants (S2 #351)', () => {
         (err: unknown) => err instanceof GrantStoreError && err.status === 409 && err.code === 'last_admin',
       );
       await assert.rejects(
-        () => store.update(daleAdmin.id, { role: 'approver', by: 'user:dale' }),
+        () => store.update(daleAdmin.id, { role: 'viewer', by: 'user:dale' }),
         (err: unknown) => err instanceof GrantStoreError && err.status === 409 && err.code === 'last_admin',
       );
       await assert.rejects(
@@ -2050,5 +2050,34 @@ describe('GrantStore & domain grants (S2 #351)', () => {
     assert.equal(store.activeContentOwnerOf({ kind: 'agent', id: 'donna' }), 'user:dale');
     await store.revoke(replaced.id, { by: 'user:dale' });
     assert.equal(store.activeContentOwnerOf({ kind: 'agent', id: 'donna' }), undefined);
+  });
+});
+
+describe('X1203: no fleet-wide approver role', () => {
+  it('refuses a new fleet approver grant but keeps an existing one readable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'grants-x1203-'));
+    try {
+      const principals = await PrincipalStore.open();
+      await principals.create({ id: 'user:dale', displayName: 'Dale', emails: ['dale@example.com'], by: 'bootstrap' });
+      await principals.create({ id: 'user:ann', displayName: 'Ann', emails: ['ann@example.com'], by: 'bootstrap' });
+      const store = await GrantStore.open(new FileDocBackend<GrantsDoc>(dir), { principals });
+      await store.grant({ subject: 'user:dale', scope: { kind: 'fleet' }, role: 'admin', by: 'user:dale' });
+      await assert.rejects(
+        () => store.grant({ subject: 'user:ann', scope: { kind: 'fleet' }, role: 'approver', by: 'user:dale' }),
+        (err: unknown) => err instanceof GrantStoreError && err.status === 400 && err.code === 'invalid_role',
+      );
+      const old = await store.grant({ subject: 'user:ann', scope: { kind: 'fleet' }, role: 'viewer', by: 'user:dale' });
+      const vPath = join(dir, `${store.version}.json`);
+      const snap = JSON.parse(readFileSync(vPath, 'utf8')) as VersionedSnapshot<GrantsDoc>;
+      snap.data.grants.find((g) => g.id === old.id)!.role = 'approver';
+      snap.sha256 = snapshotSha256(snap.data);
+      writeFileSync(vPath, JSON.stringify(snap, null, 2));
+      writeFileSync(join(dir, 'current.json'), JSON.stringify({ version: snap.version, sha256: snap.sha256 }, null, 2));
+      await store.reload();
+      assert.equal(store.healthy, true);
+      assert.ok(store.list().some((g) => g.id === old.id && g.role === 'approver'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
