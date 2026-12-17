@@ -122,6 +122,31 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'manager');
   });
 
+  it('a reply from the holder to a routed turn reaches the console', async () => {
+    assert.equal((await handoff('manager', { to: 'builder', summary: 'again' })).status, 200);
+    const turn = await call(port, '/api/v1/agents/manager/conversation', 'POST', ADMIN, { content: 'next' });
+    assert.equal(turn.status < 300, true, JSON.stringify(turn.body));
+    const rep = await call(port, `/api/v1/runs/${runs.builder.runId}/reply`, 'POST', runs.builder.token, { turnId: turn.body.turnId, content: 'done' });
+    assert.equal(rep.status < 300, true, JSON.stringify(rep.body));
+    const front = await call(port, `/api/v1/runs/${runs.manager.runId}/reply`, 'POST', runs.manager.token, { turnId: turn.body.turnId, content: 'x' });
+    assert.equal(front.status, 404);
+  });
+
+  it('a hold is dropped when the holder leaves the allow-list', async () => {
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'builder');
+    assert.equal((await call(port, '/api/v1/agents/manager/policy', 'PUT', ADMIN, { routes: [], handoffAgents: [] })).status, 200);
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'manager');
+    assert.equal(((state as any).conversationHolders as ConversationHolders).get(PERSON, 'console'), undefined);
+    assert.equal((await call(port, '/api/v1/agents/manager/policy', 'PUT', ADMIN, { routes: [], handoffAgents: ['builder'] })).status, 200);
+  });
+
+  it('ledgers validation refusals', async () => {
+    const before = actions('HANDOFF_REFUSED').length;
+    assert.equal((await handoff('manager', { to: 'builder', summary: '' })).status, 400);
+    assert.equal((await handoff('manager', { to: 'builder', summary: 'x'.repeat(9000) })).status, 400);
+    assert.equal(actions('HANDOFF_REFUSED').length, before + 2);
+  });
+
   it('a hold is per person and surface', () => {
     const h = new ConversationHolders();
     h.set('a', 'console', { from: 'manager', holder: 'builder', summary: 's', at: 'now' });

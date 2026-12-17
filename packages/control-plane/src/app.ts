@@ -5436,12 +5436,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const shaped = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as { turnId?: string; replyTo?: { channel?: string } }) : undefined;
     const replyTo = shaped?.replyTo;
     const answerable = shaped?.turnId === turnId ? { turnId, ...(conversationId ? { conversationId } : {}), ...(delivered ? { caller: delivered } : {}) } : {};
-    if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, agent.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId });
 
     // E5-S2: read before the hand-off, which may start a run that did not exist when the person sent the turn.
     // E7-S7: a conversation handed to another agent routes there, with the hand-off summary and page context.
     const routed = caller ? routeToHolder(state, agent.id, caller.actor, caller.channel ?? 'console', payload) : { agentId: agent.id, payload };
     const target = routed.agentId === agent.id ? agent : (state.agents.get(routed.agentId) ?? agent);
+    // The answerable turn belongs to whoever receives it: a routed turn is answered by the holder, not the front door.
+    if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, target.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId });
     const causeBeforeSend = consoleSendCause(state, target.id);
     const handed = await handOff(state, target, principal.actor, routed.payload, { requestedBy, caller });
 

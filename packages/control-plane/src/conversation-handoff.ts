@@ -83,8 +83,8 @@ export async function handleConversationHandoff(
   const existing = holders.get(person.actor, person.surface);
   if (existing && existing.holder !== run.agentId) return refuse(409, 'conversation_held_elsewhere');
   const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
-  if (!summary || summary.length > SUMMARY_MAX) return json(res, 400, { error: `summary is required, at most ${SUMMARY_MAX} characters` });
-  if (body.pageContext !== undefined && JSON.stringify(body.pageContext).length > CONTEXT_MAX) return json(res, 400, { error: 'pageContext is too large' });
+  if (!summary || summary.length > SUMMARY_MAX) return refuse(400, `summary is required, at most ${SUMMARY_MAX} characters`);
+  if (body.pageContext !== undefined && JSON.stringify(body.pageContext).length > CONTEXT_MAX) return refuse(400, 'pageContext is too large');
   holders.set(person.actor, person.surface, {
     from: existing?.from ?? run.agentId,
     holder: to,
@@ -104,7 +104,11 @@ export function routeToHolder(state: FactoryState, agentId: string, actor: strin
   const hold = holdersOf(state).get(actor, surface);
   if (!hold || hold.from !== agentId || hold.holder === agentId) return { agentId, payload };
   const holder = state.agents.get(hold.holder);
-  if (!holder) return { agentId, payload };
+  // A hold is only as good as the allow-list that granted it: a removed or vanished holder drops the hold.
+  if (!holder || !handoffAgentsOf(state, agentId).includes(hold.holder)) {
+    holdersOf(state).clear(actor, surface);
+    return { agentId, payload };
+  }
   const base = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : { text: payload };
   return {
     agentId: hold.holder,
