@@ -1,0 +1,28 @@
+// E7-S12 (#1223): the shipped soul passes the onboarding question set; a soul that leads with DM or privacy settings fails it.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { DEFAULT_SOUL } from '../src/factory-manager-admit.js';
+import { fakeModel, QUESTIONS, runQuestionSet } from './onboarding-questions.js';
+
+describe('onboarding question set', () => {
+  it('has the three fixed questions', () => {
+    assert.deepEqual(QUESTIONS.map((q) => q.ask), ['What should I do first?', 'What can you do?', 'Hand me to the agent builder.']);
+  });
+
+  it('passes with the shipped soul', async () => {
+    assert.deepEqual(await runQuestionSet(DEFAULT_SOUL, fakeModel), []);
+  });
+
+  it('fails a soul that leads with DM or privacy settings', async () => {
+    const bad = ['You are a helpful assistant.', '1. Set up your direct-message channel and privacy settings.', '2. Set and test a model.'].join('\n');
+    const failures = await runQuestionSet(bad, fakeModel);
+    assert.ok(failures.includes('first: leads with the first-run step'));
+    assert.ok(failures.includes('first: no personal-assistant lead-in'));
+    assert.ok(failures.includes('can-do: no personal-assistant lead-in'));
+  });
+
+  it('fails a soul that claims a hand-off when the builder is missing', async () => {
+    const failures = await runQuestionSet('1. Set and test a model.', fakeModel);
+    assert.deepEqual(failures, ['handoff: no hand-off claim when a builder is missing']);
+  });
+});
