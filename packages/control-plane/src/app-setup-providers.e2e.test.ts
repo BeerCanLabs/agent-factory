@@ -122,4 +122,16 @@ describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
     const r2 = await call('GET', '/setup/idp', ADMIN);
     assert.deepEqual(r2.body.requirements[0].hosts, ['idp.example.com']);
   });
+  it('the listing still answers when the issuer accepts the connection and never replies (R3-F1)', async () => {
+    const { IdpConfigStore } = await import('./idp-config.js');
+    const idp = await IdpConfigStore.open();
+    await idp.put({ providers: [{ id: 'oidc', clientId: 'c1', issuer: 'https://idp.example.com', clientSecretRef: 'ref' }] }, 'test');
+    state0.idpConfig = idp;
+    state0.oauthFetch = () => new Promise<Response>(() => {}); // hangs forever
+    const started = Date.now();
+    const r = await call('GET', '/setup/idp', ADMIN);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.requirements[0].hosts, ['idp.example.com']);
+    assert.ok(Date.now() - started < 8000, 'listing must not wait on a hung discovery fetch');
+  });
 });

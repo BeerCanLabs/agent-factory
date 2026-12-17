@@ -90,6 +90,17 @@ export function validateIdpConfig(raw: unknown): { ok: true; doc: IdpConfigDoc }
   return { ok: true, doc: { providers } };
 }
 
+/** The setup listing must not hang on an issuer that accepts the connection and never answers (R3-F1). */
+export const DISCOVERY_BUDGET_MS = 3000;
+function withinDiscoveryBudget<T>(work: Promise<T>, ms = DISCOVERY_BUDGET_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('discovery_timeout')), ms);
+  });
+  work.catch(() => undefined);
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
 export class IdpConfigStore {
   private doc: IdpConfigDoc = { providers: [] };
   private version = 0;
@@ -196,7 +207,7 @@ export async function handleSetupRoutes(state: FactoryState, req: http.IncomingM
       let discoveredEndpoints: string[] | undefined;
       if (p.id === 'oidc' || p.id === 'cloudflare') {
         try {
-          const e = await endpointsFor(state, p);
+          const e = await withinDiscoveryBudget(endpointsFor(state, p));
           if (e) discoveredEndpoints = [e.authorize, e.token, e.userinfo];
         } catch {
           discoveredEndpoints = undefined;
