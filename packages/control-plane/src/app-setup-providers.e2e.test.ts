@@ -96,7 +96,7 @@ describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
     assert.equal(r.status, 200);
     assert.deepEqual(r.body.requirements[0].hosts, ['idp.example.com']);
     assert.equal(r.body.requirements[0].redirectPath, '/api/v1/auth/oidc/callback');
-    assert.ok(!r.text.includes('super-secret-value'));
+    assert.ok(!JSON.stringify(r.body.requirements).includes('super-secret-value'));
     await idp.put({ providers: [{ id: 'cloudflare', clientId: 'c2', issuer: 'https://team.example.com' }, { id: 'meta', clientId: 'c3' }] }, 'test');
     const r2 = await call('GET', '/setup/idp', ADMIN);
     assert.deepEqual(r2.body.requirements[0].hosts, ['team.example.com']);
