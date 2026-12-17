@@ -42,7 +42,7 @@ Bedrock is not called by the control plane directly; model listing goes to the g
 | ecr.api | keep | ECS needs it for image pulls, and the control plane calls ECR through property-manager (`packages/property-manager/src/aws/ecr.ts:13`) |
 | ecr.dkr | keep | ECS image pulls (registry traffic); not called by control-plane code directly |
 | logs | keep | ECS task log delivery, and the control plane reads logs through property-manager (`packages/property-manager/src/aws/ecs.ts:202`, `packages/property-manager/src/aws/codebuild.ts:250`) |
-| ec2 | add (new) | `packages/property-manager/src/runtime-ecs.ts:53` (DescribeSubnets, DescribeRouteTables) is on the `FACTORY_RUNTIME=ecs` path, so it runs at runtime; it is outside the plan's eight, so E4 must add `ec2` or route it through egress |
+| ec2 | add (new) | `packages/property-manager/src/runtime-ecs.ts:53` (DescribeSubnets, DescribeRouteTables) is on the `FACTORY_RUNTIME=ecs` path, so it runs at runtime; it is outside the plan's eight, so the island set adds `ec2` as an interface endpoint (X1208); AWS SDK calls are not routed through egress |
 | iam | interface endpoint | `packages/property-manager/src/aws/iam.ts` calls IAM. IAM has an interface endpoint with the global service name `com.amazonaws.iam` (no region; private DNS `iam.amazonaws.com` and `iam.global.api.aws`). The island set includes it (X1208); AWS SDK calls are not routed through egress |
 | codebuild | interface endpoint (X1208) | `packages/property-manager/src/aws/codebuild.ts:82,174,217` and `aws/skill-checker.ts:15`; feature-gated (build strategy and skill checking), gating not verified |
 | ecs | keep | `accountant.ts:159` |
