@@ -135,9 +135,27 @@ describe('ORDER AC1: the tour data follows the shared first-run order', () => {
     const { SETUP_NEXT_STEPS } = await import('./tour-model.js');
     const { FIRST_RUN_ORDER, FIRST_RUN_IDS } = await import('@beercanlabs/factory-contract/first-run-order');
     const ids = SETUP_NEXT_STEPS.map((s) => s.id);
-    assert.deepEqual(ids, FIRST_RUN_IDS.filter((id) => ids.includes(id)));
+    assert.deepEqual(ids, [...FIRST_RUN_IDS]);
     assert.equal(ids[ids.length - 1], 'hand-off');
     assert.ok(ids.indexOf('channels') < ids.indexOf('link-ids'));
     for (const s of SETUP_NEXT_STEPS) assert.equal(s.text, FIRST_RUN_ORDER.find((o) => o.id === s.id)!.title);
+  });
+});
+
+describe('ORDER AC1: the tour shows what is done and what is left', () => {
+  it('lists all six steps with Done or Left and a progress line', async () => {
+    const { SetupTour } = await import('./FirstSignInTour.js');
+    const html = renderToStaticMarkup(<SetupTour done={{ models: true, 'manager-model': true, 'agent-builder': false }} />);
+    assert.equal((html.match(/data-next="/g) ?? []).length, 6);
+    assert.equal((html.match(/data-testid="tour-step-done"/g) ?? []).length, 2);
+    assert.equal((html.match(/data-testid="tour-step-left"/g) ?? []).length, 4);
+    assert.match(html, /2 of 6 done\. Left: Add the Agent Builder, Set up channels/);
+  });
+  it('without a done map nothing is claimed', async () => {
+    const { SetupTour } = await import('./FirstSignInTour.js');
+    assert.doesNotMatch(renderToStaticMarkup(<SetupTour />), /tour-step-done|tour-progress/);
+    const { tourProgress, SETUP_NEXT_STEPS } = await import('./tour-model.js');
+    assert.equal(tourProgress(SETUP_NEXT_STEPS, undefined).doneCount, 0);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 6 steps are done/);
   });
 });

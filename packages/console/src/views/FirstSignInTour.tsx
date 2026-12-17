@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { factoryApi } from '../api/client.js';
 import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
-import { SETUP_NEXT_STEPS, SETUP_TOUR, nextSteps, shouldShowTour, tourStops, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
+import { SETUP_NEXT_STEPS, SETUP_TOUR, nextSteps, shouldShowTour, tourProgress, tourStops, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** One tour: stops, then next steps. Pure, so a test can render it. */
 export const TourPanel: React.FC<{
@@ -13,8 +13,10 @@ export const TourPanel: React.FC<{
   onGo?: (screen: ScreenId) => void;
   onSkip?: () => void;
   onDone?: () => void;
+  /** ORDER: which steps are done; when given, each step shows Done or Left and a summary line. */
+  done?: Readonly<Record<string, boolean>>;
   testId: string;
-}> = ({ heading, intro, stops, steps, onGo, onSkip, onDone, testId }) => (
+}> = ({ heading, intro, stops, steps, onGo, onSkip, onDone, done, testId }) => (
   <section role="dialog" aria-label={heading} data-testid={testId} className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-xl p-4 space-y-3 text-xs">
     <h2 className="text-base font-semibold">{heading}</h2>
     {intro && <p data-testid="tour-intro">{intro}</p>}
@@ -28,9 +30,11 @@ export const TourPanel: React.FC<{
     {steps.length > 0 && (
       <div>
         <p className="font-semibold">Next steps</p>
+        {done && <p data-testid="tour-progress" role="status">{tourProgress(steps, done).text}</p>}
         <ul className="space-y-1" data-testid="tour-next-steps">
           {steps.map((s) => (
-            <li key={s.id} data-next={s.id}>
+            <li key={s.id} data-next={s.id} {...(done ? { 'data-done': done[s.id] === true ? 'true' : 'false' } : {})}>
+              {done && <span data-testid={done[s.id] === true ? 'tour-step-done' : 'tour-step-left'} className={done[s.id] === true ? 'text-emerald-600' : 'text-slate-500'}>{done[s.id] === true ? 'Done ' : 'Left '}</span>}
               <button className="underline" onClick={() => onGo?.(s.screen)}>{s.text}</button>
             </li>
           ))}
@@ -63,7 +67,7 @@ export const WelcomeTour: React.FC<{ whoami: Whoami | null | undefined; onGo?: (
 };
 
 /** The admin's tour after the last setup step. */
-export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onDone?: () => void; onSkip?: () => void }> = (p) => (
+export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onDone?: () => void; onSkip?: () => void; done?: Readonly<Record<string, boolean>> }> = (p) => (
   <TourPanel testId="setup-tour" heading="Your factory is set up" intro="A short tour of the console, then what to do next." stops={SETUP_TOUR} steps={SETUP_NEXT_STEPS} {...p} />
 );
 

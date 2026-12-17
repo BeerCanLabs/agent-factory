@@ -323,7 +323,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         }}
         tour={
           setupTourDue({ managerAdmitted, admitDone: admit.phase === 'done', seen: flags ? flags.setup : null, reopened, closed })
-            ? <SetupTour onGo={onGo} onDone={closeTour} onSkip={closeTour} />
+            ? <SetupTour done={done} onGo={onGo} onDone={closeTour} onSkip={closeTour} />
             : undefined
         }
         onOpenConversation={managerId && onOpenConversation ? () => onOpenConversation(managerId) : undefined}

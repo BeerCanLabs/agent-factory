@@ -61,3 +61,22 @@ describe('evaluateReadiness', () => {
     assert.ok(nd.every((x) => x.status === 'not delivered' && /^#\d+$/.test(x.waitsFor)));
   });
 });
+
+describe('configuredChannels fallback (ORDER, #1256)', () => {
+  it('reads none on a fresh factory and falls back to providers with a linked person', async () => {
+    const { configuredChannels, hasLinkedPerson } = await import('./channel-state.js');
+    assert.deepEqual(configuredChannels({}), []);
+    const links = [
+      { provider: 'discord', id: '1', actor: 'oidc:a@example.com' },
+      { provider: 'webui', id: '2', actor: 'oidc:a@example.com', built_in: true },
+      { provider: 'slack', id: '3', actor: 'token:t' },
+    ];
+    const state = { identityLinks: { list: () => links } } as never;
+    assert.deepEqual(configuredChannels(state), ['discord']);
+    assert.equal(hasLinkedPerson(state), true);
+  });
+  it('a registered channel list wins over the fallback', async () => {
+    const { configuredChannels } = await import('./channel-state.js');
+    assert.deepEqual(configuredChannels({ channels: { list: () => ['slack'] }, identityLinks: { list: () => [{ provider: 'discord', id: '1', actor: 'oidc:a' }] } } as never), ['slack']);
+  });
+});

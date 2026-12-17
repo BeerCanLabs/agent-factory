@@ -106,11 +106,20 @@ export const SETUP_TOUR: TourStop[] = [
 /** ORDER (#1256): the admin's next steps after setup, in the shared first-run order (titles from the one list). */
 const orderText = (id: FirstRunStepId) => firstRunTitle(id);
 export const SETUP_NEXT_STEPS: NextStep[] = [
+  { id: 'models', text: orderText('models'), screen: 'guide' },
+  { id: 'manager-model', text: orderText('manager-model'), screen: 'guide' },
   { id: 'agent-builder', text: orderText('agent-builder'), screen: 'guide' },
   { id: 'channels', text: orderText('channels'), screen: 'guide' },
   { id: 'link-ids', text: orderText('link-ids'), screen: 'profile' },
   { id: 'hand-off', text: orderText('hand-off'), screen: 'workbench' },
 ];
+
+/** ORDER: what is done and what is left across the steps. An unknown map claims nothing done. */
+export function tourProgress(steps: ReadonlyArray<NextStep>, done?: Readonly<Record<string, boolean>>): { doneCount: number; total: number; left: string[]; text: string } {
+  const doneCount = steps.filter((s) => done?.[s.id] === true).length;
+  const left = steps.filter((s) => done?.[s.id] !== true).map((s) => s.text);
+  return { doneCount, total: steps.length, left, text: left.length ? `${doneCount} of ${steps.length} done. Left: ${left.join(', ')}.` : `All ${steps.length} steps are done.` };
+}
 
 /** The tour shows when the flags have loaded and say it was not seen, or when the person reopened it. */
 export function shouldShowTour(seen: boolean | null, reopened: boolean): boolean {
