@@ -16,7 +16,7 @@ import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
 import { WelcomeTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
-import { noAccessMessage, welcomeVisible } from './views/tour-model.js';
+import { noAccessMessage, screenForReopenedTour, welcomeVisible } from './views/tour-model.js';
 import { SetupGuide } from './views/SetupGuide.js';
 import { firstScreen } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
@@ -213,7 +213,10 @@ const MainLayout: React.FC = () => {
         isRefreshing={isRefreshing}
         updateCount={updatesAvailableCount}
         onOpenUpdates={() => setIsUpdateDrawerOpen(true)}
-        onOpenTour={() => setTourReopened(true)}
+        onOpenTour={() => {
+          setCurrentScreen(screenForReopenedTour(currentScreen));
+          setTourReopened(true);
+        }}
       />
 
       <Banners />

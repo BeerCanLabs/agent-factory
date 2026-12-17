@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
-import { noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible } from './tour-model.js';
+import { noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -121,5 +121,11 @@ describe('X1204 review fixes: when the tours are due', () => {
     assert.equal(welcomeVisible(true, 'guide'), false);
     assert.equal(welcomeVisible(true, 'fleet'), true);
     assert.equal(welcomeVisible(false, 'fleet'), false);
+  });
+  it('reopening the tour from the setup guide moves off it so the welcome shows', () => {
+    const next = screenForReopenedTour('guide');
+    assert.notEqual(next, 'guide');
+    assert.equal(welcomeVisible(true, next), true);
+    assert.equal(screenForReopenedTour('fleet'), 'fleet');
   });
 });

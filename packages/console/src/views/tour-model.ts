@@ -118,6 +118,11 @@ export function welcomeVisible(due: boolean, screen: string): boolean {
   return due && screen !== 'guide';
 }
 
+/** X1204: where the user-menu Tour button lands. The welcome is hidden on the setup guide, so reopening there moves to the fleet screen. */
+export function screenForReopenedTour(screen: ScreenId): ScreenId {
+  return screen === 'guide' ? 'fleet' : screen;
+}
+
 /** X1204: the admin's setup tour is due from persisted state (the manager exists and the flag is unseen), not from this session's admit. */
 export function setupTourDue(i: { managerAdmitted: boolean; admitDone: boolean; seen: boolean | null; reopened: boolean; closed: boolean }): boolean {
   if (i.closed) return false;
