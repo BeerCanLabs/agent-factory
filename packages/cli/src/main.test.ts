@@ -138,6 +138,7 @@ async function fakeServer(roles: string[], opts: { onSkillUpload?: (req: http.In
     }
     if (req.url === '/api/v1/whoami') return json(200, { actor: 'access:dale@example.com', roles });
     if (req.url === '/api/v1/agents') return json(200, [{ id: 'donna', state: 'SLEEPING' }, { id: 'rosie', state: 'WORKING' }]);
+    if (req.url === '/api/v1/readiness') return json(200, { ready: false, rows: [{ id: 'default_model', label: 'Default model set', status: 'red', detail: 'no default model is set', fix: 'Admit a model.' }], unmet: [{ id: 'default_model' }], notDelivered: [] });
     if (req.url === '/api/v1/spend') return json(200, { totalUsd: 12.5, apiKey: 'sk-live-1' });
     if (req.url === '/api/v1/registry/agents/donna/budget' && req.method === 'PUT') return json(200, { ok: true });
     if (req.url === '/api/v1/approvals/12' && req.method === 'POST') return json(200, { ok: true });
@@ -200,6 +201,32 @@ describe('§6.17 CL11 commands as subcommands, for scripts', () => {
     } finally {
       await srv.close();
     }
+  });
+
+  it('E5-S5 factory readiness prints the rows from the readiness route for a signed-in person', async () => {
+    const srv = await fakeServer(['viewer']);
+    try {
+      const home = await mkdtemp(join(tmpdir(), 'cli-cmd-'));
+      const r = await factory(home, ['readiness', '--json'], env(srv.url));
+      assert.equal(r.code, 0, r.err);
+      assert.equal(JSON.parse(r.out).rows[0].id, 'default_model');
+      assert.ok(srv.seen.some((s) => s.path === '/api/v1/readiness' && s.method === 'GET'));
+      const text = await factory(home, ['readiness'], env(srv.url));
+      assert.equal(text.code, 0, text.err);
+      assert.match(text.out, /default_model/);
+      const anon = await factory(home, ['readiness'], { FACTORY_URL: srv.url });
+      assert.equal(anon.code, 1);
+      assert.match(anon.err, /not signed in/);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('E5-S5 factory --help lists readiness in usage', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'cli-cmd-'));
+    const help = await factory(home, ['--help']);
+    assert.match(help.out, /factory readiness /);
+    assert.match(help.out, /\/readiness/);
   });
 
   it('CL11 --help lists the commands', async () => {
