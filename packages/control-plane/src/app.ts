@@ -1,7 +1,7 @@
 import { evaluateReadiness } from './readiness.js';
 import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
-import { admitAgentBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
+import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
@@ -5860,6 +5860,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const principal = await requirePrivilege(req, res, state, 'registry.register');
     if (!principal) return;
     const out = await admitAgentBuilder(state, principal, changeReason(req, 'Agent Builder admitted'));
+    json(res, out.status, out.body);
+    return;
+  }
+
+  // E7-S6 (#1217): the same admin action for the Skill Builder (delegatedOps skills.build, no budget; idempotent, ledgered).
+  if (path === '/api/v1/skill-builder/admit' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'registry.register');
+    if (!principal) return;
+    const out = await admitSkillBuilder(state, principal, changeReason(req, 'Skill Builder admitted'));
     json(res, out.status, out.body);
     return;
   }
