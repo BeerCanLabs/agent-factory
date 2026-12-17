@@ -100,7 +100,7 @@ function hostOf(url: string | undefined): string | undefined {
  * Hosts a configured provider needs: its type's fixed hosts plus, for an issuer-based type (generic OIDC, Cloudflare Access team domain), the issuer's
  * host (discovery is read there). The token and userinfo endpoints come from the discovery document and may sit on other hosts (Okta custom
  * domains, separate token hosts): without `discoveredEndpoints` only the issuer host is returned, so a caller building an allow-list must
- * pass the endpoints it discovered. Their hosts are added when given.
+ * pass the endpoints it discovered (GET /setup/idp does, from the discovery document). Their hosts are added when given.
  * An unknown type yields an empty list.
  */
 export function hostsForProvider(config: ProviderHostConfig): string[] {

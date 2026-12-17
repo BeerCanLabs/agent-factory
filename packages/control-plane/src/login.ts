@@ -452,7 +452,7 @@ async function failSignIn(state: FactoryState, res: http.ServerResponse, p: IdpP
   return sendLoginPage(state, res, status, fallback), true;
 }
 
-async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoints | undefined> {
+export async function endpointsFor(state: FactoryState, p: IdpProvider): Promise<Endpoints | undefined> {
   if (p.id === 'google') {
     return { authorize: 'https://accounts.google.com/o/oauth2/v2/auth', token: 'https://oauth2.googleapis.com/token', userinfo: 'https://openidconnect.googleapis.com/v1/userinfo', scope: OIDC_SCOPE };
   }
