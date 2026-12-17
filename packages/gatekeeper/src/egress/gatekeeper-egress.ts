@@ -369,15 +369,15 @@ function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer> {
   });
 }
 
-/**
- * Run token from `Authorization: Bearer`, `x-api-key` (Anthropic SDKs), `Proxy-Authorization: Bearer`,
- * `Proxy-Authorization: Basic` (password = token; what boto3/urllib send for `http://run:<token>@gw`), or `x-factory-run-token`.
- */
 /** Constant-time string comparison (hashes first so the lengths always match). */
 function sameSecret(a: string, b: string): boolean {
   return timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 }
 
+/**
+ * Run token from `Authorization: Bearer`, `x-api-key` (Anthropic SDKs), `Proxy-Authorization: Bearer`,
+ * `Proxy-Authorization: Basic` (password = token; what boto3/urllib send for `http://run:<token>@gw`), or `x-factory-run-token`.
+ */
 function presentedToken(req: http.IncomingMessage): string | undefined {
   const h = req.headers;
   if (typeof h['x-factory-run-token'] === 'string') return h['x-factory-run-token'];
