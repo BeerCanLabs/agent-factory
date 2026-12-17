@@ -1,6 +1,7 @@
 import { evaluateReadiness } from './readiness.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
-import { admitFactoryManager, FACTORY_MANAGER_ID } from './factory-manager-admit.js';
+import { admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
+import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
@@ -5768,6 +5769,13 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       default: defaultModelOf(state) ?? null,
       templates: AI_PROVIDER_TEMPLATES,
     });
+    return;
+  }
+
+  // E7-S3 (#1214): which first-run steps are done (booleans and step names only; a read of live state).
+  if (path === '/api/v1/first-run/steps' && req.method === 'GET') {
+    if (!(await requirePrivilege(req, res, state, 'policy.budget.read'))) return;
+    json(res, 200, firstRunSteps(state, FACTORY_MANAGER_ID, modelRouteCause(state) === undefined));
     return;
   }
 
