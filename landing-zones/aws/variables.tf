@@ -230,10 +230,16 @@ variable "access_aud" {
   description = "Cloudflare Access application audience tag(s), comma-separated; the assertion's aud must contain one. Empty disables Access identity."
 }
 
+variable "cloudflare_admin_emails" {
+  type        = string
+  default     = ""
+  description = "Comma-separated emails admitted by the root Cloudflare Access application policy (who can reach the front door). Used only when cloudflare_zone_id is set. It grants no factory role: admins come from stored role assignments."
+}
+
 variable "admin_emails" {
   type        = string
   default     = ""
-  description = "Comma-separated emails that get the admin roles when they arrive with a verified Access assertion. Empty: no admins through Access."
+  description = "Deprecated alias of cloudflare_admin_emails; the two lists are merged. Use cloudflare_admin_emails. Setting this plans a warning (check admin_emails_deprecated). Not passed to the control plane."
 }
 
 variable "bootstrap_token_sha256" {
@@ -299,7 +305,7 @@ variable "cloudflare_access_allowed_email_domains" {
 variable "cloudflare_access_allowed_emails" {
   type        = list(string)
   default     = []
-  description = "Individual email addresses admitted by the root Cloudflare Access application policy in addition to admin_emails."
+  description = "Individual email addresses admitted by the root Cloudflare Access application policy in addition to cloudflare_admin_emails."
   validation {
     condition     = alltrue([for e in var.cloudflare_access_allowed_emails : can(regex("^[^@\\s*]+@[^@\\s*]+\\.[^@\\s*]+$", trimspace(e)))])
     error_message = "Each entry in cloudflare_access_allowed_emails must be a valid email address without wildcards."

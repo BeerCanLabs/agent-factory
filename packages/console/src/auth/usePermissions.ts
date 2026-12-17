@@ -1,9 +1,19 @@
 import { useAuth } from './CloudflareAuth.js';
 
+const RANK = ['viewer', 'operator', 'approver', 'admin'] as const;
+
+/** The person's real role: the highest they hold, never the view-as selection. */
+export function realRoleOf(roles: readonly string[]): (typeof RANK)[number] | null {
+  let best = -1;
+  for (const r of roles) best = Math.max(best, RANK.indexOf(r as (typeof RANK)[number]));
+  return best < 0 ? null : RANK[best];
+}
+
 export function usePermissions() {
-  const { hasRole } = useAuth();
+  const { hasRole, user } = useAuth();
 
   return {
+    realRole: realRoleOf(user.roles),
     canWake: hasRole('operator'),
     canSleep: hasRole('operator'),
     canPause: hasRole('operator'),

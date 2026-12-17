@@ -38,10 +38,11 @@ locals {
   cloudflare_derived_host = lower(try(regex("^https://([A-Za-z0-9.-]+)(?::[0-9]+)?(?:/.*)?$", var.factory_public_base_url)[0], ""))
   cloudflare_host         = var.cloudflare_hostname != "" ? lower(var.cloudflare_hostname) : local.cloudflare_derived_host
 
-  cloudflare_admin_emails = distinct(compact([for e in split(",", var.admin_emails) : lower(trimspace(e))]))
+  # cloudflare_admin_emails plus the deprecated admin_emails alias (check "admin_emails_deprecated" warns when it is set).
+  cloudflare_admin_email_list = distinct(compact([for e in split(",", "${var.cloudflare_admin_emails},${var.admin_emails}") : lower(trimspace(e))]))
   cloudflare_allowed_emails = distinct(concat(
     [for e in var.cloudflare_access_allowed_emails : lower(trimspace(e))],
-    local.cloudflare_admin_emails,
+    local.cloudflare_admin_email_list,
   ))
 
   cloudflare_root_allow_include = concat(
@@ -215,7 +216,7 @@ resource "cloudflare_zero_trust_access_application" "factory" {
     }
     precondition {
       condition     = length(local.cloudflare_root_allow_include) > 0
-      error_message = "At least one entry in cloudflare_access_allowed_email_domains, cloudflare_access_allowed_emails, or admin_emails is required when cloudflare_zone_id is set."
+      error_message = "At least one entry in cloudflare_access_allowed_email_domains, cloudflare_access_allowed_emails, or cloudflare_admin_emails (or the deprecated admin_emails) is required when cloudflare_zone_id is set."
     }
   }
 }
@@ -444,4 +445,11 @@ resource "cloudflare_workers_route" "api_keys_bypass_strip" {
   zone_id = var.cloudflare_zone_id
   pattern = "${local.cloudflare_host}/.cf-fk-bypass/*"
   script  = cloudflare_workers_script.api_keys_bypass_strip[0].script_name
+}
+
+check "admin_emails_deprecated" {
+  assert {
+    condition     = trimspace(var.admin_emails) == ""
+    error_message = "admin_emails is deprecated: rename it to cloudflare_admin_emails. It still works (the two are merged) and is only used for the Cloudflare Access policy. The control plane no longer receives FACTORY_ADMIN_EMAILS."
+  }
 }
