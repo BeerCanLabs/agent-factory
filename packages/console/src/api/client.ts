@@ -18,6 +18,8 @@ import type {
   SkillVersion,
   SystemDefinition,
   SystemSummary,
+  SystemTemplateView,
+  SystemFromTemplateRequest,
   TriageIncident,
   StoredModel,
   StagedModel,
@@ -213,6 +215,10 @@ export const factoryApi = {
   getIdpTest: () => request<IdpTestState>('/setup/idp/test'),
   startIdpTest: (body: { provider: Omit<IdpProviderView, 'clientSecretRef'>; clientSecret?: string; returnOrigin?: string }) =>
     request<{ startUrl: string; expiresAt: string; testerEmail: string }>('/setup/idp/test', { method: 'POST', body: JSON.stringify(body) }),
+  // E2-S3/E2-S4: identity-provider group to role mappings (admin; the server enforces).
+  getGroupMappings: () => request<IdpGroupMappings>('/setup/idp/group-mappings'),
+  putGroupMappings: (provider: string, mappings: GroupMapping[]) =>
+    request<{ provider: string; mappings: GroupMapping[] }>(`/setup/idp/group-mappings/${encodeURIComponent(provider)}`, { method: 'PUT', body: JSON.stringify({ mappings }) }),
   cancelIdpTest: () => request<IdpTestState>('/setup/idp/test', { method: 'DELETE' }),
   listKeys: () => request<{ keys: KeyView[] }>('/keys'),
   issueKey: (deviceFamily: string) => request<{ key: KeyView; secret: string }>('/keys', { method: 'POST', body: JSON.stringify({ deviceFamily }) }),
@@ -757,6 +763,16 @@ export const factoryApi = {
     return request(`/keymaster/providers/${encodeURIComponent(id)}/client`, { method: 'POST', body: JSON.stringify(body) });
   },
 
+  async listSystemTemplates(): Promise<SystemTemplateView[]> {
+    const res = await request<{ templates: SystemTemplateView[] }>('/system-templates');
+    return res.templates ?? [];
+  },
+
+  /** E4-S4: the credential is write-only; the response carries its name and status, never its value. */
+  async addSystemFromTemplate(body: SystemFromTemplateRequest): Promise<{ system: SystemDefinition; credential: { name: string; status: string } }> {
+    return request('/systems/from-template', { method: 'POST', body: JSON.stringify(body) });
+  },
+
   async proposeSystem(payload: unknown): Promise<{ system: SystemDefinition }> {
     return request<{ system: SystemDefinition }>('/systems', {
       method: 'POST',
@@ -926,6 +942,9 @@ export type IdpProviderView = {
   clientSecretRef?: string;
   allowedDomains?: string[];
 };
+
+export type GroupMapping = { group: string; role: 'admin' | 'operator' | 'approver' | 'viewer' };
+export type IdpGroupMappings = { claim: string; roles: GroupMapping['role'][]; mappings: (GroupMapping & { provider: string })[] };
 
 export type IdpTestState = {
   callbackBase?: string | null;
