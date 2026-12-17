@@ -17,6 +17,7 @@ const KINDS: Array<SetupAction['kind']> = ['secret', 'browser-post', 'list'];
 describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
   let cp: http.Server;
   let port = 0;
+  let state0: any;
   const stored = new Map<string, string>();
   const dir = mkdtempSync(join(tmpdir(), 'app-setup-'));
   const stub: AppSetupProvider = {
@@ -32,7 +33,7 @@ describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
 
   before(async () => {
     registerAppSetupProvider(stub);
-    const state = {
+    const state = state0 = {
       registryDir: dir,
       agents: new Map([['archie', { id: 'archie', name: 'Archie', state: 'IDLE', roles: [], requires: [] } as any]]),
       ledger: new MemoryLedger(),
@@ -84,5 +85,17 @@ describe('shared app setup pattern (E5.3)', { concurrency: false }, () => {
   it('refuses a step that is not a secret step, or an unknown provider', async () => {
     assert.equal((await call('POST', agentPath('archie', 'app-setup/stub/portal'), ADMIN, { value: 'x' })).status, 404);
     assert.equal((await call('POST', agentPath('archie', 'app-setup/nope/key'), ADMIN, { value: 'x' })).status, 404);
+  });
+
+  it('the sign-in provider listing carries per-provider requirements and hosts, no secret (E3-S5)', async () => {
+    const { IdpConfigStore } = await import('./idp-config.js');
+    const idp = await IdpConfigStore.open();
+    await idp.put({ providers: [{ id: 'oidc', clientId: 'c1', issuer: 'https://idp.example.com', clientSecretRef: 'idp/oidc-secret' }] }, 'test');
+    state0.idpConfig = idp;
+    const r = await call('GET', '/setup/idp', ADMIN);
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.requirements[0].hosts, ['idp.example.com']);
+    assert.equal(r.body.requirements[0].redirectPath, '/api/v1/auth/oidc/callback');
+    assert.ok(!r.text.includes('super-secret-value'));
   });
 });
