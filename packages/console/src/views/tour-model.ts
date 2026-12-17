@@ -2,6 +2,7 @@
 // No identity-provider group, hostname or account id appears in any text here: the role line carries only the kind of source.
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, type Whoami } from '../auth/access-gate.js';
 import { decidableAgents, decideSummary, isFleetAdmin, roleSource } from '../auth/decide-model.js';
+import { firstRunTitle, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import type { ScreenId } from '../components/Sidebar.js';
 
 export interface TourStop {
@@ -102,10 +103,13 @@ export const SETUP_TOUR: TourStop[] = [
   { screen: 'models', title: 'Models & Providers', text: 'Change the default model or add another.' },
 ];
 
+/** ORDER (#1256): the admin's next steps after setup, in the shared first-run order (titles from the one list). */
+const orderText = (id: FirstRunStepId) => firstRunTitle(id);
 export const SETUP_NEXT_STEPS: NextStep[] = [
-  { id: 'invite', text: 'Give a teammate a role', screen: 'people' },
-  { id: 'link-accounts', text: 'Link your chat and GitHub accounts', screen: 'profile' },
-  { id: 'ask', text: 'Ask the Factory Manager what it can build', screen: 'workbench' },
+  { id: 'agent-builder', text: orderText('agent-builder'), screen: 'guide' },
+  { id: 'channels', text: orderText('channels'), screen: 'guide' },
+  { id: 'link-ids', text: orderText('link-ids'), screen: 'profile' },
+  { id: 'hand-off', text: orderText('hand-off'), screen: 'workbench' },
 ];
 
 /** The tour shows when the flags have loaded and say it was not seen, or when the person reopened it. */

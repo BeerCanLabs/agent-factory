@@ -39,8 +39,6 @@ function makeState(): FactoryState {
   } as unknown as FactoryState;
 }
 
-const grant = (subject: string, role: string) => ({ subject, role, state: 'active', scope: { kind: 'fleet' } });
-
 const steps = (st: FactoryState) => firstRunSteps(st, FACTORY_MANAGER_ID, modelRouteCause(st) === undefined);
 
 describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
@@ -66,22 +64,22 @@ describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
   it('a fresh factory: only "set a model" is next and no step is done', async () => {
     const res = await get(ADMIN);
     assert.equal(res.status, 200, JSON.stringify(res.body));
-    assert.equal(res.body.next, 'model');
-    assert.equal(res.body.nextLabel, 'set a model');
+    assert.equal(res.body.next, 'models');
+    assert.equal(res.body.nextLabel, 'Add models');
     assert.ok(Object.values(res.body.steps).every((v) => v === false), JSON.stringify(res.body.steps));
   });
 
-  it('a model probed OK and the Manager admitted: those two are done and "people and roles" is next', async () => {
+  it('a model probed OK and the Manager admitted: those two are done and the Agent Builder is next', async () => {
     state.defaultModel = MODEL;
     recordModelProbe(state.policies, MODEL, { ok: true, code: 200 });
     state.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, state: 'PENDING_DEPLOY', category: 'user' } as never);
     const res = await get(ADMIN);
     assert.equal(res.status, 200);
-    assert.equal(res.body.steps.model, true);
-    assert.equal(res.body.steps.assistant, true);
-    assert.equal(res.body.steps.people, false);
-    assert.equal(res.body.next, 'people');
-    assert.equal(res.body.nextLabel, 'people and roles');
+    assert.equal(res.body.steps.models, true);
+    assert.equal(res.body.steps['manager-model'], true);
+    assert.equal(res.body.steps['agent-builder'], false);
+    assert.equal(res.body.next, 'agent-builder');
+    assert.equal(res.body.nextLabel, 'Add the Agent Builder');
   });
 
   it('a caller without the read privilege gets 403 and a ledger row', async () => {
@@ -98,40 +96,44 @@ describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
 
   it('each flag is read from its own state', () => {
     const s = makeState();
-    assert.equal(steps(s).steps.model, false);
+    assert.equal(steps(s).steps.models, false);
     s.defaultModel = MODEL;
-    assert.equal(steps(s).steps.model, false, 'not probed');
+    assert.equal(steps(s).steps.models, false, 'not probed');
     recordModelProbe(s.policies, MODEL, { ok: false, code: 502 });
-    assert.equal(steps(s).steps.model, false, 'probe failed');
+    assert.equal(steps(s).steps.models, false, 'probe failed');
     recordModelProbe(s.policies, MODEL, { ok: true, code: 200 });
-    assert.equal(steps(s).steps.model, true);
+    assert.equal(steps(s).steps.models, true);
 
     s.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, state: 'PENDING_BUDGET' } as never);
-    assert.equal(steps(s).steps.assistant, false, 'held without a budget');
+    assert.equal(steps(s).steps['manager-model'], false, 'held without a budget');
     s.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_DEPLOY';
-    assert.equal(steps(s).steps.assistant, true);
+    assert.equal(steps(s).steps['manager-model'], true);
     s.agents.get(FACTORY_MANAGER_ID)!.state = 'RETIRED';
-    assert.equal(steps(s).steps.assistant, false, 'a retired assistant is not admitted');
+    assert.equal(steps(s).steps['manager-model'], false, 'a retired assistant is not admitted');
     s.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_DEPLOY';
 
-    s.grants = { list: () => [grant('user:a', 'admin')] } as never;
-    assert.equal(steps(s).steps.people, false, 'an admin alone is not enough');
-    s.grants = { list: () => [grant('user:a', 'admin'), grant('user:b', 'viewer')] } as never;
-    assert.equal(steps(s).steps.people, true);
-    s.grants = { list: () => { throw new Error('unhealthy'); } } as never;
-    assert.equal(steps(s).steps.people, false, 'an unreadable store is not done');
+    assert.equal(steps(s).steps['agent-builder'], false);
+    s.agents.set('agent-builder', { id: 'agent-builder', state: 'PENDING_DEPLOY' } as never);
+    assert.equal(steps(s).steps['agent-builder'], true);
 
-    s.idpConfig = { configured: true } as never;
-    assert.equal(steps(s).steps.sign_in, true);
+    // ORDER AC4: channels and linked ids are read from their own state, and are truthful when there is none.
+    assert.equal(steps(s).steps.channels, false);
+    assert.equal(steps(s).steps['link-ids'], false);
+    s.channels = { list: () => ['slack'] };
+    assert.equal(steps(s).steps.channels, true);
+    s.channels = { list: () => { throw new Error('unreadable'); } };
+    assert.equal(steps(s).steps.channels, false, 'an unreadable store is not done');
+    const link = (provider: string, actor: string, built_in?: boolean) => ({ provider, id: 'U1', actor, built_in, linkedBy: 'x', linkedAt: 'x' });
+    s.identityLinks = { list: () => [link('webui', 'user:a', true), link('slack', 'token:bot')] } as never;
+    assert.equal(steps(s).steps['link-ids'], false, 'the built-in console link and a bot do not count');
+    s.identityLinks = { list: () => [link('slack', 'user:ada')] } as never;
+    assert.equal(steps(s).steps['link-ids'], true);
 
-    assert.equal(steps(s).steps.budget, false);
-    s.policies.set('__global__', { routes: [], budgetUsd: { perDay: 5 } } as never);
-    assert.equal(steps(s).steps.budget, true);
-
+    assert.equal(steps(s).steps['hand-off'], false);
     s.agents.set('helper-one', { id: 'helper-one', state: 'SLEEPING', isBuiltin: true, category: 'builtin' } as never);
-    assert.equal(steps(s).steps.agent, false, 'staff and the Manager do not count');
+    assert.equal(steps(s).steps['hand-off'], false, 'staff and the Manager do not count');
     s.agents.set('mine', { id: 'mine', state: 'SLEEPING', category: 'user' } as never);
-    assert.equal(steps(s).steps.agent, true);
+    assert.equal(steps(s).steps['hand-off'], true);
   });
 
   it('the soul names the status tool', () => {

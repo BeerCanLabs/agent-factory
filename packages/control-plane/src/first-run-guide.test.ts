@@ -1,8 +1,10 @@
-/** E7-S2 (#1213): the first-run guide lists the same seven steps, in the same order, as the Manager's soul. */
+/** E7-S2 (#1213), ORDER (#1256): the first-run guide lists the same steps, in the same order, as the shared list and the Manager's soul. */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { FIRST_RUN_ORDER, FIRST_RUN_IDS } from '@beercanlabs/factory-contract/first-run-order';
+import { FIRST_RUN_STEP_ORDER, FIRST_RUN_STEP_LABELS } from './first-run-steps.js';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const guide = readFileSync(`${root}docs/guides/first-run.md`, 'utf8');
@@ -17,16 +19,28 @@ const soulSteps = (admit.DEFAULT_SOUL as string).split('\n').flatMap((l) => {
 });
 const guideSteps = [...guide.matchAll(/^## Step (\d+): (.+)$/gm)].map((m) => `${m[1]}|${m[2]}`);
 
+const shared = FIRST_RUN_ORDER.map((s, i) => `${i + 1}|${s.title}`);
+
 describe('first-run guide', () => {
-  it('lists the seven steps in the soul order with the soul names', () => {
-    assert.equal(soulSteps.length, 7);
-    assert.deepEqual(guideSteps, soulSteps);
+  it('ORDER AC1: the shared list, the soul, the guide and the status read all list the steps in the same order', () => {
+    assert.deepEqual(FIRST_RUN_IDS, ['models', 'manager-model', 'agent-builder', 'channels', 'link-ids', 'hand-off']);
+    assert.deepEqual(soulSteps, shared);
+    assert.deepEqual(guideSteps, shared);
+    assert.deepEqual([...FIRST_RUN_STEP_ORDER], [...FIRST_RUN_IDS]);
+    assert.deepEqual(FIRST_RUN_STEP_ORDER.map((id) => FIRST_RUN_STEP_LABELS[id]), FIRST_RUN_ORDER.map((s) => s.title));
+  });
+  it('ORDER AC3: the soul says why channels come first and sends the admin to channel setup when none exists', () => {
+    const soul = admit.DEFAULT_SOUL as string;
+    assert.match(soul, /cannot link their id on Slack or Discord until an admin has set up at least one channel/);
+    assert.match(soul, /no channel is set up, send them to channel setup first and do not try to link/);
+    assert.ok(soul.indexOf('Set up channels') < soul.indexOf('Link channel ids'));
   });
   it('gives each step a done check and a place, states the approval rule and the risky changes', () => {
-    assert.equal((guide.match(/^- Done when:/gm) ?? []).length, 7);
-    assert.equal((guide.match(/^- Where:/gm) ?? []).length, 7);
+    assert.equal((guide.match(/^- Done when:/gm) ?? []).length, 6);
+    assert.equal((guide.match(/^- Where:/gm) ?? []).length, 6);
     assert.match(guide, /owning an agent or being named as an approver/);
     assert.match(guide, /## Risky changes: ask first/);
+    assert.match(guide, /until an admin has set up at least one channel/);
   });
   it('is linked from the README', () => {
     assert.match(readFileSync(`${root}README.md`, 'utf8'), /docs\/guides\/first-run\.md/);

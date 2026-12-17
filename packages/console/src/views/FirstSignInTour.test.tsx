@@ -93,7 +93,7 @@ describe('X1204 setup tour', () => {
   const passed = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T12:30:00.000Z') });
   it('AC4: the tour and next steps appear after the last step', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} tour={<SetupTour />} />);
-    assert.ok(html.indexOf('data-testid="setup-tour"') > html.indexOf('data-step="first-question"'));
+    assert.ok(html.indexOf('data-testid="setup-tour"') > html.indexOf('data-step="hand-off"'));
     assert.match(html, /data-testid="tour-next-steps"/);
   });
   it('is not drawn when the guide is given no tour, and can be reopened from the guide', () => {
@@ -127,5 +127,17 @@ describe('X1204 review fixes: when the tours are due', () => {
     assert.notEqual(next, 'guide');
     assert.equal(welcomeVisible(true, next), true);
     assert.equal(screenForReopenedTour('fleet'), 'fleet');
+  });
+});
+
+describe('ORDER AC1: the tour data follows the shared first-run order', () => {
+  it('the admin next steps are titled from the shared list and keep its relative order, ending with the hand-off', async () => {
+    const { SETUP_NEXT_STEPS } = await import('./tour-model.js');
+    const { FIRST_RUN_ORDER, FIRST_RUN_IDS } = await import('@beercanlabs/factory-contract/first-run-order');
+    const ids = SETUP_NEXT_STEPS.map((s) => s.id);
+    assert.deepEqual(ids, FIRST_RUN_IDS.filter((id) => ids.includes(id)));
+    assert.equal(ids[ids.length - 1], 'hand-off');
+    assert.ok(ids.indexOf('channels') < ids.indexOf('link-ids'));
+    for (const s of SETUP_NEXT_STEPS) assert.equal(s.text, FIRST_RUN_ORDER.find((o) => o.id === s.id)!.title);
   });
 });

@@ -5,6 +5,7 @@
  */
 import { admittedManagerId, defaultModelOf, type FactoryState } from './app.js';
 import { activeHumanAdmins } from './recover.js';
+import { configuredChannels, hasLinkedPerson } from './channel-state.js';
 import { readModelProbe } from './model-probe-state.js';
 
 export const PROBE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -52,6 +53,8 @@ export function evaluateReadiness(state: FactoryState, now: number = Date.now())
     modelRouteRow(state, now),
     row('factory_manager', 'Factory Manager admitted', state.agents.has(admittedManagerId()), 'the Factory Manager is not admitted', 'Admit it, with the one-action admit in the console setup guide.'),
     row('default_budget', 'Default budget set', Object.keys(managerPolicy?.budgetUsd ?? {}).length > 0, 'no default budget is set', 'Admit the Factory Manager, which sets its default budget, or set it with PUT /api/v1/budget/agents/<id>.'),
+    row('channels_configured', 'Channels configured', configuredChannels(state).length > 0, 'no channel is set up, so nobody can link a channel id', 'Set up at least one channel, such as Slack or Discord, in the console setup guide.'),
+    row('identity_linked', 'Identity linked', hasLinkedPerson(state), 'no person has linked a channel id to their factory id', 'Ask each person to link their channel id on the Profile page, after a channel is set up.'),
     row('ledger_store', 'Ledger store reachable', ledgerReachable(state), 'the ledger store cannot be read', 'Check the ledger store and its credentials.'),
   ];
   const notDelivered: NotDeliveredRow[] = [

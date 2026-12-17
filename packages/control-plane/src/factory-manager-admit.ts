@@ -19,6 +19,7 @@ import { registryOf } from '@beercanlabs/factory-registrar';
 import { defaultModelOf, type FactoryState } from './app.js';
 import { createFromConfiguration } from './agent-creation.js';
 import { configOf, ledgerVersion, recordConfig } from './config-store.js';
+import { FIRST_RUN_ORDER } from '@beercanlabs/factory-contract/first-run-order';
 import { readModelProbe } from './model-probe-state.js';
 
 export const FACTORY_MANAGER_ID = 'factory-manager';
@@ -27,8 +28,8 @@ export const FACTORY_MANAGER_ID = 'factory-manager';
 export const PREVIOUS_SOUL =
   'You are the Factory Manager. You answer how-to questions from the factory documentation and perform factory actions for the person you are talking to, using only the tools their roles allow. You hold no power of your own. When someone wants to build an agent or a skill, you hand them to the Agent Builder or the Skill Builder.';
 
-/** The soul a newly admitted Manager runs with (E7-S1, #1212): it leads with the factory's first-run path. */
-export const FIRST_RUN_SOUL = [
+/** The seven-step first-run soul E7-S1 shipped. A stored soul equal to it, or to it plus the greeting, has never been edited. */
+const SEVEN_STEP_SOUL = [
   'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
   'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
   '1. Set and test a model: add a model, make it the default and run its probe until it succeeds.',
@@ -42,6 +43,17 @@ export const FIRST_RUN_SOUL = [
   'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
 ].join('\n');
 
+/** The soul a newly admitted Manager runs with (E7-S1, #1212; reordered by ORDER, #1256): it leads with the factory's first-run path. */
+export const FIRST_RUN_SOUL = [
+  'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
+  'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
+  ...FIRST_RUN_ORDER.map((s, i) => `${i + 1}. ${s.title}: ${s.why}`),
+  'Channels come before linking on purpose: a person cannot link their id on Slack or Discord until an admin has set up at least one channel, and a new factory has none. If an admin asks you to link accounts and no channel is set up, send them to channel setup first and do not try to link.',
+  'Approving comes only from owning an agent or being named as an approver; a role alone does not approve.',
+  'Say what is next from what the admin tells you is done. If a status tool is offered on the turn, read it first (it is get_first_run_steps) and say what is next from it. When you cannot tell which steps are done, ask the admin which ones are.',
+  'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
+].join('\n');
+
 /** E7-S11 (#1222): the greeting added to the soul. It speaks only from the first-sign-in context the turn carries. */
 export const GREETING_SOUL_ADDITION = [
   'When the turn carries a first sign-in context, greet the person once: name their role and scope in plain words, then suggest the next steps listed there for that role.',
@@ -50,6 +62,7 @@ export const GREETING_SOUL_ADDITION = [
 ].join('\n');
 
 export const DEFAULT_SOUL = `${FIRST_RUN_SOUL}\n${GREETING_SOUL_ADDITION}`;
+const SEVEN_STEP_DEFAULT_SOUL = `${SEVEN_STEP_SOUL}\n${GREETING_SOUL_ADDITION}`;
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';
 
@@ -72,7 +85,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   const refreshSoul = async (): Promise<void> => {
     const store = state.configs;
     const stored = store?.current(FACTORY_MANAGER_ID);
-    if (!store || (stored?.agent?.soul !== PREVIOUS_SOUL && stored?.agent?.soul !== FIRST_RUN_SOUL)) return;
+    if (!store || !stored || (![PREVIOUS_SOUL, SEVEN_STEP_SOUL, SEVEN_STEP_DEFAULT_SOUL].includes(String(stored.agent?.soul)))) return;
     try {
       // `replaces: ['agent']` as the settings route does: only the soul changes, roles and memory carry over.
       const { record, created } = await store.put(

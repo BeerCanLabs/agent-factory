@@ -32,6 +32,7 @@ import {
 } from '@beercanlabs/factory-bouncer';
 import { requirePrivilege, json, readJson, unverifiedOidcEmailPrincipal, type FactoryState } from './app.js';
 import { effectiveRoles } from './agent-settings.js';
+import { configuredChannels } from './channel-state.js';
 import { proveChannel, type ChannelProofRequest } from './identity-proof.js';
 
 export {
@@ -374,7 +375,7 @@ export async function handleMyIdentities(state: FactoryState, req: http.Incoming
 
   if (collection && req.method === 'GET') {
     const links = store.list().filter((l) => linkBelongsTo(state, l, caller));
-    json(res, 200, { identities: links.map((l) => ({ provider: l.provider, id: l.id, ...(l.name ? { name: l.name } : {}), ...(l.built_in ? { built_in: true } : {}), linkedAt: l.linkedAt })) });
+    json(res, 200, { channels: configuredChannels(state), identities: links.map((l) => ({ provider: l.provider, id: l.id, ...(l.name ? { name: l.name } : {}), ...(l.built_in ? { built_in: true } : {}), linkedAt: l.linkedAt })) });
     return true;
   }
 

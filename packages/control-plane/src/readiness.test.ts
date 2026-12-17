@@ -16,7 +16,7 @@ const model = (s: FactoryState, now: number) => evaluateReadiness(s, now).rows.f
 describe('evaluateReadiness', () => {
   it('fresh state lists unmet rows in fix order and is not ready', () => {
     const r = evaluateReadiness(st());
-    assert.deepEqual(r.unmet.map((x) => x.id), ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget']);
+    assert.deepEqual(r.unmet.map((x) => x.id), ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget', 'channels_configured', 'identity_linked']);
     assert.equal(r.ready, false);
   });
   it('model route: none, 503, failed, stale, fresh', () => {
@@ -31,6 +31,18 @@ describe('evaluateReadiness', () => {
     assert.equal(model(s, now).status, 'amber');
     recordModelProbe(s.policies, 'm', { ok: true, code: 200 }, new Date(now - 6 * DAY));
     assert.equal(model(s, now).status, 'green');
+  });
+  it('ORDER AC4: channels configured and identity linked report the real state', () => {
+    const rowOf = (s: FactoryState, id: string) => evaluateReadiness(s).rows.find((x) => x.id === id)!;
+    assert.equal(rowOf(st(), 'channels_configured').status, 'red');
+    assert.equal(rowOf(st(), 'identity_linked').status, 'red');
+    assert.equal(rowOf(st({ channels: { list: () => ['slack'] } }), 'channels_configured').status, 'green');
+    const link = (provider: string, actor: string, built_in?: boolean) => ({ provider, id: 'U1', actor, built_in });
+    const onlyBuiltIn = st({ identityLinks: { list: () => [link('webui', 'user:ada', true)] } });
+    assert.equal(rowOf(onlyBuiltIn, 'identity_linked').status, 'red', 'the console chat link made at sign-in is not a linked channel id');
+    const linked = st({ identityLinks: { list: () => [link('slack', 'user:ada')] } });
+    assert.equal(rowOf(linked, 'identity_linked').status, 'green');
+    assert.equal(rowOf(st({ identityLinks: { list: () => { throw new Error('down'); } } }), 'identity_linked').status, 'red');
   });
   it('ledger row goes red when the ledger cannot be read', () => {
     const bad = { query: () => { throw new Error('down'); } };

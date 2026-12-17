@@ -384,6 +384,8 @@ export type FactoryState = {
   schedules?: ScheduleStore;
   /** GAP-088: which person a Discord user is, set by an admin. Absent: nobody is linked. */
   identityLinks?: IdentityLinkStore;
+  /** ORDER (#1256): the channels an admin has set up. Absent or empty means none. */
+  channels?: import('./channel-state.js').ChannelRegistry;
   /** X1204: who has seen the first-sign-in tour. Created on first use when absent. */
   tourSeen?: TourSeenStore;
   /** GAP-260: the fleet's go/stop state; in memory (reads paused until set) when absent. */

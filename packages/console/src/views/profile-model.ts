@@ -64,3 +64,14 @@ export const confirmUnlinkText = (row: Pick<ProfileRow, 'label' | 'id'>) => `Unl
 export function withoutLink(links: ProfileLink[], provider: string, id: string): ProfileLink[] {
   return links.filter((l) => !(l.provider === provider && l.id === id));
 }
+
+/** ORDER (#1256): the notice shown when no channel is set up. Linking needs a channel, and a new factory has none. */
+export const NO_CHANNELS_TEXT = 'No channels are set up yet. Ask a factory admin';
+
+export type ChannelsNotice = { text: string; adminLink: boolean };
+
+/** `channels` is null until the list has loaded: nothing is claimed then. An admin also gets a link to the channel setup step. */
+export function channelsNotice(channels: ReadonlyArray<string> | null, isAdmin: boolean): ChannelsNotice | null {
+  if (channels === null || channels.length > 0) return null;
+  return { text: NO_CHANNELS_TEXT, adminLink: isAdmin };
+}

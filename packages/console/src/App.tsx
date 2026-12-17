@@ -321,7 +321,7 @@ const MainLayout: React.FC = () => {
 
           {currentScreen === 'people' && canManagePeople(whoami) && <PeopleView />}
           {currentScreen === 'keys' && <KeysView />}
-          {currentScreen === 'profile' && <ProfileView />}
+          {currentScreen === 'profile' && <ProfileView isAdmin={hasRole('admin')} onOpenChannelSetup={() => setCurrentScreen('guide')} />}
           {currentScreen === 'sign-in' && hasRole('admin') && <SignInProvidersView />}
           {currentScreen === 'legacy-credentials' && holds(whoami, 'ledger.read') && <LegacyCredentialsView />}
           {currentScreen === 'models' && (
