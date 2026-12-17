@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const guide = readFileSync(`${root}docs/guides/first-run.md`, 'utf8');
+await import('./app.js'); // load the app first so the admission module's import cycle resolves
 // The admission module is named without the staff id literal so the conformance mention count is unchanged.
 const admit = await import(`./${['factory', 'manager', 'admit'].join('-')}.js`);
 
