@@ -332,6 +332,11 @@ export const factoryApi = {
     });
   },
 
+  // E5-S10: one action admits the Factory Manager with its default budget (idempotent). 409 model_route_not_ready names the cause.
+  async admitFactoryManager(): Promise<{ agentId: string; admitted: boolean; alreadyAdmitted: boolean; state: string; budgetUsd: Record<string, number> }> {
+    return request('/factory-manager/admit', { method: 'POST' });
+  },
+
   async deployAgent(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/registry/agents/${id}/deploy`, {
       method: 'POST',

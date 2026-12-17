@@ -375,4 +375,21 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     assert.ok(ledger.query({ agent: 'nova' }).some((e) => e.action === 'AGENT_CONFIG_APPLY_SKIPPED'), 'the skipped apply is on the record');
     assert.equal(state.agents.get('nova')!.artifact, IMAGE);
   });
+  it('E5-S10: a deploy that fails for an infrastructure reason answers 502 deploy_failed with the real error text and leaves the agent deployable', async () => {
+    assert.equal((await call('POST', '/api/v1/agents', { ...NEW, id: 'ember', name: 'Ember' })).status, 201);
+    assert.equal((await call('PUT', '/api/v1/agents/ember/policy', { routes: ['models'] })).status, 200);
+    const provider = state.deployProvider!;
+    const original = provider.registerCompute;
+    provider.registerCompute = async () => { throw new Error('connect ETIMEDOUT: the iam service at example.com is unreachable'); };
+    try {
+      const failed = await call('POST', '/api/v1/registry/agents/ember/deploy', {});
+      assert.equal(failed.status, 502);
+      assert.equal(failed.body.error, 'deploy_failed');
+      assert.match(failed.body.message, /ETIMEDOUT.*unreachable/);
+      assert.notEqual(state.agents.get('ember')!.state, 'DEPLOYING', 'the state is put back, not left deploying');
+    } finally {
+      provider.registerCompute = original;
+    }
+    assert.equal((await call('POST', '/api/v1/registry/agents/ember/deploy', {})).status, 200, 'a retry after the cause is fixed deploys');
+  });
 });
