@@ -75,7 +75,7 @@ describe('S22: run-time holds go to the content side (#368)', { concurrency: fal
     const g = (subject: string, scope: { kind: 'fleet' } | { kind: 'agent'; id: string }, role: string) =>
       grants.grant({ subject, scope, role, by: 'user:admin', granterIsAdmin: true } as never);
     await g('user:admin', { kind: 'fleet' }, 'admin');
-    await g('user:approver', { kind: 'fleet' }, 'approver');
+    await g('user:approver', { kind: 'fleet' }, 'operator'); // X1203: a former fleet approver is now just another person who owns nothing
     for (const p of ['dale', 'stephanie', 'lead', 'mia', 'max', 'outsider']) await g(`user:${p}`, { kind: 'fleet' }, 'viewer');
 
     state = {

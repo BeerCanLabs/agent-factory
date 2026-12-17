@@ -41,6 +41,7 @@ import {
 import { explicitOwnerAuthField, ownersOf } from './config-store.js';
 import { adoptContextForAgent, resolveSkillContentOwner, skillRegistry } from './skills.js';
 import { authMethodOf } from './auth-method.js';
+import { githubLoginOf } from './decision-holds.js';
 
 const PRIVILEGE_SET: ReadonlySet<string> = new Set<string>(PRIVILEGES);
 const AUTH_ROLE_SET: ReadonlySet<string> = new Set<string>(ROLES);
@@ -291,6 +292,8 @@ export function getWhoami(
       emails,
       ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}),
       roles: evalRoles,
+      // X1203: the GitHub login a decision hold names this person by, so the console can say whether they are a named approver.
+      ...(githubLoginOf(state, canonicalPrincipal) ? { githubLogin: githubLoginOf(state, canonicalPrincipal) } : {}),
       grants: effectiveGrants.map(serializeEffectiveGrant),
       privileges: {
         fleet: fleetPrivileges,

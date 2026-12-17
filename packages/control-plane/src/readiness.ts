@@ -3,7 +3,7 @@
  * It makes no model call: the model route row reads the last recorded probe (`readModelProbe`).
  * Rows carry no secret. Three rows are listed as not delivered (not computed), each with the issue it waits for.
  */
-import { ADMITTED_MANAGER_ID, defaultModelOf, type FactoryState } from './app.js';
+import { admittedManagerId, defaultModelOf, type FactoryState } from './app.js';
 import { activeHumanAdmins } from './recover.js';
 import { readModelProbe } from './model-probe-state.js';
 
@@ -31,7 +31,7 @@ function modelRouteRow(state: FactoryState, now: number): ReadinessRow {
 
 function ledgerReachable(state: FactoryState): boolean {
   try {
-    state.ledger.query({ agent: ADMITTED_MANAGER_ID });
+    state.ledger.query({ agent: admittedManagerId() });
     return true;
   } catch {
     return false;
@@ -44,13 +44,13 @@ export function evaluateReadiness(state: FactoryState, now: number = Date.now())
   unmet: ReadinessRow[];
   notDelivered: NotDeliveredRow[];
 } {
-  const managerPolicy = state.policies.has(ADMITTED_MANAGER_ID) ? state.policies.get(ADMITTED_MANAGER_ID) : undefined;
+  const managerPolicy = state.policies.has(admittedManagerId()) ? state.policies.get(admittedManagerId()) : undefined;
   const rows: ReadinessRow[] = [
     row('sign_in_provider', 'Sign-in provider configured and tested', (state.idpConfig?.get().providers.length ?? 0) > 0, 'no sign-in provider is live (a provider goes live only after its test sign-in)', 'Add a sign-in provider and complete its test sign-in (POST /api/v1/setup/idp/test).'),
     row('first_admin', 'First admin present', Boolean(state.grants) && activeHumanAdmins(state.grants!).length > 0, 'no active admin', 'Claim the first admin with the one-time setup code.'),
     row('default_model', 'Default model set', Boolean(defaultModelOf(state)), 'no default model is set', 'Admit a model and set it as the default.'),
     modelRouteRow(state, now),
-    row('factory_manager', 'Factory Manager admitted', state.agents.has(ADMITTED_MANAGER_ID), 'the Factory Manager is not admitted', 'Admit it, with the one-action admit in the console setup guide.'),
+    row('factory_manager', 'Factory Manager admitted', state.agents.has(admittedManagerId()), 'the Factory Manager is not admitted', 'Admit it, with the one-action admit in the console setup guide.'),
     row('default_budget', 'Default budget set', Object.keys(managerPolicy?.budgetUsd ?? {}).length > 0, 'no default budget is set', 'Admit the Factory Manager, which sets its default budget, or set it with PUT /api/v1/budget/agents/<id>.'),
     row('ledger_store', 'Ledger store reachable', ledgerReachable(state), 'the ledger store cannot be read', 'Check the ledger store and its credentials.'),
   ];
