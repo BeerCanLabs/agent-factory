@@ -23,6 +23,7 @@ export function roleName(w: Whoami | null | undefined): string {
   if (w.roles?.includes('operator')) return 'Operator';
   if (Object.values(w.privileges?.agents ?? {}).some((p) => p.includes('agents.wake'))) return 'Agent owner';
   if (w.roles?.includes('viewer')) return 'Viewer';
+  if (Object.values(w.privileges?.agents ?? {}).some((p) => p.length > 0)) return 'Agent approver';
   return 'No role';
 }
 

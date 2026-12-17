@@ -23,6 +23,12 @@ describe('X1204 welcome', () => {
     assert.equal(roleName(admin), 'Admin');
     assert.equal(roleScope({ actor: 'u', roles: [], privileges: { agents: { castle: ['agents.wake'] } } }), 'the agents castle');
   });
+  it('names a person who can only decide approvals on an agent, never "No role"', () => {
+    const approver: Whoami = { actor: 'u', roles: [], privileges: { agents: { castle: ['approvals.decide'] } } };
+    assert.equal(roleName(approver), 'Agent approver');
+    assert.equal(welcomeFor(approver).role, 'Agent approver');
+    assert.equal(roleName({ actor: 'u', roles: [], privileges: {} }), 'No role');
+  });
   it('lists only the parts this role can use', () => {
     assert.ok(screens(admin).includes('studio') && screens(admin).includes('people'));
     assert.ok(!screens(operator).includes('studio'));
