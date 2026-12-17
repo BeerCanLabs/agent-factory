@@ -1,6 +1,6 @@
 # E2-S2: cloudflare_admin_emails, the deprecated admin_emails alias, and no FACTORY_ADMIN_EMAILS in the control plane.
 # Mocked providers, example values only. The task definition JSON is only known after apply under mocks, so the
-# environment assertions use command = apply against the mock providers (no account, no network).
+# environment assertions use command = plan against the mock providers (no account, no network).
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = {
@@ -44,6 +44,50 @@ variables {
   certificate_arn = "arn:aws:acm:us-example-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
   auth_hostname   = "auth.example.com"
   api_hostname    = "api.example.com"
+}
+
+# Values the plan leaves unknown (generated ids and ARNs) that feed the control-plane task definition. Pinned during plan so
+# the task definition JSON is evaluable without an apply, and nothing is created (the module's prevent_destroy resources never exist).
+override_resource {
+  target          = aws_security_group.agents
+  override_during = plan
+  values          = { id = "sg-example" }
+}
+
+override_resource {
+  target          = aws_ecr_repository.dynamic_agents
+  override_during = plan
+  values          = { repository_url = "123456789012.dkr.ecr.us-example-1.amazonaws.com/example" }
+}
+
+override_resource {
+  target          = aws_iam_policy.agent_role_boundary
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:policy/example" }
+}
+
+override_resource {
+  target          = aws_iam_role.accountant
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example" }
+}
+
+override_resource {
+  target          = aws_secretsmanager_secret.generated
+  override_during = plan
+  values          = { arn = "arn:aws:secretsmanager:us-example-1:123456789012:secret:example" }
+}
+
+override_resource {
+  target          = random_id.suffix
+  override_during = plan
+  values          = { hex = "0123abcd" }
+}
+
+override_resource {
+  target          = aws_subnet.agents
+  override_during = plan
+  values          = { id = "subnet-example" }
 }
 
 # Criterion 1: the old name still feeds the Access policy and warns.
@@ -114,7 +158,7 @@ run "both_names_merge_without_duplicates" {
 
 # Criterion 3: no FACTORY_ADMIN_EMAILS entry in the control-plane task definition, with either name set.
 run "control_plane_has_no_admin_emails_env" {
-  command = apply
+  command = plan
 
   variables {
     control_plane_image      = "123456789012.dkr.ecr.us-example-1.amazonaws.com/control-plane:example"
@@ -135,7 +179,7 @@ run "control_plane_has_no_admin_emails_env" {
 }
 
 run "control_plane_has_no_admin_emails_env_with_alias" {
-  command = apply
+  command = plan
 
   variables {
     control_plane_image      = "123456789012.dkr.ecr.us-example-1.amazonaws.com/control-plane:example"
