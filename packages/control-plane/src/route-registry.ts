@@ -184,6 +184,11 @@ export const ROUTE_EXCEPTIONS = {
     protection: 'identity-probe',
     rationale: 'Readiness rows (what is left before the factory works) for any verified principal; read-only from stored state, no model call, rows carry no secret, 401 otherwise (#1163)',
   },
+  'docs-lookup-read': {
+    id: 'docs-lookup-read',
+    protection: 'identity-probe',
+    rationale: 'Read-only lookup over a fixed allow-list of bundled repo docs for any verified principal; no outside fetch, output capped and framed as untrusted data, 401 otherwise (#1215)',
+  },
   'identity-whoami': {
     id: 'identity-whoami',
     protection: 'identity-probe',
@@ -2351,6 +2356,23 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "whoami",
     inCoreToolset: true,
     exception: "identity-whoami",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "lookup_docs",
+    method: "GET",
+    pattern: "/api/v1/docs/lookup",
+    summary: "Look up the factory docs",
+    description: "Searches (q) or fetches one doc (path) from a fixed allow-list of docs bundled with the control plane. Read-only; excerpts are size-capped and framed as untrusted data.",
+    staff: "bouncer",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "lookup_docs",
+    exception: "docs-lookup-read",
+    querySchema: jsonSchema.object({
+      q: jsonSchema.string({ description: "Words to search the bundled docs for" }),
+      path: jsonSchema.string({ description: "One allow-listed doc path to fetch instead of searching" }),
+    }),
     responseSchema: SuccessResponseSchema,
   },
   {

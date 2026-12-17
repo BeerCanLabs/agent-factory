@@ -537,6 +537,17 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     }
   });
 
+  it('E7-S4 (#1215): the docs lookup route needs only a verified principal; a path outside the allow-list is refused', async () => {
+    const lookup = '/api/v1/docs/lookup';
+    assert.equal((await call(port, 'GET', `${lookup}?q=model`, 'none')).status, 401, `${lookup} without a credential`);
+    for (const cred of CREDENTIALS.filter((c) => c !== 'none')) {
+      const r = await call(port, 'GET', `${lookup}?q=model`, cred);
+      assert.equal(r.status, 200, `${lookup} as ${cred}`);
+      assert.ok(Array.isArray((r.body as { results?: unknown[] })?.results));
+      assert.equal((await call(port, 'GET', `${lookup}?path=package.json`, cred)).status, 403);
+    }
+  });
+
   it('S12: logout needs no credential and only clears the cookie', async () => {
     for (const cred of CREDENTIALS) assert.equal((await call(port, 'POST', '/api/v1/auth/logout', cred)).status, 200, `logout as ${cred}`);
   });
@@ -553,7 +564,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     for (const cred of CREDENTIALS) {
       const st = await call(port, 'GET', '/api/v1/setup/state', cred);
       assert.equal(st.status, 200, `setup state as ${cred}`);
-      assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'state'], 'the state says only the phase');
+      assert.deepEqual(Object.keys(st.body ?? {}).sort(), ['recoveryOpen', 'reissueCommand', 'state'], 'the state says only the phase and the public reissue command text');
       assert.equal((await call(port, 'POST', '/api/v1/setup/claim', cred, 'code=x', { 'content-type': 'application/x-www-form-urlencoded' })).status, 415, `claim as a form, as ${cred}`);
       assert.equal((await call(port, 'GET', '/api/v1/setup/session', cred)).status, 401, `setup session as ${cred}`);
       assert.equal((await call(port, 'PUT', '/api/v1/setup/session/provider', cred, { kind: 'google' })).status, 401, `set the setup provider as ${cred}`);

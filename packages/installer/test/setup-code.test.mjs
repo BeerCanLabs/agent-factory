@@ -105,3 +105,10 @@ test('#942: a setup code needs no admin email or provider up front; status point
   assert.equal(fa.needsSetupCode(rec), false);
   assert.match((await fa.statusLines(rec, { fetchImpl: async () => ({ status: 200 }) })).find((l) => l.name === 'first admin').detail, /set up in the console/);
 });
+
+test('installer-minted codes record install installer in the digest (R3-F1)', () => {
+  const m = sc.mintInstallerCode({ now: NOW });
+  assert.equal(m.install, 'installer');
+  assert.equal(JSON.parse(sc.digestRecord(m)).install, 'installer');
+  assert.equal(m.expiresAt, sc.mintSetupCode({ now: NOW }).expiresAt);
+});
