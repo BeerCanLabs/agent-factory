@@ -380,7 +380,7 @@ export async function dispatchInProcess(
   );
 }
 
-function redactBody(body: unknown, secrets?: Iterable<string>, extra: readonly string[] = []): unknown {
+export function redactBody(body: unknown, secrets?: Iterable<string>, extra: readonly string[] = []): unknown {
   const all = [...(secrets ?? []), ...extra];
   if (typeof body === 'string') return redactMcpSecretText(body, all);
   try {

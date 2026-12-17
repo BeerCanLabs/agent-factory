@@ -4,7 +4,7 @@
  * POST /api/v1/runs/:id/setup-action { op: <route operationId>, params?: {path/query values}, body?: {...}, confirmationId? }.
  * The agent acts for the verified person it is talking to, with that person's privileges. A risky action (the admin-edited
  * `riskyOps`, `riskyOpsFor`) answers 202 `confirmation_required` with a card first and runs only after the person confirms;
- * an ordinary action runs at once. A person without the role gets the route's own 403, passed back unchanged.
+ * an ordinary action runs at once. Admitting the builders is deferred: no builder admit route exists yet. A person without the role gets the route's own 403, passed back unchanged.
  */
 import type http from 'node:http';
 import { authorize } from '@beercanlabs/factory-bouncer';
@@ -14,7 +14,7 @@ import { json, readJson, type FactoryState } from './app.js';
 import { delegatedOpsOf } from './agent-creation.js';
 import { resolveHumanCaller } from './agent-builder.js';
 import { confirmationGate } from './delegated-actions.js';
-import { createInProcessRequest, dispatchInProcess } from './mcp.js';
+import { createInProcessRequest, dispatchInProcess, redactBody } from './mcp.js';
 import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 
 /** The operations this route will run: the first-run path, by route operationId. Nothing else is reachable through it. */
@@ -87,5 +87,6 @@ export async function handleSetupAction(state: FactoryState, run: Run, req: http
   });
   let parsed: unknown = out.body;
   try { parsed = JSON.parse(out.body); } catch { /* keep the text */ }
-  json(res, out.statusCode, parsed as Record<string, unknown>);
+  // Same redaction as the MCP path: credential material from a first-run op never reaches the model or the run logs.
+  json(res, out.statusCode, redactBody(parsed, state.secretValues) as Record<string, unknown>);
 }

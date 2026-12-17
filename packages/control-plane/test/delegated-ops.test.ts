@@ -336,9 +336,17 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.equal(out.body.confirmationId, undefined);
     assert.notEqual((await budgetsOf())?.budgets?.totalMonthUsd, 5);
     assert.equal(state.ledger.query({}).some((e: any) => e.action === 'DELEGATED_ACTION_PENDING' && e.onBehalfOf === 'token:nobody'), false);
-    // An op whose route has no declared privilege still ends in the route's own 403 after confirmation.
-    assert.match(DEFAULT_SOUL, /HTTP|403/);
+    assert.equal(state.ledger.query({}).some((e: any) => e.action === 'SETUP_ACTION_RUN' && e.onBehalfOf === 'token:nobody'), false, 'nothing ran');
     assert.match(DEFAULT_SOUL, /name the admins they should ask/);
+  });
+
+  it('first-run: secret values are redacted from the relayed response', async () => {
+    grantSetup();
+    const secret = 'no-such-model-s3cretvalue';
+    state.secretValues.add(secret);
+    const run = await openRun(AGENT);
+    const out = await post(SETUP(run.runId), run.token, { op: 'probe_model', body: { model: secret } });
+    assert.equal(JSON.stringify(out.body).includes(secret), false, JSON.stringify(out.body));
   });
 
   it('first-run: an agent without the set, an unlisted op and a cron turn are all refused', async () => {
