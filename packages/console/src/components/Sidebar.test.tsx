@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
+import React from 'react';
 import { Sidebar } from './Sidebar.js';
+import type { ScreenId } from './Sidebar.js';
 
 const agents = [
   { id: 'donna', name: 'Donna' },
@@ -73,5 +75,28 @@ describe('E5-S6 Setup sidebar entry', () => {
       <Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />,
     );
     assert.match(html, />Setup</);
+  });
+
+  it('AC 3: clicking the Setup entry selects the readiness screen', () => {
+    const picked: ScreenId[] = [];
+    let tree: unknown = null;
+    const Harness: React.FC = () => {
+      tree = Sidebar({ currentScreen: 'fleet', onSelectScreen: (s) => picked.push(s), pendingApprovalsCount: 0, activeAgentsCount: 0 });
+      return null;
+    };
+    renderToStaticMarkup(<Harness />);
+    const text = (n: unknown): string =>
+      typeof n === 'string' || typeof n === 'number' ? String(n) : Array.isArray(n) ? n.map(text).join('') : n && typeof n === 'object' && 'props' in n ? text((n as { props: { children?: unknown } }).props.children) : '';
+    const find = (n: unknown): { props: { onClick?: () => void } } | null => {
+      if (Array.isArray(n)) { for (const c of n) { const r = find(c); if (r) return r; } return null; }
+      if (!n || typeof n !== 'object' || !('props' in n)) return null;
+      const el = n as { type: unknown; props: { onClick?: () => void; children?: unknown } };
+      if (el.type === 'button' && el.props.onClick && text(el).trim() === 'Setup') return el;
+      return find(el.props.children);
+    };
+    const btn = find(tree);
+    assert.ok(btn, 'Setup button found');
+    btn.props.onClick!();
+    assert.deepEqual(picked, ['readiness']);
   });
 });

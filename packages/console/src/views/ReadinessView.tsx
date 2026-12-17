@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { factoryApi } from '../api/client.js';
-import { readinessPage, type ReadinessPage } from './readiness-model.js';
+import { readinessPage, pageIsOpen, type ReadinessPage } from './readiness-model.js';
 
-/** E5-S6: the readiness page. Opening it from the Setup sidebar entry always shows the rows, even when all pass. */
-export const ReadinessView: React.FC<{ onOpenGuide?: () => void }> = ({ onOpenGuide }) => {
+/** E5-S6: the readiness page. It collapses to one line when all pass; clicking the Setup sidebar entry (reopened) shows the rows. */
+export const ReadinessView: React.FC<{ onOpenGuide?: () => void; reopened?: boolean }> = ({ onOpenGuide, reopened = false }) => {
   const [page, setPage] = useState<ReadinessPage | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -11,6 +11,18 @@ export const ReadinessView: React.FC<{ onOpenGuide?: () => void }> = ({ onOpenGu
   }, []);
   if (error) return <div className="text-rose-700 dark:text-rose-400" role="alert">Readiness could not be loaded: {error}</div>;
   if (!page) return <div className="text-slate-500">Loading setup status...</div>;
+  return <ReadinessPanel page={page} reopened={reopened} onOpenGuide={onOpenGuide} />;
+};
+
+/** The page body. A collapsed page (every delivered check passes) shows only the one line until Setup is clicked. */
+export const ReadinessPanel: React.FC<{ page: ReadinessPage; reopened: boolean; onOpenGuide?: () => void }> = ({ page, reopened, onOpenGuide }) => {
+  if (!pageIsOpen(page, reopened)) {
+    return (
+      <div className="space-y-2 max-w-3xl" data-testid="readiness-view" data-collapsed="true">
+        <p className="text-emerald-700 dark:text-emerald-400">Every delivered check passes.</p>
+      </div>
+    );
+  }
   return (
     <div className="space-y-4 max-w-3xl" data-testid="readiness-view">
       <h2 className="text-lg font-semibold">Setup</h2>

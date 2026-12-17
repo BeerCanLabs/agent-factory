@@ -104,6 +104,7 @@ const MainLayout: React.FC = () => {
   const { hasRole, whoami } = useAuth();
   const [initial] = useState(initialLocation);
   const [currentScreen, setCurrentScreen] = useState<ScreenId>(initial.screen);
+  const [readinessReopened, setReadinessReopened] = useState(false);
   const [allAgents, setAgents] = useState<AgentRecord[]>([]);
   // E5-S8: the first admin on a fresh install lands on the setup guide, once the fleet has loaded and is empty.
   const [fleetLoaded, setFleetLoaded] = useState(false);
@@ -211,7 +212,10 @@ const MainLayout: React.FC = () => {
       <div className="flex flex-1 overflow-hidden">
         <Sidebar
           currentScreen={currentScreen}
-          onSelectScreen={setCurrentScreen}
+          onSelectScreen={(id) => {
+            setReadinessReopened(id === 'readiness');
+            setCurrentScreen(id);
+          }}
           pendingApprovalsCount={approvals.length}
           activeAgentsCount={activeAgentsCount}
           outstandingCredentialsCount={Object.values(outstanding).reduce((n, c) => n + c, 0)}
@@ -223,7 +227,7 @@ const MainLayout: React.FC = () => {
         />
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
-          {currentScreen === 'readiness' && <ReadinessView onOpenGuide={() => setCurrentScreen('guide')} />}
+          {currentScreen === 'readiness' && <ReadinessView reopened={readinessReopened} onOpenGuide={() => setCurrentScreen('guide')} />}
 
           {currentScreen === 'guide' && (
             <SetupGuide

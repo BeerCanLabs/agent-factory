@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { readinessPage, pageIsOpen } from './readiness-model.js';
+import { ReadinessPanel } from './ReadinessView.js';
 import type { ReadinessRead } from '../api/client.js';
 
 const row = (id: string, status: 'green' | 'amber' | 'red') => ({ id, label: `L ${id}`, status, detail: `cause ${id}`, fix: `fix ${id}` });
@@ -35,5 +37,25 @@ describe('E5-S6 AC3: the Setup entry reopens the page', () => {
   it('a collapsed page opens when reopened', () => {
     const p = readinessPage(read([row('a', 'green')]));
     assert.equal(pageIsOpen(p, true), true);
+  });
+});
+
+describe('E5-S6 AC2/AC3: the rendered page collapses and reopens', () => {
+  const allGreen = readinessPage(read([row('a', 'green')]));
+  const withRed = readinessPage(read([row('a', 'red')]));
+  it('collapsed page renders one line and no rows until reopened', () => {
+    const html = renderToStaticMarkup(<ReadinessPanel page={allGreen} reopened={false} />);
+    assert.match(html, /data-collapsed="true"/);
+    assert.match(html, /Every delivered check passes/);
+    assert.doesNotMatch(html, /Not delivered yet/);
+  });
+  it('reopened page shows the full page even when all pass', () => {
+    const html = renderToStaticMarkup(<ReadinessPanel page={allGreen} reopened={true} />);
+    assert.doesNotMatch(html, /data-collapsed/);
+    assert.match(html, /Not delivered yet/);
+  });
+  it('a page with unmet rows is open on load', () => {
+    const html = renderToStaticMarkup(<ReadinessPanel page={withRed} reopened={false} />);
+    assert.match(html, /data-row="a"/);
   });
 });
