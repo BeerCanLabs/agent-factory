@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckSquare, Check, X, Clock, FileCode, MessageSquare, Globe, Lock, Send, Eye } from 'lucide-react';
 import type { ApprovalItem, HeldRequestCopy } from '../api/types.js';
-import { usePermissions } from '../auth/usePermissions.js';
+import { canDecideApproval, whoCanDecide } from '../auth/decide-model.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { Dialog } from '../components/Dialog.js';
@@ -480,7 +480,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
               />
               {!canDecideSelected && (
                 <p className="text-[11px] text-slate-500">
-                  {isChangeApproval(selected) ? 'Deciding needs agent owner or fleet admin access.' : 'Deciding needs the approver role.'}
+                  {whoCanDecide(selected)}
                 </p>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
@@ -582,17 +582,8 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
 };
 
 export const ApprovalsView: React.FC<ApprovalsViewProps> = ({ approvals, onRefresh }) => {
-  const permissions = usePermissions();
   const { whoami } = useAuth();
-  const canDecideFor = (a: ApprovalItem): boolean => {
-    if (isChangeApproval(a)) {
-      return Boolean(
-        permissions.canDeploy ||
-          whoami?.privileges?.fleet?.includes('agents.roles.assign') ||
-          whoami?.privileges?.agents?.[a.agentId]?.includes('agents.roles.assign'),
-      );
-    }
-    return permissions.canApproveTool;
-  };
-  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={permissions.canApproveTool} canDecideFor={canDecideFor} />;
+  // X1203: no fleet-wide approver role. An admin, the agent's owner, or a person named on a decision hold decides.
+  const canDecideFor = (a: ApprovalItem): boolean => canDecideApproval(whoami, a);
+  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={false} canDecideFor={canDecideFor} />;
 };

@@ -1439,7 +1439,7 @@ const GroupMappingSetResponseSchema: JsonSchemaObject = jsonSchema.object({
 const GroupMappingSetBodySchema: JsonSchemaObject = jsonSchema.object({
   mappings: jsonSchema.array(jsonSchema.object({
     group: jsonSchema.string({ description: 'Group name as the provider sends it in the groups claim' }),
-    role: jsonSchema.string({ enum: ['admin', 'operator', 'approver', 'viewer'], description: 'Role members receive at their next sign-in' }),
+    role: jsonSchema.string({ enum: ['admin', 'operator', 'viewer'], description: 'Role members receive at their next sign-in' }),
   }, { required: ['group', 'role'] }), { description: 'The full list of mappings for this provider; replaces what was there' }),
 }, { required: ['mappings'] });
 

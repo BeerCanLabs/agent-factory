@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { decideSummary } from '../auth/decide-model.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
 import {
@@ -86,7 +87,7 @@ export const Header: React.FC<HeaderProps> = ({
   heads: headsOverride,
   environmentLabel: labelOverride,
 }) => {
-  const { user, activeRole, setActiveRole } = useAuth();
+  const { user, whoami } = useAuth();
   const { realRole } = usePermissions();
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
@@ -243,27 +244,14 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Identity chip (whoami signedInWith) and role switcher */}
       <div className="flex items-center space-x-3">
-        {/* Role Selector (Simulate/Switch) */}
-        <div className="flex items-center bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-1 text-xs">
-          <span className="px-2 text-slate-500 dark:text-slate-400 font-medium flex items-center space-x-1">
-            <ShieldCheck className="w-3.5 h-3.5 text-blue-500" />
-            <span className="hidden sm:inline">View as</span>
-          </span>
-          <select
-            aria-label="View as"
-            value={activeRole}
-            onChange={(e) => setActiveRole(e.target.value as any)}
-            className="bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 font-semibold rounded px-2 py-1 outline-none border border-slate-200 dark:border-transparent cursor-pointer"
-          >
-            <option value="admin">Super Admin</option>
-            <option value="operator">Operator</option>
-            <option value="approver">Approver (HITL)</option>
-            <option value="viewer">Viewer (Read-Only)</option>
-          </select>
-          <span className="px-2 text-slate-500 dark:text-slate-400" data-testid="real-role">
-            Real role: <span className="font-semibold text-slate-800 dark:text-slate-200">{realRole ?? 'none'}</span>
-          </span>
+        {/* X1203: read-only line: what this person can decide, and where the role came from. No role drop-down. */}
+        {decideSummary(whoami) && (
+        <div data-testid="decide-summary" className="flex items-center bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
+          <ShieldCheck className="w-3.5 h-3.5 text-blue-500 mr-1.5" />
+          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{decideSummary(whoami)}</span>
+          <span className="ml-2 text-slate-500 dark:text-slate-400" data-testid="real-role">Real role: <span className="font-semibold text-slate-800 dark:text-slate-200">{realRole ?? 'none'}</span></span>
         </div>
+        )}
 
         {/* User Identity Chip */}
         <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
