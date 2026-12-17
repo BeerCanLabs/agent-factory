@@ -139,6 +139,16 @@ class Factory:
         )
         return out if isinstance(out, dict) else {}
 
+    def handoff(self, to: str, summary: str) -> dict:
+        """Ask the factory to hand this person's conversation to `to`. The factory enforces this agent's `handoffAgents` and ledgers it."""
+        out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/handoff", {"to": to, "summary": summary}, timeout=60)
+        return out if isinstance(out, dict) else {}
+
+    def handback(self) -> dict:
+        """Ask the factory to return the conversation to the agent that handed it over. Only the current holder may."""
+        out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/handback", {}, timeout=60)
+        return out if isinstance(out, dict) else {}
+
     def delegated(self, route: str, body: dict) -> dict:
         """#962: call a delegated operation route (`builder`, `skill-builder`) for this run's verified caller."""
         out = self._call("POST", f"{self.url}/api/v1/runs/{urllib.parse.quote(self.run_id, safe='')}/{route}", body, timeout=300)

@@ -267,6 +267,20 @@ describe('agents are created from a configuration on the shared runtime (CF6, RT
     }
   });
 
+  it('serves the agent’s own handoffAgents on agent-config, so the runtime can offer handoff_conversation', async () => {
+    const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
+    const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });
+    assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.handoffAgents, undefined, 'no policy, no list');
+    state.policies.set('nova', { routes: ['models'], handoffAgents: ['archie', 'builder-x'] } as never);
+    try {
+      assert.deepEqual((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.handoffAgents, ['archie', 'builder-x']);
+      state.policies.set('nova', { routes: ['models'] } as never);
+      assert.equal((await call('GET', `/api/v1/runs/${run.runId}/agent-config`, undefined, token)).body.handoffAgents, undefined, 'an empty list is not served');
+    } finally {
+      state.policies.archive(['nova']);
+    }
+  });
+
   it('serves the agent’s own wakeAgents on agent-config, so the runtime can offer wake_agent, and never a global list', async () => {
     const run = state.runs.create({ agentId: 'nova', state: 'WORKING', actor: 'token:admin', trigger: 'api' } as never);
     const token = await tokens.mint({ runId: run.runId, agentId: 'nova' });

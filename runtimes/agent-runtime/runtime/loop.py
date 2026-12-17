@@ -23,6 +23,7 @@ from runtime.mind import Mind, PersonalAssistant, canonical_archetype, is_group_
 from runtime.privacy import PRIVACY_TOOL_NAMES, is_owner_caller, privacy_tools
 from runtime.relay import RELAY_TOOL_SPEC, mark_unseen_delivered, owner_aliases, pending_note, relay_tools
 from runtime.skills import DATA_CATEGORIES, Tool, load_skills, log_tool_error, protected_group_refusal, run_tool, tool_offered_in_group
+from runtime.handoff import HANDBACK_TOOL_NAME, handoff_agents_of, handoff_tools, handed_to_us
 from runtime.wake import wake_agents_of, wake_tools
 from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
@@ -866,6 +867,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         for t in tools.values()
         if (relay_ok or t.name != RELAY_TOOL_SPEC["name"])
         and (ops_ok or t.name not in OPS_TOOL_NAMES)
+        and (t.name != HANDBACK_TOOL_NAME or handed_to_us(payload))
         and (pref_get_ok or t.name != GET_PREFERRED_DM_TOOL_NAME)
         and (pref_set_ok or t.name != SET_PREFERRED_DM_TOOL_NAME)
         and (owner_ok or t.name not in PRIVACY_TOOL_NAMES)
@@ -1146,6 +1148,7 @@ def main(factory: Factory | None = None) -> int:
     factory._checked_alias_speakers = set(principal_aliases.keys())
     relayed = relay_tools(factory, memory_dir, factory.owners)
     relayed += wake_tools(factory, wake_agents_of(config))
+    relayed += handoff_tools(factory, handoff_agents_of(config))
     relayed += ops_tools(factory, delegated_ops_of(config))
     relayed += preferred_dm_tools(factory, mind.archetype)
     if isinstance(mind, PersonalAssistant):
@@ -1244,6 +1247,9 @@ def main(factory: Factory | None = None) -> int:
     wakes = getattr(factory, "wakes", None)
     if isinstance(wakes, list) and wakes:
         output["wakes"] = wakes[:50]  # every hand-off this run tried, started or refused, is in the result
+    handoffs = getattr(factory, "handoffs", None)
+    if isinstance(handoffs, list) and handoffs:
+        output["handoffs"] = handoffs[:50]  # every conversation hand-off or hand-back this run tried
     ops_log = getattr(factory, "ops", None)
     if isinstance(ops_log, list) and ops_log:
         output["delegatedOps"] = ops_log[:50]  # #962: every delegated operation this run tried (never its arguments)
