@@ -110,6 +110,9 @@ describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
     assert.equal(steps(s).steps.assistant, false, 'held without a budget');
     s.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_DEPLOY';
     assert.equal(steps(s).steps.assistant, true);
+    s.agents.get(FACTORY_MANAGER_ID)!.state = 'RETIRED';
+    assert.equal(steps(s).steps.assistant, false, 'a retired assistant is not admitted');
+    s.agents.get(FACTORY_MANAGER_ID)!.state = 'PENDING_DEPLOY';
 
     s.grants = { list: () => [grant('user:a', 'admin')] } as never;
     assert.equal(steps(s).steps.people, false, 'an admin alone is not enough');

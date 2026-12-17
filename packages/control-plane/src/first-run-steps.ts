@@ -37,7 +37,7 @@ export function firstRunSteps(state: FactoryState, assistantId: string, modelRea
   const manager = state.agents.get(assistantId);
   const steps: Record<FirstRunStep, boolean> = {
     model: Boolean(defaultModelOf(state)) && modelReady,
-    assistant: Boolean(manager) && manager?.state !== 'PENDING_BUDGET',
+    assistant: Boolean(manager) && manager?.state !== 'PENDING_BUDGET' && !String(manager?.state).startsWith('RETIRED'),
     people: attempt(() => {
       const grants = (state.grants?.list({ scopeKind: 'fleet' }) ?? []).filter((g) => g.state === 'active' && g.subject.startsWith('user:'));
       return grants.some((g) => g.role === 'admin') && grants.some((g) => g.role !== 'admin');
