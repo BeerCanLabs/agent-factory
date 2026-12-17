@@ -127,6 +127,12 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.match(summarize('publish', { spec: { id: 'nova', name: 'Nova', skills: [{ id: 'a' }] } }), /Create agent "nova" \(Nova\) and request 1 skill adoption/);
   });
 
+  it('a confirm card lists the groups and roles of a mapping array and hides credential fields (R2-F1)', () => {
+    const card = summarize('set_idp_group_mappings', { op: 'set_idp_group_mappings', body: { mappings: [{ group: 'eng', role: 'admin' }, { group: 'ops', role: 'viewer', secret: 'x' }] } });
+    assert.match(card, /mappings=\[eng:admin ops:viewer:\(hidden\)\]/);
+    assert.doesNotMatch(card, /mappings=\[\]/);
+  });
+
   it('an agent without the set is refused on both routes', async () => {
     const run = await openRun(AGENT);
     const skills = await post(`/api/v1/runs/${run.runId}/skill-builder`, run.token, { op: 'list_systems' });

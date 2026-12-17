@@ -136,6 +136,18 @@ export function summarize(op: string, body: Record<string, unknown>): string {
 
 const SENSITIVE_KEY = /secret|token|password|credential|api[-_]?key|private/i;
 
+/** One array element: scalars as-is, objects as their scalar values joined with ':' (a group-role mapping reads `group:role`); credential-like fields are hidden. */
+function describeElement(x: unknown): string {
+  if (x && typeof x === 'object' && !Array.isArray(x)) {
+    return Object.entries(x as Record<string, unknown>)
+      .filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v))
+      .map(([k, v]) => (SENSITIVE_KEY.test(k) ? '(hidden)' : String(v).slice(0, 40)))
+      .join(':');
+  }
+  if (x === null || typeof x === 'object' || x === undefined) return '';
+  return String(x).slice(0, 40);
+}
+
 /** `key=value` pairs for the scalar fields (one level of nesting) of a first-run call; credential-like fields are never shown. */
 function describeFields(v: unknown, prefix = '', depth = 0): string[] {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return [];
@@ -144,7 +156,7 @@ function describeFields(v: unknown, prefix = '', depth = 0): string[] {
     const name = `${prefix}${k}`;
     if (SENSITIVE_KEY.test(k)) out.push(`${name}=(hidden)`);
     else if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') out.push(`${name}=${String(val).slice(0, 80)}`);
-    else if (Array.isArray(val)) out.push(`${name}=[${val.filter((x) => typeof x !== 'object').map((x) => String(x).slice(0, 40)).join(' ')}]`);
+    else if (Array.isArray(val)) out.push(`${name}=[${val.map((x) => describeElement(x)).filter(Boolean).join(' ')}]`);
     else if (depth < 1) out.push(...describeFields(val, `${name}.`, depth + 1));
   }
   return out;
