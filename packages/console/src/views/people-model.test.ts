@@ -72,7 +72,7 @@ it('a person who holds access only through a domain grant is not shown as No rol
 
 // #1196: retire and restore in the console.
 import type { PrincipalView } from '../api/client.js';
-import { pickerPrincipals, retireConfirmCopy, retireErrorMessage, visibleAccess, visiblePrincipals } from './people-model.js';
+import { pickerPrincipals, retireConfirmCopy, retireErrorMessage, retiredSelf, retiredSelfMessage, visibleAccess, visiblePrincipals } from './people-model.js';
 const withRetired: PrincipalView[] = [...principals, { id: 'user:old', displayName: 'Old', retiredAt: '2026-12-01T00:00:00.000Z', retiredBy: 'user:dale' }];
 
 it('#1196: retired people are hidden by default and listed with who and when under Show retired', () => {
@@ -110,4 +110,11 @@ it('#1196: a retired person gets no role label from a domain grant', () => {
   assert.equal(dana.roleLabel, NO_ROLE_LABEL);
   assert.equal(dana.noRole, true);
   assert.ok(dana.retired);
+});
+
+it('#1196: retiring your own account is recognised and explained instead of a raw sign-in error', () => {
+  assert.equal(retiredSelf('user:dale', 'user:dale'), true);
+  assert.equal(retiredSelf('user:dale', 'user:ada'), false);
+  assert.equal(retiredSelf(undefined, 'user:ada'), false);
+  assert.match(retiredSelfMessage(), /retired your own account/);
 });

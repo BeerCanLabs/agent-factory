@@ -130,3 +130,12 @@ export function retireErrorMessage(err: unknown): string {
 export function clearRetiredSubject<T extends { subject: string }>(form: T, retiredId: string): T {
   return form.subject === retiredId ? { ...form, subject: '' } : form;
 }
+
+/** #1196: an admin who retires their own account has their session ended by the server, so the next load would fail with a sign-in error. */
+export function retiredSelf(me: string | undefined, retiredId: string): boolean {
+  return !!me && me === retiredId;
+}
+
+export function retiredSelfMessage(): string {
+  return 'You retired your own account, so your session has ended. Sign in again if you still have access.';
+}

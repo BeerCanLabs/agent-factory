@@ -4,7 +4,7 @@ import type { AgentRecord } from '../api/types.js';
 import { factoryApi, type AccountSession, type GrantView, type PrincipalView, type RefreshFamily } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { validActAs } from '../auth/access-gate.js';
-import { AGENT_ROLES, clearRetiredSubject, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants, pickerPrincipals, retireConfirmCopy, retireErrorMessage, visibleAccess, visiblePrincipals } from './people-model.js';
+import { AGENT_ROLES, clearRetiredSubject, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants, pickerPrincipals, retireConfirmCopy, retireErrorMessage, retiredSelf, retiredSelfMessage, visibleAccess, visiblePrincipals } from './people-model.js';
 import { sessionLifetimeCopy } from './keys-model.js';
 
 /** Admin list/revoke of one person's sessions and refresh families (D-4, #436). */
@@ -91,7 +91,7 @@ export function RetireConfirmCard({ name, id, onConfirm, onCancel }: { name: str
 
 /** S9: principals (1..N emails), domain grants and role grants; Act-As. Shown only to holders of `grants.manage`. */
 export const PeopleView: React.FC = () => {
-  const { setActAs } = useAuth();
+  const { setActAs, whoami } = useAuth();
   const [principals, setPrincipals] = useState<PrincipalView[]>([]);
   const [grants, setGrants] = useState<GrantView[]>([]);
   const [error, setError] = useState('');
@@ -125,11 +125,15 @@ export const PeopleView: React.FC = () => {
     }
   };
   /** #1196: retire and restore show the server's reason in plain words (last admin, email taken). */
-  const actPlain = async (f: () => Promise<unknown>, onDone?: () => void) => {
+  const actPlain = async (f: () => Promise<unknown>, onDone?: () => void, retiredId?: string) => {
     try {
       await f();
       onDone?.();
       setRetiring(null);
+      if (retiredId && retiredSelf(whoami?.principal ?? whoami?.actor, retiredId)) {
+        setError(retiredSelfMessage());
+        return;
+      }
       await load();
     } catch (e) {
       setRetiring(null);
@@ -190,7 +194,7 @@ export const PeopleView: React.FC = () => {
                     <span className="font-medium">{p.displayName || p.id}</span>{' '}
                     <span className="font-mono text-slate-500">{p.id}</span>{' '}
                     {p.retiredAt ? <RetiredBadge at={p.retiredAt} by={p.retiredBy ?? 'unknown'} /> : <button className={btn} onClick={() => setRename({ id: p.id, name: p.displayName ?? '' })}>Edit</button>}
-                    {retiring === p.id && <RetireConfirmCard name={p.displayName || p.id} id={p.id} onConfirm={() => void actPlain(() => factoryApi.retirePrincipal(p.id), () => setForm((f) => clearRetiredSubject(f, p.id)))} onCancel={() => setRetiring(null)} />}
+                    {retiring === p.id && <RetireConfirmCard name={p.displayName || p.id} id={p.id} onConfirm={() => void actPlain(() => factoryApi.retirePrincipal(p.id), () => setForm((f) => clearRetiredSubject(f, p.id)), p.id)} onCancel={() => setRetiring(null)} />}
                   </>
                 )}
               </td>
