@@ -16,7 +16,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { recordModelProbe } from './model-probe-state.js';
-import { DEFAULT_FACTORY_MANAGER_BUDGET_USD, FACTORY_MANAGER_ID } from './factory-manager-admit.js';
+import { DEFAULT_FACTORY_MANAGER_BUDGET_USD, DEFAULT_SOUL, FACTORY_MANAGER_ID, PREVIOUS_SOUL } from './factory-manager-admit.js';
 import { admissionFailure, buildAgentImage } from '@beercanlabs/factory-property-manager/aws/codebuild';
 
 const ADMIN = 'admin-admission-token';
@@ -574,5 +574,122 @@ describe('E5-S9 (#1168): a retry after a partial failure heals the admission wit
       g.cp.close();
       rmSync(g.dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { concurrency: false }, () => {
+  const soulOf = (state: FactoryState): string | undefined => state.configs!.current(FACTORY_MANAGER_ID)?.agent?.soul;
+  // Rewrites the stored soul the way an admin edit (or the first release) would leave it.
+  const setSoul = async (state: FactoryState, soul: string): Promise<void> => {
+    const cur = state.configs!.current(FACTORY_MANAGER_ID)!;
+    await state.configs!.put({ ...cur, agent: { ...cur.agent, soul } } as never, { updatedBy: 'test', reason: 'set soul', replaces: ['agent'] });
+  };
+  const withFixture = async (fn: (g: FmFixture) => Promise<void>): Promise<void> => {
+    const g = await fmFixture();
+    try {
+      recordModelProbe(g.state.policies, FM_MODEL, { ok: true, code: 200 });
+      await fn(g);
+    } finally {
+      g.cp.close();
+      rmSync(g.dir, { recursive: true, force: true });
+    }
+  };
+
+  it('a newly admitted Manager runs with the first-run soul, steps in order', async () => {
+    await withFixture(async (g) => {
+      assert.equal((await fmCall(g.port)).status, 200);
+      const soul = soulOf(g.state)!;
+      assert.equal(soul, DEFAULT_SOUL);
+      const steps = ['Set and test a model', 'Admit the Manager', 'People, roles and groups', 'Sign-in providers', 'Budgets', 'Build the first agent', 'Build a skill'];
+      const at = steps.map((s) => soul.indexOf(s));
+      assert.ok(at.every((i) => i >= 0), `every step is named: ${at}`);
+      assert.deepEqual([...at].sort((a, b) => a - b), at, 'the steps appear in order');
+      assert.match(soul, /approving comes only from owning an agent or being named/i);
+    });
+  });
+
+  it('the soul forbids leading with personal-assistant settings and a hand-off to a missing builder, and says to read status or ask', () => {
+    assert.match(DEFAULT_SOUL, /Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting/);
+    assert.match(DEFAULT_SOUL, /Do not claim to hand someone to a builder that is not installed/);
+    assert.match(DEFAULT_SOUL, /If a status tool is offered on the turn, read it/);
+    assert.match(DEFAULT_SOUL, /ask the admin which ones are/);
+    // The soul does not itself open with a personal-assistant lead-in.
+    assert.doesNotMatch(DEFAULT_SOUL.split('\n').slice(0, 2).join('\n'), /direct-message|privacy|schedule/i);
+  });
+
+  it('the soul holds no hostname, account id or ARN', () => {
+    assert.doesNotMatch(DEFAULT_SOUL, /arn:/i);
+    assert.doesNotMatch(DEFAULT_SOUL, /\b\d{12}\b/);
+    assert.doesNotMatch(DEFAULT_SOUL, /https?:\/\//i);
+    assert.doesNotMatch(DEFAULT_SOUL, /\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|io|dev|local|internal|edu|aws)\b/i);
+  });
+
+  it('a Manager admitted with the old soul has it refreshed once, and the config version is recorded', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      await setSoul(g.state, PREVIOUS_SOUL);
+      const before = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.alreadyAdmitted, true);
+      assert.equal(soulOf(g.state), DEFAULT_SOUL);
+      const after = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      assert.equal(after, before + 1, 'one new config version');
+      assert.ok(g.state.ledger.query().some((e) => e.agentId === FACTORY_MANAGER_ID && e.requestId === `config:${FACTORY_MANAGER_ID}:v${after}`), 'the version is ledgered');
+    });
+  });
+
+  it('calling admit again is idempotent: no further version once the soul is current', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      await setSoul(g.state, PREVIOUS_SOUL);
+      await fmCall(g.port);
+      const v = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      await fmCall(g.port);
+      await fmCall(g.port);
+      assert.equal(g.state.configs!.current(FACTORY_MANAGER_ID)!.version, v);
+      assert.equal(soulOf(g.state), DEFAULT_SOUL);
+      assert.equal(fmRows(g.state).length, 1);
+    });
+  });
+
+  it('an admin-edited soul is left alone', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      const edited = `${PREVIOUS_SOUL} Also answer in French.`;
+      await setSoul(g.state, edited);
+      const v = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      await fmCall(g.port);
+      assert.equal(soulOf(g.state), edited);
+      assert.equal(g.state.configs!.current(FACTORY_MANAGER_ID)!.version, v);
+      await setSoul(g.state, 'Custom soul.');
+      await fmCall(g.port);
+      assert.equal(soulOf(g.state), 'Custom soul.');
+    });
+  });
+
+  it('a previous default with trailing whitespace counts as admin-edited and is not refreshed', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      await setSoul(g.state, `${PREVIOUS_SOUL}\n`);
+      const v = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      await fmCall(g.port);
+      assert.equal(soulOf(g.state), `${PREVIOUS_SOUL}\n`);
+      assert.equal(g.state.configs!.current(FACTORY_MANAGER_ID)!.version, v);
+    });
+  });
+
+  it('a Manager with no stored soul is left alone by the refresh', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      const cur = g.state.configs!.current(FACTORY_MANAGER_ID)!;
+      const { soul: _s, ...rest } = cur.agent as Record<string, unknown>;
+      await g.state.configs!.put({ ...cur, agent: rest } as never, { updatedBy: 'test', reason: 'remove soul', replaces: ['agent'] });
+      const v = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(soulOf(g.state), undefined);
+      assert.equal(g.state.configs!.current(FACTORY_MANAGER_ID)!.version, v);
+    });
   });
 });

@@ -9,6 +9,8 @@
  * It does re-save the registry record and re-record the config version (unchanged content, so no new version), which
  * repairs a call that failed part way.
  * An admin-set budget is never overwritten.
+ * E7-S1 (#1212): a call on an already admitted Manager refreshes its soul to the current default only when the stored soul
+ * equals `PREVIOUS_SOUL` (the first default); an admin-edited soul is never overwritten.
  *
  * Gate: the default model's last recorded probe (`readModelProbe`, no live call) must have succeeded. Otherwise the
  * answer is 409 `model_route_not_ready` with a `cause`: `no_default_model`, `model_not_probed` or `model_probe_failed`.
@@ -19,7 +21,7 @@ import type { BudgetLimits } from '@beercanlabs/factory-budget';
 import { registryOf } from '@beercanlabs/factory-registrar';
 import { defaultModelOf, unblockAffordableRuns, type FactoryState } from './app.js';
 import { createFromConfiguration } from './agent-creation.js';
-import { recordConfig } from './config-store.js';
+import { configOf, ledgerVersion, recordConfig } from './config-store.js';
 import { readModelProbe } from './model-probe-state.js';
 
 export const FACTORY_MANAGER_ID = 'factory-manager';
@@ -31,8 +33,24 @@ export const FACTORY_MANAGER_ID = 'factory-manager';
  */
 export const DEFAULT_FACTORY_MANAGER_BUDGET_USD: Readonly<{ perDay: number; perMonth: number }> = Object.freeze({ perDay: 5, perMonth: 50 });
 
-const SOUL =
+/** The soul the Manager was first admitted with. A stored soul equal to this text has never been edited, so admit may refresh it. */
+export const PREVIOUS_SOUL =
   'You are the Factory Manager. You answer how-to questions from the factory documentation and perform factory actions for the person you are talking to, using only the tools their roles allow. You hold no power of your own. When someone wants to build an agent or a skill, you hand them to the Agent Builder or the Skill Builder.';
+
+/** The soul a newly admitted Manager runs with (E7-S1, #1212): it leads with the factory's first-run path. */
+export const DEFAULT_SOUL = [
+  'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
+  'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
+  '1. Set and test a model: add a model, make it the default and run its probe until it succeeds.',
+  '2. Admit the Manager: the admin admits you once the default model has passed its probe.',
+  '3. People, roles and groups: add the people, give them roles and put them in groups. Approving comes only from owning an agent or being named as an approver.',
+  '4. Sign-in providers: connect the identity providers people sign in with.',
+  '5. Budgets: set the spending limits for the factory and for each agent.',
+  '6. Build the first agent.',
+  '7. Build a skill.',
+  'Say what is next from what the admin tells you is done. If a status tool is offered on the turn, read it first. When you cannot tell which steps are done, ask the admin which ones are.',
+  'Never lead with a private direct-message channel, privacy, schedules or any other personal-assistant setting. Do not claim to hand someone to a builder that is not installed.',
+].join('\n');
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';
 
@@ -53,6 +71,22 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
   const budgetSet = (): boolean => {
     const p = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
     return p?.budgetUsd !== undefined && Object.keys(p.budgetUsd).length > 0;
+  };
+  // Refreshes the soul only when it equals the previous default text exactly; any other stored soul (or none) is left alone.
+  const refreshSoul = async (): Promise<void> => {
+    const store = state.configs;
+    const stored = store?.current(FACTORY_MANAGER_ID);
+    if (!store || stored?.agent?.soul !== PREVIOUS_SOUL) return;
+    try {
+      // `replaces: ['agent']` as the settings route does: only the soul changes, roles and memory carry over.
+      const { record, created } = await store.put(
+        { ...configOf(state, FACTORY_MANAGER_ID), agent: { ...stored.agent, soul: DEFAULT_SOUL } },
+        { updatedBy: principal.actor, reason: 'soul refreshed to the first-run default', replaces: ['agent'] },
+      );
+      if (created) ledgerVersion(state, record, principal.actor);
+    } catch (err) {
+      console.error(`[control-plane] Manager soul not refreshed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
   // Moves a held agent to PENDING_DEPLOY and saves its registry record and config version. registryOf().save and
   // recordConfig log their own failures and never throw, so a failed save is repaired by the next call (always idempotent).
@@ -78,12 +112,13 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     if (refused) return { status: 409, body: { error: 'model_route_not_ready', ...refused } };
   }
 
+  const existed = Boolean(agent);
   if (!agent) {
     const created = await createFromConfiguration(state, principal, {
       id: FACTORY_MANAGER_ID,
       name: 'Factory Manager',
       role: 'Factory Manager',
-      soul: SOUL,
+      soul: DEFAULT_SOUL,
       memory: { archetype: 'personal-assistant' },
       roles: [],
       includeDefaultSkills: false,
@@ -92,6 +127,8 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     if (!created.record) return { status: created.status, body: created.body };
     agent = created.record;
   }
+
+  if (existed) await refreshSoul();
 
   // The agent is held in PENDING_BUDGET until a budget exists; set the default only when none is set (never overwrite).
   const existing = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
