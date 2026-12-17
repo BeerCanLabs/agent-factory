@@ -90,6 +90,8 @@ On AWS, secrets go to AWS Secrets Manager under a prefix such as `factory/prod/`
 
 `landing-zones/aws/variables.tf` (`systems_import`) imports these as approved systems on first boot (`FACTORY_SYSTEMS_IMPORT` in `landing-zones/aws/ecs.tf`; import logic in `packages/registrar/src/systems.ts`). An admin’s later edits are not overwritten.
 
+**An empty `FACTORY_SYSTEMS_IMPORT` is a no-op, never a delete.** A control plane started with no import value (the default) keeps every system and route an earlier import seeded, and a fresh install starts with an empty catalog. **To remove a system, do it explicitly:** reject its approved version (`POST /api/v1/systems/:id/reject`, or the dashboard). The rejected system stays removed across restarts, even if the old import value is still set.
+
 | System id | What it reaches | Credential | Relevance to these orgs |
 |---|---|---|---|
 | `google` | Google OAuth (accounts.google.com) | OAuth user; factory client at `GOOGLE_OAUTH_CLIENT` / `shared/google/oauth-client` | Required before any personal Google grant |
