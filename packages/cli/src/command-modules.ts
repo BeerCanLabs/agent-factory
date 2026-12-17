@@ -27,7 +27,7 @@ export const MAX_POLL_MS = 600_000;
 /** Words that are the CLI's own commands: a module can never take one. */
 export const BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
   'login', 'logout', 'whoami', 'config', 'keys', 'speak-as', 'speakas', 'skill', 'help',
-  'install', 'plan', 'upgrade', 'teardown', 'images', 'update', 'status',
+  'install', 'plan', 'upgrade', 'teardown', 'images', 'update', 'status', 'readiness',
 ]);
 
 const MODULE_NAME = /^[a-z][a-z0-9-]{0,31}$/;

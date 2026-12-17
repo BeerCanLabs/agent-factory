@@ -23,6 +23,12 @@ describe('§6.17 CL11 the CLI works without the manager: the command table', () 
     for (const reserved of ['login', 'config', 'connect', 'manager', 'whoami', 'help', 'exit', 'quit']) assert.ok(!names.includes(reserved), reserved);
   });
 
+  it('E5-S5 readiness is one command on the readiness tool and takes no arguments', () => {
+    assert.equal(findCommand('readiness')!.tool, 'get_readiness');
+    assert.deepEqual(parse('readiness'), {});
+    assert.throws(() => parse('readiness x'), UsageError);
+  });
+
   it('CL11 the help lists every command with its usage', () => {
     const help = commandHelp();
     for (const c of COMMANDS) assert.ok(help.includes(c.usage), c.usage);
