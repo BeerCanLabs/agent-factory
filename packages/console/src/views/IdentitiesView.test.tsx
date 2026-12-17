@@ -5,7 +5,15 @@ import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IDENTITY_PROVIDERS, type IdentityLink, type IdentityProvider } from '../api/types.js';
 import { PRINCIPAL_HELP, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { actorForSave, buildLinkPayload, IdentitiesErrorBoundary, IdentitiesView, parseBuzzPubkey, providerInfo } from './IdentitiesView.js';
+
+const render = (ui: ReactElement, admin = true) =>
+  renderToStaticMarkup(
+    <AuthContext.Provider value={{ user: { roles: admin ? ['admin'] : ['viewer'] } as never, activeRole: admin ? 'admin' : 'viewer', setActiveRole: () => {}, isLoading: false, hasRole: () => admin, actAs: null, setActAs: () => {} }}>
+      {ui}
+    </AuthContext.Provider>,
+  );
 
 function link(over: Omit<Partial<IdentityLink>, 'provider'> & { provider: IdentityProvider | string; id: string }): IdentityLink {
   const { provider, ...rest } = over;
@@ -36,7 +44,7 @@ it('IdentitiesView renders a list containing github and unknown providers withou
     link({ provider: 'discord', id: '987654321098765432', roles: ['admin'] }),
   ];
 
-  const html = renderToStaticMarkup(<IdentitiesView initialLinks={rows} />);
+  const html = render(<IdentitiesView initialLinks={rows} />);
 
   // Full table and every row rendered
   assert.match(html, /<table\b/);
@@ -92,7 +100,7 @@ it('a stored cloudflare: or oidc: link renders as user:<email>', () => {
     link({ provider: 'slack', id: '2', actor: 'oidc:b@example.com' }),
     link({ provider: 'github', id: '3', actor: 'user:c@example.com' }),
   ];
-  const html = renderToStaticMarkup(<IdentitiesView initialLinks={rows} />);
+  const html = render(<IdentitiesView initialLinks={rows} />);
   assert.match(html, />user:a@example\.com</);
   assert.match(html, />user:b@example\.com</);
   assert.match(html, />user:c@example\.com</);
@@ -138,5 +146,28 @@ it('a name-only edit of a legacy cloudflare: link keeps the stored actor so its 
 });
 
 it('E1-S2: Identities view renders no text or attribute containing submind in any case', () => {
-  assert.doesNotMatch(renderToStaticMarkup(<IdentitiesView initialLinks={[]} />), /submind/i);
+  assert.doesNotMatch(render(<IdentitiesView initialLinks={[]} />), /submind/i);
+});
+
+// E6-S5
+it('E6-S5: an admin sees the links listed read-only with an unlink action and no edit action', () => {
+  const html = render(<IdentitiesView initialLinks={[link({ provider: 'github', id: 'octocat' })]} />);
+  assert.match(html, />octocat</);
+  assert.match(html, /title="Unlink Identity"/);
+  assert.doesNotMatch(html, /Edit Identity Link/);
+});
+
+it('E6-S5: the screen has no free-text add form', () => {
+  for (const links of [[], [link({ provider: 'github', id: 'octocat' })]]) {
+    const html = render(<IdentitiesView initialLinks={links} />);
+    assert.doesNotMatch(html, /<form\b|<textarea\b/);
+    assert.doesNotMatch(html, /Link External Identity|Link Your First Identity/);
+    assert.equal((html.match(/<input\b/g) ?? []).length <= 1, true, 'only the search box may be an input');
+  }
+});
+
+it('E6-S5: a non-admin is denied and no links render', () => {
+  const html = render(<IdentitiesView initialLinks={[link({ provider: 'github', id: 'octocat' })]} />, false);
+  assert.match(html, /Access denied/);
+  assert.doesNotMatch(html, /octocat|<table\b/);
 });
