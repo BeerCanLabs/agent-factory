@@ -243,10 +243,12 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Identity chip (whoami signedInWith) and role switcher */}
       <div className="flex items-center space-x-3">
         {/* X1203: read-only line: what this person can decide, and where the role came from. No role drop-down. */}
+        {decideSummary(whoami) && (
         <div data-testid="decide-summary" className="flex items-center bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-500 mr-1.5" />
           <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{decideSummary(whoami)}</span>
         </div>
+        )}
 
         {/* User Identity Chip */}
         <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">

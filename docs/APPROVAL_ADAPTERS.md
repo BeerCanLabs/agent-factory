@@ -4,7 +4,7 @@ Design Authority: §6.18 CF4 (approval happens where the person is, and the agen
 
 A held action, a role assignment an agent asked for, and every other elevated configuration change need a person's
 approval. The factory decides who may approve (the run's verified requester, or an owner when no one asked, or, for a
-configuration change, an owner or an admin; for a held action, an owner, an admin or a named approver on that hold. There is no fleet-wide approver role), writes the approver, the channel and the time to the ledger,
+configuration change, an owner or an admin; for a held tool or request, an owner or an admin; for a decision hold, only a named approver on that hold, never an admin. There is no fleet-wide approver role), writes the approver, the channel and the time to the ledger,
 and only then lets the action go ahead or applies the change. An **adapter** is the part that shows the question to a
 person in some channel and brings their answer back. This page says which adapters exist today and what a new one needs.
 

@@ -55,6 +55,9 @@ describe('Header role line (X1203)', () => {
     const html = render();
     assert.doesNotMatch(html, /<select/);
     assert.doesNotMatch(html, /Super Admin|Approver \(HITL\)/);
-    assert.match(html, /data-testid="decide-summary"/);
+  });
+
+  it('shows no empty role chip before whoami loads or when signed out', () => {
+    assert.doesNotMatch(render(), /data-testid="decide-summary"/);
   });
 });

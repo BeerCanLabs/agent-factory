@@ -31,7 +31,7 @@ const list = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1
 /** The read-only line in the header. */
 export function decideSummary(w: Whoami | null | undefined): string {
   if (!w) return '';
-  if (isFleetAdmin(w)) return `Admin: decides everything (${roleSource(w)})`;
+  if (isFleetAdmin(w)) return `Admin: decides everything except decision holds (${roleSource(w)})`;
   const owned = decidableAgents(w);
   const operatesAgents = Object.entries(w.privileges?.agents ?? {}).filter(([, p]) => p.includes('agents.wake')).map(([id]) => id).sort();
   const isOperator = Boolean(w.roles?.includes('operator'));
