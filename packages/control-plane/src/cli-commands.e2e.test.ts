@@ -103,7 +103,7 @@ const as = async (email: string) => {
 };
 
 /** The read commands, each with arguments that are valid against this factory. */
-const READS = ['agents', 'agent donna', 'policy donna', 'status', 'spend', 'report', 'report last', 'compute', 'budgets', 'runs', 'runs donna --limit 5', 'ledger --limit 5', 'ledger donna', 'models', 'skills', 'incidents', 'schedules', 'approvals', 'subscriptions', 'subscription-spend'];
+const READS = ['agents', 'agent donna', 'policy donna', 'status', 'readiness', 'spend', 'report', 'report last', 'compute', 'budgets', 'runs', 'runs donna --limit 5', 'ledger --limit 5', 'ledger donna', 'models', 'skills', 'incidents', 'schedules', 'approvals', 'subscriptions', 'subscription-spend'];
 
 describe('§6.17 CL11 commands against the real control plane', () => {
   it('CL11 every read command works for a viewer, with no manager, and prints something readable', async () => {
@@ -117,6 +117,17 @@ describe('§6.17 CL11 commands against the real control plane', () => {
       else assert.doesNotMatch(out.output, /[\x00-\x08\x0b-\x1f\x7f]/, line);
     }
     assert.deepEqual(problems, []);
+  });
+
+  it('E5-S5 readiness prints the same rows the readiness route returns', async () => {
+    const { run } = await as(VIEWER);
+    const out = await run('readiness', { json: true });
+    assert.equal(out.ok, true, out.output);
+    const rows = JSON.parse(out.output).rows as Array<{ id: string }>;
+    assert.ok(rows.some((r) => r.id === 'first_admin'));
+    const human = await run('readiness');
+    assert.equal(human.ok, true, human.output);
+    assert.match(human.output, /first_admin/);
   });
 
   it('CL11 the reads in the list cover every read command there is', () => {
