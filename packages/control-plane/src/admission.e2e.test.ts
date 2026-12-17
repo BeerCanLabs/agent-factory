@@ -667,4 +667,29 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
       assert.equal(soulOf(g.state), 'Custom soul.');
     });
   });
+
+  it('a previous default with trailing whitespace counts as admin-edited and is not refreshed', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      await setSoul(g.state, `${PREVIOUS_SOUL}\n`);
+      const v = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      await fmCall(g.port);
+      assert.equal(soulOf(g.state), `${PREVIOUS_SOUL}\n`);
+      assert.equal(g.state.configs!.current(FACTORY_MANAGER_ID)!.version, v);
+    });
+  });
+
+  it('a Manager with no stored soul is left alone by the refresh', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      const cur = g.state.configs!.current(FACTORY_MANAGER_ID)!;
+      const { soul: _s, ...rest } = cur.agent as Record<string, unknown>;
+      await g.state.configs!.put({ ...cur, agent: rest } as never, { updatedBy: 'test', reason: 'remove soul', replaces: ['agent'] });
+      const v = g.state.configs!.current(FACTORY_MANAGER_ID)!.version;
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(soulOf(g.state), undefined);
+      assert.equal(g.state.configs!.current(FACTORY_MANAGER_ID)!.version, v);
+    });
+  });
 });

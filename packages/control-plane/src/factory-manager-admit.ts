@@ -72,8 +72,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     const p = state.policies.has(FACTORY_MANAGER_ID) ? state.policies.get(FACTORY_MANAGER_ID) : undefined;
     return p?.budgetUsd !== undefined && Object.keys(p.budgetUsd).length > 0;
   };
-  // Moves a held agent to PENDING_DEPLOY and saves its registry record and config version. registryOf().save and
-  // recordConfig log their own failures and never throw, so a failed save is repaired by the next call (always idempotent).
+  // Refreshes the soul only when it equals the previous default text exactly; any other stored soul (or none) is left alone.
   const refreshSoul = async (): Promise<void> => {
     const store = state.configs;
     const stored = store?.current(FACTORY_MANAGER_ID);
@@ -89,6 +88,8 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
       console.error(`[control-plane] Manager soul not refreshed: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
+  // Moves a held agent to PENDING_DEPLOY and saves its registry record and config version. registryOf().save and
+  // recordConfig log their own failures and never throw, so a failed save is repaired by the next call (always idempotent).
   const persist = async (record: NonNullable<typeof agent>): Promise<void> => {
     if (record.state === 'PENDING_BUDGET') record.state = 'PENDING_DEPLOY';
     registryOf(state).save(record);
