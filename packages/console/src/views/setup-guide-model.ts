@@ -5,6 +5,8 @@
  * from `GET /api/v1/models/probe`, no live call) succeeded. A success older than seven days is shown as stale and does not
  * lock: the earlier proof still stands, the person is nudged to test again.
  */
+import { FIRST_RUN_ORDER, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+
 export const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type GuideProbe = { model: string; at: string; ok: boolean; code: number };
@@ -34,29 +36,47 @@ export function modelStepState(input: { defaultModel: string | null; probe: Guid
   return { status: 'passed', locked: false, probe, message: `The test call of "${defaultModel}" passed.` };
 }
 
-export type GuideStepId = 'model' | 'admit-agent' | 'handoff' | 'first-question';
-export type GuideStep = { id: GuideStepId; title: string; locked: boolean; blocked?: boolean; blockedCause?: string };
+export type GuideStepId = FirstRunStepId;
+export type GuideStep = { id: GuideStepId; title: string; locked: boolean; done: boolean; blocked?: boolean; blockedCause?: string };
 
 export type GuideProgress = {
   /** The Factory Manager is admitted and deployed (SLEEPING or awake). */
   admitted?: boolean;
   /** E5-S1: set when the chat was found blocked by a cause outside the console and control plane. The text names it. */
   chatBlockedCause?: string | null;
+  /** ORDER (#1256): which steps the factory reports done (GET /first-run/steps). Absent means not known: nothing is shown done. */
+  done?: Partial<Record<GuideStepId, boolean>>;
 };
 
 /**
- * The guide's steps in order. Only step 1 is ever open while the model step is locked. Steps 3 and 4 open once the
- * manager is deployed. The first question is shown as blocked (the rest still works) when the chat cannot work.
+ * The guide's steps, in the one shared first-run order (add models, give the Manager a model, add the Agent Builder,
+ * set up channels, link ids, hand off). Only step 1 is open while the model step is locked. Steps after the Manager's
+ * need the Manager deployed. Linking is not gated on a channel: the channel setup surface is a separate story, so the guide cannot know yet.
+ * The hand-off is shown as blocked (the rest still works) when the chat cannot work.
  */
 export function guideSteps(model: ModelStepState, progress: GuideProgress = {}): GuideStep[] {
   const afterAdmit = model.locked || !progress.admitted;
   const blockedCause = progress.chatBlockedCause || undefined;
-  return [
-    { id: 'model', title: 'Set up a model', locked: false },
-    { id: 'admit-agent', title: 'Admit the Factory Manager', locked: model.locked },
-    { id: 'handoff', title: 'Hand off to the builders', locked: afterAdmit },
-    { id: 'first-question', title: 'Ask a first question', locked: afterAdmit, ...(blockedCause ? { blocked: true, blockedCause } : {}) },
-  ];
+  const done = progress.done ?? {};
+  const lockedFor = (id: GuideStepId): boolean => {
+    if (id === 'models') return false;
+    if (id === 'manager-model') return model.locked;
+    return afterAdmit;
+  };
+  return FIRST_RUN_ORDER.map((s) => ({
+    id: s.id,
+    title: s.title,
+    locked: lockedFor(s.id),
+    done: done[s.id] === true,
+    ...(s.id === 'hand-off' && blockedCause ? { blocked: true, blockedCause } : {}),
+  }));
+}
+
+/** ORDER: what is done and what is left, for the summary at the top of the guide. */
+export function guideSummary(steps: ReadonlyArray<Pick<GuideStep, 'title' | 'done'>>): { doneCount: number; total: number; next: string | null; text: string } {
+  const doneCount = steps.filter((s) => s.done).length;
+  const next = steps.find((s) => !s.done)?.title ?? null;
+  return { doneCount, total: steps.length, next, text: next ? `${doneCount} of ${steps.length} done. Next: ${next}.` : `All ${steps.length} steps are done.` };
 }
 
 // ---- Admit and deploy (E5-S10, #1169) ----

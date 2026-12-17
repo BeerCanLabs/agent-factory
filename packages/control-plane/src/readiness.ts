@@ -5,12 +5,13 @@
  */
 import { admittedManagerId, defaultModelOf, type FactoryState } from './app.js';
 import { activeHumanAdmins } from './recover.js';
+import { configuredChannels, hasLinkedPerson } from './channel-state.js';
 import { readModelProbe } from './model-probe-state.js';
 
 export const PROBE_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export type ReadinessStatus = 'green' | 'amber' | 'red';
-export type ReadinessRow = { id: string; label: string; status: ReadinessStatus; detail: string; fix: string };
+export type ReadinessRow = { id: string; label: string; status: ReadinessStatus; detail: string; fix: string; /** Shown and listed when unmet, but does not hold `ready` back (the channel setup surface is a separate story). `ready` therefore can be true while informational rows are in `unmet`: consumers read `ready`, and `unmet` lists every non-green row. */ informational?: boolean };
 export type NotDeliveredRow = { id: string; label: string; status: 'not delivered'; waitsFor: string };
 
 const row = (id: string, label: string, ok: boolean, detail: string, fix: string): ReadinessRow => ({ id, label, status: ok ? 'green' : 'red', detail: ok ? 'ready' : detail, fix });
@@ -51,6 +52,8 @@ export function evaluateReadiness(state: FactoryState, now: number = Date.now())
     row('default_model', 'Default model set', Boolean(defaultModelOf(state)), 'no default model is set', 'Admit a model and set it as the default.'),
     modelRouteRow(state, now),
     row('factory_manager', 'Factory Manager admitted', state.agents.has(admittedManagerId()), 'the Factory Manager is not admitted', 'Admit it, with the one-action admit in the console setup guide.'),
+    { ...row('channels_configured', 'Channels configured', configuredChannels(state).length > 0, 'no channel is set up, so nobody can link a channel id', 'Set up at least one channel, such as Slack or Discord (the channel setup surface is a separate story). Until it ships this row is inferred: it reads green once any person has linked an id on a channel.'), informational: true },
+    { ...row('identity_linked', 'Identity linked', hasLinkedPerson(state), 'no person has linked a channel id to their factory id', 'Set up a channel first, then link channel ids on the Identities page (admin) or ask each person to link theirs on the Profile page.'), informational: true },
     row('default_budget', 'Default budget set', Object.keys(managerPolicy?.budgetUsd ?? {}).length > 0, 'no default budget is set', 'Admit the Factory Manager, which sets its default budget, or set it with PUT /api/v1/budget/agents/<id>.'),
     row('ledger_store', 'Ledger store reachable', ledgerReachable(state), 'the ledger store cannot be read', 'Check the ledger store and its credentials.'),
   ];
@@ -60,5 +63,5 @@ export function evaluateReadiness(state: FactoryState, now: number = Date.now())
     { id: 'backups', label: 'Backups', status: 'not delivered', waitsFor: '#861' },
   ];
   const unmet = rows.filter((r) => r.status !== 'green');
-  return { ready: unmet.length === 0, rows, unmet, notDelivered };
+  return { ready: unmet.every((r) => r.informational), rows, unmet, notDelivered };
 }

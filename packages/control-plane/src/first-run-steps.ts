@@ -3,30 +3,16 @@
  * factory's real state. `GET /api/v1/first-run/steps` (privilege `policy.budget.read`, admin) returns step names and
  * booleans only: no secrets, hostnames or ids. It reads the stored model probe and live state; it makes no live call.
  */
-import type { BudgetLimits } from '@beercanlabs/factory-budget';
 import { defaultModelOf, type FactoryState } from './app.js';
-import { skillRegistry } from './skills.js';
+import { FIRST_RUN_IDS, FIRST_RUN_ORDER, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { configuredChannels, hasLinkedPerson } from './channel-state.js';
+/** The Agent Builder's house-staff id (the same id its admit route uses). */
+const AGENT_BUILDER_ID = 'agent-builder';
 
-export const FIRST_RUN_STEP_ORDER = ['model', 'assistant', 'people', 'sign_in', 'budget', 'agent', 'skill'] as const;
-export type FirstRunStep = (typeof FIRST_RUN_STEP_ORDER)[number];
+export const FIRST_RUN_STEP_ORDER = FIRST_RUN_IDS;
+export type FirstRunStep = FirstRunStepId;
 
-export const FIRST_RUN_STEP_LABELS: Record<FirstRunStep, string> = {
-  model: 'set a model',
-  assistant: 'admit the Manager',
-  people: 'people and roles',
-  sign_in: 'sign-in providers',
-  budget: 'budgets',
-  agent: 'build the first agent',
-  skill: 'build a skill',
-};
-
-const attempt = (fn: () => boolean): boolean => {
-  try {
-    return fn();
-  } catch {
-    return false;
-  }
-};
+export const FIRST_RUN_STEP_LABELS: Record<FirstRunStep, string> = Object.fromEntries(FIRST_RUN_ORDER.map((s) => [s.id, s.title])) as Record<FirstRunStep, string>;
 
 /** `assistantId` is the id of the house-staff assistant; `modelReady` is whether the default model's last probe succeeded. */
 export function firstRunSteps(state: FactoryState, assistantId: string, modelReady: boolean): {
@@ -35,20 +21,17 @@ export function firstRunSteps(state: FactoryState, assistantId: string, modelRea
   nextLabel: string | null;
 } {
   const manager = state.agents.get(assistantId);
+  const live = (id: string): boolean => {
+    const a = state.agents.get(id);
+    return Boolean(a) && a?.state !== 'PENDING_BUDGET' && !String(a?.state).startsWith('RETIRED');
+  };
   const steps: Record<FirstRunStep, boolean> = {
-    model: Boolean(defaultModelOf(state)) && modelReady,
-    assistant: Boolean(manager) && manager?.state !== 'PENDING_BUDGET' && !String(manager?.state).startsWith('RETIRED'),
-    people: attempt(() => {
-      const grants = (state.grants?.list({ scopeKind: 'fleet' }) ?? []).filter((g) => g.state === 'active' && g.subject.startsWith('user:'));
-      return grants.some((g) => g.role === 'admin') && grants.some((g) => g.role !== 'admin');
-    }),
-    sign_in: Boolean(state.idpConfig?.configured),
-    budget: attempt(() => {
-      const limits = state.policies.has('__global__') ? (state.policies.get('__global__').budgetUsd as BudgetLimits | undefined) : undefined;
-      return limits !== undefined && Object.keys(limits).length > 0;
-    }),
-    agent: [...state.agents.values()].some((a) => a.id !== assistantId && !a.isBuiltin && a.category !== 'builtin' && !String(a.state).startsWith('RETIRED')),
-    skill: attempt(() => skillRegistry(state).ids().length > 0),
+    models: Boolean(defaultModelOf(state)) && modelReady,
+    'manager-model': Boolean(manager) && manager?.state !== 'PENDING_BUDGET' && !String(manager?.state).startsWith('RETIRED') && modelReady,
+    'agent-builder': live(AGENT_BUILDER_ID),
+    channels: configuredChannels(state).length > 0,
+    'link-ids': hasLinkedPerson(state),
+    'hand-off': [...state.agents.values()].some((a) => a.id !== assistantId && a.id !== AGENT_BUILDER_ID && !a.isBuiltin && a.category !== 'builtin' && !String(a.state).startsWith('RETIRED')),
   };
   const next = FIRST_RUN_STEP_ORDER.find((s) => !steps[s]) ?? null;
   return { steps, next, nextLabel: next ? FIRST_RUN_STEP_LABELS[next] : null };

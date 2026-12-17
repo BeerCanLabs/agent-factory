@@ -1,53 +1,50 @@
 # First-run guide
 
-The path from a new factory to a first working agent and skill. Seven steps, in this order. The Factory Manager leads with the same seven, in the same order, when someone asks what to do first. A test keeps the two lists identical.
+The path from a new factory to a first working agent. Six steps, in this order. The Factory Manager leads with the same six, in the same order, when someone asks what to do first. One shared list (`packages/contract/src/first-run-order.ts`) holds the order for the Manager, this guide, the console setup guide, the tour and the readiness read, and a test keeps them identical.
+
+Why channels come before linking: a person cannot link their id on Slack or Discord until an admin has set up at least one channel to engage agents through, and a new factory has none. If you are asked to link accounts and no channel is set up, set up a channel first.
 
 Examples use `example.com` and account `123456789012` only. Replace them with your own values; do not paste real account ids or hostnames into shared notes.
 
-## Step 1: Set and test a model
+## Step 1: Add models
 
 - Do: add a model, make it the default, and run its probe until it succeeds.
 - Where: the console Models page, or `factory models` and the models routes in `docs/CLI.md`.
 - Done when: the default model's last probe shows success. No default, no probe, or a failed probe all mean not done.
 
-## Step 2: Admit the Manager
+## Step 2: Give the Factory Manager a model
 
-- Do: an admin admits the Manager. It needs the default model from step 1 to have passed its probe, and it gets a small default budget (5 dollars a day, 50 a month).
-- Where: the console setup page, or the admit action in the CLI (`docs/CREATING_AGENTS.md`).
-- Done when: the Manager shows in the agent list, is not held for budget, and answers a message. Admitting twice changes nothing.
+- Do: an admin admits the Factory Manager. It needs the default model from step 1 to have passed its probe, so it can answer.
+- Where: the console setup guide, or the admit action in the CLI (`docs/CREATING_AGENTS.md`).
+- Done when: the Factory Manager shows in the agent list, is not held for budget, and answers a message. Admitting twice changes nothing.
 
-## Step 3: People, roles and groups
+## Step 3: Add the Agent Builder
 
-- Do: add the people, give them roles, and put them in groups.
-- Where: the console People and Access pages.
-- Done when: each person you expect can sign in and sees only what their role allows.
-- Approval rule: approving comes only from owning an agent or being named as an approver. A role alone does not approve. Name approvers on the agent before you rely on approvals.
+- Do: an admin admits the Agent Builder, so people have somewhere to be handed when they want a new agent.
+- Where: the console setup guide, the Agent Builder admit button, which calls `POST /api/v1/agent-builder/admit`.
+- Done when: the Agent Builder shows in the agent list and is not retired.
 
-## Step 4: Sign-in providers
+## Step 4: Set up channels
 
-- Do: connect the identity providers people sign in with (for example `login.example.com`).
-- Where: the console sign-in settings page.
-- Done when: a person other than the first admin signs in through the provider and lands in the console.
+- Do: set up at least one channel, such as Slack or Discord, to engage agents through. A new factory has none.
+- Where: the channel setup surface lands in a separate story. Until it ships, the console setup guide only names this step and cannot complete it.
+- Done when: the readiness page shows `channels configured` green (informational: it does not hold overall readiness back, so `ready` can be true while this row is listed in `unmet`; read `ready`, not `unmet.length`). Until the channel registry ships this row is inferred: it also reads green once any person has linked an id on a channel, even if no admin configured one. Until then the Profile page says no channels are set up and who to ask.
 
-## Step 5: Budgets
+## Step 5: Link channel ids to factory ids
 
-- Do: set the spending limits for the factory and for each agent.
-- Where: the console Spend and Budgets pages, or `/factory-budget` and `/budget <agent> <amount> daily|monthly` in the CLI.
-- Done when: the factory total and every agent show a limit, and a test run is charged against it.
+- Do: each person links their id on those channels to their factory id (their own Profile page), or an admin links it for them on the Identities page.
+- Where: the console Profile and Identities pages.
+- Done when: the readiness page shows `identity linked` green: at least one non-bot person has a linked channel id.
 
-## Step 6: Build the first agent
+## Step 6: Hand off to the Agent Builder
 
-- Do: describe the agent to the Agent Builder (or create it in the console) and publish it.
+- Do: describe the first agent to the Agent Builder (or create it in the console) and publish it.
 - Where: the console Agents page, or `docs/CREATING_AGENTS.md`.
 - Done when: the agent is awake, answers a message, and has an owner.
 
-## Step 7: Build a skill
+After the hand-off, add people and roles on the console People and Access pages, connect sign-in providers, set budgets, and build skills with the Skill Builder (`docs/SKILLS.md`). Approving comes only from owning an agent or being named as an approver; a role alone does not approve, so name approvers on the agent before you rely on approvals.
 
-- Do: describe the skill to the Skill Builder (or author it by hand) and adopt it on the agent.
-- Where: the console Skills page, or `docs/SKILLS.md`.
-- Done when: the skill passes its smoke check and the agent uses it in a run.
-
-If the Agent Builder or the Skill Builder is not installed in your factory, build by hand from the guides named above; the Manager does not hand anyone to a builder that is not there.
+If the Agent Builder is not installed in your factory, build by hand from the guides named above; the Manager does not hand anyone to a builder that is not there.
 
 ## Risky changes: ask first
 

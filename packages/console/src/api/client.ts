@@ -375,6 +375,16 @@ export const factoryApi = {
     return request(ADMIT_ROUTE, { method: 'POST' });
   },
 
+  // ORDER (#1256): admit the Agent Builder (idempotent, same gate as the Manager's admit).
+  async admitAgentBuilder(): Promise<{ agentId: string; admitted: boolean; state: string }> {
+    return request('/agent-builder/admit', { method: 'POST' });
+  },
+
+  // ORDER (#1256): which first-run steps are done, by step id. Booleans only.
+  async getFirstRunSteps(): Promise<{ steps: Record<string, boolean>; next: string | null; nextLabel: string | null }> {
+    return request('/first-run/steps');
+  },
+
   async deployAgent(id: string): Promise<{ ok: boolean }> {
     return request<{ ok: boolean }>(`/registry/agents/${id}/deploy`, {
       method: 'POST',
@@ -848,8 +858,13 @@ export const factoryApi = {
 
   // E6-S4: the signed-in person's own linked channels. `built_in` marks the web console chat link made at sign-in.
   async listMyIdentities(): Promise<MyIdentity[]> {
-    const res = await request<{ identities: MyIdentity[] }>('/me/identities');
-    return res.identities ?? [];
+    return (await this.readMyIdentities()).identities;
+  },
+
+  // ORDER (#1256): the links and the channels an admin has set up. No channel means there is nothing to link to.
+  async readMyIdentities(): Promise<{ identities: MyIdentity[]; channels: string[] }> {
+    const res = await request<{ identities: MyIdentity[]; channels?: string[] }>('/me/identities');
+    return { identities: res.identities ?? [], channels: res.channels ?? [] };
   },
 
   async addMyIdentity(provider: IdentityProvider, id: string): Promise<unknown> {
