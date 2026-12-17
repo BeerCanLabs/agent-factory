@@ -21,6 +21,8 @@ export type ChannelKind = (typeof CHANNEL_KINDS)[number];
 export type Channel = { id: string; kind: ChannelKind; displayName: string; credentialRef: string; addedBy: string; addedAt: string };
 
 const CREDENTIAL_REF = /^[A-Za-z][A-Za-z0-9_]{1,127}$/;
+/** The most a connectivity test waits for the chat host before it reports the channel unreachable. */
+const TEST_TIMEOUT_MS = 8000;
 const ONE = /^\/api\/v1\/channels\/([a-z0-9-]{1,80})(\/test)?$/;
 
 /** The channels, in memory and (when given a file) on disk. `removedKinds` remembers kinds that once had a channel. */
@@ -87,16 +89,17 @@ type TestResult = { ok: boolean; detail: string };
 
 /** Slack `auth.test` or Discord `users/@me`: both read who the token is, and post nothing. */
 async function reach(state: FactoryState, channel: Channel, token: string): Promise<TestResult> {
+  const signal = AbortSignal.timeout(state.channelTestTimeoutMs ?? TEST_TIMEOUT_MS);
   try {
     if (channel.kind === 'slack') {
       const base = (state.slackApiBase ?? 'https://slack.com/api').replace(/\/$/, '');
-      const r = await fetch(`${base}/auth.test`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
+      const r = await fetch(`${base}/auth.test`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, signal });
       if (!r.ok) return { ok: false, detail: `Slack answered HTTP ${r.status}` };
       const body = (await r.json()) as { ok?: boolean; error?: string };
       return body.ok ? { ok: true, detail: 'Slack accepted the token' } : { ok: false, detail: `Slack refused the token (${String(body.error ?? 'unknown').slice(0, 40)})` };
     }
     const base = (state.discordApiBase ?? 'https://discord.com/api/v10').replace(/\/$/, '');
-    const r = await fetch(`${base}/users/@me`, { headers: { authorization: `Bot ${token}` } });
+    const r = await fetch(`${base}/users/@me`, { headers: { authorization: `Bot ${token}` }, signal });
     if (r.status === 401) return { ok: false, detail: 'Discord did not accept the token' };
     return r.ok ? { ok: true, detail: 'Discord accepted the token' } : { ok: false, detail: `Discord answered HTTP ${r.status}` };
   } catch {

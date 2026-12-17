@@ -382,6 +382,8 @@ export type FactoryState = {
   slackApiBase?: string;
   /** CH-API: the channels an admin has set up. Empty until one is added. */
   channels?: ChannelStore;
+  /** CH-API: how long a channel connectivity test waits for the chat host (tests shorten it). */
+  channelTestTimeoutMs?: number;
   /** #783: surfaces that can DM a person, by capability. */
   dmSurfaces?: import('./dm-surfaces.js').DmSurfaceRegistry;
   /** #778 plugs the person's preferred DM surface in here; unset means the first reachable surface. */
