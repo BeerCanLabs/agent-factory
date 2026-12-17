@@ -855,6 +855,15 @@ resource "aws_route53_zone_association" "island" {
   depends_on = [aws_service_discovery_private_dns_namespace.factory, aws_vpc.island]
 }
 
+# Island placement: the namespace zone lives in the island VPC, but the gatekeeper tasks run in the existing (edge) VPC and
+# must resolve the control plane by its private name (catalog, policy and ledger calls). Associate the edge VPC with the zone.
+resource "aws_route53_zone_association" "edge" {
+  count      = var.existing_vpc_id != null && var.existing_vpc_service_placement == "island" ? 1 : 0
+  zone_id    = aws_service_discovery_private_dns_namespace.factory.hosted_zone
+  vpc_id     = local.edge_vpc_id
+  depends_on = [aws_service_discovery_private_dns_namespace.factory]
+}
+
 resource "aws_service_discovery_service" "svc" {
   for_each = toset(["control-plane", "gatekeeper-egress", "gatekeeper-ingress", "garrison"])
   name     = each.key
