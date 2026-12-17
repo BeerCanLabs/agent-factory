@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { GroupMapping } from '../api/client.js';
-import { emptyForm, formFor, providerFromForm, redirectUri, withoutProvider, withMapping, saveMappings } from './sign-in-providers-model.js';
+import { NO_EXTRA_REQUIREMENTS, entraConsentRequest, needsEntraConsent, requirementsView, emptyForm, formFor, providerFromForm, redirectUri, withoutProvider, withMapping, saveMappings } from './sign-in-providers-model.js';
 
 describe('#944 sign-in providers model', () => {
   it('builds each kind and catches the obvious', () => {
@@ -34,4 +34,29 @@ describe('E2-S4 group mappings', () => {
     assert.deepEqual(out, { ok: false, error: '403: forbidden' });
   });
   it('needs a group name', () => assert.equal(withMapping([], ' ', 'viewer').ok, false));
+});
+
+describe('E3-S6 requirements and Entra consent', () => {
+  it('the Entra form lists redirect URI, scopes and hosts to allow', () => {
+    const r = requirementsView('entra', 'https://auth.example.com/', undefined);
+    assert.equal(r.redirectUri, 'https://auth.example.com/api/v1/auth/entra/callback');
+    assert.deepEqual(r.scopes, ['openid', 'email', 'profile']);
+    assert.deepEqual(r.hosts, ['login.microsoftonline.com', 'graph.microsoft.com']);
+  });
+  it('an issuer-based provider adds the issuer host', () => {
+    assert.deepEqual(requirementsView('oidc', '', 'https://idp.example.com/x').hosts, ['idp.example.com']);
+  });
+  it('consent_needed for Entra gives the permission and request text', () => {
+    assert.equal(needsEntraConsent('entra', 'consent_needed'), true);
+    assert.equal(needsEntraConsent('google', 'consent_needed'), false);
+    assert.equal(needsEntraConsent('entra', 'token_exchange_failed'), false);
+    const c = entraConsentRequest('app-1', 'example.com');
+    assert.match(c.permission, /openid, email, profile/);
+    assert.match(c.text, /app-1/);
+    assert.match(c.text, /example\.com/);
+  });
+  it('a provider with no extra requirements says so', () => {
+    assert.deepEqual(requirementsView('google', '').extra, []);
+    assert.equal(NO_EXTRA_REQUIREMENTS, 'No extra requirements.');
+  });
 });

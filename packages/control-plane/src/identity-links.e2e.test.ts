@@ -14,6 +14,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+import { seededChannels } from './channels.js';
 import { IdentityLinkStore, linkWebuiAtSignIn, proveSelfServiceChannel } from './identity-links.js';
 import { PrincipalStore } from '@beercanlabs/factory-bouncer';
 
@@ -66,6 +67,8 @@ describe('identity links (TSK-107)', { concurrency: false }, () => {
       policies: new PolicyStore(),
       spend: new SpendTracker(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
+      // CH-API: a chat id is linked only through a channel the admin set up, so these tests start with one of each.
+      channels: seededChannels(),
       secretValues: new Set(),
       idleMs: 0,
       idleTimers: new Map(),
@@ -454,6 +457,8 @@ describe('channel identity linked to a principal by name (#439)', { concurrency:
       policies: new PolicyStore(),
       spend: new SpendTracker(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
+      // CH-API: a chat id is linked only through a channel the admin set up, so these tests start with one of each.
+      channels: seededChannels(),
       principals,
       secretValues: new Set(),
       idleMs: 0,

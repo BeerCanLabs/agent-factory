@@ -32,6 +32,7 @@ import {
 } from '@beercanlabs/factory-bouncer';
 import { requirePrivilege, json, readJson, unverifiedOidcEmailPrincipal, type FactoryState } from './app.js';
 import { effectiveRoles } from './agent-settings.js';
+import { channelForLink, channelRemovedFor, channelStore } from './channels.js';
 import { proveChannel, type ChannelProofRequest } from './identity-proof.js';
 
 export {
@@ -120,7 +121,8 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   if (path === '/api/v1/identity-links' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'identity.links.read'))) return true;
     if (!state.identityLinks) return json(res, 503, { error: 'identity_links_unavailable' }), true;
-    json(res, 200, { links: state.identityLinks.list() });
+    // CH-API: a link whose channel was removed stays recorded and is shown as such.
+    json(res, 200, { links: state.identityLinks.list().map((l) => (channelRemovedFor(state, l.provider, l.id) ? { ...l, channel: 'channel removed' } : l)) });
     return true;
   }
   if (!one || (req.method !== 'PUT' && req.method !== 'DELETE')) return false;
@@ -169,11 +171,17 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
   if (req.method === 'DELETE') {
     const removed = store.unlink(provider, id);
     if (!removed) return json(res, 404, { error: 'not_found' }), true;
+    state.channels?.forgetLink(provider, id);
     ledger('IDENTITY_UNLINKED', removed.actor, { name: removed.name, roles: removed.roles, agentRoles: removed.agentRoles });
     json(res, 200, { ok: true });
     return true;
   }
   const body = await readJson(req);
+  // CH-API: a slack or discord id can be linked only through a channel the admin has set up.
+  // The gate applies to a new link only: editing a link that exists never needs a channel, and cannot re-attribute it.
+  const existing = store.resolveLink(provider, id);
+  const via = existing ? ({} as ReturnType<typeof channelForLink>) : channelForLink(state, provider, body.channel);
+  if (via.status) return json(res, via.status, via.body), true;
   const resolved = actorForIdentityLink(state, body);
   if (!resolved.ok) return json(res, resolved.status, resolved.body), true;
   const actor = resolved.actor;
@@ -283,6 +291,7 @@ export async function handleIdentityLinks(state: FactoryState, req: http.Incomin
     if (held && held !== actor) return json(res, 409, { error: 'buzz_identity_conflict', message: 'this pubkey is already linked to another principal; unlink it first' }), true;
   }
   const { link, changed } = store.link(provider, id, actor, principal.actor, { name, roles, agentRoles });
+  if (via.channel) channelStore(state).recordLink(provider, id, via.channel);
   if (changed) ledger('IDENTITY_LINKED', actor, { name: link.name, roles: link.roles, agentRoles: link.agentRoles });
   json(res, 200, link);
   return true;
@@ -425,6 +434,7 @@ export async function handleMyIdentities(state: FactoryState, req: http.Incoming
   }
   const removed = store.unlink(provider, id);
   if (!removed) return json(res, 404, { error: 'not_found' }), true;
+  state.channels?.forgetLink(provider, id);
   json(res, 200, { ok: true });
   return true;
 }

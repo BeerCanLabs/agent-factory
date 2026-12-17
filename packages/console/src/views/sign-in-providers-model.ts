@@ -86,3 +86,10 @@ export async function saveMappings(
     return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
 }
+
+/** E3-S6: the sign-in cause that means an Entra tenant admin must grant consent. */
+export const CONSENT_NEEDED = 'consent_needed';
+export function needsEntraConsent(providerId: string | undefined, cause: string | undefined): boolean {
+  return providerId === 'entra' && cause === CONSENT_NEEDED;
+}
+export { requirementsView, entraConsentRequest, NO_EXTRA_REQUIREMENTS } from '../setup/provider-guide.js';

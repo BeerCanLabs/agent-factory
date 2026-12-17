@@ -5,6 +5,8 @@ import { decidableAgents, decideSummary, isFleetAdmin, roleSource } from '../aut
 import type { ScreenId } from '../components/Sidebar.js';
 
 export interface TourStop {
+  /** Set when the screen alone is not unique (TOUR-2 steps that share a screen). */
+  id?: string;
   screen: ScreenId;
   title: string;
   text: string;
@@ -143,7 +145,7 @@ export type AvatarMood = 'idle' | 'talking' | 'celebrating';
 export function spokenSteps(intro: string | undefined, stops: TourStop[]): SpokenStep[] {
   const out: SpokenStep[] = [];
   if (intro) out.push({ id: 'hello', title: 'Hello', text: intro });
-  for (const s of stops) out.push({ id: s.screen, title: s.title, text: s.text, screen: s.screen });
+  for (const s of stops) out.push({ id: s.id ?? s.screen, title: s.title, text: s.text, screen: s.screen });
   return out;
 }
 
