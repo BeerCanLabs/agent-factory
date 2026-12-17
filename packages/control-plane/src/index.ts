@@ -42,6 +42,7 @@ import { ApiKeyStore, ApprovalStore, docBackendFromUri, type ApiKeysDoc, GrantSt
 import { FleetStateStore, auditFleetStateLoad } from './fleet-state.js';
 import { ScheduleStore, createTimekeeper } from '@beercanlabs/factory-timekeeper';
 import { IdentityLinkStore } from './identity-links.js';
+import { ChannelStore } from './channels.js';
 import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { busSinkFromEnv, createInspector, factoryMetrics } from '@beercanlabs/factory-inspector';
 import { attachEventStream } from './stream.js';
@@ -324,6 +325,7 @@ const state: FactoryState = {
   spendAccounts: new SpendAccountStore(join(DATA_DIR, 'spend-accounts.json')),
   ...(Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) > 0 ? { spendUpdateStepUsd: Number(process.env.FACTORY_SPEND_UPDATE_STEP_USD) } : {}),
   identityLinks: new IdentityLinkStore(join(DATA_DIR, 'identity-links')),
+  channels: new ChannelStore(join(DATA_DIR, 'channels', 'channels.json')),
   tourSeen: new TourSeenStore(join(DATA_DIR, 'tour-seen.json')),
   // Only the gatekeeper-egress can write costUsd (stripped for other writers), so every priced llm row counts.
   spend: SpendTracker.fromLedger(ledger.query(), () => true),

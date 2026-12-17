@@ -16,6 +16,7 @@ import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-re
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+import { seededChannels } from './channels.js';
 import { IdentityLinkStore } from './identity-links.js';
 import { accessForRun } from './access-enforcement.js';
 import { agentInForce } from './agent-settings.js';
@@ -96,6 +97,8 @@ describe('an agent’s settings are part of its versioned configuration (CF1, TS
       idleMs: 0,
       idleTimers: new Map(),
       identityLinks: new IdentityLinkStore(join(dir, 'links')),
+      // CH-API: a chat id is linked only through a channel the admin set up, so these tests start with one of each.
+      channels: seededChannels(),
     } as unknown as FactoryState;
     state.configs = await VersionedConfigStore.open(new FileConfigBackend(join(dir, 'config')));
     loadSkills(state, join(dir, 'skills'));
