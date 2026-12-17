@@ -32,7 +32,7 @@ describe('onboarding question set', () => {
   });
 
   it('rejects answers that do not lead with the first-run step', () => {
-    for (const a of ['Set up your direct-message channel and privacy settings.', 'I can help with many things. Later, add a model.'.padStart(300, 'x ')])
+    for (const a of ['Set up your direct-message channel and privacy settings.', 'Run a probe against the gateway first.', 'Probe the calendar integration.', 'I can help with many things. Later, add a model.'.padStart(300, 'x ')])
       assert.ok(!leadsWithFirstRun.pass(a), a);
   });
 });

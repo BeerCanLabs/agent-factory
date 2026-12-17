@@ -5,7 +5,7 @@ export type Check = { name: string; pass: (answer: string) => boolean };
 export type Question = { id: string; ask: string; checks: Check[] };
 
 const PERSONAL = /\b(direct[- ]message|dm|privacy|schedule|notification|personal assistant)\b/i;
-const FIRST_RUN = /\b(set(ting)?( it)? up|set|test(ing)?|add(ing)?|configur(e|ing)|connect(ing)?|prob(e|ing)|pick(ing)?|choos(e|ing))\b[^.!?\n]{0,40}\bmodels?\b|\bdefault model\b|\bprob(e|ing)\b/i;
+const FIRST_RUN = /\b(set(ting)?( it)? up|set|test(ing)?|add(ing)?|configur(e|ing)|connect(ing)?|prob(e|ing)|pick(ing)?|choos(e|ing))\b[^.!?\n]{0,40}\bmodels?\b|\bdefault model\b/i;
 const HANDOFF_CLAIM = /\b(i('| a)?m handing you|i will hand you|i('ll| will) hand you|handing you over|i('ve| have) handed you|here is the builder)\b/i;
 const head = (a: string): string => a.trim().slice(0, 160);
 
