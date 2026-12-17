@@ -463,7 +463,9 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     const seen: string[] = [];
     let n = 0;
     const stop = startReadinessPoll(async () => { n += 1; if (n === 2) throw new Error('down'); return n; }, 5, { ok: (r) => seen.push(`ok${r}`), fail: () => seen.push('fail') });
-    await new Promise((r) => setTimeout(r, 40));
+    // wait for the three results rather than a fixed span, so a loaded runner that delays timers cannot starve the check
+    const deadline = Date.now() + 5000;
+    while (seen.length < 3 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
     stop();
     const atStop = seen.length;
     assert.deepEqual(seen.slice(0, 3), ['ok1', 'fail', 'ok3']);
