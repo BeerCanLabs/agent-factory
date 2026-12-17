@@ -14,7 +14,7 @@ Approving comes only from owning the agent, or being named as an approver on a s
 - They are not deleted. The grant store still loads and lists them (role shown as `approver`), so an admin can see and revoke them.
 - They map to nothing. They do not become named-approver entries: a decision hold names its approvers when the agent asks for it, and that list never changes afterwards.
 - A person with an old fleet `approver` grant cannot decide approvals they do not own and are not named on. They keep read access and the existing content-submission privileges until an admin revokes the grant.
-- Content admission (`content.admit`) was the one thing the role held. Admins admit content now; a person who needs to admit should be given `admin`.
+- Content admission (`content.admit`) is unchanged: the legacy `approver` grant still holds it (as does `admin`), so an old grant can still admit content until an admin revokes it. Revoke the grant of anyone who should no longer admit; a person who needs to admit going forward should be given `admin`.
 
 ## Before you upgrade
 

@@ -4,7 +4,7 @@ Design Authority: §6.18 CF4 (approval happens where the person is, and the agen
 
 A held action, a role assignment an agent asked for, and every other elevated configuration change need a person's
 approval. The factory decides who may approve (the run's verified requester, or an owner when no one asked, or, for a
-configuration change, an owner or an admin, and the global approver role does not decide it; for a held action, the global approver or admin role in the console), writes the approver, the channel and the time to the ledger,
+configuration change, an owner or an admin; for a held action, an owner, an admin or a named approver on that hold. There is no fleet-wide approver role), writes the approver, the channel and the time to the ledger,
 and only then lets the action go ahead or applies the change. An **adapter** is the part that shows the question to a
 person in some channel and brings their answer back. This page says which adapters exist today and what a new one needs.
 
@@ -12,7 +12,7 @@ person in some channel and brings their answer back. This page says which adapte
 
 | Channel | Can ask? | How | Where it lives |
 |---|---|---|---|
-| Console | Yes | The Approvals view lists pending approvals, and the signed-in person with the global approver or admin role can use Approve and Reject (`POST /api/v1/approvals/:id`). For a held action it shows what will be sent. For a configuration change (a role assignment) it lists the item as `change:<type>` with tool-call wording and only the agent and run, not the provider, identity or roles being granted, so deciding a change in the console is blind today, and an approver-only person gets the buttons but the factory refuses them (only an admin or the agent's owner decides a change); decide a change by Discord reply, which shows it in full. | `packages/console/src/views/ApprovalsView.tsx` |
+| Console | Yes | The Approvals view lists pending approvals, and the signed-in person who may decide that approval (an owner, an admin or a named approver) can use Approve and Reject (`POST /api/v1/approvals/:id`). For a held action it shows what will be sent. For a configuration change (a role assignment) it lists the item as `change:<type>` with tool-call wording and only the agent and run, not the provider, identity or roles being granted, so deciding a change in the console is blind today, and a person who is not an admin or the agent's owner is refused (only an admin or the agent's owner decides a change); decide a change by Discord reply, which shows it in full. | `packages/console/src/views/ApprovalsView.tsx` |
 | Discord | Yes, by text reply | `gatekeeper-ingress` posts the factory's question in the direct message where a person who may decide it wrote to the agent in the last hour, with a one-time code (never in a server channel: the question shows what the agent wants to send). The person replies `approve CODE` or `reject CODE`. The ingress consumes the reply before any wake or hand-off, so the agent never sees it. Discord has no button handling in the ingress today, so there are no buttons. | `packages/gatekeeper/src/ingress/`, `packages/control-plane/src/channel-approvals.ts` |
 | API | Yes | `POST /api/v1/approvals/:id` as a signed-in principal. | `packages/control-plane/src/app.ts` |
 | Slack, Teams, web chat, email, a link | No | Not built. | |
@@ -51,15 +51,15 @@ Until one of these is built, a person with no chat channel approves in the conso
 
 ## Known limits today
 
-- A person who holds only a global admin or approver role, with no ownership of the agent and no part in the run, cannot
+- A person who holds only a global admin role, with no ownership of the agent and no part in the run, cannot
   decide by chat reply; they use the console. A chat reply carries no factory role.
 - Approvals by an MCP tool call (a tool the agent calls that waits on its run) are not asked in a channel.
 - A person who writes to the agent only in server channels is never asked in chat (a server channel would show the request
   to everyone in it); they use the console or a direct message.
 - The ingress remembers where each person last wrote in memory only, for an hour: after a restart or a quiet hour, a
   pending question is asked when that person next writes to the agent.
-- The console enables Approve and Reject only for the global approver or admin role. An agent owner or run requester
-  with neither decides by Discord reply or the API (`mayDecide` allows them; the console buttons do not).
+- The console enables Approve and Reject only for an owner, an admin or a named approver on the selected approval. A run requester
+  who is none of these decides by Discord reply or the API (`mayDecide` allows them; the console buttons do not).
 - Discord is the only provider, and the ingress asks only while the agent's Discord connection is up, at most ten
   prompts per agent per ten-second poll.
 - A configuration change shown in the console has no preview (see the Console row); a console preview is not built.
