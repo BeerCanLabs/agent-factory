@@ -11,12 +11,13 @@ const DAY = 24 * 3600 * 1000;
 function st(over: Record<string, unknown> = {}): FactoryState {
   return { agents: new Map(), ledger: new MemoryLedger(), policies: new PolicyStore(), ...over } as unknown as FactoryState;
 }
+const rowOf = (s: FactoryState, id: string) => evaluateReadiness(s).rows.find((x) => x.id === id)!;
 const model = (s: FactoryState, now: number) => evaluateReadiness(s, now).rows.find((r) => r.id === 'model_route')!;
 
 describe('evaluateReadiness', () => {
   it('fresh state lists unmet rows in fix order and is not ready', () => {
     const r = evaluateReadiness(st());
-    assert.deepEqual(r.unmet.map((x) => x.id), ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget', 'channels_configured', 'identity_linked']);
+    assert.deepEqual(r.unmet.map((x) => x.id), ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'channels_configured', 'identity_linked', 'default_budget']);
     assert.equal(r.ready, false);
   });
   it('model route: none, 503, failed, stale, fresh', () => {
@@ -33,7 +34,6 @@ describe('evaluateReadiness', () => {
     assert.equal(model(s, now).status, 'green');
   });
   it('ORDER AC4: channels configured and identity linked report the real state', () => {
-    const rowOf = (s: FactoryState, id: string) => evaluateReadiness(s).rows.find((x) => x.id === id)!;
     assert.equal(rowOf(st(), 'channels_configured').status, 'red');
     assert.equal(rowOf(st(), 'identity_linked').status, 'red');
     assert.equal(rowOf(st({ channels: { list: () => ['slack'] } }), 'channels_configured').status, 'green');
@@ -49,6 +49,19 @@ describe('evaluateReadiness', () => {
     assert.deepEqual(r.rows.filter((x) => x.informational).map((x) => x.id), ['channels_configured', 'identity_linked']);
     const onlyInfo = { ...r, unmet: r.unmet.filter((x) => x.informational) };
     assert.equal(onlyInfo.unmet.length, 2);
+  });
+  it('R3-F2: ready can be true while informational rows sit in unmet; identity fix does not loop back to Profile alone', () => {
+    const r = evaluateReadiness(st());
+    assert.equal(r.unmet.filter((x) => !x.informational).length > 0, true);
+    const ids = r.rows.map((x) => x.id);
+    assert.ok(ids.indexOf('channels_configured') < ids.indexOf('identity_linked'));
+    assert.ok(ids.indexOf('identity_linked') < ids.indexOf('default_budget'));
+    assert.match(rowOf(st(), 'identity_linked').fix, /Set up a channel first/);
+  });
+  it('R3-F1: channels_configured is inferred from linked people until the registry exists', () => {
+    const linked = st({ identityLinks: { list: () => [{ provider: 'slack', actor: 'u1', built_in: false }] } as never });
+    assert.equal(rowOf(linked, 'channels_configured').status, 'green');
+    assert.match(rowOf(st(), 'channels_configured').fix, /inferred/);
   });
   it('ledger row goes red when the ledger cannot be read', () => {
     const bad = { query: () => { throw new Error('down'); } };

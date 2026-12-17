@@ -76,7 +76,7 @@ describe('readiness route (#1163)', { concurrency: false }, () => {
     const r = await call(port, '/api/v1/readiness', auth);
     assert.equal(r.status, 200);
     const unmet = (r.body?.unmet as Array<{ id: string }>).map((x) => x.id);
-    assert.deepEqual(unmet, ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget', 'channels_configured', 'identity_linked']);
+    assert.deepEqual(unmet, ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'channels_configured', 'identity_linked', 'default_budget']);
     assert.equal(r.body?.ready, false);
     const nd = r.body?.notDelivered as Array<{ status: string; waitsFor: string }>;
     assert.equal(nd.length, 3);
