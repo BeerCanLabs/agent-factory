@@ -66,6 +66,8 @@ export const TourPanel: React.FC<{
   // TOUR-2: react to real progress. The first read resumes at the first step not done; a step that turns done celebrates and advances.
   const progressDone = progress?.done ?? null;
   const seenDone = useRef<ReadonlySet<string> | null>(null);
+  const cheerTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (cheerTimer.current) clearTimeout(cheerTimer.current); }, []);
   useEffect(() => {
     if (!progressDone) return;
     const withHello = new Set<string>([...progressDone, 'hello']);
@@ -74,8 +76,9 @@ export const TourPanel: React.FC<{
     if (move.index !== index) setIndex(move.index);
     if (!move.celebrate) return;
     setCheering(true);
-    const t = setTimeout(() => setCheering(false), 2500);
-    return () => clearTimeout(t);
+    // Not cancelled when progressDone changes: a poll that rebuilds the set must not leave the avatar celebrating.
+    if (cheerTimer.current) clearTimeout(cheerTimer.current);
+    cheerTimer.current = setTimeout(() => setCheering(false), 2500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [progressDone]);
 

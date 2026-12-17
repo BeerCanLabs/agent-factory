@@ -16,9 +16,11 @@ export type AskOutcome =
 export const NOT_SET_UP_LINE = 'I am not set up yet, so I cannot answer. Admit me first, and then ask again.';
 export const NO_REPLY_LINE = 'I did not manage to answer that one. Try asking again in a moment.';
 
+const NOT_ADMITTED_ERROR = /\b404\b|not found|not admitted|no_agent|not_admitted/i;
+
 /**
- * Ask the Manager one question. `admitted` false (from readiness) answers at once without calling. A route that refuses or
- * fails also reads as not set up, never as an error.
+ * Ask the Manager one question. `admitted` false (from readiness) answers at once without calling. A route that refuses, or a 404, reads as not set up;
+ * any other failure reads as no reply. Neither is an error toast.
  */
 export async function askAgent(client: AskClient, agentId: string, question: string, opts: { admitted: boolean | null; wait?: (ms: number) => Promise<void>; polls?: number; pollMs?: number }): Promise<AskOutcome> {
   const text = question.trim();
@@ -28,8 +30,9 @@ export async function askAgent(client: AskClient, agentId: string, question: str
   let sent: Awaited<ReturnType<AskClient['converse']>>;
   try {
     sent = await client.converse(agentId, text);
-  } catch {
-    return { kind: 'not-set-up', text: NOT_SET_UP_LINE };
+  } catch (e) {
+    // Only a missing or not-admitted Manager reads as not set up; a 500, a 403 or a dropped connection is a plain no-reply.
+    return NOT_ADMITTED_ERROR.test(e instanceof Error ? e.message : String(e)) ? { kind: 'not-set-up', text: NOT_SET_UP_LINE } : { kind: 'no-reply', text: NO_REPLY_LINE };
   }
   if (!sent.ok || sent.cause) return { kind: 'not-set-up', text: NOT_SET_UP_LINE };
   const runId = sent.runId;

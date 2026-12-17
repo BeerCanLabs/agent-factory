@@ -368,6 +368,19 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.doesNotMatch(h, /role="alert"/);
   });
 
+  it('a 500, a 403 or a dropped connection is a plain no-reply, not "not set up"', async () => {
+    const base: AskClient = { converse: async () => ({ ok: true }), getRun: async () => ({ state: 'DONE' }), replies: async () => ({ replies: [] }) };
+    for (const msg of ['500 Internal Server Error', '403 Forbidden', 'fetch failed']) {
+      const c: AskClient = { ...base, converse: async () => { throw new Error(msg); } };
+      assert.equal((await askAgent(c, 'mgr', 'hi', { admitted: true })).kind, 'no-reply', msg);
+    }
+  });
+
+  it('against the rows the readiness route really returns, only the first two steps can be done (the rest wait on #1256)', () => {
+    const real = ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget', 'ledger_store'].map((id) => ({ id, status: 'green' as const }));
+    assert.deepEqual([...doneStepIds(real)], ['add-models', 'manager-model']);
+  });
+
   it('a run that finishes with no text, or never answers, gives a gentle line rather than an error', async () => {
     const quiet: AskClient = { converse: async () => ({ ok: true, runId: 'r' }), getRun: async () => ({ state: 'DONE' }), replies: async () => ({ replies: [] }) };
     assert.equal((await askAgent(quiet, 'mgr', 'hi', { admitted: true, wait: async () => {} })).kind, 'no-reply');

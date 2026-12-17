@@ -20,6 +20,11 @@ export interface FirstRunStep {
   rows: string[];
 }
 
+/**
+ * Dependency: the Agent Builder, channels, linked ids and hand-off rows (agent_builder, channels_configured, identity_linked,
+ * handed_off) are not reported by the readiness route today; they depend on #1256. Until it lands those four steps stay
+ * Left and the checklist stops at the Agent Builder step. That is deliberate, never a false "done".
+ */
 /** The shared first-run order: models, the Manager's model, the Agent Builder, channels, linked ids, hand-off. */
 export const FIRST_RUN_STEPS: FirstRunStep[] = [
   { id: 'add-models', title: 'Add models', text: 'First, give the factory a model to think with. Add one and make it the default.', screen: 'models', where: 'Models & Providers', rows: ['default_model'] },
