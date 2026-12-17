@@ -1,6 +1,7 @@
 // E7-S12 (#1223): the shipped soul passes the onboarding question set; a soul that leads with DM or privacy settings fails it.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import '../src/app.js'; // load the app first so the admission module's import cycle resolves
 import { DEFAULT_SOUL } from '../src/factory-manager-admit.js';
 import { fakeModel, leadsWithFirstRun, noHandoffWithoutBuilder, noPersonalLeadIn, QUESTIONS, runQuestionSet } from './onboarding-questions.js';
 
