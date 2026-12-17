@@ -15,8 +15,9 @@ describe('setup page failed-test text', () => {
 
 describe('setup page unfinished and used states (E3-S2)', () => {
   const html = setupPageHtml('nonce');
-  it('resumes at the step the session left', () => {
-    assert.match(html, /step\(s\.step === 'provider' \? 2 : 3\)/);
+  it('resumes at the test step with a pending provider, and at the provider step without one', () => {
+    assert.ok(!html.includes("s.step === 'provider'"));
+    assert.match(html, /if \(s\.pending\) \{[\s\S]*step\(3\);\s*return;\s*\}\s*kindChanged\(\);\s*step\(2\)/);
   });
   it('offers a new code with the command to another session', () => {
     assert.match(html, /id="claimed"[\s\S]*factory setup reissue --deployment/);
@@ -25,5 +26,9 @@ describe('setup page unfinished and used states (E3-S2)', () => {
   it('shows the already-used state when finished', () => {
     assert.match(html, /id="used"[\s\S]*Already set up/);
     assert.match(html, /show\('used', true\)/);
+  });
+  it('shows the used state at once on the setup page, with no redirect first', () => {
+    assert.match(html, /location\.pathname === '\/setup' \? Infinity/);
+    assert.match(html, /last !== Infinity && Date\.now\(\) - last > 60000/);
   });
 });

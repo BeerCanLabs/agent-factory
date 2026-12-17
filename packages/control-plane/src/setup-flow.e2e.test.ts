@@ -615,7 +615,7 @@ describe('setup: continue a claimed but unfinished setup (E3-S2)', { concurrency
     assert.equal(st.body.resumable, true);
   });
 
-  it('session B is not given access and is told how to issue a new code; a new code replaces the claim', async () => {
+  it('session B is not given access and is told how to issue a new code', async () => {
     const { port } = await start({ SETUP_CODE_DIGEST: digest() });
     const a = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
     const ck = cookieOf(a.cookie);
@@ -631,6 +631,21 @@ describe('setup: continue a claimed but unfinished setup (E3-S2)', { concurrency
     assert.match(String(again.body.message), /not finished[\s\S]*factory setup reissue --deployment <id>/);
     // Session A is unaffected by the refusal.
     assert.equal((await call(port, 'GET', '/api/v1/setup/session', { cookie: ck })).status, 200);
+  });
+
+  it('a new code replaces the claim: the new code claims, the old session ends', async () => {
+    const setup = await SetupStore.open();
+    let s = await start({ SETUP_CODE_DIGEST: digest() }, setup);
+    const a = await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    const ckA = cookieOf(a.cookie);
+    assert.equal((await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).status, 409);
+    server!.close();
+    s = await start({ SETUP_CODE_DIGEST: digest({ issueId: 'issue-0002-abcd', issuedAt: iso(Date.now() + 1000) }) }, setup);
+    const b = await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    assert.equal(b.status, 200);
+    const ckB = cookieOf(b.cookie);
+    assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckB })).status, 200);
+    assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckA })).status, 401);
   });
 
   it('a finished setup shows used and never resumes', async () => {

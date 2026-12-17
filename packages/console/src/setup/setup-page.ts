@@ -58,7 +58,7 @@ const JS = `
       $('who').textContent = s.pending.adminEmail; $('via').textContent = LABEL[p.id] || p.id;
       if (s.lastTest) say('testMsg', s.lastTest.message + (s.lastTest.cause ? ' [' + s.lastTest.cause + ']' : ''));
       kindChanged();
-      step(s.step === 'provider' ? 2 : 3);
+      step(3);
       return;
     }
     kindChanged();
@@ -71,8 +71,9 @@ const JS = `
     if (st.status >= 500 || st.status === 0) throw new Error('unreachable');
     const recovering = location.pathname === '/setup' && st.body.recoveryOpen === true;
     if (st.status === 200 && st.body.state === 'locked' && !recovering) {
-      const last = Number(sessionStorage.getItem('setup-locked-redirect') || 0);
-      if (Date.now() - last > 60000) { sessionStorage.setItem('setup-locked-redirect', String(Date.now())); location.replace('/'); return; }
+      // On the setup page itself, show the used state at once; elsewhere send the visitor to sign-in (at most once a minute).
+      const last = location.pathname === '/setup' ? Infinity : Number(sessionStorage.getItem('setup-locked-redirect') || 0);
+      if (last !== Infinity && Date.now() - last > 60000) { sessionStorage.setItem('setup-locked-redirect', String(Date.now())); location.replace('/'); return; }
       show('code', false); show('provider', false); show('test', false); show('used', true);
       return;
     }
