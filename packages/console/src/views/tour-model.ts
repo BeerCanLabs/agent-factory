@@ -1,0 +1,130 @@
+// X1204: the first-sign-in welcome, the tour and the next steps. No React, so every rule is testable.
+// No identity-provider group, hostname or account id appears in any text here: the role line carries only the kind of source.
+import { canAccessSubscriptions, canManagePeople, hasAnyAccess, type Whoami } from '../auth/access-gate.js';
+import { decidableAgents, decideSummary, isFleetAdmin, roleSource } from '../auth/decide-model.js';
+import type { ScreenId } from '../components/Sidebar.js';
+
+export interface TourStop {
+  screen: ScreenId;
+  title: string;
+  text: string;
+}
+
+export interface NextStep {
+  id: string;
+  text: string;
+  screen: ScreenId;
+}
+
+/** The role's name for the welcome. */
+export function roleName(w: Whoami | null | undefined): string {
+  if (!w) return 'No role';
+  if (isFleetAdmin(w)) return 'Admin';
+  if (w.roles?.includes('operator')) return 'Operator';
+  if (Object.values(w.privileges?.agents ?? {}).some((p) => p.includes('agents.wake'))) return 'Agent owner';
+  if (w.roles?.includes('viewer')) return 'Viewer';
+  if (Object.values(w.privileges?.agents ?? {}).some((p) => p.length > 0)) return 'Agent approver';
+  return 'No role';
+}
+
+/** Where the role applies: the whole factory, or the agents the person owns. */
+export function roleScope(w: Whoami | null | undefined): string {
+  if (!w) return 'nothing';
+  if (w.roles?.length) return 'the whole factory';
+  const owned = Object.entries(w.privileges?.agents ?? {}).filter(([, p]) => p.length > 0).map(([id]) => id).sort();
+  return owned.length ? `the agents ${owned.join(', ')}` : 'nothing yet';
+}
+
+export interface Welcome {
+  hasRole: boolean;
+  heading: string;
+  /** Who you are and what you can do: the same read-only line the header shows. */
+  summary: string;
+  role: string;
+  scope: string;
+  source: string;
+}
+
+export function welcomeFor(w: Whoami | null | undefined): Welcome {
+  const hasRole = hasAnyAccess(w);
+  if (!hasRole) return { hasRole, heading: 'You are signed in, but have no access yet', summary: noAccessMessage(w?.actor), role: 'No role', scope: 'nothing', source: '' };
+  return {
+    hasRole,
+    heading: 'Welcome to the factory',
+    summary: decideSummary(w),
+    role: roleName(w),
+    scope: roleScope(w),
+    source: roleSource(w),
+  };
+}
+
+/** The line for a person with no role: plainly no access yet, and who to ask. */
+export function noAccessMessage(actor?: string): string {
+  return `${actor ? `You are signed in as ${actor}, but` : 'You are not signed in, or'} this factory has not granted you anything yet. Ask a factory admin to give you a role.`;
+}
+
+/** The parts of the console this person can use. A part the role cannot use is not listed. */
+export function tourStops(w: Whoami | null | undefined): TourStop[] {
+  if (!hasAnyAccess(w)) return [];
+  const admin = isFleetAdmin(w);
+  const stops: TourStop[] = [
+    { screen: 'fleet', title: 'Fleet Command', text: 'See every agent, its state and what it costs.' },
+    { screen: 'workbench', title: 'Agent Workbench', text: 'Open an agent and talk to it in its Conversation tab.' },
+    { screen: 'approvals', title: 'Approvals', text: 'Decisions waiting on a person. You can decide the ones that name you or your agents.' },
+    { screen: 'skills', title: 'Skill Catalog', text: 'The skills agents can adopt.' },
+    { screen: 'profile', title: 'Profile', text: 'Link your chat and GitHub accounts so agents know who you are.' },
+    { screen: 'keys', title: 'Your API Keys', text: 'Keys that sign in as you from scripts and tools.' },
+  ];
+  if (canAccessSubscriptions(w)) stops.push({ screen: 'subscriptions', title: 'Subscriptions', text: 'Connect a model plan you pay for.' });
+  if (canManagePeople(w)) stops.push({ screen: 'people', title: 'People & Access', text: 'Give people roles and see who has access.' });
+  if (admin) {
+    stops.push({ screen: 'models', title: 'Models & Providers', text: 'Choose which models the factory offers.' });
+    stops.push({ screen: 'studio', title: 'Cartridge Studio', text: 'Register a new agent by hand.' });
+  }
+  return stops;
+}
+
+/** What to do next, for this role. */
+export function nextSteps(w: Whoami | null | undefined): NextStep[] {
+  if (!hasAnyAccess(w)) return [];
+  const steps: NextStep[] = [{ id: 'link-accounts', text: 'Link your chat and GitHub accounts', screen: 'profile' }];
+  steps.push({ id: 'open-agents', text: 'Open your agents', screen: 'workbench' });
+  if (isFleetAdmin(w) || decidableAgents(w).length > 0) steps.push({ id: 'approvals', text: 'See approvals waiting for you', screen: 'approvals' });
+  if (canManagePeople(w)) steps.push({ id: 'people', text: 'Give your teammates a role', screen: 'people' });
+  return steps;
+}
+
+/** X1204: the admin's tour after the last setup step. */
+export const SETUP_TOUR: TourStop[] = [
+  { screen: 'fleet', title: 'Fleet Command', text: 'Your agents, their state and their cost, including the Factory Manager you just admitted.' },
+  { screen: 'approvals', title: 'Approvals', text: 'Where decisions land when an agent needs a person.' },
+  { screen: 'people', title: 'People & Access', text: 'Add people and choose their roles.' },
+  { screen: 'models', title: 'Models & Providers', text: 'Change the default model or add another.' },
+];
+
+export const SETUP_NEXT_STEPS: NextStep[] = [
+  { id: 'invite', text: 'Give a teammate a role', screen: 'people' },
+  { id: 'link-accounts', text: 'Link your chat and GitHub accounts', screen: 'profile' },
+  { id: 'ask', text: 'Ask the Factory Manager what it can build', screen: 'workbench' },
+];
+
+/** The tour shows when the flags have loaded and say it was not seen, or when the person reopened it. */
+export function shouldShowTour(seen: boolean | null, reopened: boolean): boolean {
+  return reopened || seen === false;
+}
+
+/** X1204: the generic welcome never stacks on the setup guide, which has its own tour. */
+export function welcomeVisible(due: boolean, screen: string): boolean {
+  return due && screen !== 'guide';
+}
+
+/** X1204: where the user-menu Tour button lands. The welcome is hidden on the setup guide, so reopening there moves to the fleet screen. */
+export function screenForReopenedTour(screen: ScreenId): ScreenId {
+  return screen === 'guide' ? 'fleet' : screen;
+}
+
+/** X1204: the admin's setup tour is due from persisted state (the manager exists and the flag is unseen), not from this session's admit. */
+export function setupTourDue(i: { managerAdmitted: boolean; admitDone: boolean; seen: boolean | null; reopened: boolean; closed: boolean }): boolean {
+  if (i.closed) return false;
+  return i.reopened || ((i.managerAdmitted || i.admitDone) && shouldShowTour(i.seen, false));
+}

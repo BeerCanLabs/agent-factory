@@ -1,11 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Fingerprint,
-  Plus,
   RefreshCw,
   Search,
   Trash2,
-  Pencil,
   Copy,
   Check,
   ShieldCheck,
@@ -15,24 +13,11 @@ import { bech32 } from '@scure/base';
 import { factoryApi } from '../api/client.js';
 import type { FactoryRole, IdentityLink, IdentityProvider } from '../api/types.js';
 import { IDENTITY_PROVIDERS } from '../api/types.js';
-import { useAuth } from '../auth/CloudflareAuth.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { Dialog } from '../components/Dialog.js';
 
-import { AgentAccessEditor } from './identities/AgentAccessEditor.js';
-import { canonicalRoles as canonicalAgentRoles, factoryRoleWarnings, sameRoles, summarizeRoles, type AgentRoleMap } from './identities/access-model.js';
+import { canonicalRoles as canonicalAgentRoles, sameRoles, summarizeRoles, type AgentRoleMap } from './identities/access-model.js';
 
-const ALL_ROLES: Array<{ role: FactoryRole; label: string; desc: string }> = [
-  { role: 'admin', label: 'Admin', desc: 'Full sovereign authority: manage fleet, identities, credentials, budgets & purge' },
-  { role: 'operator', label: 'Operator', desc: 'Operational authority: wake, dispatch prompts, converse with agents, pause & resume' },
-  { role: 'approver', label: 'Approver', desc: 'Human-in-the-Loop authority: review and approve held tool executions' },
-  { role: 'viewer', label: 'Viewer', desc: 'Read-only access: view agent states, metrics, and immutable ledger' },
-  { role: 'ingest', label: 'Ingest', desc: 'Event ingestion authority: post telemetry and metrics' },
-];
-
-const ADMIN_PRESET: FactoryRole[] = ALL_ROLES.map((r) => r.role);
-const OPERATOR_PRESET: FactoryRole[] = ['operator', 'approver', 'viewer'];
-const VIEWER_PRESET: FactoryRole[] = ['viewer'];
 
 /**
  * GAP-304: a Buzz participant is a Nostr pubkey, hosted or self-held alike. Accepts an `npub1...` (NIP-19, checksummed) or
@@ -118,7 +103,6 @@ export function providerInfo(provider: string): (typeof PROVIDER_INFO)[IdentityP
 const ROLE_BADGE: Record<FactoryRole, string> = {
   admin: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
   operator: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
-  approver: 'bg-purple-500/10 text-purple-400 border-purple-500/30',
   viewer: 'bg-blue-500/10 text-blue-400 border-blue-500/30',
   ingest: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
 };
@@ -127,7 +111,6 @@ import { ACTOR_RE } from '../components/OwnersEditor.js';
 import { displayPrincipal, normalizePrincipalInput, PRINCIPAL_HELP, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
 
 // In lockstep with Bouncer & Control Plane validation rules (§6.12, packages/bouncer/src/identity.ts)
-const EXTERNAL_ID_REGEX = /^[A-Za-z0-9._-]{1,128}$/;
 const PRINCIPAL_ACTOR_REGEX = ACTOR_RE;
 
 export function validateActor(actor: string): string | null {
@@ -173,7 +156,6 @@ export interface IdentitiesViewProps {
 }
 
 export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks }) => {
-  const { user } = useAuth();
   const { canManageIdentities } = usePermissions();
 
   const [links, setLinks] = useState<IdentityLink[]>(initialLinks ?? []);
@@ -185,20 +167,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Link / Edit Modal State
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isEditing, setIsEditing] = useState(false);
-  const [modalProvider, setModalProvider] = useState<IdentityProvider>('discord');
-  const [modalId, setModalId] = useState('');
-  const [modalActor, setModalActor] = useState('');
-  const [modalName, setModalName] = useState('');
-  const [modalRoles, setModalRoles] = useState<FactoryRole[]>([]);
-  // E12: what each agent will do for this person. `initial` is what the link held when the dialog opened.
-  const [modalAgentRoles, setModalAgentRoles] = useState<AgentRoleMap>({});
-  const [modalStoredActor, setModalStoredActor] = useState<string | undefined>(undefined);
-  const [modalAgentRolesInitial, setModalAgentRolesInitial] = useState<AgentRoleMap>({});
-  const [modalSubmitting, setModalSubmitting] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
 
   // Unlink Modal State
   const [unlinkTarget, setUnlinkTarget] = useState<IdentityLink | null>(null);
@@ -238,88 +206,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
     }
   };
 
-  const openCreateModal = () => {
-    setIsEditing(false);
-    setModalProvider('discord');
-    setModalId('');
-    // Pre-fill with the signed-in person's canonical principal if they have an email
-    const defaultActor = user?.email ? normalizePrincipalInput(user.email) : '';
-    setModalActor(defaultActor);
-    setModalStoredActor(undefined);
-    setModalName(user?.name && user.name !== user.email ? user.name : '');
-    // Principle of least privilege: default to empty roles
-    setModalRoles([]);
-    setModalAgentRoles({});
-    setModalAgentRolesInitial({});
-    setModalError(null);
-    setIsModalOpen(true);
-  };
-
-  const openEditModal = (link: IdentityLink) => {
-    setIsEditing(true);
-    setModalProvider(link.provider);
-    setModalId(link.id);
-    setModalActor(displayPrincipal(link.actor));
-    setModalStoredActor(link.actor);
-    setModalName(link.name ?? '');
-    setModalRoles(link.roles ? [...link.roles] : []);
-    setModalAgentRoles(canonicalAgentRoles(link.agentRoles));
-    setModalAgentRolesInitial(canonicalAgentRoles(link.agentRoles));
-    setModalError(null);
-    setIsModalOpen(true);
-  };
-
-  const handleSaveLink = async () => {
-    setModalError(null);
-    const trimmedId = modalId.trim();
-    const trimmedName = modalName.trim();
-
-    if (!trimmedId) {
-      setModalError('External ID is required.');
-      return;
-    }
-    let linkId = trimmedId;
-    if (modalProvider === 'buzz') {
-      const parsed = parseBuzzPubkey(trimmedId);
-      if (!parsed.ok) {
-        setModalError(parsed.error);
-        return;
-      }
-      linkId = parsed.hex;
-    } else if (!EXTERNAL_ID_REGEX.test(trimmedId)) {
-      setModalError('External ID must only contain letters, digits, dot, dash, or underscore (1-128 chars).');
-      return;
-    }
-    const actorResult = actorForSave(modalActor, modalStoredActor);
-    if ('error' in actorResult) {
-      setModalError(actorResult.error);
-      return;
-    }
-
-    // Sort roles in canonical order to prevent spurious ledger/store changes
-    const canonicalRoles = modalRoles.length > 0
-      ? ALL_ROLES.map((r) => r.role).filter((r) => modalRoles.includes(r))
-      : undefined;
-
-    try {
-      setModalSubmitting(true);
-      await factoryApi.setIdentityLink(modalProvider, linkId, buildLinkPayload({
-        actor: actorResult.actor,
-        storedActor: modalStoredActor,
-        name: trimmedName,
-        roles: canonicalRoles,
-        agentRoles: modalAgentRoles,
-        initialAgentRoles: modalAgentRolesInitial,
-      }));
-      setIsModalOpen(false);
-      await loadData();
-    } catch (err: any) {
-      setModalError(err.message || 'Failed to save identity link.');
-    } finally {
-      setModalSubmitting(false);
-    }
-  };
-
   const handleUnlink = async () => {
     if (!unlinkTarget) return;
     setUnlinkError(null);
@@ -333,10 +219,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
     } finally {
       setUnlinking(false);
     }
-  };
-
-  const toggleRole = (role: FactoryRole) => {
-    setModalRoles((prev) => (prev.includes(role) ? prev.filter((r) => r !== role) : [...prev, role]));
   };
 
   // Filtered links
@@ -395,14 +277,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
             title="Refresh identity links"
           >
             <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            onClick={openCreateModal}
-            disabled={!canManageIdentities}
-            className="flex items-center space-x-2 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg shadow-sm transition disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Link External Identity</span>
           </button>
         </div>
       </div>
@@ -532,15 +406,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
                   : 'Try adjusting your search query or provider filter.'}
               </p>
             </div>
-            {links.length === 0 && canManageIdentities && (
-              <button
-                onClick={openCreateModal}
-                className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-lg text-xs transition"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Link Your First Identity</span>
-              </button>
-            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -669,14 +534,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center space-x-1">
                           <button
-                            onClick={() => openEditModal(link)}
-                            disabled={!canManageIdentities}
-                            className="p-1.5 text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800 transition disabled:opacity-40 disabled:cursor-not-allowed"
-                            title="Edit Identity Link"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
                             onClick={() => {
                               setUnlinkTarget(link);
                               setUnlinkError(null);
@@ -697,196 +554,6 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
           </div>
         )}
       </div>
-
-      {/* Link / Edit Modal */}
-      {isModalOpen && (
-        <Dialog
-          title={isEditing ? `Edit Identity Link (${modalProvider}:${modalId})` : 'Link External Identity'}
-          onClose={() => !modalSubmitting && setIsModalOpen(false)}
-          busy={modalSubmitting}
-          footer={
-            <div className="flex items-center space-x-2">
-              <button
-                type="button"
-                onClick={() => setIsModalOpen(false)}
-                disabled={modalSubmitting}
-                className="px-3 py-1.5 text-xs text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 transition"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveLink}
-                disabled={modalSubmitting}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg shadow-sm transition disabled:opacity-50"
-              >
-                {modalSubmitting ? 'Saving...' : isEditing ? 'Update Link' : 'Save Link'}
-              </button>
-            </div>
-          }
-        >
-          <div className="space-y-4">
-            {modalError && (
-              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-rose-400 text-xs flex items-center space-x-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{modalError}</span>
-              </div>
-            )}
-
-            {/* Provider Selection */}
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                Channel / Provider
-              </label>
-              <select
-                value={modalProvider}
-                onChange={(e) => setModalProvider(e.target.value as IdentityProvider)}
-                disabled={isEditing || modalSubmitting}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-              >
-                {IDENTITY_PROVIDERS.map((p) => (
-                  <option key={p} value={p}>
-                    {providerInfo(p).label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* External ID */}
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                External User Identifier
-              </label>
-              <input
-                type="text"
-                placeholder={providerInfo(modalProvider).placeholder}
-                value={modalId}
-                onChange={(e) => setModalId(e.target.value)}
-                disabled={isEditing || modalSubmitting}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">{providerInfo(modalProvider).helper}</p>
-            </div>
-
-            {/* Principal Actor */}
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                Principal Actor
-              </label>
-              <input
-                type="text"
-                placeholder={PRINCIPAL_PLACEHOLDER}
-                value={modalActor}
-                onChange={(e) => setModalActor(e.target.value)}
-                disabled={modalSubmitting}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">
-                {PRINCIPAL_HELP}
-              </p>
-            </div>
-
-            {/* Display Name */}
-            <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
-                Display Name (Optional)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Dale"
-                value={modalName}
-                onChange={(e) => setModalName(e.target.value)}
-                disabled={modalSubmitting}
-                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">
-                Friendly name known to agents when conversing with this identity.
-              </p>
-            </div>
-
-            {/* Role Assignment */}
-            <div className="space-y-2 pt-2 border-t border-slate-800">
-              <div className="flex items-center justify-between">
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Authorized Roles
-                </label>
-                <div className="flex items-center space-x-1.5 text-[10px]">
-                  <button
-                    type="button"
-                    onClick={() => setModalRoles([...ADMIN_PRESET])}
-                    className="text-emerald-400 hover:underline"
-                  >
-                    Admin
-                  </button>
-                  <span className="text-slate-600">•</span>
-                  <button
-                    type="button"
-                    onClick={() => setModalRoles([...OPERATOR_PRESET])}
-                    className="text-emerald-400 hover:underline"
-                  >
-                    Operator
-                  </button>
-                  <span className="text-slate-600">•</span>
-                  <button
-                    type="button"
-                    onClick={() => setModalRoles([...VIEWER_PRESET])}
-                    className="text-emerald-400 hover:underline"
-                  >
-                    Viewer
-                  </button>
-                  <span className="text-slate-600">•</span>
-                  <button
-                    type="button"
-                    onClick={() => setModalRoles([])}
-                    className="text-slate-400 hover:underline"
-                  >
-                    Clear
-                  </button>
-                </div>
-              </div>
-
-              <div className="space-y-2 bg-slate-950/60 border border-slate-800/80 rounded-lg p-3">
-                {ALL_ROLES.map(({ role, label, desc }) => {
-                  const isChecked = modalRoles.includes(role);
-                  return (
-                    <label
-                      key={role}
-                      className="flex items-start space-x-2.5 cursor-pointer hover:opacity-90 select-none"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => toggleRole(role)}
-                        disabled={modalSubmitting}
-                        className="mt-0.5 rounded border-slate-700 text-emerald-600 focus:ring-emerald-500 focus:ring-offset-slate-900 bg-slate-900"
-                      />
-                      <div className="flex-1 text-xs">
-                        <div className="flex items-center space-x-2">
-                          <span className="font-semibold text-slate-200">{label}</span>
-                          <span
-                            className={`px-1.5 py-0.2 rounded text-[9px] font-mono uppercase font-semibold border ${ROLE_BADGE[role]}`}
-                          >
-                            {role}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5">{desc}</p>
-                      </div>
-                    </label>
-                  );
-                })}
-              </div>
-              {factoryRoleWarnings(modalRoles, modalAgentRoles).map((w) => (
-                <p key={w} className="text-[11px] text-amber-400 bg-amber-950/30 border border-amber-900/60 rounded-md px-2.5 py-1.5">
-                  {w}
-                </p>
-              ))}
-            </div>
-
-            {/* Only an admin may give agent roles (the server refuses anyone else), so no one else is offered the editor. */}
-            {canManageIdentities && <AgentAccessEditor value={modalAgentRoles} onChange={setModalAgentRoles} disabled={modalSubmitting} />}
-          </div>
-        </Dialog>
-      )}
 
       {/* Unlink Confirmation Modal */}
       {unlinkTarget && (
@@ -974,8 +641,21 @@ export class IdentitiesErrorBoundary extends React.Component<{ children: React.R
   }
 }
 
-export const IdentitiesView: React.FC<IdentitiesViewProps> = ({ initialLinks }) => (
-  <IdentitiesErrorBoundary>
-    <IdentitiesViewBody initialLinks={initialLinks} />
-  </IdentitiesErrorBoundary>
-);
+/** E6-S5: the list and unlink are admin-only; anyone else sees a refusal and no link data is requested or rendered. */
+export const IdentitiesView: React.FC<IdentitiesViewProps> = ({ initialLinks }) => {
+  const { canManageIdentities } = usePermissions();
+  if (!canManageIdentities) {
+    return (
+      <div role="alert" className="p-12 text-center text-xs text-rose-400 space-y-2">
+        <ShieldCheck className="w-8 h-8 mx-auto text-rose-500" />
+        <p className="font-semibold text-rose-300">Access denied</p>
+        <p className="text-slate-400 text-[11px]">Identities & Access is limited to administrators.</p>
+      </div>
+    );
+  }
+  return (
+    <IdentitiesErrorBoundary>
+      <IdentitiesViewBody initialLinks={initialLinks} />
+    </IdentitiesErrorBoundary>
+  );
+};

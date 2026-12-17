@@ -1,0 +1,45 @@
+// E5-S4 (#1163): unit tests of the row evaluator.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { MemoryLedger } from '@beercanlabs/factory-ledger';
+import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
+import type { FactoryState } from './app.js';
+import { evaluateReadiness } from './readiness.js';
+import { recordModelProbe } from './model-probe-state.js';
+
+const DAY = 24 * 3600 * 1000;
+function st(over: Record<string, unknown> = {}): FactoryState {
+  return { agents: new Map(), ledger: new MemoryLedger(), policies: new PolicyStore(), ...over } as unknown as FactoryState;
+}
+const model = (s: FactoryState, now: number) => evaluateReadiness(s, now).rows.find((r) => r.id === 'model_route')!;
+
+describe('evaluateReadiness', () => {
+  it('fresh state lists unmet rows in fix order and is not ready', () => {
+    const r = evaluateReadiness(st());
+    assert.deepEqual(r.unmet.map((x) => x.id), ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget']);
+    assert.equal(r.ready, false);
+  });
+  it('model route: none, 503, failed, stale, fresh', () => {
+    const now = Date.parse('2026-12-17T00:00:00Z');
+    const s = st({ defaultModel: 'm' });
+    assert.equal(model(s, now).detail, 'not tested');
+    recordModelProbe(s.policies, 'm', { ok: false, code: 503 }, new Date(now));
+    assert.deepEqual([model(s, now).status, model(s, now).detail], ['red', 'not tested']);
+    recordModelProbe(s.policies, 'm', { ok: false, code: 401 }, new Date(now));
+    assert.equal(model(s, now).status, 'red');
+    recordModelProbe(s.policies, 'm', { ok: true, code: 200 }, new Date(now - 8 * DAY));
+    assert.equal(model(s, now).status, 'amber');
+    recordModelProbe(s.policies, 'm', { ok: true, code: 200 }, new Date(now - 6 * DAY));
+    assert.equal(model(s, now).status, 'green');
+  });
+  it('ledger row goes red when the ledger cannot be read', () => {
+    const bad = { query: () => { throw new Error('down'); } };
+    const r = evaluateReadiness(st({ ledger: bad }));
+    assert.equal(r.rows.find((x) => x.id === 'ledger_store')?.status, 'red');
+  });
+  it('deferred rows are listed, not computed', () => {
+    const nd = evaluateReadiness(st()).notDelivered;
+    assert.deepEqual(nd.map((x) => x.id), ['egress_hosts', 'front_door', 'backups']);
+    assert.ok(nd.every((x) => x.status === 'not delivered' && /^#\d+$/.test(x.waitsFor)));
+  });
+});

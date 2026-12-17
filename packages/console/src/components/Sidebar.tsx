@@ -15,6 +15,7 @@ import {
   Fingerprint,
   Sparkles,
   LogIn,
+  ListChecks,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { canAccessSubscriptions, canManageFactorySubscriptions, canManagePeople, holds } from '../auth/access-gate.js';
@@ -23,6 +24,7 @@ import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from '
 
 export type ScreenId =
   | 'guide'
+  | 'readiness'
   | 'fleet'
   | 'workbench'
   | 'credentials'
@@ -92,6 +94,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       office: 'Executive Office',
       items: [
+        { id: 'readiness' as const, label: 'Setup', icon: <ListChecks className="w-4 h-4" /> },
         {
           id: 'models',
           label: 'Models & Providers',
@@ -308,7 +311,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
             {activeRole === 'admin' && 'Full sovereign authority: cloud provisioning, budgets & purge.'}
             {activeRole === 'operator' && 'Operational authority: wake, dispatch, pause, model switch.'}
-            {activeRole === 'approver' && 'HITL authority: review and approve pending tool calls.'}
             {activeRole === 'viewer' && 'Read-only access to fleet metrics, spend, and ledger.'}
           </p>
         </div>

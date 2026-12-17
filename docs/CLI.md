@@ -77,11 +77,13 @@ Done: set an agent's spend limit.
 
 | | |
 |---|---|
-| Look | `/agents`, `/agent <id>`, `/policy <agent>`, `/status`, `/runs [agent] [--active] [--limit n]`, `/run <id>`, `/ledger [agent] [--limit n]`, `/models`, `/skills`, `/incidents`, `/schedules` |
+| Look | `/agents`, `/agent <id>`, `/policy <agent>`, `/status`, `/readiness`, `/runs [agent] [--active] [--limit n]`, `/run <id>`, `/ledger [agent] [--limit n]`, `/models`, `/skills`, `/incidents`, `/schedules` |
 | Money | `/spend`, `/report [current\|last]`, `/compute`, `/budgets`, `/budget <agent> <amount> daily\|monthly`, `/factory-budget total=<$> ai=<$> infra=<$> alert=0.8,1` |
 | Subscriptions | `/subscriptions [factory\|personal]`, `/subscription-spend`, `/subscription-connect <template> [personal\|factory] ["name"] --attested [--no-wait]`, `/subscription-signin <signInId>`, `/subscription-reconnect <id> --attested [--no-wait]`, `/subscription-rename <id> "<new name>"`, `/subscription-cap <id> <tokens\|none>`, `/subscription-discover <id>`, `/subscription-add-model <id> <name> <modelId> [inputPer1M outputPer1M]`, `/subscription-retire-model <id> <name>`, `/subscription-disconnect <id>` |
 | Agents | `/pause`, `/resume`, `/isolate`, `/wake`, `/reset`, `/retire`, `/reinstate` `<agent>`; `/cancel <run id>` |
 | Approvals | `/approvals`, `/approve <id> [notes]`, `/reject <id> [notes]` |
+
+`factory readiness` (or `/readiness`) prints the rows of the factory's readiness route (`GET /api/v1/readiness`): what is left before the factory works, in fix order, from stored state with no model call. It is a different command from `factory status`, which stays the infrastructure command when you pass `--deployment <id>` and otherwise shows the factory metrics.
 
 `/help` lists them all. Add `--json` for the factory's answer as JSON (values under secret-looking names are hidden). They also run outside the conversation, for scripts:
 

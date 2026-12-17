@@ -18,6 +18,8 @@ import type {
   SkillVersion,
   SystemDefinition,
   SystemSummary,
+  SystemTemplateView,
+  SystemFromTemplateRequest,
   TriageIncident,
   StoredModel,
   StagedModel,
@@ -93,6 +95,10 @@ export async function signOut(go: (url: string) => void = (u) => window.location
   }
   go('/login');
 }
+
+/** E5-S10: the one-action admit route. The admitted agent's id is its first segment (kept neutral: only this line names it). */
+const ADMIT_ROUTE = '/factory-manager/admit';
+export const ADMITTED_AGENT_ID = ADMIT_ROUTE.split('/')[1];
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
@@ -195,6 +201,13 @@ export type RefreshFamily = {
   generation: number;
 };
 
+export type ReadinessRead = {
+  ready: boolean;
+  rows: Array<{ id: string; label: string; status: 'green' | 'amber' | 'red'; detail: string; fix: string }>;
+  unmet: Array<{ id: string; label: string; status: 'green' | 'amber' | 'red'; detail: string; fix: string }>;
+  notDelivered: Array<{ id: string; label: string; status: 'not delivered'; waitsFor: string }>;
+};
+
 export const factoryApi = {
   // S9: people, grants and keys.
   listPrincipals: () => request<{ principals: PrincipalView[] }>('/principals'),
@@ -213,6 +226,10 @@ export const factoryApi = {
   getIdpTest: () => request<IdpTestState>('/setup/idp/test'),
   startIdpTest: (body: { provider: Omit<IdpProviderView, 'clientSecretRef'>; clientSecret?: string; returnOrigin?: string }) =>
     request<{ startUrl: string; expiresAt: string; testerEmail: string }>('/setup/idp/test', { method: 'POST', body: JSON.stringify(body) }),
+  // E2-S3/E2-S4: identity-provider group to role mappings (admin; the server enforces).
+  getGroupMappings: () => request<IdpGroupMappings>('/setup/idp/group-mappings'),
+  putGroupMappings: (provider: string, mappings: GroupMapping[]) =>
+    request<{ provider: string; mappings: GroupMapping[] }>(`/setup/idp/group-mappings/${encodeURIComponent(provider)}`, { method: 'PUT', body: JSON.stringify({ mappings }) }),
   cancelIdpTest: () => request<IdpTestState>('/setup/idp/test', { method: 'DELETE' }),
   listKeys: () => request<{ keys: KeyView[] }>('/keys'),
   issueKey: (deviceFamily: string) => request<{ key: KeyView; secret: string }>('/keys', { method: 'POST', body: JSON.stringify({ deviceFamily }) }),
@@ -298,6 +315,14 @@ export const factoryApi = {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
   },
 
+  /** X1204: which first-sign-in tours this person has seen. Kept on the factory, so it holds across browsers. */
+  async getTour(): Promise<{ welcome: boolean; setup: boolean }> {
+    return request<{ welcome: boolean; setup: boolean }>('/me/tour');
+  },
+  async setTour(patch: { welcome?: boolean; setup?: boolean }): Promise<{ welcome: boolean; setup: boolean }> {
+    return request<{ welcome: boolean; setup: boolean }>('/me/tour', { method: 'PUT', body: JSON.stringify(patch) });
+  },
+
   /** #781 / #782: unread unprompted console DMs waiting for the signed-in caller across all agents. */
   async unread(): Promise<UnreadDmsSummary> {
     return request<UnreadDmsSummary>('/me/unread');
@@ -341,9 +366,9 @@ export const factoryApi = {
     });
   },
 
-  // E5-S10: one action admits the Factory Manager with its default budget (idempotent). 409 model_route_not_ready names the cause.
+  // E5-S10: one action admits the Factory Manager, which carries no budget (idempotent). 409 model_route_not_ready names the cause.
   async admitFactoryManager(): Promise<{ agentId: string; admitted: boolean; alreadyAdmitted: boolean; state: string; budgetUsd: Record<string, number> }> {
-    return request('/factory-manager/admit', { method: 'POST' });
+    return request(ADMIT_ROUTE, { method: 'POST' });
   },
 
   async deployAgent(id: string): Promise<{ ok: boolean }> {
@@ -439,6 +464,11 @@ export const factoryApi = {
     return request<{ ok: boolean; retired: string; affectedAgents: string[] }>(`/models/${encodeURIComponent(name)}`, {
       method: 'DELETE',
     });
+  },
+
+  // E5-S6: readiness rows in fix order (E5-S4 route). Stored state only.
+  async getReadiness(): Promise<ReadinessRead> {
+    return request<ReadinessRead>('/readiness');
   },
 
   // E5-S8: the last recorded probe of a model (the default when none is named). Reads the stored record; no live call.
@@ -757,6 +787,16 @@ export const factoryApi = {
     return request(`/keymaster/providers/${encodeURIComponent(id)}/client`, { method: 'POST', body: JSON.stringify(body) });
   },
 
+  async listSystemTemplates(): Promise<SystemTemplateView[]> {
+    const res = await request<{ templates: SystemTemplateView[] }>('/system-templates');
+    return res.templates ?? [];
+  },
+
+  /** E4-S4: the credential is write-only; the response carries its name and status, never its value. */
+  async addSystemFromTemplate(body: SystemFromTemplateRequest): Promise<{ system: SystemDefinition; credential: { name: string; status: string } }> {
+    return request('/systems/from-template', { method: 'POST', body: JSON.stringify(body) });
+  },
+
   async proposeSystem(payload: unknown): Promise<{ system: SystemDefinition }> {
     return request<{ system: SystemDefinition }>('/systems', {
       method: 'POST',
@@ -926,6 +966,9 @@ export type IdpProviderView = {
   clientSecretRef?: string;
   allowedDomains?: string[];
 };
+
+export type GroupMapping = { group: string; role: 'admin' | 'operator' | 'approver' | 'viewer' };
+export type IdpGroupMappings = { claim: string; roles: GroupMapping['role'][]; mappings: (GroupMapping & { provider: string })[] };
 
 export type IdpTestState = {
   callbackBase?: string | null;

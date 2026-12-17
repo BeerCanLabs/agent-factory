@@ -196,7 +196,7 @@ run "discord_only" {
   }
   assert {
     condition     = one([for r in jsondecode(local.gatekeeper_egress_allowlist) : r if r.id == "discord"]).stripSignInLinks == true && one([for r in jsondecode(local.gatekeeper_egress_allowlist) : r if r.id == "discord"]).maxContentChars == 2000
-    error_message = "the discord route matches systems_import, including stripSignInLinks and maxContentChars"
+    error_message = "the discord route matches the built-in feature_route_catalog_default, including stripSignInLinks and maxContentChars"
   }
 }
 

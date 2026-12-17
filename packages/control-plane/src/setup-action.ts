@@ -41,7 +41,7 @@ export function adminNamesOf(state: FactoryState): string[] {
     for (const g of state.grants?.list({ scopeKind: 'fleet' }) ?? []) {
       if (g.role !== 'admin' || g.state === 'pending-revoked') continue;
       const person = g.subject.startsWith('user:') ? state.principals?.get(g.subject) : undefined;
-      names.add(person?.displayName || g.subjectDisplayName || g.subject.replace(/^user:/, ''));
+      names.add(person?.displayName || g.subject.replace(/^user:/, ''));
     }
     return [...names].sort();
   } catch {
@@ -49,7 +49,7 @@ export function adminNamesOf(state: FactoryState): string[] {
   }
 }
 
-type Route = { operationId?: string; method: string; pattern: string; privilege?: string };
+type Route = { operationId?: string; method: string; pattern: string; privilege?: string | readonly string[] };
 
 export async function handleSetupAction(state: FactoryState, run: Run, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   if (!delegatedOpsOf(state, run.agentId).includes('factory.setup')) {
@@ -69,8 +69,10 @@ export async function handleSetupAction(state: FactoryState, run: Run, req: http
     return;
   }
   // The person's own privileges decide, before any card is drawn: no role, no card, just the refusal to relay.
-  if (route.privilege && !authorize({ principal: caller, privilege: route.privilege as never }).allowed) {
-    json(res, 403, { error: 'forbidden', reason: `${route.privilege} required`, admins: adminNamesOf(state), message: 'the person has no role for this; do not retry. Tell them the people in admins are who to ask.' });
+  // A route may declare several privileges (any one admits the person); a single one is the common case.
+  const needed = route.privilege === undefined ? [] : Array.isArray(route.privilege) ? [...route.privilege] : [route.privilege as string];
+  if (needed.length > 0 && !needed.some((privilege) => authorize({ principal: caller, privilege: privilege as never }).allowed)) {
+    json(res, 403, { error: 'forbidden', reason: `${needed.join(' or ')} required`, admins: adminNamesOf(state), message: 'the person has no role for this; do not retry. Tell them the people in admins are who to ask.' });
     return;
   }
   const params = input.params && typeof input.params === 'object' ? (input.params as Record<string, unknown>) : {};

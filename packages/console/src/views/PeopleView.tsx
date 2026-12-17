@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
+import type { AgentRecord } from '../api/types.js';
 import { factoryApi, type AccountSession, type GrantView, type PrincipalView, type RefreshFamily } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { validActAs } from '../auth/access-gate.js';
@@ -78,7 +80,7 @@ export const PeopleView: React.FC = () => {
   const [grants, setGrants] = useState<GrantView[]>([]);
   const [error, setError] = useState('');
   const [form, setForm] = useState<{ subject: string; role: string; scope: 'fleet' | 'agents'; agents: string[] }>({ subject: '', role: 'viewer', scope: 'fleet', agents: [] });
-  const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
+  const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [q, setQ] = useState('');
   const [email, setEmail] = useState<Record<string, string>>({});
   const [person, setPerson] = useState({ name: '', email: '' });
@@ -90,7 +92,7 @@ export const PeopleView: React.FC = () => {
       const [p, g, a] = await Promise.all([factoryApi.listPrincipals(), factoryApi.listGrants(), factoryApi.listAgents().catch(() => [])]);
       setPrincipals(p.principals);
       setGrants(g.grants);
-      setAgents(a.map((x) => ({ id: x.id, name: x.name || x.id })));
+      setAgents(a.map((x) => ({ ...x, name: x.name || x.id })));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -116,6 +118,12 @@ export const PeopleView: React.FC = () => {
     <div className="space-y-4">
       <h1 className="text-lg font-semibold">People &amp; Access</h1>
       {error && <p className="text-red-600 text-xs">{error}</p>}
+      {agents.some((a) => a.houseStaff) && (
+        <section className={box} aria-label="House staff">
+          <h2 className="font-semibold mb-2">House staff</h2>
+          {agents.filter((a) => a.houseStaff).map((a) => <HouseStaffPanel key={a.id} agent={a} />)}
+        </section>
+      )}
       <section className={box}>
         <h2 className="font-semibold mb-2">Principals</h2>
         <form

@@ -44,6 +44,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
 }
 
 locals {
+  feature_route_catalog_default = "[{\"id\":\"discord\",\"kind\":\"http\",\"upstream\":\"https://discord.com/api/v10\",\"credential\":{\"secret\":\"{agent}_DISCORD_BOT_TOKEN\",\"header\":\"authorization\",\"format\":\"Bot {}\"},\"stripSignInLinks\":true,\"maxContentChars\":2000},{\"id\":\"notion\",\"kind\":\"http\",\"upstream\":\"https://api.notion.com\",\"credential\":{\"secret\":\"NOTION_API_KEY\",\"header\":\"authorization\",\"format\":\"Bearer {}\"}},{\"id\":\"google-calendar\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/calendar/v3\",\"connection\":\"google\"},{\"id\":\"google-oauth\",\"kind\":\"http\",\"upstream\":\"https://oauth2.googleapis.com\"},{\"id\":\"google-gmail\",\"kind\":\"http\",\"upstream\":\"https://gmail.googleapis.com\",\"connection\":\"google\"},{\"id\":\"google-drive\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/drive/v3\",\"connection\":\"google\"},{\"id\":\"google-drive-upload\",\"kind\":\"http\",\"upstream\":\"https://www.googleapis.com/upload/drive/v3\",\"connection\":\"google\"},{\"id\":\"google-health\",\"kind\":\"http\",\"upstream\":\"https://health.googleapis.com\",\"connection\":\"google\",\"scopes\":[\"https://www.googleapis.com/auth/googlehealth.activity_and_fitness.readonly\",\"https://www.googleapis.com/auth/googlehealth.health_metrics_and_measurements.readonly\",\"https://www.googleapis.com/auth/googlehealth.sleep.readonly\"]},{\"id\":\"google-storage\",\"kind\":\"http\",\"upstream\":\"https://storage.googleapis.com\",\"connection\":\"google-service-account\",\"scopes\":[\"https://www.googleapis.com/auth/devstorage.read_write\"]},{\"id\":\"github\",\"kind\":\"http\",\"upstream\":\"https://api.github.com\",\"credential\":{\"secret\":\"{agent}_GITHUB_TOKEN\",\"header\":\"authorization\",\"format\":\"Bearer {}\",\"fallback\":false}},{\"id\":\"motion\",\"kind\":\"http\",\"upstream\":\"https://api.usemotion.com/v1\",\"credential\":{\"secret\":\"MOTION_API_KEY\",\"header\":\"x-api-key\"}},{\"id\":\"linkedin\",\"kind\":\"http\",\"upstream\":\"https://api.linkedin.com\",\"connection\":\"linkedin\",\"hold\":{\"methods\":[\"POST\",\"PUT\",\"PATCH\",\"DELETE\"],\"preview\":\"linkedin-post\"},\"oauth\":{\"kind\":\"oauth-user\",\"authUrl\":\"https://www.linkedin.com/oauth/v2/authorization\",\"tokenUrl\":\"https://www.linkedin.com/oauth/v2/accessToken\",\"clientSecret\":\"LINKEDIN_OAUTH_CLIENT\",\"authParams\":{},\"refresh\":false}},{\"id\":\"google\",\"name\":\"Google (OAuth)\",\"kind\":\"http\",\"upstream\":\"https://accounts.google.com\",\"oauth\":{\"kind\":\"oauth-user\",\"authUrl\":\"https://accounts.google.com/o/oauth2/v2/auth\",\"tokenUrl\":\"https://oauth2.googleapis.com/token\",\"clientSecret\":\"GOOGLE_OAUTH_CLIENT\",\"authParams\":{\"access_type\":\"offline\",\"prompt\":\"consent\",\"include_granted_scopes\":\"true\"}}},{\"id\":\"google-service-account\",\"name\":\"Google service account\",\"kind\":\"http\",\"upstream\":\"https://oauth2.googleapis.com\",\"oauth\":{\"kind\":\"jwt-bearer\",\"tokenUrl\":\"https://oauth2.googleapis.com/token\",\"keySecret\":\"GOOGLE_SERVICE_ACCOUNT\",\"defaultScopes\":[\"https://www.googleapis.com/auth/devstorage.read_write\"]}}]"
   # By name, not by resource: the Keymaster creates these secrets (K5). `-??????` is the suffix AWS appends to
   # a secret's ARN, so NOTION_API_KEY never also matches NOTION_API_KEY_OTHER.
   # Gatekeeper-held secrets: the public defaults plus deployment-specific ones (TSK-045), until TSK-071.
@@ -54,7 +55,7 @@ locals {
   # Gatekeeper-egress routes from variables (model routes only per E10; non-model routes are resolved dynamically via Control Plane)
   gatekeeper_egress_routes = var.gatekeeper_egress_routes
   # S19: the allowlist (what the gatekeeper-egress task receives) follows the enabled features. Each feature adds only
-  # routes already declared in systems_import, never a new host; a disabled feature adds nothing. With every feature off the value is
+  # routes from the built-in feature_route_catalog_default (or a same-id systems_import override), never a new host; a disabled feature adds nothing. With every feature off the value is
   # gatekeeper_egress_routes unchanged, byte for byte, so default mode is unchanged. Hosts of any other feature are
   # unsupported behind the gatekeeper-egress in island placement until a route is added here (README, island egress).
   feature_route_ids = {
@@ -67,9 +68,15 @@ locals {
     var.enable_github_egress ? ["github"] : [],
     distinct(var.signin_egress_providers),
   )
-  # Filtered from systems_import by id, so each route matches it exactly and no host systems_import does not list can appear.
-  feature_route_id_set        = toset(flatten([for f in local.enabled_features : local.feature_route_ids[f]]))
-  feature_routes              = [for r in jsondecode(var.systems_import) : r if contains(local.feature_route_id_set, r.id)]
+  # Filtered from the route catalog by id, so each route matches it exactly and no host the catalog does not list can appear.
+  feature_route_id_set = toset(flatten([for f in local.enabled_features : local.feature_route_ids[f]]))
+  # The catalog the feature flags draw from is built in, so an empty systems_import (the default) does not drop the egress
+  # routes of an enabled feature. A route in systems_import with the same id replaces the built-in one.
+  feature_route_catalog = concat(
+    [for r in jsondecode(local.feature_route_catalog_default) : r if !contains([for s in jsondecode(var.systems_import) : s.id], r.id)],
+    jsondecode(var.systems_import),
+  )
+  feature_routes              = [for r in local.feature_route_catalog : r if contains(local.feature_route_id_set, r.id)]
   gatekeeper_egress_allowlist = length(local.feature_routes) == 0 ? local.gatekeeper_egress_routes : jsonencode(concat(jsondecode(local.gatekeeper_egress_routes), local.feature_routes))
   # §6.11 K1/K3, §6.9 M5: OAuth grants (connections/*), factory subscription grants (shared/<provider>/subscription/*),
   # and personal Owner BYOM subscription grants (users/<principalKey>/<provider>/subscription/*) and the app credentials

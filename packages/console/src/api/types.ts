@@ -61,6 +61,10 @@ export interface AgentRecord {
   /** A test fixture the factory runs on itself (deploy check, compose proof); lists hide it unless asked. */
   fixture?: boolean;
   budgetExempt?: boolean;
+  /** X1207: house staff do only their own job (a fixed privilege set) and carry no budget. */
+  houseStaff?: boolean;
+  houseStaffPrivileges?: string[];
+  houseStaffNote?: string;
   model: string;
   /** Models the agent's repo was built for, preferred first (M2). A request, not a grant. */
   requestedModels?: string[];
@@ -215,7 +219,7 @@ export interface AuthUser {
   /** The principal actor the factory knows this person by, e.g. `user:alice@example.com`. */
   actor?: string;
   name: string;
-  roles: Array<'viewer' | 'operator' | 'approver' | 'admin'>;
+  roles: Array<'viewer' | 'operator' | 'admin'>;
   provider: string;
 }
 
@@ -496,6 +500,21 @@ export interface SystemDefinition {
   hash: string;
 }
 
+export interface SystemTemplateView {
+  id: string;
+  name: string;
+  description?: string;
+  upstream: string;
+  credentials: { name: string; header: string; format?: string }[];
+  baseUrlVariable?: string;
+}
+
+/** E4-S4: `value` is the template's one credential. Write-only: sent once, never returned. */
+export interface SystemFromTemplateRequest {
+  template: string;
+  value: string;
+}
+
 export interface SystemSummary {
   id: string;
   name: string;
@@ -512,7 +531,7 @@ export interface SystemSummary {
 export const IDENTITY_PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli', 'github', 'buzz'] as const;
 export type IdentityProvider = (typeof IDENTITY_PROVIDERS)[number];
 
-export type FactoryRole = 'admin' | 'operator' | 'approver' | 'viewer' | 'ingest';
+export type FactoryRole = 'admin' | 'operator' | 'viewer' | 'ingest';
 
 export interface IdentityLink {
   provider: IdentityProvider;

@@ -189,6 +189,7 @@ export const TOOLS: Tool[] = [
   cliTool('reinstate_agent', (c, a) => c.request('POST', `/api/v1/registry/agents/${id(a, 'id')}/reinstate`, {})),
   cliTool('list_models', (c) => c.request('GET', '/api/v1/models')),
   cliTool('list_skills', (c) => c.request('GET', '/api/v1/skills')),
+  cliTool('get_readiness', (c) => c.request('GET', '/api/v1/readiness')),
   cliTool('get_triage', (c) => c.request('GET', '/api/v1/triage')),
   cliTool('list_schedules', (c) => c.request('GET', '/api/v1/schedules')),
 

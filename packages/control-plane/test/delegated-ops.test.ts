@@ -26,7 +26,7 @@ import { loadSkills } from '../src/skills.js';
 import { SystemsStore } from '../src/systems.js';
 
 const KEY = 'delegated-ops-run-token-key-0123456789ab';
-const AGENT = 'factory-manager';
+const AGENT = 'ops-helper';
 
 async function listen(server: http.Server): Promise<number> {
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -325,6 +325,17 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     assert.notEqual(out.body?.error, 'confirmation_required');
     const row = state.ledger.query({}).filter((e: any) => e.action === 'DELEGATED_ACTION_RUN').pop() as any;
     assert.equal(row.onBehalfOf, 'token:dale');
+  });
+
+  it('first-run: admit_catalog_model declares an array of privileges and an admin is let through when any one is allowed', async () => {
+    grantSetup();
+    const route = (CONTROL_PLANE_ROUTES as readonly { operationId?: string; privilege?: unknown }[]).find((r) => r.operationId === 'admit_catalog_model');
+    assert.ok(Array.isArray(route?.privilege), 'the route declares several privileges');
+    const run = await openRun(AGENT);
+    const out = await post(SETUP(run.runId), run.token, { op: 'admit_catalog_model', body: { model: 'example-model' } });
+    assert.notEqual(out.status, 403, JSON.stringify(out.body));
+    const none = await openRun(AGENT, { actor: 'token:nobody', caller: { actor: 'token:nobody', roles: [], provider: 'token' } });
+    assert.equal((await post(SETUP(none.runId), none.token, { op: 'admit_catalog_model', body: { model: 'example-model' } })).status, 403, 'a person with no role is still refused');
   });
 
   it('first-run: a person with no role is refused with 403 before any card, and nothing is pending', async () => {

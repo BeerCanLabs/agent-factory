@@ -10,6 +10,7 @@
  * until an admin grants it (E7), its roles may name only skills it has adopted, and it is owned by whoever created it.
  * Existing agents are untouched. The factory refuses to register a new agent id the old way (`registrationRefusal`).
  */
+import { isHouseStaff } from './house-staff.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
 import { SEMVER, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
@@ -73,6 +74,10 @@ export function registrationRefusal(state: FactoryState, agentId: string): { sta
   // An agent created from a configuration has no repository to re-register from, whatever the rule says about new ids.
   if (state.agents.get(agentId)?.createdFrom === 'configuration') {
     return { status: 409, error: 'configuration_agent', message: `${agentId} was created from a configuration and has no repository; change it with PUT /api/v1/agents/${agentId}/settings` };
+  }
+  // X1207: a house-staff id that is neither registered nor named by the operator (L2) is reserved: naming an agent so gives no budget exemption.
+  if (isHouseStaff(agentId) && !state.agents.has(agentId) && !state.repositoryAgentIds?.has(agentId)) {
+    return { status: 409, error: 'reserved_house_staff_id', message: `${agentId} is reserved for house staff` };
   }
   if (!state.newAgentsFromConfigurationOnly) return undefined;
   // An id the factory has registered and not purged keeps its repository flow: retired and reinstated agents, and every
@@ -686,12 +691,15 @@ export async function createFromConfiguration(
   state: FactoryState,
   principal: { actor: string; roles?: readonly Role[]; onBehalfOf?: string },
   spec: NewConfiguredAgent,
+  opts: { admitHouseStaff?: boolean } = {},
 ): Promise<Created> {
   const pin = state.sharedRuntime;
   if (!state.configs || !pin || !FULL_SHA.test(pin.commit) || !pin.image) return { status: 503, body: { error: 'shared_runtime_not_configured', message: 'this factory has no pinned shared runtime (FACTORY_RUNTIME_IMAGE, FACTORY_RUNTIME_COMMIT)' } };
 
   const id = typeof spec.id === 'string' ? spec.id : '';
   if (!AGENT_ID.test(id) || id.startsWith('__')) return { status: 400, body: { error: 'invalid_id', message: 'id must be 1 to 128 letters, digits, dot, dash or underscore, starting with a letter or digit' } };
+  // X1207: a house-staff id is reserved; only the operator-run admit action may create it, so no one else gets the budget exemption by naming an agent so.
+  if (isHouseStaff(id) && !opts.admitHouseStaff) return { status: 409, body: { error: 'reserved_house_staff_id', message: `${id} is reserved for house staff` } };
   // The id is taken before anything is awaited, so two creations of one id cannot both succeed.
   if (state.agents.has(id) || SYSTEM_SERVICE_IDS.has(id) || state.repositoryAgentIds?.has(id)) return { status: 409, body: { error: 'agent_exists', message: `${id} already exists (or is reserved)` } };
   if (state.configs.current(id)) return { status: 409, body: { error: 'configuration_exists', message: `a configuration for ${id} is still stored` } };
@@ -857,7 +865,7 @@ export async function createFromConfiguration(
     ...(ownership.recordKind ? { kind: ownership.recordKind } : {}),
     ...(ownership.effectiveKind === 'team' && ownership.accountableLead ? { accountableLead: ownership.accountableLead } : {}),
     // E7: no budget and no policy until an admin sets them; the global default is not copied to an agent that asked for nothing.
-    state: 'PENDING_BUDGET',
+    state: isHouseStaff(id) ? 'PENDING_DEPLOY' : 'PENDING_BUDGET', // X1207: house staff are never held for budget
     provider: 'cloud',
     artifact: pin.image,
     requires: [],
