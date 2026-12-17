@@ -849,7 +849,7 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
   // People, grants, access
   {
     name: 'list_principals',
-    description: 'The people and services the factory knows, with their emails. Retired people are hidden unless includeRetired is true; they carry retired, retiredBy and retiredAt.',
+    description: 'The people and services the factory knows, with their emails. Retired people are hidden unless includeRetired is true; they carry retiredAt and retiredBy.',
     privilege: 'grants.manage',
     mutating: false,
     method: 'GET',
