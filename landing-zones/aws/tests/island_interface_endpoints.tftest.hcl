@@ -114,8 +114,12 @@ run "island_endpoint_set_is_e0_final" {
   }
 
   assert {
-    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "ecs", "sts", "secretsmanager", "ec2"])
-    error_message = "island interface endpoints are exactly the E0-final set (secretsmanager unconditional, no monitoring or ssm)"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "ecs", "sts", "secretsmanager", "ec2", "iam", "codebuild", "events", "sqs", "ce"])
+    error_message = "island interface endpoints are the E0-final set plus iam, codebuild, events, sqs, ce (X1208); no monitoring or ssm"
+  }
+  assert {
+    condition     = aws_vpc_endpoint.interface["iam"].service_name == "com.amazonaws.iam" && aws_vpc_endpoint.interface["sqs"].service_name == "com.amazonaws.us-east-1.sqs"
+    error_message = "iam uses the global service name; every other service is regional"
   }
   assert {
     condition     = alltrue([for k, e in aws_vpc_endpoint.interface : e.private_dns_enabled && e.vpc_endpoint_type == "Interface" && e.vpc_id == "vpc-island0"])
