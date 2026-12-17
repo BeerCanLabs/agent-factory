@@ -608,7 +608,7 @@ export async function handleMcp(
 
         // Authorization check
         if (hasAgentScopes) {
-          if (t.name === 'whoami' || t.name === 'authz_check' || t.name === 'get_setup_status' || t.name === 'get_readiness') {
+          if (t.name === 'whoami' || t.name === 'authz_check' || t.name === 'get_setup_status' || t.name === 'get_readiness' || t.name === 'lookup_docs') {
             return true;
           }
           if (
@@ -660,7 +660,7 @@ export async function handleMcp(
           return false;
         }
 
-        if (t.name === 'whoami' || t.name === 'authz_check' || t.name === 'get_setup_status' || t.name === 'get_readiness') {
+        if (t.name === 'whoami' || t.name === 'authz_check' || t.name === 'get_setup_status' || t.name === 'get_readiness' || t.name === 'lookup_docs') {
           return true;
         }
 
@@ -885,7 +885,7 @@ export async function handleMcp(
             },
           }, state.secretValues);
         }
-      } else if (tool._meta.privilege !== undefined && targetName !== 'whoami' && targetName !== 'authz_check' && targetName !== 'get_setup_status' && targetName !== 'get_readiness') {
+      } else if (tool._meta.privilege !== undefined && targetName !== 'whoami' && targetName !== 'authz_check' && targetName !== 'get_setup_status' && targetName !== 'get_readiness' && targetName !== 'lookup_docs') {
         const rawPriv = tool._meta.privilege;
         const privs: Privilege[] = (Array.isArray(rawPriv) ? rawPriv : [rawPriv]) as Privilege[];
         const isAllowed = privs.some((p) => authorize({ principal: effectivePrincipal, privilege: p, resource }).allowed);

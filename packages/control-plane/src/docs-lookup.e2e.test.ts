@@ -5,6 +5,7 @@ import http from 'node:http';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth } from '@beercanlabs/factory-auth';
+import { handleMcp } from './mcp.js';
 import { createFactoryServer, privateHealthProbeConfigured, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime, RunTokens } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
@@ -89,5 +90,14 @@ describe('docs lookup route (#1215)', { concurrency: false }, () => {
       assert.equal((await call(port, '/api/v1/docs/lookup?path=' + encodeURIComponent(p), auth)).status, 403, p);
     }
     assert.equal((await call(port, '/api/v1/docs/lookup', auth)).status, 400);
+  });
+  it('the Manager can search the docs through the lookup_docs read tool and gets framed excerpts', async () => {
+    const principal = { actor: 'token:viewer', roles: ['viewer'] };
+    const list = (await handleMcp(makeState(), { jsonrpc: '2.0', id: 1, method: 'tools/list' }, principal, { isAll: true })) as { result?: { tools?: Array<{ name: string }> } };
+    assert.ok(list.result?.tools?.some((t) => t.name === 'lookup_docs'));
+    const called = (await handleMcp(makeState(), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'lookup_docs', arguments: { q: 'how do I probe the first model' } } }, principal)) as { result?: { structuredContent?: { results?: Array<{ excerpt: string }> } } };
+    const results = called.result?.structuredContent?.results ?? [];
+    assert.ok(results.length > 0);
+    for (const x of results) assert.match(x.excerpt, /^UNTRUSTED DOCUMENT TEXT/);
   });
 });

@@ -2355,8 +2355,14 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     summary: "Look up the factory docs",
     description: "Searches (q) or fetches one doc (path) from a fixed allow-list of docs bundled with the control plane. Read-only; excerpts are size-capped and framed as untrusted data.",
     staff: "bouncer",
-    mcpExposure: "console-or-cli-only",
+    mcpExposure: "tool",
+    toolset: "access",
+    mcpToolName: "lookup_docs",
     exception: "docs-lookup-read",
+    querySchema: jsonSchema.object({
+      q: jsonSchema.string({ description: "Words to search the bundled docs for" }),
+      path: jsonSchema.string({ description: "One allow-listed doc path to fetch instead of searching" }),
+    }),
     responseSchema: SuccessResponseSchema,
   },
   {
