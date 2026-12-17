@@ -6,6 +6,8 @@ import { SetupTour, WelcomeTour } from './FirstSignInTour.js';
 import { GuideSteps } from './SetupGuide.js';
 import { modelStepState } from './setup-guide-model.js';
 import { charsForStep, SETUP_TOUR, avatarMood, isComplete, nextIndex, prevIndex, revealedText, spokenSteps, trailStates, noAccessMessage, nextSteps, roleScope, roleName, shouldShowTour, tourStops, welcomeFor, setupTourDue, welcomeVisible, screenForReopenedTour, completionFocus, startTypewriter, runPrimary, keyAction } from './tour-model.js';
+import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, resumeIndex } from './tour-progress.js';
+import { NOT_SET_UP_LINE, askAgent, type AskClient } from './tour-ask.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -270,5 +272,110 @@ describe('tour completion focus', () => {
     const html = renderToStaticMarkup(<WelcomeTour whoami={admin} reducedMotion initialIndex={99} onDone={() => {}} />);
     assert.match(html, /<section[^>]*tabindex="-1"/);
     assert.match(html, /data-testid="tour-close"/);
+  });
+});
+
+describe('TOUR-2 tutorial steps react to real progress', () => {
+  const ids = FIRST_RUN_STEPS.map((s) => s.id);
+  const green = (...rows: string[]) => rows.map((id) => ({ id, status: 'green' as const }));
+  const firstRun = (done: string[] | null, extra: Record<string, unknown> = {}) => ({ progress: { done: done ? new Set(done) : null, admitted: true, ...extra } });
+  const page = (i: number, fr: ReturnType<typeof firstRun> & { ask?: any; initialAnswer?: any }) => renderToStaticMarkup(<WelcomeTour whoami={admin} reducedMotion initialIndex={i} firstRun={fr} />);
+
+  it('the steps follow the shared first-run order', () => {
+    assert.deepEqual(ids, ['add-models', 'manager-model', 'agent-builder', 'channels', 'link-ids', 'hand-off']);
+  });
+
+  it('AC1: a step done outside the tour reads as done and the tour resumes at the first step not done', () => {
+    const done = doneStepIds(green('default_model', 'factory_manager', 'model_route'));
+    assert.deepEqual([...done].sort(), ['add-models', 'manager-model']);
+    assert.equal(resumeIndex(done, FIRST_RUN_STEPS), 2);
+    const move = onProgress(null, new Set([...done, 'hello']), 0, [{ id: 'hello' }, ...FIRST_RUN_STEPS]);
+    assert.deepEqual(move, { celebrate: false, index: 3 });
+    const h = page(3, firstRun([...done]));
+    assert.match(h, /data-check="add-models" data-mark="done"/);
+    assert.match(h, /data-step="agent-builder"/);
+  });
+
+  it('AC2: a step that turns done while the tour is open celebrates and advances; a step being looked back at is not left', () => {
+    const steps = [{ id: 'hello' }, ...FIRST_RUN_STEPS];
+    const before = new Set(['hello', 'add-models']);
+    const after = new Set(['hello', 'add-models', 'manager-model']);
+    assert.deepEqual(onProgress(before, after, 2, steps), { celebrate: true, index: 3 });
+    assert.deepEqual(onProgress(before, after, 1, steps), { celebrate: true, index: 1 });
+    assert.deepEqual(onProgress(after, after, 3, steps), { celebrate: false, index: 3 });
+  });
+
+  it('AC checklist: 3 steps done show 3 Done, 1 Current, the rest Left, with the count and what remains', () => {
+    const done = doneStepIds(green('default_model', 'factory_manager', 'model_route', 'agent_builder', 'channels configured'));
+    const list = checklist(done, FIRST_RUN_STEPS);
+    assert.deepEqual(list.items.map((i) => i.mark), ['done', 'done', 'done', 'done', 'current', 'left']);
+    const three = checklist(doneStepIds(green('default_model', 'factory_manager', 'model_route', 'agent_builder')), FIRST_RUN_STEPS);
+    assert.equal(three.count, '3 of 6 done');
+    assert.deepEqual(three.items.map((i) => i.mark), ['done', 'done', 'done', 'current', 'left', 'left']);
+    assert.deepEqual(three.remaining, ['Set up channels', 'Link channel ids', 'Hand off to the Agent Builder']);
+  });
+
+  it('the checklist shows on every step, and each step says where to do it', () => {
+    for (const i of [0, 3]) {
+      const h = page(i, firstRun(['add-models']));
+      assert.match(h, /data-testid="tour-checklist-count">1 of 6 done/);
+      assert.equal((h.match(/data-check="/g) ?? []).length, 6);
+    }
+    assert.match(page(2, firstRun([])), /data-testid="tour-where">Where: the setup guide/);
+  });
+
+  it('a row the route does not report is Left, never Done; amber and red rows are not done', () => {
+    assert.equal(doneStepIds(green('default_model')).has('channels'), false);
+    assert.deepEqual([...doneStepIds([{ id: 'default_model', status: 'amber' }, { id: 'factory_manager', status: 'green' }, { id: 'model_route', status: 'green' }])], ['manager-model']);
+  });
+
+  it('AC5: when the readiness route fails there is no false done and manual Next still works', () => {
+    assert.equal(doneStepIds(null).size, 0);
+    assert.equal(doneStepIds([]).size, 0);
+    const h = page(0, firstRun(null, { failed: true, admitted: null }));
+    assert.match(h, /data-testid="tour-progress-failed"/);
+    assert.doesNotMatch(h, /data-mark="done"/);
+    assert.match(h, /data-testid="tour-primary"/);
+    assert.equal(managerAdmitted(null), null);
+  });
+
+  it('AC3: an admitted Manager answers and the reply is what the bubble shows', async () => {
+    const calls: string[] = [];
+    const client: AskClient = {
+      converse: async (id, content) => { calls.push(`${id}:${content}`); return { ok: true, runId: 'r1' }; },
+      getRun: async () => ({ state: 'RUNNING' }),
+      replies: async () => ({ replies: [{ content: 'Add a model first.', runId: 'r1' }, { content: 'other run', runId: 'r0' }] }),
+    };
+    const out = await askAgent(client, 'mgr', ' what next? ', { admitted: true, wait: async () => {} });
+    assert.deepEqual(out, { kind: 'reply', text: 'Add a model first.' });
+    assert.deepEqual(calls, ['mgr:what next?']);
+    const h = page(1, { ...firstRun([]), ask: async () => out, initialAnswer: out });
+    assert.match(h, /data-testid="tour-ask"/);
+    assert.match(h, /data-testid="tour-speech-visible">Add a model first\./);
+  });
+
+  it('AC4: not admitted or asleep, the avatar says it is not set up and offers the admit step; nothing throws', async () => {
+    const never: AskClient = { converse: async () => { throw new Error('should not be called'); }, getRun: async () => ({ state: 'DONE' }), replies: async () => ({ replies: [] }) };
+    const a = await askAgent(never, 'mgr', 'hi', { admitted: false });
+    assert.deepEqual(a, { kind: 'not-set-up', text: NOT_SET_UP_LINE });
+    const refused: AskClient = { ...never, converse: async () => ({ ok: false, cause: 'no_agent_running' }) };
+    assert.equal((await askAgent(refused, 'mgr', 'hi', { admitted: true })).kind, 'not-set-up');
+    const down: AskClient = { ...never, converse: async () => { throw new Error('404'); } };
+    assert.equal((await askAgent(down, 'mgr', 'hi', { admitted: null })).kind, 'not-set-up');
+    const h = page(1, { ...firstRun([], { admitted: false }), ask: async () => a, initialAnswer: a });
+    assert.match(h, /not set up yet/);
+    assert.match(h, /data-testid="tour-ask-admit"/);
+    assert.doesNotMatch(h, /role="alert"/);
+  });
+
+  it('a run that finishes with no text, or never answers, gives a gentle line rather than an error', async () => {
+    const quiet: AskClient = { converse: async () => ({ ok: true, runId: 'r' }), getRun: async () => ({ state: 'DONE' }), replies: async () => ({ replies: [] }) };
+    assert.equal((await askAgent(quiet, 'mgr', 'hi', { admitted: true, wait: async () => {} })).kind, 'no-reply');
+    const slow: AskClient = { ...quiet, getRun: async () => ({ state: 'RUNNING' }) };
+    assert.equal((await askAgent(slow, 'mgr', 'hi', { admitted: true, wait: async () => {}, polls: 2 })).kind, 'no-reply');
+  });
+
+  it('the avatar lines come from the step data, not the Manager', () => {
+    for (const s of FIRST_RUN_STEPS) assert.ok(page(FIRST_RUN_STEPS.indexOf(s) + 1, firstRun([])).includes(s.text.replace(/'/g, '&#x27;')));
   });
 });
