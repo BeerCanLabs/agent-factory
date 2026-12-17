@@ -1160,7 +1160,7 @@ export const CLI_OPERATIONS: readonly CliOperationDefinition[] = [
   },
   {
     name: 'get_readiness',
-    description: 'What is left before the factory works: the unmet readiness rows in fix order, from stored state (no model call).',
+    description: 'What is left before the factory works: the readiness rows in fix order, from stored state (no model call).',
     privilege: 'agents.read',
     mutating: false,
     agentScoped: true,
