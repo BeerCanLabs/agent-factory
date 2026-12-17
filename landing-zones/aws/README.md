@@ -374,17 +374,33 @@ AWS hosts the island does serve privately are the interface endpoints `ecr.api`,
 
 The control plane role's inline policies share one 10240-byte limit, and `control-plane` plus `control-plane-paas-orchestration` together exceeded it, so a pin bump failed at apply with `LimitExceeded` after the services had already rolled. `control-plane-paas-orchestration` is now a managed policy (`aws_iam_policy.control_plane_paas`, named `factory-<env>-control-plane-paas-orchestration`) attached with `aws_iam_role_policy_attachment.control_plane_paas`. A managed policy has its own 6144-character limit and a role takes up to 10 attachments, so put any further large control plane policy there rather than inline. `tests/iam_policy_size.tftest.hcl` fails in CI when the inline policies on a role exceed 10240 bytes combined.
 
-Two-step apply for an existing install. Terraform can run the managed-policy create, the old inline policy destroy and the `control-plane` inline update in parallel, and the update is the one that hits the limit while the old inline policy still exists. Create the new policy and attachment first:
+Three-step upgrade for an existing install. The old inline policy is no longer in config, so nothing orders its delete before the `control-plane` inline update, and that update (about 6.3 KB) hits `LimitExceeded` while the old 4.0 KB inline policy is still on the role. Remove the old inline policy yourself before the full apply.
+
+1. Create the managed policy and attach it, so the role holds both for a moment and loses no permission:
 
 ```sh
 terraform apply \
   -target=aws_iam_policy.control_plane_paas \
   -target=aws_iam_role_policy_attachment.control_plane_paas \
   -var="account_id=<YOUR_AWS_ACCOUNT_ID>" -var="github_repo=<OWNER>/<OPS_REPO>"
+```
+
+2. Once the attachment exists, delete the orphaned inline policy and drop it from state (the old resource address was `aws_iam_role_policy.control_plane_paas`; skip `state rm` if `terraform state list` no longer shows it):
+
+```sh
+aws iam delete-role-policy \
+  --role-name factory-<ENV>-control-plane \
+  --policy-name control-plane-paas-orchestration
+terraform state rm aws_iam_role_policy.control_plane_paas
+```
+
+3. Apply the rest, now that the inline budget is free:
+
+```sh
 terraform apply -var="account_id=<YOUR_AWS_ACCOUNT_ID>" -var="github_repo=<OWNER>/<OPS_REPO>"
 ```
 
-Pass the same variables you normally use. The first apply adds the managed policy and attaches it, so the role holds both the old inline policy and the new attachment for a moment and loses no permission. The second apply destroys the old inline policy and applies the rest. A new install needs only one plain apply.
+Pass the same variables you normally use. If you skip step 2 and the apply fails with `LimitExceeded`, the delete has finished by the time it fails, so re-running the apply is safe. A new install needs only one plain apply.
 
 ## Upgrade note: `systems_import` now defaults to empty
 
