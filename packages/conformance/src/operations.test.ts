@@ -395,6 +395,7 @@ describe('Operations Contract & Schema Conformance (GAP-249, CL11, TSK-336)', ()
       'accept_skill_transfer',
       'cancel_skill_transfer',
       'admit_factory_manager',
+      'admit_agent_builder',
     ]);
 
     const actualNoRequestBodyRoutes = CONTROL_PLANE_ROUTES.filter((r) => r.noRequestBody === true);
