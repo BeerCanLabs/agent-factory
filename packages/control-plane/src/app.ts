@@ -2670,8 +2670,8 @@ export function resultFootnote(output: string, runRows: ReadonlyArray<Record<str
 }
 
 /** The factory default model: configuration (M2, GAP-181), never a value in code. Undefined when none is set. */
-/** The house-staff agent id the readiness rows look up, under a neutral name (the id itself is pinned to its admit module). */
-export const ADMITTED_MANAGER_ID = FACTORY_MANAGER_ID;
+/** The house-staff agent id the readiness rows look up, under a neutral name (the id itself is pinned to its admit module). A function, so the admit module's import cycle with this one never reads it early. */
+export const admittedManagerId = (): string => FACTORY_MANAGER_ID;
 
 export function defaultModelOf(state: FactoryState): string | undefined {
   return state.modelStore?.getDefault() ?? state.defaultModel;
