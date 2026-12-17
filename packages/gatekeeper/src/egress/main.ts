@@ -242,6 +242,10 @@ const server = createGatekeeperEgress({
   runTokens: new RunTokens(required('FACTORY_RUN_TOKEN_KEY')),
   control,
   providers: providersFromEnv(),
+  controlTunnel: {
+    serviceToken: TOKEN,
+    hosts: (process.env.FACTORY_GATEKEEPER_CONTROL_TUNNEL_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
+  },
   traces: traceConfigFromEnv(),
   meter: initTelemetry('factory-gatekeeper-egress', '0.1.0').meter,
   modelCatalog,

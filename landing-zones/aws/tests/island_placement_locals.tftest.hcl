@@ -113,8 +113,8 @@ run "island_with_empty_service_lists" {
     error_message = "island placement: service tier CIDR list is the island VPC CIDR only"
   }
   assert {
-    condition     = aws_lb_target_group.control.vpc_id == "vpc-0example"
-    error_message = "island placement: the control target group sits in the edge VPC with the ALB"
+    condition     = aws_lb_target_group.control.vpc_id == "vpc-island0"
+    error_message = "island placement: the control target group sits in the island VPC with its targets"
   }
   assert {
     condition     = aws_service_discovery_private_dns_namespace.factory.vpc == "vpc-island0" && length(aws_route53_zone_association.island) == 0

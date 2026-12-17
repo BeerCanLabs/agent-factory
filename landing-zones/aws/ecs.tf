@@ -256,6 +256,8 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS", value = join(",", local.held_secret_names) },
         # E4: reserved prefix of runtime-added system secrets (control plane writes only; the gatekeeper-egress reads).
         local.runtime_secret_prefix_env,
+        # The only hosts the control plane itself may reach through this gatekeeper (port 443). Empty: none.
+        { name = "FACTORY_GATEKEEPER_CONTROL_TUNNEL_HOSTS", value = join(",", var.control_plane_tunnel_hosts) },
         # K4 (GAP-067): the only host a sign-in link in an agent's message may point at.
         { name = "FACTORY_PUBLIC_BASE_URL", value = var.factory_public_base_url },
         # The project a gcp-sa-jwt billing route may query. Empty: those routes answer 503.
@@ -542,7 +544,13 @@ resource "aws_ecs_service" "console" {
 # S20: opt-in outbound HTTPS proxy for the control plane's own third-party calls. Island placement only, and only when set;
 # otherwise no variable is added and the control plane connects directly as before.
 locals {
-  control_plane_outbound_proxy_env = var.existing_vpc_service_placement == "island" && var.control_plane_outbound_https_proxy != "" ? [
-    { name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = var.control_plane_outbound_https_proxy },
-  ] : []
+  control_plane_outbound_proxy_env = var.existing_vpc_service_placement != "island" ? [] : (
+    var.control_plane_outbound_via_gatekeeper ? [
+      # The gatekeeper-egress tunnels only the hosts in control_plane_tunnel_hosts, and only for the service key sent here.
+      { name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = local.gatekeeper_egress_url },
+      { name = "FACTORY_OUTBOUND_HTTPS_PROXY_AUTH", value = "service-key" },
+      ] : var.control_plane_outbound_https_proxy != "" ? [
+      { name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = var.control_plane_outbound_https_proxy },
+    ] : []
+  )
 }

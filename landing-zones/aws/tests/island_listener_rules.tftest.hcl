@@ -107,6 +107,10 @@ run "island_rules_route_three_hostnames_to_console" {
     error_message = "island: the ui, auth and api hostnames forward to the console target group"
   }
   assert {
+    condition     = aws_lb_target_group.control.vpc_id == "vpc-island0" && aws_lb_target_group.console[0].vpc_id == "vpc-island0"
+    error_message = "island: the control and console target groups are in the island VPC where their targets run"
+  }
+  assert {
     condition     = contains(flatten([for c in aws_lb_listener_rule.api_hooks.condition : [for h in c.host_header : h.values]]), "api.internal.example") && endswith(aws_lb_listener_rule.api_hooks.action[0].target_group_arn, "targetgroup/control/0example")
     error_message = "island: webhook paths on the api host forward to the control plane target group"
   }

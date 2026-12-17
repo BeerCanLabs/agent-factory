@@ -161,6 +161,7 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
       runTokens: tokens,
       control,
       providers,
+      controlTunnel: { serviceToken: 'svc-key-example', hosts: ['login.example.com', '127.0.0.1'], port: upPort },
       contextTtlMs: 0,
     });
     port = await listen(gatekeeperEgress);
@@ -299,6 +300,62 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
     assert.ok(data.startsWith('HTTP/1.1 200 Connection Established'));
     await settle();
     assert.ok(ledger.some((e) => e.action === 'EGRESS_TUNNEL'));
+  });
+
+  const connectStatus = async (target: string, auth: string): Promise<string> => {
+    const s = net.connect(port, '127.0.0.1', () => {
+      s.write(`CONNECT ${target} HTTP/1.1\r\nProxy-Authorization: ${auth}\r\n\r\n`);
+    });
+    const data = await new Promise<string>((resolve) => {
+      s.once('data', (buf) => resolve(buf.toString()));
+      s.once('close', () => resolve(''));
+    });
+    s.destroy();
+    return data.split('\r\n')[0];
+  };
+
+  it('control-plane tunnel: the service key opens only a listed host on the allowed port', async () => {
+    assert.equal(await connectStatus(`127.0.0.1:${upPort}`, 'Bearer svc-key-example'), 'HTTP/1.1 200 Connection Established');
+  });
+
+  it('control-plane tunnel: an unlisted host or another port is refused with 403', async () => {
+    assert.equal(await connectStatus(`evil.example.com:${upPort}`, 'Bearer svc-key-example'), 'HTTP/1.1 403 Forbidden');
+    assert.equal(await connectStatus('login.example.com:8443', 'Bearer svc-key-example'), 'HTTP/1.1 403 Forbidden');
+  });
+
+  it('control-plane tunnel: a wrong key gets no control-plane tunnel (it falls to the run-token check, 401)', async () => {
+    assert.equal(await connectStatus(`login.example.com:${upPort}`, 'Bearer not-the-key'), 'HTTP/1.1 401 Unauthorized');
+  });
+
+  it('control-plane tunnel: a run token gets no control-plane allowance; the agent policy still decides', async () => {
+    ctx.policy = policy({ routes: [], hosts: ['other.example.com'] });
+    assert.equal(await connectStatus(`127.0.0.1:${upPort}`, `Bearer ${token}`), 'HTTP/1.1 403 Forbidden');
+    ctx.policy = policy({ hosts: ['127.0.0.1'] });
+    assert.equal(await connectStatus(`127.0.0.1:${upPort}`, `Bearer ${token}`), 'HTTP/1.1 200 Connection Established');
+  });
+
+  it('control-plane tunnel: off by default, with no listed hosts the service key opens nothing', async () => {
+    const off = createGatekeeperEgress({
+      routes: [],
+      prices: {},
+      runTokens: tokens,
+      control,
+      providers,
+      controlTunnel: { serviceToken: 'svc-key-example', hosts: [], port: upPort },
+      contextTtlMs: 0,
+    });
+    const offPort = await listen(off);
+    try {
+      const s = net.connect(offPort, '127.0.0.1', () => s.write(`CONNECT 127.0.0.1:${upPort} HTTP/1.1\r\nProxy-Authorization: Bearer svc-key-example\r\n\r\n`));
+      const data = await new Promise<string>((resolve) => {
+        s.once('data', (buf) => resolve(buf.toString()));
+        s.once('close', () => resolve(''));
+      });
+      s.destroy();
+      assert.equal(data.split('\r\n')[0], 'HTTP/1.1 401 Unauthorized');
+    } finally {
+      await new Promise<void>((r) => off.close(() => r()));
+    }
   });
 
   it('accepts the run token as Basic proxy credentials (boto3, urllib)', async () => {

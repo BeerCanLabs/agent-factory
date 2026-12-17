@@ -837,6 +837,26 @@ variable "existing_egress_route_table_ids" {
   }
 }
 
+variable "control_plane_outbound_via_gatekeeper" {
+  type        = bool
+  default     = false
+  description = "Island placement only: the control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Do not combine with control_plane_outbound_https_proxy."
+  validation {
+    condition     = !var.control_plane_outbound_via_gatekeeper || (var.existing_vpc_service_placement == "island" && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
+    error_message = "control_plane_outbound_via_gatekeeper needs island placement, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
+  }
+}
+
+variable "control_plane_tunnel_hosts" {
+  type        = list(string)
+  default     = []
+  description = "Hostnames (port 443 only) the gatekeeper-egress tunnels for the control plane itself, for example the sign-in provider's login host. Empty: it tunnels none."
+  validation {
+    condition     = alltrue([for h in var.control_plane_tunnel_hosts : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\\.[a-z]{2,}$", h))])
+    error_message = "control_plane_tunnel_hosts must be lowercase DNS hostnames without scheme, port, path or wildcards."
+  }
+}
+
 variable "control_plane_outbound_https_proxy" {
   type        = string
   default     = ""
