@@ -48,7 +48,8 @@ export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDe
   if (isFleetAdmin(w) && a.kind !== 'decision') return true;
   if (a.kind === 'decision') {
     const me = w?.githubLogin?.toLowerCase();
-    return Boolean(me && (a.hold?.approvers ?? []).some((x) => typeof x === 'string' && x.toLowerCase() === me));
+    // Mirrors the server (holdDecider): a [bot] login never decides, and only a person with exactly one linked login has a githubLogin here.
+    return Boolean(me && !me.endsWith('[bot]') && (a.hold?.approvers ?? []).some((x) => typeof x === 'string' && x.toLowerCase() === me));
   }
   // The server gates a change approval on agents.roles.assign (mayApproveChange), every other agent approval on approvals.decide.
   const need = a.kind === 'change' ? 'agents.roles.assign' : 'approvals.decide';
@@ -60,7 +61,7 @@ export function whoCanDecide(a: ApprovalForDecide & { hold?: { approvers?: strin
   if (a.kind === 'change') return `Only an admin or an owner of ${a.agentId} can decide this.`;
   if (a.kind === 'decision') {
     const named = (a.hold?.approvers ?? []).filter((x) => typeof x === 'string' && x.trim());
-    return named.length ? `Only the people named on this hold can decide it: ${named.join(', ')}.` : 'No one is named on this hold.';
+    return named.length ? `Only the people named on this hold can decide it: ${named.join(', ')}. You need exactly one linked GitHub login, and it cannot be a bot.` : 'No one is named on this hold.';
   }
   return `Only an admin or an owner of ${a.agentId} can decide this.`;
 }

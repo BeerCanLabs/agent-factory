@@ -24,6 +24,11 @@ describe('X1203 decide model', () => {
     assert.equal(canDecideApproval(admin, hold), false);
     assert.match(whoCanDecide(hold), /named on this hold/);
   });
+  it('a [bot] login never decides a hold, as on the server, and the line says one non-bot login is needed', () => {
+    const hold = { kind: 'decision', agentId: 'zed', hold: { approvers: ['ci[bot]'] } };
+    assert.equal(canDecideApproval({ ...stranger, githubLogin: 'ci[bot]' }, hold), false);
+    assert.match(whoCanDecide(hold), /exactly one linked GitHub login/);
+  });
   it('an old fleet approver grant decides nothing it does not own or is not named on', () => {
     assert.equal(canDecideApproval(oldApprover, { kind: 'tool', agentId: 'a' }), false);
     assert.equal(canDecideApproval(oldApprover, { kind: 'decision', agentId: 'a', hold: { approvers: ['x'] } }), false);

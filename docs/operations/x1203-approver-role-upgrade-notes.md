@@ -24,3 +24,7 @@ Approving comes only from owning the agent, or being named as an approver on a s
 ## Before you upgrade
 
 List the grants to review: `GET /api/v1/grants` and filter on `role == "approver"`. For each person, decide whether they should own an agent, be named on a hold, or hold nothing, then revoke the grant. Also list `GET /api/v1/setup/idp/group-mappings` and note any mapping to `approver`.
+
+## Contract keeps `approver` as a legacy role
+
+The contract ROLES list, the role privilege table and the auth admin set still name `approver` on purpose. Older tokens and grants may carry it, so it must still parse. It grants no decision right: it is gone from the fleet human roles and the group mapping targets, and the identity-link check refuses it.
