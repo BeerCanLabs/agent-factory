@@ -128,6 +128,11 @@ export function delegatedOpsOf(state: FactoryState, agentId: string): DelegatedO
   return [...sets].sort();
 }
 
+function handoffAgentsOf(state: FactoryState, agentId: string): string[] {
+  const list = state.policies.has(agentId) ? state.policies.get(agentId).handoffAgents : undefined;
+  return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string' && a.length > 0) : [];
+}
+
 function wakeAgentsOf(state: FactoryState, agentId: string): string[] {
   const list = state.policies.has(agentId) ? state.policies.get(agentId).wakeAgents : undefined;
   return Array.isArray(list) ? list.filter((a): a is string => typeof a === 'string' && a.length > 0) : [];
@@ -163,6 +168,7 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
   const owners = ownerContactsFor(state, run.agentId);
   const principalAliases = principalAliasesFor(state, run.agentId, run);
   const wakeAgents = wakeAgentsOf(state, run.agentId);
+  const handoffAgents = handoffAgentsOf(state, run.agentId);
   const delegatedOps = delegatedOpsOf(state, run.agentId);
   const channels = channelsOf(state, run.agentId);
   const registry = skillRegistry(state);
@@ -195,6 +201,8 @@ export function agentConfigForRun(state: FactoryState, run: Run, res: http.Serve
     // The agents this agent may wake on its own policy (never the global one): the runtime offers `wake_agent` only when
     // this is non-empty, and the wake route still refuses any other target.
     ...(wakeAgents.length ? { wakeAgents } : {}),
+    // E7-S8: the agents this agent may hand a conversation to on its own policy; the runtime offers `handoff_conversation` only when non-empty.
+    ...(handoffAgents.length ? { handoffAgents } : {}),
     ...(delegatedOps.length ? { delegatedOps } : {}),
     ...(channels.length ? { channels } : {}),
     owners,
