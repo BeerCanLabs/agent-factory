@@ -173,49 +173,81 @@ run "control_plane_paas_is_managed_and_attached" {
 run "inline_policies_per_role_fit_the_shared_limit" {
   command = plan
 
-  # The control plane role's only inline policy is control-plane: the paas policy is managed.
+  # Each assert sums every inline policy the role carries, because AWS applies one limit to the total. When a role
+  # gains another aws_iam_role_policy, add its length to that role's sum below. The control plane role's only inline
+  # policy is control-plane: the paas policy is managed.
   assert {
-    condition     = length(aws_iam_role_policy.control_plane.policy) <= 10240
+    condition     = sum([length(aws_iam_role_policy.control_plane.policy)]) <= 10240
     error_message = "Inline policies on the control plane role exceed 10240 bytes combined."
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.execution_secrets.policy) <= 10240
+    condition     = sum([length(aws_iam_role_policy.execution_secrets.policy)]) <= 10240
     error_message = "Inline policies on the execution role exceed 10240 bytes combined."
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.accountant.policy) <= 10240
+    condition     = sum([length(aws_iam_role_policy.accountant.policy)]) <= 10240
     error_message = "Inline policies on the accountant role exceed 10240 bytes combined."
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.gatekeeper_egress.policy) <= 10240
+    condition     = sum([length(aws_iam_role_policy.gatekeeper_egress.policy)]) <= 10240
     error_message = "Inline policies on the gatekeeper egress role exceed 10240 bytes combined."
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.gatekeeper_ingress.policy) <= 10240
+    condition     = sum([length(aws_iam_role_policy.gatekeeper_ingress.policy)]) <= 10240
     error_message = "Inline policies on the gatekeeper ingress role exceed 10240 bytes combined."
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.codebuild_policy.policy) <= 10240
+    condition     = sum([length(aws_iam_role_policy.codebuild_policy.policy)]) <= 10240
     error_message = "Inline policies on the codebuild role exceed 10240 bytes combined."
   }
 
   assert {
-    condition     = length(aws_iam_role_policy.codebuild_skill_checker.policy) <= 10240
+    condition     = sum([length(aws_iam_role_policy.codebuild_skill_checker.policy)]) <= 10240
     error_message = "Inline policies on the skill checker role exceed 10240 bytes combined."
   }
 
   assert {
-    condition     = alltrue([for k, p in aws_iam_role_policy.agent : length(p.policy) <= 10240])
+    condition     = alltrue([for k, p in aws_iam_role_policy.agent : sum([length(p.policy)]) <= 10240])
     error_message = "Inline policies on an agent role exceed 10240 bytes combined."
   }
 
   assert {
     condition     = length(aws_iam_policy.control_plane_paas.policy) <= 6144
     error_message = "The paas orchestration managed policy exceeds the 6144-character managed policy limit."
+  }
+}
+
+run "flow_logs_inline_policy_fits_the_shared_limit" {
+  command = plan
+
+  variables {
+    enable_flow_logs = true
+  }
+
+  override_resource {
+    target          = aws_iam_role.flow_logs[0]
+    override_during = plan
+    values          = { arn = "arn:aws:iam::123456789012:role/example-flow-logs", id = "example-flow-logs" }
+  }
+
+  override_resource {
+    target          = aws_cloudwatch_log_group.flow_logs[0]
+    override_during = plan
+    values          = { arn = "arn:aws:logs:us-example-1:123456789012:log-group:/vpc/example/flow-logs" }
+  }
+
+  assert {
+    condition     = length(aws_iam_role_policy.flow_logs) == 1
+    error_message = "The flow logs role policy must be rendered when enable_flow_logs is true."
+  }
+
+  assert {
+    condition     = sum([for p in aws_iam_role_policy.flow_logs : length(p.policy)]) <= 10240
+    error_message = "Inline policies on the flow logs role exceed 10240 bytes combined."
   }
 }
