@@ -49,7 +49,6 @@ const API_BASE = '/api/v1';
 /** Pseudo-agent id for the platform credentials page (never a real agent id: agent ids are lowercase). */
 export const PLATFORM_CREDENTIALS = '__platform__';
 
-/** A failed call: the HTTP status and the control plane's JSON body (reasons, agents, ...), when it sent one. */
 /** E6-S4: one of the signed-in person's own links, as `GET /me/identities` lists it. */
 export interface MyIdentity {
   provider: IdentityProvider;
@@ -59,6 +58,7 @@ export interface MyIdentity {
   linkedAt: string;
 }
 
+/** A failed call: the HTTP status and the control plane's JSON body (reasons, agents, ...), when it sent one. */
 export class ApiError extends Error {
   constructor(
     message: string,
