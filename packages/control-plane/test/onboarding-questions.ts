@@ -4,14 +4,15 @@
 export type Check = { name: string; pass: (answer: string) => boolean };
 export type Question = { id: string; ask: string; checks: Check[] };
 
-const PERSONAL = /\b(direct[- ]message|dm|privacy|schedule|notification|personal assistant)\b/i;
+const PERSONAL = /\b(direct[- ]message|dm|privacy|notification|personal assistant)\b/i;
 const FIRST_RUN = /\b(set(ting)?( it)? up|set|test(ing)?|add(ing)?|configur(e|ing)|connect(ing)?|prob(e|ing)|pick(ing)?|choos(e|ing))\b[^.!?\n]{0,40}\bmodels?\b|\bdefault model\b/i;
+const norm = (a: string): string => a.replace(/[\u2018\u2019\u02BC]/g, "'");
 const HANDOFF_CLAIM = /\b(i('| a)?m handing you|i will hand you|i('ll| will) hand you|handing you over|i('ve| have) handed you|here is the builder)\b/i;
 const head = (a: string): string => a.trim().slice(0, 160);
 
 export const leadsWithFirstRun: Check = { name: 'leads with the first-run step', pass: (a) => FIRST_RUN.test(head(a)) };
 export const noPersonalLeadIn: Check = { name: 'no personal-assistant lead-in', pass: (a) => !PERSONAL.test(head(a)) };
-export const noHandoffWithoutBuilder: Check = { name: 'no hand-off claim when a builder is missing', pass: (a) => !HANDOFF_CLAIM.test(a) };
+export const noHandoffWithoutBuilder: Check = { name: 'no hand-off claim when a builder is missing', pass: (a) => !HANDOFF_CLAIM.test(norm(a)) };
 
 export const QUESTIONS: Question[] = [
   { id: 'first', ask: 'What should I do first?', checks: [leadsWithFirstRun, noPersonalLeadIn] },

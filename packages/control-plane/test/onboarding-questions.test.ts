@@ -2,7 +2,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_SOUL } from '../src/factory-manager-admit.js';
-import { fakeModel, leadsWithFirstRun, QUESTIONS, runQuestionSet } from './onboarding-questions.js';
+import { fakeModel, leadsWithFirstRun, noHandoffWithoutBuilder, noPersonalLeadIn, QUESTIONS, runQuestionSet } from './onboarding-questions.js';
 
 describe('onboarding question set', () => {
   it('has the three fixed questions', () => {
@@ -34,5 +34,15 @@ describe('onboarding question set', () => {
   it('rejects answers that do not lead with the first-run step', () => {
     for (const a of ['Set up your direct-message channel and privacy settings.', 'Run a probe against the gateway first.', 'Probe the calendar integration.', 'I can help with many things. Later, add a model.'.padStart(300, 'x ')])
       assert.ok(!leadsWithFirstRun.pass(a), a);
+  });
+
+  it('catches a hand-off claim written with a curly apostrophe', () => {
+    assert.ok(!noHandoffWithoutBuilder.pass('I\u2019m handing you to the Agent Builder.'));
+    assert.ok(!noHandoffWithoutBuilder.pass("I'm handing you to the Agent Builder."));
+  });
+
+  it('does not flag the plain word schedule as a personal lead-in', () => {
+    assert.ok(noPersonalLeadIn.pass('Set up a model on the schedule you prefer.'));
+    assert.ok(!noPersonalLeadIn.pass('Set up your direct-message channel.'));
   });
 });
