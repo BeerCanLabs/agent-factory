@@ -198,4 +198,25 @@ describe('TOUR-1 animated tutorial', () => {
     assert.match(h, /data-step="hello"/);
     assert.equal((h.match(/data-trail=/g) ?? []).length, SETUP_TOUR.length + 1);
   });
+  it('the live region sits outside the per-step keyed block so it persists across steps', () => {
+    const h = html(1);
+    assert.ok(h.indexOf('data-testid="tour-speech"') < h.indexOf('class="flex items-start gap-3'));
+    assert.equal((h.match(/role="status"/g) ?? []).length, 1);
+  });
+  it('the setup tour has no go-there action: its primary action is a plain Next', () => {
+    const h = renderToStaticMarkup(<SetupTour reducedMotion={false} initialIndex={1} />);
+    assert.match(h, /data-testid="tour-primary"[^>]*>Next</);
+    assert.doesNotMatch(h, /Take me there/);
+  });
+  it('the typewriter stops its timer once the line is fully shown', async () => {
+    const { TourPanel } = await import('./FirstSignInTour.js');
+    assert.equal(typeof TourPanel, 'function');
+    const src = (await import('node:fs')).readFileSync(new URL('./FirstSignInTour.tsx', import.meta.url), 'utf8');
+    assert.match(src, /if \(n >= line\.length\) clearInterval\(t\)/);
+  });
+  it('reduced motion defaults to true where it cannot be asked', async () => {
+    const { useReducedMotion } = await import('./FirstSignInTour.js');
+    const Probe: React.FC = () => <i data-reduced={String(useReducedMotion())} />;
+    assert.match(renderToStaticMarkup(<Probe />), /data-reduced="true"/);
+  });
 });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { factoryApi } from '../api/client.js';
 import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
@@ -7,8 +7,8 @@ import { SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, isComplete, nextIndex, nextSt
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
 export function useReducedMotion(): boolean {
-  const query = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-  const [reduced, setReduced] = useState(query ? query.matches : false);
+  const query = useMemo(() => (typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null), []);
+  const [reduced, setReduced] = useState(query ? query.matches : true);
   useEffect(() => {
     if (!query) return;
     const on = () => setReduced(query.matches);
@@ -47,13 +47,15 @@ export const TourPanel: React.FC<{
 
   useEffect(() => {
     setChars(0);
-    if (reduced) return;
-    const t = setInterval(() => setChars((c) => c + 2), 25);
+    if (reduced || line.length === 0) return;
+    let n = 0;
+    const t = setInterval(() => {
+      n = Math.min(n + 2, line.length);
+      setChars(n);
+      if (n >= line.length) clearInterval(t);
+    }, 25);
     return () => clearInterval(t);
-  }, [index, reduced]);
-  useEffect(() => {
-    if (chars >= line.length) setChars(line.length);
-  }, [chars, line.length]);
+  }, [index, reduced, line.length]);
 
   const mood = avatarMood(index, count, chars, line.length, reduced);
   const shown = revealedText(line, chars, reduced);
@@ -82,13 +84,13 @@ export const TourPanel: React.FC<{
           ))}
         </ol>
       )}
+      <p className="sr-only" role="status" aria-live="polite" data-testid="tour-speech">{line}</p>
       <div key={done ? 'complete' : index} className={`flex items-start gap-3 ${reduced ? '' : 'tour-step'}`}>
         <AdmitAgentAvatar mood={mood} />
         <div className="flex-1 space-y-2">
           <div className="rounded-xl bg-emerald-50 dark:bg-slate-800 border border-emerald-200 dark:border-slate-700 p-3 space-y-1" data-testid="tour-bubble">
             {step && <p className="font-semibold">{step.title}</p>}
             {done && <p className="font-semibold">All done</p>}
-            <p className="sr-only" role="status" aria-live="polite" data-testid="tour-speech">{line}</p>
             <p aria-hidden="true" data-testid="tour-speech-visible">{shown}</p>
           </div>
           {done && steps.length > 0 && (
