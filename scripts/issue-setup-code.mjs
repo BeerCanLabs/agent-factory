@@ -55,7 +55,7 @@ export async function liveUsed(apiHost, fetchImpl = fetch) {
 export async function issue(o, { store, fetchImpl, now = Date.now(), mint = mintSetupCode } = {}) {
   for (const k of ['deployment', 'environment', 'region']) if (!o[k]) throw new Error(`missing --${k} (the setup_code_command output prints the full command)`);
   const install = o.install;
-  if (!['terraform', 'compose'].includes(install)) throw new Error('--install terraform or --install compose is required (it decides which reissue command the factory shows)');
+  if (!['terraform', 'compose'].includes(install)) throw new Error('--install terraform or --install compose is required (it decides which reissue command the factory shows). If you ran the setup_code_command output and it has no --install, run terraform apply first to refresh that output, or add --install terraform yourself');
   const rec = recordFrom(o);
   const s = store ?? awsStore(rec);
   const ttlHours = o['ttl-hours'] !== undefined ? setupCodeTtlHours({ identity: { setup_code_ttl_hours: o['ttl-hours'] } }) : setupCodeTtlHours(rec);

@@ -14,7 +14,7 @@ export const SETUP_DIGEST_TTL_MS = 30_000;
 
 export type SetupDigest = { sha256: string; expiresAt: string; issueId: string; issuedAt?: string; install?: SetupInstall; source: 'secret' | 'env' };
 
-/** How the deployment was made, which decides the reissue command the messages name. Absent means an installer install. */
+/** How the deployment was made, which decides the reissue command the messages name. Absent means unknown (see SETUP_REISSUE_UNKNOWN); the installer writes 'installer'. */
 export type SetupInstall = 'installer' | 'terraform' | 'compose';
 const INSTALLS: readonly string[] = ['installer', 'terraform', 'compose'];
 
@@ -110,7 +110,7 @@ export function resumeStep(doc: { pending?: unknown }): 'provider' | 'test' {
 }
 
 export const SETUP_REISSUE_COMMAND = 'factory setup reissue --deployment <id>';
-export const SETUP_REISSUE_TERRAFORM = 'terraform output -raw setup_code_command, then run it with --reissue';
+export const SETUP_REISSUE_TERRAFORM = 'terraform output -raw setup_code_command, then run it with --reissue (run terraform apply first if that output has no --install)';
 export const SETUP_REISSUE_COMPOSE = 'node scripts/issue-setup-code.mjs --reissue --install compose --deployment <id> --environment <env> --region <region>';
 /** A digest written before the install field existed (or no digest at all): the install is unknown, so name both ways. */
 export const SETUP_REISSUE_UNKNOWN = 'factory setup reissue --deployment <id> (installer installs), or run the setup_code_command output with --reissue (Terraform or compose installs)';

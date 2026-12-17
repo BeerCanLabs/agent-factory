@@ -69,3 +69,8 @@ test('the digest carries install terraform and compose with --install compose', 
   await assert.rejects(issue({ ...base, install: 'x' }, { store: stub(undefined) }), /--install/);
   assert.equal(parseArgs(['--install', 'compose']).install, 'compose');
 });
+
+test('a missing --install tells a legacy Terraform operator to apply first (R3-F2)', async () => {
+  const { install, ...noInstall } = base;
+  await assert.rejects(issue(noInstall, { store: stub(undefined) }), /terraform apply first/);
+});

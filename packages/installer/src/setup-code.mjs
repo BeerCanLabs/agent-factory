@@ -47,6 +47,9 @@ export function mintSetupCode({ now = Date.now(), ttlHours = SETUP_CODE_TTL_HOUR
   return { code, sha256: setupCodeSha256(code), issuedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlHours * 3_600_000).toISOString(), issueId: uuid() };
 }
 
+/** A code minted by the installer: the digest records install 'installer', so the factory names `factory setup reissue`. */
+export const mintInstallerCode = (opts = {}) => ({ ...mintSetupCode(opts), install: 'installer' });
+
 /**
  * The SETUP_CODE_DIGEST secret value the control plane reads; no code material beyond its SHA-256. Its keys are
  * camelCase on purpose: this is the control plane's wire format (parseSetupDigest in
