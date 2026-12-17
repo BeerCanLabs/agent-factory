@@ -74,6 +74,7 @@ const JS = `
       // On the setup page itself, show the used state at once; elsewhere send the visitor to sign-in (at most once a minute).
       const last = location.pathname === '/setup' ? Infinity : Number(sessionStorage.getItem('setup-locked-redirect') || 0);
       if (last !== Infinity && Date.now() - last > 60000) { sessionStorage.setItem('setup-locked-redirect', String(Date.now())); location.replace('/'); return; }
+      if (st.body.reissueCommand) $('usedCmd').textContent = st.body.reissueCommand;
       show('code', false); show('provider', false); show('test', false); show('used', true);
       return;
     }
@@ -145,7 +146,7 @@ export function setupPageHtml(nonce: string): string {
 <p>Its code was already claimed and setup is not finished. Continue in the browser that started it, or replace it with a new code:</p>
 <p class="mono"><code>factory setup reissue --deployment &lt;id&gt;</code></p></section>
 <section id="used" class="hide"><h2>Already set up</h2>
-<p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code>factory setup reissue --deployment &lt;id&gt;</code>.</p></section>
+<p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code id="usedCmd">factory setup reissue --deployment &lt;id&gt;</code>.</p></section>
 <section id="provider" class="hide"><h2>Choose how people sign in</h2>
 <form id="providerForm" autocomplete="off"><label for="kind">Provider</label>
 <select id="kind"><option value="google">Google</option><option value="entra">Microsoft Entra ID</option><option value="cloudflare">Cloudflare Access</option><option value="oidc">Other OpenID Connect</option></select>

@@ -53,7 +53,7 @@ export function mintSetupCode({ now = Date.now(), ttlHours = SETUP_CODE_TTL_HOUR
  * packages/control-plane/src/setup-code.ts). The deployment record (recordSetupCode) is a separate document and keeps
  * the record schema's snake_case.
  */
-export const digestRecord = (minted) => JSON.stringify({ v: 1, sha256: minted.sha256, expiresAt: minted.expiresAt, issuedAt: minted.issuedAt, issueId: minted.issueId });
+export const digestRecord = (minted) => JSON.stringify({ v: 1, sha256: minted.sha256, expiresAt: minted.expiresAt, issuedAt: minted.issuedAt, issueId: minted.issueId, ...(minted.install ? { install: minted.install } : {}) });
 
 export const awsSecretName = (rec, name) => `factory/${rec.environment || 'prod'}/${name}`;
 export const gcpSecretId = (rec, name) => `factory-${rec.environment || 'prod'}-${name}`;

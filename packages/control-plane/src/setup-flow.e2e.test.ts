@@ -142,12 +142,12 @@ describe('first-run setup state machine (#940)', { concurrency: false }, () => {
     await setup.put({ phase: 'locked', lockedAt }, 'test');
     // Code issued before the lock: setup stays shut.
     let s = await start({ SETUP_CODE_DIGEST: digest({ issuedAt: iso(Date.parse(lockedAt) - 60_000) }) }, setup);
-    assert.deepEqual((await call(s.port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
+    assert.deepEqual((await call(s.port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false, reissueCommand: 'factory setup reissue --deployment <id>' });
     assert.equal((await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).status, 409);
     server!.close();
     // Issued after the lock: recovery is open, and the claim is a recovery session.
     s = await start({ SETUP_CODE_DIGEST: digest({ issueId: 'issue-0002-abcd' }) }, setup);
-    assert.deepEqual((await call(s.port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: true });
+    assert.deepEqual((await call(s.port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: true, reissueCommand: 'factory setup reissue --deployment <id>' });
     const r = await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
     assert.equal(r.status, 200);
     assert.equal(r.body.recovery, true);
@@ -159,7 +159,7 @@ describe('first-run setup state machine (#940)', { concurrency: false }, () => {
     const { state, port } = await start({});
     await state.idpConfig!.put({ providers: [{ id: 'google', clientId: 'c' }] }, 'test');
     await ensureAdmin({ principals: state.principals!, grants: state.grants! }, 'owner@example.com', 'test');
-    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false, reissueCommand: 'factory setup reissue --deployment <id>' });
   });
 
   it('the #865 bootstrap and a claim cannot both spend one environment token', async () => {
@@ -317,14 +317,14 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.deepEqual(state.idpConfig!.get().providers.map((p) => p.id), ['oidc']);
     assert.equal(state.idpConfig!.get().providers[0]!.clientSecretRef, 'IDP_OIDC_CLIENT_SECRET');
     assert.equal(activeHumanAdmins(state.grants!).length, 1);
-    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false, reissueCommand: 'factory setup reissue --deployment <id>' });
     assert.equal((await call(port, 'GET', '/api/v1/setup/session', { cookie })).status, 401, 'the setup session ends at the lock');
     assert.ok(state.ledger.query().some((e) => e.action === 'SETUP_LOCKED'));
 
     // Recovery: a code issued after the lock reopens setup; the new provider joins the existing one.
     secrets.set('SETUP_CODE_DIGEST', digest({ issueId: 'issue-0002-abcd', issuedAt: iso(Date.now() + 1000) }));
     invalidateSecret(state, 'SETUP_CODE_DIGEST');
-    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: true });
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: true, reissueCommand: 'factory setup reissue --deployment <id>' });
     const rc = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
     assert.equal(rc.status, 200);
     assert.equal(rc.body.recovery, true);
@@ -334,7 +334,7 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.equal(rec.headers.get('location'), 'https://console.test/');
     assert.equal(activeHumanAdmins(state.grants!).length, 2, 'recovery adds an admin; nobody is removed');
     assert.ok(state.ledger.query().some((e) => e.action === 'SETUP_RECOVERED'));
-    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false });
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false, reissueCommand: 'factory setup reissue --deployment <id>' });
   });
 
   /** #944: set up and lock with owner@example.com through OIDC; returns the owner's factory session cookie. */
@@ -391,7 +391,7 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.equal(done.pending, null);
     assert.equal((done.lastTest as Record<string, unknown>).outcome, 'ok');
     assert.ok(state.ledger.query().some((e) => e.action === 'IDP_TEST_PASSED:oidc'));
-    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false }, 'still locked; no admin was added');
+    assert.deepEqual((await call(port, 'GET', '/api/v1/setup/state')).body, { state: 'locked', recoveryOpen: false, reissueCommand: 'factory setup reissue --deployment <id>' }, 'still locked; no admin was added');
     assert.equal(activeHumanAdmins(state.grants!).length, 1);
 
     // The next change goes back to the first slot; cancelling leaves the live provider alone.
@@ -657,6 +657,22 @@ describe('setup: continue a claimed but unfinished setup (E3-S2)', { concurrency
     assert.equal(st.body.unfinished, undefined);
     assert.equal((await call(port, 'GET', '/api/v1/setup/session')).status, 401);
   });
+
+  for (const [install, want] of [[undefined, /factory setup reissue --deployment <id>/], ['installer', /factory setup reissue --deployment <id>/], ['terraform', /output -raw setup_code_command/], ['compose', /scripts\/issue-setup-code\.mjs --reissue/]] as const) {
+    it(`the already-used message names the ${install ?? 'default'} install's own command`, async () => {
+      const setup = await SetupStore.open();
+      const { port } = await start({ SETUP_CODE_DIGEST: digest(install ? { install } : {}) }, setup);
+      assert.equal((await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).status, 200);
+      const used = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+      assert.equal(used.status, 409);
+      assert.match(String(used.body.message), want);
+      assert.match(String((await call(port, 'GET', '/api/v1/setup/state')).body.reissueCommand), want);
+      await setup.put({ phase: 'locked', lockedAt: iso(Date.now()) }, 'test');
+      const locked = await call(port, 'GET', '/api/v1/setup/state');
+      assert.equal(locked.body.state, 'locked');
+      assert.match(String(locked.body.reissueCommand), want);
+    });
+  }
 
   it('a resumed setup never stores or returns the plain code', async () => {
     const setup = await SetupStore.open();

@@ -62,7 +62,7 @@ export async function issue(o, { store, fetchImpl, now = Date.now(), mint = mint
     if (s.readDigest()) throw new Error('a setup code already exists for this deployment. Run again with --reissue to replace it (the old code stops working at once).');
   }
   const minted = mint({ now, ttlHours });
-  s.write(minted);
+  s.write({ ...minted, install: 'terraform' });
   return { code: minted.code, expiresAt: minted.expiresAt, ttlHours };
 }
 

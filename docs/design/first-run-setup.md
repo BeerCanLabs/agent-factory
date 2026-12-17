@@ -174,6 +174,18 @@ Someone with cloud access can always get back in, without the factory's own sign
 
 With no installer there is no `factory setup` command. The AWS landing zone prints one: the `setup_code_command` output gives `node scripts/issue-setup-code.mjs --deployment factory-prod --environment prod --region us-east-1 --api-host api.example.com`. The script reuses the installer's code helpers (`packages/installer/src/setup-code.mjs`), writes the digest and the code, and prints the code once. If the factory reports the code claimed or setup locked, or a code already exists, it refuses and names `--reissue`; with `--reissue` it replaces the code, exactly like `factory setup reissue`. GCP and Azure outputs are out of scope here.
 
+#### Where the code lives, and when it expires (E3-S4)
+
+The digest record optionally carries `install` (`installer`, `terraform` or `compose`; absent means installer). The "already used", "expired" and "unfinished" messages, and `reissueCommand` on `GET /api/v1/setup/state`, name the command for that install: `factory setup reissue --deployment <id>` (installer), the `setup_code_command` output run with `--reissue` (Terraform-only AWS), or `node scripts/issue-setup-code.mjs --reissue` (compose). The setup page shows that command once setup is finished.
+
+| Install | Code (`SETUP_CODE`, owner credentials only) | Digest record (`SETUP_CODE_DIGEST`, read by the control plane) |
+|---|---|---|
+| AWS, installer or Terraform-only | Secrets Manager secret `SETUP_CODE` in the deployment's account (for example 123456789012) | Secrets Manager secret `SETUP_CODE_DIGEST` beside it |
+| GCP, installer | Secret Manager secret `SETUP_CODE` in the deployment's project | Secret Manager secret `SETUP_CODE_DIGEST` |
+| Compose | Printed once by `scripts/issue-setup-code.mjs`; the factory never stores it | The digest secret the compose control plane reads |
+
+Every code expires 24 hours after it is issued by default (`identity.setup_code_ttl_hours`, 1 to 168), works once, and is replaced by a reissue.
+
 ## Installed heads, not hardcoded links
 
 The console header shows a head (Garrison, Overworld, later Web Chat or Connect) only when that head is installed on

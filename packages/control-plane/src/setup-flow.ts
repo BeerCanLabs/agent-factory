@@ -10,7 +10,7 @@ import { ensureAdmin } from './recover.js';
 import { activeHumanAdmins } from './recover.js';
 import { finishIdpChangeTest, IDP_ADMIN_VIEW } from './idp-admin.js';
 import type { SignInCause, SignInFailure } from './sign-in-causes.js';
-import { loadSetupDigest, resumeStep, setupProgress, SETUP_REISSUE_COMMAND, setupCodeConsumed, setupCodeConsumedAction, setupCodeMatches, type SetupDigest } from './setup-code.js';
+import { loadSetupDigest, resumeStep, setupProgress, reissueCommandFor, setupCodeConsumed, setupCodeConsumedAction, setupCodeMatches, type SetupDigest } from './setup-code.js';
 
 /**
  * First-run setup state machine (#940, docs/design/first-run-setup.md).
@@ -384,14 +384,15 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
     const store = await setupStore(state);
     const doc = store.get();
     const phase = setupPhase(state, doc);
-    const digest = phase === 'locked' ? await loadSetupDigest(state) : undefined;
-    res.setHeader('cache-control', 'no-store');
     const unfinished = setupProgress(phase) === 'unfinished';
+    const digest = phase === 'locked' || unfinished ? await loadSetupDigest(state) : undefined;
+    res.setHeader('cache-control', 'no-store');
     // A claimed, unfinished setup is not resumable from here: the page offers a new code unless the caller's cookie is a live session.
     json(res, 200, {
       state: phase,
       recoveryOpen: phase === 'locked' ? recoveryOpen(state, doc, digest, now()) : false,
-      ...(unfinished ? { unfinished: true, resumable: Boolean(liveSession(req, doc, now())), reissueCommand: SETUP_REISSUE_COMMAND } : {}),
+      ...(phase === 'locked' || unfinished ? { reissueCommand: reissueCommandFor(digest?.install) } : {}),
+      ...(unfinished ? { unfinished: true, resumable: Boolean(liveSession(req, doc, now())) } : {}),
     });
     return true;
   }
@@ -430,12 +431,12 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
     }
     // The caller holds the code, so the specific reason is safe to give.
     if (t >= Date.parse(digest.expiresAt)) {
-      json(res, 410, { error: 'setup_code_expired', message: 'This code expired. Issue a new one: factory setup reissue --deployment <id>' });
+      json(res, 410, { error: 'setup_code_expired', message: `This code expired. Issue a new one: ${reissueCommandFor(digest.install)}` });
       return true;
     }
     if (setupCodeConsumed(state, digest)) {
       const unfinished = setupProgress(setupPhase(state, (await setupStore(state)).get())) === 'unfinished';
-      json(res, 409, { error: 'setup_code_used', message: unfinished ? `This code was already claimed by a setup that is not finished. Continue it in the browser that claimed it, or issue a new code: ${SETUP_REISSUE_COMMAND}` : `This code was already used. Issue a new one: ${SETUP_REISSUE_COMMAND}` });
+      json(res, 409, { error: 'setup_code_used', message: unfinished ? `This code was already claimed by a setup that is not finished. Continue it in the browser that claimed it, or issue a new code: ${reissueCommandFor(digest.install)}` : `This code was already used. Issue a new one: ${reissueCommandFor(digest.install)}` });
       return true;
     }
     const store = await setupStore(state);
