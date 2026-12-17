@@ -21,7 +21,7 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 ## Step 3: Add the Agent Builder
 
 - Do: an admin admits the Agent Builder, so people have somewhere to be handed when they want a new agent.
-- Where: the console setup guide, or the Agent Builder admit action in `docs/CREATING_AGENTS.md`.
+- Where: the console setup guide, the Agent Builder admit button, which calls `POST /api/v1/agent-builder/admit`.
 - Done when: the Agent Builder shows in the agent list and is not retired.
 
 ## Step 4: Set up channels
