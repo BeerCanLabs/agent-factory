@@ -1,21 +1,19 @@
 /**
  * ORDER (#1256): which channels (Slack, Discord and so on) an admin has set up to engage agents through. A new factory has
- * none. The channel setup surface (a separate story) fills `state.channels`; until it does this falls back to the providers that
+ * none. The channel API (CH-API) fills `state.channels`; where it is empty this falls back to the providers that
  * already have a person linked, and reads as none on a factory with neither. Linking a person's channel id is meaningless until this list is not empty.
  */
 import type { FactoryState } from './app.js';
 
-export type ChannelRegistry = { list(): string[] };
-
 export function configuredChannels(state: Pick<FactoryState, 'channels'> & Partial<Pick<FactoryState, 'identityLinks'>>): string[] {
   let listed: string[] = [];
   try {
-    listed = [...(state.channels?.list() ?? [])];
+    listed = [...new Set((state.channels?.list() ?? []).map((c) => c.kind))].sort();
   } catch {
     listed = [];
   }
   if (listed.length > 0) return listed;
-  // Until the channel setup story lands nothing fills the registry. A factory that already has people linked on a
+  // A factory that already has people linked on a
   // provider plainly runs that channel, so those providers stand in for the registry.
   try {
     const seen = new Set<string>();

@@ -148,6 +148,7 @@ import { handleSchedules, requesterOfRun, requestersEqual } from './schedules.js
 import { handleMyTour, type TourSeenStore } from './first-sign-in.js';
 import { handleSignInContext } from './sign-in-context.js';
 import { handleIdentityLinks, handleMyIdentities, type IdentityLinkStore } from './identity-links.js';
+import { handleChannels, type ChannelStore } from './channels.js';
 import { handleGroupRoutes } from './group-routes.js';
 import { handleKeysRoutes } from './keys-routes.js';
 import { handleSpeakAsRoutes } from './speak-as-routes.js';
@@ -378,6 +379,12 @@ export type FactoryState = {
   singleFlightReleaseMs?: number;
   /** Discord API origin for bot setup (E5.2). Defaults to discord.com; tests point it at a fake. */
   discordApiBase?: string;
+  /** CH-API: Slack API origin for a channel test. Defaults to slack.com; tests point it at a fake. */
+  slackApiBase?: string;
+  /** CH-API: the channels an admin has set up. Empty until one is added. */
+  channels?: ChannelStore;
+  /** CH-API: how long a channel connectivity test waits for the chat host (tests shorten it). */
+  channelTestTimeoutMs?: number;
   /** #783: surfaces that can DM a person, by capability. */
   dmSurfaces?: import('./dm-surfaces.js').DmSurfaceRegistry;
   /** #778 plugs the person's preferred DM surface in here; unset means the first reachable surface. */
@@ -385,8 +392,6 @@ export type FactoryState = {
   schedules?: ScheduleStore;
   /** GAP-088: which person a Discord user is, set by an admin. Absent: nobody is linked. */
   identityLinks?: IdentityLinkStore;
-  /** ORDER (#1256): the channels an admin has set up. Absent or empty means none. */
-  channels?: import('./channel-state.js').ChannelRegistry;
   /** X1204: who has seen the first-sign-in tour. Created on first use when absent. */
   tourSeen?: TourSeenStore;
   /** GAP-260: the fleet's go/stop state; in memory (reads paused until set) when absent. */
@@ -4243,6 +4248,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleRunDm(state, req, res, path)) return;
   if (await handlePrivacyRoutes(state, req, res, path)) return;
   if (path.startsWith('/api/v1/schedules') && (await handleSchedules(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/channels') && (await handleChannels(state, req, res, path))) return;
   if (path.startsWith('/api/v1/identity-links') && (await handleIdentityLinks(state, req, res, path))) return;
   if (path === '/api/v1/me/tour' && (await handleMyTour(state, req, res, path))) return;
   if (path === '/api/v1/me/sign-in-context' && (await handleSignInContext(state, req, res, path))) return;

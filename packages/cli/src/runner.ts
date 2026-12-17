@@ -1,6 +1,6 @@
 /** Running one of the person's commands end to end (§6.17 CL11): parse, check the roles, confirm a change, call, show. */
 import type { FactoryClient } from './client.js';
-import { findCommand, parseFlags, splitCommand, tokenize, UsageError, type CommandSpec } from './commands.js';
+import { findCommand, parseFlags, resolveSubcommand, splitCommand, tokenize, UsageError, type CommandSpec } from './commands.js';
 import { oneLine, type Io } from './conversation.js';
 import { executeTool } from './exec.js';
 import { render } from './render.js';
@@ -27,7 +27,7 @@ export async function runCommand(o: {
   pollIntervalMs?: number;
   pollTimeoutMs?: number;
 }): Promise<CommandOutcome> {
-  const { name, rest } = splitCommand(o.argv ?? tokenize((o.line ?? '').trim().replace(/^\//, '')));
+  const { name, rest } = splitCommand(resolveSubcommand(o.argv ?? tokenize((o.line ?? '').trim().replace(/^\//, ''))));
   const cmd: CommandSpec | undefined = name ? findCommand(name) : undefined;
   if (!cmd) return { ok: false, output: `Unknown command "${oneLine(name ?? '')}". /help lists them.` };
   let args: Record<string, unknown>;

@@ -180,3 +180,31 @@ describe('§6.17 CL11 running a command', () => {
     assert.deepEqual(f.seen.find((s) => s.method === 'POST')?.body, { decision: 'approve', notes: '--yes is not a flag here' });
   });
 });
+
+describe('CH-API factory channels list|add|remove|test', () => {
+  it('lists, adds with a credential name, tests and removes, as an admin', async () => {
+    const { f, run } = setup();
+    route(f, 'GET /api/v1/channels', { channels: [] });
+    const list = await run('channels list', ['admin']);
+    assert.equal(list.ok, true, list.output);
+    route(f, 'POST /api/v1/channels', { id: 'slack-ops', kind: 'slack' }, 201);
+    const added = await run('channels add slack "Ops" SLACK_BOT_TOKEN', ['admin'], { yes: true });
+    assert.equal(added.ok, true, added.output);
+    const post = f.seen.find((r) => r.method === 'POST' && r.path === '/api/v1/channels');
+    assert.deepEqual(post!.body, { kind: 'slack', displayName: 'Ops', credentialRef: 'SLACK_BOT_TOKEN' });
+    route(f, 'POST /api/v1/channels/slack-ops/test', { id: 'slack-ops', ok: true });
+    assert.equal((await run('channels test slack-ops', ['admin'], { yes: true })).ok, true);
+    route(f, 'DELETE /api/v1/channels/slack-ops', { ok: true });
+    assert.equal((await run('channels remove slack-ops', ['admin'], { yes: true })).ok, true);
+  });
+
+  it('refuses a secret-shaped credential, a bad kind, and a non-admin makes no request', async () => {
+    const { f, run } = setup();
+    assert.equal((await run('channels add slack "Ops" xoxb-123-456', ['admin'], { yes: true })).ok, false);
+    assert.equal((await run('channels add teams "Ops" SLACK_BOT_TOKEN', ['admin'], { yes: true })).ok, false);
+    const n = f.seen.length;
+    const out = await run('channels add slack "Ops" SLACK_BOT_TOKEN', ['viewer'], { yes: true });
+    assert.equal(out.ok, false);
+    assert.equal(f.seen.length, n);
+  });
+});

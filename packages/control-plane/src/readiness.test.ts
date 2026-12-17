@@ -36,7 +36,7 @@ describe('evaluateReadiness', () => {
   it('ORDER AC4: channels configured and identity linked report the real state', () => {
     assert.equal(rowOf(st(), 'channels_configured').status, 'red');
     assert.equal(rowOf(st(), 'identity_linked').status, 'red');
-    assert.equal(rowOf(st({ channels: { list: () => ['slack'] } }), 'channels_configured').status, 'green');
+    assert.equal(rowOf(st({ channels: { list: () => [{ kind: 'slack' }] } }), 'channels_configured').status, 'green');
     const link = (provider: string, actor: string, built_in?: boolean) => ({ provider, id: 'U1', actor, built_in });
     const onlyBuiltIn = st({ identityLinks: { list: () => [link('webui', 'user:ada', true)] } });
     assert.equal(rowOf(onlyBuiltIn, 'identity_linked').status, 'red', 'the console chat link made at sign-in is not a linked channel id');
@@ -90,6 +90,6 @@ describe('configuredChannels fallback (ORDER, #1256)', () => {
   });
   it('a registered channel list wins over the fallback', async () => {
     const { configuredChannels } = await import('./channel-state.js');
-    assert.deepEqual(configuredChannels({ channels: { list: () => ['slack'] }, identityLinks: { list: () => [{ provider: 'discord', id: '1', actor: 'oidc:a' }] } } as never), ['slack']);
+    assert.deepEqual(configuredChannels({ channels: { list: () => [{ kind: 'slack' }] }, identityLinks: { list: () => [{ provider: 'discord', id: '1', actor: 'oidc:a' }] } } as never), ['slack']);
   });
 });
