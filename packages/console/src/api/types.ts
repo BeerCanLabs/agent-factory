@@ -500,6 +500,21 @@ export interface SystemDefinition {
   hash: string;
 }
 
+export interface SystemTemplateView {
+  id: string;
+  name: string;
+  description?: string;
+  upstream: string;
+  credentials: { name: string; header: string; format?: string }[];
+  baseUrlVariable?: string;
+}
+
+/** E4-S4: `value` is the template's one credential. Write-only: sent once, never returned. */
+export interface SystemFromTemplateRequest {
+  template: string;
+  value: string;
+}
+
 export interface SystemSummary {
   id: string;
   name: string;

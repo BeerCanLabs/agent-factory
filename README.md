@@ -124,6 +124,7 @@ The architecture is opinionated and accepts certain limits by design:
 - **[Skills Guide](docs/SKILLS.md)** — Guide to authoring, testing, packaging, and publishing stdlib Python skills (`spec: 1`), declaring mandatory `smoke:` blocks, managing own-use vs. fleet publication, and configuring admin-managed fleet default skills (`GET/PUT /api/v1/skills/defaults`).
 - **[Agent Memory Models Guide](docs/architecture/agent-memory-models.md)** — Architectural specification for the 3 Agent Archetypes, the Storage Triad (Whiteboard vs. Notebook vs. Safe), FTS5 episodic state, and multi-user isolation.
 - **[Cartridge Developer Guide](docs/CARTRIDGE_DEVELOPER_GUIDE.md)** — Deep-dive implementation guide for Repository-Based Cartridges using the "New Hire" model, Factory Model API (`M1`), `AM3` notebook rotation, and E12 role-based route access.
+- **[First-run guide](docs/guides/first-run.md)** — The seven first-run steps in order, how to know each is done, where to do it, the approval rule, and which changes ask first.
 - **[Factory CLI](docs/CLI.md)** — Terminal client for the Factory Manager, agent inspection, runs, approvals, and subscription connections (factory-shared and personal BYOM).
 - **[MoneyMan to Chuck bank and card hand-off](docs/operations/moneyman-chuck-bank-card-handoff.md)** — Read-only export contract for Chuck Finley: in-scope accounts, Notion destination, and the request Dale sends to MoneyMan.
 - **[Lockout recovery](docs/runbooks/lockout-recovery.md)** — AWS console procedure when front-door sign-in is locked: tell a lockout from an outage, find the landing-zone resources, and restore an admin grant. Docs only.
@@ -135,6 +136,7 @@ The architecture is opinionated and accepts certain limits by design:
 docs/adopting/                    # Adoption guides for non-technical organizations + GAPS.md
 docs/CREATING_AGENTS.md           # Dual-mode hosting, activation smoke gate & migration runbook
 docs/SKILLS.md                    # Skills authoring, manifest, packaging & publishing guide
+docs/guides/first-run.md          # First-run path: seven steps, done-checks, risky changes
 docs/CLI.md                       # Factory CLI guide & subscription commands
 docs/operations/moneyman-chuck-bank-card-handoff.md # MoneyMan → Chuck read-only bank/card feed
 docs/runbooks/lockout-recovery.md  # Front-door lockout recovery through the AWS console

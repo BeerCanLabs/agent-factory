@@ -26,6 +26,7 @@ import { SystemsView } from '../views/SystemsView.js';
 import { IdentitiesView } from '../views/IdentitiesView.js';
 import { ExecutiveOfficeView } from '../views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from '../views/SubscriptionsView.js';
+import { ProfileView } from '../views/ProfileView.js';
 import { PeopleView } from '../views/PeopleView.js';
 import { KeysView } from '../views/KeysView.js';
 import { SignInProvidersView } from '../views/SignInProvidersView.js';
@@ -56,6 +57,7 @@ const consoleViews: Record<ScreenId, { component: string; marker: string; html: 
   triage: { component: 'TriageView', marker: 'Triage &amp; Unified Fault Center', html: renderToStaticMarkup(<TriageView />) },
   studio: { component: 'StudioView', marker: 'Cartridge Studio', html: renderToStaticMarkup(<StudioView onRefresh={noop} />) },
   people: { component: 'PeopleView', marker: 'People &amp; Access', html: renderToStaticMarkup(<PeopleView />) },
+  profile: { component: 'ProfileView', marker: 'Linked channels', html: renderToStaticMarkup(<ProfileView />) },
   keys: { component: 'KeysView', marker: 'Your API keys', html: renderToStaticMarkup(<KeysView />) },
   'sign-in': { component: 'SignInProvidersView', marker: 'Sign-in providers', html: renderToStaticMarkup(<SignInProvidersView />) },
   'legacy-credentials': { component: 'LegacyCredentialsView', marker: 'Who still uses old credentials', html: renderToStaticMarkup(<LegacyCredentialsView />) },

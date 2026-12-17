@@ -1,4 +1,4 @@
-import type { IdpProviderView } from '../api/client.js';
+import type { GroupMapping, IdpProviderView } from '../api/client.js';
 
 /** #944: what an admin can add from the console (Meta stays API-only, as in first-run setup). */
 export const PROVIDER_KINDS = ['google', 'entra', 'oidc', 'cloudflare'] as const;
@@ -57,4 +57,32 @@ export function withoutProvider(list: IdpProviderView[], id: IdpProviderView['id
 /** The redirect URI to register with the provider's OAuth client. */
 export function redirectUri(loginBase: string, kind: IdpProviderView['id']): string {
   return `${loginBase.replace(/\/+$/, '')}/api/v1/auth/${kind}/callback`;
+}
+
+export const MAPPING_ROLES: GroupMapping['role'][] = ['admin', 'operator', 'approver', 'viewer'];
+export const MAPPING_NOTE = 'A role applies at the person\'s next sign-in.';
+
+/** One provider's mappings with the group added (a repeat of the same group and role is not added twice). */
+export function withMapping(list: GroupMapping[], group: string, role: GroupMapping['role']): { ok: true; mappings: GroupMapping[] } | { ok: false; error: string } {
+  const g = group.trim();
+  if (!g) return { ok: false, error: 'Group name is required.' };
+  if (list.some((m) => m.group.toLowerCase() === g.toLowerCase() && m.role === role)) return { ok: true, mappings: list };
+  return { ok: true, mappings: [...list, { group: g, role }] };
+}
+
+export function withoutMapping(list: GroupMapping[], group: string, role: GroupMapping['role']): GroupMapping[] {
+  return list.filter((m) => !(m.group === group && m.role === role));
+}
+
+/** Save one provider's mappings through the route; the error text is what the screen shows (a 403 included). */
+export async function saveMappings(
+  put: (provider: string, mappings: GroupMapping[]) => Promise<{ mappings: GroupMapping[] }>,
+  provider: string,
+  mappings: GroupMapping[],
+): Promise<{ ok: true; mappings: GroupMapping[] } | { ok: false; error: string }> {
+  try {
+    return { ok: true, mappings: (await put(provider, mappings)).mappings };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
 }
