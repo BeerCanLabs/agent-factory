@@ -46,21 +46,21 @@ Give people only the access their chapter job needs. Factory roles live in `pack
 
 | Chapter job | What they do with agents | Factory role to start with |
 |---|---|---|
-| Chapter president | Owns the chapter's factory space, approves sensitive actions, offboards people | Admin (or operator plus approver, if an admin is still held by BeerCanLabs) |
-| Vice president | Covers for the president; may approve holds when the president is unavailable | Operator and approver |
+| Chapter president | Owns the chapter's factory space, approves sensitive actions, offboards people | Admin (or operator, named as approver on holds, if an admin is still held by BeerCanLabs) |
+| Vice president | Covers for the president; may approve holds when the president is unavailable | Operator, named as approver on holds |
 | Application manager | Uses the intake and family-follow-up agents | Operator for those agents only (or an agent-scoped member / accountable-lead once grants are set) |
 | Volunteer coordinator | Uses the build-day coordinator | Same, limited to that agent |
 | Inventory manager | Uses the inventory tracker | Same, limited to that agent |
 | Delivery manager or lead | Uses the route planner and delivery checklists | Same, limited to that agent |
-| Fundraising manager | Uses thank-you and social/newsletter agents | Same, plus approver for anything that will be posted or mailed |
-| Treasurer or finance lead | Uses the treasurer helper; never lets an agent move money on its own | Operator for that agent, plus approver; budget questions stay with the president |
+| Fundraising manager | Uses thank-you and social/newsletter agents | Same, named as approver on holds for anything that will be posted or mailed |
+| Treasurer or finance lead | Uses the treasurer helper; never lets an agent move money on its own | Operator for that agent, named as approver on its holds; budget questions stay with the president |
 | Ordinary build or delivery volunteer | Should not sign into the factory at all | No account |
 | National SHP staff | Not factory users unless national and BeerCanLabs agree in writing | No account by default |
 
 **Practical rules for a volunteer chapter.**
 
 - One or two admins only (president and a backup). The factory will not let you revoke the last human admin (`packages/bouncer/src/grants.ts`).
-- People who only need to say yes or no to a held message get the approver role, not admin.
+- People who only need to say yes or no to a held message are named as approvers on that hold (or own the agent); there is no fleet-wide approver role, and admin is not for this.
 - Do not hand every core team member a factory admin login "just in case."
 - Delivery and build volunteers receive a printed or texted assignment from a person. They do not browse family addresses inside an agent.
 - Talk to agents in the console (Workbench) today. Discord is the only other chat channel the factory can listen on. Email, SMS, Slack, Teams, and a website chat box are not built (`docs/APPROVAL_ADAPTERS.md`; gatekeeper ingress is Discord-only).

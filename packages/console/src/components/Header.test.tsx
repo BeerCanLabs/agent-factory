@@ -51,34 +51,14 @@ describe('Header head switcher (#688)', () => {
   });
 });
 
-describe('Header view-as switch (E5-S7)', () => {
-  const renderAs = (activeRole: 'viewer' | 'operator' | 'approver' | 'admin') =>
-    renderToStaticMarkup(
-      <AuthContext.Provider
-        value={{
-          user: { email: 'a@example.com', name: 'A', roles: ['admin'], provider: 'test' },
-          activeRole,
-          setActiveRole: () => {},
-          isLoading: false,
-          hasRole: () => true,
-          actAs: null,
-          setActAs: () => {},
-        }}
-      >
-        <Header onRefresh={() => {}} isRefreshing={false} />
-      </AuthContext.Provider>,
-    );
-
-  it('reads View as with the real role admin beside it', () => {
-    const html = renderAs('admin');
-    assert.match(html, /View as/);
-    assert.doesNotMatch(html, /Role:/);
-    assert.match(html, /data-testid="real-role"[^>]*>Real role: <span[^>]*>admin<\/span>/);
+describe('Header role line (X1203)', () => {
+  it('shows no role drop-down, only a read-only line', () => {
+    const html = render();
+    assert.doesNotMatch(html, /<select/);
+    assert.doesNotMatch(html, /Super Admin|Approver \(HITL\)/);
   });
 
-  it('keeps the real role admin when the view is switched to viewer', () => {
-    const html = renderAs('viewer');
-    assert.match(html, /<option value="viewer" selected/);
-    assert.match(html, /data-testid="real-role"[^>]*>Real role: <span[^>]*>admin<\/span>/);
+  it('shows no empty role chip before whoami loads or when signed out', () => {
+    assert.doesNotMatch(render(), /data-testid="decide-summary"/);
   });
 });

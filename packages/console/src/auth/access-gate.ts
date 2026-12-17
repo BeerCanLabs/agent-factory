@@ -7,6 +7,7 @@ export type Whoami = {
   actor?: string;
   principal?: string;
   roles?: string[];
+  githubLogin?: string;
   grants?: unknown[];
   onBehalfOf?: string;
   breakGlassAlert?: unknown;

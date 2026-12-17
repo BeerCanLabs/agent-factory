@@ -235,6 +235,12 @@ describe('identity links (TSK-107)', { concurrency: false }, () => {
     assert.equal(res.status, 403);
   });
 
+  it('X1203: refuses to give the removed approver role through an identity link', async () => {
+    const res = await call('/api/v1/identity-links/discord/559', 'PUT', ADMIN, { actor: 'token:user559', roles: ['viewer', 'approver'] });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.error, 'role_removed');
+  });
+
   it('rejects reserved Owner role in agentRoles with 400 invalid_agent_roles', async () => {
     const res = await call('/api/v1/identity-links/discord/555', 'PUT', ADMIN, {
       actor: 'token:user555',

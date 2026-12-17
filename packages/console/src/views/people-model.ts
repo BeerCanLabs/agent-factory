@@ -1,7 +1,7 @@
 // #436: People & Access grants, grouped per person by role and scope, with friendly names (no React here, so it is testable).
 import type { GrantView, PrincipalView } from '../api/client.js';
 
-export const FLEET_ROLES = ['viewer', 'operator', 'approver', 'admin', 'budget-owner'] as const;
+export const FLEET_ROLES = ['viewer', 'operator', 'admin', 'budget-owner'] as const;
 export const AGENT_ROLES = ['member', 'accountable-lead', 'content-owner', 'agent-member'] as const;
 
 export interface PersonAccess {
