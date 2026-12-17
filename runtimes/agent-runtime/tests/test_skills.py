@@ -282,6 +282,10 @@ class ChildSpeakerToolGuard(unittest.TestCase):
             out = json.loads(run_tool(Tool("agent-connect", name, "", {}, handler), '{"agent": "donna"}', ctx))
             self.assertEqual(out["error"], "child_restricted")
         self.assertEqual(called["n"], 0)
+        for name in ("wake_agent", "handoff_conversation", "handback_conversation"):
+            out = json.loads(run_tool(Tool("runtime", name, "", {}, handler), '{"agent": "donna"}', ctx))
+            self.assertEqual(out["error"], "child_restricted")
+        self.assertEqual(called["n"], 0)
         # Adults still reach the tool. A family caller is not restricted here.
         out = run_tool(
             Tool("agent-connect", "ask_agent", "", {}, handler),

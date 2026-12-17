@@ -45,7 +45,7 @@ const noop = () => {};
 const agent: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
 
 const consoleViews: Record<ScreenId, { component: string; marker: string; html: string }> = {
-  guide: { component: 'SetupGuide', marker: 'Set up a model', html: renderToStaticMarkup(<SetupGuide />) },
+  guide: { component: 'SetupGuide', marker: 'Add models', html: renderToStaticMarkup(<SetupGuide />) },
   readiness: { component: 'ReadinessView', marker: 'Loading setup status', html: renderToStaticMarkup(<ReadinessView />) },
   fleet: { component: 'FleetView', marker: 'Autonomous Agents', html: renderToStaticMarkup(<FleetView agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   workbench: { component: 'AgentWorkbench', marker: 'Ada', html: renderToStaticMarkup(<AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },

@@ -74,12 +74,12 @@ describe('CH-CONSOLE AC2: add, test, remove, and the guide step', () => {
     assert.equal(channelStepDone([]), false);
   });
   it('the guide draws the step with a link here, and marks it done', () => {
-    const state = modelStepState({ defaultModel: null, probe: null });
-    const open = renderToStaticMarkup(<GuideSteps state={state} channelStep={{ done: false, onOpen: () => {} }} />);
+    const passed = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T13:00:00.000Z') });
+    const links = { onOpenChannels: () => {} };
+    const open = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} builderLinks={links} done={{ channels: false }} />);
     assert.match(open, /Set up a channel/);
-    assert.match(open, /data-step="channels" data-done="false"/);
-    const done = renderToStaticMarkup(<GuideSteps state={state} channelStep={{ done: true, onOpen: () => {} }} />);
-    assert.match(done, /data-step="channels" data-done="true"/);
+    assert.doesNotMatch(open, /separate story/);
+    const done = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} builderLinks={links} done={{ channels: true }} />);
     assert.match(done, /Open Channels/);
   });
   it('the tour step for channels points at the Channels screen and is done by the same row', () => {

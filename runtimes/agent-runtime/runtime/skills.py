@@ -320,7 +320,7 @@ def _reported_error(out: str) -> str | None:
 
 
 # Ask/call another factory agent. A child speaker must not trigger these, even if the model names a different speaker.
-_AGENT_TO_AGENT_TOOLS = frozenset({"ask_agent", "call_agent", "wake_agent"})
+_AGENT_TO_AGENT_TOOLS = frozenset({"ask_agent", "call_agent", "wake_agent", "handoff_conversation", "handback_conversation"})
 
 
 def _child_speaker(context: dict) -> bool:
