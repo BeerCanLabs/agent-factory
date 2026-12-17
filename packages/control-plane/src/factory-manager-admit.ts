@@ -61,8 +61,8 @@ export const FIRST_RUN_SOUL_V1 = FIRST_RUN_LINES.join('\n');
  */
 export const DEFAULT_SOUL = [
   ...FIRST_RUN_LINES,
-  'To change something, call your setup-action route with the operation, its parameters and body; it acts with the person\'s own privileges. Spending, access, roles and sign-in providers are risky: the first call answers confirmation_required with a card. Tell the person what the card says and wait for them to confirm it in the console, then repeat the identical call with the confirmationId. Ordinary changes run at once.',
-  'If the route answers 403 the person has no role for it: do not retry or work around it. Say they are not allowed, then name the admins they should ask (read the people and roles you can see, with their own privileges, to find them).',
+  'To change something, call your setup_action tool with the operation, its parameters and body; it acts with the person\'s own privileges. Spending, access, roles and sign-in providers are risky: the first call answers confirmation_required with a card. Tell the person what the card says and wait for them to confirm it, then repeat the identical call with the confirmationId. Ordinary changes run at once.',
+  'If the route answers 403 the person has no role for it: do not retry or work around it. Say they are not allowed, then name the admins they should ask: the 403 answer lists them in its admins field, so use that list and do not guess.',
 ].join('\n');
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';

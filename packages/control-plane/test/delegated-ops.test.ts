@@ -332,12 +332,33 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     const run = await openRun(AGENT, { actor: 'token:nobody', caller: { actor: 'token:nobody', roles: [], provider: 'token' } });
     const out = await post(SETUP(run.runId), run.token, { op: 'set_spend_budgets', body: { totalMonthUsd: 5 } });
     assert.equal(out.status, 403, JSON.stringify(out.body));
-    assert.match(out.body.message, /name the admins/i);
+    assert.match(out.body.message, /admins are who to ask/i);
+    assert.ok(Array.isArray(out.body.admins), 'the refusal carries the admin names');
     assert.equal(out.body.confirmationId, undefined);
     assert.notEqual((await budgetsOf())?.budgets?.totalMonthUsd, 5);
     assert.equal(state.ledger.query({}).some((e: any) => e.action === 'DELEGATED_ACTION_PENDING' && e.onBehalfOf === 'token:nobody'), false);
     assert.equal(state.ledger.query({}).some((e: any) => e.action === 'SETUP_ACTION_RUN' && e.onBehalfOf === 'token:nobody'), false, 'nothing ran');
     assert.match(DEFAULT_SOUL, /name the admins they should ask/);
+  });
+
+  it('first-run: the refusal for a person with no role names the admins who can help', async () => {
+    grantSetup();
+    const prevGrants = state.grants;
+    const prevPrincipals = state.principals;
+    (state as any).grants = { setAgentKindLookup: () => undefined, healthy: true, list: () => [
+      { role: 'admin', subject: 'user:ada', scope: { kind: 'fleet' }, state: 'active' },
+      { role: 'viewer', subject: 'user:vic', scope: { kind: 'fleet' }, state: 'active' },
+    ] };
+    (state as any).principals = { get: (id: string) => (id === 'user:ada' ? { displayName: 'Ada Admin' } : undefined) };
+    try {
+      const run = await openRun(AGENT, { actor: 'token:nobody', caller: { actor: 'token:nobody', roles: [], provider: 'token' } });
+      const out = await post(SETUP(run.runId), run.token, { op: 'set_spend_budgets', body: { totalMonthUsd: 5 } });
+      assert.equal(out.status, 403, JSON.stringify(out.body));
+      assert.deepEqual(out.body.admins, ['Ada Admin']);
+    } finally {
+      (state as any).grants = prevGrants;
+      (state as any).principals = prevPrincipals;
+    }
   });
 
   it('first-run: secret values are redacted from the relayed response', async () => {
