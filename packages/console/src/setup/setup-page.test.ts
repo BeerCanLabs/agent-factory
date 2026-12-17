@@ -40,3 +40,23 @@ describe('setup page unfinished and used states (E3-S2)', () => {
     assert.match(html, /fillCmds\(st\.body\.reissueCommand\);\s*show\('code', false\)/);
   });
 });
+
+describe('E3-S6 setup page requirements and Entra consent', () => {
+  const html = setupPageHtml('nonce');
+  it('Entra form lists redirect URI, scopes and hosts to allow', () => {
+    assert.match(html, /id="redirect"/);
+    assert.match(html, /id="reqScopes"/);
+    assert.match(html, /Hosts to allow/);
+    assert.match(html, /"entra":\{"scopes":\["openid","email","profile"\],"hosts":\["login\.microsoftonline\.com","graph\.microsoft\.com"\]/);
+  });
+  it('a provider with no extra requirements states there are none', () => {
+    assert.match(html, /const NONE = "No extra requirements\."/);
+    assert.match(html, /"google":\{[^}]*"extra":\[\]/);
+    assert.match(html, /g\.extra\.length \? g\.extra\.join\(' '\) : NONE/);
+  });
+  it('consent_needed for Entra shows the permission and the request for the tenant admin', () => {
+    assert.match(html, /p\.id === 'entra' && s\.lastTest && s\.lastTest\.cause === 'consent_needed'/);
+    assert.match(html, /id="consent"[\s\S]*Ask your Entra tenant admin to grant/);
+    assert.match(html, /Microsoft Graph, delegated permissions: openid, email, profile/);
+  });
+});
