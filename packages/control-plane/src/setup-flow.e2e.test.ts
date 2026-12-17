@@ -584,3 +584,90 @@ describe('setup: test sign-in, then lock (#942)', { concurrency: false }, () => 
     assert.ok(!JSON.stringify(rows).includes('example.com'));
   });
 });
+
+describe('setup: continue a claimed but unfinished setup (E3-S2)', { concurrency: false }, () => {
+  let server: http.Server | undefined;
+  afterEach(() => server?.close());
+  async function start(secrets: Record<string, string>, setup?: SetupStore) {
+    const state = await makeState(secrets);
+    if (setup) (state as unknown as { setup: SetupStore }).setup = setup;
+    server = createFactoryServer(state);
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', r));
+    const a = server.address();
+    if (!a || typeof a === 'string') throw new Error('no port');
+    return { state, port: a.port };
+  }
+  const provider = { provider: { id: 'oidc', clientId: 'client-1', issuer: 'https://idp.example.com' }, adminEmail: 'admin@example.com' };
+
+  it('session A reloads and resumes at the step it left; the state names the next step', async () => {
+    const { port } = await start({ SETUP_CODE_DIGEST: digest() });
+    const a = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    const ck = cookieOf(a.cookie);
+    assert.equal((await call(port, 'GET', '/api/v1/setup/session', { cookie: ck })).body.step, 'provider');
+    assert.equal((await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie: ck, body: provider })).status, 200);
+    const again = await call(port, 'GET', '/api/v1/setup/session', { cookie: ck });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.state, 'verifying');
+    assert.equal(again.body.step, 'test');
+    assert.equal((again.body.pending as { adminEmail: string }).adminEmail, 'admin@example.com');
+    const st = await call(port, 'GET', '/api/v1/setup/state', { cookie: ck });
+    assert.equal(st.body.unfinished, true);
+    assert.equal(st.body.resumable, true);
+  });
+
+  it('session B is not given access and is told how to issue a new code', async () => {
+    const { port } = await start({ SETUP_CODE_DIGEST: digest() });
+    const a = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    const ck = cookieOf(a.cookie);
+    const st = await call(port, 'GET', '/api/v1/setup/state');
+    assert.equal(st.body.unfinished, true);
+    assert.equal(st.body.resumable, false);
+    assert.equal(st.body.reissueCommand, 'factory setup reissue --deployment <id>');
+    assert.equal((await call(port, 'GET', '/api/v1/setup/session')).status, 401);
+    assert.equal((await call(port, 'GET', '/api/v1/setup/session', { cookie: 'factory_setup=' + 'B'.repeat(43) })).status, 401);
+    assert.equal((await call(port, 'PUT', '/api/v1/setup/session/provider', { body: provider })).status, 401);
+    const again = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    assert.equal(again.status, 409);
+    assert.match(String(again.body.message), /not finished[\s\S]*factory setup reissue --deployment <id>/);
+    // Session A is unaffected by the refusal.
+    assert.equal((await call(port, 'GET', '/api/v1/setup/session', { cookie: ck })).status, 200);
+  });
+
+  it('a new code replaces the claim: the new code claims, the old session ends', async () => {
+    const setup = await SetupStore.open();
+    let s = await start({ SETUP_CODE_DIGEST: digest() }, setup);
+    const a = await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    const ckA = cookieOf(a.cookie);
+    assert.equal((await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } })).status, 409);
+    server!.close();
+    s = await start({ SETUP_CODE_DIGEST: digest({ issueId: 'issue-0002-abcd', issuedAt: iso(Date.now() + 1000) }) }, setup);
+    const b = await call(s.port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    assert.equal(b.status, 200);
+    const ckB = cookieOf(b.cookie);
+    assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckB })).status, 200);
+    assert.equal((await call(s.port, 'GET', '/api/v1/setup/session', { cookie: ckA })).status, 401);
+  });
+
+  it('a finished setup shows used and never resumes', async () => {
+    const setup = await SetupStore.open();
+    await setup.put({ phase: 'locked', lockedAt: iso(Date.now()) }, 'test');
+    const { port } = await start({ SETUP_CODE_DIGEST: digest() }, setup);
+    const st = await call(port, 'GET', '/api/v1/setup/state');
+    assert.equal(st.body.state, 'locked');
+    assert.equal(st.body.unfinished, undefined);
+    assert.equal((await call(port, 'GET', '/api/v1/setup/session')).status, 401);
+  });
+
+  it('a resumed setup never stores or returns the plain code', async () => {
+    const setup = await SetupStore.open();
+    const { state, port } = await start({ SETUP_CODE_DIGEST: digest() }, setup);
+    const a = await call(port, 'POST', '/api/v1/setup/claim', { body: { code: CODE } });
+    const ck = cookieOf(a.cookie);
+    await call(port, 'PUT', '/api/v1/setup/session/provider', { cookie: ck, body: provider });
+    const r = await call(port, 'GET', '/api/v1/setup/session', { cookie: ck });
+    const st = await call(port, 'GET', '/api/v1/setup/state', { cookie: ck });
+    const all = JSON.stringify([r.body, st.body, setup.get(), state.ledger.query()]);
+    assert.ok(!all.includes(NORMAL));
+    assert.ok(!all.includes(CODE));
+  });
+});
