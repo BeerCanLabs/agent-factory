@@ -18,6 +18,8 @@ import type {
   SkillVersion,
   SystemDefinition,
   SystemSummary,
+  SystemTemplateView,
+  SystemFromTemplateRequest,
   TriageIncident,
   StoredModel,
   StagedModel,
@@ -746,6 +748,16 @@ export const factoryApi = {
   /** TSK-067, K5.3: write-only. The value goes to the Keymaster and is never returned. */
   async setProviderClient(id: string, body: { client_id: string; client_secret: string } | { value: string }): Promise<{ status: string }> {
     return request(`/keymaster/providers/${encodeURIComponent(id)}/client`, { method: 'POST', body: JSON.stringify(body) });
+  },
+
+  async listSystemTemplates(): Promise<SystemTemplateView[]> {
+    const res = await request<{ templates: SystemTemplateView[] }>('/system-templates');
+    return res.templates ?? [];
+  },
+
+  /** E4-S4: the credential is write-only; the response carries its name and status, never its value. */
+  async addSystemFromTemplate(body: SystemFromTemplateRequest): Promise<{ system: SystemDefinition; credential: { name: string; status: string } }> {
+    return request('/systems/from-template', { method: 'POST', body: JSON.stringify(body) });
   },
 
   async proposeSystem(payload: unknown): Promise<{ system: SystemDefinition }> {

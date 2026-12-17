@@ -18,6 +18,19 @@ import { factoryApi } from '../api/client.js';
 import type { SystemSummary, SystemDefinition, SystemStatus } from '../api/types.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { Dialog } from '../components/Dialog.js';
+import type { SystemTemplateView } from '../api/types.js';
+import {
+  ADD_FROM_TEMPLATE_LABEL,
+  CREDENTIAL_NOT_SHOWN_TEXT,
+  SYSTEMS_EMPTY_TEXT,
+  addErrorText,
+  afterSave,
+  canSaveAdd,
+  emptyAddForm,
+  offeredTemplates,
+  toAddRequest,
+  type AddFromTemplateForm,
+} from './systems-model.js';
 
 const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; icon: React.ReactNode }> = {
   approved: {
@@ -37,6 +50,82 @@ const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; ico
   },
 };
 
+/** E4-S5: pick a template, enter its one credential. The credential field is write-only and cleared after save. */
+export const AddFromTemplateDialog: React.FC<{
+  templates: SystemTemplateView[];
+  onSave: (req: ReturnType<typeof toAddRequest>) => Promise<void>;
+  onClose: () => void;
+}> = ({ templates, onSave, onClose }) => {
+  const offered = offeredTemplates(templates);
+  const [form, setForm] = useState<AddFromTemplateForm>(emptyAddForm(offered[0]?.id ?? ''));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const chosen = offered.find((t) => t.id === form.template);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSaveAdd(form, busy)) return;
+    const sent = form.value;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave(toAddRequest(form));
+      setForm(afterSave(form));
+      onClose();
+    } catch (err: any) {
+      setError(addErrorText(err?.message ?? '', sent));
+      setForm((f) => ({ ...f, value: '' }));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title={ADD_FROM_TEMPLATE_LABEL}
+      onClose={onClose}
+      busy={busy}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={busy} className="px-4 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg">Cancel</button>
+          <button type="submit" form="add-from-template-form" disabled={!canSaveAdd(form, busy)} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium disabled:opacity-50">
+            {busy ? 'Saving...' : 'Save'}
+          </button>
+        </>
+      }
+    >
+      <form id="add-from-template-form" onSubmit={save} className="space-y-4">
+        {error && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{error}</div>}
+        <div>
+          <label htmlFor="template-pick" className="block text-xs font-medium mb-1">Template</label>
+          <select id="template-pick" value={form.template} onChange={(e) => setForm(emptyAddForm(e.target.value))} className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-sm">
+            {offered.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          {chosen?.description && <p className="text-xs text-slate-500 mt-1">{chosen.description}</p>}
+        </div>
+        <div>
+          <label htmlFor="template-credential" className="block text-xs font-medium mb-1">Credential</label>
+          <input
+            id="template-credential"
+            type="password"
+            autoComplete="off"
+            value={form.value}
+            onChange={(e) => setForm((f) => ({ ...f, value: e.target.value }))}
+            className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-sm font-mono"
+          />
+          <p className="text-xs text-slate-500 mt-1">{CREDENTIAL_NOT_SHOWN_TEXT}</p>
+        </div>
+      </form>
+    </Dialog>
+  );
+};
+
+/** The Systems body for a list: the empty state offers Add from template. */
+export const SystemsEmptyState: React.FC<{ onAdd: () => void }> = ({ onAdd }) => (
+  <div className="py-8 text-center text-slate-500">
+    <p>{SYSTEMS_EMPTY_TEXT}</p>
+    <button onClick={onAdd} className="mt-3 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg text-sm">{ADD_FROM_TEMPLATE_LABEL}</button>
+  </div>
+);
+
 export const SystemsView: React.FC = () => {
   const { hasRole } = useAuth();
   const isAdmin = hasRole('admin');
@@ -47,6 +136,8 @@ export const SystemsView: React.FC = () => {
   const [isProposeOpen, setIsProposeOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [templates, setTemplates] = useState<SystemTemplateView[]>([]);
+  const [isAddOpen, setIsAddOpen] = useState(false);
 
   // Proposal form state
   const [formId, setFormId] = useState('');
@@ -82,6 +173,7 @@ export const SystemsView: React.FC = () => {
       setLoading(true);
       const list = await factoryApi.listSystems();
       setSystems(list);
+      setTemplates(await factoryApi.listSystemTemplates().catch(() => []));
     } catch (err) {
       console.error('Failed to load systems:', err);
     } finally {
@@ -284,8 +376,14 @@ export const SystemsView: React.FC = () => {
   };
 
 
+  const addFromTemplate = async (req: Parameters<typeof factoryApi.addSystemFromTemplate>[0]) => {
+    await factoryApi.addSystemFromTemplate(req);
+    await loadData();
+  };
+
   return (
     <div className="space-y-6">
+      {isAddOpen && <AddFromTemplateDialog templates={templates} onSave={addFromTemplate} onClose={() => setIsAddOpen(false)} />}
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -305,6 +403,15 @@ export const SystemsView: React.FC = () => {
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
+          {isAdmin && (
+            <button
+              onClick={() => setIsAddOpen(true)}
+              className="px-4 py-2 border border-indigo-600 text-indigo-700 dark:text-indigo-300 font-medium rounded-lg flex items-center gap-2 transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+              {ADD_FROM_TEMPLATE_LABEL}
+            </button>
+          )}
           <button
             onClick={() => openProposeModal()}
             className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium rounded-lg shadow-sm flex items-center gap-2 transition-colors"
@@ -334,8 +441,8 @@ export const SystemsView: React.FC = () => {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
               {systems.length === 0 && !loading && (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-500">
-                    No external systems registered yet.
+                  <td colSpan={8}>
+                    {isAdmin ? <SystemsEmptyState onAdd={() => setIsAddOpen(true)} /> : <div className="py-8 text-center text-slate-500">{SYSTEMS_EMPTY_TEXT}</div>}
                   </td>
                 </tr>
               )}
