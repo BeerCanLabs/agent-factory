@@ -15,6 +15,7 @@ COPY packages/console/server.ts ./packages/console/server.ts
 COPY packages/console/src/lens/return-to.ts ./packages/console/src/lens/return-to.ts
 COPY packages/console/src/bff.ts ./packages/console/src/bff.ts
 COPY packages/console/src/setup/setup-page.ts ./packages/console/src/setup/setup-page.ts
+COPY packages/console/src/setup/provider-guide.ts ./packages/console/src/setup/provider-guide.ts
 
 WORKDIR /app/packages/console
 ENV PORT=3000
