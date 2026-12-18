@@ -19,7 +19,7 @@ import {
 import { createFactoryServer, createProbeServer, FactoryState, privateHealthProbeConfigured, relinkVendorModels } from './app.js';
 import { sdkAwsCli } from './aws/sdk-cli.js';
 import { sdkS3Reader } from './aws/s3-reader.js';
-import { DeliveryLog } from './github-webhooks.js';
+import { CheckStateLog, DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
@@ -319,6 +319,7 @@ const state: FactoryState = {
   approvals: new ApprovalStore(join(DATA_DIR, 'approvals')),
   fleetState: new FleetStateStore(join(DATA_DIR, 'fleet-state.json')),
   webhookDeliveries: new DeliveryLog(join(DATA_DIR, 'webhook-deliveries')),
+  checkStates: new CheckStateLog(join(DATA_DIR, 'check-states')),
   helperWakes: new HelperWakeLog(join(DATA_DIR, 'helper-wakes.json')),
   consoleDms: new ConsoleDmStore(join(DATA_DIR, 'console-dms.json')),
   privacySettings: new PrivacySettingsStore(join(DATA_DIR, 'privacy-settings.json')),

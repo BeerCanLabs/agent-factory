@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { checkCompletedKey, conductorEventFor, DeliveryLog, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
+import { CheckStateLog, checkCompletedKey, checkStateOf, conductorEventFor, DeliveryLog, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
@@ -57,6 +57,66 @@ describe('conductorEventFor maps GitHub events to sdlc-on-event events', () => {
     assert.ok('ignored' in map('check_run', { action: 'completed', repository: repo, check_run: { head_sha: SHA } }), 'one wake per CI result (the suite), not per job');
     assert.ok('ignored' in map('ping', { zen: 'x' }));
     assert.ok('ignored' in map('issue_comment', { action: 'created', repository: repo, issue: { number: 7 }, comment: { id: 5, body: 'just chatting' } }));
+  });
+});
+
+describe('check-completed state (#1278)', () => {
+  const suite = (id: number, over: Record<string, unknown> = {}) => ({
+    action: 'completed',
+    repository: repo,
+    check_suite: { head_sha: SHA, id, conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' }, ...over },
+  });
+  it('repeated sync suites share a state; a new conclusion, run count, named check or status context does not', () => {
+    const sync = checkStateOf('check_suite', suite(1));
+    assert.equal(sync, 'suite:github-actions:success:n1');
+    assert.equal(checkStateOf('check_suite', suite(179)), sync, 'a new suite id on an unchanged commit is the same state');
+    assert.equal(checkStateOf('check_suite', suite(2, { conclusion: 'failure' })), 'suite:github-actions:failure:n1');
+    assert.equal(checkStateOf('check_suite', suite(3, { latest_check_runs_count: 2 })), 'suite:github-actions:success:n2', 'more checks finished');
+    const named = (name: string, conclusion = 'success') => suite(4, { check_runs: [{ name, conclusion }] });
+    assert.equal(checkStateOf('check_suite', named('sync')), 'suite:github-actions:success:sync=success');
+    assert.notEqual(checkStateOf('check_suite', named('test')), checkStateOf('check_suite', named('sync')));
+    assert.equal(checkStateOf('status', { state: 'success', sha: SHA, context: 'ci/test', repository: repo }), 'status:ci/test:success');
+    assert.equal(checkStateOf('status', { state: 'pending', sha: SHA, repository: repo }), undefined);
+    assert.equal(checkStateOf('issues', { action: 'opened' }), undefined);
+  });
+  it('a queued run absorbs the same state, and a legacy queued run still absorbs the commit', () => {
+    const sha = 'd'.repeat(40);
+    const input = (state?: string) => ({ event: { type: 'check-completed', repo: 'Acme/Widget', sha }, ...(state ? { checkState: state } : {}) });
+    const queued = (state?: string) => [{ runId: 'r1', state: 'QUEUED', input: input(state) }];
+    const same = 'suite:github-actions:success:n1';
+    assert.equal(queuedCheckCompletedRun(queued(same), input(same)), 'r1');
+    assert.equal(queuedCheckCompletedRun(queued(same), input('suite:github-actions:failure:n1')), undefined);
+    assert.equal(queuedCheckCompletedRun(queued(), input('suite:github-actions:failure:n1')), 'r1', 'no recorded state: the #917 queued run reads the checks when it starts');
+    assert.equal(queuedCheckCompletedRun([{ runId: 'r1', state: 'WORKING', input: input(same) }], input(same)), undefined, 'a running run is remembered by the state log, not the queue');
+  });
+  it('fleet config drops a repo it does not list, and says nothing when there is no config', () => {
+    const fleet = { SDLC_FLEET_CONFIG: JSON.stringify({ repos: { 'BeerCanLabs/agent-factory': { branch: 'main' } } }) };
+    assert.equal(fleetConfigAllowsRepo(fleet, 'BeerCanLabs/agent-factory'), true);
+    assert.equal(fleetConfigAllowsRepo(fleet, 'beercanlabs/agent-factory'), true);
+    assert.equal(fleetConfigAllowsRepo(fleet, 'BeerCanLabs/submind-aws'), false);
+    assert.equal(fleetConfigAllowsRepo(undefined, 'BeerCanLabs/submind-aws'), undefined);
+    assert.equal(fleetConfigAllowsRepo({ SDLC_FLEET_CONFIG: 'not json' }, 'BeerCanLabs/submind-aws'), undefined);
+    assert.equal(fleetConfigAllowsRepo({ SDLC_FLEET_CONFIG: JSON.stringify({ repos: {} }) }, 'BeerCanLabs/agent-factory'), false);
+  });
+});
+
+describe('CheckStateLog survives a restart and releases a failed claim', () => {
+  const key = `${'acme/widget'}@${'e'.repeat(40)}|suite:github-actions:success:n1`;
+  it('claims once, remembers the run, and forgets a released claim', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'check-states-'));
+    try {
+      const a = new CheckStateLog(dir);
+      assert.equal(a.claim('flow', key), undefined);
+      a.done('flow', key, 'run-1');
+      assert.equal(new CheckStateLog(dir).claim('flow', key)?.runId, 'run-1');
+      const fresh = `${'acme/widget'}@${'f'.repeat(40)}|suite:github-actions:success:n1`;
+      assert.equal(a.claim('flow', fresh), undefined);
+      a.release('flow', fresh);
+      assert.equal(new CheckStateLog(dir).claim('flow', fresh), undefined);
+      assert.equal(a.claim('other', key), undefined, 'per agent');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -233,34 +293,87 @@ describe('/hooks/:agentId with GitHub App deliveries (GAP-258)', { concurrency: 
     assert.equal(other.status, 202);
   });
 
-  it('check-completed coalescing: a duplicate of a queued check-completed for the same repo+sha starts no run', async () => {
+  it('check-completed wakes once per repo+sha+state: a repeat while queued, running, or finished starts no run', async () => {
     const shaA = 'b'.repeat(40);
     const shaB = 'c'.repeat(40);
     const before = runsOf('beercanlabs-conductor').length;
-    const suite = (sha: string, n: number) => ({ action: 'completed', repository: repo, check_suite: { head_sha: sha, id: n } });
+    const suite = (sha: string, n: number, over: Record<string, unknown> = {}) => ({
+      action: 'completed',
+      repository: repo,
+      check_suite: { head_sha: sha, id: n, conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' }, ...over },
+    });
     const first = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000001', suite(shaA, 1));
     assert.equal(first.status, 202);
     const firstRun = state.runs.get(first.body.runId)!;
+    const input = firstRun.input as Record<string, any>;
     assert.equal(checkCompletedKey(firstRun.input), `${repo.full_name.toLowerCase()}@${shaA}`);
-    // make the first run queued behind a busy agent
+    assert.deepEqual(input.event, { type: 'check-completed', repo: repo.full_name, sha: shaA });
+    assert.equal(input.checkState, 'suite:github-actions:success:n1');
+    assert.match(input.message, /\{"event":\{"type":"check-completed"/);
+    // still queued: a second sync suite (new id, same conclusion and count) starts nothing
     state.runs.update(first.body.runId, { state: 'QUEUED' });
-    const dup = await hook('beercanlabs-conductor', 'status', '44444444-aaaa-bbbb-cccc-000000000002', { state: 'success', sha: shaA, repository: repo, context: 'x' });
-    assert.equal(dup.status, 200);
-    assert.equal(dup.body.coalesced, true);
-    assert.equal(dup.body.runId, first.body.runId);
+    const queuedDup = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000002', suite(shaA, 2));
+    assert.equal(queuedDup.status, 200);
+    assert.equal(queuedDup.body.coalesced, true);
+    assert.equal(queuedDup.body.reason, 'check_state_unchanged');
+    assert.equal(queuedDup.body.runId, first.body.runId);
     // another commit is its own run
-    const other = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000003', suite(shaB, 2));
+    const other = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000003', suite(shaB, 3));
     assert.equal(other.status, 202);
-    // a run already started may have read the checks: one queued follow-up is allowed, later duplicates join it
+    // running: the same state still starts nothing (the run may already have read the checks)
     state.runs.update(first.body.runId, { state: 'WORKING' });
-    const follow = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000004', suite(shaA, 3));
-    assert.equal(follow.status, 202);
-    state.runs.update(follow.body.runId, { state: 'QUEUED' });
-    const followDup = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000005', suite(shaA, 4));
-    assert.equal(followDup.body.coalesced, true);
-    assert.equal(followDup.body.runId, follow.body.runId);
-    assert.equal(runsOf('beercanlabs-conductor').length, before + 3);
-    assert.ok((state.ledger as any).events.some((e: any) => e.action === 'WEBHOOK_COALESCED'));
+    const runningDup = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000004', suite(shaA, 4));
+    assert.equal(runningDup.status, 200);
+    assert.equal(runningDup.body.coalesced, true);
+    assert.equal(runningDup.body.runId, first.body.runId);
+    // finished: a later sync suite on the unchanged commit still starts nothing
+    state.runs.update(first.body.runId, { state: 'DONE' });
+    const finishedDup = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000005', suite(shaA, 5));
+    assert.equal(finishedDup.body.coalesced, true);
+    assert.equal(finishedDup.body.runId, first.body.runId);
+    // a real change wakes Flow: failure after success, then a suite with more checks, then a new status context
+    const failed = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000006', suite(shaA, 6, { conclusion: 'failure' }));
+    assert.equal(failed.status, 202);
+    const more = await hook('beercanlabs-conductor', 'check_suite', '44444444-aaaa-bbbb-cccc-000000000007', suite(shaA, 7, { latest_check_runs_count: 2 }));
+    assert.equal(more.status, 202);
+    const status = await hook('beercanlabs-conductor', 'status', '44444444-aaaa-bbbb-cccc-000000000008', { state: 'success', sha: shaA, context: 'ci/test', repository: repo, description: 'first report' });
+    assert.equal(status.status, 202);
+    const statusAgain = await hook('beercanlabs-conductor', 'status', '44444444-aaaa-bbbb-cccc-000000000009', { state: 'success', sha: shaA, context: 'ci/test', repository: repo, description: 'same context reported again' });
+    assert.equal(statusAgain.body.coalesced, true);
+    assert.equal(statusAgain.body.runId, status.body.runId);
+    const otherContext = await hook('beercanlabs-conductor', 'status', '44444444-aaaa-bbbb-cccc-00000000000a', { state: 'failure', sha: shaA, context: 'ci/lint', repository: repo });
+    assert.equal(otherContext.status, 202);
+    assert.equal(runsOf('beercanlabs-conductor').length, before + 6);
+    const skipped = (state.ledger as MemoryLedger).events.filter((e) => e.action === 'WEBHOOK_COALESCED' && e.reason === 'check_state_unchanged' && e.commit === shaA);
+    assert.ok(skipped.length >= 4, `skipped repeats are ledgered (${skipped.length})`);
+  });
+
+  it('a check-completed for a repo outside the fleet config starts no run', async () => {
+    const sha = '1'.repeat(40);
+    const before = runsOf('beercanlabs-conductor').length;
+    state.policies.set('beercanlabs-conductor', { routes: [], env: { SDLC_FLEET_CONFIG: JSON.stringify({ repos: { 'BeerCanLabs/agent-factory': {} } }) } });
+    try {
+      const outside = await hook('beercanlabs-conductor', 'check_suite', '55555555-aaaa-bbbb-cccc-000000000001', {
+        action: 'completed', repository: { full_name: 'BeerCanLabs/submind-aws' }, check_suite: { head_sha: sha, id: 1, conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } },
+      });
+      assert.equal(outside.status, 200);
+      assert.equal(outside.body.dropped, true);
+      assert.equal(outside.body.reason, 'not_fleet_repo');
+      assert.equal(outside.body.runId, undefined);
+      assert.equal(runsOf('beercanlabs-conductor').length, before);
+      const again = await hook('beercanlabs-conductor', 'check_suite', '55555555-aaaa-bbbb-cccc-000000000001', {
+        action: 'completed', repository: { full_name: 'BeerCanLabs/submind-aws' }, check_suite: { head_sha: sha, id: 1, conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } },
+      });
+      assert.equal(again.body.duplicate, true, 'the drop is recorded, so a redelivery does not start a run either');
+      const inside = await hook('beercanlabs-conductor', 'check_suite', '55555555-aaaa-bbbb-cccc-000000000002', {
+        action: 'completed', repository: { full_name: 'BeerCanLabs/agent-factory' }, check_suite: { head_sha: sha, id: 2, conclusion: 'success', latest_check_runs_count: 1, app: { slug: 'github-actions' } },
+      });
+      assert.equal(inside.status, 202);
+      assert.equal(runsOf('beercanlabs-conductor').length, before + 1);
+      assert.ok((state.ledger as MemoryLedger).events.some((e) => e.action === 'WEBHOOK_DROPPED' && e.reason === 'not_fleet_repo' && e.commit === sha));
+    } finally {
+      state.policies.set('beercanlabs-conductor', { routes: [] });
+    }
   });
 
   it('a conductor whose app slug is not stored maps nothing (its own comments and labels would loop)', async () => {

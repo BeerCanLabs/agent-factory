@@ -16,6 +16,10 @@
  *   exits, and is woken by its completion (only `workflow_dispatch` runs). It re-reads that run from GitHub once before acting.
  * - Each delivery id starts at most one run per agent: a redelivery answers with the first run and starts nothing.
  *   GitHub signs the body, not the id, so an app delivery is also deduplicated on the body's sha256 (same window).
+ * - #1278: a `check-completed` wakes the conductor once per repo + commit + check state. A later delivery of the same
+ *   state, while that run is queued or running or after it has finished, starts nothing. A different conclusion, a
+ *   suite whose check count changed, or a new commit-status context still wakes it. A repo absent from the agent's
+ *   `SDLC_FLEET_CONFIG` starts nothing.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -161,12 +165,19 @@ export function conductorInput(ev: ConductorEvent, githubEvent: string, githubDe
 }
 
 /**
- * check-completed coalescing (Dale, 2026-12-07): Flow handles runs one at a time, and every check_suite completion and
- * commit status of a commit maps to the same `check-completed {repo, sha}`. On 2026-12-07, 1580 such runs covered only
- * 288 distinct repo+sha pairs and the queue waited up to about 5 hours. When a QUEUED (not yet started) run of the agent
- * already carries the same check-completed, a new one adds nothing: the queued run reads the checks when it starts. A
- * RUNNING or STARTING run may already have read the checks, so it never absorbs a new event; one queued follow-up is
- * allowed, and later duplicates coalesce into that follow-up.
+ * check-completed coalescing (Dale, 2026-12-07; extended 2026-12-18, #1278). Every check_suite completion and commit
+ * status of a commit maps to `check-completed {repo, sha}`. The conductor re-reads live checks when it runs, so a second
+ * wake for the same check state only repeats a paid run. #917 merged duplicates into a QUEUED run; once that run had
+ * started or finished, the next delivery of the same commit started another. In December 2026 that was about half of
+ * Flow's spend: 3,793 repeat wakes, including commit ae514b53 woken 179 times by repeated sync suites that all finished
+ * `success` with one check run.
+ *
+ * The state is taken from the delivery, not from a GitHub read. A check suite is `app + conclusion + run count` (or the
+ * named check conclusions when the payload carries `check_runs`). A commit status is `context + state`. The same state
+ * does not start a run while an earlier one is queued or running, or after it has finished. A different conclusion, a
+ * larger run count (more checks finished in the suite), a different named check, or a new status context does.
+ * Two different workflows that share an app, a conclusion and a run count are one state: GitHub's check_suite payload
+ * does not name the workflow. The conductor's hourly fleet sweep still routes a pull request that was waiting on checks.
  */
 export function checkCompletedKey(input: unknown): string | undefined {
   const ev = input && typeof input === 'object' ? (input as { event?: unknown }).event : undefined;
@@ -176,14 +187,182 @@ export function checkCompletedKey(input: unknown): string | undefined {
   return `${e.repo.toLowerCase()}@${e.sha.toLowerCase()}`;
 }
 
+const CHECK_STATE = /^[a-z0-9_.:/=+-]{1,260}$/;
+const STATE_PART = /[^a-z0-9_.:/=+-]+/g;
+
+function checkClip(v: unknown, max: number, fallback: string): string {
+  const raw = str(v).toLowerCase().replace(STATE_PART, '-').replace(/^-+|-+$/g, '');
+  const cut = raw.slice(0, max);
+  return cut || fallback;
+}
+
+function namedCheckState(suite: Obj): string | undefined {
+  if (!Array.isArray(suite.check_runs) || suite.check_runs.length === 0) return undefined;
+  const parts: string[] = [];
+  for (const run of suite.check_runs) {
+    const o = obj(run);
+    const name = checkClip(o.name, 60, '');
+    if (!name) return undefined;
+    parts.push(`${name}=${checkClip(o.conclusion, 32, 'none')}`);
+  }
+  parts.sort();
+  const joined = parts.join('+');
+  return joined.length <= 120 ? joined : undefined;
+}
+
+/**
+ * The check state of one GitHub delivery, or undefined when the delivery is not a check result.
+ * Stable for repeated sync suites of an unchanged commit; changes when the conclusion or the set of finished checks does.
+ */
+export function checkStateOf(event: string, payload: unknown): string | undefined {
+  const p = obj(payload);
+  if (event === 'check_suite') {
+    const suite = obj(p.check_suite);
+    if (!SHA.test(str(suite.head_sha))) return undefined;
+    const app = obj(suite.app);
+    const slug = checkClip(app.slug, 64, '');
+    const appId = typeof app.id === 'number' && Number.isInteger(app.id) && app.id > 0 ? `id${app.id}` : '';
+    const who = slug || appId || 'unknown';
+    const conclusion = checkClip(suite.conclusion, 32, 'none');
+    const named = namedCheckState(suite);
+    const n = suite.latest_check_runs_count;
+    const count = typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < 10000 ? String(n) : 'na';
+    return storedCheckState(named ? `suite:${who}:${conclusion}:${named}` : `suite:${who}:${conclusion}:n${count}`);
+  }
+  if (event === 'status') {
+    const state = str(p.state).toLowerCase();
+    if (!['success', 'failure', 'error'].includes(state)) return undefined;
+    if (!SHA.test(str(p.sha))) return undefined;
+    return storedCheckState(`status:${checkClip(p.context, 80, 'none')}:${state}`);
+  }
+  return undefined;
+}
+
+function storedCheckState(state: string): string | undefined {
+  return CHECK_STATE.test(state) ? state : undefined;
+}
+
+/** `checkState` stamped on the run input, beside `event`, so the conductor event itself stays `{type, repo, sha}`. */
+export function checkStateFromInput(input: unknown): string | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const s = (input as { checkState?: unknown }).checkState;
+  return typeof s === 'string' && CHECK_STATE.test(s) ? s : undefined;
+}
+
+/** `${repo}@${sha}|${state}`, or undefined when it cannot be stored. A missing key fails open (the delivery still wakes). */
+export function checkStateStorageKey(input: unknown): string | undefined {
+  const base = checkCompletedKey(input);
+  const state = checkStateFromInput(input);
+  if (!base || !state) return undefined;
+  const key = `${base}|${state}`;
+  return STATE_KEY.test(key) ? key : undefined;
+}
+
 export function queuedCheckCompletedRun(
   runs: ReadonlyArray<{ runId: string; state: string; input?: unknown }>,
   input: unknown,
 ): string | undefined {
   const key = checkCompletedKey(input);
   if (!key) return undefined;
-  const hit = runs.find((r) => r.state === 'QUEUED' && checkCompletedKey(r.input) === key);
+  const state = checkStateFromInput(input);
+  const hit = runs.find((r) => {
+    if (r.state !== 'QUEUED' || checkCompletedKey(r.input) !== key) return false;
+    const recorded = checkStateFromInput(r.input);
+    // A queued run has not read the checks yet. The same state joins it. A legacy queued run recorded no state and
+    // still absorbs the commit, which is what #917 did. A different recorded state does not: that change wakes Flow.
+    if (!recorded) return true;
+    return recorded === state;
+  });
   return hit?.runId;
+}
+
+/**
+ * #1278: `false` when `SDLC_FLEET_CONFIG` lists repos and this one is not among them (drop before a run).
+ * `undefined` when the agent has no usable fleet config, so a conductor without one is unchanged.
+ */
+export function fleetConfigAllowsRepo(env: Record<string, string> | undefined, repo: string): boolean | undefined {
+  const raw = env?.SDLC_FLEET_CONFIG;
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const repos = obj(parsed).repos;
+  if (!repos || typeof repos !== 'object' || Array.isArray(repos)) return undefined;
+  const names = new Set(Object.keys(repos).map((k) => k.toLowerCase()));
+  return names.has(repo.toLowerCase());
+}
+
+type SeenState = { runId?: string; at: number };
+const STATE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+const STATE_KEEP_MAX = 8000;
+/** A claim with no run yet: createRun is in flight. Older than this, the process died between claim and create. */
+const STATE_CLAIM_MS = 2 * 60 * 1000;
+const STATE_KEY = /^[a-z0-9][a-z0-9_.+/-]{0,120}@[0-9a-f]{40}\|[a-z0-9_.:/=+-]{1,260}$/;
+
+/**
+ * Check states already woken, per agent. On disk beside the registry when there is one (a restart must not wake Flow
+ * again for a commit whose checks already finished), else in memory. Claimed before the run is created and released
+ * if that fails, so a refused wake (budget, pause) can be delivered again, and two copies at once start one run.
+ */
+export class CheckStateLog {
+  private readonly agents = new Map<string, Map<string, SeenState>>();
+  constructor(private readonly dir?: string) {
+    if (dir) mkdirSync(dir, { recursive: true });
+  }
+
+  private load(agentId: string): Map<string, SeenState> {
+    let m = this.agents.get(agentId);
+    if (m) return m;
+    m = new Map();
+    if (this.dir) {
+      try {
+        const saved = JSON.parse(readFileSync(join(this.dir, `${agentId}.json`), 'utf8')) as Record<string, SeenState>;
+        for (const [k, v] of Object.entries(saved)) if (STATE_KEY.test(k) && typeof v?.at === 'number') m.set(k, v);
+      } catch {
+        /* none yet, or unreadable: start empty */
+      }
+    }
+    this.agents.set(agentId, m);
+    return m;
+  }
+
+  private save(agentId: string, m: Map<string, SeenState>) {
+    const cutoff = Date.now() - STATE_KEEP_MS;
+    for (const [k, v] of m) if (v.at < cutoff) m.delete(k);
+    while (m.size > STATE_KEEP_MAX) m.delete(m.keys().next().value as string);
+    if (!this.dir) return;
+    const path = join(this.dir, `${agentId}.json`);
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(m)));
+    renameSync(tmp, path);
+  }
+
+  /** Claims the state. Undefined when this caller owns it; otherwise the earlier claim. */
+  claim(agentId: string, key: string): SeenState | undefined {
+    if (!STATE_KEY.test(key)) throw new Error('check state key is not storable');
+    const m = this.load(agentId);
+    const prior = m.get(key);
+    if (prior && (prior.runId || Date.now() - prior.at < STATE_CLAIM_MS)) return prior;
+    m.set(key, { at: Date.now() });
+    this.save(agentId, m);
+    return undefined;
+  }
+
+  done(agentId: string, key: string, runId: string | undefined) {
+    if (!STATE_KEY.test(key)) return;
+    const m = this.load(agentId);
+    m.set(key, { at: Date.now(), ...(runId ? { runId } : {}) });
+    this.save(agentId, m);
+  }
+
+  release(agentId: string, key: string) {
+    if (!STATE_KEY.test(key)) return;
+    const m = this.load(agentId);
+    if (m.delete(key)) this.save(agentId, m);
+  }
 }
 
 type Seen = { runId?: string; at: number };

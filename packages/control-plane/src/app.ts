@@ -189,7 +189,7 @@ import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
 import { verifyResourceRequest } from './resource-verifier.js';
 import type { LegacyCredentialUse } from './legacy-credential-use.js';
 export { McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
-import { CONDUCTOR_SKILL, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, checkCompletedKey, conductorEventFor, conductorInput, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
+import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { handleSystems, type SystemsStore } from './systems.js';
 import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { handleSpend, type Treasury } from './spend.js';
@@ -242,6 +242,8 @@ export type FactoryState = {
   registryDir?: string;
   /** GAP-258: GitHub webhook delivery ids already handled (one run per delivery), kept across restarts. */
   webhookDeliveries?: DeliveryLog;
+  /** #1278: check-completed states already woken (one run per repo + commit + check state), kept across restarts. */
+  checkStates?: CheckStateLog;
   /** #481: the helper runs owed a `helper-run-ended` wake of their parent agent (on disk), else in memory. */
   helperWakes?: HelperWakeLog;
   /** #481: told when a run first ends (property-manager `finishRun`), and when the kill switch resumes an agent. */
@@ -3874,17 +3876,8 @@ async function deliverDecision(state: FactoryState, a: Approval, actor: string):
 }
 
 const deliveryLogs = new WeakMap<FactoryState, DeliveryLog>();
+const checkStateLogs = new WeakMap<FactoryState, CheckStateLog>();
 /** GAP-258: the webhook delivery ids already handled: the factory's own store, or in memory (tests, a bare state). */
-const checkReservationSets = new WeakMap<FactoryState, Set<string>>();
-/** check-completed deliveries between "no queued run" and "run created": the await in createRun must not let two race. */
-function checkReservations(state: FactoryState): Set<string> {
-  let set = checkReservationSets.get(state);
-  if (!set) {
-    set = new Set();
-    checkReservationSets.set(state, set);
-  }
-  return set;
-}
 
 function webhookDeliveries(state: FactoryState): DeliveryLog {
   if (state.webhookDeliveries) return state.webhookDeliveries;
@@ -3892,6 +3885,17 @@ function webhookDeliveries(state: FactoryState): DeliveryLog {
   if (!log) {
     log = new DeliveryLog();
     deliveryLogs.set(state, log);
+  }
+  return log;
+}
+
+/** #1278: check states already woken. The factory's own store, or in memory (tests, a bare state). */
+function checkStateLog(state: FactoryState): CheckStateLog {
+  if (state.checkStates) return state.checkStates;
+  let log = checkStateLogs.get(state);
+  if (!log) {
+    log = new CheckStateLog();
+    checkStateLogs.set(state, log);
   }
   return log;
 }
@@ -4622,12 +4626,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // seen through another app's hook, never wake the agent again (a loop).
       const otherSlugs = await Promise.all([undefined, ...ownerApps(state, agent.id).map((o) => o.owner)].filter((o) => o !== viaOwner).map((o) => readSecretCached(state, githubAppSecretNames(agent.id, o).slug)));
       const selves = [slug, ...otherSlugs.filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))].map((x) => `${x}[bot]`);
+      const payload = input;
       const mapped = asOps ? opsEventFor(githubEvent, input) : conductorEventFor(githubEvent, input, selves);
       if ('ignored' in mapped) {
         json(res, 200, { ok: true, ignored: true, reason: mapped.ignored });
         return;
       }
       input = conductorInput(mapped.event, githubEvent, delivery, asOps ? 'sdlc-ops-deploy' : 'sdlc-on-event');
+      // Beside the event, not inside it: the conductor tool takes `{type, repo, sha}` and re-reads the checks.
+      const checkState = !asOps && mapped.event.type === 'check-completed' ? checkStateOf(githubEvent, payload) : undefined;
+      if (checkState) input = { ...(input as Record<string, unknown>), checkState };
     } else if (githubEvent && input && typeof input === 'object' && !Array.isArray(input)) {
       input = { ...(input as Record<string, unknown>), githubEvent, ...(delivery ? { githubDelivery: delivery } : {}) };
     }
@@ -4649,30 +4657,47 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const actor = `webhook:${agent.id}`;
-    // check-completed coalescing (Dale, 2026-12-07): a duplicate of a queued check-completed for the same repo+sha starts
-    // no run. The reservation covers the await inside createRun, so two deliveries that arrive together cannot both queue.
+    // #1278: one paid check-completed run per repo + commit + check state. The claim is synchronous, so two deliveries
+    // that arrive together cannot both start a run. A repeat while that run is queued, running, or finished is ledgered
+    // and starts nothing. A repo the fleet config does not list starts nothing either.
     const checkKey = checkCompletedKey(input);
-    if (checkKey) {
-      const reservations = checkReservations(state);
-      const existing = queuedCheckCompletedRun(state.runs.list({ agentId: agent.id, active: true }), input);
-      if (existing || reservations.has(`${agent.id}|${checkKey}`)) {
-        for (const key of claimed) deliveries.done(agent.id, key, existing);
-        state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'WEBHOOK_COALESCED', actor, ...(delivery ? { requestId: delivery } : {}), ...(existing ? { runId: existing } : {}) });
-        json(res, 200, { ok: true, coalesced: true, ...(existing ? { runId: existing } : {}) });
+    const stateKey = checkStateStorageKey(input);
+    if (checkKey && stateKey) {
+      const at = checkKey.indexOf('@');
+      const repo = checkKey.slice(0, at);
+      const sha = checkKey.slice(at + 1);
+      const commit = /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
+      if (fleetConfigAllowsRepo(state.policies.get(agent.id)?.env, repo) === false) {
+        for (const key of claimed) deliveries.done(agent.id, key, undefined);
+        state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'WEBHOOK_DROPPED', actor, reason: 'not_fleet_repo', ...(delivery ? { requestId: delivery } : {}), ...(commit ? { commit } : {}) });
+        json(res, 200, { ok: true, ignored: true, dropped: true, reason: 'not_fleet_repo' });
         return;
       }
-      reservations.add(`${agent.id}|${checkKey}`);
+      const states = checkStateLog(state);
+      const seen = states.claim(agent.id, stateKey);
+      const queued = seen ? undefined : queuedCheckCompletedRun(state.runs.list({ agentId: agent.id, active: true }), input);
+      if (seen || queued) {
+        const earlier = seen?.runId ?? queued;
+        if (queued) states.done(agent.id, stateKey, queued);
+        for (const key of claimed) deliveries.done(agent.id, key, earlier);
+        state.ledger.append({ timestamp: new Date().toISOString(), agentId: agent.id, type: 'action', action: 'WEBHOOK_COALESCED', actor, reason: 'check_state_unchanged', ...(delivery ? { requestId: delivery } : {}), ...(commit ? { commit } : {}), ...(earlier ? { runId: earlier } : {}) });
+        json(res, 200, { ok: true, coalesced: true, reason: 'check_state_unchanged', ...(earlier ? { runId: earlier } : {}) });
+        return;
+      }
     }
     let out: Awaited<ReturnType<typeof createRun>>;
     try {
       out = await createRun(state, agent.id, { actor, trigger: 'webhook', input });
     } catch (err) {
-      if (checkKey) checkReservations(state).delete(`${agent.id}|${checkKey}`);
+      if (stateKey) checkStateLog(state).release(agent.id, stateKey);
       for (const key of claimed) deliveries.release(agent.id, key);
       throw err;
     }
-    if (checkKey) checkReservations(state).delete(`${agent.id}|${checkKey}`);
     const runId = (out.body as { runId?: unknown } | undefined)?.runId;
+    if (stateKey) {
+      if (out.status < 300) checkStateLog(state).done(agent.id, stateKey, typeof runId === 'string' ? runId : undefined);
+      else checkStateLog(state).release(agent.id, stateKey);
+    }
     for (const key of claimed) {
       if (out.status < 300) deliveries.done(agent.id, key, typeof runId === 'string' ? runId : undefined);
       else deliveries.release(agent.id, key);
