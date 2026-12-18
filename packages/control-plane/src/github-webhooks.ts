@@ -173,9 +173,10 @@ export function conductorInput(ev: ConductorEvent, githubEvent: string, githubDe
  * `success` with one check run.
  *
  * The state is taken from the delivery, not from a GitHub read. A check suite is `app + conclusion + run count` (or the
- * named check conclusions when the payload carries `check_runs`). A commit status is `context + state`. The same state
- * does not start a run while an earlier one is queued or running, or after it has finished. A different conclusion, a
- * larger run count (more checks finished in the suite), a different named check, or a new status context does.
+ * named check conclusions when the payload carries `check_runs`). A commit status is `context + state`. The log keeps
+ * only the latest state for each check-suite app on a commit, and only the latest state for each status context, so a
+ * return to an earlier conclusion (pass, then fail, then pass) wakes Flow. A repeat of that latest state does not,
+ * while the run is queued or running or after it has finished. A check suite and a status context do not share a slot.
  * Two different workflows that share an app, a conclusion and a run count are one state: GitHub's check_suite payload
  * does not name the workflow. The conductor's hourly fleet sweep still routes a pull request that was waiting on checks.
  */
@@ -295,17 +296,49 @@ export function fleetConfigAllowsRepo(env: Record<string, string> | undefined, r
   return names.has(repo.toLowerCase());
 }
 
-type SeenState = { runId?: string; at: number };
+type SeenState = { state: string; runId?: string; at: number };
 const STATE_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const STATE_KEEP_MAX = 8000;
 /** A claim with no run yet: createRun is in flight. Older than this, the process died between claim and create. */
-const STATE_CLAIM_MS = 2 * 60 * 1000;
+export const CHECK_STATE_CLAIM_MS = 2 * 60 * 1000;
+const COMMIT_KEY = /^[a-z0-9][a-z0-9_.+/-]{0,120}@[0-9a-f]{40}$/;
+const SUITE_CHANNEL = /^suite:[a-z0-9][a-z0-9_+-]{0,64}$/;
+const STATUS_CHANNEL = /^status:[a-z0-9_.:/=+-]{1,80}$/;
+/** Full delivery key (`repo@sha|state`), including the historical on-disk shape from the first #1278 deploy. */
 const STATE_KEY = /^[a-z0-9][a-z0-9_.+/-]{0,120}@[0-9a-f]{40}\|[a-z0-9_.:/=+-]{1,260}$/;
 
 /**
- * Check states already woken, per agent. On disk beside the registry when there is one (a restart must not wake Flow
- * again for a commit whose checks already finished), else in memory. Claimed before the run is created and released
- * if that fails, so a refused wake (budget, pause) can be delivered again, and two copies at once start one run.
+ * The slot a delivery updates. Check suites for one app share a slot on a commit (conclusion and check count are the
+ * state, not the slot). Each commit-status context has its own slot, so a suite and a status, or two contexts, do not
+ * replace each other.
+ */
+function checkStateChannel(state: string): string | undefined {
+  if (state.startsWith('suite:')) {
+    const who = state.split(':')[1] ?? '';
+    const channel = `suite:${who}`;
+    return SUITE_CHANNEL.test(channel) ? channel : undefined;
+  }
+  const status = /^(status:.+):(success|failure|error)$/.exec(state);
+  return status && STATUS_CHANNEL.test(status[1]) ? status[1] : undefined;
+}
+
+function splitCheckKey(key: string): { slot: string; state: string } | undefined {
+  const bar = key.indexOf('|');
+  if (bar < 0) return undefined;
+  const base = key.slice(0, bar);
+  const state = key.slice(bar + 1);
+  if (!COMMIT_KEY.test(base) || !CHECK_STATE.test(state)) return undefined;
+  const channel = checkStateChannel(state);
+  if (!channel) return undefined;
+  return { slot: `${base}|${channel}`, state };
+}
+
+/**
+ * Latest check state already woken, per agent. One slot per check-suite app on a commit, and one per status context.
+ * A delivery is skipped only when it matches that slot's latest state. On disk beside the registry when there is one
+ * (a restart must not wake Flow again for a state that is still the latest), else in memory. Claimed before the run
+ * is created and released if that fails, so a refused wake (budget, pause) can be delivered again, and two copies of
+ * the same state at once start one run. A newer state replaces the slot; releasing the older claim does not delete it.
  */
 export class CheckStateLog {
   private readonly agents = new Map<string, Map<string, SeenState>>();
@@ -319,8 +352,23 @@ export class CheckStateLog {
     m = new Map();
     if (this.dir) {
       try {
-        const saved = JSON.parse(readFileSync(join(this.dir, `${agentId}.json`), 'utf8')) as Record<string, SeenState>;
-        for (const [k, v] of Object.entries(saved)) if (STATE_KEY.test(k) && typeof v?.at === 'number') m.set(k, v);
+        const saved = JSON.parse(readFileSync(join(this.dir, `${agentId}.json`), 'utf8')) as Record<string, { state?: unknown; runId?: unknown; at?: unknown }>;
+        const put = (slot: string, row: SeenState) => {
+          const existing = m.get(slot);
+          if (!existing || existing.at <= row.at) m.set(slot, row);
+        };
+        for (const [k, v] of Object.entries(saved)) {
+          if (typeof v?.at !== 'number') continue;
+          const runId = typeof v.runId === 'string' ? v.runId : undefined;
+          const recorded = typeof v.state === 'string' ? splitCheckKey(`${k.slice(0, k.indexOf('|'))}|${v.state}`) : undefined;
+          if (recorded && recorded.slot === k) {
+            put(k, { state: recorded.state, at: v.at, ...(runId ? { runId } : {}) });
+            continue;
+          }
+          // First deploy stored one row per historical state (`repo@sha|full state`). Keep the newest per slot.
+          const old = STATE_KEY.test(k) ? splitCheckKey(k) : undefined;
+          if (old) put(old.slot, { state: old.state, at: v.at, ...(runId ? { runId } : {}) });
+        }
       } catch {
         /* none yet, or unreadable: start empty */
       }
@@ -340,28 +388,38 @@ export class CheckStateLog {
     renameSync(tmp, path);
   }
 
-  /** Claims the state. Undefined when this caller owns it; otherwise the earlier claim. */
-  claim(agentId: string, key: string): SeenState | undefined {
-    if (!STATE_KEY.test(key)) throw new Error('check state key is not storable');
+  /**
+   * Claims `key` (`repo@sha|state`). Undefined when this caller owns the slot; otherwise the latest claim when this
+   * delivery is the same state. `now` is the clock (tests advance a crashed claim).
+   */
+  claim(agentId: string, key: string, now = Date.now()): SeenState | undefined {
+    const parts = splitCheckKey(key);
+    if (!parts) throw new Error('check state key is not storable');
     const m = this.load(agentId);
-    const prior = m.get(key);
-    if (prior && (prior.runId || Date.now() - prior.at < STATE_CLAIM_MS)) return prior;
-    m.set(key, { at: Date.now() });
+    const prior = m.get(parts.slot);
+    if (prior && prior.state === parts.state && (prior.runId || now - prior.at < CHECK_STATE_CLAIM_MS)) return prior;
+    m.set(parts.slot, { state: parts.state, at: now });
     this.save(agentId, m);
     return undefined;
   }
 
-  done(agentId: string, key: string, runId: string | undefined) {
-    if (!STATE_KEY.test(key)) return;
+  done(agentId: string, key: string, runId: string | undefined, now = Date.now()) {
+    const parts = splitCheckKey(key);
+    if (!parts) return;
     const m = this.load(agentId);
-    m.set(key, { at: Date.now(), ...(runId ? { runId } : {}) });
+    const cur = m.get(parts.slot);
+    if (!cur || cur.state !== parts.state) return;
+    m.set(parts.slot, { state: parts.state, at: now, ...(runId ? { runId } : {}) });
     this.save(agentId, m);
   }
 
   release(agentId: string, key: string) {
-    if (!STATE_KEY.test(key)) return;
+    const parts = splitCheckKey(key);
+    if (!parts) return;
     const m = this.load(agentId);
-    if (m.delete(key)) this.save(agentId, m);
+    const cur = m.get(parts.slot);
+    if (!cur || cur.state !== parts.state) return;
+    if (m.delete(parts.slot)) this.save(agentId, m);
   }
 }
 

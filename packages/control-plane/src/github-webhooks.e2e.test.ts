@@ -5,11 +5,11 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { CheckStateLog, checkCompletedKey, checkStateOf, conductorEventFor, DeliveryLog, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
+import { CHECK_STATE_CLAIM_MS, CheckStateLog, checkCompletedKey, checkStateOf, conductorEventFor, DeliveryLog, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
@@ -100,20 +100,75 @@ describe('check-completed state (#1278)', () => {
   });
 });
 
-describe('CheckStateLog survives a restart and releases a failed claim', () => {
-  const key = `${'acme/widget'}@${'e'.repeat(40)}|suite:github-actions:success:n1`;
-  it('claims once, remembers the run, and forgets a released claim', () => {
+describe('CheckStateLog keeps the latest state per slot', () => {
+  const sha = 'e'.repeat(40);
+  const pass = `acme/widget@${sha}|suite:github-actions:success:n1`;
+  const fail = `acme/widget@${sha}|suite:github-actions:failure:n1`;
+  const statusOk = `acme/widget@${sha}|status:ci/test:success`;
+  const statusBad = `acme/widget@${sha}|status:ci/test:failure`;
+  const lintBad = `acme/widget@${sha}|status:ci/lint:failure`;
+  it('claims once, remembers the run, forgets a released claim, and a crashed claim can be taken', () => {
     const dir = mkdtempSync(join(tmpdir(), 'check-states-'));
     try {
       const a = new CheckStateLog(dir);
-      assert.equal(a.claim('flow', key), undefined);
-      a.done('flow', key, 'run-1');
-      assert.equal(new CheckStateLog(dir).claim('flow', key)?.runId, 'run-1');
-      const fresh = `${'acme/widget'}@${'f'.repeat(40)}|suite:github-actions:success:n1`;
+      assert.equal(a.claim('flow', pass), undefined);
+      a.done('flow', pass, 'run-1');
+      assert.equal(new CheckStateLog(dir).claim('flow', pass)?.runId, 'run-1');
+      const fresh = `acme/widget@${'f'.repeat(40)}|suite:github-actions:success:n1`;
       assert.equal(a.claim('flow', fresh), undefined);
       a.release('flow', fresh);
-      assert.equal(new CheckStateLog(dir).claim('flow', fresh), undefined);
-      assert.equal(a.claim('other', key), undefined, 'per agent');
+      assert.equal(a.claim('other', pass), undefined, 'per agent');
+      const crashed = new CheckStateLog(dir);
+      const at = Date.now();
+      assert.equal(crashed.claim('flow', fresh, at), undefined, 'a released claim is gone after a restart');
+      assert.ok(crashed.claim('flow', fresh, at + 1), 'a claim still in flight absorbs the duplicate');
+      assert.equal(crashed.claim('flow', fresh, at + CHECK_STATE_CLAIM_MS + 1), undefined, 'a claim that never recorded a run can be taken');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('a return to an earlier conclusion wakes, and a suite does not clobber a status context', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'check-states-'));
+    try {
+      const a = new CheckStateLog(dir);
+      assert.equal(a.claim('flow', pass), undefined);
+      a.done('flow', pass, 'run-pass');
+      assert.equal(a.claim('flow', fail), undefined, 'failure after success is a new state');
+      a.done('flow', fail, 'run-fail');
+      assert.equal(a.claim('flow', pass), undefined, 'success again is not the historical pass');
+      a.done('flow', pass, 'run-pass-2');
+      assert.equal(a.claim('flow', pass)?.runId, 'run-pass-2', 'a repeat of the latest state is skipped');
+      assert.equal(a.claim('flow', statusOk), undefined, 'a status context is its own slot');
+      a.done('flow', statusOk, 'run-status');
+      assert.equal(a.claim('flow', pass)?.runId, 'run-pass-2', 'the status did not replace the suite');
+      assert.equal(a.claim('flow', statusBad), undefined);
+      a.done('flow', statusBad, 'run-status-bad');
+      assert.equal(a.claim('flow', statusOk), undefined, 'the context returning to success wakes');
+      a.done('flow', statusOk, 'run-status-2');
+      assert.equal(a.claim('flow', lintBad), undefined, 'another context is not the test context');
+      a.done('flow', lintBad, 'run-lint');
+      assert.equal(a.claim('flow', statusOk)?.runId, 'run-status-2');
+      // Releasing the failure claim must not drop the success that replaced it.
+      a.release('flow', statusBad);
+      assert.equal(new CheckStateLog(dir).claim('flow', statusOk)?.runId, 'run-status-2');
+      assert.equal(a.claim('flow', fail), undefined, 'the suite slot is still the later pass, not the historical failure');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('a file of historical states keeps only the newest per slot', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'check-states-'));
+    try {
+      const now = Date.now();
+      writeFileSync(join(dir, 'flow.json'), JSON.stringify({
+        [pass]: { at: now - 3_000, runId: 'old-pass' },
+        [fail]: { at: now - 2_000, runId: 'newer-fail' },
+        [statusOk]: { at: now - 1_000, runId: 'status-ok' },
+      }));
+      const a = new CheckStateLog(dir);
+      assert.equal(a.claim('flow', fail)?.runId, 'newer-fail');
+      assert.equal(a.claim('flow', pass), undefined, 'the older pass is not still recorded');
+      assert.equal(a.claim('flow', statusOk)?.runId, 'status-ok');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -346,6 +401,51 @@ describe('/hooks/:agentId with GitHub App deliveries (GAP-258)', { concurrency: 
     assert.equal(runsOf('beercanlabs-conductor').length, before + 6);
     const skipped = (state.ledger as MemoryLedger).events.filter((e) => e.action === 'WEBHOOK_COALESCED' && e.reason === 'check_state_unchanged' && e.commit === shaA);
     assert.ok(skipped.length >= 4, `skipped repeats are ledgered (${skipped.length})`);
+  });
+
+  it('pass then fail then pass wakes again, and a status context does the same without clobbering another', async () => {
+    const sha = '9'.repeat(40);
+    const before = runsOf('beercanlabs-conductor').length;
+    const suite = (n: number, conclusion: string) => ({
+      action: 'completed',
+      repository: repo,
+      check_suite: { head_sha: sha, id: n, conclusion, latest_check_runs_count: 1, app: { slug: 'github-actions' } },
+    });
+    const finish = (runId: string) => state.runs.update(runId, { state: 'DONE' });
+    const pass1 = await hook('beercanlabs-conductor', 'check_suite', '66666666-aaaa-bbbb-cccc-000000000001', suite(1, 'success'));
+    assert.equal(pass1.status, 202);
+    finish(pass1.body.runId);
+    const failed = await hook('beercanlabs-conductor', 'check_suite', '66666666-aaaa-bbbb-cccc-000000000002', suite(2, 'failure'));
+    assert.equal(failed.status, 202);
+    finish(failed.body.runId);
+    const pass2 = await hook('beercanlabs-conductor', 'check_suite', '66666666-aaaa-bbbb-cccc-000000000003', suite(3, 'success'));
+    assert.equal(pass2.status, 202, 'green again after a failure starts a run');
+    assert.notEqual(pass2.body.runId, pass1.body.runId);
+    finish(pass2.body.runId);
+    const passAgain = await hook('beercanlabs-conductor', 'check_suite', '66666666-aaaa-bbbb-cccc-000000000004', suite(4, 'success'));
+    assert.equal(passAgain.body.coalesced, true);
+    assert.equal(passAgain.body.runId, pass2.body.runId);
+    const status = (id: string, conclusion: string, context: string) => hook('beercanlabs-conductor', 'status', id, { state: conclusion, sha, context, repository: repo, description: id });
+    const ok1 = await status('66666666-aaaa-bbbb-cccc-000000000005', 'success', 'ci/test');
+    assert.equal(ok1.status, 202);
+    finish(ok1.body.runId);
+    const bad = await status('66666666-aaaa-bbbb-cccc-000000000006', 'failure', 'ci/test');
+    assert.equal(bad.status, 202);
+    finish(bad.body.runId);
+    const ok2 = await status('66666666-aaaa-bbbb-cccc-000000000007', 'success', 'ci/test');
+    assert.equal(ok2.status, 202, 'the same context going green again starts a run');
+    const okAgain = await status('66666666-aaaa-bbbb-cccc-000000000008', 'success', 'ci/test');
+    assert.equal(okAgain.body.coalesced, true);
+    assert.equal(okAgain.body.runId, ok2.body.runId);
+    const lint = await status('66666666-aaaa-bbbb-cccc-000000000009', 'failure', 'ci/lint');
+    assert.equal(lint.status, 202, 'another context is not skipped because ci/test returned to success');
+    const testStill = await status('66666666-aaaa-bbbb-cccc-00000000000a', 'success', 'ci/test');
+    assert.equal(testStill.body.coalesced, true);
+    assert.equal(testStill.body.runId, ok2.body.runId, 'ci/lint did not replace ci/test');
+    const suiteStill = await hook('beercanlabs-conductor', 'check_suite', '66666666-aaaa-bbbb-cccc-00000000000b', suite(5, 'success'));
+    assert.equal(suiteStill.body.coalesced, true);
+    assert.equal(suiteStill.body.runId, pass2.body.runId, 'the status context did not replace the suite');
+    assert.equal(runsOf('beercanlabs-conductor').length, before + 7);
   });
 
   it('a check-completed for a repo outside the fleet config starts no run', async () => {

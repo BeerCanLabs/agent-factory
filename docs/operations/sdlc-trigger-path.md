@@ -8,9 +8,11 @@ Flow (`beercanlabs-conductor`) is the hub. Nobody should have to wake Cody, Rev 
   `check-completed`, `review-outcome`, `pr-merged`, `issue-opened`, `story-ready`, `plan-submitted` or `approval-signal`.
   A repo has to be in Flow's `SDLC_FLEET_CONFIG` (submind-aws `config/sdlc-fleet/deploy.json`). A `check-completed`
   for any other repo is dropped before a run starts (`WEBHOOK_DROPPED`, reason `not_fleet_repo`), so it costs nothing.
-  The same check state of a commit wakes Flow once: a repeated sync suite with the same conclusion and check count,
-  while that run is queued or running or after it has finished, is `WEBHOOK_COALESCED` (`check_state_unchanged`) and
-  starts nothing. A later failure, a suite with more finished checks, or a new commit-status context still wakes her.
+  The latest check state of a commit wakes Flow once. The factory remembers one state per check-suite app and one per
+  commit-status context, so a suite and a status do not replace each other. A repeated sync suite that matches that
+  latest state, while the run is queued or running or after it has finished, is `WEBHOOK_COALESCED`
+  (`check_state_unchanged`) and starts nothing. A later failure, a return to green, a suite with more finished checks,
+  or a new commit-status context still wakes her.
   The hourly `fleet-resumed` sweep below still routes a pull request whose checks went green without a new state.
 - **Schedule.** `sched-95164105-cdeb-479a-82de-13c5a6ed70b0` runs at `5 * * * *` America/Phoenix, with Flow's own
   authority (`requestedBy: system`). It sends the `fleet-resumed` sweep, which routes every open fleet PR that missed

@@ -4657,9 +4657,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const actor = `webhook:${agent.id}`;
-    // #1278: one paid check-completed run per repo + commit + check state. The claim is synchronous, so two deliveries
-    // that arrive together cannot both start a run. A repeat while that run is queued, running, or finished is ledgered
-    // and starts nothing. A repo the fleet config does not list starts nothing either.
+    // #1278: one paid check-completed run per latest check state. The claim is synchronous, so two deliveries of that
+    // state cannot both start a run. A repeat of the latest state, while its run is queued, running, or finished, is
+    // ledgered and starts nothing. A return to an earlier conclusion is a new state and wakes Flow. A repo the fleet
+    // config does not list starts nothing either.
     const checkKey = checkCompletedKey(input);
     const stateKey = checkStateStorageKey(input);
     if (checkKey && stateKey) {
