@@ -69,6 +69,49 @@ export async function loadProvider(moduleDir) {
   return import(pathToFileURL(join(moduleDir, 'installer', 'provider.mjs')).href);
 }
 
+function gcloudTry(runImpl, args) {
+  try { return runImpl('gcloud', args, { allowFail: true }); }
+  catch { return { code: 1, out: '', err: '' }; }
+}
+
+/** Projects the signed-in gcloud user can see. Empty when gcloud is missing or not signed in. */
+export function listGcpProjects({ runImpl = exec } = {}) {
+  const r = gcloudTry(runImpl, ['projects', 'list', '--format=json']);
+  if (r.code !== 0) return [];
+  try {
+    const rows = JSON.parse(r.out || '[]');
+    return (Array.isArray(rows) ? rows : []).map((p) => ({
+      projectId: p.projectId || p.project_id || '',
+      name: p.name || p.projectId || '',
+    })).filter((p) => p.projectId);
+  } catch {
+    return [];
+  }
+}
+
+export function activeGcpProject({ runImpl = exec } = {}) {
+  const r = gcloudTry(runImpl, ['config', 'get-value', 'project']);
+  if (r.code !== 0) return '';
+  const v = String(r.out || '').trim();
+  return !v || v === '(unset)' ? '' : v;
+}
+
+/** Existing Cloud DNS public zones in the project. Empty when gcloud cannot list them. */
+export function listManagedZones(project, { runImpl = exec } = {}) {
+  if (!project) return [];
+  const r = gcloudTry(runImpl, ['dns', 'managed-zones', 'list', `--project=${project}`, '--format=json']);
+  if (r.code !== 0) return [];
+  try {
+    const rows = JSON.parse(r.out || '[]');
+    return (Array.isArray(rows) ? rows : [])
+      .filter((z) => (z.visibility || 'public') === 'public')
+      .map((z) => ({ name: z.name || '', dnsName: String(z.dnsName || '').replace(/\.$/, '') }))
+      .filter((z) => z.name);
+  } catch {
+    return [];
+  }
+}
+
 /** Signed-in check for the adopter's own gcloud user and ADC (Terraform uses ADC). Never prints a token. */
 export function gcloudConnected() {
   const acct = exec('gcloud', ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'], { allowFail: true });

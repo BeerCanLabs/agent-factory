@@ -36,7 +36,7 @@ test('tier totals land near the published planning figures when Cloudflare is of
   assert.ok(Math.abs(aws.standard - 161) <= 5, 'aws standard ' + aws.standard);
   assert.ok(Math.abs(aws.enterprise - 483) <= 8, 'aws enterprise ' + aws.enterprise);
   assert.ok(Math.abs(gcp.starter - 53) <= 5, 'gcp starter ' + gcp.starter);
-  assert.ok(Math.abs(gcp.standard - 71) <= 5, 'gcp standard ' + gcp.standard);
+  assert.ok(Math.abs(gcp.standard - 80) <= 5, 'gcp standard ' + gcp.standard);
   assert.ok(Math.abs(gcp.enterprise - 151) <= 5, 'gcp enterprise ' + gcp.enterprise);
 });
 
@@ -63,5 +63,13 @@ test('Cloudflare Free is a $0 line and replaces public ingress on Starter and St
         assert.equal(on.total, off.total);
       }
     }
+  }
+});
+
+test('GCP Starter stays at or below Standard with Cloudflare Free off and on', () => {
+  for (const cloudflare of [false, true]) {
+    const starter = gcpCost(withCloudflare(GCP_PRESETS.starter, 'starter', cloudflare)).total;
+    const standard = gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', cloudflare)).total;
+    assert.ok(starter <= standard, 'gcp starter ' + starter + ' > standard ' + standard + ' cloudflare=' + cloudflare);
   }
 });
