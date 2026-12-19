@@ -1,11 +1,11 @@
 # Beer Can Labs site
 
 The public site at <https://beercanlabs.ai>: the Agent Factory's purpose, the staff (the cast), a page for every
-contract between them, one infrastructure blueprint per cloud provider, and an interactive install-tiers page.
-Most pages document **intent**, not how or whether something is built: no package names, build status, gap or task
-numbers, or Terraform files. The install-tiers page is the exception that lets a visitor compare AWS, GCP, and
-Starter / Standard / Enterprise shapes, including which landing-zone knobs exist today. It is static HTML built from
-files in this repository (GAP-135, TSK-195). Only the install-tiers page loads a first-party script.
+contract between them, and one infrastructure blueprint per cloud provider. Most pages document **intent**, not how
+or whether something is built: no package names, build status, gap or task numbers, or Terraform files. The
+`/infrastructure/` page also hosts an interactive logical architecture map: choose AWS or GCP, then Starter,
+Standard, or Enterprise, and the map and monthly infrastructure estimate update in place. It is static HTML built
+from files in this repository (GAP-135, TSK-195). Only `/infrastructure/` loads a script.
 
 ## Edit it
 
@@ -16,13 +16,14 @@ files in this repository (GAP-135, TSK-195). Only the install-tiers page loads a
 | A cast member's portrait | `static/cast/<id>.png` |
 | A contract between two members | `content/contracts.json` |
 | What serves each member on a provider | `content/blueprints.json` |
+| Infrastructure explorer copy and cloud service names | `content/install-tiers.json` |
+| Infrastructure tier cost model | `lib/install-cost.mjs` |
 | Layout and copy of the pages | `lib/render.mjs`, `styles.css` |
-| Install-tier estimates and levers | `lib/install-model.mjs`, `lib/install-page.mjs`, `static/install.js` |
 
 ```sh
 SITE_BASE=/ node site/build.mjs         # writes site/dist (SITE_BASE defaults to /)
 node site/check.mjs                     # fails if the site has drifted from the code
-node --test site/install.test.mjs       # install-tier cost ranges and endpoint math
+node --test site/install-cost.test.mjs  # tier totals and itemized sums
 (cd site/dist && python3 -m http.server 8000)   # preview at http://localhost:8000
 ```
 

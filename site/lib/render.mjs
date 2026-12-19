@@ -1,7 +1,5 @@
-// Page templates for the Beer Can Labs site. Most pages are plain HTML with no script.
-// The install-tiers page loads one first-party module so visitors can compare clouds and levers.
+// Page templates for the Beer Can Labs site. Most pages are plain HTML; the install explorer loads one module.
 import { portrait } from './portrait.mjs';
-import { installPage } from './install-page.mjs';
 
 export const REPO_URL = 'https://github.com/BeerCanLabs/agent-factory';
 const BLOB = REPO_URL + '/blob/main/';
@@ -10,7 +8,7 @@ export function esc(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 }
 
-export function makeSite({ cast, contracts, blueprints, house = { intro: '', members: [] }, base = '/', siteUrl = 'https://beercanlabs.ai', commit = '' }) {
+export function makeSite({ cast, contracts, blueprints, house = { intro: '', members: [] }, install = null, base = '/', siteUrl = 'https://beercanlabs.ai', commit = '' }) {
   const members = cast.members;
   const byId = Object.fromEntries(members.map((m) => [m.id, m]));
   const cById = Object.fromEntries(contracts.map((c) => [c.id, c]));
@@ -25,7 +23,6 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
     contract: (id) => root + 'contracts/' + id + '/',
     infra: () => root + 'infrastructure/',
     blueprint: (k) => root + 'infrastructure/' + k + '/',
-    install: () => root + 'infrastructure/install/',
   };
   const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen'];
   const countWord = WORDS[members.length] || String(members.length);
@@ -50,7 +47,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<section class="hero"><div class="eyebrow">Agent Factory</div>' +
       '<h1>Just build the agent. <em>The factory is already built.</em></h1>' +
       '<p class="lead">Agent Factory is open-source, turnkey hosting for fleets of autonomous agents. You write the agent as a portable cartridge. The factory wakes it, keeps its keys, watches it, meters it and can switch it off, so you never build that part yourself.</p>' +
-      '<div class="rule"><a class="btn" href="' + url.build() + '">Build an agent</a><a class="btn alt" href="' + url.staff() + '">Meet the staff</a><a class="btn alt" href="' + url.infra() + '">See the blueprints</a><a class="btn alt" href="' + url.install() + '">Install tiers</a><a class="btn alt" href="' + REPO_URL + '" rel="noopener">View the source</a></div></section>' +
+      '<div class="rule"><a class="btn" href="' + url.build() + '">Build an agent</a><a class="btn alt" href="' + url.staff() + '">Meet the staff</a><a class="btn alt" href="' + url.infra() + '">See the blueprints</a><a class="btn alt" href="' + url.infra() + '">Compare install tiers</a><a class="btn alt" href="' + REPO_URL + '" rel="noopener">View the source</a></div></section>' +
       '<section class="sec-head"><div class="eyebrow">Why it exists</div><h2>Companies need three things to let AI do real work</h2></section>' +
       '<div class="needs"><div><span class="n">1</span><h3>Ease of creation</h3><p>Build an employee in two ways: define a configuration-only agent with a persona, memory archetype and reusable skills on the shared runtime, or push a pinned commit from a cartridge repository when custom code or a custom container is needed. <a href="' + url.build() + '">See how agents are built →</a></p></div>' +
       '<div><span class="n">2</span><h3>Insight into value and cost</h3><p>Every model call is counted, priced and tied to an agent in real time, not on a bill that arrives a day late.</p></div>' +
@@ -124,10 +121,27 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
   }
 
   function infra() {
-    const body = '<section class="sec-head"><div class="eyebrow">Infrastructure</div><h1>Blueprints</h1><p class="lead">A blueprint maps each member of the cast to the services of one cloud provider. Each provider is its own blueprint. The factory does not depend on any of them.</p></section>' +
-      '<p><a class="btn" href="' + url.install() + '">Compare install tiers and monthly cost</a></p><div class="bp-cards">' +
+    const body =
+      '<section class="sec-head"><div class="eyebrow">Infrastructure</div><h1>Logical architecture and install tiers</h1>' +
+      '<p class="lead">The factory has one logical shape on every cloud: people arrive through the Gatekeeper, the staff run the office, agents sleep at zero, and secrets stay in the safe. Choose AWS, Google Cloud, or a side-by-side view, then choose Starter, Standard, or Enterprise. You can also flip one lever and watch the map, the trade-offs, and the monthly infrastructure estimate update together.</p></section>' +
+      '<div id="infra-app" data-base="' + root + '">' +
+      '<div class="install-toolbar">' +
+      '<div class="seg" role="group" aria-label="Cloud">' +
+      '<button type="button" class="seg-btn" data-action="cloud" data-cloud="aws" aria-pressed="true">AWS</button>' +
+      '<button type="button" class="seg-btn" data-action="cloud" data-cloud="gcp" aria-pressed="false">GCP</button>' +
+      '<button type="button" class="seg-btn" data-action="cloud" data-cloud="compare" aria-pressed="false">Side-by-side</button>' +
+      '</div>' +
+      '<div class="seg" role="group" aria-label="Tier">' +
+      '<button type="button" class="seg-btn" data-action="tier" data-tier="starter" aria-pressed="false">Starter</button>' +
+      '<button type="button" class="seg-btn" data-action="tier" data-tier="standard" aria-pressed="true">Standard</button>' +
+      '<button type="button" class="seg-btn" data-action="tier" data-tier="enterprise" aria-pressed="false">Enterprise</button>' +
+      '</div></div>' +
+      '<div data-role="live" hidden></div>' +
+      '<noscript data-role="noscript"><div class="card"><h2>Standard shape, without the live switches</h2><p>This map needs JavaScript to redraw when you change cloud or tier. Without it, Standard is the usual starting point: a protected entry, a warm control plane, agents that sleep at zero, and dual-homed gatekeeper egress. The blueprint cards below still list what serves each cast member.</p></div></noscript>' +
+      '</div>' +
+      '<section class="sec-head"><div class="eyebrow">Blueprints</div><h2>What serves each cast member</h2><p class="lead">A blueprint maps each member of the cast to the services of one cloud provider. Each provider is its own blueprint. The factory does not depend on any of them.</p></section><div class="bp-cards">' +
       Object.entries(blueprints).map(([k, b]) => '<a class="bp ' + k + '" href="' + url.blueprint(k) + '"><span class="mark">' + esc(b.mark) + '</span><h2>' + esc(b.pattern) + '</h2><p>' + esc(b.blurb) + '</p></a>').join('') + '</div>';
-    return { title: 'Infrastructure | Beer Can Labs', description: 'Agent Factory blueprints: each cast member mapped to the services of a cloud provider.', body, nav: 'infra' };
+    return { title: 'Infrastructure | Beer Can Labs', description: 'Logical Agent Factory architecture on AWS and Google Cloud, with Starter, Standard, and Enterprise tiers and monthly infrastructure estimates.', body, nav: 'infra', script: root + 'install-tiers.js', wide: true };
   }
 
   function blueprint(k) {
@@ -241,7 +255,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
   }
 
   /* ---------- shell ---------- */
-  const NAV = [['home', 'Home', url.home()], ['build', 'Build an Agent', url.build()], ['staff', 'Staff', url.staff()], ['adopt', 'For Non-Profits', url.adopt()], ['infra', 'Infrastructure', url.infra()], ['install', 'Install tiers', url.install()]];
+  const NAV = [['home', 'Home', url.home()], ['build', 'Build an Agent', url.build()], ['staff', 'Staff', url.staff()], ['adopt', 'For Non-Profits', url.adopt()], ['infra', 'Infrastructure', url.infra()]];
 
   function shell(page, path) {
     const canonical = siteUrl + path;
@@ -255,13 +269,13 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<div class="wrap' + (page.wide ? ' wide' : '') + '"><main id="app">' + page.body + '</main></div>' +
       '<footer><div class="wrap"><div><b>Beer Can Labs</b> · <a href="' + REPO_URL + '" rel="noopener">BeerCanLabs/agent-factory</a>' + '</div>' +
       '<div>This site documents the intent of the Agent Factory design.</div></div></footer>' +
-      (page.script ? '<script type="module" src="' + root + page.script + '"></script>' : '') +
+      (page.script ? '<script type="module" src="' + page.script + '"></script>' : '') +
       '</body></html>\n';
   }
 
   /** Every page of the site: [path, page]. */
   function pages() {
-    const out = [['/', home()], ['/build/', build()], ['/staff/', staff()], ['/adopt/', adopt()], ['/contracts/', contractIndex()], ['/infrastructure/', infra()], ['/infrastructure/install/', installPage({ url, esc })]];
+    const out = [['/', home()], ['/build/', build()], ['/staff/', staff()], ['/adopt/', adopt()], ['/contracts/', contractIndex()], ['/infrastructure/', infra()]];
     for (const m of members) out.push(['/staff/' + m.id + '/', member(m)]);
     for (const m of house.members) out.push(['/staff/' + m.id + '/', houseMember(m)]);
     for (const c of contracts) out.push(['/contracts/' + c.id + '/', contract(c)]);

@@ -4,6 +4,4 @@
 set -uo pipefail
 cmd="$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.parse(s).tool_input?.command??"")}catch{}})')"
 [[ "$cmd" =~ (^|[^[:alnum:]_-])git([[:space:]]+-C[[:space:]]+[^[:space:]]+)?[[:space:]]+(commit|push)([[:space:]]|$) ]] || exit 0
-# Keep hook stdout empty: Cursor treats non-JSON stdout as a hook failure.
-# The conformance checks still run, and a failure still exits 2.
-"$(dirname "$0")/conformance.sh" >&2 || exit 2
+"$(dirname "$0")/conformance.sh" || exit 2
