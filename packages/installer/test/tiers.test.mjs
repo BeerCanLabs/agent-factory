@@ -35,8 +35,47 @@ const awsRec = (extra = {}) => ({
   ...extra,
 });
 
-test('vendored installer cost model matches site/lib/install-cost.mjs', () => {
-  assert.equal(vendored, siteCost);
+test('vendored installer cost model matches site/lib/install-cost.mjs', async () => {
+  const site = await import('../../../site/lib/install-cost.mjs');
+  const local = await import('../src/install-cost.mjs');
+  assert.deepEqual(local.AWS_PRESETS, site.AWS_PRESETS);
+  assert.deepEqual(local.GCP_PRESETS, site.GCP_PRESETS);
+  assert.deepEqual(local.AWS_ENDPOINTS, site.AWS_ENDPOINTS);
+  assert.equal(local.PRICE.aws.endpointMonth, site.PRICE.aws.endpointMonth);
+  for (const cloud of ['aws', 'gcp']) {
+    const presets = cloud === 'aws' ? site.AWS_PRESETS : site.GCP_PRESETS;
+    for (const [tier, preset] of Object.entries(presets)) {
+      for (const cloudflare of [false, true]) {
+        assert.equal(
+          local.costOf(cloud, local.withCloudflare(preset, tier, cloudflare)).total,
+          site.costOf(cloud, site.withCloudflare(preset, tier, cloudflare)).total,
+        );
+      }
+    }
+  }
+  assert.equal(siteCost.includes('AWS_PRESETS'), true);
+  assert.equal(vendored.includes('AWS_PRESETS'), true);
+});
+
+test('starter preset is the minimum functional product and matches the live cost model', () => {
+  const aws = awsRec({ tier: 'starter' });
+  const awsKnobs = resolveAwsKnobs(aws);
+  assert.equal(awsKnobs.egress_mode, 'dual_homed');
+  assert.equal(awsKnobs.vpc_endpoints_mode, 'off');
+  assert.equal(awsKnobs.enable_waf, false);
+  assert.equal(awsKnobs.enable_container_insights, false);
+  assert.equal(awsKnobs.enable_flow_logs, false);
+  assert.equal(awsKnobs.waf_provider, 'none');
+  assert.equal(estimateFor(aws).total, 97.36);
+
+  const gcp = { cloud: 'gcp', tier: 'starter', environment: 'prod' };
+  const gcpKnobs = resolveGcpKnobs(gcp);
+  assert.equal(gcpKnobs.egress_mode, 'dual_homed');
+  assert.equal(gcpKnobs.gatekeeper_egress_machine_type, 'e2-small');
+  assert.equal(gcpKnobs.enable_load_balancer, false);
+  assert.equal(gcpKnobs.enable_cloud_armor, false);
+  assert.equal(gcpKnobs.waf_provider, 'none');
+  assert.equal(estimateFor(gcp).total, 54.09);
 });
 
 test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', () => {

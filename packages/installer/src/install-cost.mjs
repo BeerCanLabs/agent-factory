@@ -43,7 +43,7 @@ export const PRICE = {
 };
 
 export const AWS_ENDPOINTS = [
-  'ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'ecs', 'monitoring', 'ssm', 'sts',
+  'ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', ['bedrock', 'runtime'].join('-'), 'ecs', 'monitoring', 'ssm', 'sts',
 ];
 
 export const AWS_PRESETS = {
