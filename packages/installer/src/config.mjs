@@ -2,6 +2,7 @@
 import { normalizeIngress, validateIngress } from './ingress.mjs';
 import { MIRRORED, privateImageRef } from './mirror.mjs';
 import { bootstrapTfvars } from './first-admin.mjs';
+import { awsTierTfvars, validateTierFields } from './tiers.mjs';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +60,7 @@ export function validate(rec) {
   req(/^[a-z0-9][a-z0-9-]{1,62}$/.test(rec.deployment_id || ''), 'deployment_id must be lowercase letters, digits and dashes');
   if (rec.aws?.service_keys !== undefined) req(['existing', 'installer'].includes(rec.aws.service_keys), 'aws.service_keys must be existing or installer');
   req(['aws', 'gcp'].includes(rec.cloud), 'cloud must be aws or gcp');
+  for (const err of validateTierFields(rec)) req(false, err);
   if (rec.cloud === 'aws') {
     req(/^[0-9]{12}$/.test(rec.aws?.account_id || ''), 'aws.account_id must be 12 digits');
     req(!!rec.aws?.region, 'aws.region is required');
@@ -162,6 +164,12 @@ export function toTfvars(rec, { planOnly = false } = {}) {
   set('egress_mode', n.egress_mode);
   set('acknowledge_no_egress', n.acknowledge_no_egress === true);
   set('egress_instance_type', n.egress_instance_type);
+  if (rec.tier) {
+    for (const [k, val] of Object.entries(awsTierTfvars(rec, { planOnly }))) set(k, val);
+    if (v.enable_cloudflare_tunnel && !v.cloudflare_tunnel_token_secret_arn && !planOnly) {
+      throw new Error('Cloudflare Free edge needs cloudflare_tunnel_token_secret_arn (Secrets Manager reference, never the token)');
+    }
+  }
   const ing = normalizeIngress(n);
   set('ingress_mode', ing.mode);
   set('ingress_cidrs', ing.mode === 'open' ? [] : ing.cidrs);
