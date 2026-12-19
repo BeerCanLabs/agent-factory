@@ -24,7 +24,7 @@ const vendored = readFileSync(join(here, '..', 'src', 'install-cost.mjs'), 'utf8
 
 const EXPECTED = {
   aws: { starter: [97.36, 77.28], standard: [161.03, 121.30], enterprise: [485.16, 485.16] },
-  gcp: { starter: [54.09, 54.09], standard: [70.48, 44.23], enterprise: [153.31, 153.31] },
+  gcp: { starter: [54.09, 54.09], standard: [80.34, 54.09], enterprise: [153.31, 153.31] },
 };
 
 const awsRec = (extra = {}) => ({
@@ -92,12 +92,22 @@ test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', ()
     }
   }
   assert.equal(awsCost(withCloudflare(AWS_PRESETS.starter, 'starter', false)).total, 97.36);
-  assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 44.23);
+  assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 54.09);
+});
+
+test('GCP Starter stays at or below Standard with Cloudflare Free off and on', () => {
+  for (const cloudflare of [false, true]) {
+    const starter = estimateFor({ cloud: 'gcp', tier: 'starter', cloudflare_free_edge: cloudflare }).total;
+    const standard = estimateFor({ cloud: 'gcp', tier: 'standard', cloudflare_free_edge: cloudflare }).total;
+    assert.ok(starter <= standard, `gcp starter ${starter} > standard ${standard} cloudflare=${cloudflare}`);
+  }
 });
 
 test('estimates are labeled as low-traffic monthly infrastructure estimates, not quotes', () => {
   const screen = formatCostScreen(awsRec({ tier: 'starter', cloudflare_free_edge: false }));
   assert.match(screen, /low-traffic monthly infrastructure estimates, not quotes/);
+  assert.equal(screen.split(COST_DISCLAIMER).length - 1, 1);
+  assert.doesNotMatch(screen, /Resolved knobs:/);
   assert.match(COST_DISCLAIMER, /not quotes/);
   assert.match(screen, /\$97\.36/);
 });
@@ -148,15 +158,15 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(estimateFor(enterprise).total, 485.16);
 
   const gcpStd = { cloud: 'gcp', tier: 'standard', cloudflare_free_edge: false, environment: 'prod' };
-  assert.equal(estimateFor(gcpStd).total, 70.48);
+  assert.equal(estimateFor(gcpStd).total, 80.34);
   const gcpVars = gcpTierVars(gcpStd);
   assert.equal(gcpVars.enable_load_balancer, true);
   assert.equal(gcpVars.enable_cloud_armor, true);
   assert.equal(gcpVars.gatekeeper_egress_machine_type, 'e2-small');
-  assert.equal(gcpVars.console_min_instances, 0);
+  assert.equal(gcpVars.console_min_instances, 1);
   assert.equal(gcpVars.ingress_cpu_idle, true);
   const gcpCf = { ...gcpStd, cloudflare_free_edge: true };
-  assert.equal(estimateFor(gcpCf).total, 44.23);
+  assert.equal(estimateFor(gcpCf).total, 54.09);
   const gcpCfVars = gcpTierVars(gcpCf, { planOnly: true });
   assert.equal(gcpCfVars.enable_load_balancer, false);
   assert.equal(gcpCfVars.enable_cloud_armor, false);

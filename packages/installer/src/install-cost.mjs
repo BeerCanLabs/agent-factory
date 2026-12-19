@@ -54,7 +54,7 @@ export const AWS_PRESETS = {
 
 export const GCP_PRESETS = {
   starter: { frontDoor: false, ingressAlwaysCpu: false, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
-  standard: { frontDoor: true, ingressAlwaysCpu: false, egress: 'dual_homed', logging: 'basic', compute: 'small', console: false },
+  standard: { frontDoor: true, ingressAlwaysCpu: false, egress: 'dual_homed', logging: 'basic', compute: 'small', console: true },
   enterprise: { frontDoor: true, ingressAlwaysCpu: true, egress: 'nat', logging: 'deep', compute: 'medium', console: true },
 };
 

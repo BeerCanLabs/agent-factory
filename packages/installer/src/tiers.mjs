@@ -7,11 +7,29 @@ export const WAF_PROVIDERS = ['none', 'cloudflare', 'cloud_native'];
 export const COST_DISCLAIMER = 'These figures are low-traffic monthly infrastructure estimates, not quotes. They exclude model-token usage, large data transfer, support plans, and taxes. Prices vary by region.';
 export const CLOUDFLARE_LABEL = 'Tunnel + basic WAF · $0/mo';
 
-export const TIER_WHO = {
-  starter: 'Small organization, church, or solo team. Lowest monthly infrastructure cost; one zone and a leaner control plane.',
-  standard: 'Growing team. Two zones on AWS, a protected front door, and the default control-plane size.',
-  enterprise: 'Resilient and compliant. Multi-zone, private cloud APIs, dedicated NAT, full observability, and a larger control plane.',
+export const TIER_BLURB = {
+  starter: 'Small team or solo, lowest cost',
+  standard: 'Growing team, added resilience',
+  enterprise: 'Maximum resilience and compliance',
 };
+
+export const TIER_WHO = {
+  aws: {
+    starter: 'Small team or solo. Lowest monthly infrastructure cost; one zone and a leaner control plane.',
+    standard: 'Growing team. Two zones on AWS, a protected front door, and the default control-plane size.',
+    enterprise: 'Maximum resilience and compliance. Multi-zone, private cloud APIs, dedicated NAT, full observability, and a larger control plane.',
+  },
+  gcp: {
+    starter: 'Small team or solo. Lowest monthly infrastructure cost; dual-homed egress and a warm console.',
+    standard: 'Growing team. Cloud Load Balancing and Cloud Armor in front of Cloud Run, with a warm console.',
+    enterprise: 'Maximum resilience and compliance. Cloud NAT, Cloud Armor, always-warm console, and a larger gatekeeper VM.',
+  },
+};
+
+export function tierWho(cloud, tier) {
+  const table = cloud === 'gcp' ? TIER_WHO.gcp : TIER_WHO.aws;
+  return table[tier] || '';
+}
 
 const AWS_OVERRIDE_KEYS = new Set([
   'az_count', 'az', 'egress_mode', 'egress', 'vpc_endpoints_mode', 'endpoints',
@@ -330,7 +348,7 @@ export function tradeoffs(cloud, tier, cloudflare) {
       ],
       standard: [
         'Cloud Load Balancing and Cloud Armor in front of Cloud Run; dual-homed gatekeeper egress.',
-        'Always-warm console and Cloud NAT stay off.',
+        'Warm console stays on. Cloud NAT stays off.',
       ],
       enterprise: [
         'Cloud NAT, e2-medium gatekeeper VM, always-warm console, always-allocated ingress CPU, longer log retention.',
@@ -366,39 +384,62 @@ export function tradeoffs(cloud, tier, cloudflare) {
   return [...lines[tier], extra];
 }
 
-export function formatCostScreen(rec) {
+export function formatCostScreen(rec, { details = false } = {}) {
   const cloud = rec.cloud === 'gcp' ? 'gcp' : 'aws';
   const provider = resolveWafChoice(rec);
   const cloudflare = provider === 'cloudflare';
-  const estimates = tierEstimates(cloud, cloudflare);
   const selected = estimateFor(rec);
   const knobs = cloud === 'gcp' ? resolveGcpKnobs(rec) : resolveAwsKnobs(rec);
-  const rows = TIERS.map((tier) => {
-    const mark = tier === rec.tier ? '*' : ' ';
-    return `  ${mark} ${tier.padEnd(12)} ${money(estimates[tier].total).padStart(8)}/mo   ${TIER_WHO[tier]}`;
-  });
   const itemized = (selected?.lines || []).map((l) => `    ${l.label}: ${money(l.amount)}`);
-  return [
+  const lines = [
     '',
-    `${cloud.toUpperCase()} install  ·  tier preset ${rec.tier}  ·  WAF ${provider}${cloudflare ? ` (${CLOUDFLARE_LABEL})` : ''}`,
-    COST_DISCLAIMER,
-    '',
-    ...rows,
-    '',
-    `Selected: ${rec.tier}  ·  estimated monthly infrastructure cost ${money(selected.total)}`,
-    rec.tier_overrides && Object.keys(rec.tier_overrides).length ? `Overrides: ${JSON.stringify(rec.tier_overrides)}` : 'Overrides: none',
-    'Trade-offs:',
-    ...tradeoffs(cloud, rec.tier, cloudflare).map((t) => `  - ${t}`),
-    '',
-    'Resolved knobs:',
-    ...Object.entries(knobs).map(([k, v]) => `  ${k} = ${JSON.stringify(v)}`),
+    `${cloud.toUpperCase()}  ·  ${rec.tier}  ·  WAF ${provider}${cloudflare ? ` (${CLOUDFLARE_LABEL})` : ''}`,
+    `Estimated monthly infrastructure  ${money(selected.total)}`,
+    rec.tier_overrides && Object.keys(rec.tier_overrides).length ? `Overrides: ${JSON.stringify(rec.tier_overrides)}` : '',
     '',
     'Itemized estimate:',
     ...itemized,
     `    Total: ${money(selected.total)}/mo`,
+    '',
     COST_DISCLAIMER,
     '',
-  ].join('\n');
+  ].filter((line, i, arr) => line !== '' || arr[i - 1] !== '');
+  if (details) {
+    lines.push(
+      'Trade-offs:',
+      ...tradeoffs(cloud, rec.tier, cloudflare).map((t) => `  - ${t}`),
+      '',
+      'Resolved knobs:',
+      ...Object.entries(knobs).map(([k, v]) => `  ${k} = ${JSON.stringify(v)}`),
+      '',
+    );
+  }
+  return lines.join('\n');
+}
+
+export function formatTechnicalDetails(rec) {
+  return formatCostScreen(rec, { details: true });
+}
+
+export function tierChoiceLabel(cloud, tier, cloudflare = false) {
+  const est = tierEstimates(cloud, cloudflare)[tier];
+  const name = tier[0].toUpperCase() + tier.slice(1);
+  return `${name} — ~${money(est.total)}/mo · ${TIER_BLURB[tier]}`;
+}
+
+export function overrideChoices(cloud) {
+  const waf = { value: 'waf', label: 'WAF / WAF provider' };
+  const egress = { value: 'egress_mode', label: 'Egress mode' };
+  const observability = { value: 'observability', label: 'Observability' };
+  if (cloud === 'gcp') return [waf, egress, observability, { value: 'done', label: 'Done customizing' }];
+  return [
+    waf,
+    { value: 'az_count', label: 'Availability zones (az_count)' },
+    egress,
+    { value: 'vpc_endpoints_mode', label: 'Private interface endpoints' },
+    observability,
+    { value: 'done', label: 'Done customizing' },
+  ];
 }
 
 export function applyTierToRecord(rec) {

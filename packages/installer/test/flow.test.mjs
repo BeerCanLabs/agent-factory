@@ -39,13 +39,15 @@ test('answers-file mode refuses an endpoint outside any controlled zone', async 
 test('interactive prompts: base domain -> proposals -> rename -> confirm', async () => {
   const stdin = new PassThrough();
   stdin.isTTY = true;
-  const answers = ['tty-prod', 'aws', 'none', '123456789012', 'us-east-1', 'acme', 'example.org', 'garrison', '', 'factoryapi.example.org', '', 'yes', 'dual_homed', 'cidrs', '173.245.48.0/20', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
+  const answers = ['tty-prod', 'aws', 'starter', 'no', '123456789012', 'us-east-1', 'acme', 'example.org', 'customize', 'auth.example.org', 'factoryapi.example.org', 'factory.example.org', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y', 'continue'];
   const out = sink();
   // Answer each prompt when it is printed (a timer raced the prompts on a slow runner and dropped a line).
   out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
   await assert.rejects(run(['install', '--skip-first-admin'], { stdout: out, stdin }), /not installed|dns/i);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'tty-prod.json'), 'utf8'));
-  assert.deepEqual([rec.network.auth_hostname, rec.network.api_hostname, rec.network.console_hostname], ['auth.example.org', 'factoryapi.example.org', 'garrison.example.org']);
+  assert.deepEqual([rec.network.auth_hostname, rec.network.api_hostname, rec.network.console_hostname], ['auth.example.org', 'factoryapi.example.org', 'factory.example.org']);
+  assert.equal(rec.network.console_head, 'factory');
+  assert.doesNotMatch(out.text, /Console head:/);
 });
 
 test('gap 1: a non-interactive plan-only run with no certificate ARN goes on (the request-cert path) instead of stopping', async () => {

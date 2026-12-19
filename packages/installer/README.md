@@ -18,14 +18,15 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
 
 ## Flow
 1. `factory install`, interactive or with a machine-generated `--answers file.json --yes` payload, gathers:
-   - cloud identity
-   - an optional install tier (`starter`, `standard`, `enterprise`) as a t-shirt-size preset of defaults. Omitting `tier` keeps today's landing-zone defaults. Every preset option stays independently overridable. The monthly figure is a low-traffic infrastructure estimate, not a quote, and comes from the same cost model as `beercanlabs.ai/infrastructure`.
+   - a plain-English installation name, then the cloud (`AWS` or `GCP`)
+   - an install tier (`starter`, `standard`, `enterprise`) as a t-shirt-size preset of defaults, with the monthly estimate for the chosen cloud on each line. Interactive installs default to Starter. Omitting `tier` in `--answers` keeps today's landing-zone defaults. Every preset option stays independently overridable. The monthly figure is a low-traffic infrastructure estimate, not a quote, and comes from the same cost model as `beercanlabs.ai/infrastructure`.
    - WAF is optional at every tier. If enabled, the WAF provider is `cloudflare` (`Tunnel + basic WAF · $0/mo`) or `cloud_native` (AWS WAF / Cloud Armor). Enterprise may keep `cloud_native` alongside Cloudflare.
-   - when the WAF provider is Cloudflare, the Cloudflare Tunnel token you already created. The installer writes that token to AWS Secrets Manager or GCP Secret Manager and keeps only the secret reference. The token is never written to `terraform.tfvars` or the deployment record. Non-interactive installs pass `FACTORY_CLOUDFLARE_TUNNEL_TOKEN` or a secret reference.
-   - the base domain and endpoint names. It proposes `api.`, `auth.` and `factory.` (or `garrison.`) on the base domain. You can rename any of them to a full FQDN, but a name outside the base domain is accepted only if the DNS provider controls that zone.
-   - the egress mode
+   - when the WAF provider is Cloudflare, the Cloudflare Tunnel token from https://one.dash.cloudflare.com/ (Networks → Tunnels → Create a tunnel). The installer writes that token to AWS Secrets Manager or GCP Secret Manager and keeps only the secret reference. The token is never written to `terraform.tfvars` or the deployment record. Non-interactive installs pass `FACTORY_CLOUDFLARE_TUNNEL_TOKEN` or a secret reference. `--plan-only` can skip the token.
+   - on GCP, a project picker from `gcloud` when you are signed in, or a typed project ID. `--plan-only` can preview with a placeholder project.
+   - the base domain and endpoint names. It proposes `api.`, `auth.` and `factory.` on the base domain, shows that summary, and asks once whether to keep those defaults. Extra 3D or 2D consoles are added later from the web console. A name outside the base domain is accepted only if the DNS provider controls that zone.
+   - ingress lockdown is derived from the WAF choice. `cidrs` remains an `--answers` / record option.
    - the admin email
-   - before provisioning, the cost screen, optional overrides (`az_count`, `egress_mode`, `vpc_endpoints_mode`, observability, WAF / WAF provider), and a confirmation.
+   - before provisioning, a compact cost screen with one action menu: Continue, Customize options (cloud-aware), Show technical details, or Cancel. Choosing Continue confirms the estimate.
 2. It detects the DNS provider from the NS records (Cloudflare, Route 53 or Cloud DNS) and stores the DNS admin token in the OS keychain or the cloud secret store. The token is never printed and never written to git.
 3. It requests or reuses the TLS certificate and validates it over DNS. The request covers the sign-in and api hosts, plus the console host when the installer routes it (a `console_hostname` not already in `extra_public_hostnames`), which also gets a load-balancer rule and a DNS record. With no certificate ARN (left blank, or any non-interactive run), the installer requests one; `--plan-only` and `factory plan` only say they would and plan with a stand-in ARN.
 4. It runs `terraform plan` against the published module at the published image digests, plus a DNS change plan. The plan fails if any stateful resource would be destroyed or replaced.

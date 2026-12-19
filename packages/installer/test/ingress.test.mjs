@@ -122,16 +122,16 @@ test('answers mode: an explicit cidrs choice with /0 is refused', async () => {
   await assert.rejects(run(['install', '--answers', f, '--yes'], { stdout: sink(), stdin: { isTTY: false } }), /never \/0/);
 });
 
-test('interactive: the prompt shows the tradeoff and Enter takes the default for the DNS provider', async () => {
+test('interactive: ingress is derived from the WAF choice and is never asked', async () => {
   const stdin = new PassThrough();
   stdin.isTTY = true;
-  const answers = ['tty-ing', 'aws', 'none', '123456789012', 'us-east-1', 'acme', 'example.org', 'factory', '', '', '', 'yes', 'dual_homed', '', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
+  const answers = ['tty-ing', 'aws', 'starter', 'no', '123456789012', 'us-east-1', 'acme', 'example.org', 'yes', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y', 'continue'];
   const out = sink();
   // Answer each prompt when it is printed (a timer raced the prompts on a slow runner and dropped a line).
   out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
   await assert.rejects(run(['install', '--skip-first-admin'], { stdout: out, stdin, resolveNs: cfNs, fetchImpl: okFetch('1.1.1.0/24\n1.0.0.0/24\n2.2.2.0/24\n3.3.3.0/24\n4.4.4.0/24\n') }), /not installed|dns/i);
-  assert.match(out.text, /bypass Cloudflare's WAF/);
-  assert.match(out.text, /open {8}any source/);
+  assert.doesNotMatch(out.text, /Ingress mode:/);
+  assert.match(out.text, /ingress: open/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'tty-ing.json'), 'utf8'));
-  assert.equal(rec.network.ingress_sources.mode, 'cloudflare');
+  assert.equal(rec.network.ingress_sources.mode, 'open');
 });

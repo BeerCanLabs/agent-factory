@@ -2,7 +2,6 @@
 // They use the adopter's own cloud credentials and run Terraform locally. Agent management stays on the factory's
 // api/MCP neck (the rest of the `factory` CLI).
 import { readFileSync, existsSync } from 'node:fs';
-import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords, certificateNames, installerConsoleHost } from './config.mjs';
 import { ensureServiceKeys } from './service-keys.mjs';
@@ -10,9 +9,9 @@ import { createHash } from 'node:crypto';
 import { whoami, ensureStateBucket, imagesFromRunning, syncToSsm, loadFromSsm, aws, awsEnv } from './aws.mjs';
 import { ensureTerraform, fetchModule, writeTfvars, init, plan, apply, teardownTargets, stripPreventDestroy, tfEnv, DATA_TYPES } from './terraform.mjs';
 import { verify } from './verify.mjs';
-import { GCP_MODULE_PATH, gcpTerraform, gcloudConnected, desiredFromOutput, verifyGcp } from './gcp.mjs';
+import { GCP_MODULE_PATH, gcpTerraform, gcloudConnected, desiredFromOutput, verifyGcp, listGcpProjects, activeGcpProject, listManagedZones } from './gcp.mjs';
 import { proposeEndpoints, renameEndpoints, validateEndpoints, confirmScreen, zoneFor } from './endpoints.mjs';
-import { INGRESS_TRADEOFF, cloudflareRanges, defaultIngressMode, normalizeIngress, validateIngress } from './ingress.mjs';
+import { cloudflareRanges, defaultIngressMode, normalizeIngress, validateIngress } from './ingress.mjs';
 import { detectProvider, cloudflare, route53, clouddns, desiredRecords, syncDns, formatChanges } from './dns.mjs';
 import { storeSecret, readSecret } from './keychain.mjs';
 import { adoptRepos, ensureRepos, mirrorImages, mirrorTargets, unmanagedRepos } from './mirror.mjs';
@@ -22,8 +21,13 @@ import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
 import { RELEASE_PUBLIC_KEYS } from './update.mjs';
-import { applyTierToRecord, defaultWafProvider, formatCostScreen, isTier, parseTier, parseWafProvider, parseYesNo, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, TIERS, TIER_WHO, CLOUDFLARE_LABEL } from './tiers.mjs';
+import { applyTierToRecord, defaultWafProvider, formatCostScreen, formatTechnicalDetails, isTier, parseTier, parseWafProvider, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, TIERS, CLOUDFLARE_LABEL, tierChoiceLabel, overrideChoices } from './tiers.mjs';
 import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV } from './cloudflare-edge.mjs';
+import { createPrompter } from './prompt.mjs';
+
+const PLAN_ONLY_GCP_PROJECT = 'planonly-gcp';
+const PLAN_ONLY_MANAGED_ZONE = 'planonly-zone';
+const PLAN_ONLY_TUNNEL_TOKEN = 'plan-only-placeholder';
 
 export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update', 'setup']);
 
@@ -53,42 +57,15 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   const [cmd, ...rest] = argv;
   const { values: o, positionals: pos } = parseArgs({ args: rest, options: OPTS, allowPositionals: true, strict: true });
   if (o.help) { say(USAGE); return 0; }
-  const interactive = !o.yes && stdin.isTTY;
-  const ask = async (q, def) => {
-    if (!interactive) { if (def !== undefined) return def; throw new Error(`missing answer: ${q} (pass --answers or run interactively)`); }
-    const rl = createInterface({ input: stdin, output: stdout });
-    try { const a = (await rl.question(`${q}${def !== undefined && def !== '' ? ` [${def}]` : ''}: `)).trim(); return a || def; } finally { rl.close(); }
-  };
-  const confirm = async (q) => o.yes || (interactive && /^y(es)?$/i.test(await ask(`${q} (yes/no)`, 'no')));
+  const prompt = createPrompter({ stdin, stdout, yes: o.yes });
+  const interactive = prompt.interactive;
+  const ask = prompt.ask;
+  const confirm = async (q) => prompt.confirm(q, { defaultYes: false });
   const needId = () => { if (!o.deployment) throw new Error('--deployment <id> is required'); return o.deployment; };
   const cfPending = { tunnelToken: '' };
-  const askSecret = async (q) => {
+  const askSecret = async (q, opts) => {
     if (!interactive) throw new Error(`missing answer: ${q} (set ${TUNNEL_TOKEN_ENV} or pass a secret reference in --answers)`);
-    stdout.write(`${q}: `);
-    if (typeof stdin.setRawMode === 'function') {
-      return await new Promise((resolve, reject) => {
-        let buf = '';
-        stdin.setRawMode(true);
-        stdin.resume();
-        const onData = (chunk) => {
-          const s = chunk.toString('utf8');
-          if (s === '\n' || s === '\r' || s === '\r\n') {
-            stdin.setRawMode(false);
-            stdin.removeListener('data', onData);
-            stdout.write('\n');
-            resolve(buf.trim());
-          } else if (s === '\u0003') {
-            stdin.setRawMode(false);
-            stdin.removeListener('data', onData);
-            reject(new Error('cancelled'));
-          } else if (s === '\u007f' || s === '\b') buf = buf.slice(0, -1);
-          else buf += s;
-        };
-        stdin.on('data', onData);
-      });
-    }
-    const rl = createInterface({ input: stdin, output: stdout });
-    try { return (await rl.question('')).trim(); } finally { rl.close(); }
+    return prompt.askSecret(q, opts);
   };
 
   switch (cmd) {
@@ -121,13 +98,18 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     else if (o.deployment && existsSync(recordPath(o.deployment))) rec = loadRecord(o.deployment);
     Object.assign(cfPending, takeCloudflareSecretsFromAnswers(rec));
     rec.schema_version ??= SCHEMA_VERSION;
-    rec.deployment_id ??= o.deployment || (await ask('Deployment id (e.g. acme-prod)'));
-    rec.cloud ??= await ask('Cloud (aws|gcp)', 'aws');
+    rec.deployment_id ??= o.deployment || (await ask('Name for this installation (e.g. prod, dev)', 'prod'));
+    rec.cloud ??= interactive
+      ? await prompt.select('Cloud', [
+        { value: 'aws', label: 'AWS' },
+        { value: 'gcp', label: 'GCP' },
+      ], 'aws')
+      : 'aws';
     await chooseTier(rec);
     rec.environment ??= 'prod';
     if (rec.cloud === 'gcp') {
       rec.gcp ??= {};
-      rec.gcp.project_id ??= await ask('GCP project id');
+      rec.gcp.project_id ??= await chooseGcpProject();
       rec.gcp.region ??= await ask('GCP region', 'us-central1');
       rec.release ??= {};
       rec.release.module_path ??= GCP_MODULE_PATH;
@@ -141,7 +123,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     const n = rec.network;
     n.base_domain ??= await ask('Base domain (e.g. example.com)');
     if (rec.cloudflare_free_edge) await collectCloudflareTunnelToken(rec);
-    n.console_head ??= await ask('Console head: factory (web) or garrison (3D)', 'factory');
+    n.console_head ??= 'factory';
     await chooseEndpoints(rec);
     if (isTier(rec.tier)) applyTierToRecord(rec);
     n.egress_mode ??= await ask(rec.cloud === 'gcp'
@@ -160,16 +142,60 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       if (arn) rec.identity.certificate_arn = arn;
     }
     if (isTier(rec.tier)) await reviewTierCost(rec);
+    await ensureDnsProvider(rec);
     return rec;
+  }
+
+  async function chooseGcpProject() {
+    const planOnly = Boolean(o['plan-only']);
+    if (!interactive) {
+      if (planOnly) return PLAN_ONLY_GCP_PROJECT;
+      throw new Error('missing answer: GCP project id (pass --answers or run interactively)');
+    }
+    let connected = { account: '' };
+    try { connected = gcloudConnected(); } catch { connected = { account: '' }; }
+    const projects = connected.account ? listGcpProjects() : [];
+    const active = connected.account ? activeGcpProject() : '';
+    const options = [
+      ...projects.map((p) => ({
+        value: p.projectId,
+        label: p.projectId === active ? `${p.projectId} (active)` : p.projectId,
+        hint: p.name && p.name !== p.projectId ? p.name : '',
+      })),
+      { value: '__manual__', label: 'Enter a project ID manually' },
+      { value: '__none__', label: "I don't have one yet (create in Google Cloud Console: https://console.cloud.google.com/projectcreate)" },
+    ];
+    if (planOnly) options.push({ value: '__skip__', label: 'Skip for now (plan-only preview)' });
+    const def = (active && projects.some((p) => p.projectId === active) ? active : projects[0]?.projectId) || (planOnly ? '__skip__' : '__manual__');
+    for (;;) {
+      const picked = await prompt.select('GCP project', options, def, {
+        hint: connected.account ? `Signed in as ${connected.account}.` : 'gcloud is not signed in yet. You can still type a project ID.',
+      });
+      if (picked === '__skip__' || (planOnly && picked === '__none__')) {
+        say(`GCP project: using plan-only placeholder ${PLAN_ONLY_GCP_PROJECT}.`);
+        return PLAN_ONLY_GCP_PROJECT;
+      }
+      if (picked === '__none__') {
+        say('Create a project at https://console.cloud.google.com/projectcreate then run factory install again.');
+        continue;
+      }
+      if (picked === '__manual__') {
+        const typed = (await ask('GCP project id', planOnly ? PLAN_ONLY_GCP_PROJECT : undefined) || '').trim();
+        if (typed) return typed;
+        if (planOnly) return PLAN_ONLY_GCP_PROJECT;
+        continue;
+      }
+      if (picked) return picked;
+    }
   }
 
   async function chooseTier(rec) {
     if (rec.tier !== undefined && rec.tier !== null && rec.tier !== '') rec.tier = parseTier(rec.tier);
     if (!isTier(rec.tier) && interactive) {
-      say('\nInstall tier, framed by organization size and resilience:');
-      for (const tier of TIERS) say(`  ${tier.padEnd(12)} ${TIER_WHO[tier]}`);
-      say('  none         keep today\'s landing-zone defaults (no tier knobs)');
-      rec.tier = parseTier(await ask('Install tier (starter|standard|enterprise|none)', 'none'));
+      rec.tier = parseTier(await prompt.select('Install tier', TIERS.map((tier) => ({
+        value: tier,
+        label: tierChoiceLabel(rec.cloud, tier, false),
+      })), 'starter'));
     } else if (!isTier(rec.tier)) {
       delete rec.tier;
     }
@@ -180,17 +206,16 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say('\nA tier is a t-shirt-size preset: it bulk-selects defaults. Every option, including WAF, stays independently overridable.');
     const preset = defaultWafProvider(rec.cloud, rec.tier);
     if (rec.waf_provider === undefined && rec.cloudflare_free_edge === undefined && interactive) {
-      say(`\nWAF is optional at every tier. Preset default for ${rec.tier}: ${preset}.`);
-      const enable = parseYesNo(await ask('Enable WAF? (yes/no)', preset === 'none' ? 'no' : 'yes'), preset !== 'none');
+      const enable = await prompt.confirm('Enable WAF?', { defaultYes: preset !== 'none' });
       if (!enable) rec.waf_provider = 'none';
       else {
-        say('WAF provider:');
-        say(`  cloudflare    Cloudflare Free Edge (${CLOUDFLARE_LABEL})`);
-        say(`  cloud_native  ${rec.cloud === 'gcp' ? 'Cloud Armor' : 'AWS WAF'}`);
-        rec.waf_provider = parseWafProvider(await ask('WAF provider (cloudflare|cloud_native)', preset === 'cloud_native' ? 'cloud_native' : 'cloudflare'));
+        rec.waf_provider = parseWafProvider(await prompt.select('WAF provider', [
+          { value: 'cloudflare', label: `Cloudflare Free Edge (${CLOUDFLARE_LABEL})` },
+          { value: 'cloud_native', label: rec.cloud === 'gcp' ? 'Cloud Armor' : 'AWS WAF' },
+        ], preset === 'cloud_native' ? 'cloud_native' : 'cloudflare'));
         if (rec.waf_provider === 'cloudflare' && rec.tier === 'enterprise') {
           say('Enterprise can keep cloud-native WAF alongside Cloudflare Free for defense in depth.');
-          const keep = parseYesNo(await ask('Keep cloud-native WAF as well? (yes/no)', 'yes'), true);
+          const keep = await prompt.confirm('Keep cloud-native WAF as well?', { defaultYes: true });
           if (!keep) {
             rec.tier_overrides ??= {};
             if (rec.cloud === 'gcp') rec.tier_overrides.enable_cloud_armor = false;
@@ -204,45 +229,93 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   }
 
   async function collectCloudflareTunnelToken(rec) {
-    say(`\nCloudflare Free edge (${CLOUDFLARE_LABEL}): paste the tunnel token from the Cloudflare tunnel you already created.`);
+    say(`\nCloudflare Free edge (${CLOUDFLARE_LABEL})`);
+    say('Copy the tunnel token from https://one.dash.cloudflare.com/  (Networks → Tunnels → Create a tunnel).');
     say('The installer stores that token in AWS Secrets Manager or GCP Secret Manager. It is never written to terraform.tfvars or the deployment record.');
     if (cfPending.tunnelToken || rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) {
       say('Cloudflare tunnel token: using the value from the environment or a secret reference (not shown).');
       return;
     }
-    if (!interactive) throw new Error(`Cloudflare Free edge needs ${TUNNEL_TOKEN_ENV}, answers.cloudflare_tunnel_token, or secrets.CLOUDFLARE_TUNNEL_TOKEN as a secret reference`);
-    cfPending.tunnelToken = await askSecret('Cloudflare Tunnel token (hidden)');
+    if (!interactive) {
+      if (o['plan-only']) {
+        cfPending.tunnelToken = PLAN_ONLY_TUNNEL_TOKEN;
+        say('Cloudflare tunnel token: plan-only placeholder (nothing is stored).');
+        return;
+      }
+      throw new Error(`Cloudflare Free edge needs ${TUNNEL_TOKEN_ENV}, answers.cloudflare_tunnel_token, or secrets.CLOUDFLARE_TUNNEL_TOKEN as a secret reference`);
+    }
+    const hint = o['plan-only'] ? 'Cloudflare Tunnel token (hidden; press Enter to skip in plan-only)' : 'Cloudflare Tunnel token (hidden)';
+    cfPending.tunnelToken = await askSecret(hint, { allowEmpty: Boolean(o['plan-only']) });
+    if (!cfPending.tunnelToken && o['plan-only']) {
+      cfPending.tunnelToken = PLAN_ONLY_TUNNEL_TOKEN;
+      say('Cloudflare tunnel token: plan-only placeholder (nothing is stored).');
+      return;
+    }
     if (!cfPending.tunnelToken) throw new Error('Cloudflare Tunnel token is required when Cloudflare Free edge is enabled');
+  }
+
+  async function applyOverride(rec, action) {
+    rec.tier_overrides ??= {};
+    if (action === 'waf' || action === 'waf_provider' || action === 'cloudflare') {
+      const enable = await prompt.confirm('Enable WAF?', { defaultYes: resolveWafChoice(rec) !== 'none' });
+      if (!enable) rec.waf_provider = 'none';
+      else rec.waf_provider = parseWafProvider(await prompt.select('WAF provider', [
+        { value: 'cloudflare', label: `Cloudflare Free Edge (${CLOUDFLARE_LABEL})` },
+        { value: 'cloud_native', label: rec.cloud === 'gcp' ? 'Cloud Armor' : 'AWS WAF' },
+      ], resolveWafChoice(rec) === 'cloudflare' ? 'cloudflare' : 'cloud_native'));
+      rec.cloudflare_free_edge = rec.waf_provider === 'cloudflare';
+      if (rec.cloudflare_free_edge) await collectCloudflareTunnelToken(rec);
+    } else if (action === 'az_count' && rec.cloud !== 'gcp') {
+      rec.tier_overrides.az_count = Number(await prompt.select('Availability zones', [
+        { value: '1', label: '1 zone' },
+        { value: '2', label: '2 zones' },
+        { value: '3', label: '3 zones' },
+      ], String(resolveAwsKnobs(rec).az_count)));
+    } else if (action === 'egress_mode') {
+      rec.tier_overrides.egress_mode = await prompt.select('Egress mode', [
+        { value: 'dual_homed', label: 'dual_homed' },
+        { value: 'nat', label: 'nat' },
+        { value: 'none', label: 'none' },
+      ], rec.network.egress_mode || 'dual_homed');
+    } else if (action === 'vpc_endpoints_mode' && rec.cloud !== 'gcp') {
+      rec.tier_overrides.vpc_endpoints_mode = await prompt.select('Private interface endpoints', [
+        { value: 'off', label: 'off' },
+        { value: 'all', label: 'all' },
+      ], resolveAwsKnobs(rec).vpc_endpoints_mode);
+    } else if (action === 'observability') {
+      rec.tier_overrides.observability = await prompt.confirm('Turn observability on?', { defaultYes: true });
+    } else say(`unknown override ${action}`);
+    applyTierToRecord(rec);
   }
 
   async function reviewTierCost(rec) {
     applyTierToRecord(rec);
+    if (!interactive) {
+      say(formatCostScreen(rec));
+      return;
+    }
     for (;;) {
       say(formatCostScreen(rec));
-      if (!interactive) break;
-      const action = (await ask('Override a knob (waf|waf_provider|az_count|egress_mode|vpc_endpoints_mode|observability) or press Enter to continue', '')).trim().toLowerCase();
-      if (!action) break;
-      rec.tier_overrides ??= {};
-      if (action === 'waf' || action === 'waf_provider' || action === 'cloudflare') {
-        const enable = parseYesNo(await ask('Enable WAF? (yes/no)', resolveWafChoice(rec) === 'none' ? 'no' : 'yes'), resolveWafChoice(rec) !== 'none');
-        if (!enable) rec.waf_provider = 'none';
-        else rec.waf_provider = parseWafProvider(await ask('WAF provider (cloudflare|cloud_native)', resolveWafChoice(rec) === 'cloudflare' ? 'cloudflare' : 'cloud_native'));
-        rec.cloudflare_free_edge = rec.waf_provider === 'cloudflare';
-        if (rec.cloudflare_free_edge) await collectCloudflareTunnelToken(rec);
-      } else if (action === 'az_count' && rec.cloud !== 'gcp') {
-        rec.tier_overrides.az_count = Number(await ask('az_count (1|2|3)', String(resolveAwsKnobs(rec).az_count)));
-      } else if (action === 'egress_mode') {
-        rec.tier_overrides.egress_mode = await ask('egress_mode (dual_homed|nat|none)', rec.network.egress_mode || 'dual_homed');
-      } else if (action === 'vpc_endpoints_mode' && rec.cloud !== 'gcp') {
-        rec.tier_overrides.vpc_endpoints_mode = await ask('vpc_endpoints_mode (all|off)', resolveAwsKnobs(rec).vpc_endpoints_mode);
-      } else if (action === 'observability') {
-        const on = parseYesNo(await ask('Turn observability on? (yes/no)', 'yes'), true);
-        rec.tier_overrides.observability = on;
-      } else say(`unknown override ${action}`);
-      applyTierToRecord(rec);
-    }
-    if (!(await confirm(`Proceed with ${rec.tier} at the estimated monthly infrastructure cost above?`))) {
-      throw new Error('install cancelled before provisioning');
+      const action = await prompt.select('Next', [
+        { value: 'continue', label: 'Continue' },
+        { value: 'customize', label: 'Customize options' },
+        { value: 'details', label: 'Show technical details' },
+        { value: 'cancel', label: 'Cancel' },
+      ], 'continue');
+      if (action === 'continue' || action === '') return;
+      if (action === 'cancel') throw new Error('install cancelled before provisioning');
+      if (action === 'details') {
+        say(formatTechnicalDetails(rec));
+        continue;
+      }
+      if (action === 'customize') {
+        for (;;) {
+          const knob = await prompt.select('Customize options', overrideChoices(rec.cloud), 'done');
+          if (!knob || knob === 'done') break;
+          await applyOverride(rec, knob);
+          say(formatCostScreen(rec));
+        }
+      }
     }
   }
 
@@ -260,27 +333,80 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say(`Cloudflare tunnel token stored as ${ref} (the value is not written to terraform.tfvars or the deployment record).`);
   }
 
+  async function ensureManagedZone(rec) {
+    rec.dns ??= {};
+    if (rec.dns.managed_zone) return rec.dns.managed_zone;
+    const planOnly = Boolean(o['plan-only']);
+    const zones = rec.cloud === 'gcp' ? listManagedZones(rec.gcp?.project_id) : [];
+    if (!interactive) {
+      if (planOnly) {
+        rec.dns.managed_zone = PLAN_ONLY_MANAGED_ZONE;
+        say(`DNS: plan-only placeholder managed zone ${PLAN_ONLY_MANAGED_ZONE}.`);
+        return rec.dns.managed_zone;
+      }
+      throw new Error('dns.managed_zone (an existing Cloud DNS public zone) is required when dns.provider is clouddns');
+    }
+    const options = [
+      ...zones.map((z) => ({ value: z.name, label: z.dnsName ? `${z.name} (${z.dnsName})` : z.name })),
+      { value: '__manual__', label: 'Enter a managed zone name manually' },
+    ];
+    if (planOnly) options.push({ value: '__skip__', label: 'Skip for now (plan-only preview)' });
+    const picked = await prompt.select('Cloud DNS public zone', options, zones[0]?.name || (planOnly ? '__skip__' : '__manual__'));
+    if (picked === '__skip__') {
+      rec.dns.managed_zone = PLAN_ONLY_MANAGED_ZONE;
+      return rec.dns.managed_zone;
+    }
+    if (picked === '__manual__' || !picked) {
+      const typed = (await ask('Cloud DNS managed zone name', planOnly ? PLAN_ONLY_MANAGED_ZONE : undefined) || '').trim();
+      rec.dns.managed_zone = typed || (planOnly ? PLAN_ONLY_MANAGED_ZONE : '');
+    } else rec.dns.managed_zone = picked;
+    if (!rec.dns.managed_zone) throw new Error('dns.managed_zone (an existing Cloud DNS public zone) is required when dns.provider is clouddns');
+    return rec.dns.managed_zone;
+  }
+
   /** Detect the DNS provider once (NS records); later steps reuse it. */
   async function ensureDnsProvider(rec) {
     rec.dns ??= {};
-    if (rec.dns.provider && rec.dns.provider !== 'auto') return rec.dns.provider;
+    const cloudflareEdge = resolveWafChoice(rec) === 'cloudflare' || rec.cloudflare_free_edge === true;
+    if (rec.dns.provider && rec.dns.provider !== 'auto') {
+      if (cloudflareEdge && rec.dns.provider === 'clouddns') rec.dns.provider = 'manual';
+      if (rec.dns.provider === 'clouddns') await ensureManagedZone(rec);
+      return rec.dns.provider;
+    }
     const d = await detectProvider(rec.network.base_domain, resolveNs);
-    rec.dns.provider = d.provider;
-    say(`DNS for ${rec.network.base_domain}: ${d.provider}${d.nameservers.length ? ` (${d.nameservers.join(', ')})` : ''}`);
-    return d.provider;
+    let provider = d.provider;
+    if (cloudflareEdge && provider === 'clouddns') provider = 'manual';
+    if (cloudflareEdge && provider === 'unknown') provider = 'manual';
+    rec.dns.provider = provider;
+    say(`DNS for ${rec.network.base_domain}: ${provider}${d.nameservers.length ? ` (${d.nameservers.join(', ')})` : ''}`);
+    if (provider === 'clouddns') await ensureManagedZone(rec);
+    return provider;
   }
 
-  /** Who may reach the load balancer: cloudflare | cidrs | open. Default cloudflare when DNS is Cloudflare, else open. */
+  /** Who may reach the load balancer: cloudflare | cidrs | open. Interactive installs derive this from the WAF choice. */
   async function chooseIngress(rec) {
     const n = rec.network;
     const provider = await ensureDnsProvider(rec);
     let ing = normalizeIngress(n);
     if (!ing) {
-      const def = defaultIngressMode(provider);
-      if (interactive) say(`\n${INGRESS_TRADEOFF}`);
-      const mode = (await ask('Ingress mode: cloudflare | cidrs | open', def)).toLowerCase();
+      let mode;
+      if (interactive) {
+        const waf = isTier(rec.tier) ? resolveWafChoice(rec) : 'none';
+        if (waf === 'cloudflare') {
+          mode = 'cloudflare';
+          say('\ningress: locked to Cloudflare / tunnel.');
+        } else if (waf === 'cloud_native') {
+          mode = 'open';
+          say(`\ningress: traffic enters through ${rec.cloud === 'gcp' ? 'Cloud Armor' : 'AWS WAF'}.`);
+        } else {
+          mode = 'open';
+          say('\ningress: open (direct to the factory).');
+        }
+      } else {
+        mode = defaultIngressMode(provider);
+        say(`ingress: mode ${mode} (default for DNS provider ${provider}; set network.ingress_sources to choose)`);
+      }
       ing = { mode, cidrs: [] };
-      if (!interactive) say(`ingress: mode ${mode} (default for DNS provider ${provider}; set network.ingress_sources to choose)`);
     }
     if (ing.mode === 'cloudflare' && (!ing.cidrs.length || o['refresh-ingress'])) {
       const r = await cloudflareRanges(fetchImpl);
@@ -291,26 +417,19 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (ing.mode === 'open') ing.cidrs = [];
     const errs = validateIngress(ing);
     if (errs.length) throw new Error(errs.join('\n'));
-    if (ing.mode === 'open') say('ingress: OPEN. Any source can reach the load balancer; there is no CDN or WAF in front of the origin.');
+    if (ing.mode === 'open' && resolveWafChoice(rec) !== 'cloud_native') say('ingress: OPEN. Any source can reach the load balancer; there is no CDN or WAF in front of the origin.');
     n.ingress_sources = ing;
     delete n.ingress_cidrs;
   }
 
-  /** Propose api./auth./<head>. under the base domain, let the adopter rename any of them, validate, confirm. */
+  /** Propose api./auth./factory. under the base domain, show the summary, and customize only when asked. */
   async function chooseEndpoints(rec) {
     const n = rec.network;
     rec.dns ??= {};
     const proposed = proposeEndpoints(n.base_domain, n.console_head || 'factory');
     let ep = renameEndpoints(proposed, { api: n.api_hostname, auth: n.auth_hostname, console: n.console_hostname });
+    const alreadyNamed = Boolean(n.api_hostname && n.auth_hostname && n.console_hostname);
     for (;;) {
-      if (interactive) {
-        say(`\nProposed endpoints (press Enter to keep, or type a full hostname):`);
-        ep = renameEndpoints(ep, {
-          auth: await ask('  sign-in', ep.auth),
-          api: await ask('  api/mcp', ep.api),
-          console: await ask('  console', ep.console),
-        });
-      }
       const outside = Object.values(ep).filter((h) => !zoneFor(h, [n.base_domain, ...(rec.dns.zones || [])]));
       if (outside.length && interactive) {
         const z = await ask(`  ${outside.join(', ')} is outside ${n.base_domain}. Zone(s) your DNS provider also controls (space separated, empty to rename)`, '');
@@ -320,12 +439,37 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       if (!errs.length) break;
       if (!interactive) throw new Error(`endpoint names invalid:\n  ${errs.join('\n  ')}`);
       say(errs.map((e) => `  ! ${e}`).join('\n'));
+      ep = renameEndpoints(ep, {
+        auth: await ask('  sign-in', ep.auth),
+        api: await ask('  api/mcp', ep.api),
+        console: await ask('  console', ep.console),
+      });
     }
     n.auth_hostname = ep.auth;
     n.api_hostname = ep.api;
     n.console_hostname = ep.console;
     say(confirmScreen(ep, { base: n.base_domain, provider: rec.dns.provider, egress: n.egress_mode }));
-    if (interactive && !(await confirm('Use these endpoints?'))) return chooseEndpoints(rec);
+    if (!interactive || alreadyNamed) return;
+    const choice = await prompt.select('Use these default addresses?', [
+      { value: 'yes', label: 'Yes (default)' },
+      { value: 'customize', label: 'Customize addresses' },
+    ], 'yes');
+    if (choice === 'yes' || choice === '') return;
+    ep = renameEndpoints(ep, {
+      auth: await ask('  sign-in', ep.auth),
+      api: await ask('  api/mcp', ep.api),
+      console: await ask('  console', ep.console),
+    });
+    n.auth_hostname = ep.auth;
+    n.api_hostname = ep.api;
+    n.console_hostname = ep.console;
+    const again = validateEndpoints(ep, { base: n.base_domain, zones: rec.dns.zones || [] });
+    if (again.length) {
+      say(again.map((e) => `  ! ${e}`).join('\n'));
+      n.auth_hostname = n.api_hostname = n.console_hostname = undefined;
+      return chooseEndpoints(rec);
+    }
+    say(confirmScreen(ep, { base: n.base_domain, provider: rec.dns.provider, egress: n.egress_mode }));
   }
 
   /** DNS provider (detected from NS) and its admin credential (keychain / cloud secret store; only a reference kept). */
