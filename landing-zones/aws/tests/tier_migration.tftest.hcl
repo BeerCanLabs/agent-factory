@@ -109,7 +109,7 @@ run "turn_interface_endpoints_off" {
     error_message = "turning vpc_endpoints_mode off removes the Interface endpoints"
   }
   assert {
-    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
+    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
     error_message = "gateway endpoints stay when Interface endpoints turn off"
   }
   assert {

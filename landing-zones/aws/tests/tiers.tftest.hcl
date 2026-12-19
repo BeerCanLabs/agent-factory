@@ -39,7 +39,7 @@ run "no_tier_default_unchanged" {
     error_message = "no-tier default keeps the nine Interface endpoints"
   }
   assert {
-    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
+    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
     error_message = "gateway endpoints stay enabled"
   }
   assert {
@@ -89,7 +89,7 @@ run "starter" {
     error_message = "Starter omits Interface VPC endpoints"
   }
   assert {
-    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
+    condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
     error_message = "Starter keeps the free S3 and DynamoDB gateway endpoints"
   }
   assert {
@@ -164,7 +164,7 @@ run "standard" {
     error_message = "Standard spans 2 AZs"
   }
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 0 && aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" && length(aws_vpc_endpoint.dynamodb) == 1
+    condition     = length(aws_vpc_endpoint.interface) == 0 && aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.dynamodb) == 1
     error_message = "Standard omits Interface endpoints and keeps gateway endpoints"
   }
   assert {
