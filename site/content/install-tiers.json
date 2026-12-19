@@ -1,0 +1,61 @@
+{
+  "disclaimer": "These figures are low-traffic monthly infrastructure estimates. They exclude model-token usage, large data transfer, support plans, and taxes. Prices vary by region.",
+  "changes": {
+    "aws": {
+      "starter": {
+        "added": "One availability zone, a smaller control plane, dual-homed gatekeeper egress, and HTTPS calls to AWS APIs.",
+        "removed": "The second and third zones, WAF, Container Insights, flow logs, private interface endpoints, and NAT gateways stay off."
+      },
+      "standard": {
+        "added": "A second availability zone, WAF, Container Insights, flow logs, and the default control-plane size.",
+        "removed": "Private interface endpoints and per-zone NAT gateways stay off. Outbound traffic still leaves through the dual-homed gatekeeper."
+      },
+      "enterprise": {
+        "added": "A third availability zone, nine interface VPC endpoints in every zone, a NAT gateway in every zone, WAF, and a larger control plane.",
+        "removed": "The dual-homed gatekeeper host is replaced by per-zone NAT gateways. HTTPS is no longer the main path to AWS APIs."
+      }
+    },
+    "gcp": {
+      "starter": {
+        "added": "Cloud Run services kept warm, a warm console, Private Google Access, Secret Manager, Cloud Storage, and the dual-homed gatekeeper VM.",
+        "removed": "Cloud Load Balancing, Cloud Armor, and Cloud NAT stay off. Callers use the Cloud Run service URL."
+      },
+      "standard": {
+        "added": "Cloud Load Balancing and Cloud Armor in front of Cloud Run, with the dual-homed gatekeeper still providing egress.",
+        "removed": "The always-warm console and Cloud NAT stay off. Ingress CPU stays at the warm idle rate used for this estimate."
+      },
+      "enterprise": {
+        "added": "Cloud NAT, a larger gatekeeper VM, an always-warm console, always-allocated ingress CPU, and longer Cloud Logging retention.",
+        "removed": "The dual-homed public address on the gatekeeper VM is replaced by Cloud NAT on the egress subnet."
+      }
+    }
+  },
+  "tech": {
+    "aws": {
+      "ingress": "Application Load Balancer",
+      "waf": "AWS WAF",
+      "compute": "Amazon ECS on Fargate",
+      "agents": "ECS Fargate tasks that exist only while an agent works",
+      "secrets": "AWS Secrets Manager",
+      "state": "Amazon S3 and Amazon EFS",
+      "models": "Amazon Bedrock",
+      "private": "Interface VPC endpoints",
+      "egressNat": "NAT gateway in each zone",
+      "egressDual": "Dual-homed gatekeeper host",
+      "logs": "Amazon CloudWatch"
+    },
+    "gcp": {
+      "ingress": "Cloud Load Balancing",
+      "waf": "Cloud Armor",
+      "compute": "Cloud Run services",
+      "agents": "Cloud Run jobs that scale to zero",
+      "secrets": "Secret Manager",
+      "state": "Cloud Storage",
+      "models": "Vertex AI",
+      "private": "Private Google Access",
+      "egressNat": "Cloud NAT",
+      "egressDual": "Dual-homed gatekeeper VM",
+      "logs": "Cloud Logging"
+    }
+  }
+}

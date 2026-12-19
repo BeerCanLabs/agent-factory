@@ -1,9 +1,11 @@
 # Beer Can Labs site
 
 The public site at <https://beercanlabs.ai>: the Agent Factory's purpose, the staff (the cast), a page for every
-contract between them, and one infrastructure blueprint per cloud provider. It documents **intent**, not how or whether
-something is built: no package names, build status, gap or task numbers, or Terraform files. It is static HTML built from
-files in this repository (GAP-135, TSK-195). There is no script on any page.
+contract between them, and one infrastructure blueprint per cloud provider. Most pages document **intent**, not how
+or whether something is built: no package names, build status, gap or task numbers, or Terraform files. The
+`/infrastructure/` page also hosts an interactive logical architecture map: choose AWS or GCP, then Starter,
+Standard, or Enterprise, and the map and monthly infrastructure estimate update in place. It is static HTML built
+from files in this repository (GAP-135, TSK-195). Only `/infrastructure/` loads a script.
 
 ## Edit it
 
@@ -14,11 +16,14 @@ files in this repository (GAP-135, TSK-195). There is no script on any page.
 | A cast member's portrait | `static/cast/<id>.png` |
 | A contract between two members | `content/contracts.json` |
 | What serves each member on a provider | `content/blueprints.json` |
+| Infrastructure explorer copy and cloud service names | `content/install-tiers.json` |
+| Infrastructure tier cost model | `lib/install-cost.mjs` |
 | Layout and copy of the pages | `lib/render.mjs`, `styles.css` |
 
 ```sh
 SITE_BASE=/ node site/build.mjs         # writes site/dist (SITE_BASE defaults to /)
 node site/check.mjs                     # fails if the site has drifted from the code
+node --test site/install-cost.test.mjs  # tier totals and itemized sums
 (cd site/dist && python3 -m http.server 8000)   # preview at http://localhost:8000
 ```
 

@@ -13,7 +13,7 @@ const siteUrl = (process.env.SITE_URL || 'https://beercanlabs.ai').replace(/\/$/
 
 const site = makeSite({
   cast: read('cast.json'), contracts: read('contracts.json'), blueprints: read('blueprints.json'),
-  house: read('house.json'),
+  house: read('house.json'), install: read('install-tiers.json'),
   base, siteUrl, commit: process.env.GITHUB_SHA || '',
 });
 
@@ -27,6 +27,7 @@ put('404.html', site.shell(site.notFound(), '/404.html'));
 put('sitemap.xml', '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + pages.map(([p]) => '  <url><loc>' + siteUrl + p + '</loc></url>').join('\n') + '\n</urlset>\n');
 put('robots.txt', 'User-agent: *\nAllow: /\nSitemap: ' + siteUrl + '/sitemap.xml\n');
 cpSync(join(here, 'styles.css'), join(dist, 'styles.css'));
+cpSync(join(here, 'lib', 'install-cost.mjs'), join(dist, 'install-cost.mjs'));
 cpSync(join(here, 'static'), dist, { recursive: true });
 cpSync(join(here, 'content'), join(dist, 'content'), { recursive: true });
 cpSync(join(here, 'content', 'cast.json'), join(dist, 'cast.json'));
