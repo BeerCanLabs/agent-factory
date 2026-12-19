@@ -123,12 +123,13 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
   function infra() {
     const body =
       '<section class="sec-head"><div class="eyebrow">Infrastructure</div><h1>Logical architecture and install tiers</h1>' +
-      '<p class="lead">The factory has one logical shape on every cloud: people arrive through the Gatekeeper, the staff run the office, agents sleep at zero, and secrets stay in the safe. Choose AWS or Google Cloud to overlay that cloud’s services, then choose Starter, Standard, or Enterprise to see what turns on, what turns off, and what the monthly infrastructure estimate becomes.</p></section>' +
+      '<p class="lead">The factory has one logical shape on every cloud: people arrive through the Gatekeeper, the staff run the office, agents sleep at zero, and secrets stay in the safe. Choose AWS, Google Cloud, or a side-by-side view, then choose Starter, Standard, or Enterprise. You can also flip one lever and watch the map, the trade-offs, and the monthly infrastructure estimate update together.</p></section>' +
       '<div id="infra-app" data-base="' + root + '">' +
       '<div class="install-toolbar">' +
       '<div class="seg" role="group" aria-label="Cloud">' +
       '<button type="button" class="seg-btn" data-action="cloud" data-cloud="aws" aria-pressed="true">AWS</button>' +
       '<button type="button" class="seg-btn" data-action="cloud" data-cloud="gcp" aria-pressed="false">GCP</button>' +
+      '<button type="button" class="seg-btn" data-action="cloud" data-cloud="compare" aria-pressed="false">Side-by-side</button>' +
       '</div>' +
       '<div class="seg" role="group" aria-label="Tier">' +
       '<button type="button" class="seg-btn" data-action="tier" data-tier="starter" aria-pressed="false">Starter</button>' +

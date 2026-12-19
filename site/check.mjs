@@ -108,6 +108,7 @@ if (existsSync(dist)) {
     const html = readFileSync(infraPage, 'utf8');
     if (!html.includes('id="infra-app"')) fail('infrastructure page is missing the architecture explorer');
     if (!html.includes('install-tiers.js')) fail('infrastructure page is missing its explorer script');
+    if (!html.includes('data-cloud="compare"')) fail('infrastructure page is missing the side-by-side cloud view');
     if (/frontline/i.test(html)) fail('infrastructure page contains forbidden wording');
   }
   if (!existsSync(join(dist, 'install-tiers.js'))) fail('install-tiers.js missing from site/dist');
