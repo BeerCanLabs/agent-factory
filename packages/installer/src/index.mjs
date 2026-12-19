@@ -29,6 +29,7 @@ export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', '
 
 export const USAGE = `Infrastructure (your cloud credentials, Terraform runs on this machine):
   factory install  [--deployment <id>] [--answers <file.json>] [--yes] [--plan-only] [--refresh-ingress] [--skip-first-admin] [--images-from-running] [--module-dir <dir>] [--sync-ssm]
+                   --answers is a machine-generated schema_version 1 payload, not a hand-authored file
   factory plan     --deployment <id> [--module-dir <dir>] [--no-lock]   fails if a stateful resource would be destroyed/replaced
   factory upgrade  --deployment <id> --release <manifest.json|https URL> [--yes]
   factory status   --deployment <id>                                    private-network conformance + data-intact checks
@@ -116,7 +117,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
 
   async function collect() {
     let rec = {};
-    if (o.answers) rec = JSON.parse(readFileSync(o.answers, 'utf8'));
+    if (o.answers) rec = JSON.parse(readFileSync(o.answers, 'utf8')); // machine-generated schema_version 1 payload
     else if (o.deployment && existsSync(recordPath(o.deployment))) rec = loadRecord(o.deployment);
     Object.assign(cfPending, takeCloudflareSecretsFromAnswers(rec));
     rec.schema_version ??= SCHEMA_VERSION;

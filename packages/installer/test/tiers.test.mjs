@@ -133,6 +133,22 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(resolveAwsKnobs(awsRec({ tier: 'standard', tier_overrides: { vpc_endpoints_mode: 'off' } })).vpc_endpoints_mode, 'off');
 });
 
+test('schema_version 1 stays backward compatible when tier fields are omitted, including machine-generated --answers payloads', () => {
+  const rec = awsRec();
+  assert.equal(rec.schema_version, 1);
+  assert.equal('tier' in rec, false);
+  assert.equal('cloudflare_free_edge' in rec, false);
+  assert.equal('tier_overrides' in rec, false);
+  assert.deepEqual(validate(rec), []);
+  const answersSchema = JSON.parse(readFileSync(join(here, '..', 'schema', 'answers.schema.json'), 'utf8'));
+  assert.match(answersSchema.description, /Machine-generated/);
+  const recordSchema = JSON.parse(readFileSync(join(here, '..', 'schema', 'deployment.schema.json'), 'utf8'));
+  assert.equal(recordSchema.properties.schema_version.const, 1);
+  assert.ok(recordSchema.properties.tier);
+  assert.ok(recordSchema.properties.cloudflare_free_edge);
+  assert.ok(recordSchema.properties.tier_overrides);
+});
+
 test('no-tier records keep today\'s defaults and emit no new Terraform variables', () => {
   const rec = awsRec();
   assert.deepEqual(validate(rec), []);

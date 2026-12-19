@@ -17,7 +17,7 @@ Deploys and maintains an Agent Factory from an operator's own machine. It runs a
 - The schema is in `schema/deployment.schema.json`.
 
 ## Flow
-1. `factory install`, interactive or with `--answers file.json --yes`, gathers:
+1. `factory install`, interactive or with a machine-generated `--answers file.json --yes` payload, gathers:
    - cloud identity
    - an optional install tier (`starter`, `standard`, `enterprise`) framed by organization size and resilience, plus the optional Cloudflare Free edge (`Tunnel + basic WAF · $0/mo`, off unless chosen). Omitting `tier` keeps today's landing-zone defaults. The monthly figure is a low-traffic infrastructure estimate, not a quote, and comes from the same cost model as `beercanlabs.ai/infrastructure`.
    - when Cloudflare Free edge is on, the Cloudflare Tunnel token you already created. The installer writes that token to AWS Secrets Manager or GCP Secret Manager and keeps only the secret reference. The token is never written to `terraform.tfvars` or the deployment record. Non-interactive installs pass `FACTORY_CLOUDFLARE_TUNNEL_TOKEN` or a secret reference.
