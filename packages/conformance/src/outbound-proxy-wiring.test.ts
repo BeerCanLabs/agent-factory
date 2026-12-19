@@ -10,9 +10,9 @@ describe('S20 control plane outbound proxy wiring', () => {
     const controlPlane = ecs.slice(ecs.indexOf('name         = "control-plane"'), ecs.indexOf('local.otel,\n  ])'));
     assert.ok(controlPlane.includes('local.control_plane_outbound_proxy_env'), 'ecs.tf must add the proxy env to the control-plane container');
   });
-  it('the local is empty outside island placement', () => {
+  it('the local is empty outside island placement unless vpc_endpoints_mode is off', () => {
     const local = ecs.slice(ecs.indexOf('control_plane_outbound_proxy_env = '));
-    assert.match(local, /var\.existing_vpc_service_placement != "island" \? \[\]/);
+    assert.match(local, /var\.existing_vpc_service_placement != "island" && !\(var\.existing_vpc_id == null && var\.vpc_endpoints_mode == "off"\) \? \[\]/);
   });
   it('via-gatekeeper points the proxy at the gatekeeper-egress and authenticates with the service key', () => {
     const local = ecs.slice(ecs.indexOf('control_plane_outbound_proxy_env = '));

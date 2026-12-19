@@ -101,7 +101,7 @@ run "existing_placement_alb_is_baseline" {
   command = plan
 
   assert {
-    condition     = aws_lb.factory.internal == false && toset(aws_lb.factory.subnets) == toset(["subnet-0e1", "subnet-0e2"])
+    condition     = aws_lb.factory[0].internal == false && toset(aws_lb.factory[0].subnets) == toset(["subnet-0e1", "subnet-0e2"])
     error_message = "placement existing: the ALB keeps var.alb_internal and the operator's edge subnets"
   }
   assert {
@@ -125,7 +125,7 @@ run "island_alb_internal_in_front_door_subnets" {
   }
 
   assert {
-    condition     = aws_lb.factory.internal == true
+    condition     = aws_lb.factory[0].internal == true
     error_message = "island: the ALB is internal"
   }
   assert {
@@ -133,7 +133,7 @@ run "island_alb_internal_in_front_door_subnets" {
     error_message = "island: the ALB SG is in the island VPC"
   }
   assert {
-    condition     = toset(aws_lb.factory.subnets) == toset(["subnet-fd0", "subnet-fd1"])
+    condition     = toset(aws_lb.factory[0].subnets) == toset(["subnet-fd0", "subnet-fd1"])
     error_message = "island: the ALB sits in the island front-door subnets"
   }
 }
@@ -150,7 +150,7 @@ run "island_alb_internal_even_if_alb_internal_false" {
   }
 
   assert {
-    condition     = aws_lb.factory.internal == true
+    condition     = aws_lb.factory[0].internal == true
     error_message = "island: the ALB is forced internal"
   }
 }

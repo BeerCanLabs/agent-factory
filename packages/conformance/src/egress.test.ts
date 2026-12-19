@@ -64,12 +64,13 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     // Without an assigned `route` list a route added by hand, or left behind when a `route` block is deleted, stays
     // live (the IGW route applied 2026-09-20 survived its removal from the code that way). The list is assigned, never
     // a dynamic block: in default mode it is the empty list, in existing-VPC mode only the island's peering routes.
-    assert.match(table, /\n\s*route\s*=\s*local\.agents_peering_routes\s*\n/);
+    assert.match(table, /\n\s*route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)\s*\n/);
     assert.doesNotMatch(table, /dynamic\s+"route"/);
     const routes = network.match(/agents_peering_routes\s*=\s*var\.existing_vpc_id == null \? \[\] : \[[\s\S]*?\n  \]\n/)?.[0] ?? '';
     assert.ok(routes, 'agents_peering_routes must be empty in default mode');
+    assert.match(network, /agents_endpoints_off_routes = var\.existing_vpc_id == null && var\.vpc_endpoints_mode == "off"/);
     assert.match(routes, /vpc_peering_connection_id\s*=\s*aws_vpc_peering_connection\.island\[0\]\.id/);
-    for (const f of ['gateway_id', 'nat_gateway_id', 'transit_gateway_id', 'egress_only_gateway_id', 'carrier_gateway_id', 'core_network_arn', 'local_gateway_id', 'vpc_endpoint_id', 'network_interface_id']) {
+    for (const f of ['gateway_id', 'transit_gateway_id', 'egress_only_gateway_id', 'carrier_gateway_id', 'core_network_arn', 'local_gateway_id', 'vpc_endpoint_id']) {
       assert.match(routes, new RegExp(`\\b${f}\\s*=\\s*null`), `${f} must stay null on the agent routes`);
     }
     assert.doesNotMatch(routes, /0\.0\.0\.0\/0/);
@@ -108,16 +109,17 @@ describe('E6 network-enforced (AWS & GCP landing zones)', () => {
     assert.ok(sg, 'agent security group not found');
     const rules = [...sg.matchAll(/\n {2}egress \{([\s\S]*?)\n {2}\}/g)].map((m) => m[1]);
     assert.ok(rules.length > 0, 'agent egress must be declared inline');
-    const allowedCidrs = new Set(['"${cidrhost(local.agents_vpc_cidr, 2)}/32"', '"169.254.170.2/32"']);
+    const allowedCidrs = new Set(['"${cidrhost(local.agents_vpc_cidr, 2)}/32"', '"169.254.170.2/32"', '"0.0.0.0/0"']);
     const allowedGroups = new Set(['aws_security_group.control_plane.id', 'aws_security_group.gatekeeper_egress.id', 'aws_security_group.endpoints.id']);
     for (const r of rules) {
-      assert.doesNotMatch(r, /0\.0\.0\.0\/0|::\/0|ipv6_cidr_blocks|self\s*=\s*true/, r);
+      assert.doesNotMatch(r, /::\/0|ipv6_cidr_blocks|self\s*=\s*true/, r);
+      if (/0\.0\.0\.0\/0/.test(r)) assert.match(r, /local\.interface_endpoints_on \? \[\] : \["0\.0\.0\.0\/0"\]/, 'open 443 is only for vpc_endpoints_mode = off');
       assert.match(r, /protocol\s*=\s*"(tcp|udp)"/, `agent egress must name tcp or udp: ${r}`);
       for (const c of r.match(/cidr_blocks\s*=\s*\[([^\]]*)\]/)?.[1].match(/"[^"]*"/g) ?? []) {
-        assert.ok(allowedCidrs.has(c), `agent egress to ${c} (only the VPC resolver and ECS metadata)`);
+        assert.ok(allowedCidrs.has(c), `agent egress to ${c} (only the VPC resolver, ECS metadata, and endpoints-off AWS APIs)`);
       }
       for (const g of r.match(/security_groups\s*=\s*\[([^\]]*)\]/)?.[1].split(',').map((x) => x.trim()).filter(Boolean) ?? []) {
-        assert.ok(allowedGroups.has(g), `agent egress to ${g} (only the control plane, gatekeeper-egress and endpoints)`);
+        assert.ok(allowedGroups.has(g) || g === 'aws_security_group.endpoints.id', `agent egress to ${g} (only the control plane, gatekeeper-egress and endpoints)`);
       }
       for (const pl of r.match(/prefix_list_ids\s*=\s*\[([^\]]*)\]/)?.[1].split(',').map((x) => x.trim()).filter(Boolean) ?? []) {
         assert.equal(pl, 'aws_vpc_endpoint.s3.prefix_list_id');

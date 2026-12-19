@@ -15,10 +15,14 @@ variable "aws_region" {
 variable "az_count" {
   type        = number
   default     = 2
-  description = "How many availability zones the factory spans (the first N AZs the region reports). Scales the service, agents and edge subnets, their route-table associations, the ALB subnets, the EFS mount targets and the interface endpoint subnets. 2 is the default; 3 adds a third AZ. Lowering it after apply is unsupported: it destroys the subnets and EFS mount targets of the removed zones."
+  description = "How many availability zones the factory spans (the first N AZs the region reports). Scales the service, agents and edge subnets, their route-table associations, the ALB subnets, the EFS mount targets and the interface endpoint subnets. 2 is the default; 1 is allowed on a new install; 3 adds a third AZ. Lowering it after apply is unsupported: it destroys the subnets and EFS mount targets of the removed zones. See MIGRATION-multi-az.md."
   validation {
-    condition     = contains([2, 3], var.az_count)
-    error_message = "az_count must be 2 or 3."
+    condition     = contains([1, 2, 3], var.az_count)
+    error_message = "az_count must be 1, 2 or 3."
+  }
+  validation {
+    condition     = var.existing_vpc_id == null || var.az_count >= 2
+    error_message = "existing_vpc_id requires az_count of 2 or 3 (an Application Load Balancer needs subnets in at least two Availability Zones)."
   }
 }
 
@@ -633,7 +637,55 @@ variable "enable_flow_logs" {
 variable "enable_waf" {
   type        = bool
   default     = true
-  description = "AWS WAF on the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule sets."
+  description = "Optional AWS WAF on the ALB with the AWS managed common, known-bad-inputs and IP-reputation rule sets. Independent of every other option, including enable_cloudflare_tunnel and az_count. The ACL associates only when the ALB exists."
+}
+
+variable "vpc_endpoints_mode" {
+  type        = string
+  default     = "all"
+  description = "Interface VPC endpoints in the factory-managed VPC. all (default): the nine Interface endpoints (ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, sts, ecs, ssm, monitoring). off: those Interface endpoints are omitted; the free S3 and DynamoDB Gateway endpoints stay enabled. Existing-VPC and island placement keep their own endpoint sets and ignore this knob."
+  validation {
+    condition     = contains(["all", "off"], var.vpc_endpoints_mode)
+    error_message = "vpc_endpoints_mode must be all or off."
+  }
+}
+
+variable "enable_container_insights" {
+  type        = bool
+  default     = true
+  description = "CloudWatch Container Insights on the factory ECS cluster. Default true matches today's installs."
+}
+
+variable "enable_public_alb" {
+  type        = bool
+  default     = true
+  description = "Public Application Load Balancer, its listeners, and the WAF association. Default true. false omits the public ALB. Island placement always keeps its internal ALB."
+}
+
+variable "cloudflared_image" {
+  type        = string
+  default     = "cloudflare/cloudflared:2025.8.1"
+  description = "Image for the cloudflared sidecar on gatekeeper-ingress. Used only when enable_cloudflare_tunnel is true."
+}
+
+variable "enable_cloudflare_tunnel" {
+  type        = bool
+  default     = false
+  description = "Run cloudflared as a sidecar on gatekeeper-ingress. The sidecar reads the Cloudflare Tunnel token from the Secrets Manager secret named by cloudflare_tunnel_token_secret_arn. The adopter hands the installer the tunnel token; the installer writes it into AWS Secrets Manager and passes the secret ARN here. Never put the token in tfvars or git. Default false. This module does not call the Cloudflare API."
+}
+
+variable "cloudflare_tunnel_token_secret_arn" {
+  type        = string
+  default     = ""
+  description = "Secrets Manager ARN of the Cloudflare Tunnel token. Empty by default. Required when enable_cloudflare_tunnel is true. The installer stores the adopter-supplied tunnel token in AWS Secrets Manager during install and passes this ARN to Terraform; do not put the token in tfvars or git."
+  validation {
+    condition     = var.cloudflare_tunnel_token_secret_arn == "" || can(regex("^arn:aws:secretsmanager:", var.cloudflare_tunnel_token_secret_arn))
+    error_message = "cloudflare_tunnel_token_secret_arn must be empty or an AWS Secrets Manager ARN."
+  }
+  validation {
+    condition     = !var.enable_cloudflare_tunnel || var.cloudflare_tunnel_token_secret_arn != ""
+    error_message = "enable_cloudflare_tunnel = true requires cloudflare_tunnel_token_secret_arn (the installer stores the adopter-supplied tunnel token in AWS Secrets Manager and passes the ARN)."
+  }
 }
 
 # ---- safe cutover onto an existing deployment ------------------------------------------------------------------
@@ -840,10 +892,10 @@ variable "existing_egress_route_table_ids" {
 variable "control_plane_outbound_via_gatekeeper" {
   type        = bool
   default     = false
-  description = "Island placement only: the control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Do not combine with control_plane_outbound_https_proxy."
+  description = "The control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Allowed in island placement, and in the factory-managed VPC when vpc_endpoints_mode = off. Do not combine with control_plane_outbound_https_proxy."
   validation {
-    condition     = !var.control_plane_outbound_via_gatekeeper || (var.existing_vpc_service_placement == "island" && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
-    error_message = "control_plane_outbound_via_gatekeeper needs island placement, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
+    condition     = !var.control_plane_outbound_via_gatekeeper || ((var.existing_vpc_service_placement == "island" || (var.existing_vpc_id == null && var.vpc_endpoints_mode == "off")) && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
+    error_message = "control_plane_outbound_via_gatekeeper needs island placement or vpc_endpoints_mode = off, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
   }
 }
 
@@ -860,7 +912,7 @@ variable "control_plane_tunnel_hosts" {
 variable "control_plane_outbound_https_proxy" {
   type        = string
   default     = ""
-  description = "Island placement only: an outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Ignored outside island placement. Do not put credentials in the URL; this value appears in the task definition."
+  description = "An outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Applied in island placement, and in the factory-managed VPC when vpc_endpoints_mode = off. Ignored otherwise. Do not put credentials in the URL; this value appears in the task definition."
   validation {
     condition     = var.control_plane_outbound_https_proxy == "" || can(regex("^https?://[^/@:\\s]+(:[0-9]+)?/?$", var.control_plane_outbound_https_proxy))
     error_message = "control_plane_outbound_https_proxy must be empty or an http:// or https:// URL with a host, optional port and no credentials or path."
