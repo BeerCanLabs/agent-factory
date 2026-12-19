@@ -332,3 +332,50 @@ variable "factory_login_allowed_origins" {
   type        = list(string)
   default     = []
 }
+
+# ---- install tiers (Epic #1282 Slice 3). Defaults match today's no-tier shape so an existing
+# install that does not choose a tier plans no unintended resource changes. -------------------
+
+variable "enable_load_balancer" {
+  description = "External Cloud Load Balancing in front of Cloud Run. Default true keeps today's front door. Starter turns this off so callers use the Cloud Run service URL. Standard with Cloudflare Free also turns it off; Enterprise keeps it on."
+  type        = bool
+  default     = true
+}
+
+variable "enable_cloud_armor" {
+  description = "Cloud Armor WAF policy attached to the load balancer. Active only when enable_load_balancer = true. Default true keeps today's Cloud Armor policy."
+  type        = bool
+  default     = true
+}
+
+variable "console_min_instances" {
+  description = "Always-warm Cloud Run minimum instances for the console. Default 1 keeps today's warm console. Standard sets 0."
+  type        = number
+  default     = 1
+  validation {
+    condition     = var.console_min_instances >= 0 && var.console_min_instances <= 2
+    error_message = "console_min_instances must be between 0 and 2 (console max_instance_count is 2)."
+  }
+}
+
+variable "ingress_cpu_idle" {
+  description = "Cloud Run CPU allocation for gatekeeper-ingress. true (default) = request-only CPU (Starter and Standard). false = always-allocated ingress CPU (Enterprise). Cloud Run requires at least 1 vCPU when CPU is always allocated."
+  type        = bool
+  default     = true
+}
+
+variable "enable_cloudflare_tunnel" {
+  description = "When true, run cloudflared as a sidecar on gatekeeper-ingress. The Cloudflare Tunnel token is read from GCP Secret Manager (cloudflare_tunnel_token_secret_name). The adopter hands the installer their tunnel token; the installer writes it into Secret Manager and passes the secret name here. Terraform never receives the token value. Default false."
+  type        = bool
+  default     = false
+}
+
+variable "cloudflare_tunnel_token_secret_name" {
+  description = "GCP Secret Manager secret name holding the Cloudflare Tunnel token. The installer writes the adopter-supplied token into this secret during install and passes the name to Terraform. Never a plaintext token in tfvars. Empty (default) when the tunnel is off."
+  type        = string
+  default     = ""
+  validation {
+    condition     = !var.enable_cloudflare_tunnel || var.cloudflare_tunnel_token_secret_name != ""
+    error_message = "enable_cloudflare_tunnel = true requires cloudflare_tunnel_token_secret_name (the Secret Manager name the installer writes)."
+  }
+}

@@ -4,11 +4,12 @@
 #
 # Only the sources chosen by var.ingress_mode may reach the platform's external load balancer:
 # cloudflare / cidrs admit var.ingress_cidrs (e.g. Cloudflare's published ranges), open admits any source.
-# Cloud Run services accept only internal + Cloud Load Balancing traffic (INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER).
+# Cloud Run services accept only internal + Cloud Load Balancing traffic when enable_load_balancer is true
+# (INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER). enable_load_balancer = false skips this front door.
 # ============================================================================================
 
 locals {
-  lb_enabled = local.images_ready && local.auth_hostname != "" && local.api_hostname != ""
+  lb_enabled = var.enable_load_balancer && local.images_ready && local.auth_hostname != "" && local.api_hostname != ""
   core_hosts = [local.auth_hostname, local.api_hostname]
   # Opt-in extra front-door hosts routed like auth/api (same name and default as AWS); default empty.
   lb_hosts        = distinct(concat(local.core_hosts, var.extra_public_hostnames))
@@ -25,6 +26,7 @@ locals {
 }
 
 resource "google_compute_security_policy" "front_door" {
+  count       = local.armor_enabled ? 1 : 0
   name        = "${local.name}-front-door-armor"
   description = "A1: allow only the sources chosen by var.ingress_mode (cloudflare, cidrs or open) to reach the factory load balancer"
 
@@ -76,7 +78,7 @@ resource "google_compute_backend_service" "control_plane" {
   name                  = "${local.name}-cp-backend"
   protocol              = "HTTP"
   load_balancing_scheme = "EXTERNAL_MANAGED"
-  security_policy       = google_compute_security_policy.front_door.id
+  security_policy       = local.armor_enabled ? google_compute_security_policy.front_door[0].id : null
 
   backend {
     group = google_compute_region_network_endpoint_group.control_plane[0].id
@@ -98,7 +100,7 @@ resource "google_compute_backend_service" "console" {
   name                  = "${local.name}-console-backend"
   protocol              = "HTTP"
   load_balancing_scheme = "EXTERNAL_MANAGED"
-  security_policy       = google_compute_security_policy.front_door.id
+  security_policy       = local.armor_enabled ? google_compute_security_policy.front_door[0].id : null
   backend {
     group = google_compute_region_network_endpoint_group.console[0].id
   }
@@ -236,4 +238,10 @@ resource "google_dns_record_set" "front_door_cert_auth" {
       error_message = "dns_provider = cloud_dns requires dns_managed_zone."
     }
   }
+}
+
+# Existing installs stored the uncounted policy. Keep that address on upgrade when Armor stays on.
+moved {
+  from = google_compute_security_policy.front_door
+  to   = google_compute_security_policy.front_door[0]
 }

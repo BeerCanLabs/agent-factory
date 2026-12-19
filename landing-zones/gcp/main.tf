@@ -42,6 +42,14 @@ locals {
   name          = "factory-${var.environment}"
   auth_hostname = var.auth_hostname != "" ? var.auth_hostname : (var.base_domain != "" ? "auth.${var.base_domain}" : "")
   api_hostname  = var.api_hostname != "" ? var.api_hostname : (var.base_domain != "" ? "api.${var.base_domain}" : "")
+  # Cloud Armor attaches only when the load balancer is on. Defaults keep today's always-on policy.
+  armor_enabled = var.enable_cloud_armor && var.enable_load_balancer
+  # Default (LB on): internal + Cloud Load Balancing, as today. Starter with no tunnel: callers use the
+  # Cloud Run service URL. Starter/Standard with the Cloudflare tunnel: origin stays internal; the
+  # cloudflared sidecar on gatekeeper-ingress is the public door.
+  run_ingress = var.enable_load_balancer ? "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" : (
+    var.enable_cloudflare_tunnel ? "INGRESS_TRAFFIC_INTERNAL_ONLY" : "INGRESS_TRAFFIC_ALL"
+  )
 }
 
 # Inspector event bus topic (pubsub:<topic> in FACTORY_EVENT_BUS)

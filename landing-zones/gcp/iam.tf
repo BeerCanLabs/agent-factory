@@ -236,6 +236,14 @@ resource "google_secret_manager_secret_iam_member" "dm_discord_token" {
   member    = "serviceAccount:${google_service_account.gatekeeper_ingress.email}"
 }
 
+# Cloudflare Tunnel token: the installer writes the adopter-supplied token into Secret Manager; Terraform only grants read.
+resource "google_secret_manager_secret_iam_member" "dm_cloudflare_tunnel_token" {
+  count     = var.enable_cloudflare_tunnel ? 1 : 0
+  secret_id = var.cloudflare_tunnel_token_secret_name
+  role      = "roles/secretmanager.secretAccessor"
+  member    = "serviceAccount:${google_service_account.gatekeeper_ingress.email}"
+}
+
 # ---- static agents (one SA each, scoped to own mind prefix) ----------------------------------
 resource "google_service_account" "agent" {
   for_each     = var.agents

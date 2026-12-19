@@ -17,6 +17,24 @@ Equivalent in architecture to `landing-zones/aws/` but using GCP-native services
 | ECS Cluster + ALB | **Cloud Run** Services | Control plane, gatekeeper-egress, gatekeeper-ingress |
 | EventBridge | Cloud Audit Logs / Pub/Sub | (Future) Event routing |
 
+## Install tiers (Starter, Standard, Enterprise)
+
+Defaults keep today's no-tier shape: load balancer and Cloud Armor on, warm console (`console_min_instances = 1`), dual-homed `e2-small` gatekeeper-egress, Cloudflare tunnel off.
+
+| Knob | No-tier default | Starter | Standard | Enterprise |
+|---|---|---|---|---|
+| `enable_load_balancer` | `true` | `false` | `true` | `true` |
+| `enable_cloud_armor` | `true` | `false` | `true` | `true` |
+| `console_min_instances` | `1` | `1` | `0` | `1` |
+| `ingress_cpu_idle` | `true` | `true` | `true` | `false` |
+| `egress_mode` | `dual_homed` | `dual_homed` | `dual_homed` | `nat` |
+| `gatekeeper_egress_machine_type` | `e2-small` | `e2-small` | `e2-small` | `e2-medium` |
+| `ledger_retention_days` | `365` | `365` | `365` | longer (for example `730`) |
+
+Optional Cloudflare Free edge (`enable_cloudflare_tunnel`, default `false`): the adopter hands the installer their Cloudflare Tunnel token. The installer writes that token into GCP Secret Manager and passes `cloudflare_tunnel_token_secret_name` to Terraform. Terraform never takes the token in tfvars. `cloudflared` runs as a sidecar on `gatekeeper-ingress` and reads the secret. On Starter and Standard the tunnel replaces Cloud Load Balancing and Cloud Armor; Enterprise keeps the load balancer and Cloud Armor.
+
+`terraform test` in `landing-zones/gcp` plans these shapes with mocked providers.
+
 ## Who may reach the load balancer (`ingress_mode`)
 
 A deployment choice with no default: set `ingress_mode` in your tfvars or install answers.
@@ -40,6 +58,9 @@ A `/0` is never accepted in `ingress_cidrs`; `open` is the only way to allow any
 | `iam.tf` | Service Accounts for all components |
 | `cloud_run.tf` | Cloud Run Services (CP, GW, DM) + Jobs (agents) |
 | `storage.tf` | Mind + ledger WORM buckets |
+| `observability.tf` | Longer Cloud Logging retention when `ledger_retention_days` exceeds 365 |
+| `lb.tf` | External load balancer and Cloud Armor (`enable_load_balancer`, `enable_cloud_armor`) |
+| `tests/` | Mock-provider `terraform test` plans for install tiers |
 
 ## PaaS Deploy Flow
 

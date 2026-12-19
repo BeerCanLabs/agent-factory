@@ -20,7 +20,7 @@ locals {
   control_plane_host = trimprefix(local.control_plane_url, "https://")
   # Sign-in hosts (mirrors the AWS landing zone). A sign-in started on the console host finishes there, so its session
   # cookie lands where people browse; the console proxies /api/v1/* to the control plane.
-  console_origin        = local.console_enabled ? "https://${var.console_hostname}" : ""
+  console_origin        = (var.enable_console && var.console_hostname != "") ? "https://${var.console_hostname}" : ""
   login_base_url        = var.factory_login_base_url != "" ? var.factory_login_base_url : (local.auth_hostname != "" ? "https://${local.auth_hostname}" : "")
   login_allowed_origins = length(var.factory_login_allowed_origins) > 0 ? var.factory_login_allowed_origins : compact([local.auth_hostname != "" ? "https://${local.auth_hostname}" : "", local.console_origin])
 }
@@ -30,8 +30,8 @@ resource "google_cloud_run_v2_service" "control_plane" {
   count    = local.images_ready ? 1 : 0
   name     = "${local.name}-cp"
   location = var.region
-  # A1: only the Cloud Armor-protected Load Balancer and internal VPC services may reach the control plane
-  ingress = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+  # A1: default path is the Cloud Armor-protected Load Balancer and internal VPC services.
+  ingress = local.run_ingress
 
   template {
     service_account       = google_service_account.control_plane.email
@@ -438,13 +438,13 @@ resource "google_cloud_run_v2_service" "console" {
   count    = local.images_ready && var.console_image != "" ? 1 : 0
   name     = "${local.name}-console"
   location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+  ingress  = local.run_ingress
 
   template {
     service_account = google_service_account.console.email
 
     scaling {
-      min_instance_count = 1
+      min_instance_count = var.console_min_instances
       max_instance_count = 2
     }
 
@@ -509,7 +509,10 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
   ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
 
   # The revision is checked against its secret refs at create time, so the grants must exist first.
-  depends_on = [google_secret_manager_secret_iam_member.dm_runtime_secrets]
+  depends_on = [
+    google_secret_manager_secret_iam_member.dm_runtime_secrets,
+    google_secret_manager_secret_iam_member.dm_cloudflare_tunnel_token,
+  ]
 
   template {
     service_account = google_service_account.gatekeeper_ingress.email
@@ -524,20 +527,25 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
         network    = google_compute_network.factory.id
         subnetwork = google_compute_subnetwork.services.id
       }
-      egress = "PRIVATE_RANGES_ONLY"
+      # cloudflared must reach the Cloudflare edge; keep private-only egress when the tunnel is off.
+      egress = var.enable_cloudflare_tunnel ? "ALL_TRAFFIC" : "PRIVATE_RANGES_ONLY"
     }
 
     containers {
+      # Name is required only when the cloudflared sidecar is present; omit it on the default path so
+      # a no-tier install does not rewrite the existing single-container revision.
+      name  = var.enable_cloudflare_tunnel ? "ingress" : null
       image = var.gatekeeper_ingress_image
 
       ports {
         container_port = 8090
       }
 
-      # Always-allocated CPU: gatekeeper-ingress holds the Discord gateway connection between requests, so it must not
-      # be throttled when idle. Cloud Run requires at least 1 vCPU for always-allocated CPU (the API rejects 500m).
+      # ingress_cpu_idle = false is always-allocated CPU (Enterprise): gatekeeper-ingress holds the Discord gateway
+      # connection between requests, so it must not be throttled when idle. Cloud Run requires at
+      # least 1 vCPU for always-allocated CPU (the API rejects 500m). cpu_idle = false is the Enterprise path.
       resources {
-        cpu_idle = false
+        cpu_idle = var.ingress_cpu_idle
         limits = {
           cpu    = "1"
           memory = "512Mi"
@@ -578,6 +586,32 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
           secret_key_ref {
             secret  = "${local.secrets_prefix}GATEKEEPER_INGRESS_TOKEN"
             version = "latest"
+          }
+        }
+      }
+    }
+
+    # Optional Cloudflare Free edge: cloudflared sidecar. The tunnel token lives in Secret Manager,
+    # written by the installer from the token the adopter handed over — never a plaintext tfvars value.
+    dynamic "containers" {
+      for_each = var.enable_cloudflare_tunnel ? [1] : []
+      content {
+        name  = "cloudflared"
+        image = "cloudflare/cloudflared:2025.8.1"
+        args  = ["tunnel", "--no-autoupdate", "run"]
+        env {
+          name = "TUNNEL_TOKEN"
+          value_source {
+            secret_key_ref {
+              secret  = var.cloudflare_tunnel_token_secret_name
+              version = "latest"
+            }
+          }
+        }
+        resources {
+          limits = {
+            cpu    = "250m"
+            memory = "256Mi"
           }
         }
       }
