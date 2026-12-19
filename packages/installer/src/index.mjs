@@ -22,7 +22,7 @@ import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
 import { RELEASE_PUBLIC_KEYS } from './update.mjs';
-import { applyTierToRecord, formatCostScreen, isTier, parseTier, parseYesNo, resolveAwsKnobs, resolveGcpKnobs, TIERS, TIER_WHO, CLOUDFLARE_LABEL } from './tiers.mjs';
+import { applyTierToRecord, defaultWafProvider, formatCostScreen, isTier, parseTier, parseWafProvider, parseYesNo, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, TIERS, TIER_WHO, CLOUDFLARE_LABEL } from './tiers.mjs';
 import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV } from './cloudflare-edge.mjs';
 
 export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update', 'setup']);
@@ -177,14 +177,30 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       rec.cloudflare_free_edge = rec.cloudflare_free_edge === true;
       return;
     }
-    if (rec.cloudflare_free_edge === undefined) {
-      if (interactive) {
-        say(`\nOptional Cloudflare Free edge (${CLOUDFLARE_LABEL}). Off unless you choose it.`);
-        say('On Starter and Standard it replaces the public cloud load balancer and basic cloud WAF.');
-        say('On Enterprise it adds the $0 tunnel while the public load balancer and full cloud-native WAF stay on.');
-        rec.cloudflare_free_edge = parseYesNo(await ask(`Enable Cloudflare Free edge (${CLOUDFLARE_LABEL})? (yes/no)`, 'no'), false);
-      } else rec.cloudflare_free_edge = false;
-    } else rec.cloudflare_free_edge = rec.cloudflare_free_edge === true;
+    say('\nA tier is a t-shirt-size preset: it bulk-selects defaults. Every option, including WAF, stays independently overridable.');
+    const preset = defaultWafProvider(rec.cloud, rec.tier);
+    if (rec.waf_provider === undefined && rec.cloudflare_free_edge === undefined && interactive) {
+      say(`\nWAF is optional at every tier. Preset default for ${rec.tier}: ${preset}.`);
+      const enable = parseYesNo(await ask('Enable WAF? (yes/no)', preset === 'none' ? 'no' : 'yes'), preset !== 'none');
+      if (!enable) rec.waf_provider = 'none';
+      else {
+        say('WAF provider:');
+        say(`  cloudflare    Cloudflare Free Edge (${CLOUDFLARE_LABEL})`);
+        say(`  cloud_native  ${rec.cloud === 'gcp' ? 'Cloud Armor' : 'AWS WAF'}`);
+        rec.waf_provider = parseWafProvider(await ask('WAF provider (cloudflare|cloud_native)', preset === 'cloud_native' ? 'cloud_native' : 'cloudflare'));
+        if (rec.waf_provider === 'cloudflare' && rec.tier === 'enterprise') {
+          say('Enterprise can keep cloud-native WAF alongside Cloudflare Free for defense in depth.');
+          const keep = parseYesNo(await ask('Keep cloud-native WAF as well? (yes/no)', 'yes'), true);
+          if (!keep) {
+            rec.tier_overrides ??= {};
+            if (rec.cloud === 'gcp') rec.tier_overrides.enable_cloud_armor = false;
+            else rec.tier_overrides.enable_waf = false;
+          }
+        }
+      }
+    }
+    rec.waf_provider = resolveWafChoice(rec);
+    rec.cloudflare_free_edge = rec.waf_provider === 'cloudflare';
   }
 
   async function collectCloudflareTunnelToken(rec) {
@@ -204,11 +220,14 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     for (;;) {
       say(formatCostScreen(rec));
       if (!interactive) break;
-      const action = (await ask('Override a knob (cloudflare|az_count|egress_mode|vpc_endpoints_mode|observability) or press Enter to continue', '')).trim().toLowerCase();
+      const action = (await ask('Override a knob (waf|waf_provider|az_count|egress_mode|vpc_endpoints_mode|observability) or press Enter to continue', '')).trim().toLowerCase();
       if (!action) break;
       rec.tier_overrides ??= {};
-      if (action === 'cloudflare') {
-        rec.cloudflare_free_edge = parseYesNo(await ask(`Enable Cloudflare Free edge (${CLOUDFLARE_LABEL})? (yes/no)`, rec.cloudflare_free_edge ? 'yes' : 'no'), rec.cloudflare_free_edge);
+      if (action === 'waf' || action === 'waf_provider' || action === 'cloudflare') {
+        const enable = parseYesNo(await ask('Enable WAF? (yes/no)', resolveWafChoice(rec) === 'none' ? 'no' : 'yes'), resolveWafChoice(rec) !== 'none');
+        if (!enable) rec.waf_provider = 'none';
+        else rec.waf_provider = parseWafProvider(await ask('WAF provider (cloudflare|cloud_native)', resolveWafChoice(rec) === 'cloudflare' ? 'cloudflare' : 'cloud_native'));
+        rec.cloudflare_free_edge = rec.waf_provider === 'cloudflare';
         if (rec.cloudflare_free_edge) await collectCloudflareTunnelToken(rec);
       } else if (action === 'az_count' && rec.cloud !== 'gcp') {
         rec.tier_overrides.az_count = Number(await ask('az_count (1|2|3)', String(resolveAwsKnobs(rec).az_count)));
@@ -228,7 +247,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   }
 
   async function ensureCloudflareTunnel(rec, { apply }) {
-    if (!rec.cloudflare_free_edge) return;
+    if (resolveWafChoice(rec) !== 'cloudflare' && rec.cloudflare_free_edge !== true) return;
     if (rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) return;
     if (!apply) {
       say('Cloudflare tunnel token: would be stored in the cloud secret store before apply (plan-only writes nothing).');

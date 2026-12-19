@@ -133,6 +133,32 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(resolveAwsKnobs(awsRec({ tier: 'standard', tier_overrides: { vpc_endpoints_mode: 'off' } })).vpc_endpoints_mode, 'off');
 });
 
+test('WAF is optional at any tier and waf_provider maps to the pinned Terraform variables and cost model', () => {
+  const starterNative = awsRec({ tier: 'starter', waf_provider: 'cloud_native' });
+  assert.equal(awsTierTfvars(starterNative).enable_waf, true);
+  assert.equal(awsTierTfvars(starterNative).enable_public_alb, true);
+  assert.equal(awsTierTfvars(starterNative).enable_cloudflare_tunnel, false);
+  assert.ok(estimateFor(starterNative).total > 97.36);
+
+  const standardNone = awsRec({ tier: 'standard', waf_provider: 'none' });
+  assert.equal(awsTierTfvars(standardNone).enable_waf, false);
+  assert.equal(awsTierTfvars(standardNone).enable_public_alb, true);
+  assert.ok(estimateFor(standardNone).total < 161.03);
+
+  const enterpriseCf = awsRec({ tier: 'enterprise', waf_provider: 'cloudflare' });
+  const ent = awsTierTfvars(enterpriseCf, { planOnly: true });
+  assert.equal(ent.enable_cloudflare_tunnel, true);
+  assert.equal(ent.enable_waf, true);
+  assert.equal(ent.enable_public_alb, true);
+  assert.equal(estimateFor(enterpriseCf).total, 485.16);
+
+  const gcpStarterNative = gcpTierVars({ cloud: 'gcp', tier: 'starter', waf_provider: 'cloud_native', environment: 'prod' });
+  assert.equal(gcpStarterNative.enable_cloud_armor, true);
+  assert.equal(gcpStarterNative.enable_load_balancer, true);
+  const gcpStdNone = gcpTierVars({ cloud: 'gcp', tier: 'standard', waf_provider: 'none', environment: 'prod' });
+  assert.equal(gcpStdNone.enable_cloud_armor, false);
+});
+
 test('schema_version 1 stays backward compatible when tier fields are omitted, including machine-generated --answers payloads', () => {
   const rec = awsRec();
   assert.equal(rec.schema_version, 1);
@@ -147,6 +173,7 @@ test('schema_version 1 stays backward compatible when tier fields are omitted, i
   assert.ok(recordSchema.properties.tier);
   assert.ok(recordSchema.properties.cloudflare_free_edge);
   assert.ok(recordSchema.properties.tier_overrides);
+  assert.ok(recordSchema.properties.waf_provider);
 });
 
 test('no-tier records keep today\'s defaults and emit no new Terraform variables', () => {

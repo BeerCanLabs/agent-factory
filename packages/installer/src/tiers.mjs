@@ -3,6 +3,7 @@
 import { AWS_PRESETS, GCP_PRESETS, clone, costOf, withCloudflare } from './cost.mjs';
 
 export const TIERS = ['starter', 'standard', 'enterprise'];
+export const WAF_PROVIDERS = ['none', 'cloudflare', 'cloud_native'];
 export const COST_DISCLAIMER = 'These figures are low-traffic monthly infrastructure estimates, not quotes. They exclude model-token usage, large data transfer, support plans, and taxes. Prices vary by region.';
 export const CLOUDFLARE_LABEL = 'Tunnel + basic WAF · $0/mo';
 
@@ -39,6 +40,29 @@ export function parseTier(value) {
   if (!t || t === 'none' || t === 'default' || t === 'keep') return undefined;
   if (t === 'starter' || t === 'standard' || t === 'enterprise') return t;
   throw new Error('tier must be starter, standard, or enterprise');
+}
+
+export function parseWafProvider(value) {
+  const t = String(value || '').trim().toLowerCase().replace(/-/g, '_');
+  if (!t) return undefined;
+  if (t === 'none' || t === 'off' || t === 'no') return 'none';
+  if (t === 'cloudflare' || t === 'cf') return 'cloudflare';
+  if (t === 'cloud_native' || t === 'cloudnative' || t === 'native' || t === 'aws' || t === 'gcp') return 'cloud_native';
+  throw new Error('waf_provider must be none, cloudflare, or cloud_native');
+}
+
+export function defaultWafProvider(cloud, tier) {
+  if (!isTier(tier)) return 'none';
+  if (cloud === 'gcp') return GCP_PRESETS[tier].frontDoor ? 'cloud_native' : 'none';
+  return AWS_PRESETS[tier].waf ? 'cloud_native' : 'none';
+}
+
+/** Resolve the optional WAF choice from an explicit provider, the Cloudflare flag, or the tier preset default. */
+export function resolveWafChoice(rec) {
+  if (rec.waf_provider !== undefined && rec.waf_provider !== null && rec.waf_provider !== '') return parseWafProvider(rec.waf_provider);
+  if (rec.cloudflare_free_edge === true) return 'cloudflare';
+  if (isTier(rec.tier)) return defaultWafProvider(rec.cloud, rec.tier);
+  return 'none';
 }
 
 export function parseYesNo(value, fallback = false) {
@@ -130,6 +154,9 @@ export function validateTierFields(rec) {
   const e = [];
   if (rec.tier !== undefined && !isTier(rec.tier)) e.push('tier must be starter, standard, or enterprise');
   if (rec.cloudflare_free_edge !== undefined && typeof rec.cloudflare_free_edge !== 'boolean') e.push('cloudflare_free_edge must be a boolean');
+  if (rec.waf_provider !== undefined && rec.waf_provider !== null && rec.waf_provider !== '') {
+    try { parseWafProvider(rec.waf_provider); } catch (err) { e.push(err.message); }
+  }
   if (rec.tier_overrides !== undefined) {
     if (!rec.tier_overrides || typeof rec.tier_overrides !== 'object' || Array.isArray(rec.tier_overrides)) e.push('tier_overrides must be an object');
     else {
@@ -139,7 +166,7 @@ export function validateTierFields(rec) {
       }
     }
   }
-  if (rec.tier && rec.cloudflare_free_edge) {
+  if (rec.tier && (rec.cloudflare_free_edge || rec.waf_provider === 'cloudflare')) {
     const ref = cloudflareSecretRef(rec);
     if (ref && rec.cloud === 'aws' && !/^arn:aws:secretsmanager:/.test(ref)) e.push('Cloudflare tunnel token must be a Secrets Manager ARN, never a value');
     if (ref && rec.cloud === 'gcp' && !/^(sm|gcpsm):\/\/|^projects\/[^/]+\/secrets\//.test(ref)) e.push('Cloudflare tunnel token must be a Secret Manager reference, never a value');
@@ -174,13 +201,20 @@ export function resolveAwsKnobs(rec) {
   const sized = AWS_COMPUTE[knobs.compute] || AWS_COMPUTE.default;
   if (rec.tier_overrides?.control_plane_cpu === undefined) knobs.control_plane_cpu = sized.control_plane_cpu;
   if (rec.tier_overrides?.control_plane_memory === undefined) knobs.control_plane_memory = sized.control_plane_memory;
-  const cloudflare = rec.cloudflare_free_edge === true;
+  const provider = resolveWafChoice(rec);
+  const cloudflare = provider === 'cloudflare';
   const replaceIngress = cloudflare && rec.tier !== 'enterprise';
+  if (rec.tier_overrides?.enable_waf === undefined && rec.tier_overrides?.waf === undefined) {
+    knobs.enable_waf = provider === 'cloud_native' || (cloudflare && rec.tier === 'enterprise');
+  }
   if (replaceIngress) {
-    knobs.enable_public_alb = false;
-    knobs.enable_waf = false;
+    knobs.enable_public_alb = rec.tier_overrides?.enable_public_alb ?? false;
+    if (rec.tier_overrides?.enable_waf === undefined && rec.tier_overrides?.waf === undefined) knobs.enable_waf = false;
+  } else if (provider === 'cloud_native' && rec.tier_overrides?.enable_public_alb === undefined) {
+    knobs.enable_public_alb = true;
   }
   knobs.enable_cloudflare_tunnel = cloudflare;
+  knobs.waf_provider = provider;
   knobs.control_plane_outbound_via_gatekeeper = knobs.vpc_endpoints_mode === 'off' && knobs.egress_mode === 'dual_homed';
   return knobs;
 }
@@ -203,13 +237,21 @@ export function resolveGcpKnobs(rec) {
     knobs.gatekeeper_egress_machine_type = knobs.compute === 'medium' ? 'e2-medium' : 'e2-small';
   }
   if (rec.tier_overrides?.ledger_retention_days === undefined) knobs.ledger_retention_days = knobs.logging === 'deep' ? 730 : 365;
-  const cloudflare = rec.cloudflare_free_edge === true;
+  const provider = resolveWafChoice(rec);
+  const cloudflare = provider === 'cloudflare';
   const replaceIngress = cloudflare && rec.tier !== 'enterprise';
+  if (rec.tier_overrides?.enable_cloud_armor === undefined && rec.tier_overrides?.frontDoor === undefined) {
+    knobs.enable_cloud_armor = provider === 'cloud_native' || (cloudflare && rec.tier === 'enterprise');
+  }
+  if (provider === 'cloud_native' && rec.tier_overrides?.enable_load_balancer === undefined && rec.tier_overrides?.frontDoor === undefined) {
+    knobs.enable_load_balancer = true;
+  }
   if (replaceIngress) {
-    knobs.enable_load_balancer = false;
-    knobs.enable_cloud_armor = false;
+    knobs.enable_load_balancer = rec.tier_overrides?.enable_load_balancer ?? rec.tier_overrides?.frontDoor ?? false;
+    if (rec.tier_overrides?.enable_cloud_armor === undefined && rec.tier_overrides?.frontDoor === undefined) knobs.enable_cloud_armor = false;
   }
   knobs.enable_cloudflare_tunnel = cloudflare;
+  knobs.waf_provider = provider;
   return knobs;
 }
 
@@ -261,7 +303,7 @@ export function gcpTierVars(rec, { planOnly = false } = {}) {
 
 export function estimateFor(rec) {
   if (!isTier(rec.tier)) return undefined;
-  const cloudflare = rec.cloudflare_free_edge === true;
+  const cloudflare = resolveWafChoice(rec) === 'cloudflare';
   if (rec.cloud === 'gcp') {
     const knobs = resolveGcpKnobs(rec);
     return costOf('gcp', gcpStateFromKnobs(knobs, rec.tier, cloudflare));
@@ -326,7 +368,8 @@ export function tradeoffs(cloud, tier, cloudflare) {
 
 export function formatCostScreen(rec) {
   const cloud = rec.cloud === 'gcp' ? 'gcp' : 'aws';
-  const cloudflare = rec.cloudflare_free_edge === true;
+  const provider = resolveWafChoice(rec);
+  const cloudflare = provider === 'cloudflare';
   const estimates = tierEstimates(cloud, cloudflare);
   const selected = estimateFor(rec);
   const knobs = cloud === 'gcp' ? resolveGcpKnobs(rec) : resolveAwsKnobs(rec);
@@ -337,7 +380,7 @@ export function formatCostScreen(rec) {
   const itemized = (selected?.lines || []).map((l) => `    ${l.label}: ${money(l.amount)}`);
   return [
     '',
-    `${cloud.toUpperCase()} install tiers  ·  Cloudflare Free edge ${cloudflare ? 'on' : 'off'} (${CLOUDFLARE_LABEL})`,
+    `${cloud.toUpperCase()} install  ·  tier preset ${rec.tier}  ·  WAF ${provider}${cloudflare ? ` (${CLOUDFLARE_LABEL})` : ''}`,
     COST_DISCLAIMER,
     '',
     ...rows,
@@ -361,7 +404,8 @@ export function formatCostScreen(rec) {
 export function applyTierToRecord(rec) {
   if (!isTier(rec.tier)) return rec;
   rec.network ??= {};
-  rec.cloudflare_free_edge = rec.cloudflare_free_edge === true;
+  rec.waf_provider = resolveWafChoice(rec);
+  rec.cloudflare_free_edge = rec.waf_provider === 'cloudflare';
   if (rec.cloud === 'gcp') rec.network.egress_mode = resolveGcpKnobs(rec).egress_mode;
   else rec.network.egress_mode = resolveAwsKnobs(rec).egress_mode;
   return rec;
