@@ -714,3 +714,23 @@ output "gatekeeper_ingress_url" {
   value       = local.images_ready ? google_cloud_run_v2_service.gatekeeper_ingress[0].uri : ""
   description = "gatekeeper-ingress Cloud Run service URL"
 }
+
+output "enable_cloudflare_tunnel" {
+  value       = var.enable_cloudflare_tunnel
+  description = "Whether cloudflared runs as a sidecar on gatekeeper-ingress"
+}
+
+output "cloudflare_tunnel_token_secret_name" {
+  value       = var.enable_cloudflare_tunnel ? var.cloudflare_tunnel_token_secret_name : ""
+  description = "Secret Manager name of the Cloudflare Tunnel token the installer wrote. Never the token value."
+}
+
+output "public_origin_urls" {
+  description = "HTTPS origins a later apply can verify. With the load balancer on, DNS points at the LB. With Starter or Standard plus Cloudflare Free, the LB is off and these Cloud Run URLs (or the tunnel hostnames) are the origins."
+  value = {
+    control_plane     = local.images_ready ? google_cloud_run_v2_service.control_plane[0].uri : ""
+    console           = local.images_ready && var.console_image != "" ? google_cloud_run_v2_service.console[0].uri : ""
+    gatekeeper_ingress = local.images_ready ? google_cloud_run_v2_service.gatekeeper_ingress[0].uri : ""
+    load_balancer_ip  = local.lb_enabled ? google_compute_global_address.front_door[0].address : ""
+  }
+}

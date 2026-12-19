@@ -124,6 +124,68 @@ run "starter_cloudflare" {
     condition     = google_cloud_run_v2_service.gatekeeper_ingress[0].template[0].containers[1].env[0].value_source[0].secret_key_ref[0].secret == "factory-prod-CLOUDFLARE_TUNNEL_TOKEN"
     error_message = "cloudflared reads the tunnel token from Secret Manager, never from tfvars"
   }
+  assert {
+    condition     = output.cloudflare_tunnel_token_secret_name == "factory-prod-CLOUDFLARE_TUNNEL_TOKEN" && output.load_balancer_ip == "" && length(output.dns_records) == 0
+    error_message = "Starter with Cloudflare Free exposes the Secret Manager name and no load-balancer DNS records"
+  }
+  assert {
+    condition     = length(google_cloud_run_v2_service.control_plane) == 1 && length(google_cloud_run_v2_service.console) == 1 && length(google_cloud_run_v2_service.gatekeeper_ingress) == 1
+    error_message = "Starter with Cloudflare Free still plans Cloud Run services whose URLs a later live apply can verify"
+  }
+}
+
+# Same Starter + Cloudflare Free shape a later live apply can use in us-east1 with Cloud DNS.
+# Example project, zone and hosts only: this slice does not apply.
+run "starter_cloudflare_us_east1" {
+  command = plan
+
+  override_data {
+    target          = data.google_compute_zones.up
+    override_during = plan
+    values = {
+      names = ["us-east1-b", "us-east1-c", "us-east1-d"]
+    }
+  }
+
+  variables {
+    project_id                          = "example-factory"
+    region                              = "us-east1"
+    zone_suffix                         = "b"
+    environment                         = "test"
+    base_domain                         = "gcp.example.com"
+    auth_hostname                       = "auth.gcp.example.com"
+    api_hostname                        = "api.gcp.example.com"
+    console_hostname                    = "factory.gcp.example.com"
+    dns_provider                        = "cloud_dns"
+    dns_managed_zone                    = "gcp-example-com"
+    ingress_mode                        = "cloudflare"
+    ingress_cidrs                       = ["192.0.2.0/24"]
+    enable_load_balancer                = false
+    enable_cloud_armor                  = false
+    console_min_instances               = 1
+    ingress_cpu_idle                    = true
+    egress_mode                         = "dual_homed"
+    gatekeeper_egress_machine_type      = "e2-small"
+    enable_cloudflare_tunnel            = true
+    cloudflare_tunnel_token_secret_name = "factory-test-CLOUDFLARE_TUNNEL_TOKEN"
+  }
+
+  assert {
+    condition     = google_compute_instance.gatekeeper_egress[0].zone == "us-east1-b" && google_compute_instance.gatekeeper_egress[0].machine_type == "e2-small"
+    error_message = "us-east1 Starter places the e2-small gatekeeper-egress VM in the region's first UP zone"
+  }
+  assert {
+    condition     = length(google_compute_global_address.front_door) == 0 && length(google_dns_record_set.front_door_a) == 0
+    error_message = "Starter with Cloudflare Free in us-east1 creates no load balancer and no Cloud DNS A records to an LB"
+  }
+  assert {
+    condition     = length(google_cloud_run_v2_service.gatekeeper_ingress[0].template[0].containers) == 2 && output.cloudflare_tunnel_token_secret_name == "factory-test-CLOUDFLARE_TUNNEL_TOKEN"
+    error_message = "us-east1 Starter with Cloudflare Free runs the sidecar and exports the Secret Manager name"
+  }
+  assert {
+    condition     = google_cloud_run_v2_service.control_plane[0].ingress == "INGRESS_TRAFFIC_INTERNAL_ONLY" && google_cloud_run_v2_service.gatekeeper_ingress[0].ingress == "INGRESS_TRAFFIC_INTERNAL_ONLY"
+    error_message = "Starter with Cloudflare Free keeps Cloud Run origins internal; the tunnel is the public door"
+  }
 }
 
 run "standard" {

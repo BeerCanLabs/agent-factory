@@ -35,6 +35,8 @@ Optional Cloudflare Free edge (`enable_cloudflare_tunnel`, default `false`): the
 
 `terraform test` in `landing-zones/gcp` plans these shapes with mocked providers.
 
+Starter plus Cloudflare Free turns the load balancer off, so `load_balancer_ip` and `dns_records` are empty. `control_plane_url`, `console_url`, `gatekeeper_ingress_url`, `public_origin_urls`, and `cloudflare_tunnel_token_secret_name` remain available for a later live apply. This landing zone does not create the tunnel token; the installer writes the adopter-supplied token into Secret Manager and passes the secret name.
+
 ## Who may reach the load balancer (`ingress_mode`)
 
 A deployment choice with no default: set `ingress_mode` in your tfvars or install answers.
