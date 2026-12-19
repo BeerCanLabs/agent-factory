@@ -1,5 +1,7 @@
-// Page templates for the Beer Can Labs site. Every page is plain HTML with no script.
+// Page templates for the Beer Can Labs site. Most pages are plain HTML with no script.
+// The install-tiers page loads one first-party module so visitors can compare clouds and levers.
 import { portrait } from './portrait.mjs';
+import { installPage } from './install-page.mjs';
 
 export const REPO_URL = 'https://github.com/BeerCanLabs/agent-factory';
 const BLOB = REPO_URL + '/blob/main/';
@@ -23,6 +25,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
     contract: (id) => root + 'contracts/' + id + '/',
     infra: () => root + 'infrastructure/',
     blueprint: (k) => root + 'infrastructure/' + k + '/',
+    install: () => root + 'infrastructure/install/',
   };
   const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen'];
   const countWord = WORDS[members.length] || String(members.length);
@@ -47,7 +50,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<section class="hero"><div class="eyebrow">Agent Factory</div>' +
       '<h1>Just build the agent. <em>The factory is already built.</em></h1>' +
       '<p class="lead">Agent Factory is open-source, turnkey hosting for fleets of autonomous agents. You write the agent as a portable cartridge. The factory wakes it, keeps its keys, watches it, meters it and can switch it off, so you never build that part yourself.</p>' +
-      '<div class="rule"><a class="btn" href="' + url.build() + '">Build an agent</a><a class="btn alt" href="' + url.staff() + '">Meet the staff</a><a class="btn alt" href="' + url.infra() + '">See the blueprints</a><a class="btn alt" href="' + REPO_URL + '" rel="noopener">View the source</a></div></section>' +
+      '<div class="rule"><a class="btn" href="' + url.build() + '">Build an agent</a><a class="btn alt" href="' + url.staff() + '">Meet the staff</a><a class="btn alt" href="' + url.infra() + '">See the blueprints</a><a class="btn alt" href="' + url.install() + '">Install tiers</a><a class="btn alt" href="' + REPO_URL + '" rel="noopener">View the source</a></div></section>' +
       '<section class="sec-head"><div class="eyebrow">Why it exists</div><h2>Companies need three things to let AI do real work</h2></section>' +
       '<div class="needs"><div><span class="n">1</span><h3>Ease of creation</h3><p>Build an employee in two ways: define a configuration-only agent with a persona, memory archetype and reusable skills on the shared runtime, or push a pinned commit from a cartridge repository when custom code or a custom container is needed. <a href="' + url.build() + '">See how agents are built →</a></p></div>' +
       '<div><span class="n">2</span><h3>Insight into value and cost</h3><p>Every model call is counted, priced and tied to an agent in real time, not on a bill that arrives a day late.</p></div>' +
@@ -121,7 +124,8 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
   }
 
   function infra() {
-    const body = '<section class="sec-head"><div class="eyebrow">Infrastructure</div><h1>Blueprints</h1><p class="lead">A blueprint maps each member of the cast to the services of one cloud provider. Each provider is its own blueprint. The factory does not depend on any of them.</p></section><div class="bp-cards">' +
+    const body = '<section class="sec-head"><div class="eyebrow">Infrastructure</div><h1>Blueprints</h1><p class="lead">A blueprint maps each member of the cast to the services of one cloud provider. Each provider is its own blueprint. The factory does not depend on any of them.</p></section>' +
+      '<p><a class="btn" href="' + url.install() + '">Compare install tiers and monthly cost</a></p><div class="bp-cards">' +
       Object.entries(blueprints).map(([k, b]) => '<a class="bp ' + k + '" href="' + url.blueprint(k) + '"><span class="mark">' + esc(b.mark) + '</span><h2>' + esc(b.pattern) + '</h2><p>' + esc(b.blurb) + '</p></a>').join('') + '</div>';
     return { title: 'Infrastructure | Beer Can Labs', description: 'Agent Factory blueprints: each cast member mapped to the services of a cloud provider.', body, nav: 'infra' };
   }
@@ -237,7 +241,7 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
   }
 
   /* ---------- shell ---------- */
-  const NAV = [['home', 'Home', url.home()], ['build', 'Build an Agent', url.build()], ['staff', 'Staff', url.staff()], ['adopt', 'For Non-Profits', url.adopt()], ['infra', 'Infrastructure', url.infra()]];
+  const NAV = [['home', 'Home', url.home()], ['build', 'Build an Agent', url.build()], ['staff', 'Staff', url.staff()], ['adopt', 'For Non-Profits', url.adopt()], ['infra', 'Infrastructure', url.infra()], ['install', 'Install tiers', url.install()]];
 
   function shell(page, path) {
     const canonical = siteUrl + path;
@@ -248,14 +252,16 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<link rel="stylesheet" href="' + root + 'styles.css"></head><body>' +
       '<div class="top"><div class="wrap"><a class="brand" href="' + url.home() + '" aria-label="Beer Can Labs home"><svg viewBox="0 0 26 34" aria-hidden="true"><rect x="2" y="4" width="22" height="27" rx="3" fill="var(--accent)"/><rect x="2" y="1" width="22" height="4" rx="1.5" fill="var(--ink)"/><rect x="2" y="30" width="22" height="3" rx="1.5" fill="var(--ink)"/><rect x="6" y="12" width="14" height="9" fill="var(--bg)"/><path d="M9 17h8M13 14v6" stroke="var(--ink)" stroke-width="1.6"/></svg>Beer Can Labs</a>' +
       '<nav aria-label="Main">' + NAV.map((n) => '<a href="' + n[2] + '"' + (n[0] === page.nav ? ' aria-current="page"' : '') + '>' + n[1] + '</a>').join('') + '</nav></div></div>' +
-      '<div class="wrap"><main id="app">' + page.body + '</main></div>' +
+      '<div class="wrap' + (page.wide ? ' wide' : '') + '"><main id="app">' + page.body + '</main></div>' +
       '<footer><div class="wrap"><div><b>Beer Can Labs</b> · <a href="' + REPO_URL + '" rel="noopener">BeerCanLabs/agent-factory</a>' + '</div>' +
-      '<div>This site documents the intent of the Agent Factory design.</div></div></footer></body></html>\n';
+      '<div>This site documents the intent of the Agent Factory design.</div></div></footer>' +
+      (page.script ? '<script type="module" src="' + root + page.script + '"></script>' : '') +
+      '</body></html>\n';
   }
 
   /** Every page of the site: [path, page]. */
   function pages() {
-    const out = [['/', home()], ['/build/', build()], ['/staff/', staff()], ['/adopt/', adopt()], ['/contracts/', contractIndex()], ['/infrastructure/', infra()]];
+    const out = [['/', home()], ['/build/', build()], ['/staff/', staff()], ['/adopt/', adopt()], ['/contracts/', contractIndex()], ['/infrastructure/', infra()], ['/infrastructure/install/', installPage({ url, esc })]];
     for (const m of members) out.push(['/staff/' + m.id + '/', member(m)]);
     for (const m of house.members) out.push(['/staff/' + m.id + '/', houseMember(m)]);
     for (const c of contracts) out.push(['/contracts/' + c.id + '/', contract(c)]);

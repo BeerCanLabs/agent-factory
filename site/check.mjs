@@ -92,6 +92,17 @@ if (existsSync(dist)) {
   for (const m of readFileSync(join(dist, 'styles.css'), 'utf8').matchAll(/url\('([^')]+)'\)/g)) {
     if (!/^(https?:|data:)/.test(m[1]) && !existsSync(join(dist, m[1]))) fail('styles.css: missing file ' + m[1]);
   }
+  const installHtml = join(dist, 'infrastructure', 'install', 'index.html');
+  if (!existsSync(installHtml)) fail('missing install tiers page');
+  else {
+    const html = readFileSync(installHtml, 'utf8');
+    for (const needle of ['data-cloud="aws"', 'data-cloud="gcp"', 'data-cloud="compare"', 'data-tier="starter"', 'data-tier="standard"', 'data-tier="enterprise"', 'id="map-aws"', 'id="levers-aws"']) {
+      if (!html.includes(needle)) fail('install page missing ' + needle);
+    }
+    if (!html.includes('install.js')) fail('install page does not load install.js');
+  }
+  if (!existsSync(join(dist, 'install.js'))) fail('missing install.js');
+  if (!existsSync(join(dist, 'install-model.mjs'))) fail('missing install-model.mjs');
 } else {
   fail('site/dist is missing; run node site/build.mjs first');
 }
