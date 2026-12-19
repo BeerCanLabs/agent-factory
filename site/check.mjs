@@ -64,7 +64,7 @@ for (const [file, text] of [['cast.json', JSON.stringify(cast)], ['contracts.jso
 }
 
 // 4b. The infrastructure explorer copy stays adopter-facing: no gap/task numbers, org hosts, or forbidden jargon.
-if (!install.changes?.aws?.starter || !install.tech?.aws || !install.tech?.gcp) fail('install-tiers.json: changes and tech maps are required');
+if (!install.changes?.aws?.starter || !install.tech?.aws || !install.tech?.gcp || !install.cloudflare?.detail) fail('install-tiers.json: changes, tech maps, and Cloudflare copy are required');
 {
   const text = JSON.stringify(install);
   for (const re of [/\b(GAP|TSK)-\d+/, /dalesackrider/i, /terraform/i, /roadmap/i, /coming soon/i, /frontline/i]) {

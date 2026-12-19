@@ -1,5 +1,12 @@
 {
   "disclaimer": "These figures are low-traffic monthly infrastructure estimates. They exclude model-token usage, large data transfer, support plans, and taxes. Prices vary by region.",
+  "cloudflare": {
+    "label": "Cloudflare Free Edge (Tunnel + WAF · $0/mo)",
+    "title": "Cloudflare Tunnel + Free WAF · $0/mo",
+    "detail": "Cloudflare Free puts unmetered DDoS protection, the Cloudflare Free Managed Ruleset for critical CVEs, 5 custom WAF rules, 1 rate-limiting rule, and Bot Fight Mode in front of the factory. Cloudflare Tunnel reaches the Gatekeeper without exposing a public origin IP.",
+    "starterStandard": "On Starter and Standard, the tunnel handles ingress, so the public cloud load balancer and the basic cloud WAF turn off.",
+    "enterprise": "On Enterprise, Cloudflare Free still adds $0/mo edge DDoS protection and a tunnel. The cloud-native WAF or Cloud Armor stays on for full OWASP ruleset coverage and defense in depth."
+  },
   "changes": {
     "aws": {
       "starter": {

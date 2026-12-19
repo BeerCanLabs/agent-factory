@@ -135,7 +135,9 @@ export function makeSite({ cast, contracts, blueprints, house = { intro: '', mem
       '<button type="button" class="seg-btn" data-action="tier" data-tier="starter" aria-pressed="false">Starter</button>' +
       '<button type="button" class="seg-btn" data-action="tier" data-tier="standard" aria-pressed="true">Standard</button>' +
       '<button type="button" class="seg-btn" data-action="tier" data-tier="enterprise" aria-pressed="false">Enterprise</button>' +
-      '</div></div>' +
+      '</div>' +
+      '<button type="button" class="seg-btn cloudflare-toggle" data-action="cloudflare" aria-pressed="false">Cloudflare Free Edge (Tunnel + WAF · $0/mo)</button>' +
+      '</div>' +
       '<div data-role="live" hidden></div>' +
       '<noscript data-role="noscript"><div class="card"><h2>Standard shape, without the live switches</h2><p>This map needs JavaScript to redraw when you change cloud or tier. Without it, Standard is the usual starting point: a protected entry, a warm control plane, agents that sleep at zero, and dual-homed gatekeeper egress. The blueprint cards below still list what serves each cast member.</p></div></noscript>' +
       '</div>' +

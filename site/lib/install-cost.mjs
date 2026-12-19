@@ -79,9 +79,17 @@ function gcpAlways(vcpu, gib) {
 }
 
 function finish(lines) {
-  const rounded = lines.filter((l) => l.amount).map((l) => ({ ...l, amount: round(l.amount) }));
+  const rounded = lines.filter((l) => l.amount || l.keepZero).map((l) => ({ id: l.id, label: l.label, amount: round(l.amount) }));
   const total = round(rounded.reduce((s, l) => s + l.amount, 0));
   return { total, lines: rounded };
+}
+
+function cloudflareOn(state) {
+  return Boolean(state.cloudflare);
+}
+
+function replacesPublicIngress(state) {
+  return cloudflareOn(state) && state.tier !== 'enterprise';
 }
 
 export function awsCost(state) {
@@ -89,14 +97,15 @@ export function awsCost(state) {
   const az = state.az;
   const compute = awsCompute(state.compute);
   const lines = [];
-  const add = (id, label, amount) => lines.push({ id, label, amount });
+  const add = (id, label, amount, keepZero = false) => lines.push({ id, label, amount, keepZero });
 
-  add('alb', 'Application Load Balancer and public addresses', p.albMonth + (az === 2 ? p.albLcuMonth : 0) + az * p.ipv4Month);
+  if (cloudflareOn(state)) add('cloudflare', 'Cloudflare Free (Tunnel + basic WAF)', 0, true);
+  if (!replacesPublicIngress(state)) add('alb', 'Application Load Balancer and public addresses', p.albMonth + (az === 2 ? p.albLcuMonth : 0) + az * p.ipv4Month);
   add('compute', compute.label + ', console, and ingress', compute.cp + fargateMonth(0.5, 1) + fargateMonth(0.25, 0.5));
   if (state.endpoints) add('endpoints', AWS_ENDPOINTS.length + ' interface VPC endpoints × ' + az + ' zone' + (az > 1 ? 's' : ''), AWS_ENDPOINTS.length * az * p.endpointMonth);
   if (state.egress === 'nat') add('egress', 'NAT gateway in each zone, plus Fargate gatekeeper-egress', az * p.natMonth + fargateMonth(0.5, 1));
   else add('egress', 'Dual-homed gatekeeper host; no NAT fee', p.t3SmallMonth + p.ebsMonth + p.ipv4Month);
-  if (state.waf) add('waf', 'WAF on the load balancer', p.wafMonth);
+  if (state.waf && !replacesPublicIngress(state)) add('waf', 'WAF on the load balancer', p.wafMonth);
   if (state.insights) add('insights', 'CloudWatch Container Insights', p.insightsMonth);
   add('state', 'EFS, Secrets Manager, and CloudWatch logs', p.efsMonth + p.logsMonth + p.secretsMonth + (state.flowLogs ? p.flowLogsMonth : 0));
   return finish(lines);
@@ -105,14 +114,15 @@ export function awsCost(state) {
 export function gcpCost(state) {
   const p = PRICE.gcp;
   const lines = [];
-  const add = (id, label, amount) => lines.push({ id, label, amount });
+  const add = (id, label, amount, keepZero = false) => lines.push({ id, label, amount, keepZero });
   const vm = state.compute === 'medium' ? p.e2MediumMonth : p.e2SmallMonth;
+  if (cloudflareOn(state)) add('cloudflare', 'Cloudflare Free (Tunnel + basic WAF)', 0, true);
   add('egressVm', (state.compute === 'medium' ? 'e2-medium' : 'e2-small') + ' gatekeeper-egress VM and disk', vm + p.diskMonth);
   add('control', 'Cloud Run control plane kept warm', gcpIdle(1, 1));
   if (state.console) add('console', 'Cloud Run console kept warm', gcpIdle(1, 0.5));
   if (state.ingressAlwaysCpu) add('ingress', 'Cloud Run gatekeeper-ingress with CPU always allocated', gcpAlways(1, 0.5));
   else add('ingress', 'Cloud Run gatekeeper-ingress kept warm', gcpIdle(1, 0.5));
-  if (state.frontDoor) add('frontdoor', 'Cloud Load Balancing and Cloud Armor', p.lbMonth + p.armorPolicyMonth + p.armorRules * p.armorRuleMonth);
+  if (state.frontDoor && !replacesPublicIngress(state)) add('frontdoor', 'Cloud Load Balancing and Cloud Armor', p.lbMonth + p.armorPolicyMonth + p.armorRules * p.armorRuleMonth);
   if (state.egress === 'nat') add('nat', 'Cloud NAT on the egress subnet, plus NAT address', p.natVmMonth + p.natIpMonth);
   add('state', 'Cloud Storage, Secret Manager, and Artifact Registry', p.storageMonth);
   add('logs', state.logging === 'deep' ? 'Cloud Logging with longer retention' : 'Cloud Logging', state.logging === 'deep' ? p.loggingDeepMonth : p.loggingMonth);
@@ -121,6 +131,10 @@ export function gcpCost(state) {
 
 export function costOf(cloud, state) {
   return cloud === 'gcp' ? gcpCost(state) : awsCost(state);
+}
+
+export function withCloudflare(preset, tier, cloudflare) {
+  return { ...preset, tier, cloudflare: Boolean(cloudflare) };
 }
 
 export function clone(state) {
