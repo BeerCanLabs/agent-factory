@@ -46,6 +46,22 @@ export function saveRecord(rec) {
   return p;
 }
 
+/** Lowercase letters, digits and dashes; 2–63 characters (schema v1). */
+export const DEPLOYMENT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/;
+
+export function isDeploymentId(id) {
+  return DEPLOYMENT_ID_PATTERN.test(id || '');
+}
+
+/** Turn a human installation name into a deployment_id slug. */
+export function slugifyDeploymentId(raw) {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
 const SECRETISH = /(token|password|secret|private_key|api_key|client_secret)/i;
 const SAFE_SUFFIX = /(_names|_arn|_arns|_hosts|_ids)$/;
 const LOOKS_SECRET = /(-----BEGIN|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[abp]-|sk-[A-Za-z0-9]{20,})/;
@@ -57,7 +73,7 @@ export function validate(rec) {
   req(rec && typeof rec === 'object', 'record must be an object');
   if (!rec || typeof rec !== 'object') return e;
   req(rec.schema_version === SCHEMA_VERSION, `schema_version must be ${SCHEMA_VERSION}`);
-  req(/^[a-z0-9][a-z0-9-]{1,62}$/.test(rec.deployment_id || ''), 'deployment_id must be lowercase letters, digits and dashes');
+  req(isDeploymentId(rec.deployment_id), 'deployment_id must be lowercase letters, digits and dashes');
   if (rec.aws?.service_keys !== undefined) req(['existing', 'installer'].includes(rec.aws.service_keys), 'aws.service_keys must be existing or installer');
   req(['aws', 'gcp'].includes(rec.cloud), 'cloud must be aws or gcp');
   for (const err of validateTierFields(rec)) req(false, err);
