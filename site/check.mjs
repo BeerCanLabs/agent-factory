@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, '..');
 const read = (f) => JSON.parse(readFileSync(join(here, 'content', f), 'utf8'));
-const cast = read('cast.json'), contracts = read('contracts.json'), blueprints = read('blueprints.json'), house = read('house.json');
+const cast = read('cast.json'), contracts = read('contracts.json'), blueprints = read('blueprints.json'), house = read('house.json'), install = read('install-tiers.json');
 const errors = [];
 const fail = (m) => errors.push(m);
 
@@ -63,6 +63,16 @@ for (const [file, text] of [['cast.json', JSON.stringify(cast)], ['contracts.jso
   for (const re of INTENT) { const m = text.match(re); if (m) fail(file + ': execution detail in intent content: "' + m[0] + '"'); }
 }
 
+// 4b. The infrastructure explorer copy stays adopter-facing: no gap/task numbers, org hosts, or forbidden jargon.
+if (!install.changes?.aws?.starter || !install.tech?.aws || !install.tech?.gcp) fail('install-tiers.json: changes and tech maps are required');
+{
+  const text = JSON.stringify(install);
+  for (const re of [/\b(GAP|TSK)-\d+/, /dalesackrider/i, /terraform/i, /roadmap/i, /coming soon/i, /frontline/i]) {
+    const m = text.match(re);
+    if (m) fail('install-tiers.json: forbidden detail "' + m[0] + '"');
+  }
+}
+
 // 5. Every internal link in the built site resolves: to a page (a directory link ends in "/") and, when it has
 // a fragment, to an id on that page. Links must sit under SITE_BASE.
 const dist = join(here, 'dist');
@@ -92,6 +102,17 @@ if (existsSync(dist)) {
   for (const m of readFileSync(join(dist, 'styles.css'), 'utf8').matchAll(/url\('([^')]+)'\)/g)) {
     if (!/^(https?:|data:)/.test(m[1]) && !existsSync(join(dist, m[1]))) fail('styles.css: missing file ' + m[1]);
   }
+  const infraPage = join(dist, 'infrastructure', 'index.html');
+  if (!existsSync(infraPage)) fail('infrastructure page missing from site/dist');
+  else {
+    const html = readFileSync(infraPage, 'utf8');
+    if (!html.includes('id="infra-app"')) fail('infrastructure page is missing the architecture explorer');
+    if (!html.includes('install-tiers.js')) fail('infrastructure page is missing its explorer script');
+    if (/frontline/i.test(html)) fail('infrastructure page contains forbidden wording');
+  }
+  if (!existsSync(join(dist, 'install-tiers.js'))) fail('install-tiers.js missing from site/dist');
+  if (!existsSync(join(dist, 'install-cost.mjs'))) fail('install-cost.mjs missing from site/dist');
+  if (existsSync(join(dist, 'install', 'index.html'))) fail('install tiers belong on /infrastructure/, not a separate /install/ page');
 } else {
   fail('site/dist is missing; run node site/build.mjs first');
 }

@@ -58,6 +58,7 @@ nav a { text-decoration: none; padding: 6px 12px; font: 600 0.9rem var(--f-body)
 nav a:hover { border-color: var(--line); }
 nav a[aria-current="page"] { background: var(--ink); color: var(--bg); }
 main { padding-block: 36px 72px; display: grid; gap: 48px; }
+main > * { min-width: 0; max-width: 100%; }
 .mock { background: var(--ink); color: var(--bg); font: 500 0.75rem/1.4 var(--f-mono); text-align: center; padding: 6px 12px; margin-inline: -16px; }
 
 /* hero */
@@ -159,14 +160,59 @@ pre.sig { background: var(--code-bg); color: var(--code-ink); padding: 16px; ove
 .stats { display: flex; flex-wrap: wrap; gap: 24px; }
 .stats div { display: grid; gap: 2px; }
 .stats b { font: 850 2rem/1 var(--f-display); font-stretch: 120%; }
-.tablewrap { overflow-x: auto; border: 1px solid var(--line); background: var(--panel); }
-table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 0.92rem; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); background: var(--panel); max-width: 100%; }
+table { border-collapse: collapse; width: 100%; min-width: 0; font-size: 0.92rem; }
+@media (min-width: 761px) { table { min-width: 560px; } }
 th { text-align: left; font: 500 0.72rem var(--f-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--muted); padding: 10px 14px; border-bottom: 2px solid var(--ink); background: var(--bg); }
 td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
 td.member a { display: flex; align-items: center; gap: 10px; font-weight: 700; text-decoration: none; }
 td.member .av { width: 34px; height: 34px; border-radius: 50%; overflow: hidden; background: var(--panel-2); flex: none; }
 td.member .av img { width: 100%; height: 100%; object-fit: cover; object-position: center 28%; display: block; }
 .svc { font-weight: 700; }
+/* install tiers */
+.wrap.wide { max-width: 1280px; }
+#infra-app { display: grid; gap: 18px; min-width: 0; max-width: 100%; }
+.install-toolbar { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: stretch; min-width: 0; }
+.seg { display: flex; flex-wrap: wrap; gap: 8px; }
+.seg-btn { display: inline-flex; align-items: center; gap: 6px; font: 700 0.9rem var(--f-body); padding: 8px 12px; border: 2px solid var(--ink); border-radius: 4px; background: var(--panel); color: var(--ink); cursor: pointer; }
+.seg-btn input { position: absolute; opacity: 0; pointer-events: none; }
+.seg-btn[aria-pressed="true"], .seg-btn.on { background: var(--ink); color: var(--bg); }
+.seg-btn[aria-pressed="true"] .chip, .seg-btn.on .chip { background: var(--bg); }
+.install-cost { background: var(--ink); color: var(--bg); padding: 12px 16px; min-width: 220px; display: grid; gap: 4px; }
+.install-cost .eyebrow { color: var(--panel-2); }
+.install-cost b { font: 850 2rem/1 var(--f-display); font-stretch: 120%; }
+.install-cost span { font-size: 0.82rem; color: var(--panel-2); }
+.install-gain { margin-top: 8px; }
+.install-note { font-size: 0.92rem; }
+.install-diagram { overflow-x: auto; padding: 12px; }
+.arch { width: 100%; min-width: 720px; height: auto; color: var(--ink); }
+.arch-stack { display: none; list-style: none; margin: 0; padding: 0; gap: 8px; }
+.arch-stack li { border: 2px solid var(--ink); background: var(--panel); padding: 10px 12px; display: grid; gap: 2px; }
+.arch-stack li.off { opacity: 0.5; border-style: dashed; background: var(--panel-2); }
+.arch-stack b { font: 750 1rem var(--f-display); }
+.arch-stack span, .arch-stack em { font-size: 0.88rem; color: var(--muted); font-style: normal; }
+.arch-stack em { color: var(--accent); font: 700 0.75rem var(--f-mono); }
+@media (max-width: 760px) {
+  .arch { display: none; }
+  .arch-stack { display: grid; }
+  .install-diagram { overflow: visible; }
+}
+.arch-link { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+.arch-node rect { fill: var(--panel); stroke: var(--ink); stroke-width: 2; }
+.arch-node text { font: 700 13px var(--f-body); fill: var(--ink); }
+.arch-node text.sub { font: 500 11px var(--f-body); fill: var(--muted); }
+.arch-node.off { opacity: 0.42; }
+.arch-node.off rect { stroke-dasharray: 5 4; fill: var(--panel-2); }
+.arch-node .offlbl { font: 700 10px var(--f-mono); fill: var(--accent); }
+.arch-node .onlbl { font: 700 10px var(--f-mono); fill: var(--good); }
+.arch-stack em.onlbl { color: var(--good); }
+.lever { gap: 8px; }
+.lever header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.switch { display: inline-flex; align-items: center; gap: 8px; font-weight: 700; }
+.install-cloud { display: grid; gap: 18px; }
+.install-compare { display: grid; grid-template-columns: 1fr; gap: 28px; }
+@media (min-width: 1400px) { .install-compare.two { grid-template-columns: 1fr 1fr; } }
+.install-compare .arch { min-width: 720px; }
 footer { border-top: 2px solid var(--ink); padding-block: 20px 36px; margin-inline: -16px; padding-inline: 16px; font-size: 0.85rem; color: var(--muted); }
 footer .wrap { display: grid; gap: 6px; }
 @media (prefers-reduced-motion: reduce) { .btn:hover { transform: none; } }
