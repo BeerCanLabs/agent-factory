@@ -1,4 +1,5 @@
-# Epic #1282 Slice 3 / Demo 3: GCP Starter, Standard, Enterprise, Cloudflare Free edge, no-tier default.
+# Epic #1282 Slice 3 / Demo 3: one GCP module, composable option variables.
+# Starter / Standard / Enterprise runs below are preset combinations of those knobs, not Terraform code paths.
 # Requires Terraform >= 1.11. Plan-only tests with a mocked Google provider: no credentials, no live GCP.
 # Run: terraform init -backend=false && terraform test
 
@@ -300,5 +301,74 @@ run "enterprise_cloudflare" {
   assert {
     condition     = length(google_cloud_run_v2_service.gatekeeper_ingress[0].template[0].containers) == 2 && google_cloud_run_v2_service.gatekeeper_ingress[0].template[0].containers[1].name == "cloudflared"
     error_message = "Enterprise with Cloudflare Free still adds the cloudflared sidecar"
+  }
+}
+
+# Cloud-native WAF is optional on the small-VM / dual-homed / warm-console combination.
+run "small_dual_homed_with_cloud_armor" {
+  command = plan
+
+  variables {
+    enable_load_balancer           = true
+    enable_cloud_armor             = true
+    console_min_instances          = 1
+    ingress_cpu_idle               = true
+    egress_mode                    = "dual_homed"
+    gatekeeper_egress_machine_type = "e2-small"
+    enable_cloudflare_tunnel       = false
+  }
+
+  assert {
+    condition     = length(google_compute_global_address.front_door) == 1 && length(google_compute_security_policy.front_door) == 1
+    error_message = "Cloud Armor and the load balancer can be enabled with the small dual-homed VM"
+  }
+  assert {
+    condition     = google_compute_instance.gatekeeper_egress[0].machine_type == "e2-small" && length(google_compute_router_nat.egress) == 0
+    error_message = "Cloud-native WAF does not force NAT or a larger gatekeeper-egress VM"
+  }
+}
+
+# Cloudflare WAF is optional on the NAT / larger-VM combination without dropping Cloud Armor.
+run "nat_medium_with_cloudflare_and_armor" {
+  command = plan
+
+  variables {
+    enable_load_balancer                = true
+    enable_cloud_armor                  = true
+    console_min_instances               = 1
+    ingress_cpu_idle                    = false
+    egress_mode                         = "nat"
+    gatekeeper_egress_machine_type      = "e2-medium"
+    enable_cloudflare_tunnel            = true
+    cloudflare_tunnel_token_secret_name = "factory-prod-CLOUDFLARE_TUNNEL_TOKEN"
+  }
+
+  assert {
+    condition     = length(google_compute_security_policy.front_door) == 1 && length(google_cloud_run_v2_service.gatekeeper_ingress[0].template[0].containers) == 2
+    error_message = "Cloudflare tunnel and Cloud Armor can both be on"
+  }
+}
+
+# Cloudflare WAF is optional on the console-scales-to-zero combination with the load balancer left on.
+run "console_idle_with_cloudflare_and_lb" {
+  command = plan
+
+  variables {
+    enable_load_balancer                = true
+    enable_cloud_armor                  = false
+    console_min_instances               = 0
+    ingress_cpu_idle                    = true
+    egress_mode                         = "dual_homed"
+    enable_cloudflare_tunnel            = true
+    cloudflare_tunnel_token_secret_name = "factory-prod-CLOUDFLARE_TUNNEL_TOKEN"
+  }
+
+  assert {
+    condition     = length(google_compute_global_address.front_door) == 1 && length(google_compute_security_policy.front_door) == 0
+    error_message = "Cloudflare tunnel can run with the load balancer on and Cloud Armor off"
+  }
+  assert {
+    condition     = length(google_cloud_run_v2_service.gatekeeper_ingress[0].template[0].containers) == 2
+    error_message = "Cloudflare tunnel sidecar is planned whenever enable_cloudflare_tunnel is true"
   }
 }

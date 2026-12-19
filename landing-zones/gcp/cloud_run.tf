@@ -541,9 +541,9 @@ resource "google_cloud_run_v2_service" "gatekeeper_ingress" {
         container_port = 8090
       }
 
-      # ingress_cpu_idle = false is always-allocated CPU (Enterprise): gatekeeper-ingress holds the Discord gateway
+      # ingress_cpu_idle = false is always-allocated CPU: gatekeeper-ingress holds the Discord gateway
       # connection between requests, so it must not be throttled when idle. Cloud Run requires at
-      # least 1 vCPU for always-allocated CPU (the API rejects 500m). cpu_idle = false is the Enterprise path.
+      # least 1 vCPU for always-allocated CPU (the API rejects 500m). cpu_idle = false is that path.
       resources {
         cpu_idle = var.ingress_cpu_idle
         limits = {
@@ -726,7 +726,7 @@ output "cloudflare_tunnel_token_secret_name" {
 }
 
 output "public_origin_urls" {
-  description = "HTTPS origins a later apply can verify. With the load balancer on, DNS points at the LB. With Starter or Standard plus Cloudflare Free, the LB is off and these Cloud Run URLs (or the tunnel hostnames) are the origins."
+  description = "HTTPS origins a later apply can verify. With the load balancer on, DNS points at the LB. With the load balancer off, these Cloud Run URLs (or the tunnel hostnames) are the origins."
   value = {
     control_plane     = local.images_ready ? google_cloud_run_v2_service.control_plane[0].uri : ""
     console           = local.images_ready && var.console_image != "" ? google_cloud_run_v2_service.console[0].uri : ""

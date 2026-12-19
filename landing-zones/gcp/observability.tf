@@ -1,7 +1,7 @@
 # ============================================================================================
 # Cloud Logging retention — Agent Factory GCP Landing Zone
 # Default installs keep GCP's _Default bucket as-is (no extra resource, no plan diff).
-# Enterprise raises ledger_retention_days above the 365-day default; this module then
+# When ledger_retention_days is raised above the 365-day default, this module
 # lengthens Cloud Logging retention to the same number of days.
 # ============================================================================================
 

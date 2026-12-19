@@ -333,23 +333,25 @@ variable "factory_login_allowed_origins" {
   default     = []
 }
 
-# ---- install tiers (Epic #1282 Slice 3). Defaults match today's no-tier shape so an existing
-# install that does not choose a tier plans no unintended resource changes. -------------------
+# ---- composable install options (Epic #1282 Slice 3). One module, independent knobs.
+# Starter / Standard / Enterprise are installer presets that set these variables; Terraform
+# never branches on a tier name. Defaults match today's no-tier shape so an existing install
+# that does not choose a preset plans no unintended resource changes. -------------------
 
 variable "enable_load_balancer" {
-  description = "External Cloud Load Balancing in front of Cloud Run. Default true keeps today's front door. Starter turns this off so callers use the Cloud Run service URL. Standard with Cloudflare Free also turns it off; Enterprise keeps it on."
+  description = "External Cloud Load Balancing in front of Cloud Run. Default true keeps today's front door. false lets callers use the Cloud Run service URL, or the Cloudflare tunnel when that sidecar is on. Independent of every other knob."
   type        = bool
   default     = true
 }
 
 variable "enable_cloud_armor" {
-  description = "Cloud Armor WAF policy attached to the load balancer. Active only when enable_load_balancer = true. Default true keeps today's Cloud Armor policy."
+  description = "Cloud-native WAF: Cloud Armor policy attached to the load balancer. Active only when enable_load_balancer = true. Optional at any combination of the other knobs. Default true keeps today's Cloud Armor policy. Not mutually exclusive with enable_cloudflare_tunnel."
   type        = bool
   default     = true
 }
 
 variable "console_min_instances" {
-  description = "Always-warm Cloud Run minimum instances for the console. Default 1 keeps today's warm console. Standard sets 0."
+  description = "Always-warm Cloud Run minimum instances for the console. Default 1 keeps today's warm console. 0 scales the console to zero when idle."
   type        = number
   default     = 1
   validation {
@@ -359,13 +361,13 @@ variable "console_min_instances" {
 }
 
 variable "ingress_cpu_idle" {
-  description = "Cloud Run CPU allocation for gatekeeper-ingress. true (default) = request-only CPU (Starter and Standard). false = always-allocated ingress CPU (Enterprise). Cloud Run requires at least 1 vCPU when CPU is always allocated."
+  description = "Cloud Run CPU allocation for gatekeeper-ingress. true (default) = request-only CPU. false = always-allocated ingress CPU. Cloud Run requires at least 1 vCPU when CPU is always allocated."
   type        = bool
   default     = true
 }
 
 variable "enable_cloudflare_tunnel" {
-  description = "When true, run cloudflared as a sidecar on gatekeeper-ingress. The Cloudflare Tunnel token is read from GCP Secret Manager (cloudflare_tunnel_token_secret_name). The adopter hands the installer their tunnel token; the installer writes it into Secret Manager and passes the secret name here. Terraform never receives the token value. Default false."
+  description = "Cloudflare Free WAF path: when true, run cloudflared as a sidecar on gatekeeper-ingress. Optional at any combination of the other knobs, including together with Cloud Armor. The Cloudflare Tunnel token is read from GCP Secret Manager (cloudflare_tunnel_token_secret_name). The adopter hands the installer their tunnel token; the installer writes it into Secret Manager and passes the secret name here. Terraform never receives the token value. Default false."
   type        = bool
   default     = false
 }

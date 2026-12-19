@@ -17,11 +17,13 @@ Equivalent in architecture to `landing-zones/aws/` but using GCP-native services
 | ECS Cluster + ALB | **Cloud Run** Services | Control plane, gatekeeper-egress, gatekeeper-ingress |
 | EventBridge | Cloud Audit Logs / Pub/Sub | (Future) Event routing |
 
-## Install tiers (Starter, Standard, Enterprise)
+## Composable install options
+
+`landing-zones/gcp` is one installation. Every resource is driven by independent variables. Starter, Standard, and Enterprise are installer presets (bulk option selections), not separate Terraform code paths.
 
 Defaults keep today's no-tier shape: load balancer and Cloud Armor on, warm console (`console_min_instances = 1`), dual-homed `e2-small` gatekeeper-egress, Cloudflare tunnel off.
 
-| Knob | No-tier default | Starter | Standard | Enterprise |
+| Knob | No-tier default | Example Starter preset | Example Standard preset | Example Enterprise preset |
 |---|---|---|---|---|
 | `enable_load_balancer` | `true` | `false` | `true` | `true` |
 | `enable_cloud_armor` | `true` | `false` | `true` | `true` |
@@ -31,11 +33,16 @@ Defaults keep today's no-tier shape: load balancer and Cloud Armor on, warm cons
 | `gatekeeper_egress_machine_type` | `e2-small` | `e2-small` | `e2-small` | `e2-medium` |
 | `ledger_retention_days` | `365` | `365` | `365` | longer (for example `730`) |
 
-Optional Cloudflare Free edge (`enable_cloudflare_tunnel`, default `false`): the adopter hands the installer their Cloudflare Tunnel token. The installer writes that token into GCP Secret Manager and passes `cloudflare_tunnel_token_secret_name` to Terraform. Terraform never takes the token in tfvars. `cloudflared` runs as a sidecar on `gatekeeper-ingress` and reads the secret. On Starter and Standard the tunnel replaces Cloud Load Balancing and Cloud Armor; Enterprise keeps the load balancer and Cloud Armor.
+WAF is optional at any combination of those knobs:
+
+- `cloud_native`: `enable_cloud_armor = true` with `enable_load_balancer = true` (Cloud Armor on the load balancer).
+- `cloudflare`: `enable_cloudflare_tunnel = true` (Cloudflare Free Tunnel + WAF). The adopter hands the installer their Cloudflare Tunnel token. The installer writes that token into GCP Secret Manager and passes `cloudflare_tunnel_token_secret_name` to Terraform. Terraform never takes the token in tfvars. `cloudflared` runs as a sidecar on `gatekeeper-ingress` and reads the secret.
+
+The two WAF choices are independent. Cloud Armor can be on with the small-VM / dual-homed preset; the Cloudflare tunnel can be on with or without Cloud Armor and the load balancer.
 
 `terraform test` in `landing-zones/gcp` plans these shapes with mocked providers.
 
-Starter plus Cloudflare Free turns the load balancer off, so `load_balancer_ip` and `dns_records` are empty. `control_plane_url`, `console_url`, `gatekeeper_ingress_url`, `public_origin_urls`, and `cloudflare_tunnel_token_secret_name` remain available for a later live apply. This landing zone does not create the tunnel token; the installer writes the adopter-supplied token into Secret Manager and passes the secret name.
+When the load balancer is off, `load_balancer_ip` and `dns_records` are empty. `control_plane_url`, `console_url`, `gatekeeper_ingress_url`, `public_origin_urls`, and `cloudflare_tunnel_token_secret_name` remain available for a later live apply. This landing zone does not create the tunnel token; the installer writes the adopter-supplied token into Secret Manager and passes the secret name.
 
 ## Who may reach the load balancer (`ingress_mode`)
 
@@ -62,7 +69,7 @@ A `/0` is never accepted in `ingress_cidrs`; `open` is the only way to allow any
 | `storage.tf` | Mind + ledger WORM buckets |
 | `observability.tf` | Longer Cloud Logging retention when `ledger_retention_days` exceeds 365 |
 | `lb.tf` | External load balancer and Cloud Armor (`enable_load_balancer`, `enable_cloud_armor`) |
-| `tests/` | Mock-provider `terraform test` plans for install tiers |
+| `tests/` | Mock-provider `terraform test` plans for composable install options |
 
 ## PaaS Deploy Flow
 
