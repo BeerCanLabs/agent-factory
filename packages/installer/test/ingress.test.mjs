@@ -125,7 +125,7 @@ test('answers mode: an explicit cidrs choice with /0 is refused', async () => {
 test('interactive: the prompt shows the tradeoff and Enter takes the default for the DNS provider', async () => {
   const stdin = new PassThrough();
   stdin.isTTY = true;
-  const answers = ['tty-ing', 'aws', '123456789012', 'us-east-1', 'acme', 'example.org', 'factory', '', '', '', 'yes', 'dual_homed', '', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
+  const answers = ['tty-ing', 'aws', 'none', '123456789012', 'us-east-1', 'acme', 'example.org', 'factory', '', '', '', 'yes', 'dual_homed', '', 'admin@example.org', 'arn:aws:acm:us-east-1:123456789012:certificate/y'];
   const out = sink();
   // Answer each prompt when it is printed (a timer raced the prompts on a slow runner and dropped a line).
   out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
