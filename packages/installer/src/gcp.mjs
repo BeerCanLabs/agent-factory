@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { run as exec } from './exec.mjs';
 import { normalizeIngress } from './ingress.mjs';
 import { bootstrapTfvars } from './first-admin.mjs';
+import { gcpTierVars } from './tiers.mjs';
 
 export const GCP_MODULE_PATH = 'landing-zones/gcp';
 
@@ -49,6 +50,7 @@ export function toProviderConfig(rec) {
     oidc: { issuer: id.oidc_issuer || '', audience: id.oidc_audience || '' },
     release: { version: rec.release?.version || 'mirror', images },
     secrets: rec.secrets || {},
+    ...gcpTierVars(rec),
   };
 }
 

@@ -1,0 +1,204 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
+
+const home = mkdtempSync(join(tmpdir(), 'fi-tiers-'));
+process.env.FACTORY_INSTALLER_HOME = join(home, 'config');
+process.env.PATH = '/nonexistent';
+
+const { awsCost, gcpCost, AWS_PRESETS, GCP_PRESETS, withCloudflare, costOf } = await import('../src/cost.mjs');
+const { estimateFor, awsTierTfvars, gcpTierVars, resolveAwsKnobs, resolveGcpKnobs, COST_DISCLAIMER, formatCostScreen } = await import('../src/tiers.mjs');
+const { validate, toTfvars } = await import('../src/config.mjs');
+const { toProviderConfig } = await import('../src/gcp.mjs');
+const { takeCloudflareSecretsFromAnswers, storeTunnelToken } = await import('../src/cloudflare-edge.mjs');
+const { run } = await import('../src/index.mjs');
+
+const here = dirname(fileURLToPath(import.meta.url));
+const siteCost = readFileSync(join(here, '..', '..', '..', 'site', 'lib', 'install-cost.mjs'), 'utf8');
+const vendored = readFileSync(join(here, '..', 'src', 'install-cost.mjs'), 'utf8');
+
+const EXPECTED = {
+  aws: { starter: [97.36, 77.28], standard: [161.03, 121.30], enterprise: [485.16, 485.16] },
+  gcp: { starter: [54.09, 54.09], standard: [70.48, 44.23], enterprise: [153.31, 153.31] },
+};
+
+const awsRec = (extra = {}) => ({
+  schema_version: 1, deployment_id: 'acme-prod', cloud: 'aws',
+  aws: { account_id: '123456789012', region: 'us-east-1' },
+  network: { egress_mode: 'dual_homed', auth_hostname: 'auth.acme.test', api_hostname: 'api.acme.test', ingress_cidrs: ['173.245.48.0/20'] },
+  identity: { admin_emails: ['admin@acme.test'] },
+  ...extra,
+});
+
+test('vendored installer cost model matches site/lib/install-cost.mjs', () => {
+  assert.equal(vendored, siteCost);
+});
+
+test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', () => {
+  for (const cloud of ['aws', 'gcp']) {
+    const presets = cloud === 'aws' ? AWS_PRESETS : GCP_PRESETS;
+    for (const [tier, preset] of Object.entries(presets)) {
+      for (const [i, cloudflare] of [false, true].entries()) {
+        const rec = { cloud, tier, cloudflare_free_edge: cloudflare };
+        const bill = estimateFor(rec);
+        const live = costOf(cloud, withCloudflare(preset, tier, cloudflare));
+        assert.equal(bill.total, EXPECTED[cloud][tier][i], `${cloud} ${tier} cloudflare=${cloudflare}`);
+        assert.equal(bill.total, live.total);
+      }
+    }
+  }
+  assert.equal(awsCost(withCloudflare(AWS_PRESETS.starter, 'starter', false)).total, 97.36);
+  assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 44.23);
+});
+
+test('estimates are labeled as low-traffic monthly infrastructure estimates, not quotes', () => {
+  const screen = formatCostScreen(awsRec({ tier: 'starter', cloudflare_free_edge: false }));
+  assert.match(screen, /low-traffic monthly infrastructure estimates, not quotes/);
+  assert.match(COST_DISCLAIMER, /not quotes/);
+  assert.match(screen, /\$97\.36/);
+});
+
+test('overriding knobs or toggling Cloudflare updates the estimate and maps to pinned Terraform variables', () => {
+  const starter = awsRec({ tier: 'starter', cloudflare_free_edge: false });
+  assert.equal(estimateFor(starter).total, 97.36);
+  const cf = awsRec({ tier: 'starter', cloudflare_free_edge: true });
+  assert.equal(estimateFor(cf).total, 77.28);
+  const awsVars = awsTierTfvars(cf, { planOnly: true });
+  assert.equal(awsVars.az_count, 1);
+  assert.equal(awsVars.egress_mode, 'dual_homed');
+  assert.equal(awsVars.vpc_endpoints_mode, 'off');
+  assert.equal(awsVars.enable_waf, false);
+  assert.equal(awsVars.enable_flow_logs, false);
+  assert.equal(awsVars.enable_container_insights, false);
+  assert.equal(awsVars.enable_public_alb, false);
+  assert.equal(awsVars.enable_cloudflare_tunnel, true);
+  assert.equal(awsVars.control_plane_cpu, 512);
+  assert.equal(awsVars.control_plane_memory, 1024);
+  assert.equal(awsVars.egress_instance_type, 't3.small');
+  assert.equal(awsVars.control_plane_outbound_via_gatekeeper, true);
+  assert.match(awsVars.cloudflare_tunnel_token_secret_arn, /^arn:aws:secretsmanager:/);
+
+  const overridden = awsRec({ tier: 'starter', cloudflare_free_edge: false, tier_overrides: { az_count: 2, vpc_endpoints_mode: 'all', observability: true, egress_mode: 'nat' } });
+  const overBill = estimateFor(overridden);
+  assert.notEqual(overBill.total, 97.36);
+  const overVars = awsTierTfvars(overridden);
+  assert.equal(overVars.az_count, 2);
+  assert.equal(overVars.vpc_endpoints_mode, 'all');
+  assert.equal(overVars.egress_mode, 'nat');
+  assert.equal(overVars.enable_container_insights, true);
+  assert.equal(overVars.enable_flow_logs, true);
+  assert.equal(overVars.control_plane_outbound_via_gatekeeper, undefined);
+
+  const standard = awsRec({ tier: 'standard', cloudflare_free_edge: false });
+  assert.equal(awsTierTfvars(standard).enable_waf, true);
+  assert.equal(awsTierTfvars(standard).enable_public_alb, true);
+  assert.equal(awsTierTfvars(standard).az_count, 2);
+  const enterprise = awsRec({ tier: 'enterprise', cloudflare_free_edge: true });
+  const ent = awsTierTfvars(enterprise, { planOnly: true });
+  assert.equal(ent.az_count, 3);
+  assert.equal(ent.vpc_endpoints_mode, 'all');
+  assert.equal(ent.egress_mode, 'nat');
+  assert.equal(ent.enable_public_alb, true);
+  assert.equal(ent.enable_waf, true);
+  assert.equal(ent.control_plane_cpu, 2048);
+  assert.equal(estimateFor(enterprise).total, 485.16);
+
+  const gcpStd = { cloud: 'gcp', tier: 'standard', cloudflare_free_edge: false, environment: 'prod' };
+  assert.equal(estimateFor(gcpStd).total, 70.48);
+  const gcpVars = gcpTierVars(gcpStd);
+  assert.equal(gcpVars.enable_load_balancer, true);
+  assert.equal(gcpVars.enable_cloud_armor, true);
+  assert.equal(gcpVars.gatekeeper_egress_machine_type, 'e2-small');
+  assert.equal(gcpVars.console_min_instances, 0);
+  assert.equal(gcpVars.ingress_cpu_idle, true);
+  const gcpCf = { ...gcpStd, cloudflare_free_edge: true };
+  assert.equal(estimateFor(gcpCf).total, 44.23);
+  const gcpCfVars = gcpTierVars(gcpCf, { planOnly: true });
+  assert.equal(gcpCfVars.enable_load_balancer, false);
+  assert.equal(gcpCfVars.enable_cloud_armor, false);
+  assert.equal(gcpCfVars.enable_cloudflare_tunnel, true);
+  const gcpEnt = gcpTierVars({ cloud: 'gcp', tier: 'enterprise', cloudflare_free_edge: true, environment: 'prod' }, { planOnly: true });
+  assert.equal(gcpEnt.enable_load_balancer, true);
+  assert.equal(gcpEnt.enable_cloud_armor, true);
+  assert.equal(gcpEnt.gatekeeper_egress_machine_type, 'e2-medium');
+  assert.equal(gcpEnt.console_min_instances, 1);
+  assert.equal(gcpEnt.ingress_cpu_idle, false);
+  assert.equal(gcpEnt.egress_mode, 'nat');
+  assert.equal(resolveGcpKnobs({ cloud: 'gcp', tier: 'starter' }).enable_load_balancer, false);
+  assert.equal(resolveAwsKnobs(awsRec({ tier: 'standard', tier_overrides: { vpc_endpoints_mode: 'off' } })).vpc_endpoints_mode, 'off');
+});
+
+test('no-tier records keep today\'s defaults and emit no new Terraform variables', () => {
+  const rec = awsRec();
+  assert.deepEqual(validate(rec), []);
+  const v = toTfvars(rec);
+  assert.equal(v.egress_mode, 'dual_homed');
+  for (const k of ['az_count', 'vpc_endpoints_mode', 'enable_container_insights', 'enable_public_alb', 'enable_cloudflare_tunnel', 'cloudflare_tunnel_token_secret_arn', 'control_plane_outbound_via_gatekeeper', 'enable_waf', 'enable_flow_logs']) {
+    assert.equal(k in v, false, k);
+  }
+  const gcp = toProviderConfig({
+    schema_version: 1, deployment_id: 'acme-gcp', cloud: 'gcp',
+    gcp: { project_id: 'acme-factory-01', region: 'us-east1' },
+    network: { base_domain: 'acme.test', egress_mode: 'dual_homed', ingress_cidrs: ['173.245.48.0/20'], auth_hostname: 'auth.acme.test', api_hostname: 'api.acme.test' },
+    identity: { admin_emails: ['admin@acme.test'] },
+  });
+  assert.equal('enable_load_balancer' in gcp, false);
+  assert.equal('enable_cloudflare_tunnel' in gcp, false);
+});
+
+test('tiered AWS records emit the pinned variables; a no-tier install via --answers stays backward compatible', async () => {
+  const rec = awsRec({ tier: 'starter', cloudflare_free_edge: false });
+  rec.network.egress_mode = 'dual_homed';
+  const v = toTfvars(rec);
+  assert.equal(v.az_count, 1);
+  assert.equal(v.vpc_endpoints_mode, 'off');
+  assert.equal(v.enable_public_alb, true);
+  assert.equal(v.control_plane_outbound_via_gatekeeper, true);
+
+  const f = join(home, 'no-tier.json');
+  writeFileSync(f, JSON.stringify({
+    ...awsRec(),
+    network: { base_domain: 'acme.test', console_head: 'factory', egress_mode: 'dual_homed', ingress_cidrs: ['173.245.48.0/20'] },
+    identity: { admin_emails: ['admin@acme.test'], certificate_arn: 'arn:aws:acm:us-east-1:123456789012:certificate/x' },
+    dns: { provider: 'manual' },
+    aws: { account_id: '123456789012', region: 'us-east-1', profile: 'acme' },
+  }));
+  const sink = () => { const s = new PassThrough(); s.text = ''; s.on('data', (d) => (s.text += d)); return s; };
+  await assert.rejects(run(['install', '--answers', f, '--yes'], { stdout: sink(), stdin: { isTTY: false } }), /aws: not installed/);
+});
+
+test('answers may carry a tunnel token, but the saved record never keeps the token value', () => {
+  const rec = awsRec({ tier: 'starter', cloudflare_free_edge: true, cloudflare_tunnel_token: 'tok_live_example_not_a_real_secret' });
+  const pending = takeCloudflareSecretsFromAnswers(rec);
+  assert.equal(pending.tunnelToken, 'tok_live_example_not_a_real_secret');
+  assert.equal(rec.cloudflare_tunnel_token, undefined);
+  rec.secrets = { CLOUDFLARE_TUNNEL_TOKEN: 'plaintext-token-value' };
+  const again = takeCloudflareSecretsFromAnswers(rec);
+  assert.equal(again.tunnelToken, 'plaintext-token-value');
+  assert.equal(rec.secrets.CLOUDFLARE_TUNNEL_TOKEN, undefined);
+});
+
+test('storeTunnelToken writes AWS Secrets Manager through a file and records only the ARN', () => {
+  const calls = [];
+  const rec = awsRec({ tier: 'starter', cloudflare_free_edge: true });
+  const ref = storeTunnelToken(rec, 'tunnel-token-value', {
+    runImpl: (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args.includes('describe-secret')) return { code: 254, out: '', err: 'ResourceNotFoundException' };
+      return { code: 0, out: JSON.stringify({ ARN: 'arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/prod/CLOUDFLARE_TUNNEL_TOKEN-AbCdEf' }), err: '' };
+    },
+  });
+  assert.equal(ref, rec.secrets.CLOUDFLARE_TUNNEL_TOKEN);
+  assert.match(ref, /^arn:aws:secretsmanager:/);
+  assert.equal(JSON.stringify(rec).includes('tunnel-token-value'), false);
+  assert.ok(calls.some((c) => c.includes('create-secret') && c.some((a) => String(a).startsWith('file://'))));
+  assert.equal(calls.some((c) => c.includes('tunnel-token-value')), false);
+  const v = toTfvars({ ...rec, identity: { admin_emails: ['admin@acme.test'] } });
+  assert.equal(v.cloudflare_tunnel_token_secret_arn, ref);
+  assert.equal(JSON.stringify(v).includes('tunnel-token-value'), false);
+});

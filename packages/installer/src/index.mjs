@@ -22,6 +22,8 @@ import { checkForUpdate, installUpdate, rollback } from './update.mjs';
 import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
 import { RELEASE_PUBLIC_KEYS } from './update.mjs';
+import { applyTierToRecord, formatCostScreen, isTier, parseTier, parseYesNo, resolveAwsKnobs, resolveGcpKnobs, TIERS, TIER_WHO, CLOUDFLARE_LABEL } from './tiers.mjs';
+import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV } from './cloudflare-edge.mjs';
 
 export const INFRA_COMMANDS = new Set(['install', 'plan', 'upgrade', 'status', 'teardown', 'images', 'update', 'setup']);
 
@@ -58,6 +60,35 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   };
   const confirm = async (q) => o.yes || (interactive && /^y(es)?$/i.test(await ask(`${q} (yes/no)`, 'no')));
   const needId = () => { if (!o.deployment) throw new Error('--deployment <id> is required'); return o.deployment; };
+  const cfPending = { tunnelToken: '' };
+  const askSecret = async (q) => {
+    if (!interactive) throw new Error(`missing answer: ${q} (set ${TUNNEL_TOKEN_ENV} or pass a secret reference in --answers)`);
+    stdout.write(`${q}: `);
+    if (typeof stdin.setRawMode === 'function') {
+      return await new Promise((resolve, reject) => {
+        let buf = '';
+        stdin.setRawMode(true);
+        stdin.resume();
+        const onData = (chunk) => {
+          const s = chunk.toString('utf8');
+          if (s === '\n' || s === '\r' || s === '\r\n') {
+            stdin.setRawMode(false);
+            stdin.removeListener('data', onData);
+            stdout.write('\n');
+            resolve(buf.trim());
+          } else if (s === '\u0003') {
+            stdin.setRawMode(false);
+            stdin.removeListener('data', onData);
+            reject(new Error('cancelled'));
+          } else if (s === '\u007f' || s === '\b') buf = buf.slice(0, -1);
+          else buf += s;
+        };
+        stdin.on('data', onData);
+      });
+    }
+    const rl = createInterface({ input: stdin, output: stdout });
+    try { return (await rl.question('')).trim(); } finally { rl.close(); }
+  };
 
   switch (cmd) {
     case 'install': return install();
@@ -87,9 +118,11 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     let rec = {};
     if (o.answers) rec = JSON.parse(readFileSync(o.answers, 'utf8'));
     else if (o.deployment && existsSync(recordPath(o.deployment))) rec = loadRecord(o.deployment);
+    Object.assign(cfPending, takeCloudflareSecretsFromAnswers(rec));
     rec.schema_version ??= SCHEMA_VERSION;
     rec.deployment_id ??= o.deployment || (await ask('Deployment id (e.g. acme-prod)'));
     rec.cloud ??= await ask('Cloud (aws|gcp)', 'aws');
+    await chooseTier(rec);
     rec.environment ??= 'prod';
     if (rec.cloud === 'gcp') {
       rec.gcp ??= {};
@@ -106,8 +139,10 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     rec.network ??= {};
     const n = rec.network;
     n.base_domain ??= await ask('Base domain (e.g. example.com)');
+    if (rec.cloudflare_free_edge) await collectCloudflareTunnelToken(rec);
     n.console_head ??= await ask('Console head: factory (web) or garrison (3D)', 'factory');
     await chooseEndpoints(rec);
+    if (isTier(rec.tier)) applyTierToRecord(rec);
     n.egress_mode ??= await ask(rec.cloud === 'gcp'
       ? 'Egress mode: dual_homed (default: gatekeeper-egress VM, second NIC in an edge VPC + static IP) | nat (enterprise: Cloud NAT on the gatekeeper subnet only) | none'
       : 'Egress mode: dual_homed (default: gatekeeper-egress EC2 host + Elastic IP) | nat (enterprise: dedicated NAT gateway) | none', 'dual_homed');
@@ -123,7 +158,86 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       const arn = (await ask('ACM certificate ARN covering the hostnames (blank: request one with DNS validation)', '')).trim();
       if (arn) rec.identity.certificate_arn = arn;
     }
+    if (isTier(rec.tier)) await reviewTierCost(rec);
     return rec;
+  }
+
+  async function chooseTier(rec) {
+    if (rec.tier !== undefined && rec.tier !== null && rec.tier !== '') rec.tier = parseTier(rec.tier);
+    if (!isTier(rec.tier) && interactive) {
+      say('\nInstall tier, framed by organization size and resilience:');
+      for (const tier of TIERS) say(`  ${tier.padEnd(12)} ${TIER_WHO[tier]}`);
+      say('  none         keep today\'s landing-zone defaults (no tier knobs)');
+      rec.tier = parseTier(await ask('Install tier (starter|standard|enterprise|none)', 'none'));
+    } else if (!isTier(rec.tier)) {
+      delete rec.tier;
+    }
+    if (!isTier(rec.tier)) {
+      rec.cloudflare_free_edge = rec.cloudflare_free_edge === true;
+      return;
+    }
+    if (rec.cloudflare_free_edge === undefined) {
+      if (interactive) {
+        say(`\nOptional Cloudflare Free edge (${CLOUDFLARE_LABEL}). Off unless you choose it.`);
+        say('On Starter and Standard it replaces the public cloud load balancer and basic cloud WAF.');
+        say('On Enterprise it adds the $0 tunnel while the public load balancer and full cloud-native WAF stay on.');
+        rec.cloudflare_free_edge = parseYesNo(await ask(`Enable Cloudflare Free edge (${CLOUDFLARE_LABEL})? (yes/no)`, 'no'), false);
+      } else rec.cloudflare_free_edge = false;
+    } else rec.cloudflare_free_edge = rec.cloudflare_free_edge === true;
+  }
+
+  async function collectCloudflareTunnelToken(rec) {
+    say(`\nCloudflare Free edge (${CLOUDFLARE_LABEL}): paste the tunnel token from the Cloudflare tunnel you already created.`);
+    say('The installer stores that token in AWS Secrets Manager or GCP Secret Manager. It is never written to terraform.tfvars or the deployment record.');
+    if (cfPending.tunnelToken || rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) {
+      say('Cloudflare tunnel token: using the value from the environment or a secret reference (not shown).');
+      return;
+    }
+    if (!interactive) throw new Error(`Cloudflare Free edge needs ${TUNNEL_TOKEN_ENV}, answers.cloudflare_tunnel_token, or secrets.CLOUDFLARE_TUNNEL_TOKEN as a secret reference`);
+    cfPending.tunnelToken = await askSecret('Cloudflare Tunnel token (hidden)');
+    if (!cfPending.tunnelToken) throw new Error('Cloudflare Tunnel token is required when Cloudflare Free edge is enabled');
+  }
+
+  async function reviewTierCost(rec) {
+    applyTierToRecord(rec);
+    for (;;) {
+      say(formatCostScreen(rec));
+      if (!interactive) break;
+      const action = (await ask('Override a knob (cloudflare|az_count|egress_mode|vpc_endpoints_mode|observability) or press Enter to continue', '')).trim().toLowerCase();
+      if (!action) break;
+      rec.tier_overrides ??= {};
+      if (action === 'cloudflare') {
+        rec.cloudflare_free_edge = parseYesNo(await ask(`Enable Cloudflare Free edge (${CLOUDFLARE_LABEL})? (yes/no)`, rec.cloudflare_free_edge ? 'yes' : 'no'), rec.cloudflare_free_edge);
+        if (rec.cloudflare_free_edge) await collectCloudflareTunnelToken(rec);
+      } else if (action === 'az_count' && rec.cloud !== 'gcp') {
+        rec.tier_overrides.az_count = Number(await ask('az_count (1|2|3)', String(resolveAwsKnobs(rec).az_count)));
+      } else if (action === 'egress_mode') {
+        rec.tier_overrides.egress_mode = await ask('egress_mode (dual_homed|nat|none)', rec.network.egress_mode || 'dual_homed');
+      } else if (action === 'vpc_endpoints_mode' && rec.cloud !== 'gcp') {
+        rec.tier_overrides.vpc_endpoints_mode = await ask('vpc_endpoints_mode (all|off)', resolveAwsKnobs(rec).vpc_endpoints_mode);
+      } else if (action === 'observability') {
+        const on = parseYesNo(await ask('Turn observability on? (yes/no)', 'yes'), true);
+        rec.tier_overrides.observability = on;
+      } else say(`unknown override ${action}`);
+      applyTierToRecord(rec);
+    }
+    if (!(await confirm(`Proceed with ${rec.tier} at the estimated monthly infrastructure cost above?`))) {
+      throw new Error('install cancelled before provisioning');
+    }
+  }
+
+  async function ensureCloudflareTunnel(rec, { apply }) {
+    if (!rec.cloudflare_free_edge) return;
+    if (rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) return;
+    if (!apply) {
+      say('Cloudflare tunnel token: would be stored in the cloud secret store before apply (plan-only writes nothing).');
+      return;
+    }
+    if (!cfPending.tunnelToken) throw new Error('Cloudflare Free edge needs the tunnel token before it can be stored');
+    const ref = storeTunnelToken(rec, cfPending.tunnelToken, { env: rec.cloud === 'gcp' ? undefined : awsEnv(rec) });
+    cfPending.tunnelToken = '';
+    saveRecord(rec);
+    say(`Cloudflare tunnel token stored as ${ref} (the value is not written to terraform.tfvars or the deployment record).`);
   }
 
   /** Detect the DNS provider once (NS records); later steps reuse it. */
@@ -283,6 +397,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     const errs = validate(rec);
     if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
     await connectGcp(rec);
+    await ensureCloudflareTunnel(rec, { apply: !planOnly });
     const dns = rec.dns?.provider === 'clouddns' ? undefined : await dnsClient(rec);
     await ensureTerraform({ say });
     rec.release ??= {};
@@ -342,6 +457,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     const errs = validate(rec);
     if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
     connect(rec);
+    await ensureCloudflareTunnel(rec, { apply: mirror });
     const dns = await dnsClient(rec);
     await ensureCertificate(rec, dns, { write: create && !o['plan-only'] });
     const tf = await ensureTerraform({ say });

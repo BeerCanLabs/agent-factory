@@ -103,6 +103,9 @@
     },
     "secrets": { "type": "object", "description": "name -> Secrets Manager ARN. Never values.", "additionalProperties": { "type": "string", "pattern": "^arn:aws:secretsmanager:" } },
     "tfvars": { "type": "object", "description": "Pass-through landing-zone variables (non-secret)." },
-    "preserve": { "type": "object", "description": "Stateful resource ids recorded before a migration; verify checks they are unchanged." }
+    "preserve": { "type": "object", "description": "Stateful resource ids recorded before a migration; verify checks they are unchanged." },
+    "tier": { "enum": ["starter", "standard", "enterprise"], "description": "Optional install tier. Omit to keep today's landing-zone defaults." },
+    "cloudflare_free_edge": { "type": "boolean", "default": false, "description": "Optional Cloudflare Free edge (Tunnel + basic WAF, $0/mo). Off unless chosen. The adopter supplies the tunnel token; the installer stores it in the cloud secret store and keeps only the reference." },
+    "tier_overrides": { "type": "object", "description": "Optional knob overrides on top of the chosen tier (az_count, egress_mode, vpc_endpoints_mode, observability, and related pinned variables)." }
   }
 }
