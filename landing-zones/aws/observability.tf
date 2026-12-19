@@ -79,7 +79,7 @@ resource "aws_wafv2_web_acl" "alb" {
 }
 
 resource "aws_wafv2_web_acl_association" "alb" {
-  count        = var.enable_waf ? 1 : 0
-  resource_arn = aws_lb.factory.arn
+  count        = var.enable_waf && local.alb_enabled ? 1 : 0
+  resource_arn = aws_lb.factory[0].arn
   web_acl_arn  = aws_wafv2_web_acl.alb[0].arn
 }

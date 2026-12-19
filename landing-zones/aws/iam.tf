@@ -39,6 +39,8 @@ resource "aws_iam_role_policy" "execution_secrets" {
       # The agent source token and optional Buzz invite code may live outside the factory prefix; ECS injects them at launch.
       var.agent_source_token_secret_arn == "" ? [] : [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.agent_source_token_secret_arn }],
       var.buzz_invite_code_secret_arn == "" ? [] : [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.buzz_invite_code_secret_arn }],
+      # Cloudflare Tunnel token: installer-written Secrets Manager secret; ECS injects it into the cloudflared sidecar.
+      var.cloudflare_tunnel_token_secret_arn == "" ? [] : [{ Effect = "Allow", Action = ["secretsmanager:GetSecretValue"], Resource = var.cloudflare_tunnel_token_secret_arn }],
     )
   })
 }

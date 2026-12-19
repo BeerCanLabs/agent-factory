@@ -27,6 +27,18 @@ resource "aws_security_group" "egress_host" {
     security_groups = [aws_security_group.control_plane.id, aws_security_group.gatekeeper_ingress.id, aws_security_group.gatekeeper_egress.id]
     description     = "platform services only (never agents)"
   }
+  # Interface endpoints off: Fargate platform traffic from the agents tier (image pulls, logs, secrets, STS, Bedrock)
+  # reaches AWS APIs through this host. CIDR sources avoid a cycle with the agents security group and the S3 endpoint.
+  dynamic "ingress" {
+    for_each = var.existing_vpc_id == null && var.vpc_endpoints_mode == "off" ? [1] : []
+    content {
+      protocol    = "-1"
+      from_port   = 0
+      to_port     = 0
+      cidr_blocks = local.agents_subnet_cidrs
+      description = "agents tier when Interface endpoints are off"
+    }
+  }
   egress {
     protocol    = "-1"
     from_port   = 0

@@ -1,5 +1,13 @@
 # HTTPS only. Port 80 exists solely to redirect.
+# enable_public_alb = false omits the public ALB. Island placement
+# always keeps its internal ALB. moved blocks keep today's default-install addresses.
+moved {
+  from = aws_lb.factory
+  to   = aws_lb.factory[0]
+}
+
 resource "aws_lb" "factory" {
+  count                      = local.alb_enabled ? 1 : 0
   name                       = local.name
   internal                   = var.existing_vpc_service_placement == "island" ? true : var.alb_internal
   load_balancer_type         = "application"
@@ -9,7 +17,7 @@ resource "aws_lb" "factory" {
   idle_timeout               = 300
   # Safe cutover: the edge subnets reach the internet (their route table association exists) before the load balancer
   # moves into them, so its nodes are never placed in a subnet without a route.
-  depends_on = [aws_route_table_association.edge]
+  depends_on = [aws_route_table_association.edge, aws_route_table_association.edge_alb_ha]
 }
 
 # §6.12 A1: the load balancer accepts only the sources chosen by var.ingress_mode (443, and 80 which only redirects).
@@ -35,7 +43,7 @@ locals {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy" {
-  for_each          = var.existing_vpc_service_placement == "island" ? {} : { for p in setproduct([443, 80], local.alb_sources_v4) : "${p[0]} ${p[1]}" => p }
+  for_each          = !local.alb_enabled || var.existing_vpc_service_placement == "island" ? {} : { for p in setproduct([443, 80], local.alb_sources_v4) : "${p[0]} ${p[1]}" => p }
   security_group_id = aws_security_group.alb.id
   ip_protocol       = "tcp"
   from_port         = each.value[0]
@@ -45,7 +53,7 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy" {
 }
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_proxy_v6" {
-  for_each          = var.existing_vpc_service_placement == "island" ? {} : { for p in setproduct([443, 80], local.alb_sources_v6) : "${p[0]} ${p[1]}" => p }
+  for_each          = !local.alb_enabled || var.existing_vpc_service_placement == "island" ? {} : { for p in setproduct([443, 80], local.alb_sources_v6) : "${p[0]} ${p[1]}" => p }
   security_group_id = aws_security_group.alb.id
   ip_protocol       = "tcp"
   from_port         = each.value[0]
@@ -65,7 +73,13 @@ resource "aws_vpc_security_group_ingress_rule" "alb_from_island_front_door" {
   description       = "front-door subnet"
 }
 
+moved {
+  from = aws_lb_target_group.control
+  to   = aws_lb_target_group.control[0]
+}
+
 resource "aws_lb_target_group" "control" {
+  count       = local.alb_enabled ? 1 : 0
   name        = "${local.name}-cp"
   port        = 8088
   protocol    = "HTTP"
@@ -90,7 +104,7 @@ resource "aws_lb_target_group" "control" {
 }
 
 resource "aws_lb_target_group" "garrison" {
-  count       = local.garrison_enabled ? 1 : 0
+  count       = local.garrison_enabled && local.alb_enabled ? 1 : 0
   name        = "${local.name}-garrison"
   port        = 3000
   protocol    = "HTTP"
@@ -106,8 +120,14 @@ resource "aws_lb_target_group" "garrison" {
   }
 }
 
+moved {
+  from = aws_lb_listener.https
+  to   = aws_lb_listener.https[0]
+}
+
 resource "aws_lb_listener" "https" {
-  load_balancer_arn = aws_lb.factory.arn
+  count             = local.alb_enabled ? 1 : 0
+  load_balancer_arn = aws_lb.factory[0].arn
   port              = 443
   protocol          = "HTTPS"
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
@@ -137,7 +157,7 @@ resource "aws_lb_listener" "https" {
     for_each = var.unmatched_host_action == "control_plane" && !local.island_placement ? [1] : []
     content {
       type             = "forward"
-      target_group_arn = aws_lb_target_group.control.arn
+      target_group_arn = aws_lb_target_group.control[0].arn
     }
   }
 }
@@ -146,8 +166,8 @@ resource "aws_lb_listener" "https" {
 # image they go to the console, which proxies /api/v1, /login, OAuth and /mcp to the control plane; without one,
 # straight to the control plane.
 resource "aws_lb_listener_rule" "front_door" {
-  for_each     = { for i, c in local.front_door_chunks : tostring(i) => c }
-  listener_arn = aws_lb_listener.https.arn
+  for_each     = local.alb_enabled ? { for i, c in local.front_door_chunks : tostring(i) => c } : {}
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = local.free_rule_priorities[tonumber(each.key)]
   lifecycle {
     precondition {
@@ -157,7 +177,7 @@ resource "aws_lb_listener_rule" "front_door" {
   }
   action {
     type             = "forward"
-    target_group_arn = var.console_image != "" ? aws_lb_target_group.console[0].arn : aws_lb_target_group.control.arn
+    target_group_arn = var.console_image != "" ? aws_lb_target_group.console[0].arn : aws_lb_target_group.control[0].arn
   }
   condition {
     host_header {
@@ -168,13 +188,19 @@ resource "aws_lb_listener_rule" "front_door" {
 
 # Extra SNI certificates for deployments that serve several hostnames (one ACM cert per host).
 resource "aws_lb_listener_certificate" "extra" {
-  for_each        = toset(var.additional_certificate_arns)
-  listener_arn    = aws_lb_listener.https.arn
+  for_each        = local.alb_enabled ? toset(var.additional_certificate_arns) : toset([])
+  listener_arn    = aws_lb_listener.https[0].arn
   certificate_arn = each.value
 }
 
+moved {
+  from = aws_lb_listener.http_redirect
+  to   = aws_lb_listener.http_redirect[0]
+}
+
 resource "aws_lb_listener" "http_redirect" {
-  load_balancer_arn = aws_lb.factory.arn
+  count             = local.alb_enabled ? 1 : 0
+  load_balancer_arn = aws_lb.factory[0].arn
   port              = 80
   protocol          = "HTTP"
   default_action {
@@ -188,7 +214,7 @@ resource "aws_lb_listener" "http_redirect" {
 }
 
 resource "aws_lb_target_group" "console" {
-  count       = var.console_image != "" ? 1 : 0
+  count       = var.console_image != "" && local.alb_enabled ? 1 : 0
   name        = "${local.name}-console"
   port        = 3000
   protocol    = "HTTP"
@@ -209,8 +235,8 @@ resource "aws_lb_target_group" "console" {
 
 # Opt-in (enable_garrison, off by default).
 resource "aws_lb_listener_rule" "garrison_route" {
-  count        = local.garrison_enabled ? 1 : 0
-  listener_arn = aws_lb_listener.https.arn
+  count        = local.garrison_enabled && local.alb_enabled ? 1 : 0
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = 20
 
   action {
@@ -228,12 +254,18 @@ resource "aws_lb_listener_rule" "garrison_route" {
 # Webhooks that wake agents (signature-verified, no interactive login) reach the control plane on the api. host; it
 # forwards gatekeeper-ingress hooks internally (control-plane ingress-hooks.ts). gatekeeper-ingress and
 # gatekeeper-egress have no load-balancer route. This rule also keeps the control-plane target group attached.
+moved {
+  from = aws_lb_listener_rule.api_hooks
+  to   = aws_lb_listener_rule.api_hooks[0]
+}
+
 resource "aws_lb_listener_rule" "api_hooks" {
-  listener_arn = aws_lb_listener.https.arn
+  count        = local.alb_enabled ? 1 : 0
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = 25
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.control.arn
+    target_group_arn = aws_lb_target_group.control[0].arn
   }
   condition {
     host_header {
@@ -249,12 +281,12 @@ resource "aws_lb_listener_rule" "api_hooks" {
 
 # Opt-in hosts that go straight to the control plane (var.control_plane_hostnames), after the front-door rules.
 resource "aws_lb_listener_rule" "control_plane_hosts" {
-  for_each     = { for i, c in local.control_plane_chunks : tostring(i) => c }
-  listener_arn = aws_lb_listener.https.arn
+  for_each     = local.alb_enabled ? { for i, c in local.control_plane_chunks : tostring(i) => c } : {}
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = local.free_rule_priorities[length(local.front_door_chunks) + tonumber(each.key)]
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.control.arn
+    target_group_arn = aws_lb_target_group.control[0].arn
   }
   condition {
     host_header {
@@ -297,7 +329,7 @@ resource "aws_lb_target_group" "island_nlb_alb" {
 resource "aws_lb_target_group_attachment" "island_nlb_alb" {
   count            = var.existing_vpc_service_placement == "island" ? 1 : 0
   target_group_arn = aws_lb_target_group.island_nlb_alb[0].arn
-  target_id        = aws_lb.factory.arn
+  target_id        = aws_lb.factory[0].arn
   port             = 443
   # The ALB must have its 443 listener before it can be registered as a target.
   depends_on = [aws_lb_listener.https]
