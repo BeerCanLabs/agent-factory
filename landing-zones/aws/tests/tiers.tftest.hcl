@@ -200,6 +200,24 @@ run "standard_cloudflare_free" {
     condition     = var.enable_cloudflare_tunnel && aws_ecs_task_definition.gatekeeper_ingress[0].cpu == "512"
     error_message = "Standard with Cloudflare Free runs the cloudflared sidecar"
   }
+  assert {
+    condition = (
+      aws_vpc_security_group_egress_rule.service["dm_tunnel_tcp"].from_port == 7844 &&
+      aws_vpc_security_group_egress_rule.service["dm_tunnel_tcp"].ip_protocol == "tcp" &&
+      aws_vpc_security_group_egress_rule.service["dm_tunnel_udp"].from_port == 7844 &&
+      aws_vpc_security_group_egress_rule.service["dm_tunnel_udp"].ip_protocol == "udp"
+    )
+    error_message = "Standard with Cloudflare Free lets gatekeeper-ingress reach Cloudflare Tunnel on TCP and UDP 7844"
+  }
+}
+
+run "no_tier_default_has_no_tunnel_egress" {
+  command = plan
+
+  assert {
+    condition     = !contains(keys(aws_vpc_security_group_egress_rule.service), "dm_tunnel_tcp") && !contains(keys(aws_vpc_security_group_egress_rule.service), "dm_tunnel_udp")
+    error_message = "the default install does not open tunnel port 7844"
+  }
 }
 
 run "enterprise" {

@@ -22,7 +22,7 @@ import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
 import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 import { applyTierToRecord, formatCostScreen, formatTechnicalDetails, isTier, parseTier, parseWafProvider, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, TIERS, CLOUDFLARE_LABEL, tierChoiceLabel, overrideChoices } from './tiers.mjs';
-import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV } from './cloudflare-edge.mjs';
+import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV, rememberTunnelId, tunnelCnameTarget } from './cloudflare-edge.mjs';
 import { createPrompter } from './prompt.mjs';
 import { ensureInstallRelease } from './release.mjs';
 
@@ -256,6 +256,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     say('Copy the tunnel token from https://one.dash.cloudflare.com/  (Networks → Tunnels → Create a tunnel).');
     say('The installer stores that token in AWS Secrets Manager or GCP Secret Manager. It is never written to terraform.tfvars or the deployment record.');
     if (cfPending.tunnelToken || rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) {
+      rememberTunnelId(rec, cfPending.tunnelToken);
       say('Cloudflare tunnel token: using the value from the environment or a secret reference (not shown).');
       return;
     }
@@ -275,6 +276,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       return;
     }
     if (!cfPending.tunnelToken) throw new Error('Cloudflare Tunnel token is required when Cloudflare Free edge is enabled');
+    rememberTunnelId(rec, cfPending.tunnelToken);
   }
 
   async function applyOverride(rec, action) {
@@ -344,12 +346,17 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
 
   async function ensureCloudflareTunnel(rec, { apply }) {
     if (resolveWafChoice(rec) !== 'cloudflare' && rec.cloudflare_free_edge !== true) return;
-    if (rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) return;
+    rememberTunnelId(rec, cfPending.tunnelToken || process.env[TUNNEL_TOKEN_ENV] || '');
+    if (rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) {
+      if (rec.network?.cloudflare_tunnel_id) saveRecord(rec);
+      return;
+    }
     if (!apply) {
       say('Cloudflare tunnel token: would be stored in the cloud secret store before apply (plan-only writes nothing).');
       return;
     }
     if (!cfPending.tunnelToken) throw new Error('Cloudflare Free edge needs the tunnel token before it can be stored');
+    rememberTunnelId(rec, cfPending.tunnelToken);
     const ref = storeTunnelToken(rec, cfPending.tunnelToken, { env: rec.cloud === 'gcp' ? undefined : awsEnv(rec) });
     cfPending.tunnelToken = '';
     saveRecord(rec);
@@ -563,9 +570,33 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     } catch { return {}; }
   }
 
+  function tunnelReplacesLoadBalancer(rec) {
+    const knobs = rec.cloud === 'gcp' ? resolveGcpKnobs(rec) : resolveAwsKnobs(rec);
+    const tunnel = knobs.enable_cloudflare_tunnel === true || rec.cloudflare_free_edge === true;
+    const publicLb = rec.cloud === 'gcp' ? knobs.enable_load_balancer !== false : knobs.enable_public_alb !== false;
+    return tunnel && !publicLb;
+  }
+
   async function endpointDns(rec, dns, { write }) {
+    const hosts = [rec.network.auth_hostname, rec.network.api_hostname, installerConsoleHost(rec)].filter(Boolean);
+    if (tunnelReplacesLoadBalancer(rec)) {
+      const tunnelDns = tunnelCnameTarget(rec.network?.cloudflare_tunnel_id);
+      const target = tunnelDns || '<tunnel-id>.cfargotunnel.com';
+      if (!tunnelDns) {
+        say(`  DNS: ${hosts.join(', ')} -> ${target} (Cloudflare tunnel; this apply creates no load balancer)`);
+        return;
+      }
+      const desired = desiredRecords({
+        provider: rec.dns?.provider,
+        endpoints: { auth: rec.network.auth_hostname, api: rec.network.api_hostname, console: installerConsoleHost(rec) },
+        tunnelDns,
+      });
+      if (!dns) { say(desired.map((d) => `  set ${d.type} ${d.name} -> ${d.content}`).join('\n')); return; }
+      say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: write })));
+      return;
+    }
     const { lbDns, lbZoneId } = lbTarget(rec);
-    if (!lbDns) { say(`  DNS: ${[rec.network.auth_hostname, rec.network.api_hostname, installerConsoleHost(rec)].filter(Boolean).join(', ')} -> the load balancer this apply creates`); return; }
+    if (!lbDns) { say(`  DNS: ${hosts.join(', ')} -> the load balancer this apply creates`); return; }
     const desired = desiredRecords({ provider: rec.dns.provider, endpoints: { auth: rec.network.auth_hostname, api: rec.network.api_hostname, console: installerConsoleHost(rec) }, lbDns, lbZoneId });
     if (!dns) { say(desired.map((d) => `  set ${d.type} ${d.name} -> ${d.content}`).join('\n')); return; }
     say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: write })));
@@ -646,10 +677,14 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (planOnly) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     const records = await gcpTerraform(rec, dir, { action: 'apply', yes: true });
-    const desired = desiredFromOutput(records, rec.dns?.provider);
-    if (rec.dns?.provider === 'clouddns') say('DNS: records created in Cloud DNS by the module.');
-    else if (dns && desired.length) say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: true })));
-    else say(desired.map((d) => `  add ${d.type} ${d.name} -> ${d.content}${d.proxied ? ' (proxied)' : ''}`).join('\n'));
+    if (tunnelReplacesLoadBalancer(rec)) {
+      await endpointDns(rec, dns, { write: true });
+    } else {
+      const desired = desiredFromOutput(records, rec.dns?.provider);
+      if (rec.dns?.provider === 'clouddns') say('DNS: records created in Cloud DNS by the module.');
+      else if (dns && desired.length) say(formatChanges(await syncDns({ client: dns.client, zoneOf: dns.zoneOf, desired, apply: true })));
+      else say(desired.map((d) => `  add ${d.type} ${d.name} -> ${d.content}${d.proxied ? ' (proxied)' : ''}`).join('\n'));
+    }
     await publishSetupCode(rec, minted);
     return report(rec);
   }

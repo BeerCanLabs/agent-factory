@@ -355,6 +355,13 @@ describe('service counts: console scales, capped services stay at 1 (S6)', () =>
     assert.match(service('control_plane'), /desired_count\s*=\s*1\b/);
     assert.doesNotMatch(lz('variables.tf'), /variable "control_plane_count"/);
   });
+  it('Cloudflare tunnel opens TCP and UDP 7844 on gatekeeper-ingress only', () => {
+    const net = lz('network.tf');
+    assert.match(net, /var\.enable_cloudflare_tunnel \? \{[\s\S]*dm_tunnel_tcp[\s\S]*7844[\s\S]*dm_tunnel_udp[\s\S]*7844/);
+    assert.match(net, /dm_tunnel_tcp = \[aws_security_group\.gatekeeper_ingress\.id, "tcp", 7844/);
+    assert.match(net, /dm_tunnel_udp = \[aws_security_group\.gatekeeper_ingress\.id, "udp", 7844/);
+    assert.doesNotMatch(net, /cp_tunnel_|gw_tunnel_/);
+  });
 });
 
 describe('ECS services on the island (S11): service subnets by placement, gatekeeper-egress in the egress-task subnets under option A', () => {

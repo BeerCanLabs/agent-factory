@@ -345,6 +345,80 @@ export class GcsCheckpointSink implements CheckpointSink {
   }
 }
 
+function fileWormDir(uri: string): string {
+  return uri.slice('file://'.length);
+}
+
+function walkFiles(dir: string, prefix = ''): string[] {
+  if (!existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    const key = prefix ? `${prefix}/${name}` : name;
+    if (statSync(path).isDirectory()) out.push(...walkFiles(path, key));
+    else out.push(key);
+  }
+  return out;
+}
+
+/** Every object key under the ledger WORM URI, including later `segment-N/` prefixes. Read-only. */
+export async function listLedgerWormKeys(uri: string | undefined, s3Reader?: S3ObjectReader, cli?: AwsCli): Promise<string[]> {
+  if (!uri) return [];
+  if (uri.startsWith('file://')) return walkFiles(fileWormDir(uri));
+  if (uri.startsWith('s3://')) {
+    const m = uri.match(/^s3:\/\/([^/]+)\/?(.*)$/);
+    if (!m) throw new Error(`not an s3:// uri: ${uri}`);
+    const bucket = m[1];
+    const prefix = m[2] ? `${m[2].replace(/\/$/, '')}/` : '';
+    if (s3Reader) return s3Reader.listKeys(bucket, prefix);
+    const run =
+      cli ??
+      (async (args: string[]) => {
+        const region = process.env.AWS_REGION ? ['--region', process.env.AWS_REGION] : [];
+        return (await execFileAsync('aws', [...args, ...region, '--output', 'json'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })).stdout;
+      });
+    const keys: string[] = [];
+    let token: string | undefined;
+    do {
+      const out = JSON.parse(
+        await run([
+          's3api',
+          'list-objects-v2',
+          '--bucket',
+          bucket,
+          '--prefix',
+          prefix,
+          ...(token ? ['--continuation-token', token] : []),
+        ]) || '{}',
+      ) as { Contents?: Array<{ Key: string }>; NextContinuationToken?: string };
+      for (const o of out.Contents ?? []) keys.push(o.Key);
+      token = out.NextContinuationToken;
+    } while (token);
+    return keys;
+  }
+  if (uri.startsWith('gcs://') || uri.startsWith('gs://')) {
+    const m = uri.match(/^(?:gcs|gs):\/\/([^/]+)\/?(.*)$/);
+    if (!m) return [];
+    const prefix = m[2] ? `${m[2].replace(/\/$/, '')}/` : '';
+    const token = await defaultGcsAccessToken();
+    const keys: string[] = [];
+    let pageToken: string | undefined;
+    do {
+      const params = new URLSearchParams({ prefix });
+      if (pageToken) params.set('pageToken', pageToken);
+      const res = await fetch(`https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(m[1])}/o?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`GCS checkpoint list failed (${res.status})`);
+      const json = (await res.json()) as { items?: Array<{ name?: string }>; nextPageToken?: string };
+      for (const item of json.items ?? []) if (item.name) keys.push(item.name);
+      pageToken = json.nextPageToken;
+    } while (pageToken);
+    return keys;
+  }
+  throw new Error(`FACTORY_LEDGER_WORM_URI must be s3://, gcs://, gs:// or file://, got ${uri}`);
+}
+
 export function checkpointSinkFromEnv(env: NodeJS.ProcessEnv = process.env, s3Reader?: S3ObjectReader, cli?: AwsCli): CheckpointSink | undefined {
   const uri = env.FACTORY_LEDGER_WORM_URI;
   if (!uri) return undefined;

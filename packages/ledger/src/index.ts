@@ -12,10 +12,10 @@ export {
   secretValuesFromEnv,
   toLedgerEvent,
 } from './sanitize.js';
-export { FileCheckpointSink, S3CheckpointSink, GcsCheckpointSink, checkpointSinkFromEnv, hydrateLedgerFromSink } from './checkpoints.js';
+export { FileCheckpointSink, S3CheckpointSink, GcsCheckpointSink, checkpointSinkFromEnv, hydrateLedgerFromSink, listLedgerWormKeys } from './checkpoints.js';
 export type { Checkpoint, CheckpointRef, CheckpointSink, GcsCheckpointOptions, S3ObjectReader } from './checkpoints.js';
 export { LedgerLease, LeaseHeldError, type LeaseRecord } from './lease.js';
-export { archiveAndStartSegment, readSegment, segmentGenesis, segmentWormUri, type SegmentRecord } from './segment.js';
+export { archiveAndStartSegment, readSegment, segmentGenesis, segmentWormUri, occupiedSegmentsFromKeys, nextRecoverySegment, genesisFromLedgerFile, writeRestoredSegment, type SegmentRecord } from './segment.js';
 import type { CheckpointRef, CheckpointSink } from './checkpoints.js';
 
 /** A stored row: the sanitized event plus its position and hash in the chain. */

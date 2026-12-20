@@ -3,7 +3,7 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, archiveAndStartSegment, checkpointSinkFromEnv, hydrateLedgerFromSink, readSegment, secretValuesFromEnv, segmentWormUri } from '@beercanlabs/factory-ledger';
+import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, archiveAndStartSegment, checkpointSinkFromEnv, genesisFromLedgerFile, hydrateLedgerFromSink, listLedgerWormKeys, nextRecoverySegment, occupiedSegmentsFromKeys, readSegment, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -152,8 +152,36 @@ const inspector = createInspector();
 // On serverless (Cloud Run) cold boots where LEDGER_PATH lives on fast local disk (/tmp/ledger.jsonl),
 // restore any missing rows from the write-once checkpoint sink before opening and verifying FileLedger.
 {
-  const bootSegment = readSegment(LEDGER_PATH);
-  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, bootSegment) }, s3Reader, awsCli);
+  const wormUri = process.env.FACTORY_LEDGER_WORM_URI;
+  let occupied: number[] = [];
+  try {
+    occupied = occupiedSegmentsFromKeys(await listLedgerWormKeys(wormUri, s3Reader, awsCli));
+  } catch (err) {
+    console.error(`[control-plane] listing ledger checkpoint segments failed: ${err instanceof Error ? err.message : String(err)}`);
+    console.error('[control-plane] refusing to open an empty ledger over a checkpoint sink that could not be read');
+    process.exit(3);
+  }
+  let bootSegment = readSegment(LEDGER_PATH);
+  const highestOccupied = occupied.at(-1) ?? 1;
+  if (!bootSegment && highestOccupied > 1) {
+    const restoreSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(wormUri, { segment: highestOccupied } as never) }, s3Reader, awsCli);
+    if (restoreSink) {
+      try {
+        const hydrated = await hydrateLedgerFromSink(LEDGER_PATH, restoreSink);
+        if (hydrated > 0) console.log(`[control-plane] hydrated ${hydrated} ledger rows from WORM checkpoint sink segment ${highestOccupied}`);
+      } catch (err) {
+        console.error(`[control-plane] ledger hydration from WORM sink failed: ${err instanceof Error ? err.message : String(err)}`);
+        console.error('[control-plane] refusing to open an empty ledger over a checkpoint sink that could not be read');
+        process.exit(3);
+      }
+    }
+    const genesis = genesisFromLedgerFile(LEDGER_PATH);
+    if (genesis) {
+      bootSegment = writeRestoredSegment(LEDGER_PATH, highestOccupied, genesis);
+      console.warn(`[control-plane] restored missing ledger segment record for segment ${highestOccupied} from write-once checkpoints`);
+    }
+  }
+  const bootSink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(wormUri, bootSegment) }, s3Reader, awsCli);
   if (bootSink) {
     try {
       const hydrated = await hydrateLedgerFromSink(LEDGER_PATH, bootSink);
@@ -187,7 +215,15 @@ let ledgerAnchors: CheckpointRef[] | undefined;
       console.error(`[control-plane] to archive this ledger unchanged and start a new segment (LG2), set FACTORY_LEDGER_RECOVER_SEQ=${check.firstBadSeq} and FACTORY_LEDGER_RECOVER_REASON`);
       process.exit(3);
     }
-    const record = archiveAndStartSegment(LEDGER_PATH, { failedAtSeq: check.firstBadSeq, failure: check.reason, reason });
+    let occupiedNow: number[] = [];
+    try {
+      occupiedNow = occupiedSegmentsFromKeys(await listLedgerWormKeys(process.env.FACTORY_LEDGER_WORM_URI, s3Reader, awsCli));
+    } catch (err) {
+      console.error(`[control-plane] listing ledger checkpoint segments failed: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(3);
+    }
+    const nextSegment = nextRecoverySegment(readSegment(LEDGER_PATH)?.segment ?? 1, occupiedNow);
+    const record = archiveAndStartSegment(LEDGER_PATH, { failedAtSeq: check.firstBadSeq, failure: check.reason, reason }, undefined, nextSegment);
     opened = openSegment();
     ledgerAnchors = undefined;
     opened.store.append({ agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', actor: 'system:ledger', payloadSha256: record.genesis });
