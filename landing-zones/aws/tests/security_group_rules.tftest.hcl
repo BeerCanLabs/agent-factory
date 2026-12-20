@@ -242,3 +242,60 @@ run "default_rules_use_security_group_references" {
     error_message = "default mode keeps one *_vpc rule per tier under the original keys"
   }
 }
+
+run "default_alb_keeps_wake_rule_from_ingress" {
+  command = plan
+
+  variables {
+    existing_vpc_id                  = null
+    existing_edge_subnet_ids         = []
+    existing_service_subnet_ids      = []
+    existing_service_route_table_ids = []
+    island_vpc_cidr                  = null
+  }
+
+  assert {
+    condition = alltrue([
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_alb"),
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_dm"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_tunnel"),
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].description == "gatekeeper-ingress wake/handoff",
+      aws_vpc_security_group_ingress_rule.rules["cp_from_alb"].referenced_security_group_id == "sg-alb0",
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].referenced_security_group_id == "sg-gatekeeper_ingress0",
+    ])
+    error_message = "with the public ALB, API ingress stays on the ALB and wake/handoff stays on gatekeeper-ingress"
+  }
+}
+
+run "cloudflare_without_alb_has_one_control_plane_rule_from_ingress" {
+  command = plan
+
+  variables {
+    existing_vpc_id                    = null
+    existing_edge_subnet_ids           = []
+    existing_service_subnet_ids        = []
+    existing_service_route_table_ids   = []
+    island_vpc_cidr                    = null
+    enable_public_alb                  = false
+    enable_cloudflare_tunnel           = true
+    enable_waf                         = true
+    cloudflare_tunnel_token_secret_arn = "arn:aws:secretsmanager:us-example-1:123456789012:secret:factory/prod/CLOUDFLARE_TUNNEL_TOKEN-AbCdEf"
+  }
+
+  assert {
+    condition = alltrue([
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_dm"),
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "console_from_tunnel"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_tunnel"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_alb"),
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].from_port == 8088,
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].referenced_security_group_id == "sg-gatekeeper_ingress0",
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].description == "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff",
+      length(distinct([
+        for r in aws_vpc_security_group_ingress_rule.rules :
+        "${r.security_group_id}:${r.from_port}:${coalesce(r.referenced_security_group_id, r.cidr_ipv4)}"
+      ])) == length(aws_vpc_security_group_ingress_rule.rules),
+    ])
+    error_message = "Cloudflare without the public ALB keeps one 8088 rule from gatekeeper-ingress and no duplicate ingress tuples"
+  }
+}

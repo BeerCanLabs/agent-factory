@@ -28,7 +28,8 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 | `cp_from_cp` | `control_plane` | 8088 | `control_plane` | Garrison/internal proxy loopback |
 | `cp_from_ag` | `control_plane` | 8088 | `agents` | Agent input/result/heartbeat/mailbox |
 | `cp_from_gw` | `control_plane` | 8088 | `gatekeeper_egress` | Run context, ledger sync, connection tokens, catalog sync |
-| `cp_from_dm` | `control_plane` | 8088 | `gatekeeper_ingress` | Ingress wake / handoff |
+| `cp_from_dm` | `control_plane` | 8088 | `gatekeeper_ingress` | Ingress wake / handoff. When the public ALB is omitted, this same rule also carries the API from the Cloudflare tunnel sidecar |
+| `console_from_tunnel` | `control_plane` | 3000 | `gatekeeper_ingress` | Console via Cloudflare tunnel sidecar, when the public ALB is omitted |
 | `gw_from_ag` | `gatekeeper_egress` | 8081 | `agents` | Agent LLM & API tool calls |
 | `gw_from_cp` | `gatekeeper_egress` | 8081 | `control_plane` | Control plane model discovery (`/internal/vendor-models`) |
 | `dm_from_cp` | `gatekeeper_ingress` | 8090 | `control_plane` | Typing activity indicator & presence |
