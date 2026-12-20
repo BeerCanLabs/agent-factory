@@ -245,7 +245,7 @@ const MainLayout: React.FC = () => {
           onSelectAgentDm={handleSelectAgentDm}
         />
 
-        <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
+        <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) ? 'pb-72' : ''}`}>
           {currentScreen === 'readiness' && <ReadinessView reopened={readinessReopened} onOpenGuide={() => setCurrentScreen('guide')} />}
 
           {currentScreen === 'guide' && (

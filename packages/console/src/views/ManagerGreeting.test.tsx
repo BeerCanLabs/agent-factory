@@ -32,7 +32,9 @@ describe('first login of a fresh factory', () => {
     assert.match(html, /giving me a model/);
     assert.match(html, /house staff/);
     assert.match(html, /Walk me through setup/);
-    assert.match(html, /aria-label="The Factory Manager"/);
+    assert.match(html, /alt="The Factory Manager"/);
+    assert.match(html, /src="\/flow-mascot-3d\.png"/);
+    assert.match(html, /data-testid="greeting-flow-graphic"/);
   });
 
   it('the greeting is a lower-right overlay, not an inline panel', () => {

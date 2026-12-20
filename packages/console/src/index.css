@@ -59,23 +59,23 @@ body {
 
 .manager-greeting {
   position: fixed;
-  right: 1.1rem;
-  bottom: 0.35rem;
+  right: 0.85rem;
+  bottom: 0.4rem;
   z-index: 60;
-  width: min(34rem, calc(100vw - 1.4rem));
+  width: min(17.5rem, calc(100vw - 1.2rem));
   pointer-events: none;
 }
 .manager-greeting-stage {
   display: flex;
+  flex-direction: column;
   align-items: flex-end;
-  justify-content: flex-end;
-  gap: 0.35rem;
+  gap: 0.15rem;
 }
 .manager-greeting-bubble,
 .manager-greeting-figure { pointer-events: auto; }
 .manager-greeting-bubble {
   position: relative;
-  flex: 1;
+  width: 100%;
   background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
   color: #0f172a;
   border: 1px solid rgba(15, 118, 110, 0.18);
@@ -86,14 +86,14 @@ body {
 .manager-greeting-bubble::after {
   content: '';
   position: absolute;
-  right: -8px;
-  bottom: 28px;
+  right: 52px;
+  bottom: -8px;
   width: 16px;
   height: 16px;
   background: #f8fafc;
   border-right: 1px solid rgba(15, 118, 110, 0.18);
   border-bottom: 1px solid rgba(15, 118, 110, 0.18);
-  transform: rotate(-45deg);
+  transform: rotate(45deg);
 }
 .dark .manager-greeting-bubble {
   background: linear-gradient(180deg, #132033 0%, #0b1624 100%);
@@ -161,9 +161,12 @@ body {
   margin-bottom: 0;
   line-height: 0;
 }
+.manager-greeting-figure img {
+  display: block;
+  width: 148px;
+  height: auto;
+}
 .manager-greeting-figure-in { animation: manager-rise 0.7s cubic-bezier(0.16, 1, 0.3, 1) both; }
-.manager-greeting-figure .tour-avatar-idle,
-.manager-greeting-figure .tour-avatar-talking { animation: manager-breathe 3.2s ease-in-out infinite; }
 .manager-greeting-actions {
   display: flex;
   flex-wrap: wrap;
