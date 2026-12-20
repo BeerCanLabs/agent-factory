@@ -119,14 +119,15 @@ describe('X1204 review fixes: when the tours are due', () => {
     assert.equal(setupTourDue({ ...base, admitDone: true }), true);
     assert.equal(setupTourDue({ ...base, seen: true, reopened: true }), true);
   });
-  it('the generic welcome never shows on the setup guide screen', () => {
-    assert.equal(welcomeVisible(true, 'guide'), false);
+  it('the first-login greeting shows on the setup guide, where a fresh admin lands', () => {
+    assert.equal(welcomeVisible(true, 'guide'), true);
     assert.equal(welcomeVisible(true, 'fleet'), true);
     assert.equal(welcomeVisible(false, 'fleet'), false);
+    assert.equal(welcomeVisible(false, 'guide'), false);
   });
-  it('reopening the tour from the setup guide moves off it so the welcome shows', () => {
+  it('reopening the greeting from the setup guide stays on the guide, and the greeting still shows', () => {
     const next = screenForReopenedTour('guide');
-    assert.notEqual(next, 'guide');
+    assert.equal(next, 'guide');
     assert.equal(welcomeVisible(true, next), true);
     assert.equal(screenForReopenedTour('fleet'), 'fleet');
   });

@@ -1,8 +1,10 @@
 import React from 'react';
 import type { AvatarMood } from '../views/tour-model.js';
 
-/** TOUR-1: the Manager as a small SVG avatar. The mood only switches CSS classes, so reduced motion (which disables them) leaves it still. */
-export const AdmitAgentAvatar: React.FC<{ mood: AvatarMood; size?: number }> = ({ mood, size = 72 }) => (
+/** The Factory Manager as a polished portrait. Mood only switches CSS classes, so reduced motion leaves it still. */
+export const AdmitAgentAvatar: React.FC<{ mood: AvatarMood; size?: number }> = ({ mood, size = 72 }) => {
+  const uid = React.useId().replace(/:/g, '');
+  return (
   <svg
     role="img"
     aria-label="The Factory Manager"
@@ -10,21 +12,36 @@ export const AdmitAgentAvatar: React.FC<{ mood: AvatarMood; size?: number }> = (
     data-mood={mood}
     width={size}
     height={size}
-    viewBox="0 0 64 64"
+    viewBox="0 0 80 80"
     className={`tour-avatar tour-avatar-${mood} shrink-0`}
   >
-    <line x1="32" y1="6" x2="32" y2="14" stroke="#64748b" strokeWidth="2" />
-    <circle cx="32" cy="5" r="3" fill="#10b981" className="tour-avatar-lamp" />
-    <rect x="10" y="14" width="44" height="38" rx="10" fill="#e2e8f0" stroke="#475569" strokeWidth="2" />
+    <defs>
+      <linearGradient id={`${uid}-face`} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#f8fafc" />
+        <stop offset="100%" stopColor="#dbe4ee" />
+      </linearGradient>
+      <linearGradient id={`${uid}-shell`} x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stopColor="#0f766e" />
+        <stop offset="100%" stopColor="#115e59" />
+      </linearGradient>
+    </defs>
+    <circle cx="40" cy="40" r="38" fill={`url(#${uid}-shell)`} />
+    <circle cx="40" cy="40" r="33" fill="#ecfdf5" />
+    <rect x="18" y="20" width="44" height="40" rx="16" fill={`url(#${uid}-face)`} stroke="#0f766e" strokeWidth="1.5" />
+    <circle cx="40" cy="14" r="3.2" fill="#34d399" className="tour-avatar-lamp" />
+    <rect x="38.6" y="16.5" width="2.8" height="6" rx="1.2" fill="#0f766e" />
     <g className="tour-avatar-eyes">
-      <circle cx="23" cy="30" r="4" fill="#0f172a" />
-      <circle cx="41" cy="30" r="4" fill="#0f172a" />
+      <circle cx="31" cy="38" r="4.2" fill="#0f172a" />
+      <circle cx="49" cy="38" r="4.2" fill="#0f172a" />
+      <circle cx="32.4" cy="36.6" r="1.3" fill="#f8fafc" />
+      <circle cx="50.4" cy="36.6" r="1.3" fill="#f8fafc" />
     </g>
     {mood === 'celebrating' ? (
-      <path d="M22 40 Q32 50 42 40" fill="none" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
+      <path d="M30 48 Q40 58 50 48" fill="none" stroke="#0f172a" strokeWidth="2.6" strokeLinecap="round" />
     ) : (
-      <rect x="25" y="39" width="14" height={mood === 'talking' ? 6 : 3} rx="2" fill="#0f172a" className="tour-avatar-mouth" />
+      <rect x="33" y="48" width="14" height={mood === 'talking' ? 6 : 3.2} rx="1.8" fill="#0f172a" className="tour-avatar-mouth" />
     )}
-    <rect x="18" y="52" width="28" height="8" rx="3" fill="#94a3b8" />
+    <rect x="28" y="62" width="24" height="6" rx="3" fill="#99f6e4" />
   </svg>
-);
+  );
+};
