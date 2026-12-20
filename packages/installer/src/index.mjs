@@ -617,7 +617,16 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     await ensureTerraform({ say });
     const minted = mintFirstAdminToken(rec, { planOnly, create });
     // Plan first, always: the provider refuses any plan that deletes or replaces a stateful resource.
-    await gcpTerraform(rec, dir, { action: 'plan' });
+    try {
+      await gcpTerraform(rec, dir, { action: 'plan', planOnly });
+    } catch (e) {
+      if (!planOnly) throw e;
+      const detail = /must be pinned by digest|deployment record invalid/i.test(e.message)
+        ? 'The dry run could not build a complete plan from this fresh install.'
+        : e.message;
+      say(`Plan-only could not finish a Terraform plan. ${detail} Nothing was applied.`);
+      return 1;
+    }
     if (planOnly) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     const records = await gcpTerraform(rec, dir, { action: 'apply', yes: true });

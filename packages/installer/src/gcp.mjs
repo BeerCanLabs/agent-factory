@@ -13,13 +13,22 @@ import { gcpTierVars } from './tiers.mjs';
 export const GCP_MODULE_PATH = 'landing-zones/gcp';
 
 const IMAGE_KEYS = { control_plane: 'control_plane_image', gatekeeper_ingress: 'gatekeeper_ingress_image', gatekeeper_egress: 'gatekeeper_egress_image', console: 'console_image' };
+const PLAN_ONLY_IMAGE_DIGEST = `sha256:${'0'.repeat(64)}`;
+
+/** Stand-in digest-pinned image for a plan-only Terraform plan. Never written to the deployment record. */
+export function planOnlyGcpImage(name) {
+  return `plan-only.invalid/factory-${String(name).replace(/_/g, '-')}@${PLAN_ONLY_IMAGE_DIGEST}`;
+}
 
 /** Shared deployment record -> the GCP provider's config. No secret values: secrets stay references. */
-export function toProviderConfig(rec) {
+export function toProviderConfig(rec, { planOnly = false } = {}) {
   const n = rec.network || {}, g = rec.gcp || {}, id = rec.identity || {}, img = rec.images || {};
   const ingress = normalizeIngress(n) || { mode: 'cidrs', cidrs: [] };
   const images = {};
-  for (const [k, v] of Object.entries(IMAGE_KEYS)) if (img[v]) images[k] = img[v];
+  for (const [k, v] of Object.entries(IMAGE_KEYS)) {
+    if (img[v]) images[k] = img[v];
+    else if (planOnly) images[k] = planOnlyGcpImage(k);
+  }
   return {
     id: rec.deployment_id,
     cloud: 'gcp',
@@ -123,9 +132,9 @@ export function gcloudConnected() {
 }
 
 /** plan (action 'plan') or apply (action 'apply'). Throws STATEFUL_DESTROY-style errors from the provider guard. */
-export async function gcpTerraform(rec, moduleDir, { action, yes }) {
+export async function gcpTerraform(rec, moduleDir, { action, yes, planOnly = false }) {
   const p = await loadProvider(moduleDir);
-  const cfg = toProviderConfig(rec);
+  const cfg = toProviderConfig(rec, { planOnly });
   const errs = p.validate(cfg);
   if (errs.length) throw new Error(`GCP deployment record invalid:\n  ${errs.join('\n  ')}`);
   p.preflight(cfg);

@@ -101,6 +101,19 @@ test('install --answers for GCP saves the record 0600 with renamed endpoints bef
   } finally { process.env.PATH = savedPath; }
 });
 
+test('a fresh GCP plan-only record with no release images gets past provider validation', async () => {
+  const fresh = rec();
+  delete fresh.images;
+  const p = await loadProvider(moduleDir);
+  assert.ok(p.validate(toProviderConfig(fresh)).some((e) => /release\.images\.control_plane must be pinned by digest/.test(e)));
+  const cfg = toProviderConfig(fresh, { planOnly: true });
+  assert.deepEqual(p.validate(cfg), []);
+  assert.match(cfg.release.images.control_plane, /@sha256:[0-9a-f]{64}$/);
+  assert.match(cfg.release.images.gatekeeper_ingress, /@sha256:[0-9a-f]{64}$/);
+  assert.match(cfg.release.images.gatekeeper_egress, /@sha256:[0-9a-f]{64}$/);
+  assert.equal(fresh.images, undefined);
+});
+
 test('toProviderConfig reads only the current image keys (control_plane_image, …)', () => {
   const cfg = toProviderConfig(rec());
   assert.equal(cfg.release.images.control_plane, digest('cp'));
