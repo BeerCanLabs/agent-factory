@@ -92,7 +92,7 @@ export async function fetchModule(rec, { moduleDir } = {}) {
       copyModule(bundled, dir);
       return dir;
     }
-    throw new Error('No release module is available. Pass --module-dir, or run this command from a factory checkout that includes the landing-zone module.');
+    throw new Error('No release module is available. Name a published release, pass --module-dir, or run this command from a factory checkout that includes the landing-zone module.');
   }
   if (!/^https:\/\//.test(r.module_url)) throw new Error('release.module_url must be https');
   const res = await fetch(r.module_url);

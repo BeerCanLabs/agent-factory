@@ -1,5 +1,5 @@
 /**
- * Optional connector packages (GAP-387). A package lives under connectors/<id>/ and is not applied on boot.
+ * Optional connector packages (GAP-388). A package lives under connectors/<id>/ and is not applied on boot.
  * Listing the catalog changes nothing. Adding a package proposes and approves its systems. It never grants an
  * agent a route (E7) and never writes a credential (S1).
  */

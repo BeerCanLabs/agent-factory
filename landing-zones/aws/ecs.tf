@@ -2,7 +2,7 @@ resource "aws_ecs_cluster" "factory" {
   name = local.name
   setting {
     name  = "containerInsights"
-    value = "enabled"
+    value = var.enable_container_insights ? "enabled" : "disabled"
   }
 }
 
@@ -217,10 +217,13 @@ resource "aws_ecs_service" "control_plane" {
     security_groups  = [aws_security_group.control_plane.id]
     assign_public_ip = false
   }
-  load_balancer {
-    target_group_arn = aws_lb_target_group.control.arn
-    container_name   = "control-plane"
-    container_port   = 8088
+  dynamic "load_balancer" {
+    for_each = local.alb_enabled ? [1] : []
+    content {
+      target_group_arn = aws_lb_target_group.control[0].arn
+      container_name   = "control-plane"
+      container_port   = 8088
+    }
   }
   service_registries {
     registry_arn = aws_service_discovery_service.svc["control-plane"].arn
@@ -337,11 +340,11 @@ resource "aws_ecs_task_definition" "gatekeeper_ingress" {
   family                   = "${local.name}-gatekeeper-ingress"
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
-  cpu                      = "256"
-  memory                   = "512"
+  cpu                      = var.enable_cloudflare_tunnel ? "512" : "256"
+  memory                   = var.enable_cloudflare_tunnel ? "1024" : "512"
   execution_role_arn       = aws_iam_role.execution.arn
   task_role_arn            = aws_iam_role.gatekeeper_ingress.arn
-  container_definitions = jsonencode([{
+  container_definitions = jsonencode(concat([{
     name         = "gatekeeper-ingress"
     image        = var.gatekeeper_ingress_image
     essential    = true
@@ -362,7 +365,18 @@ resource "aws_ecs_task_definition" "gatekeeper_ingress" {
       { name = "BUZZ_INVITE_CODE", valueFrom = var.buzz_invite_code_secret_arn },
     ])
     logConfiguration = local.log["gatekeeper-ingress"]
-  }])
+    }], var.enable_cloudflare_tunnel ? [{
+    # Sidecar: cloudflared reads TUNNEL_TOKEN from the Secrets Manager secret the installer wrote
+    # (adopter-supplied tunnel token). This module never receives the token in plaintext.
+    name      = "cloudflared"
+    image     = var.cloudflared_image
+    essential = true
+    command   = ["tunnel", "--no-autoupdate", "run"]
+    secrets = [
+      { name = "TUNNEL_TOKEN", valueFrom = var.cloudflare_tunnel_token_secret_arn },
+    ]
+    logConfiguration = local.log["gatekeeper-ingress"]
+  }] : []))
 }
 
 resource "aws_ecs_service" "gatekeeper_ingress" {
@@ -436,7 +450,7 @@ resource "aws_ecs_service" "garrison" {
     assign_public_ip = false
   }
   dynamic "load_balancer" {
-    for_each = local.garrison_enabled ? [1] : []
+    for_each = local.garrison_enabled && local.alb_enabled ? [1] : []
     content {
       target_group_arn = aws_lb_target_group.garrison[0].arn
       container_name   = "garrison"
@@ -532,10 +546,13 @@ resource "aws_ecs_service" "console" {
     security_groups  = [aws_security_group.control_plane.id]
     assign_public_ip = false
   }
-  load_balancer {
-    target_group_arn = aws_lb_target_group.console[0].arn
-    container_name   = "console"
-    container_port   = 3000
+  dynamic "load_balancer" {
+    for_each = local.alb_enabled ? [1] : []
+    content {
+      target_group_arn = aws_lb_target_group.console[0].arn
+      container_name   = "console"
+      container_port   = 3000
+    }
   }
   # Safe cutover: new tasks (no public IP) start only after the service subnets route through the egress point.
   depends_on = [aws_route_table_association.island_service, aws_route_table_association.island_egress_task, aws_vpc_endpoint.s3_services, aws_route_table_association.service]
@@ -544,7 +561,7 @@ resource "aws_ecs_service" "console" {
 # S20: opt-in outbound HTTPS proxy for the control plane's own third-party calls. Island placement only, and only when set;
 # otherwise no variable is added and the control plane connects directly as before.
 locals {
-  control_plane_outbound_proxy_env = var.existing_vpc_service_placement != "island" ? [] : (
+  control_plane_outbound_proxy_env = var.existing_vpc_service_placement != "island" && !(var.existing_vpc_id == null && var.vpc_endpoints_mode == "off") ? [] : (
     var.control_plane_outbound_via_gatekeeper ? [
       # The gatekeeper-egress tunnels only the hosts in control_plane_tunnel_hosts, and only for the service key sent here.
       { name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = local.gatekeeper_egress_url },

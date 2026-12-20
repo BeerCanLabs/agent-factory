@@ -90,7 +90,7 @@ override_resource {
   values          = { arn = "arn:aws:elasticloadbalancing:us-example-1:123456789012:targetgroup/console/0example" }
 }
 override_resource {
-  target          = aws_lb_target_group.control
+  target          = aws_lb_target_group.control[0]
   override_during = plan
   values          = { arn = "arn:aws:elasticloadbalancing:us-example-1:123456789012:targetgroup/control/0example" }
 }
@@ -107,11 +107,11 @@ run "island_rules_route_three_hostnames_to_console" {
     error_message = "island: the ui, auth and api hostnames forward to the console target group"
   }
   assert {
-    condition     = aws_lb_target_group.control.vpc_id == "vpc-island0" && aws_lb_target_group.console[0].vpc_id == "vpc-island0"
+    condition     = aws_lb_target_group.control[0].vpc_id == "vpc-island0" && aws_lb_target_group.console[0].vpc_id == "vpc-island0"
     error_message = "island: the control and console target groups are in the island VPC where their targets run"
   }
   assert {
-    condition     = contains(flatten([for c in aws_lb_listener_rule.api_hooks.condition : [for h in c.host_header : h.values]]), "api.internal.example") && endswith(aws_lb_listener_rule.api_hooks.action[0].target_group_arn, "targetgroup/control/0example")
+    condition     = contains(flatten([for c in aws_lb_listener_rule.api_hooks[0].condition : [for h in c.host_header : h.values]]), "api.internal.example") && endswith(aws_lb_listener_rule.api_hooks[0].action[0].target_group_arn, "targetgroup/control/0example")
     error_message = "island: webhook paths on the api host forward to the control plane target group"
   }
 }
@@ -135,11 +135,11 @@ run "island_default_action_is_fixed_404" {
   command = plan
 
   assert {
-    condition     = length(aws_lb_listener.https.default_action) == 1 && aws_lb_listener.https.default_action[0].type == "fixed-response"
+    condition     = length(aws_lb_listener.https[0].default_action) == 1 && aws_lb_listener.https[0].default_action[0].type == "fixed-response"
     error_message = "island: the listener's only default action is a fixed response"
   }
   assert {
-    condition     = aws_lb_listener.https.default_action[0].fixed_response[0].status_code == "404"
+    condition     = aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "404"
     error_message = "island: any other host gets a 404"
   }
 }
@@ -152,7 +152,7 @@ run "island_404_even_if_control_plane_fallthrough_requested" {
   }
 
   assert {
-    condition     = aws_lb_listener.https.default_action[0].type == "fixed-response" && aws_lb_listener.https.default_action[0].fixed_response[0].status_code == "404"
+    condition     = aws_lb_listener.https[0].default_action[0].type == "fixed-response" && aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "404"
     error_message = "island: unmatched_host_action cannot turn the 404 into a forward"
   }
 }
@@ -190,7 +190,7 @@ run "island_certificate_missing_a_hostname_fails" {
     certificate_domains = ["auth.internal.example", "api.internal.example"]
   }
 
-  expect_failures = [aws_lb_listener.https]
+  expect_failures = [aws_lb_listener.https[0]]
 }
 
 run "island_certificate_wildcard_does_not_cover_deeper_name" {
@@ -201,5 +201,5 @@ run "island_certificate_wildcard_does_not_cover_deeper_name" {
     certificate_domains = ["*.internal.example"]
   }
 
-  expect_failures = [aws_lb_listener.https]
+  expect_failures = [aws_lb_listener.https[0]]
 }
