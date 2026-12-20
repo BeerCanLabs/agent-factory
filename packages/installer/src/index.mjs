@@ -73,7 +73,8 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     case 'plan': {
       const rec = loadRecord(needId());
       if (rec.cloud === 'gcp') return gcpDeploy(rec, { planOnly: true });
-      await prepare(rec); return 0;
+      const prepared = await prepare(rec);
+      return prepared.skipped ? 1 : 0;
     }
     case 'upgrade': return upgrade();
     case 'status': return status();
@@ -179,7 +180,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       { value: '__none__', label: "I don't have one yet (create in Google Cloud Console: https://console.cloud.google.com/projectcreate)" },
     ];
     if (planOnly) options.push({ value: '__skip__', label: 'Skip for now (plan-only preview)' });
-    const def = (active && projects.some((p) => p.projectId === active) ? active : projects[0]?.projectId) || (planOnly ? '__skip__' : '__manual__');
+    const def = planOnly
+      ? '__skip__'
+      : ((active && projects.some((p) => p.projectId === active) ? active : projects[0]?.projectId) || '__manual__');
     for (;;) {
       const picked = await prompt.select('GCP project', options, def, {
         hint: connected.account ? `Signed in as ${connected.account}.` : 'gcloud is not signed in yet. You can still type a project ID.',
@@ -638,9 +641,13 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     return report(rec);
   }
 
-  function connect(rec) {
-    try { const id = whoami(rec); say(`connected as ${id.Arn} (account ${id.Account})`); return; }
+  function connect(rec, { planOnly = false } = {}) {
+    try { const id = whoami(rec); say(`connected as ${id.Arn} (account ${id.Account})`); return true; }
     catch (e) {
+      if (planOnly) {
+        say('AWS credentials are missing. A real install will need AWS sign-in. Plan-only continues without opening a browser.');
+        return false;
+      }
       if (!interactive) throw e;
       say(`${e.message}\nopening sign-in: aws login --profile ${rec.aws.profile}`);
     }
@@ -648,6 +655,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (r.code !== 0) exec('aws', ['sso', 'login', '--profile', rec.aws.profile], { env: awsEnv(rec) });
     const id = whoami(rec);
     say(`connected as ${id.Arn} (account ${id.Account})`);
+    return true;
   }
 
   /**
@@ -677,15 +685,20 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   async function prepare(rec, { create = false, mirror = false } = {}) {
     const errs = validate(rec);
     if (errs.length) throw new Error(`deployment record invalid:\n  ${errs.join('\n  ')}`);
-    connect(rec);
+    const planOnly = !mirror;
+    const signedIn = connect(rec, { planOnly });
+    if (planOnly && !signedIn) {
+      say('Plan-only saved the deployment record. A Terraform plan needs AWS sign-in, so it was not run. Nothing was applied.');
+      return { skipped: true };
+    }
     await ensureCloudflareTunnel(rec, { apply: mirror });
     const dns = await dnsClient(rec);
     await ensureCertificate(rec, dns, { write: create && !o['plan-only'] });
     const tf = await ensureTerraform({ say });
-    if (create) ensureStateBucket(rec);
+    if (create && mirror) ensureStateBucket(rec);
     const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
     if (!rec.release?.module_url && !o['module-dir']) say('Using the landing-zone module that ships with this checkout.');
-    await init(tf, rec, dir);
+    await init(tf, rec, dir, { localState: planOnly });
     serviceKeysStep(rec, { apply: mirror });
     // mirror is false exactly when nothing will be applied (factory plan, --plan-only).
     writeTfvars(dir, toTfvars(rec, { planOnly: !mirror }));
@@ -696,7 +709,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       const existing = unmanagedRepos(rec, { tf, dir, tfEnv: tfEnv(rec) });
       if (existing.length) say(`note: ECR ${existing.join(', ')} exist but are not in this state yet; an install or upgrade imports them before it applies (this plan shows them as creates).`);
     }
-    const p = await plan(tf, rec, dir, { lock: !o['no-lock'] });
+    const p = await plan(tf, rec, dir, { lock: planOnly ? false : !o['no-lock'], planOnly });
     say(`\nplan: ${p.summary.create} to create, ${p.summary.update} to update, ${p.summary.replace} to replace, ${p.summary.delete} to destroy; no stateful resource is destroyed or replaced.`);
     await endpointDns(rec, dns, { write: false });
     return { tf, dir, p, dns };
@@ -705,7 +718,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
   async function deploy(rec, { create } = {}) {
     if (rec.cloud === 'gcp') return gcpDeploy(rec, { create, planOnly: o['plan-only'] });
     const minted = mintFirstAdminToken(rec, { create });
-    const { tf, dir, p, dns } = await prepare(rec, { create, mirror: !o['plan-only'] });
+    const prepared = await prepare(rec, { create, mirror: !o['plan-only'] });
+    if (prepared.skipped) return 1;
+    const { tf, dir, p, dns } = prepared;
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     await apply(tf, rec, dir, p.file);

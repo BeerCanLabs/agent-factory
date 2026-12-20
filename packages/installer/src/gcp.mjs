@@ -137,8 +137,8 @@ export async function gcpTerraform(rec, moduleDir, { action, yes, planOnly = fal
   const cfg = toProviderConfig(rec, { planOnly });
   const errs = p.validate(cfg);
   if (errs.length) throw new Error(`GCP deployment record invalid:\n  ${errs.join('\n  ')}`);
-  p.preflight(cfg);
-  const records = p.terraform(cfg, action, moduleDir, yes);
+  p.preflight(cfg, { planOnly });
+  const records = p.terraform(cfg, action, moduleDir, yes, { planOnly });
   if (action !== 'apply') return [];
   if (!Array.isArray(records)) throw new Error('GCP apply did not return the dns_records list from the module');
   // A rotated service key reaches the egress VM only when it restarts (older provider modules lack this step).

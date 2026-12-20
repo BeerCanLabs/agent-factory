@@ -32,10 +32,7 @@ const awsAnswers = (extra = {}) => ({
 
 async function interactivePlan(answers) {
   const { stdin, out } = drive(answers);
-  await assert.rejects(
-    run(['install', '--plan-only', '--skip-first-admin'], { stdout: out, stdin }),
-    /not installed|dns/i,
-  );
+  assert.equal(await run(['install', '--plan-only', '--skip-first-admin'], { stdout: out, stdin }), 1);
   return out;
 }
 

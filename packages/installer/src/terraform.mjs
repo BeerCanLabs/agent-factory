@@ -125,10 +125,13 @@ export function writeTfvars(dir, tfvars) {
   return p;
 }
 
-export async function init(tf, rec, dir) {
-  const code = await stream(tf, ['init', '-input=false', '-reconfigure',
-    `-backend-config=bucket=${stateBucket(rec)}`, `-backend-config=key=${rec.aws.state_key || 'agent-factory/landing-zone.tfstate'}`,
-    `-backend-config=region=${rec.aws.region}`, '-backend-config=use_lockfile=true', '-backend-config=encrypt=true'], { cwd: dir, env: tfEnv(rec) });
+export async function init(tf, rec, dir, { localState = false } = {}) {
+  const args = localState
+    ? ['init', '-input=false', '-reconfigure', '-backend=false']
+    : ['init', '-input=false', '-reconfigure',
+      `-backend-config=bucket=${stateBucket(rec)}`, `-backend-config=key=${rec.aws.state_key || 'agent-factory/landing-zone.tfstate'}`,
+      `-backend-config=region=${rec.aws.region}`, '-backend-config=use_lockfile=true', '-backend-config=encrypt=true'];
+  const code = await stream(tf, args, { cwd: dir, env: tfEnv(rec), planOnly: localState });
   if (code !== 0) throw new Error('terraform init failed');
 }
 
@@ -152,9 +155,9 @@ export function summarize(planJson) {
 }
 
 /** terraform plan -> plan file; refuses (throws) if any stateful resource would be destroyed or replaced. */
-export async function plan(tf, rec, dir, { extra = [], lock = true, guard = STATEFUL_TYPES } = {}) {
+export async function plan(tf, rec, dir, { extra = [], lock = true, guard = STATEFUL_TYPES, planOnly = false } = {}) {
   const out = join(dir, 'factory.tfplan');
-  const code = await stream(tf, ['plan', '-input=false', `-lock=${lock}`, `-out=${out}`, ...extra], { cwd: dir, env: tfEnv(rec) });
+  const code = await stream(tf, ['plan', '-input=false', `-lock=${lock}`, `-out=${out}`, ...extra], { cwd: dir, env: tfEnv(rec), planOnly });
   if (code !== 0) throw new Error('terraform plan failed');
   const json = JSON.parse(run(tf, ['show', '-json', out], { cwd: dir, env: tfEnv(rec) }).out);
   const bad = statefulDestroys(json, guard);

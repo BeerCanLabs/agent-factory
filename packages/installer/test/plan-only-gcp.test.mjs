@@ -79,6 +79,68 @@ test('plan-only GCP with no module_url and missing ADC never launches login or r
   }
 });
 
+function fakePlanTools() {
+  const bin = mkdtempSync(join(tmpdir(), 'fake-plan-tools-'));
+  const log = join(bin, 'calls.log');
+  writeFileSync(join(bin, 'gcloud'), `#!/bin/sh
+echo "gcloud $*" >> "${log}"
+case "$*" in
+  *"auth list"*) echo dale@example.test; exit 0;;
+  *"application-default print-access-token"*) echo tok; exit 0;;
+  *"projects describe"*) exit 0;;
+  *"storage buckets create"*|*"services enable"*|*"secrets create"*) echo MUTATION "$*" >> "${log}"; exit 0;;
+esac
+exit 0
+`);
+  writeFileSync(join(bin, 'terraform'), `#!/bin/sh
+echo "terraform $*" >> "${log}"
+if [ "$1" = "version" ]; then echo '{"terraform_version":"1.12.2"}'; exit 0; fi
+for arg in "$@"; do
+  case "$arg" in
+    -chdir=*) cd "\${arg#-chdir=}" ;;
+  esac
+done
+case " $* " in
+  *" show "*) echo '{"resource_changes":[]}'; exit 0;;
+  *" plan "*) echo 'Plan: 1 to add, 0 to change, 0 to destroy.'; echo 'To perform exactly these actions, run the following command to apply:'; echo '    terraform apply "gcp.tfplan"'; exit 0;;
+esac
+exit 0
+`);
+  writeFileSync(join(bin, 'crane'), '#!/bin/sh\nexit 0\n');
+  chmodSync(join(bin, 'gcloud'), 0o755);
+  chmodSync(join(bin, 'terraform'), 0o755);
+  chmodSync(join(bin, 'crane'), 0o755);
+  return { bin, log };
+}
+
+test('plan-only GCP does not create a remote state bucket or enable APIs', async () => {
+  const { bin, log } = fakePlanTools();
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  try {
+    const id = 'plan-only-local-state';
+    const f = join(home, `${id}.json`);
+    writeFileSync(f, JSON.stringify(gcpAnswers(id)));
+    const out = sink();
+    const code = await run(['install', '--answers', f, '--yes', '--plan-only', '--skip-first-admin'], {
+      stdout: out,
+      stdin: { isTTY: false },
+    });
+    const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    assert.equal(code, 0, out.text + calls);
+    assert.doesNotMatch(calls, /storage buckets create/);
+    assert.doesNotMatch(calls, /services enable/);
+    assert.doesNotMatch(calls, /secrets create/);
+    assert.match(calls, /terraform .*init .* -backend=false/);
+    assert.doesNotMatch(calls, /backend-config=bucket=/);
+    assert.doesNotMatch(out.text, /terraform apply/);
+    assert.doesNotMatch(out.text, /InsecureRequestWarning/);
+    assert.match(out.text, /plan only: nothing applied/);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
+
 test('interactive plan-only GCP with missing ADC does not open gcloud login', async () => {
   const { bin, log } = fakeGcloud({ adc: false });
   const savedPath = process.env.PATH;
