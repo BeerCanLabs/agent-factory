@@ -3,7 +3,7 @@
 // api/MCP neck (the rest of the `factory` CLI).
 import { readFileSync, existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords, certificateNames, installerConsoleHost } from './config.mjs';
+import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords, certificateNames, installerConsoleHost, slugifyDeploymentId, isDeploymentId } from './config.mjs';
 import { ensureServiceKeys } from './service-keys.mjs';
 import { createHash } from 'node:crypto';
 import { whoami, ensureStateBucket, imagesFromRunning, syncToSsm, loadFromSsm, aws, awsEnv } from './aws.mjs';
@@ -92,13 +92,26 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     default: say(USAGE); return 1;
   }
 
+  async function askInstallationName() {
+    for (;;) {
+      const typed = String(await ask('Name for this installation (e.g. prod, dev)', 'prod') ?? '').trim();
+      const slug = slugifyDeploymentId(typed);
+      if (!isDeploymentId(slug)) {
+        say('Use a short name with letters or digits, for example prod or demo-4.');
+        continue;
+      }
+      if (slug !== typed) say(`Using installation name "${slug}"`);
+      return slug;
+    }
+  }
+
   async function collect() {
     let rec = {};
     if (o.answers) rec = JSON.parse(readFileSync(o.answers, 'utf8')); // machine-generated schema_version 1 payload
     else if (o.deployment && existsSync(recordPath(o.deployment))) rec = loadRecord(o.deployment);
     Object.assign(cfPending, takeCloudflareSecretsFromAnswers(rec));
     rec.schema_version ??= SCHEMA_VERSION;
-    rec.deployment_id ??= o.deployment || (await ask('Name for this installation (e.g. prod, dev)', 'prod'));
+    rec.deployment_id ??= o.deployment || (await askInstallationName());
     rec.cloud ??= interactive
       ? await prompt.select('Cloud', [
         { value: 'aws', label: 'AWS' },
