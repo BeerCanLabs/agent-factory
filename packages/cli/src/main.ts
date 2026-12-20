@@ -31,6 +31,9 @@ const USAGE = `factory ${version}
                                   deploy and run your own factory (factory install --help)
   factory readiness               what is left before the factory works (readiness rows in fix order)
   factory <module> ...            run a command module you configured (absolute path; see below)
+  factory connector list          list optional connector packages (none are enabled on a fresh install)
+  factory connector show <id>     show one connector package
+  factory connector add <id>      add a connector package: approve its systems; does not grant agent routes
   factory skill pack <dir>        package a skill directory into a conforming .tar.gz
   factory skill register <dir|package.tar.gz>  pack and register a skill package with the factory
   factory skill adopt <agent> <skill> <version> [--redeploy true|false] [--reason <text>]
@@ -411,6 +414,56 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
     const me = await new FactoryClient({ baseUrl: instance, credential: (refresh) => session.credential(refresh) }).whoami();
     await writeAll(streams.stdout, `${me.actor} (${me.roles.join(', ') || 'no role'}) at ${instance}\n`);
     return 0;
+  }
+
+  if (cmd === 'connector') {
+    const sub = arg;
+    const instance = await instanceInUse();
+    const config = await loadConfig();
+    const kind = await knownMethod(instance, config.auth, store);
+    if (!kind) throw new Error(`not signed in to ${instance}. Run: factory login --url ${instance}`);
+    const session = makeSession(kind, instance, { store });
+    const client = new FactoryClient({ baseUrl: instance, credential: (refresh) => session.credential(refresh), ...(actAs ? { actAs } : {}) });
+    if (sub === 'list') {
+      const r = await client.request('GET', '/api/v1/connectors');
+      if (r.status !== 200) {
+        streams.stderr.write(`connector list failed (HTTP ${r.status})\n`);
+        return 1;
+      }
+      const connectors = ((r.body as { connectors?: Array<{ id: string; name: string; description: string }> })?.connectors) ?? [];
+      if (connectors.length === 0) await writeAll(streams.stdout, 'No connector packages are available.\n');
+      for (const c of connectors) await writeAll(streams.stdout, `${c.id}\t${c.name}\t${c.description}\n`);
+      return 0;
+    }
+    if (sub === 'show') {
+      const id = argv[2];
+      if (!id) throw new Error('usage: factory connector show <id>');
+      const r = await client.request('GET', `/api/v1/connectors/${encodeURIComponent(id)}`);
+      if (r.status !== 200) {
+        streams.stderr.write(`connector show failed (HTTP ${r.status})\n`);
+        return 1;
+      }
+      await writeAll(streams.stdout, `${JSON.stringify(r.body, null, 2)}\n`);
+      return 0;
+    }
+    if (sub === 'add') {
+      const id = argv[2];
+      if (!id) throw new Error('usage: factory connector add <id> [--buzz-upstream https://relay.example]');
+      const up = argv.indexOf('--buzz-upstream');
+      const body = up >= 0 && argv[up + 1] ? { buzzUpstream: argv[up + 1] } : {};
+      const r = await client.request('POST', `/api/v1/connectors/${encodeURIComponent(id)}/add`, body);
+      if (r.status !== 201) {
+        streams.stderr.write(`connector add failed (HTTP ${r.status}): ${JSON.stringify(r.body)}\n`);
+        return 1;
+      }
+      await writeAll(streams.stdout, `Added connector ${id}. Systems: ${JSON.stringify((r.body as { added?: string[] }).added ?? [])}. No agent was granted those routes.\n`);
+      const skillDir = (r.body as { skill?: { dir?: string | null } }).skill?.dir;
+      if (skillDir) {
+        await writeAll(streams.stdout, `Register the bundled skill with: factory skill register ${skillDir}\n`);
+      }
+      return 0;
+    }
+    throw new Error('usage: factory connector list | factory connector show <id> | factory connector add <id>');
   }
 
   if (cmd === 'skill') {

@@ -1585,6 +1585,9 @@ const SystemProposalBodySchema: JsonSchemaObject = jsonSchema.object({
   }),
 }, { required: ['id'] });
 
+const ConnectorAddBodySchema: JsonSchemaObject = jsonSchema.object({
+  buzzUpstream: jsonSchema.string({ description: 'Optional Buzz relay https URL used when adding the Buzz connector.' }),
+});
 const SystemFromTemplateBodySchema: JsonSchemaObject = jsonSchema.object({
   template: jsonSchema.string({ description: 'Template id from the system template library' }),
   value: jsonSchema.string({ description: "The template's one credential. Write-only: stored under the reserved runtime prefix, never returned or ledgered" }),
@@ -6673,6 +6676,38 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "list_systems",
     privilege: "systems.read",
     responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "list_connectors",
+    method: "GET",
+    pattern: "/api/v1/connectors",
+    summary: "List optional connector packages. Listing does not enable them.",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_connector",
+    method: "GET",
+    pattern: "/api/v1/connectors/:id",
+    summary: "Show one optional connector package",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "add_connector",
+    method: "POST",
+    pattern: "/api/v1/connectors/:id/add",
+    summary: "Add a connector package: approve its systems. Does not grant agent routes or store credentials.",
+    staff: "registrar",
+    mcpExposure: "console-or-cli-only",
+    privilege: "systems.decide",
+    requestBodySchema: ConnectorAddBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [201],
   },
   {
     operationId: "list_system_templates",

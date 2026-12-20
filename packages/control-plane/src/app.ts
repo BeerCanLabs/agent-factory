@@ -192,6 +192,7 @@ import type { LegacyCredentialUse } from './legacy-credential-use.js';
 export { McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
 import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { handleSystems, type SystemsStore } from './systems.js';
+import { handleConnectors } from './connectors.js';
 import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
 import { handleSpend, type Treasury } from './spend.js';
 import { sanitizeOutputWithProvenance } from './provenance.js';
@@ -4261,6 +4262,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path.startsWith('/api/v1/auth-migration/') && (await handleAuthMigration(state, req, res, path))) return;
   if (path.startsWith('/api/v1/groups') && (await handleGroupRoutes(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/systems') || path === '/api/v1/system-templates' || path === '/api/v1/gatekeeper-egress/routes') && (await handleSystems(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/connectors') && (await handleConnectors(state, req, res, path))) return;
   if (path.startsWith('/api/v1/spend/') && (await handleSpend(state, req, res, path))) return;
 
   if ((path === '/healthz' || path === '/' || path === '/api/v1/health') && req.method === 'GET') {

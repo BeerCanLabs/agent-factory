@@ -155,6 +155,30 @@ LinkedIn issues no refresh token to standard apps: the grant ends after 60 days.
 4. Paste \`{"client_id": "<Client ID>", "client_secret": "<Primary Client Secret>"}\` (both from the **Auth** tab) into the write-only field on this page and save. It is never shown again.`,
   },
   {
+    id: 'microsoft',
+    title: 'Microsoft account (OAuth consent)',
+    kind: 'oauth',
+    approved: null,
+    instructions: `1. Choose **Connect** (or **Reconnect**). You are sent to Microsoft's own sign-in page; the factory never sees your password.
+2. Sign in with the Hotmail, Outlook, or Microsoft 365 account the agent should act for.
+3. Review the access Microsoft lists. It is exactly the scopes the agent declares. Choose **Accept**.
+4. Microsoft returns you to the factory, which stores the grant for this agent only.
+
+Reconnect whenever this page shows missing scopes or "needs re-consent".`,
+  },
+  {
+    id: 'microsoft-oauth-client',
+    title: 'Microsoft OAuth client (platform)',
+    kind: 'static',
+    approved: null,
+    instructions: `The factory's Microsoft app, shared by every agent that connects a Microsoft account. Only needed once per factory.
+
+1. In the [Microsoft Entra admin center](https://entra.microsoft.com/) or the Azure portal, register an app that can sign in personal Microsoft accounts and work accounts.
+2. Add the redirect URL \`<the factory's public URL>/api/v1/connections/microsoft/callback\`.
+3. Create a client secret.
+4. Paste \`{"client_id": "<Application (client) ID>", "client_secret": "<client secret>"}\` into the write-only field on this page and save. It is never shown again.`,
+  },
+  {
     id: 'x',
     title: 'X (Twitter) account (OAuth 2.0 consent)',
     kind: 'oauth',

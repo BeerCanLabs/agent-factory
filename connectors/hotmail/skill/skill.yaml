@@ -1,0 +1,39 @@
+spec: 1
+id: hotmail
+version: 1.0.0
+name: Hotmail
+description: Search, draft and send Hotmail or Outlook mail through Microsoft Graph and the factory gatekeeper-egress.
+language: python
+entry: hotmail
+dataClass: protected
+dataCategory: mail
+requires:
+  routes: [microsoft-graph]
+  connections:
+    - provider: microsoft
+      scopes:
+        - Mail.Read
+        - Mail.ReadWrite
+        - Mail.Send
+        - offline_access
+actions:
+  - id: search_mail
+    route: microsoft-graph
+    method: GET
+    path: /v1.0/me/messages
+    hold: false
+  - id: create_draft
+    route: microsoft-graph
+    method: POST
+    path: /v1.0/me/messages
+    hold: false
+  - id: send_email
+    route: microsoft-graph
+    method: POST
+    path: /v1.0/me/sendMail
+    hold: true
+smoke:
+  action: search_mail
+  input:
+    dryRun: true
+  dryRun: true

@@ -1,0 +1,40 @@
+{
+  "id": "gmail",
+  "name": "Gmail",
+  "description": "Read Gmail and create drafts. Uses the Google OAuth connection the factory already supports.",
+  "status": "ready",
+  "skill": "skill",
+  "systems": [
+    {
+      "id": "google",
+      "name": "Google (OAuth)",
+      "kind": "http",
+      "upstream": "https://accounts.google.com",
+      "oauth": {
+        "kind": "oauth-user",
+        "authUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+        "tokenUrl": "https://oauth2.googleapis.com/token",
+        "clientSecret": "GOOGLE_OAUTH_CLIENT",
+        "authParams": { "access_type": "offline", "prompt": "consent", "include_granted_scopes": "true" }
+      }
+    },
+    {
+      "id": "google-oauth",
+      "name": "Google OAuth token",
+      "kind": "http",
+      "upstream": "https://oauth2.googleapis.com"
+    },
+    {
+      "id": "google-gmail",
+      "name": "Gmail",
+      "kind": "http",
+      "upstream": "https://gmail.googleapis.com",
+      "connection": "google"
+    }
+  ],
+  "setup": [
+    "Store the factory Google OAuth client as the platform credential for google.",
+    "On the agent's Credentials page, click Connect and sign in at Google.",
+    "Grant the agent the google-gmail route. Adding this package does not grant any agent that route."
+  ]
+}
