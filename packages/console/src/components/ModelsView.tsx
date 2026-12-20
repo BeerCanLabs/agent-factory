@@ -609,7 +609,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
         {modelAccessExpanded && (
           <div className="p-5 border-t border-slate-100 dark:border-slate-800 space-y-5">
             {catalogGroups.length === 0 ? (
-              <p className={hintStyle}>No models offered in this factory.</p>
+              <p className={hintStyle}>Add a model in Models and Providers, then approve it here.</p>
             ) : (
               catalogGroups.map((group) => (
                 <div key={group.provider} className="space-y-2">

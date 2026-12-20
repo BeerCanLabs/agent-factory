@@ -2,6 +2,7 @@ import { evaluateReadiness } from './readiness.js';
 import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
 import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
+import { admitFinley } from './finley-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
@@ -4361,8 +4362,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (verdict.kind === 'refused') return json(res, 401, { error: 'invalid_run_token' });
     if (verdict.kind === 'ok') {
       const claims = verdict.claims;
-      // Only a policy an admin set for this agent counts; the factory fallback policy never grants it.
-      const granted = state.policies.has(claims.agentId) && Object.prototype.hasOwnProperty.call(state.policies.get(claims.agentId).tools ?? {}, 'factory-spend');
+      // House staff read spend when their declared job includes spend.read. Other agents need an admin-set factory-spend tool.
+      const houseRead = isHouseStaff(claims.agentId) && houseStaffPrivileges(claims.agentId).includes('spend.read');
+      const granted = houseRead || (state.policies.has(claims.agentId) && Object.prototype.hasOwnProperty.call(state.policies.get(claims.agentId).tools ?? {}, 'factory-spend'));
       if (!granted) {
         return json(res, 403, { error: 'forbidden', required: 'policy.tools.factory-spend' });
       }
@@ -5908,6 +5910,15 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const principal = await requirePrivilege(req, res, state, 'registry.register');
     if (!principal) return;
     const out = await admitSkillBuilder(state, principal, changeReason(req, 'Skill Builder admitted'));
+    json(res, out.status, out.body);
+    return;
+  }
+
+  // Chuck Finley is house staff. Admission does not wait for a model.
+  if (path === '/api/v1/finley/admit' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'registry.register');
+    if (!principal) return;
+    const out = await admitFinley(state, principal, changeReason(req, 'Chuck Finley admitted'));
     json(res, out.status, out.body);
     return;
   }

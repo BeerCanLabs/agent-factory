@@ -12,7 +12,7 @@ API-key providers (Anthropic, OpenAI, xAI, Gemini API, custom OpenAI-compatible 
 
 ```mermaid
 flowchart LR
-  A[Admin: Models & Providers<br/>No models are set up yet] -->|Set up AWS Bedrock / Google Vertex AI| B[Console]
+  A[Admin: Models and Providers<br/>Add a model] -->|Set up AWS Bedrock / Google Vertex AI| B[Console]
   B -->|GET /api/v1/models/cloud-providers<br/>POST /api/v1/models/cloud-scan| C[Control plane]
   C -->|POST /internal/cloud-models<br/>service token| D[gatekeeper-egress<br/>cloud identity]
   D -->|ListFoundationModels, ListInferenceProfiles,<br/>GetFoundationModelAvailability| E[(Bedrock)]
@@ -22,7 +22,7 @@ flowchart LR
 
 ## What the admin sees
 
-1. **Models & Providers** shows "No models are set up yet." with a **Set up AWS Bedrock** (or **Set up Google Vertex AI**)
+1. **Models & Providers** starts the add-a-model flow, with a **Set up AWS Bedrock** (or **Set up Google Vertex AI**)
    button, labelled "One click, no API key". The button appears only when the factory's identity can reach that service.
 2. One click lists the chat models the service offers in this deployment's region, each with an access badge:
    - **Ready to use**: the factory can call it now.

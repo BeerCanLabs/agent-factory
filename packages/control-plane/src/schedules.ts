@@ -404,6 +404,14 @@ function resolveScheduleReplyTarget(
  * along with factoryTurn: true so the shared runtime delivers the reply there and records the turn under that surface.
  */
 export async function fireScheduledAction(state: FactoryState, sched: ScheduledAction) {
+  // Chuck's weekly rate job is deterministic factory work. It does not wake him and does not call a model.
+  if (sched.id === 'finley-weekly-model-rates') {
+    const { refreshEnabledModelRates } = await import('./finley-rates.js');
+    const { syncModelCatalogFromStore } = await import('./app.js');
+    const result = refreshEnabledModelRates(state);
+    if (result.updated.length) syncModelCatalogFromStore(state);
+    return undefined;
+  }
   const who = scheduleRunOptions(state, sched);
   if (!who) return undefined;
   const surface = scheduleSurfaceOf(sched);

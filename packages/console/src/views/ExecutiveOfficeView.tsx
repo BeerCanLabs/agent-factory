@@ -58,6 +58,10 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   }, []);
 
   const catalogEmpty = Boolean(catalog) && (catalog?.models ?? []).length === 0;
+  // An empty catalog starts the add-a-model flow. No empty-state sentence about missing models.
+  useEffect(() => {
+    if (catalogEmpty) setIsOnboardModalOpen(true);
+  }, [catalogEmpty]);
   useEffect(() => {
     if (!catalogEmpty) return;
     factoryApi
@@ -231,7 +235,6 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
           <div className="p-12 text-center text-xs text-slate-400">Loading factory catalog...</div>
         ) : (catalog?.models ?? []).length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 border border-dashed rounded-xl space-y-3" data-testid="catalog-empty">
-            <p className="font-semibold text-slate-700 dark:text-slate-200">No models are set up yet.</p>
             <p>Connect an AI provider to discover its models and choose which ones this factory offers.</p>
             {recommendedCloud && (
               <div className="space-y-1" data-testid="catalog-empty-cloud">

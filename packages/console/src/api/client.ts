@@ -381,6 +381,15 @@ export const factoryApi = {
     return request('/agent-builder/admit', { method: 'POST' });
   },
 
+  async admitSkillBuilder(): Promise<{ agentId: string; admitted: boolean; state: string }> {
+    return request('/skill-builder/admit', { method: 'POST' });
+  },
+
+  /** Chuck Finley is house staff. Admission does not wait for a model. */
+  async admitFinley(): Promise<{ agentId: string; admitted: boolean; state: string }> {
+    return request('/finley/admit', { method: 'POST' });
+  },
+
   // ORDER (#1256): which first-run steps are done, by step id. Booleans only.
   async getFirstRunSteps(): Promise<{ steps: Record<string, boolean>; next: string | null; nextLabel: string | null }> {
     return request('/first-run/steps');

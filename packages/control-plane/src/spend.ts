@@ -36,6 +36,7 @@ import {
 } from '@beercanlabs/factory-budget';
 import type { Principal } from '@beercanlabs/factory-auth';
 import { bearerOf, json, readJson, requirePrivilege, scopedSubscriptionSpendForCaller, type FactoryState } from './app.js';
+import { houseStaffPrivileges, isHouseStaff } from './house-staff.js';
 import { isTerminal, routeEvents, SYSTEM } from '@beercanlabs/factory-property-manager';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
@@ -120,10 +121,12 @@ export async function spendReader(
   }
   if (verdict.kind === 'ok') {
     const claims = verdict.claims;
-    // Only a policy an admin set for this agent counts; the factory fallback policy never grants it.
-    const granted = state.policies.has(claims.agentId) && Object.prototype.hasOwnProperty.call(state.policies.get(claims.agentId).tools ?? {}, 'factory-spend');
+    // House staff read spend when their declared job includes spend.read. Other agents need an admin-set factory-spend tool.
+    // The factory fallback policy never grants it.
+    const houseRead = isHouseStaff(claims.agentId) && houseStaffPrivileges(claims.agentId).includes('spend.read');
+    const granted = houseRead || (state.policies.has(claims.agentId) && Object.prototype.hasOwnProperty.call(state.policies.get(claims.agentId).tools ?? {}, 'factory-spend'));
     if (!granted) {
-      json(res, 403, { error: 'forbidden', required: 'policy.tools.factory-spend' });
+      json(res, 403, { error: 'forbidden', required: houseRead ? 'spend.read' : 'policy.tools.factory-spend' });
       return undefined;
     }
     return { actor: `run:${claims.agentId}:${claims.runId}`, agentId: claims.agentId, caller: { kind: 'run', agentId: claims.agentId } };

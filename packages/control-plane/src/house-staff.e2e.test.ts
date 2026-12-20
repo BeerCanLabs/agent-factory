@@ -115,6 +115,11 @@ describe('X1207 (#1207): house staff have no per-agent budget and a fixed set of
 
   it('a call outside the declared set is 403 and ledgered, even for a caller holding the admin role', async () => {
     assert.equal(houseStaffPrivileges('agent-builder').includes('spend.read' as never), false);
+    assert.equal(houseStaffPrivileges('finley').includes('spend.read'), true);
+    assert.equal(houseStaffPrivileges('finley').includes('policy.budget.read'), true);
+    assert.equal(houseStaffPrivileges('finley').includes('spend.budget.set'), false);
+    assert.equal(houseStaffPrivileges('finley').includes('policy.budget.set'), false);
+    assert.equal(houseStaffPrivileges('finley').includes('models.manage' as never), false);
     const r = await call(port, '/api/v1/spend', 'GET', 'builder-caller-token');
     assert.equal(r.status, 403, r.text);
     assert.equal(r.body.error, 'outside_house_staff_job');
