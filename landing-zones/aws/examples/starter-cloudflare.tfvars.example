@@ -6,11 +6,11 @@
 # Merge 1 / Demo 6 fills the live rehearsal account, region and domain.
 # This file stays on example values so a no-tier install is unchanged.
 
-account_id      = "123456789012"
+account_id      = "ACCOUNT_ID"
 aws_region      = "us-east-1"
 environment     = "rehearsal"
 ingress_mode    = "open"
-certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+certificate_arn = "arn:aws:acm:us-east-1:ACCOUNT_ID:certificate/00000000-0000-0000-0000-000000000000"
 auth_hostname   = "auth.example.com"
 api_hostname    = "api.example.com"
 ui_hostname     = "app.example.com"
@@ -29,7 +29,7 @@ enable_flow_logs           = false
 # Cloudflare Free edge: tunnel on, public ALB off
 enable_cloudflare_tunnel           = true
 enable_public_alb                  = false
-cloudflare_tunnel_token_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/rehearsal/CLOUDFLARE_TUNNEL_TOKEN-AbCdEf"
+cloudflare_tunnel_token_secret_arn = "arn:aws:secretsmanager:us-east-1:ACCOUNT_ID:secret:factory/rehearsal/CLOUDFLARE_TUNNEL_TOKEN-AbCdEf"
 
 # Endpoints off: control plane reaches third-party HTTPS through gatekeeper-egress
 control_plane_outbound_via_gatekeeper = true
