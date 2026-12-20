@@ -1,0 +1,24 @@
+spec: 1
+id: discord
+version: 1.0.0
+name: Discord
+description: Post a Discord channel message through the factory gatekeeper-egress.
+language: python
+entry: discord
+dataClass: protected
+dataCategory: conversations
+requires:
+  routes: [discord]
+actions:
+  - id: post_message
+    route: discord
+    method: POST
+    path: /channels/{channelId}/messages
+    hold: true
+smoke:
+  action: post_message
+  input:
+    channelId: "0"
+    content: dry-run
+    dryRun: true
+  dryRun: true

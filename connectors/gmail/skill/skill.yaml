@@ -1,0 +1,32 @@
+spec: 1
+id: gmail
+version: 1.0.0
+name: Gmail
+description: Search Gmail and create drafts through the factory gatekeeper-egress. Direct sending stays gated.
+language: python
+entry: gmail
+dataClass: protected
+dataCategory: mail
+requires:
+  routes: [google-gmail]
+  connections:
+    - provider: google
+      scopes:
+        - https://www.googleapis.com/auth/gmail.readonly
+        - https://www.googleapis.com/auth/gmail.compose
+actions:
+  - id: search_mail
+    route: google-gmail
+    method: GET
+    path: /gmail/v1/users/{userId}/threads
+    hold: false
+  - id: create_draft
+    route: google-gmail
+    method: POST
+    path: /gmail/v1/users/{userId}/drafts
+    hold: false
+smoke:
+  action: search_mail
+  input:
+    dryRun: true
+  dryRun: true
