@@ -82,6 +82,11 @@ output "cloudflare_tunnel_token_secret_arn" {
   value       = var.cloudflare_tunnel_token_secret_arn
 }
 
+output "cloudflare_tunnel_origin" {
+  description = "Stable origin the Cloudflare tunnel should use for factory, auth, and api. Cloud Map keeps this name valid across task restarts."
+  value       = var.console_image != "" ? "http://console.${local.ns}:3000" : "http://control-plane.${local.ns}:8088"
+}
+
 output "setup_code_command" {
   description = "Run from a checkout of this repository with your own cloud credentials: issues the first-run setup code (add --reissue to replace one) and prints it once. Only its digest stays beside it."
   value       = "node scripts/issue-setup-code.mjs --deployment ${local.name} --environment ${var.environment} --region ${var.aws_region} --api-host ${var.api_hostname} --install terraform"

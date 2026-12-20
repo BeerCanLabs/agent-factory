@@ -531,9 +531,9 @@ locals {
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
     garrison_from_alb = [aws_security_group.control_plane.id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
     console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
-    } : {
+    } : {}, var.enable_cloudflare_tunnel ? {
     console_from_tunnel = [aws_security_group.control_plane.id, 3000, aws_security_group.gatekeeper_ingress.id, "console via Cloudflare tunnel sidecar"]
-    }, {
+    } : {}, {
     cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
     cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
     cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, local.alb_enabled ? "gatekeeper-ingress wake/handoff" : "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff"]
@@ -671,6 +671,21 @@ resource "aws_vpc_security_group_egress_rule" "service" {
   from_port         = each.value[2]
   to_port           = each.value[2]
   cidr_ipv4         = each.value[3]
+}
+
+# rc.9 tunnel mode recorded the same AWS 8088 rule twice (`cp_from_dm` and `cp_from_tunnel`). A `removed` block
+# cannot name one for_each instance, so the leftover address is moved to its own resource and then forgotten
+# without deleting the live rule that `cp_from_dm` still manages.
+moved {
+  from = aws_vpc_security_group_ingress_rule.rules["cp_from_tunnel"]
+  to   = aws_vpc_security_group_ingress_rule.cp_from_tunnel_retired
+}
+
+removed {
+  from = aws_vpc_security_group_ingress_rule.cp_from_tunnel_retired
+  lifecycle {
+    destroy = false
+  }
 }
 
 # The agents' egress rules used to be separate resources; they are now the inline `egress` blocks on
@@ -919,7 +934,7 @@ resource "aws_route53_zone_association" "edge" {
 }
 
 resource "aws_service_discovery_service" "svc" {
-  for_each = toset(["control-plane", "gatekeeper-egress", "gatekeeper-ingress", "garrison"])
+  for_each = toset(["control-plane", "gatekeeper-egress", "gatekeeper-ingress", "garrison", "console"])
   name     = each.key
   dns_config {
     namespace_id   = aws_service_discovery_private_dns_namespace.factory.id

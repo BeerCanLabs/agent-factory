@@ -3,7 +3,7 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, archiveAndStartSegment, checkpointSinkFromEnv, genesisFromLedgerFile, hydrateLedgerFromSink, listLedgerWormKeys, nextRecoverySegment, occupiedSegmentsFromKeys, readSegment, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
+import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, checkpointSinkFromEnv, genesisFromLedgerFile, hydrateLedgerFromSink, listLedgerWormKeys, occupiedSegmentsFromKeys, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -207,14 +207,9 @@ let ledgerAnchors: CheckpointRef[] | undefined;
   ledgerAnchors = opened.sink ? await opened.sink.list() : [];
   const check = opened.store.verify(ledgerAnchors);
   if (!check.ok) {
-    const recoverSeq = process.env.FACTORY_LEDGER_RECOVER_SEQ;
-    const reason = process.env.FACTORY_LEDGER_RECOVER_REASON ?? '';
-    // Recovery is an explicit operator decision for this exact failure; a stale setting never launders a new one.
-    if (recoverSeq !== String(check.firstBadSeq) || !reason.trim()) {
-      console.error(`[control-plane] ledger integrity failure at seq ${check.firstBadSeq}: ${check.reason}`);
-      console.error(`[control-plane] to archive this ledger unchanged and start a new segment (LG2), set FACTORY_LEDGER_RECOVER_SEQ=${check.firstBadSeq} and FACTORY_LEDGER_RECOVER_REASON`);
-      process.exit(3);
-    }
+    // LG2: archive the failed ledger unchanged and continue in a new segment. A leftover recover seq from an
+    // earlier recovery must not crash-loop a later restart; locked checkpoint objects are never deleted.
+    console.error(`[control-plane] ledger integrity failure at seq ${check.firstBadSeq}: ${check.reason}`);
     let occupiedNow: number[] = [];
     try {
       occupiedNow = occupiedSegmentsFromKeys(await listLedgerWormKeys(process.env.FACTORY_LEDGER_WORM_URI, s3Reader, awsCli));
@@ -222,8 +217,11 @@ let ledgerAnchors: CheckpointRef[] | undefined;
       console.error(`[control-plane] listing ledger checkpoint segments failed: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(3);
     }
-    const nextSegment = nextRecoverySegment(readSegment(LEDGER_PATH)?.segment ?? 1, occupiedNow);
-    const record = archiveAndStartSegment(LEDGER_PATH, { failedAtSeq: check.firstBadSeq, failure: check.reason, reason }, undefined, nextSegment);
+    const record = recoverFailedLedger(LEDGER_PATH, {
+      failedAtSeq: check.firstBadSeq,
+      failure: check.reason,
+      reason: process.env.FACTORY_LEDGER_RECOVER_REASON,
+    }, occupiedNow);
     opened = openSegment();
     ledgerAnchors = undefined;
     opened.store.append({ agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', actor: 'system:ledger', payloadSha256: record.genesis });
