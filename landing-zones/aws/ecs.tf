@@ -136,6 +136,7 @@ resource "aws_ecs_task_definition" "control_plane" {
         # §6.14 SK1, A21: content-addressed package store for uploaded skill packages.
         { name = "FACTORY_SKILL_PACKAGES_URI", value = "s3://${aws_s3_bucket.skill_packages.bucket}/packages" },
         # LG2 recovery: empty except for the one deploy that archives a failed ledger (exact failing seq + reason).
+        # LG2: a failed ledger is archived on boot. These settings may name a reason; a stale seq never blocks recovery.
         { name = "FACTORY_LEDGER_RECOVER_SEQ", value = var.ledger_recover_seq },
         { name = "FACTORY_LEDGER_RECOVER_REASON", value = var.ledger_recover_reason },
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
@@ -553,6 +554,10 @@ resource "aws_ecs_service" "console" {
       container_name   = "console"
       container_port   = 3000
     }
+  }
+  # Cloud Map name stays valid when the console task restarts, so the Cloudflare tunnel can target it.
+  service_registries {
+    registry_arn = aws_service_discovery_service.svc["console"].arn
   }
   # Safe cutover: new tasks (no public IP) start only after the service subnets route through the egress point.
   depends_on = [aws_route_table_association.island_service, aws_route_table_association.island_egress_task, aws_vpc_endpoint.s3_services, aws_route_table_association.service]

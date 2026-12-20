@@ -145,6 +145,10 @@ run "starter_cloudflare_free" {
     condition     = var.enable_cloudflare_tunnel && aws_ecs_task_definition.gatekeeper_ingress[0].cpu == "512" && var.cloudflare_tunnel_token_secret_arn != ""
     error_message = "Starter with Cloudflare Free runs cloudflared as a sidecar on gatekeeper-ingress and reads the installer-written Secrets Manager ARN"
   }
+  assert {
+    condition     = contains(keys(aws_service_discovery_service.svc), "console")
+    error_message = "tunnel mode registers the console in Cloud Map so the origin stays valid across task restarts"
+  }
 }
 
 run "standard" {

@@ -86,6 +86,26 @@ export function nextRecoverySegment(localSegment: number, occupied: number[]): n
   return Math.max(localSegment, 1, ...occupied, 0) + 1;
 }
 
+/**
+ * Archive a ledger that failed verification and start the next unused segment (LG2).
+ * A stale operator sequence does not block this: the failing seq from verification is the one recorded.
+ * Write-once checkpoint objects are listed by the caller and never deleted here.
+ */
+export function recoverFailedLedger(
+  ledgerPath: string,
+  failure: { failedAtSeq: number; failure: string; reason?: string },
+  occupied: number[] = [],
+): SegmentRecord {
+  const reason = (failure.reason ?? '').trim() || `automatic recovery after ledger integrity failure at seq ${failure.failedAtSeq}`;
+  const current = readSegment(ledgerPath)?.segment ?? 1;
+  return archiveAndStartSegment(
+    ledgerPath,
+    { failedAtSeq: failure.failedAtSeq, failure: failure.failure, reason },
+    undefined,
+    nextRecoverySegment(current, occupied),
+  );
+}
+
 export function genesisFromLedgerFile(ledgerPath: string): string | undefined {
   if (!existsSync(ledgerPath)) return undefined;
   for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {

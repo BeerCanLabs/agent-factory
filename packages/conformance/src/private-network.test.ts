@@ -362,6 +362,17 @@ describe('service counts: console scales, capped services stay at 1 (S6)', () =>
     assert.match(net, /dm_tunnel_udp = \[aws_security_group\.gatekeeper_ingress\.id, "udp", 7844/);
     assert.doesNotMatch(net, /cp_tunnel_|gw_tunnel_/);
   });
+  it('the console is registered in Cloud Map so the tunnel origin survives a task restart', () => {
+    assert.match(lz('network.tf'), /toset\(\["control-plane", "gatekeeper-egress", "gatekeeper-ingress", "garrison", "console"\]\)/);
+    assert.match(lz('ecs.tf'), /aws_service_discovery_service\.svc\["console"\]/);
+    assert.match(lz('outputs.tf'), /http:\/\/console\.\$\{local\.ns\}:3000/);
+  });
+  it('upgrade forgets leftover cp_from_tunnel state without deleting the surviving control-plane rule', () => {
+    const net = lz('network.tf');
+    assert.match(net, /moved \{\s*from = aws_vpc_security_group_ingress_rule\.rules\["cp_from_tunnel"\]\s*to\s*=\s*aws_vpc_security_group_ingress_rule\.cp_from_tunnel_retired\s*\}/);
+    assert.match(net, /removed \{\s*from = aws_vpc_security_group_ingress_rule\.cp_from_tunnel_retired\s*lifecycle \{\s*destroy = false\s*\}\s*\}/);
+    assert.doesNotMatch(net, /removed \{\s*from = aws_vpc_security_group_ingress_rule\.rules\["cp_from_tunnel"\]/);
+  });
 });
 
 describe('ECS services on the island (S11): service subnets by placement, gatekeeper-egress in the egress-task subnets under option A', () => {

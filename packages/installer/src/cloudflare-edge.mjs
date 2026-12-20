@@ -27,12 +27,72 @@ export function tunnelIdFromToken(token) {
   }
 }
 
+/** Cloudflare account tag from a tunnel token. Not a secret. */
+export function tunnelAccountIdFromToken(token) {
+  if (typeof token !== 'string' || !token || token === 'plan-only-placeholder') return '';
+  try {
+    const json = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
+    const account = String(json?.a || json?.AccountTag || '').trim().toLowerCase();
+    return /^[0-9a-f]{32}$/.test(account) ? account : '';
+  } catch {
+    return '';
+  }
+}
+
 export function rememberTunnelId(rec, token) {
   const id = tunnelIdFromToken(token);
-  if (!id) return rec?.network?.cloudflare_tunnel_id || '';
   rec.network ??= {};
-  rec.network.cloudflare_tunnel_id = id;
-  return id;
+  if (id) rec.network.cloudflare_tunnel_id = id;
+  const account = tunnelAccountIdFromToken(token);
+  if (account) rec.network.cloudflare_tunnel_account_id = account;
+  return rec.network.cloudflare_tunnel_id || '';
+}
+
+/** Stable VPC origin for the public factory names. Cloud Map keeps it valid across task restarts. */
+export function tunnelOriginService(rec) {
+  const image = rec?.images?.console_image ?? rec?.tfvars?.console_image;
+  if (image === '') return 'http://control-plane.factory.internal:8088';
+  return 'http://console.factory.internal:3000';
+}
+
+export function tunnelPublicHostnames(rec, consoleHost) {
+  return [...new Set([
+    consoleHost,
+    rec?.network?.console_hostname,
+    rec?.network?.auth_hostname,
+    rec?.network?.api_hostname,
+  ].filter((h) => typeof h === 'string' && h.trim()).map((h) => h.trim().toLowerCase()))];
+}
+
+/** Remotely-managed tunnel ingress: factory, auth, and api to the stable origin, then a catch-all 404. */
+export function tunnelIngressConfig(rec, consoleHost) {
+  const service = tunnelOriginService(rec);
+  return {
+    ingress: [
+      ...tunnelPublicHostnames(rec, consoleHost).map((hostname) => ({ hostname, service })),
+      { service: 'http_status:404' },
+    ],
+  };
+}
+
+export async function configureTunnelRouting(rec, { token, apiToken, fetchImpl = fetch, apply = true, consoleHost } = {}) {
+  const config = tunnelIngressConfig(rec, consoleHost);
+  if (!apply) return { planned: true, config };
+  const tunnelId = rec?.network?.cloudflare_tunnel_id || tunnelIdFromToken(token);
+  const accountId = rec?.network?.cloudflare_tunnel_account_id || tunnelAccountIdFromToken(token);
+  if (!tunnelId || !accountId) throw new Error('Cloudflare tunnel routing needs the tunnel id and account id from the tunnel token');
+  if (!apiToken) throw new Error('Cloudflare tunnel routing needs CLOUDFLARE_API_TOKEN or FACTORY_DNS_TOKEN with Account.Cloudflare Tunnel Edit');
+  const r = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${accountId}/cfd_tunnel/${tunnelId}/configurations`, {
+    method: 'PUT',
+    headers: { authorization: `Bearer ${apiToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ config }),
+  });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || body.success === false) {
+    const msg = (body.errors || []).map((e) => e.message).join('; ') || `HTTP ${r.status}`;
+    throw new Error(`Cloudflare tunnel routing failed: ${msg}`);
+  }
+  return { planned: false, config };
 }
 
 export function awsTunnelSecretName(rec) {

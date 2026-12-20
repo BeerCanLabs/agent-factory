@@ -291,6 +291,7 @@ run "cloudflare_without_alb_has_one_control_plane_rule_from_ingress" {
       aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].from_port == 8088,
       aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].referenced_security_group_id == "sg-gatekeeper_ingress0",
       aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].description == "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff",
+      aws_vpc_security_group_ingress_rule.rules["console_from_tunnel"].from_port == 3000,
       length(distinct([
         for r in aws_vpc_security_group_ingress_rule.rules :
         "${r.security_group_id}:${r.from_port}:${coalesce(r.referenced_security_group_id, r.cidr_ipv4)}"

@@ -22,7 +22,7 @@ import { run as exec, stream } from './exec.mjs';
 import { verifyMinisign } from '@beercanlabs/factory-release-feed';
 import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 import { applyTierToRecord, formatCostScreen, formatTechnicalDetails, isTier, parseTier, parseWafProvider, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, TIERS, CLOUDFLARE_LABEL, tierChoiceLabel, overrideChoices } from './tiers.mjs';
-import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV, rememberTunnelId, tunnelCnameTarget } from './cloudflare-edge.mjs';
+import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV, rememberTunnelId, tunnelCnameTarget, configureTunnelRouting, tunnelIngressConfig } from './cloudflare-edge.mjs';
 import { createPrompter } from './prompt.mjs';
 import { ensureInstallRelease } from './release.mjs';
 
@@ -348,6 +348,14 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (resolveWafChoice(rec) !== 'cloudflare' && rec.cloudflare_free_edge !== true) return;
     rememberTunnelId(rec, cfPending.tunnelToken || process.env[TUNNEL_TOKEN_ENV] || '');
     if (rec.secrets?.CLOUDFLARE_TUNNEL_TOKEN) {
+      if (!rec.network?.cloudflare_tunnel_id || !rec.network?.cloudflare_tunnel_account_id) {
+        try {
+          const stored = rec.cloud === 'gcp'
+            ? ''
+            : aws(rec, ['secretsmanager', 'get-secret-value', '--secret-id', rec.secrets.CLOUDFLARE_TUNNEL_TOKEN]).SecretString;
+          rememberTunnelId(rec, stored);
+        } catch { /* upgrade can still route if the ids were saved earlier */ }
+      }
       if (rec.network?.cloudflare_tunnel_id) saveRecord(rec);
       return;
     }
@@ -761,7 +769,54 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     const p = await plan(tf, rec, dir, { lock: planOnly ? false : !o['no-lock'], planOnly });
     say(`\nplan: ${p.summary.create} to create, ${p.summary.update} to update, ${p.summary.replace} to replace, ${p.summary.delete} to destroy; no stateful resource is destroyed or replaced.`);
     await endpointDns(rec, dns, { write: false });
+    await ensureTunnelRouting(rec, { apply: false });
     return { tf, dir, p, dns };
+  }
+
+  async function cloudflareTunnelApiToken(rec) {
+    const fromEnv = process.env.CLOUDFLARE_API_TOKEN || process.env.FACTORY_DNS_TOKEN || '';
+    if (fromEnv) return fromEnv;
+    if (rec.dns?.credential_ref) {
+      const stored = readSecret(rec, rec.dns.credential_ref);
+      if (stored) return stored;
+    }
+    if (!interactive) throw new Error('Cloudflare tunnel routing needs CLOUDFLARE_API_TOKEN or FACTORY_DNS_TOKEN with Account.Cloudflare Tunnel Edit');
+    const token = await askSecret('Cloudflare API token (Account.Cloudflare Tunnel:Edit; stored in your keychain, never in the config file)');
+    if (!token) throw new Error('Cloudflare tunnel routing needs an API token with Account.Cloudflare Tunnel Edit');
+    rec.dns ??= {};
+    rec.dns.credential_ref = storeSecret(rec, `${rec.deployment_id}-cloudflare-dns`, token);
+    saveRecord(rec);
+    return token;
+  }
+
+  async function ensureTunnelRouting(rec, { apply }) {
+    if (rec.cloud === 'gcp') return;
+    const tunnel = rec.cloudflare_free_edge === true
+      || rec.tfvars?.enable_cloudflare_tunnel === true
+      || (rec.tier ? resolveAwsKnobs(rec).enable_cloudflare_tunnel === true : false);
+    if (!tunnel) return;
+    rememberTunnelId(rec, cfPending.tunnelToken || process.env[TUNNEL_TOKEN_ENV] || '');
+    const consoleHost = installerConsoleHost(rec) || rec.network?.console_hostname;
+    const config = tunnelIngressConfig(rec, consoleHost);
+    const origin = config.ingress[0]?.service || '';
+    if (!apply) {
+      say(`Cloudflare tunnel routes: ${tunnelPublicHostnamesForSay(config)} -> ${origin} (plan-only writes nothing).`);
+      return;
+    }
+    const apiToken = await cloudflareTunnelApiToken(rec);
+    await configureTunnelRouting(rec, {
+      token: cfPending.tunnelToken || process.env[TUNNEL_TOKEN_ENV] || '',
+      apiToken,
+      fetchImpl,
+      apply: true,
+      consoleHost,
+    });
+    saveRecord(rec);
+    say(`Cloudflare tunnel routes factory, auth, and api to ${origin}.`);
+  }
+
+  function tunnelPublicHostnamesForSay(config) {
+    return config.ingress.filter((r) => r.hostname).map((r) => r.hostname).join(', ');
   }
 
   async function deploy(rec, { create } = {}) {
@@ -773,6 +828,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     if (o['plan-only']) { say('plan only: nothing applied.'); return 0; }
     if (!(await confirm('Apply this plan?'))) { say('not applied.'); return 1; }
     await apply(tf, rec, dir, p.file);
+    await ensureTunnelRouting(rec, { apply: true });
     await endpointDns(rec, dns, { write: true });
     say('waiting for platform services to become stable...');
     const cluster = `factory-${rec.environment || 'prod'}`;

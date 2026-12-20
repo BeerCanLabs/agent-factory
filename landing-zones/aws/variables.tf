@@ -390,13 +390,13 @@ variable "console_extra_hostnames" {
 }
 
 variable "ledger_recover_seq" {
-  description = "LG2: set only for the deploy that archives a failed ledger; must equal the failing seq the control plane reports."
+  description = "LG2: optional leftover from an earlier recovery. A failed ledger is archived on boot even when this does not match the failing seq."
   type        = string
   default     = ""
 }
 
 variable "ledger_recover_reason" {
-  description = "LG2: why the ledger is being archived (recorded with the new segment). Required with ledger_recover_seq."
+  description = "LG2: optional reason recorded with the new segment. Empty uses an automatic recovery reason."
   type        = string
   default     = ""
 }
