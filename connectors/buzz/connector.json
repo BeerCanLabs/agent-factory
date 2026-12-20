@@ -1,0 +1,20 @@
+{
+  "id": "buzz",
+  "name": "Buzz",
+  "description": "Talk to an agent on a Buzz relay. The Buzz head already ships in gatekeeper-ingress and stays sleeping until BUZZ_RELAY_URL is set; this package adds the Buzz egress system.",
+  "status": "ready",
+  "ingress": "buzz",
+  "systems": [
+    {
+      "id": "buzz",
+      "name": "Buzz Relay",
+      "kind": "buzz",
+      "upstream": "https://buzz.example.com"
+    }
+  ],
+  "setup": [
+    "Set BUZZ_RELAY_URL on gatekeeper-ingress to the adopter's relay. The placeholder upstream in this package is replaced when the admin edits the approved system.",
+    "Link Buzz pubkeys to factory principals.",
+    "Grant the agent the buzz route. Adding this package does not grant any agent that route."
+  ]
+}

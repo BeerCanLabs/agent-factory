@@ -115,7 +115,7 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_ECS_ASSIGN_PUBLIC_IP", value = "false" },
         # Private network: the control plane answers only the hosts this deployment names (plus internal names).
         { name = "FACTORY_ALLOWED_HOSTS", value = join(",", local.allowed_hosts) },
-        { name = "FACTORY_DEFAULT_POLICY", value = jsonencode({ routes = ["anthropic", "openai", "discord", "google-calendar", "google-oauth", "google-gmail", "google-drive"] }) },
+        { name = "FACTORY_DEFAULT_POLICY", value = jsonencode({ routes = [] }) },
         # §6.9 M3: the models gatekeeper-egress offers, so an admin sets an agent's models from what exists.
         { name = "FACTORY_MODEL_CATALOG", value = jsonencode({ for name, m in var.model_catalog : name => { for k, v in m : k => v if v != null } }) },
         { name = "FACTORY_DEFAULT_MODEL", value = var.default_model },

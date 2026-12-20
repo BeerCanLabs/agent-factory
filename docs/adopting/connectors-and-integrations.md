@@ -24,7 +24,7 @@ What exists is a **systems catalog** plus a **Keymaster** that stores secrets an
 2. The agent’s policy allows the matching egress route.
 3. The needed credential is present: either a static secret pasted into a write-only field, or an OAuth “Connect” consent for a person. See `packages/keymaster/src/credentials.ts` and the console Credentials view (`packages/console/src/views/CredentialsView.tsx`).
 
-The AWS landing zone seeds **nothing** by default: `systems_import` (`FACTORY_SYSTEMS_IMPORT`) defaults to empty, so a new install starts with an empty catalog. An operator can set it to import a starter set (for example **Google**, **Discord**, **GitHub**, **Notion**, **LinkedIn**, **Motion**) once. The built-in egress route catalog behind the feature flags is separate and never creates systems. Nothing is seeded for Microsoft 365, Slack as a system, SMS, Google Sheets, or any church-management or preschool product.
+The AWS landing zone seeds **nothing** by default: `systems_import` (`FACTORY_SYSTEMS_IMPORT`) defaults to empty, so a new install starts with an empty catalog. The GCP landing zone now defaults the same way. Optional connector packages live in `connectors/` (Gmail, Hotmail, Discord, Buzz). An admin adds one when the adopter chooses that service (`factory connector add <id>` or `POST /api/v1/connectors/:id/add`). Adding a package approves its systems. It does not grant any agent those routes and does not store credentials. Slack is not a finished connector: the ingress adapter is not started, and live Slack app registration was deferred.
 
 The control plane also carries a built-in **system template library** (Notion, Discord, GitHub and Motion), listed for an admin at `GET /api/v1/system-templates`. Each template names its hosts, exactly one credential and its agent base URL variable (`<SYSTEM>_BASE_URL`). An admin adds a system from a template with `POST /api/v1/systems/from-template` (`{"template": "notion", "value": "<the credential>"}`): the system is approved, its gatekeeper-egress route exists, and the one credential is written, write-only, under the reserved runtime secret prefix (`FACTORY_RUNTIME_SECRET_PREFIX`), where no agent is injected with it. The response and the ledger name the credential and never carry its value, and it cannot be read back. Without the prefix configured the call is refused. A template that names one credential per agent (Discord, GitHub) cannot take a single credential and is refused. An agent's `<SYSTEM>_BASE_URL` (for example `NOTION_BASE_URL`) is emitted only for systems in the catalog.
 
@@ -157,9 +157,9 @@ There is also a catalog (instructions only, not a seeded HTTP system) for **Slac
 
 - The *schema* allows an `oauth-user` system against `login.microsoftonline.com` (`packages/contract/src/system.test.ts` includes a Microsoft URL as a valid proposal).
 - Identity providers the factory can *sign humans into the dashboard with* include Microsoft Entra ID as its own kind and generic OIDC (`packages/control-plane/src/idp-config.ts`, `IDP_KINDS = google | meta | cloudflare | entra | oidc`), so Microsoft Entra can be configured as the operator login. That is sign-in to the factory, not Graph API access for agents.
-- There is **no** seeded Microsoft system, **no** Microsoft entry in `INSTRUCTION_CATALOG`, **no** app-setup provider, and **no** Microsoft Graph routes in the starter set.
+- A fresh install seeds **no** Microsoft system. The optional **Hotmail** connector package adds `microsoft` and `microsoft-graph`, reusing the Higgins Graph client. Setup is the same shape as Gmail: store the factory OAuth client, click Connect, grant the agent the route.
 
-**Status: not possible yet** as a productized integration. An engineer could propose systems and register an Entra app; that is **needs the factory team**, and it is not a documented, click-through path for a church administrator. Nonprofit grants help the *org* obtain Microsoft 365; they do not connect it to the factory by themselves.
+**Status: needs the factory team** to add the Hotmail package and register the Microsoft app. After that, a person can click Connect. Nonprofit grants help the *org* obtain Microsoft 365; they do not connect it to the factory by themselves.
 
 ### 4.5 Slack and Discord
 
@@ -167,7 +167,7 @@ There is also a catalog (instructions only, not a seeded HTTP system) for **Slac
 
 For a church preschool or a SIP chapter this is often a poor fit: staff, parents, and volunteers usually do not live in Discord, and a preschool should not put family conversations in a volunteer Discord server. **The feature works; the channel may not be acceptable.**
 
-**Slack — as a mailbox:** **not possible yet.** `SPEC.md` states that Slack RTM and true TCP socket transfer “remain deferred.” `docs/APPROVAL_ADAPTERS.md` lists Slack as “Not built.” Ingress source files are Discord and HTTP only (`packages/gatekeeper/src/ingress/`).
+**Slack — as a mailbox:** **not possible yet.** Slack ingress code exists (`packages/gatekeeper/src/ingress/slack.ts`), but `server.ts` does not start the Slack adapter, and live Slack app registration was deferred. Slack is not shipped as a connector package.
 
 **Slack — as an egress API** (post to a channel with a bot token): the catalog has unapproved instructions for creating a Slack app and pasting an `xoxb-` token (`packages/keymaster/src/catalog.ts`, id `slack`). There is **no** seeded `slack` system in `systems_import`. **Status: needs the factory team** to propose and approve a Slack HTTP system; then a non-technical admin could paste the token. That still does not make Slack a mailbox or an approval channel.
 

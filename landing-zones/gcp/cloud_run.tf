@@ -346,7 +346,7 @@ resource "google_cloud_run_v2_service" "control_plane" {
       }
       env {
         name  = "FACTORY_DEFAULT_POLICY"
-        value = jsonencode({ routes = ["anthropic", "openai", "discord", "google-calendar", "google-oauth", "google-gmail", "google-drive"] })
+        value = jsonencode({ routes = [] })
       }
 
       # --- Platform Secrets (seeded out-of-band in Secret Manager per K5) ---
