@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   configureTunnelRouting,
   rememberTunnelId,
+  takeCloudflareSecretsFromAnswers,
   tunnelAccountIdFromToken,
+  tunnelEditTokenMissingError,
   tunnelIngressConfig,
   tunnelOriginService,
+  verifyTunnelEditToken,
 } from '../src/cloudflare-edge.mjs';
 
 const tunnelId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -64,4 +68,80 @@ test('plan-only tunnel routing does not call the Cloudflare API', async () => {
   const out = await configureTunnelRouting(rec(), { apply: false, fetchImpl: async () => { called = true; } });
   assert.equal(out.planned, true);
   assert.equal(called, false);
+});
+
+test('a missing tunnel-edit token is refused before any Cloudflare write', async () => {
+  let called = false;
+  await assert.rejects(
+    verifyTunnelEditToken({ accountId, tunnelId, apiToken: '', fetchImpl: async () => { called = true; } }),
+    /CLOUDFLARE_API_TOKEN or FACTORY_DNS_TOKEN with Account.Cloudflare Tunnel Edit/,
+  );
+  assert.equal(called, false);
+  assert.match(tunnelEditTokenMissingError().message, /Account.Cloudflare Tunnel Edit/);
+});
+
+test('a DNS-edit-only token is refused because it cannot read or edit the tunnel', async () => {
+  const calls = [];
+  const fetchImpl = async (url, opts) => {
+    calls.push(opts.method);
+    return { ok: false, status: 403, json: async () => ({ success: false, errors: [{ message: 'Authentication error' }] }) };
+  };
+  await assert.rejects(
+    verifyTunnelEditToken({ accountId, tunnelId, apiToken: 'dns-edit-only-token', fetchImpl }),
+    /cannot edit this tunnel \(needs Account.Cloudflare Tunnel Edit\)/,
+  );
+  assert.deepEqual(calls, ['GET']);
+});
+
+test('a tunnel read-only token is refused because writing the configuration back fails', async () => {
+  const calls = [];
+  const fetchImpl = async (url, opts) => {
+    calls.push(opts.method);
+    if (opts.method === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ success: true, result: { config: { ingress: [{ service: 'http_status:404' }] } } }) };
+    }
+    return { ok: false, status: 403, json: async () => ({ success: false, errors: [{ message: 'Unauthorized to edit tunnel' }] }) };
+  };
+  await assert.rejects(
+    verifyTunnelEditToken({ accountId, tunnelId, apiToken: 'tunnel-read-token', fetchImpl }),
+    /cannot edit this tunnel/,
+  );
+  assert.deepEqual(calls, ['GET', 'PUT']);
+});
+
+test('a token with Tunnel Edit is accepted without printing the token', async () => {
+  const calls = [];
+  const apiToken = 'tunnel-edit-token-value';
+  const fetchImpl = async (url, opts) => {
+    calls.push({ method: opts.method, auth: opts.headers.authorization, body: opts.body });
+    if (opts.method === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ success: true, result: { config: { ingress: [{ service: 'http_status:404' }] } } }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ success: true, result: {} }) };
+  };
+  assert.equal(await verifyTunnelEditToken({ accountId, tunnelId, apiToken, fetchImpl }), true);
+  assert.deepEqual(calls.map((c) => c.method), ['GET', 'PUT']);
+  assert.equal(calls[0].auth, `Bearer ${apiToken}`);
+});
+
+test('answers may carry a tunnel API token, but the saved record never keeps the token value', () => {
+  const r = rec();
+  r.cloudflare_api_token = 'cf-api-token-not-a-real-secret';
+  const pending = takeCloudflareSecretsFromAnswers(r);
+  assert.equal(pending.apiToken, 'cf-api-token-not-a-real-secret');
+  assert.equal(r.cloudflare_api_token, undefined);
+  assert.equal(JSON.stringify(r).includes('cf-api-token-not-a-real-secret'), false);
+});
+
+test('install and upgrade require a verified tunnel-edit token before apply', () => {
+  const src = readFileSync(new URL('../src/index.mjs', import.meta.url), 'utf8');
+  const prepare = src.slice(src.indexOf('async function prepare'), src.indexOf('function tunnelEnabled'));
+  const tokenAt = prepare.indexOf('await ensureTunnelApiToken(rec, { apply: mirror })');
+  const planAt = prepare.indexOf('await plan(');
+  assert.ok(tokenAt > 0, 'prepare must collect and verify the tunnel-edit token');
+  assert.ok(planAt > tokenAt, 'tunnel-edit token must be verified before terraform plan');
+  const deploy = src.slice(src.indexOf('async function deploy'), src.indexOf('function mintFirstAdminToken'));
+  assert.ok(deploy.indexOf('await prepare(') < deploy.indexOf('await apply('), 'prepare (token check) runs before apply');
+  assert.match(src, /if \(!interactive\) \{\s*if \(lastVerifyError\) throw lastVerifyError;\s*throw tunnelEditTokenMissingError\(\);/);
+  assert.match(src, /plan-only writes nothing/);
 });
