@@ -159,7 +159,7 @@ function planOnlyEnv() {
 function cleanPlanOnlyOutput(text) {
   return String(text || '')
     .split('\n')
-    .filter((line) => !/InsecureRequestWarning|FutureWarning|warnings\.warn|terraform apply|To perform exactly these actions|Note: You didn't use the -out option/i.test(line))
+    .filter((line) => !/InsecureRequestWarning|FutureWarning|warnings\.warn|terraform apply|To perform exactly these actions|Note: You didn't use the -out option|Backend initialization required|please run "terraform init"|Initial configuration of the requested backend/i.test(line))
     .join('\n');
 }
 
@@ -188,7 +188,8 @@ export function preflight(cfg, { planOnly = false } = {}) {
   if (!process.env.GOOGLE_OAUTH_ACCESS_TOKEN && !ok('gcloud', ['auth', 'application-default', 'print-access-token'])) throw new Error('No ADC: run `gcloud auth application-default login` (or set GOOGLE_OAUTH_ACCESS_TOKEN on a headless host)');
   const p = cfg.gcp.project_id;
   if (!ok('gcloud', ['projects', 'describe', p])) {
-    if (planOnly || !cfg.gcp.create_project) throw new Error(`Project ${p} not found and gcp.create_project is false`);
+    if (planOnly) return;
+    if (!cfg.gcp.create_project) throw new Error(`Project ${p} not found and gcp.create_project is false`);
     run('gcloud', ['projects', 'create', p, `--name=${cfg.gcp.project_name ?? 'Agent Factory'}`]);
     run('gcloud', ['billing', 'projects', 'link', p, `--billing-account=${cfg.gcp.billing_account}`]);
   }
@@ -272,8 +273,10 @@ export function terraform(cfg, action, moduleDir, yes = false, { planOnly = fals
   const vars = join(work, 'gcp.auto.tfvars.json');
   writeFileSync(vars, JSON.stringify(toTfvars(cfg), null, 2), { mode: 0o600 });
   const tf = (args, o) => run('terraform', [`-chdir=${moduleDir}`, ...args], { ...o, planOnly });
-  if (planOnly) tf(['init', '-input=false', '-reconfigure', '-backend=false']);
-  else tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
+  if (planOnly) {
+    writeFileSync(join(moduleDir, 'backend_override.tf'), 'terraform {\n  backend "local" {}\n}\n');
+    tf(['init', '-input=false', '-reconfigure']);
+  } else tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
   const planFile = join(work, 'gcp.tfplan');
   const guardedPlan = () => {
     tf(['plan', '-input=false', `-var-file=${vars}`, `-out=${planFile}`]);

@@ -8,7 +8,7 @@ export function run(cmd, args, { env, cwd, input, allowFail } = {}) {
   return { code: r.status, out: r.stdout, err: r.stderr };
 }
 
-const PLAN_ONLY_NOISE = /InsecureRequestWarning|FutureWarning|warnings\.warn|terraform apply|To perform exactly these actions|Note: You didn't use the -out option/i;
+const PLAN_ONLY_NOISE = /InsecureRequestWarning|FutureWarning|warnings\.warn|terraform apply|To perform exactly these actions|Note: You didn't use the -out option|Backend initialization required|please run "terraform init"|Initial configuration of the requested backend/i;
 
 export function cleanPlanOnlyOutput(text) {
   return String(text || '').split('\n').filter((line) => !PLAN_ONLY_NOISE.test(line)).join('\n');

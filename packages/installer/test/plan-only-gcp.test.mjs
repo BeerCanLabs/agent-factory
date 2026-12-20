@@ -7,7 +7,7 @@ import { PassThrough } from 'node:stream';
 
 const home = mkdtempSync(join(tmpdir(), 'fi-plan-only-gcp-'));
 process.env.FACTORY_INSTALLER_HOME = join(home, 'config');
-const { fetchModule, bundledModuleDir, workDir } = await import('../src/terraform.mjs');
+const { fetchModule, bundledModuleDir, workDir, useLocalBackend } = await import('../src/terraform.mjs');
 const { run } = await import('../src/index.mjs');
 const sink = () => { const s = new PassThrough(); s.text = ''; s.on('data', (d) => (s.text += d)); return s; };
 
@@ -42,6 +42,18 @@ test('bundled GCP module is found next to the installer checkout', () => {
   assert.ok(dir);
   assert.equal(existsSync(join(dir, 'main.tf')), true);
   assert.equal(existsSync(join(bundledModuleDir('aws'), 'main.tf')), true);
+});
+
+test('local backend override lets terraform plan a module that declares a GCS backend', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tf-local-backend-'));
+  writeFileSync(join(dir, 'main.tf'), 'terraform {\n  backend "gcs" {}\n}\n');
+  useLocalBackend(dir);
+  const { spawnSync } = await import('node:child_process');
+  const init = spawnSync('terraform', ['init', '-input=false', '-reconfigure'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(init.status, 0, init.stderr || init.stdout);
+  const plan = spawnSync('terraform', ['plan', '-input=false'], { cwd: dir, encoding: 'utf8' });
+  assert.equal(plan.status, 0, plan.stderr || plan.stdout);
+  assert.doesNotMatch(`${plan.stdout}\n${plan.stderr}`, /Backend initialization required/);
 });
 
 test('fetchModule uses the bundled landing-zone module when release.module_url is omitted', async () => {
@@ -87,6 +99,9 @@ echo "gcloud $*" >> "${log}"
 case "$*" in
   *"auth list"*) echo dale@example.test; exit 0;;
   *"application-default print-access-token"*) echo tok; exit 0;;
+  *"config get-value project"*|*"config get project"*) echo bcl-factory-gcp-test-1211; exit 0;;
+  *"projects list"*) echo '[{"projectId":"bcl-factory-gcp-test-1211","name":"rehearsal"}]'; exit 0;;
+  *"projects describe planonly-gcp"*) exit 1;;
   *"projects describe"*) exit 0;;
   *"storage buckets create"*|*"services enable"*|*"secrets create"*) echo MUTATION "$*" >> "${log}"; exit 0;;
 esac
@@ -131,11 +146,77 @@ test('plan-only GCP does not create a remote state bucket or enable APIs', async
     assert.doesNotMatch(calls, /storage buckets create/);
     assert.doesNotMatch(calls, /services enable/);
     assert.doesNotMatch(calls, /secrets create/);
-    assert.match(calls, /terraform .*init .* -backend=false/);
+    assert.match(calls, /terraform .*init /);
     assert.doesNotMatch(calls, /backend-config=bucket=/);
+    assert.equal(existsSync(join(workDir(id), 'module', 'backend_override.tf')), true);
     assert.doesNotMatch(out.text, /terraform apply/);
     assert.doesNotMatch(out.text, /InsecureRequestWarning/);
     assert.match(out.text, /plan only: nothing applied/);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
+
+test('plan-only skip-project path finishes a local plan without the placeholder project', async () => {
+  const { bin, log } = fakePlanTools();
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  try {
+    const stdin = new PassThrough();
+    stdin.isTTY = true;
+    const answers = [
+      'plan-skip-project', 'gcp', 'starter',
+      '', '',
+      '__skip__',
+      'us-central1',
+      'example.org',
+      '',
+      'yes',
+      'admin@example.org',
+      'continue',
+    ];
+    const out = sink();
+    out.on('data', (d) => { if (/: $/.test(String(d)) && answers.length) stdin.write(`${answers.shift()}\n`); });
+    const code = await run(['install', '--plan-only', '--skip-first-admin'], {
+      stdout: out,
+      stdin,
+      resolveNs: async () => ['ns1.example.net'],
+    });
+    const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    assert.equal(code, 0, out.text + calls);
+    assert.doesNotMatch(out.text, /planonly-gcp not found/);
+    assert.doesNotMatch(out.text, /Backend initialization required/);
+    assert.doesNotMatch(out.text, /terraform .*plan .*failed/);
+    assert.match(out.text, /plan only: nothing applied/);
+    const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'plan-skip-project.json'), 'utf8'));
+    assert.equal(rec.gcp.project_id, 'bcl-factory-gcp-test-1211');
+    assert.equal(existsSync(join(workDir('plan-skip-project'), 'module', 'backend_override.tf')), true);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+});
+
+test('plan-only real-project path finishes a local plan', async () => {
+  const { bin, log } = fakePlanTools();
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  try {
+    const id = 'plan-real-project';
+    const f = join(home, `${id}.json`);
+    writeFileSync(f, JSON.stringify({ ...gcpAnswers(id), gcp: { project_id: 'bcl-factory-gcp-test-1211', region: 'us-central1' } }));
+    const out = sink();
+    const code = await run(['install', '--answers', f, '--yes', '--plan-only', '--skip-first-admin'], {
+      stdout: out,
+      stdin: { isTTY: false },
+    });
+    const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+    assert.equal(code, 0, out.text + calls);
+    assert.doesNotMatch(calls, /backend-config=bucket=/);
+    assert.doesNotMatch(calls, /storage buckets create/);
+    assert.doesNotMatch(out.text, /Backend initialization required/);
+    assert.doesNotMatch(out.text, /terraform apply/);
+    assert.match(out.text, /plan only: nothing applied/);
+    assert.equal(existsSync(join(workDir(id), 'module', 'backend_override.tf')), true);
   } finally {
     process.env.PATH = savedPath;
   }

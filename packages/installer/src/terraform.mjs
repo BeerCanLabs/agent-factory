@@ -125,9 +125,15 @@ export function writeTfvars(dir, tfvars) {
   return p;
 }
 
+/** Force local state for a dry run. `-backend=false` leaves a declared GCS/S3 backend uninitialized, so plan then fails. */
+export function useLocalBackend(moduleDir) {
+  writeFileSync(join(moduleDir, 'backend_override.tf'), 'terraform {\n  backend "local" {}\n}\n');
+}
+
 export async function init(tf, rec, dir, { localState = false } = {}) {
+  if (localState) useLocalBackend(dir);
   const args = localState
-    ? ['init', '-input=false', '-reconfigure', '-backend=false']
+    ? ['init', '-input=false', '-reconfigure']
     : ['init', '-input=false', '-reconfigure',
       `-backend-config=bucket=${stateBucket(rec)}`, `-backend-config=key=${rec.aws.state_key || 'agent-factory/landing-zone.tfstate'}`,
       `-backend-config=region=${rec.aws.region}`, '-backend-config=use_lockfile=true', '-backend-config=encrypt=true'];

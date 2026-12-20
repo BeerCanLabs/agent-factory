@@ -180,14 +180,19 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       { value: '__none__', label: "I don't have one yet (create in Google Cloud Console: https://console.cloud.google.com/projectcreate)" },
     ];
     if (planOnly) options.push({ value: '__skip__', label: 'Skip for now (plan-only preview)' });
+    const listed = (active && projects.some((p) => p.projectId === active) ? active : projects[0]?.projectId);
     const def = planOnly
-      ? '__skip__'
-      : ((active && projects.some((p) => p.projectId === active) ? active : projects[0]?.projectId) || '__manual__');
+      ? (listed || '__skip__')
+      : (listed || '__manual__');
     for (;;) {
       const picked = await prompt.select('GCP project', options, def, {
         hint: connected.account ? `Signed in as ${connected.account}.` : 'gcloud is not signed in yet. You can still type a project ID.',
       });
       if (picked === '__skip__' || (planOnly && picked === '__none__')) {
+        if (listed) {
+          say(`GCP project: plan-only preview using ${listed}. Nothing will be created.`);
+          return listed;
+        }
         say(`GCP project: using plan-only placeholder ${PLAN_ONLY_GCP_PROJECT}.`);
         return PLAN_ONLY_GCP_PROJECT;
       }
@@ -624,10 +629,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       await gcpTerraform(rec, dir, { action: 'plan', planOnly });
     } catch (e) {
       if (!planOnly) throw e;
-      const detail = /must be pinned by digest|deployment record invalid/i.test(e.message)
-        ? 'The dry run could not build a complete plan from this fresh install.'
-        : e.message;
-      say(`Plan-only could not finish a Terraform plan. ${detail} Nothing was applied.`);
+      say('Plan-only could not finish a Terraform plan. Nothing was applied.');
       return 1;
     }
     if (planOnly) { say('plan only: nothing applied.'); return 0; }
