@@ -101,6 +101,19 @@ test('install --answers for GCP saves the record 0600 with renamed endpoints bef
   } finally { process.env.PATH = savedPath; }
 });
 
+test('a fresh GCP plan-only record with no release images gets past provider validation', async () => {
+  const fresh = rec();
+  delete fresh.images;
+  const p = await loadProvider(moduleDir);
+  assert.ok(p.validate(toProviderConfig(fresh)).some((e) => /release\.images\.control_plane must be pinned by digest/.test(e)));
+  const cfg = toProviderConfig(fresh, { planOnly: true });
+  assert.deepEqual(p.validate(cfg), []);
+  assert.match(cfg.release.images.control_plane, /@sha256:[0-9a-f]{64}$/);
+  assert.match(cfg.release.images.gatekeeper_ingress, /@sha256:[0-9a-f]{64}$/);
+  assert.match(cfg.release.images.gatekeeper_egress, /@sha256:[0-9a-f]{64}$/);
+  assert.equal(fresh.images, undefined);
+});
+
 test('toProviderConfig reads only the current image keys (control_plane_image, …)', () => {
   const cfg = toProviderConfig(rec());
   assert.equal(cfg.release.images.control_plane, digest('cp'));
@@ -133,7 +146,10 @@ test('factory plan on a GCP record does not leave plan-only set for a later comm
     const { run } = await import('../src/index.mjs');
     mkdirSync(join(home, 'config', 'deployments'), { recursive: true });
     writeFileSync(join(home, 'config', 'deployments', 'acme-gcp.json'), JSON.stringify(rec()));
-    await assert.rejects(run(['plan', '--deployment', 'acme-gcp', '--yes'], { stdout: sink(), stdin: { isTTY: false } }), /gcloud: not installed/);
+    const planOut = sink();
+    assert.equal(await run(['plan', '--deployment', 'acme-gcp', '--yes'], { stdout: planOut, stdin: { isTTY: false } }), 1);
+    assert.match(planOut.text, /Google sign-in is missing/);
+    assert.doesNotMatch(planOut.text, /release\.module_url is not set/);
     // A subsequent install in this process must still be willing to apply (it will fail at gcloud, not "plan only").
     const out = sink();
     await assert.rejects(run(['install', '--deployment', 'acme-gcp', '--yes'], { stdout: out, stdin: { isTTY: false } }), /gcloud: not installed/);

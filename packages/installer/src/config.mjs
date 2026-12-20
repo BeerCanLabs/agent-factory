@@ -146,6 +146,18 @@ export function certificateNames(rec) {
 /** Stand-in certificate ARN for a plan-only run before the certificate exists (gap 1). Never applied. */
 export const planOnlyCertificateArn = (rec) => `arn:aws:acm:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:certificate/plan-only-not-requested-yet`;
 
+const PLAN_ONLY_IMAGE_DIGEST = `sha256:${'0'.repeat(64)}`;
+const PLAN_ONLY_AWS_IMAGES = ['control_plane_image', 'gatekeeper_ingress_image', 'gatekeeper_egress_image', 'console_image'];
+
+/** Stand-in digest-pinned image for a plan-only Terraform plan. Never written to the deployment record. */
+export function planOnlyAwsImage(rec, key) {
+  const repo = MIRRORED[key] || key.replace(/_image$/, '').replace(/_/g, '-');
+  const host = rec.aws?.account_id
+    ? `${rec.aws.account_id}.dkr.ecr.${rec.aws.region || 'us-east-1'}.amazonaws.com`
+    : 'plan-only.invalid';
+  return `${host}/${repo}@${PLAN_ONLY_IMAGE_DIGEST}`;
+}
+
 export const SERVICE_KEY_NAMES = ['GATEKEEPER_INGRESS', 'GATEKEEPER_EGRESS'];
 export const serviceKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/FACTORY_KEY_${k}`;
 
@@ -213,6 +225,9 @@ export function toTfvars(rec, { planOnly = false } = {}) {
   // Platform images: the task definitions get the adopter's private ECR copy (same digest or tag), never the release's
   // public URI, because the factory's tasks have no route to the internet (src/mirror.mjs copies them before the apply).
   for (const k of Object.keys(MIRRORED)) set(k, rec.aws?.account_id ? privateImageRef(rec, k) : img[k]);
+  if (planOnly) {
+    for (const k of PLAN_ONLY_AWS_IMAGES) if (!v[k]) v[k] = planOnlyAwsImage(rec, k);
+  }
   for (const k of ['garrison_image', 'shared_runtime_commit', 'shared_runtime_repo']) set(k, img[k]);
   if (img.agents && typeof img.agents === 'object') v.agents = img.agents;
   for (const [name, arn] of Object.entries(rec.secrets || {})) {

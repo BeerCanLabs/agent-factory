@@ -152,28 +152,48 @@ export function statefulDestroys(planJson) {
 }
 
 // ---- standalone runner -----------------------------------------------------------------------
+function planOnlyEnv() {
+  return { ...process.env, PYTHONWARNINGS: 'ignore', GRPC_VERBOSITY: 'ERROR' };
+}
+
+function cleanPlanOnlyOutput(text) {
+  return String(text || '')
+    .split('\n')
+    .filter((line) => !/InsecureRequestWarning|FutureWarning|warnings\.warn|terraform apply|To perform exactly these actions|Note: You didn't use the -out option|Backend initialization required|please run "terraform init"|Initial configuration of the requested backend/i.test(line))
+    .join('\n');
+}
+
 function run(cmd, args, opts = {}) {
   // `input` needs a piped stdin: with an inherited stdin spawnSync silently drops it (an empty secret payload).
   const stdin = opts.input !== undefined ? 'pipe' : opts.capture ? 'ignore' : 'inherit';
-  const r = spawnSync(cmd, args, { stdio: opts.capture ? [stdin, 'pipe', 'pipe'] : [stdin, 'inherit', 'inherit'], encoding: 'utf8', input: opts.input, cwd: opts.cwd });
+  const env = opts.planOnly ? planOnlyEnv() : process.env;
+  const capture = Boolean(opts.capture || opts.planOnly);
+  const r = spawnSync(cmd, args, { stdio: capture ? [stdin, 'pipe', 'pipe'] : [stdin, 'inherit', 'inherit'], encoding: 'utf8', input: opts.input, cwd: opts.cwd, env });
+  if (opts.planOnly && !opts.capture) {
+    const out = cleanPlanOnlyOutput(`${r.stdout || ''}${r.stderr || ''}`);
+    if (out) process.stdout.write(out.endsWith('\n') ? out : `${out}\n`);
+  }
   if (r.status !== 0 && !opts.allowFail) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} … failed (exit ${r.status})`);
   return r;
 }
 const ok = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
 
-export function preflight(cfg) {
-  for (const bin of ['gcloud', 'terraform', 'crane']) if (!ok('which', [bin])) throw new Error(`${bin} not found on PATH (brew install --cask google-cloud-sdk; brew install terraform crane)`);
-  const acct = run('gcloud', ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'], { capture: true }).stdout.trim();
+export function preflight(cfg, { planOnly = false } = {}) {
+  const bins = planOnly ? ['gcloud', 'terraform'] : ['gcloud', 'terraform', 'crane'];
+  for (const bin of bins) if (!ok('which', [bin])) throw new Error(`${bin} not found on PATH (brew install --cask google-cloud-sdk; brew install terraform crane)`);
+  const acct = run('gcloud', ['auth', 'list', '--filter=status:ACTIVE', '--format=value(account)'], { capture: true, planOnly }).stdout.trim();
   if (!acct) throw new Error('No active gcloud account: run `gcloud auth login` and `gcloud auth application-default login`');
   // GOOGLE_OAUTH_ACCESS_TOKEN (a short-lived user or workload token) stands in for ADC on headless hosts; Terraform's
   // Google provider reads the same variable. It is never logged or written to disk.
   if (!process.env.GOOGLE_OAUTH_ACCESS_TOKEN && !ok('gcloud', ['auth', 'application-default', 'print-access-token'])) throw new Error('No ADC: run `gcloud auth application-default login` (or set GOOGLE_OAUTH_ACCESS_TOKEN on a headless host)');
   const p = cfg.gcp.project_id;
   if (!ok('gcloud', ['projects', 'describe', p])) {
+    if (planOnly) return;
     if (!cfg.gcp.create_project) throw new Error(`Project ${p} not found and gcp.create_project is false`);
     run('gcloud', ['projects', 'create', p, `--name=${cfg.gcp.project_name ?? 'Agent Factory'}`]);
     run('gcloud', ['billing', 'projects', 'link', p, `--billing-account=${cfg.gcp.billing_account}`]);
   }
+  if (planOnly) return;
   run('gcloud', ['services', 'enable', ...REQUIRED_APIS, `--project=${p}`]);
   const b = stateBucket(cfg);
   if (!ok('gcloud', ['storage', 'buckets', 'describe', `gs://${b}`, `--project=${p}`])) {
@@ -246,14 +266,17 @@ export function platformRegistryExists(cfg) {
   return ok('gcloud', ['artifacts', 'repositories', 'describe', `factory-${env}-platform`, `--location=${cfg.gcp.region ?? 'us-central1'}`, `--project=${cfg.gcp.project_id}`]);
 }
 
-export function terraform(cfg, action, moduleDir, yes = false) {
+export function terraform(cfg, action, moduleDir, yes = false, { planOnly = false } = {}) {
   const id = deploymentId(cfg);
   const work = join(homedir(), '.config', 'beercanlabs-factory', 'work', id);
   mkdirSync(work, { recursive: true, mode: 0o700 });
   const vars = join(work, 'gcp.auto.tfvars.json');
   writeFileSync(vars, JSON.stringify(toTfvars(cfg), null, 2), { mode: 0o600 });
-  const tf = (args, o) => run('terraform', [`-chdir=${moduleDir}`, ...args], o);
-  tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
+  const tf = (args, o) => run('terraform', [`-chdir=${moduleDir}`, ...args], { ...o, planOnly });
+  if (planOnly) {
+    writeFileSync(join(moduleDir, 'backend_override.tf'), 'terraform {\n  backend "local" {}\n}\n');
+    tf(['init', '-input=false', '-reconfigure']);
+  } else tf(['init', '-input=false', '-reconfigure', `-backend-config=bucket=${stateBucket(cfg)}`, `-backend-config=prefix=factory/${id}`]);
   const planFile = join(work, 'gcp.tfplan');
   const guardedPlan = () => {
     tf(['plan', '-input=false', `-var-file=${vars}`, `-out=${planFile}`]);

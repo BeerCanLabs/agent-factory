@@ -54,7 +54,7 @@ test('gap 1: a non-interactive plan-only run with no certificate ARN goes on (th
   const f = join(home, 'nocert.json');
   writeFileSync(f, JSON.stringify({ ...base, deployment_id: 'nocert-prod', identity: { admin_emails: ['admin@acme.test'], idps: [{ id: 'google', clientId: 'c' }] } }));
   // No aws on PATH: getting as far as "connect" proves collect() no longer demands the ARN.
-  await assert.rejects(run(['install', '--answers', f, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), /aws: not installed/);
+  assert.equal(await run(['install', '--answers', f, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), 1);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'nocert-prod.json'), 'utf8'));
   assert.equal(rec.identity.certificate_arn, undefined);
 });

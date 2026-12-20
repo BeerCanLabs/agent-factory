@@ -37,7 +37,7 @@ test('answers-file plan with renamed hostnames: the record keeps them and the Te
   const f = join(home, 'a.json');
   writeFileSync(f, JSON.stringify(answers()));
   const out = sink();
-  await assert.rejects(run(['install', '--answers', f, '--yes', '--plan-only'], { stdout: out, stdin: { isTTY: false } }), /aws: not installed/);
+  assert.equal(await run(['install', '--answers', f, '--yes', '--plan-only'], { stdout: out, stdin: { isTTY: false } }), 1);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'corp-int.json'), 'utf8'));
   assert.deepEqual([rec.network.auth_hostname, rec.network.api_hostname, rec.network.console_hostname], [RENAMED.auth, RENAMED.api, RENAMED.console]);
   assert.deepEqual(validate(rec), []);
@@ -61,7 +61,7 @@ test('answers-file plan with renamed hostnames: the record keeps them and the Te
 test('a hostname in another zone the DNS provider controls is accepted; one in no zone is refused', async () => {
   const ok = join(home, 'ok.json');
   writeFileSync(ok, JSON.stringify({ ...answers(), deployment_id: 'corp-zone', dns: { provider: 'manual', zones: ['int.example.net'] }, network: { ...answers().network, api_hostname: 'mcp.int.example.net' } }));
-  await assert.rejects(run(['install', '--answers', ok, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), /aws: not installed/);
+  assert.equal(await run(['install', '--answers', ok, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), 1);
   const bad = join(home, 'bad.json');
   writeFileSync(bad, JSON.stringify({ ...answers(), deployment_id: 'corp-bad', network: { ...answers().network, api_hostname: 'mcp.elsewhere.test' } }));
   await assert.rejects(run(['install', '--answers', bad, '--yes', '--plan-only'], { stdout: sink(), stdin: { isTTY: false } }), new RegExp(`outside ${BASE.replace(/\./g, '\\.')}`));
