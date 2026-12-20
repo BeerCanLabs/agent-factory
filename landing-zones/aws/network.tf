@@ -522,6 +522,8 @@ locals {
   # sources are the island CIDR, not a group reference. Under island placement (and default mode) the agents share the
   # services' VPC, so cp_from_ag and gw_from_ag reference the agents security group, except gw_from_ag and cp_from_gw under
   # option B (operator_nat), which are removed here and replaced by the CIDR rules below (the gatekeeper-egress is in the operator VPC). Load balancer ingress is in alb.tf (§6.12 A1).
+  # AWS stores one rule per destination SG, protocol, ports and source. When the public ALB is omitted, the Cloudflare
+  # tunnel sidecar and gatekeeper-ingress wake/handoff share that 8088 path, so they are one rule (cp_from_dm).
   ingress = merge({
     garrison_from_cp  = [aws_security_group.control_plane.id, 3000, aws_security_group.control_plane.id, "Garrison from console"]
     }, local.alb_enabled ? {
@@ -530,12 +532,11 @@ locals {
     garrison_from_alb = [aws_security_group.control_plane.id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
     console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
     } : {
-    cp_from_tunnel      = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "API via Cloudflare tunnel sidecar"]
     console_from_tunnel = [aws_security_group.control_plane.id, 3000, aws_security_group.gatekeeper_ingress.id, "console via Cloudflare tunnel sidecar"]
     }, {
     cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
     cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
-    cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "gatekeeper-ingress wake/handoff"]
+    cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, local.alb_enabled ? "gatekeeper-ingress wake/handoff" : "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff"]
     dm_from_cp        = [aws_security_group.gatekeeper_ingress.id, 8090, aws_security_group.control_plane.id, "presence"]
     efs_from_cp       = [aws_security_group.efs.id, 2049, aws_security_group.control_plane.id, "ledger volume"]
     ep_from_vpc       = [aws_security_group.endpoints.id, 443, "agents_vpc", "AWS APIs via endpoints"]
@@ -556,6 +557,13 @@ resource "aws_vpc_security_group_ingress_rule" "rules" {
   # The CIDR sources are the agents tier (the endpoints SG and, under placement existing only, cp_from_ag and gw_from_ag; island placement uses the agents SG reference, except gw_from_ag under option B, which has CIDR rules in gatekeeper_egress_cidr).
   cidr_ipv4   = each.value[2] == "agents_vpc" ? local.agents_vpc_cidr : null
   description = each.value[3]
+
+  lifecycle {
+    precondition {
+      condition     = length(local.ingress) == length(distinct([for v in values(local.ingress) : "${v[0]}:${v[1]}:${v[2]}"]))
+      error_message = "local.ingress defines the same destination security group, port, and source more than once. AWS rejects the second rule as a duplicate."
+    }
+  }
 }
 
 # Option B (operator_nat): gatekeeper-egress is in the operator VPC, and its 8081 ingress deliberately uses CIDR rules
