@@ -143,6 +143,22 @@ export function certificateNames(rec) {
   return [n.auth_hostname, n.api_hostname, installerConsoleHost(rec)].filter(Boolean);
 }
 
+/** DNS names ACM has published on a certificate. Empty while DescribeCertificate is still catching up. */
+export function certificateDnsNames(cert) {
+  const names = [];
+  if (Array.isArray(cert?.SubjectAlternativeNames)) {
+    for (const s of cert.SubjectAlternativeNames) if (typeof s === 'string' && s) names.push(s);
+  }
+  if (!names.length && typeof cert?.DomainName === 'string' && cert.DomainName) names.push(cert.DomainName);
+  return names;
+}
+
+/** True when the certificate covers `host`, including a `*.example.com` SAN. Missing names never throw. */
+export function certificateCoversHost(cert, host) {
+  if (typeof host !== 'string' || !host) return false;
+  return certificateDnsNames(cert).some((s) => s === host || (s.startsWith('*.') && host.split('.').slice(1).join('.') === s.slice(2)));
+}
+
 /** Stand-in certificate ARN for a plan-only run before the certificate exists (gap 1). Never applied. */
 export const planOnlyCertificateArn = (rec) => `arn:aws:acm:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:certificate/plan-only-not-requested-yet`;
 

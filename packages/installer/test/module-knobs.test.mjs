@@ -28,6 +28,9 @@ test('Standard AWS installer knobs are declared by the landing-zone module', () 
   assert.equal(written.enable_public_alb, false);
   assert.equal(written.enable_cloudflare_tunnel, true);
   assert.equal(written.enable_waf, false);
+  assert.equal(written.control_plane_outbound_via_gatekeeper, true);
+  assert.ok(Array.isArray(written.control_plane_tunnel_hosts) && written.control_plane_tunnel_hosts.length > 0);
+  assert.equal(written.vpc_endpoints_mode, 'off');
 });
 
 test('island_vpc_cidr validation does not call endswith on a null default', () => {
