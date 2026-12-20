@@ -372,6 +372,17 @@ run "standard_cloudflare_waf_keeps_optional_aws_waf_off" {
     condition     = var.enable_cloudflare_tunnel && length(aws_wafv2_web_acl.alb) == 0
     error_message = "Standard may enable Cloudflare Free tunnel WAF with AWS WAF off"
   }
+  assert {
+    condition = alltrue([
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_dm"),
+      contains(keys(aws_vpc_security_group_ingress_rule.rules), "console_from_tunnel"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_tunnel"),
+      !contains(keys(aws_vpc_security_group_ingress_rule.rules), "cp_from_alb"),
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].from_port == 8088,
+      aws_vpc_security_group_ingress_rule.rules["cp_from_dm"].description == "API via Cloudflare tunnel sidecar; gatekeeper-ingress wake/handoff",
+    ])
+    error_message = "Standard Cloudflare omits the ALB, so control plane 8088 from gatekeeper-ingress is one rule"
+  }
 }
 
 run "enterprise_cloudflare_waf_with_aws_waf" {
