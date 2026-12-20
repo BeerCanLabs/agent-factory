@@ -52,11 +52,11 @@ test('interactive GCP plan-only with Cloudflare does not require dns.managed_zon
     'continue',
   ];
   const { stdin, out } = drive(answers);
-  await assert.rejects(
-    run(['install', '--plan-only', '--skip-first-admin'], { stdout: out, stdin, resolveNs: gcpNs }),
-    /gcloud: not installed/,
-  );
+  const code = await run(['install', '--plan-only', '--skip-first-admin'], { stdout: out, stdin, resolveNs: gcpNs });
+  assert.equal(code, 1);
   assert.doesNotMatch(out.text, /dns\.managed_zone/);
+  assert.doesNotMatch(out.text, /release\.module_url is not set/);
+  assert.match(out.text, /Google sign-in is missing/);
   assert.match(out.text, /one\.dash\.cloudflare\.com/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'gcp-plan.json'), 'utf8'));
   assert.equal(rec.cloud, 'gcp');

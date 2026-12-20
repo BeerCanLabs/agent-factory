@@ -133,7 +133,10 @@ test('factory plan on a GCP record does not leave plan-only set for a later comm
     const { run } = await import('../src/index.mjs');
     mkdirSync(join(home, 'config', 'deployments'), { recursive: true });
     writeFileSync(join(home, 'config', 'deployments', 'acme-gcp.json'), JSON.stringify(rec()));
-    await assert.rejects(run(['plan', '--deployment', 'acme-gcp', '--yes'], { stdout: sink(), stdin: { isTTY: false } }), /gcloud: not installed/);
+    const planOut = sink();
+    assert.equal(await run(['plan', '--deployment', 'acme-gcp', '--yes'], { stdout: planOut, stdin: { isTTY: false } }), 1);
+    assert.match(planOut.text, /Google sign-in is missing/);
+    assert.doesNotMatch(planOut.text, /release\.module_url is not set/);
     // A subsequent install in this process must still be willing to apply (it will fail at gcloud, not "plan only").
     const out = sink();
     await assert.rejects(run(['install', '--deployment', 'acme-gcp', '--yes'], { stdout: out, stdin: { isTTY: false } }), /gcloud: not installed/);

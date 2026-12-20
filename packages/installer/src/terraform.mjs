@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync, readdirSync, chmodSync, cpSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { HOME } from './config.mjs';
 import { run, stream } from './exec.mjs';
@@ -55,17 +56,44 @@ export async function ensureTerraform({ say = console.log } = {}) {
 
 export const workDir = (id) => join(HOME, 'work', id);
 
+const MODULE_COPY_FILTER = (p) => !p.includes(`${'/'}.terraform`) && !p.endsWith('.tfstate');
+
+/** Landing-zone module that ships next to this installer checkout, if present. */
+export function bundledModuleDir(cloud = 'aws') {
+  const rel = cloud === 'gcp' ? join('landing-zones', 'gcp') : join('landing-zones', 'aws');
+  const here = dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    join(here, '..', '..', '..', rel),
+    join(process.cwd(), rel),
+  ];
+  for (const dir of candidates) {
+    if (existsSync(join(dir, 'main.tf'))) return dir;
+  }
+  return undefined;
+}
+
+function copyModule(src, dest) {
+  cpSync(src, dest, { recursive: true, filter: MODULE_COPY_FILTER });
+}
+
 /** Fetch the published module (tarball URL, sha256-checked) or copy a local module dir, into a fresh work dir. */
 export async function fetchModule(rec, { moduleDir } = {}) {
   const dir = join(workDir(rec.deployment_id), 'module');
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   if (moduleDir) {
-    cpSync(moduleDir, dir, { recursive: true, filter: (p) => !p.includes(`${'/'}.terraform`) && !p.endsWith('.tfstate') });
+    copyModule(moduleDir, dir);
     return dir;
   }
   const r = rec.release || {};
-  if (!r.module_url) throw new Error('release.module_url is not set (or pass --module-dir)');
+  if (!r.module_url) {
+    const bundled = bundledModuleDir(rec.cloud);
+    if (bundled) {
+      copyModule(bundled, dir);
+      return dir;
+    }
+    throw new Error('No release module is available. Pass --module-dir, or run this command from a factory checkout that includes the landing-zone module.');
+  }
   if (!/^https:\/\//.test(r.module_url)) throw new Error('release.module_url must be https');
   const res = await fetch(r.module_url);
   if (!res.ok) throw new Error(`module download failed: ${res.status}`);
