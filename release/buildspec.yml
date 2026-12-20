@@ -36,7 +36,7 @@ phases:
       - COMMIT="${CODEBUILD_RESOLVED_SOURCE_VERSION:-$(git rev-parse HEAD)}"
       - mkdir -p out
       - ./release/build-images.sh "$RELEASE_VERSION" "$REGISTRY" out/images.json
-      - git archive --format=tar.gz --prefix="agent-factory-$RELEASE_VERSION/" -o "out/landing-zone-aws-$RELEASE_VERSION.tar.gz" "$COMMIT" landing-zones/aws
+      - node scripts/release/pack-landing-zone.mjs "$RELEASE_VERSION" "$COMMIT" "out/landing-zone-aws-$RELEASE_VERSION.tar.gz"
       - BASE="https://github.com/$REPO/releases/download/v$RELEASE_VERSION"
       - node scripts/release/manifest.mjs "$RELEASE_VERSION" "$BASE/landing-zone-aws-$RELEASE_VERSION.tar.gz" "out/landing-zone-aws-$RELEASE_VERSION.tar.gz" out/images.json out/release-manifest.json
       - node scripts/release/build-cli.mjs "$RELEASE_VERSION" out > out/packages.json
