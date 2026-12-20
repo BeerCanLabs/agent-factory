@@ -1,0 +1,43 @@
+# Example Starter + Cloudflare Free edge values for landing-zones/aws.
+# Copy and fill account, certificate, hostnames and image URIs at apply time.
+# Do not put the Cloudflare Tunnel token here: the installer stores the
+# adopter-supplied token in AWS Secrets Manager and passes only the secret ARN.
+#
+# Merge 1 / Demo 6 fills the live rehearsal account, region and domain.
+# This file stays on example values so a no-tier install is unchanged.
+
+account_id      = "123456789012"
+aws_region      = "us-east-1"
+environment     = "rehearsal"
+ingress_mode    = "open"
+certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+auth_hostname   = "auth.example.com"
+api_hostname    = "api.example.com"
+ui_hostname     = "app.example.com"
+factory_public_base_url = "https://app.example.com"
+
+# Starter shape
+az_count                   = 1
+control_plane_cpu          = 512
+control_plane_memory       = 1024
+egress_mode                = "dual_homed"
+vpc_endpoints_mode         = "off"
+enable_waf                 = false
+enable_container_insights  = false
+enable_flow_logs           = false
+
+# Cloudflare Free edge: tunnel on, public ALB off
+enable_cloudflare_tunnel           = true
+enable_public_alb                  = false
+cloudflare_tunnel_token_secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:factory/rehearsal/CLOUDFLARE_TUNNEL_TOKEN-AbCdEf"
+
+# Endpoints off: control plane reaches third-party HTTPS through gatekeeper-egress
+control_plane_outbound_via_gatekeeper = true
+control_plane_tunnel_hosts = [
+  "ecr.api.us-east-1.amazonaws.com",
+  "ecr.dkr.us-east-1.amazonaws.com",
+  "secretsmanager.us-east-1.amazonaws.com",
+  "logs.us-east-1.amazonaws.com",
+  "sts.us-east-1.amazonaws.com",
+  "bedrock-runtime.us-east-1.amazonaws.com",
+]

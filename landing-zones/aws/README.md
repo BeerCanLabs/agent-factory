@@ -6,7 +6,7 @@ This landing zone provisions the reference Agent Factory architecture on AWS ECS
 
 | Tier | Subnets | Route out | Runs |
 |---|---|---|---|
-| Edge | public, one per AZ (`az_count`: 2 or 3, default 2) | IGW | ALB (HTTPS only, :80 redirects), and the egress point (the `dual_homed` host's second interface, or one NAT gateway per AZ in `nat` mode) |
+| Edge | public, one per AZ (`az_count`: 1, 2 or 3, default 2) | IGW | ALB (HTTPS only, :80 redirects) unless `enable_public_alb` is false, and the egress point (the `dual_homed` host's second interface, or one NAT gateway per AZ in `nat` mode) |
 | Service | private, one per AZ | the egress point: `dual_homed` default route via the gatekeeper-egress host, `nat` one default route per AZ to its own NAT gateway, `none` no route | control plane (1 task, the single ledger writer), gatekeeper-egress, gatekeeper-ingress, console (`console_count`) |
 | Agents | private, one per AZ | **none** — no NAT, no IGW | one Fargate task per run, started by the control plane |
 
@@ -41,7 +41,7 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 
 ## Resilience and availability
 
-`az_count` (2 or 3, default 2) places the edge, service and agents subnets, the ALB, the EFS mount targets and the interface endpoints across the first N availability zones the region reports. `egress_mode` (default `dual_homed`) decides how many egress points there are. The table says which tiers keep working when one AZ is lost. "Redundant" means a surviving AZ keeps that tier serving without an operator step. The numbers are the defaults unless a row says otherwise.
+`az_count` (1, 2 or 3, default 2) places the edge, service and agents subnets, the ALB, the EFS mount targets and the interface endpoints across the first N availability zones the region reports. `az_count = 1` is for a new Starter install. Lowering `az_count` on an existing install is unsupported. `egress_mode` (default `dual_homed`) decides how many egress points there are. The table says which tiers keep working when one AZ is lost. "Redundant" means a surviving AZ keeps that tier serving without an operator step. The numbers are the defaults unless a row says otherwise.
 
 | Tier | Component | Placement | Redundant? | If one AZ is lost |
 |---|---|---|---|---|
@@ -125,7 +125,33 @@ It also changes `FACTORY_ECS_SUBNETS`, which the control plane receives as the l
 
 ### Lowering `az_count` is not supported
 
-The variable accepts 2 or 3, so a plan that lowers 3 to 2 is valid. It destroys the removed AZ's subnets and EFS mount target and, in `nat` mode, its NAT gateway, EIP and service table. No guard blocks this. A `prevent_destroy` would block teardown for every install, so it is not used. Do not lower `az_count` on a live install.
+The variable accepts 1, 2 or 3, so a plan that lowers 3 to 2 or 2 to 1 is valid Terraform. It destroys the removed AZ's subnets and EFS mount target and, in `nat` mode, its NAT gateway, EIP and service table. No guard blocks this. A `prevent_destroy` would block teardown for every install, so it is not used. Do not lower `az_count` on a live install. `az_count = 1` is supported only for a new install.
+
+## Composable install options
+
+`landing-zones/aws` is one installation. Every resource is driven by the individual option variables below. Starter, Standard and Enterprise are installer t-shirt-size presets: bulk selections of these knobs, not separate Terraform code paths. An install that does not choose a preset keeps today's defaults (`az_count = 2`, `vpc_endpoints_mode = all`, Container Insights on, public ALB on, tunnel off). Any combination of the knobs is valid unless a variable's own validation says otherwise.
+
+| Knob | Default | Example preset: smaller | Example preset: default size | Example preset: larger |
+|---|---|---|---|---|
+| `az_count` | 2 | 1 | 2 | 3 |
+| `control_plane_cpu` / memory | 1024 / 2048 | 512 / 1024 | 1024 / 2048 | 2048 / 4096 |
+| `egress_mode` | `dual_homed` | `dual_homed` | `dual_homed` | `nat` |
+| `vpc_endpoints_mode` | `all` | `off` | `off` | `all` |
+| `enable_waf` | true | optional | optional | optional |
+| `enable_container_insights` | true | false | true | true |
+| `enable_flow_logs` | true | false | true | true |
+| `enable_public_alb` | true | optional | optional | optional |
+| `enable_cloudflare_tunnel` | false | optional | optional | optional |
+
+`vpc_endpoints_mode = off` omits the nine Interface endpoints and keeps the free S3 and DynamoDB gateway endpoints. Private Fargate tasks then reach ECR, Secrets Manager, CloudWatch Logs, STS and Bedrock through the dual-homed gatekeeper-egress path, with no public IPs.
+
+WAF is optional. `enable_waf` turns AWS WAF on the ALB. `enable_cloudflare_tunnel` turns the Cloudflare Free tunnel (and Cloudflare Free WAF at the edge). The two flags are independent. AWS WAF associates only when the ALB exists. This module does not call the Cloudflare API.
+
+Optional Cloudflare Free tunnel (`enable_cloudflare_tunnel`, default false): the adopter hands the installer the Cloudflare Tunnel token. The installer writes that token into AWS Secrets Manager and passes `cloudflare_tunnel_token_secret_arn` to Terraform. `cloudflared` runs as a sidecar on `gatekeeper-ingress` and reads the token from that secret. The token never goes in tfvars.
+
+Example smaller install + Cloudflare Free values: [`examples/starter-cloudflare.tfvars.example`](examples/starter-cloudflare.tfvars.example). Fill the live account, certificate, hostnames and the installer-written secret ARN at apply time. Useful outputs: `alb_dns_name` (empty when the public ALB is omitted), `cloudflare_tunnel_enabled`, `public_alb_enabled`, `vpc_endpoints_mode`, `cloudflare_tunnel_token_secret_arn`.
+
+Changing `vpc_endpoints_mode`, `egress_mode`, the tunnel, the public ALB or WAF on an existing install must not destroy EFS, S3, DynamoDB gateway endpoints, Secrets Manager secrets or agent data. Lowering `az_count` remains unsupported.
 
 ### Migration
 
@@ -159,7 +185,7 @@ All values below are examples.
 |---|---|---|
 | `existing_vpc_id` | `vpc-example` | Enters the mode. Default `null`. |
 | `egress_mode` | `"nat"` | **Required.** `dual_homed` and `none` are rejected with an existing VPC. |
-| `az_count` | `2` | 2 or 3. Every list below must have exactly this many entries. |
+| `az_count` | `2` | 2 or 3 in existing-VPC mode. Every list below must have exactly this many entries. |
 | `existing_edge_subnet_ids` | `["subnet-example-a", "subnet-example-b"]` | One ALB subnet per AZ, in distinct AZs. |
 | `existing_service_subnet_ids` | `["subnet-example-c", "subnet-example-d"]` | One private subnet per AZ, in distinct AZs. |
 | `existing_service_route_table_ids` | `["rtb-example-a", "rtb-example-b"]` | **Explicit.** The route table of each service subnet, one per subnet, never the VPC main table. |

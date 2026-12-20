@@ -31,7 +31,7 @@ data "aws_availability_zones" "available" {
   lifecycle {
     # Fails the plan with a readable message before the slice in local.azs would error on a short list.
     postcondition {
-      condition     = length(self.names) >= var.az_count
+      condition     = length(self.names) >= (var.existing_vpc_id == null && (var.enable_public_alb || var.existing_vpc_service_placement == "island") && var.az_count < 2 ? 2 : var.az_count)
       error_message = "This region reports ${length(self.names)} available availability zone(s), fewer than az_count = ${var.az_count}. Lower az_count or deploy to a region with enough zones."
     }
   }
@@ -68,4 +68,11 @@ locals {
   control_plane_chunks = chunklist(var.control_plane_hostnames, 5)
   garrison_on          = var.enable_garrison && var.garrison_image != ""
   garrison_enabled     = local.garrison_on && var.garrison_hostname != ""
+  # Island placement always keeps its internal ALB. Elsewhere the public ALB follows enable_public_alb (default true).
+  alb_enabled = var.enable_public_alb || var.existing_vpc_service_placement == "island"
+  # Factory-managed VPC, endpoints off: Interface endpoints are omitted; Gateway endpoints stay.
+  interface_endpoints_on = var.existing_vpc_id != null || var.vpc_endpoints_mode == "all"
+  # AWS Application Load Balancers need subnets in at least two Availability Zones. A new 1-AZ install with the
+  # public ALB still gets a second edge subnet for that requirement; service, agents and EFS stay at az_count.
+  alb_ha_edge = var.existing_vpc_id == null && local.alb_enabled && var.az_count < 2
 }
