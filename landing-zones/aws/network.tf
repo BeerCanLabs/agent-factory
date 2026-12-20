@@ -42,13 +42,13 @@ locals {
   # Placement existing puts them across the peering, where CIDR rules are used by design (one rule shape for both sides, no peer-group references).
   agents_same_vpc_as_services = var.existing_vpc_id == null || var.existing_vpc_service_placement == "island"
 
-  edge_subnet_ids    = var.existing_vpc_id == null ? aws_subnet.edge[*].id : var.existing_edge_subnet_ids
+  edge_subnet_ids    = var.existing_vpc_id == null ? concat(aws_subnet.edge[*].id, aws_subnet.edge_alb_ha[*].id) : var.existing_edge_subnet_ids
   service_subnet_ids = var.existing_vpc_id == null ? aws_subnet.service[*].id : var.existing_vpc_service_placement == "island" ? local.island_service_subnet_ids : var.existing_service_subnet_ids
   agents_subnet_ids  = aws_subnet.agents[*].id
   # Option B (operator_nat) egress subnets are the operator's; every other mode and placement has none.
   egress_subnet_ids = var.existing_vpc_service_placement == "island" && var.island_egress == "operator_nat" ? var.existing_egress_subnet_ids : []
 
-  edge_subnet_cidrs    = var.existing_vpc_id == null ? aws_subnet.edge[*].cidr_block : data.aws_subnet.existing_edge[*].cidr_block
+  edge_subnet_cidrs    = var.existing_vpc_id == null ? concat(aws_subnet.edge[*].cidr_block, aws_subnet.edge_alb_ha[*].cidr_block) : data.aws_subnet.existing_edge[*].cidr_block
   # Island placement: the island service subnets.
   service_subnet_cidrs = var.existing_vpc_id == null ? aws_subnet.service[*].cidr_block : var.existing_vpc_service_placement == "island" ? local.island_service_subnet_cidrs : data.aws_subnet.existing_service[*].cidr_block
   agents_subnet_cidrs  = aws_subnet.agents[*].cidr_block
@@ -88,8 +88,25 @@ locals {
   island_egress_subnet_cidrs = data.aws_subnet.existing_egress[*].cidr_block
 
   # The island's only routes: one per existing service subnet CIDR (placement existing) or per egress subnet CIDR (option B,
-  # island placement), via the peering. Empty in default mode, and under island placement without option B (both data sources
-  # have count 0). Never 0.0.0.0/0, and never an internet, NAT or transit gateway. Every field of the provider's route object is listed.
+  # island placement), via the peering. Empty in default mode with interface endpoints on. When vpc_endpoints_mode = off,
+  # the factory-managed VPC adds one default route through the dual-homed host (or the AZ 0 NAT) so private Fargate tasks
+  # can reach ECR, Secrets Manager, Logs, STS and Bedrock with no public IP. Never 0.0.0.0/0 in existing-VPC mode.
+  # Every field of the provider's route object is listed.
+  agents_endpoints_off_routes = var.existing_vpc_id == null && var.vpc_endpoints_mode == "off" && var.egress_mode != "none" ? [{
+    cidr_block                 = "0.0.0.0/0"
+    vpc_peering_connection_id  = null
+    ipv6_cidr_block            = null
+    carrier_gateway_id         = null
+    core_network_arn           = null
+    destination_prefix_list_id = null
+    egress_only_gateway_id     = null
+    gateway_id                 = null
+    local_gateway_id           = null
+    nat_gateway_id             = var.egress_mode == "nat" ? aws_nat_gateway.egress[0].id : null
+    network_interface_id       = var.egress_mode == "dual_homed" ? aws_network_interface.egress_private[0].id : null
+    transit_gateway_id         = null
+    vpc_endpoint_id            = null
+  }] : []
   agents_peering_routes = var.existing_vpc_id == null ? [] : [
     for c in concat(data.aws_subnet.existing_service[*].cidr_block, local.island_egress_subnet_cidrs) : {
       cidr_block                 = c
@@ -177,6 +194,16 @@ resource "aws_subnet" "edge" {
   tags                    = { Name = "${local.name}-edge-${count.index}" }
 }
 
+# 1-AZ install with a public ALB: AWS requires the load balancer in two AZs. This extra edge subnet is ALB-only.
+resource "aws_subnet" "edge_alb_ha" {
+  count                   = local.alb_ha_edge ? 1 : 0
+  vpc_id                  = local.edge_vpc_id
+  cidr_block              = cidrsubnet(local.edge_vpc_cidr, 8, 21)
+  availability_zone       = data.aws_availability_zones.available.names[1]
+  map_public_ip_on_launch = false
+  tags                    = { Name = "${local.name}-edge-alb-ha" }
+}
+
 # The table that used to serve the service subnets (IGW default route) is now the edge table; the service subnets move
 # to service_private below, so no service has an internet route of its own.
 moved {
@@ -207,6 +234,12 @@ moved {
 resource "aws_route_table_association" "edge" {
   count          = var.existing_vpc_id == null ? var.az_count : 0
   subnet_id      = local.edge_subnet_ids[count.index]
+  route_table_id = aws_route_table.edge[0].id
+}
+
+resource "aws_route_table_association" "edge_alb_ha" {
+  count          = local.alb_ha_edge ? 1 : 0
+  subnet_id      = local.edge_subnet_ids[var.az_count]
   route_table_id = aws_route_table.edge[0].id
 }
 
@@ -251,7 +284,7 @@ resource "aws_route_table_association" "service" {
 # route through `route_table_ids`), so those stay.
 resource "aws_route_table" "agents" {
   vpc_id = local.agents_vpc_id
-  route  = local.agents_peering_routes
+  route  = concat(local.agents_peering_routes, local.agents_endpoints_off_routes)
   tags   = { Name = "${local.name}-agents-no-egress" }
 }
 
@@ -444,9 +477,10 @@ resource "aws_security_group" "agents" {
     protocol        = "tcp"
     from_port       = 443
     to_port         = 443
-    security_groups = [aws_security_group.endpoints.id]
+    security_groups = local.interface_endpoints_on ? [aws_security_group.endpoints.id] : []
     prefix_list_ids = [aws_vpc_endpoint.s3.prefix_list_id]
-    description     = ""
+    cidr_blocks     = local.interface_endpoints_on ? [] : ["0.0.0.0/0"]
+    description     = local.interface_endpoints_on ? "" : "AWS APIs via the dual-homed egress path when Interface endpoints are off"
   }
   egress {
     protocol    = "udp"
@@ -489,11 +523,16 @@ locals {
   # services' VPC, so cp_from_ag and gw_from_ag reference the agents security group, except gw_from_ag and cp_from_gw under
   # option B (operator_nat), which are removed here and replaced by the CIDR rules below (the gatekeeper-egress is in the operator VPC). Load balancer ingress is in alb.tf (§6.12 A1).
   ingress = merge({
+    garrison_from_cp  = [aws_security_group.control_plane.id, 3000, aws_security_group.control_plane.id, "Garrison from console"]
+    }, local.alb_enabled ? {
     cp_from_alb       = [aws_security_group.control_plane.id, 8088, aws_security_group.alb.id, "API via ALB"]
     cp_probe_alb      = [aws_security_group.control_plane.id, 8089, aws_security_group.alb.id, "S16 private health probe"]
     garrison_from_alb = [aws_security_group.control_plane.id, 3000, aws_security_group.alb.id, "Garrison via ALB"]
-    garrison_from_cp  = [aws_security_group.control_plane.id, 3000, aws_security_group.control_plane.id, "Garrison from console"]
     console_probe_alb = [aws_security_group.control_plane.id, 3001, aws_security_group.alb.id, "console private health probe"]
+    } : {
+    cp_from_tunnel      = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "API via Cloudflare tunnel sidecar"]
+    console_from_tunnel = [aws_security_group.control_plane.id, 3000, aws_security_group.gatekeeper_ingress.id, "console via Cloudflare tunnel sidecar"]
+    }, {
     cp_from_cp        = [aws_security_group.control_plane.id, 8088, aws_security_group.control_plane.id, "control plane from garrison/internal"]
     cp_from_ag        = [aws_security_group.control_plane.id, 8088, local.agents_same_vpc_as_services ? aws_security_group.agents.id : "agents_vpc", "run input/result/heartbeat"]
     cp_from_dm        = [aws_security_group.control_plane.id, 8088, aws_security_group.gatekeeper_ingress.id, "gatekeeper-ingress wake/handoff"]
@@ -687,7 +726,7 @@ locals {
   # bedrock-runtime, sts, ecs, ssm, monitoring). Island placement (S17): the E0-final set from
   # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: unchanged, only what a
   # task needs to start: ECR (api, dkr) and logs, plus secretsmanager only when some agent declares secrets.
-  interface_endpoint_services = var.existing_vpc_id == null ? [
+  interface_endpoint_services = var.existing_vpc_id == null && var.vpc_endpoints_mode == "off" ? [] : var.existing_vpc_id == null ? [
     "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
     ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(
     ["ecr.api", "ecr.dkr", "logs"],
