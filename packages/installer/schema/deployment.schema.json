@@ -9,7 +9,7 @@
     "schema_version": { "const": 1 },
     "deployment_id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{1,62}$" },
     "cloud": { "enum": ["aws", "gcp"] },
-    "environment": { "type": "string", "default": "prod" },
+    "environment": { "type": "string", "default": "prod", "description": "Cloud resource name prefix (factory/<environment>/). A new install defaults this to the installation name (deployment_id). An existing record keeps the environment it already stored." },
     "aws": {
       "type": "object",
       "required": ["account_id", "region"],

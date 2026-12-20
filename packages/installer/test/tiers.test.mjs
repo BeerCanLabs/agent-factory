@@ -12,7 +12,7 @@ process.env.FACTORY_INSTALLER_HOME = join(home, 'config');
 process.env.PATH = '/nonexistent';
 
 const { awsCost, gcpCost, AWS_PRESETS, GCP_PRESETS, withCloudflare, costOf } = await import('../src/cost.mjs');
-const { estimateFor, awsTierTfvars, gcpTierVars, resolveAwsKnobs, resolveGcpKnobs, COST_DISCLAIMER, formatCostScreen } = await import('../src/tiers.mjs');
+const { estimateFor, awsTierTfvars, gcpTierVars, resolveAwsKnobs, resolveGcpKnobs, COST_DISCLAIMER, formatCostScreen, controlPlaneTunnelHosts } = await import('../src/tiers.mjs');
 const { validate, toTfvars } = await import('../src/config.mjs');
 const { toProviderConfig } = await import('../src/gcp.mjs');
 const { takeCloudflareSecretsFromAnswers, storeTunnelToken } = await import('../src/cloudflare-edge.mjs');
@@ -130,6 +130,8 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(awsVars.control_plane_memory, 1024);
   assert.equal(awsVars.egress_instance_type, 't3.small');
   assert.equal(awsVars.control_plane_outbound_via_gatekeeper, true);
+  assert.ok(Array.isArray(awsVars.control_plane_tunnel_hosts) && awsVars.control_plane_tunnel_hosts.length > 0);
+  assert.deepEqual(awsVars.control_plane_tunnel_hosts, controlPlaneTunnelHosts(cf));
   assert.match(awsVars.cloudflare_tunnel_token_secret_arn, /^arn:aws:secretsmanager:/);
 
   const overridden = awsRec({ tier: 'starter', cloudflare_free_edge: false, tier_overrides: { az_count: 2, vpc_endpoints_mode: 'all', observability: true, egress_mode: 'nat' } });
@@ -142,6 +144,7 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(overVars.enable_container_insights, true);
   assert.equal(overVars.enable_flow_logs, true);
   assert.equal(overVars.control_plane_outbound_via_gatekeeper, undefined);
+  assert.equal(overVars.control_plane_tunnel_hosts, undefined);
 
   const standard = awsRec({ tier: 'standard', cloudflare_free_edge: false });
   assert.equal(awsTierTfvars(standard).enable_waf, true);
@@ -230,7 +233,7 @@ test('no-tier records keep today\'s defaults and emit no new Terraform variables
   assert.deepEqual(validate(rec), []);
   const v = toTfvars(rec);
   assert.equal(v.egress_mode, 'dual_homed');
-  for (const k of ['az_count', 'vpc_endpoints_mode', 'enable_container_insights', 'enable_public_alb', 'enable_cloudflare_tunnel', 'cloudflare_tunnel_token_secret_arn', 'control_plane_outbound_via_gatekeeper', 'enable_waf', 'enable_flow_logs']) {
+  for (const k of ['az_count', 'vpc_endpoints_mode', 'enable_container_insights', 'enable_public_alb', 'enable_cloudflare_tunnel', 'cloudflare_tunnel_token_secret_arn', 'control_plane_outbound_via_gatekeeper', 'control_plane_tunnel_hosts', 'enable_waf', 'enable_flow_logs']) {
     assert.equal(k in v, false, k);
   }
   const gcp = toProviderConfig({
@@ -251,6 +254,7 @@ test('tiered AWS records emit the pinned variables; a no-tier install via --answ
   assert.equal(v.vpc_endpoints_mode, 'off');
   assert.equal(v.enable_public_alb, true);
   assert.equal(v.control_plane_outbound_via_gatekeeper, true);
+  assert.ok(v.control_plane_tunnel_hosts.length > 0);
 
   const f = join(home, 'no-tier.json');
   writeFileSync(f, JSON.stringify({

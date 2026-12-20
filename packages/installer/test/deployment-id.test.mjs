@@ -50,6 +50,7 @@ test('prompt #1 slugifies a human installation name and notes the slug', async (
   assert.doesNotMatch(out.text, /deployment record invalid/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'demo-4.json'), 'utf8'));
   assert.equal(rec.deployment_id, 'demo-4');
+  assert.equal(rec.environment, 'demo-4');
 });
 
 test('prompt #1 slugifies underscores in the installation name', async () => {
@@ -58,6 +59,7 @@ test('prompt #1 slugifies underscores in the installation name', async () => {
   assert.match(out.text, /Using installation name "my-factory"/);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'my-factory.json'), 'utf8'));
   assert.equal(rec.deployment_id, 'my-factory');
+  assert.equal(rec.environment, 'my-factory');
 });
 
 test('prompt #1 re-prompts immediately when the slug is empty or symbol-only', async () => {
@@ -70,4 +72,5 @@ test('prompt #1 re-prompts immediately when the slug is empty or symbol-only', a
   assert.equal(existsSync(join(home, 'config', 'deployments', 'prod.json')), true);
   const rec = JSON.parse(readFileSync(join(home, 'config', 'deployments', 'prod.json'), 'utf8'));
   assert.equal(rec.deployment_id, 'prod');
+  assert.equal(rec.environment, 'prod');
 });

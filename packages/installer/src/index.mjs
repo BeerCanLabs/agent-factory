@@ -3,7 +3,7 @@
 // api/MCP neck (the rest of the `factory` CLI).
 import { readFileSync, existsSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords, certificateNames, installerConsoleHost, slugifyDeploymentId, isDeploymentId } from './config.mjs';
+import { SCHEMA_VERSION, validate, loadRecord, saveRecord, recordPath, toTfvars, ssmParams, listRecords, certificateNames, certificateDnsNames, certificateCoversHost, installerConsoleHost, slugifyDeploymentId, isDeploymentId } from './config.mjs';
 import { ensureServiceKeys } from './service-keys.mjs';
 import { createHash } from 'node:crypto';
 import { whoami, ensureStateBucket, imagesFromRunning, syncToSsm, loadFromSsm, aws, awsEnv } from './aws.mjs';
@@ -121,7 +121,9 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       ], 'aws')
       : 'aws';
     await chooseTier(rec);
-    rec.environment ??= 'prod';
+    // The installation name is the environment: secrets, the ECS cluster and buckets are factory/<environment>/.
+    // A saved record that already has environment keeps it, so a re-run does not rename existing cloud resources.
+    rec.environment ??= rec.deployment_id || 'prod';
     if (rec.cloud === 'gcp') {
       rec.gcp ??= {};
       rec.gcp.project_id ??= await chooseGcpProject();
@@ -527,10 +529,17 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
       saveRecord(rec);
     }
     let opts = [];
+    let checkedCoverage = false;
     for (let i = 0; i < 20; i++) {
       const c = aws(rec, ['acm', 'describe-certificate', '--certificate-arn', rec.identity.certificate_arn]).Certificate;
-      if (i === 0) {
-        const missing = certificateNames(rec).filter((h) => !(c.SubjectAlternativeNames || [c.DomainName]).some((s) => s === h || (s.startsWith('*.') && h.split('.').slice(1).join('.') === s.slice(2))));
+      // ACM is eventually consistent: the first DescribeCertificate after RequestCertificate can omit DomainName and SANs.
+      if (!c) {
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      if (!checkedCoverage && certificateDnsNames(c).length) {
+        checkedCoverage = true;
+        const missing = certificateNames(rec).filter((h) => !certificateCoversHost(c, h));
         if (missing.length) say(`  certificate: ${rec.identity.certificate_arn} does not cover ${missing.join(', ')}; HTTPS to those hosts will fail. Remove identity.certificate_arn to request one that does.`);
       }
       if (c.Status === 'ISSUED') return [];
