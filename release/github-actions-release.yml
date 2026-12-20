@@ -29,7 +29,7 @@ jobs:
           V="${RELEASE_VERSION#v}"; mkdir -p out
           ./release/build-images.sh "$V" "$REGISTRY" out/images.json
           for i in $(jq -r 'to_entries[] | select(.key|endswith("_image")) | .value' out/images.json); do cosign sign --yes "$i"; done
-          git archive --format=tar.gz --prefix="agent-factory-$V/" -o "out/landing-zone-aws-$V.tar.gz" HEAD landing-zones/aws
+          node scripts/release/pack-landing-zone.mjs "$V" HEAD "out/landing-zone-aws-$V.tar.gz"
           BASE="https://github.com/${{ github.repository }}/releases/download/v$V"
           node scripts/release/manifest.mjs "$V" "$BASE/landing-zone-aws-$V.tar.gz" "out/landing-zone-aws-$V.tar.gz" out/images.json out/release-manifest.json
           node scripts/release/build-cli.mjs "$V" out > out/packages.json
