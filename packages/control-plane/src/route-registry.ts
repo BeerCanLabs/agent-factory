@@ -1269,6 +1269,15 @@ const AgentBuilderAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
   budgetApplies: jsonSchema.boolean({ description: 'Always false' }),
 });
 
+const FinleyAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
+  agentId: jsonSchema.string({ description: 'The admitted agent id (finley)' }),
+  admitted: jsonSchema.boolean({ description: 'Always true on success' }),
+  alreadyAdmitted: jsonSchema.boolean({ description: 'True when Chuck Finley was admitted before this call' }),
+  state: jsonSchema.string({ description: 'Agent state after admission' }),
+  budgetUsd: jsonSchema.object({}, { description: 'Always empty: house staff carry no budget' }),
+  budgetApplies: jsonSchema.boolean({ description: 'Always false' }),
+});
+
 const SkillBuilderAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'The admitted agent id (skill-builder)' }),
   admitted: jsonSchema.boolean({ description: 'Always true on success' }),
@@ -4364,6 +4373,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "registry.register",
     noRequestBody: true,
     responseSchema: SkillBuilderAdmitResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "admit_finley",
+    method: "POST",
+    pattern: "/api/v1/finley/admit",
+    summary: "Admit Chuck Finley (no budget applies)",
+    description: "One admin action: admits Chuck Finley as house staff. No budget. Does not wait for a model probe. Idempotent; ledgered. Also ensures his weekly model-rate schedule exists.",
+    staff: "registrar",
+    mcpExposure: "tool-confirm",
+    toolset: "agents",
+    mcpToolName: "admit_finley",
+    privilege: "registry.register",
+    noRequestBody: true,
+    responseSchema: FinleyAdmitResponseSchema,
     statusCodes: [200],
   },
   {

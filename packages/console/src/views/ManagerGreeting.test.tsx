@@ -29,10 +29,14 @@ describe('first login of a fresh factory', () => {
     assert.match(html, /data-testid="greeting-hello"/);
     assert.match(html, /Hello\. I(?:'|&#x27;)m the Factory Manager\./);
     assert.match(html, /data-testid="greeting-offer"/);
-    assert.match(html, /giving me a model/);
+    assert.match(html, /adding a model/);
     assert.match(html, /house staff/);
+    assert.match(html, /Chuck Finley/);
+    assert.doesNotMatch(html, /so I can help with the rest of setup/);
     assert.match(html, /Walk me through setup/);
-    assert.match(html, /aria-label="The Factory Manager"/);
+    assert.match(html, /alt="The Factory Manager"/);
+    assert.match(html, /src="\/flow-mascot-3d\.png"/);
+    assert.match(html, /data-testid="greeting-flow-graphic"/);
   });
 
   it('the greeting is a lower-right overlay, not an inline panel', () => {
@@ -49,12 +53,18 @@ describe('first login of a fresh factory', () => {
     assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'house-staff'));
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" />);
     assert.match(html, /data-phase="walk"/);
-    assert.match(html, /Give the factory a model/);
+    assert.match(html, /Add a model/);
+    assert.match(html, /does not need a model/);
     const staff = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={2} />);
     assert.match(staff, /Build the rest of the house staff/);
     assert.match(staff, /Agent Builder/);
     assert.match(staff, /Skill Builder/);
+    assert.match(staff, /Chuck Finley/);
     assert.doesNotMatch(staff, /Personal Trainer/);
+    const chuck = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={3} />);
+    assert.match(chuck, /Give Chuck Finley the access he needs/);
+    assert.match(chuck, /cloud bill/);
+    assert.doesNotMatch(GREETING_WALK_STEPS.map((s) => s.text).join(' '), /No models are set up yet/);
     assert.match(html, /data-testid="greeting-character"/);
   });
 

@@ -98,7 +98,7 @@ describe('topology and placement (#638)', { concurrency: false }, () => {
     assert.equal(byId.nick.placement.building, 'factory');
   });
 
-  it('Skippy working at his desk is stationary in The Factory with station metadata; Finley out of budget stays at the desk', async () => {
+  it('Skippy working at his desk is stationary in The Factory with station metadata; Finley stays at the treasury desk', async () => {
     const res = await call(port, '/api/v1/agents', VIEWER);
     const byId = Object.fromEntries(res.body.map((a: { id: string }) => [a.id, a]));
     assert.deepEqual(byId.skippy.placement, {
@@ -109,14 +109,15 @@ describe('topology and placement (#638)', { concurrency: false }, () => {
     });
     assert.equal(byId.finley.placement.building, 'treasury');
     assert.equal(byId.finley.placement.presence, 'stationary');
-    assert.equal(byId.finley.placement.indicator, '$!');
+    // House staff carry no per-agent budget, so Chuck is not shown out of budget.
+    assert.equal(byId.finley.placement.indicator, undefined);
   });
 
   it('agent records carry a computed budget standing: the used-up window, its spend and its limit', async () => {
     const res = await call(port, '/api/v1/agents', VIEWER);
     const byId = Object.fromEntries(res.body.map((a: { id: string }) => [a.id, a]));
     assert.deepEqual(byId.donna.budget, { standing: 'exhausted', window: 'perMonth', spentUsd: 31, limitUsd: 30 });
-    assert.deepEqual(byId.finley.budget, { standing: 'exhausted', window: 'perDay', spentUsd: 2, limitUsd: 1 });
+    assert.deepEqual(byId.finley.budget, { standing: 'exempt', window: null, spentUsd: 2, limitUsd: null });
     assert.deepEqual(byId.geordi.budget, { standing: 'ok', window: null, spentUsd: 0, limitUsd: 30 });
     assert.deepEqual(byId.higgins.budget, { standing: 'ok', window: null, spentUsd: 0, limitUsd: null });
     assert.equal(byId.donna.state, 'ERROR', 'the stored state is left alone; no new state is stored');

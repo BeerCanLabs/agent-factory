@@ -146,7 +146,7 @@ export const GREETING_HELLO = 'Hello. I\'m the Factory Manager.';
 
 /** The offer that follows the hello on a first admin login. */
 export const GREETING_OFFER =
-  'This factory is just getting started. I can walk you through the remaining setup, including giving me a model to think with and building the rest of the house staff.';
+  'This factory is just getting started. I can walk you through the remaining setup: adding a model, building the rest of the house staff, and giving Chuck Finley the access his jobs need.';
 
 export interface GreetingWalkStep {
   id: string;
@@ -157,9 +157,10 @@ export interface GreetingWalkStep {
 
 /** Remaining setup the Manager offers to walk through on first login. */
 export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
-  { id: 'models', title: 'Give the factory a model', text: 'First, add a model, make it the default, and run a test call. Nothing else works until that succeeds.', screen: 'guide' },
-  { id: 'manager-model', title: 'Give me a model', text: 'Then admit me and connect that model, so I can help with the rest of setup.', screen: 'guide' },
-  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Next, add the Agent Builder and the Skill Builder. With me, they are the house staff: I run the factory, the Agent Builder builds agents, and the Skill Builder builds skills.', screen: 'guide' },
+  { id: 'models', title: 'Add a model', text: 'Add a model for the factory, make it the default, and run a test call. This walkthrough itself does not need a model.', screen: 'guide' },
+  { id: 'manager-model', title: 'Give me a model', text: 'Admit me and connect that model, so I can answer later. I can walk you through setup before that.', screen: 'guide' },
+  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Add the Agent Builder, the Skill Builder, and Chuck Finley. With me, they are the house staff: I run the factory, the Agent Builder builds agents, the Skill Builder builds skills, and Chuck reads spend.', screen: 'guide' },
+  { id: 'chuck-access', title: 'Give Chuck Finley the access he needs', text: 'Admit Chuck as house staff. He can then read this factory\'s cloud bill, read each agent\'s spend and budget, and refresh model rates every week. He cannot change a budget or a bill.', screen: 'guide' },
   { id: 'channels', title: 'Set up channels', text: 'Set up at least one channel, such as Slack or Discord, so people can talk to agents.', screen: 'channels' },
   { id: 'link-ids', title: 'Link channel ids', text: 'Link each person\'s channel id to their factory id, so agents know who is asking.', screen: 'profile' },
   { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'guide' },

@@ -225,6 +225,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/factory-manager/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/agent-builder/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/skill-builder/admit', privilege: 'registry.register', role: 'admin', body: {} },
+  { method: 'POST', path: '/api/v1/finley/admit', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/models/admit', privilege: 'models.manage', role: 'admin', body: { name: 'm', provider: 'p', id: 'i' } },
   { method: 'PUT', path: '/api/v1/models/m/pricing', privilege: 'models.manage', role: 'admin', body: { price: { inputPerMTok: 1, outputPerMTok: 2 } } },
   { method: 'DELETE', path: '/api/v1/models/m', privilege: 'models.manage', role: 'admin' },

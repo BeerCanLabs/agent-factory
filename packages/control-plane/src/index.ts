@@ -25,6 +25,7 @@ import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
+import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
 import { isServiceTier } from '@beercanlabs/factory-executive';
@@ -569,6 +570,7 @@ if (busSink) inspector.attachBus(busSink);
 const schedulesPath = process.env.FACTORY_SCHEDULES_PATH || join(DATA_DIR, 'schedules.json');
 const schedules = new ScheduleStore(schedulesPath);
 state.schedules = schedules;
+ensureFinleyRateSchedule(schedules);
 
 // §6.15 Accountant: cloud spend, ECS / Cloud Run compute inventory, and factory budgets.
 const budgetsPath = process.env.FACTORY_BUDGETS_PATH || join(DATA_DIR, 'budgets.json');

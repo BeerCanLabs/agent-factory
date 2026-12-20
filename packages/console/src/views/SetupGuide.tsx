@@ -53,7 +53,12 @@ export const GuideSteps: React.FC<{
   /** ORDER: admit the Agent Builder (step 3), and its progress. */
   onAdmitBuilder?: () => void;
   builderAdmit?: AdmitView;
-}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour, done, onAdmitBuilder, builderAdmit = { phase: 'idle' } }) => {
+  onAdmitSkillBuilder?: () => void;
+  skillAdmit?: AdmitView;
+  onAdmitFinley?: () => void;
+  finleyAdmit?: AdmitView;
+  finleyAdmitted?: boolean;
+}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour, done, onAdmitBuilder, builderAdmit = { phase: 'idle' }, onAdmitSkillBuilder, skillAdmit = { phase: 'idle' }, onAdmitFinley, finleyAdmit = { phase: 'idle' }, finleyAdmitted = false }) => {
   const steps = guideSteps(state, { admitted: admit.phase === 'done' || done?.['manager-model'] === true, chatBlockedCause, done });
   const summary = guideSummary(steps);
   const stale = state.status === 'stale';
@@ -131,6 +136,8 @@ export const GuideSteps: React.FC<{
                 <p>The Agent Builder interviews a person and drafts, tests and publishes a new agent. Admit it now so there is someone to hand off to at the end.</p>
                 {builderAdmit.phase === 'failed' && <p role="alert" className="text-red-600">{builderAdmit.message} Next: {builderAdmit.next}</p>}
                 {!step.done && onAdmitBuilder && <button className={btn} onClick={onAdmitBuilder}>Admit the Agent Builder</button>}
+                {skillAdmit.phase === 'failed' && <p role="alert" className="text-red-600">{skillAdmit.message} Next: {skillAdmit.next}</p>}
+                {onAdmitSkillBuilder && <button className={btn} onClick={onAdmitSkillBuilder}>Admit the Skill Builder</button>}
               </div>
             )}
             {step.id === 'channels' && !step.locked && (
@@ -191,6 +198,18 @@ export const GuideSteps: React.FC<{
           </li>
         ))}
       </ol>
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs" data-testid="finley-panel">
+        <p className="text-sm font-semibold">Chuck Finley</p>
+        <p className="mt-1">Chuck is house staff. Admit him so he can read this factory&apos;s cloud bill and each agent&apos;s spend against its budget. His weekly model-rate job is on by default. This step does not need a model.</p>
+        {finleyAdmitted || finleyAdmit.phase === 'done' ? (
+          <p role="status">Chuck Finley is admitted.</p>
+        ) : (
+          <>
+            {finleyAdmit.phase === 'failed' && <p role="alert" className="text-red-600">{finleyAdmit.message} Next: {finleyAdmit.next}</p>}
+            {onAdmitFinley && <button className={btn} onClick={onAdmitFinley}>Admit Chuck Finley</button>}
+          </>
+        )}
+      </div>
       {tour}
     </div>
   );
@@ -230,6 +249,8 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<StepDone | undefined>(undefined);
   const [builderAdmit, setBuilderAdmit] = useState<AdmitView>({ phase: 'idle' });
+  const [skillAdmit, setSkillAdmit] = useState<AdmitView>({ phase: 'idle' });
+  const [finleyAdmit, setFinleyAdmit] = useState<AdmitView>({ phase: 'idle' });
 
   const reload = useCallback(async () => {
     try {
@@ -266,6 +287,31 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
       setBuilderAdmit({ phase: 'failed', message: f.message, next: f.next });
     }
     await reloadDone();
+  };
+
+  const runAdmitSkillBuilder = async () => {
+    setSkillAdmit({ phase: 'admitting' });
+    try {
+      await factoryApi.admitSkillBuilder();
+      setSkillAdmit({ phase: 'done' });
+      onAdmitted?.();
+    } catch (e) {
+      const f = admitFailure(e as CallError);
+      setSkillAdmit({ phase: 'failed', message: f.message, next: f.next });
+    }
+    await reloadDone();
+  };
+
+  const runAdmitFinley = async () => {
+    setFinleyAdmit({ phase: 'admitting' });
+    try {
+      await factoryApi.admitFinley();
+      setFinleyAdmit({ phase: 'done' });
+      onAdmitted?.();
+    } catch (e) {
+      const f = admitFailure(e as CallError);
+      setFinleyAdmit({ phase: 'failed', message: f.message, next: f.next });
+    }
   };
 
   const test = async () => {
@@ -317,6 +363,11 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         done={done}
         onAdmitBuilder={runAdmitBuilder}
         builderAdmit={builderAdmit}
+        onAdmitSkillBuilder={runAdmitSkillBuilder}
+        skillAdmit={skillAdmit}
+        onAdmitFinley={runAdmitFinley}
+        finleyAdmit={finleyAdmit}
+        finleyAdmitted={agentIds.includes('finley')}
         onReopenTour={() => {
           setClosed(false);
           setReopened(true);

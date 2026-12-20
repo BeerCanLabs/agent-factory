@@ -28,6 +28,9 @@ export const HOUSE_STAFF_PRIVILEGES: Readonly<Record<string, readonly Privilege[
   'skill-builder': SET(['agents.read', 'skills.read', 'skills.register', 'skills.version.add', 'skills.checks.run', 'content.submit', 'models.read', 'mcp.use']),
   // Coaches its owner; reads and writes its own memory.
   'personal-trainer': SET(['agents.read', 'agents.memory.append', 'agents.memory.read', 'models.read', 'mcp.use']),
+  // Chuck Finley: read the cloud bill through the Accountant, read agent spend and budgets, and see model rates.
+  // No budget-change privilege: spend.budget.set, policy.budget.set, registry.budget.set and budget.allocate stay off.
+  finley: SET(['agents.read', 'spend.read', 'policy.budget.read', 'models.read', 'mcp.use']),
 });
 
 export function isHouseStaff(agentId: string | undefined): boolean {
@@ -65,6 +68,7 @@ export const HOUSE_STAFF_RUN_OPERATIONS: Readonly<Record<string, readonly string
   'agent-builder': Object.freeze([...OWN_RUN_OPS, 'run_agent_builder', 'run_handback_conversation']),
   'skill-builder': Object.freeze([...OWN_RUN_OPS, 'run_skill_builder', 'run_handback_conversation']),
   'personal-trainer': Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
+  finley: Object.freeze([...OWN_RUN_OPS]),
 });
 
 export function houseStaffMayCallRunOperation(agentId: string, operationId: string): boolean {

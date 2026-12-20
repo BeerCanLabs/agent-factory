@@ -1,20 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
-import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { isFleetAdmin } from '../auth/decide-model.js';
 import {
   GREETING_HELLO,
   GREETING_OFFER,
   GREETING_WALK_STEPS,
-  avatarMood,
   charsForStep,
   revealedText,
   startTypewriter,
   welcomeFor,
-  type AvatarMood,
 } from './tour-model.js';
 import { useReducedMotion } from './FirstSignInTour.js';
+
+/** The BCL Fleet product-portal onboarding graphic. The greeting uses this file itself. */
+export const FLOW_GREETING_GRAPHIC = '/flow-mascot-3d.png';
 
 export type GreetingPhase = 'hello' | 'walk';
 
@@ -42,7 +42,6 @@ export const ManagerGreeting: React.FC<{
   const chars = charsForStep(reveal, phase === 'hello' ? 0 : walkIndex + 1);
   const shown = revealedText(spoken, chars, reduced);
   const speaking = !reduced && chars < spoken.length;
-  const mood: AvatarMood = speaking ? 'talking' : avatarMood(phase === 'hello' ? 0 : walkIndex, GREETING_WALK_STEPS.length + 1, chars, spoken.length, reduced);
 
   useEffect(() => {
     const index = phase === 'hello' ? 0 : walkIndex + 1;
@@ -126,7 +125,13 @@ export const ManagerGreeting: React.FC<{
           </div>
         </div>
         <div className={`manager-greeting-figure ${reduced ? '' : 'manager-greeting-figure-in'}`} data-testid="greeting-character">
-          <AdmitAgentAvatar mood={mood} size={118} />
+          <img
+            src={FLOW_GREETING_GRAPHIC}
+            alt="The Factory Manager"
+            width={148}
+            height={140}
+            data-testid="greeting-flow-graphic"
+          />
         </div>
       </div>
     </aside>

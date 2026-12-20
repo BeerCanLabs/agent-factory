@@ -145,6 +145,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/aws/data-export.ts',
       'packages/control-plane/src/gcp/accountant.ts',
       'packages/control-plane/src/spend-accounts.ts',
+      'packages/control-plane/src/finley-rates.ts',
     ],
   },
   bouncer: {
@@ -219,6 +220,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/agent-memory.ts',
       'packages/control-plane/src/agent-creation.ts',
       'packages/control-plane/src/factory-manager-admit.ts',
+      'packages/control-plane/src/finley-admit.ts',
       'packages/control-plane/src/house-staff.ts',
       'packages/control-plane/src/first-run-steps.ts',
       'packages/control-plane/src/channel-state.ts',

@@ -37,6 +37,13 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
     assert.match(html, /data-step="agent-builder" data-locked="true"/);
     assert.match(html, /data-step="hand-off" data-locked="true"/);
   });
+  it('offers Chuck Finley admission even before a model test passes', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={modelStepState({ defaultModel: null, probe: null, now: NOW })} onAdmitFinley={() => {}} />);
+    assert.match(html, /data-testid="finley-panel"/);
+    assert.match(html, /Admit Chuck Finley/);
+    assert.match(html, /does not need a model/);
+    assert.doesNotMatch(html, /No models are set up yet/);
+  });
   it('shows progress while deploying, not a bare spinner', () => {
     const html = draw({ admit: { phase: 'deploying', state: 'DEPLOYING', elapsedMs: 42000 } });
     assert.match(html, /a few minutes/);
