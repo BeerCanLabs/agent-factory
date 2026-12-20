@@ -42,16 +42,19 @@ export function archiveAndStartSegment(
   ledgerPath: string,
   failure: { failedAtSeq: number; failure: string; reason: string },
   now: () => Date = () => new Date(),
+  nextSegment?: number,
 ): SegmentRecord {
   if (!failure.reason.trim()) throw new Error('a recovery reason is required');
   const current = readSegment(ledgerPath)?.segment ?? 1;
+  const segment = nextSegment ?? current + 1;
+  if (!Number.isInteger(segment) || segment <= current) throw new Error(`next ledger segment must be greater than ${current}`);
   const archive = join(dirname(ledgerPath), `${basename(ledgerPath, '.jsonl')}.segment-${current}.archived.jsonl`);
   if (existsSync(archive)) throw new Error(`refusing to overwrite existing archive ${archive}`);
   const bytes = existsSync(ledgerPath) ? readFileSync(ledgerPath) : Buffer.alloc(0);
   const archiveSha256 = createHash('sha256').update(bytes).digest('hex');
   if (existsSync(ledgerPath)) renameSync(ledgerPath, archive);
   const base = {
-    segment: current + 1,
+    segment,
     startedAt: now().toISOString(),
     previous: { segment: current, archive: basename(archive), archiveSha256, ...failure },
   };
@@ -66,4 +69,57 @@ export function archiveAndStartSegment(
 export function segmentWormUri(uri: string | undefined, record: SegmentRecord | undefined): string | undefined {
   if (!uri || !record || record.segment <= 1) return uri;
   return `${uri.replace(/\/$/, '')}/segment-${record.segment}`;
+}
+
+/** Segment numbers already present as `segment-N/` prefixes in a write-once listing. Segment 1 lives at the root. */
+export function occupiedSegmentsFromKeys(keys: string[]): number[] {
+  const found = new Set<number>();
+  for (const key of keys) {
+    const m = String(key).match(/(?:^|\/)segment-(\d+)(?:\/|$)/);
+    if (m) found.add(Number(m[1]));
+  }
+  return [...found].sort((a, b) => a - b);
+}
+
+/** Next unused segment: never reuse a number whose write-once prefix already holds checkpoints. */
+export function nextRecoverySegment(localSegment: number, occupied: number[]): number {
+  return Math.max(localSegment, 1, ...occupied, 0) + 1;
+}
+
+export function genesisFromLedgerFile(ledgerPath: string): string | undefined {
+  if (!existsSync(ledgerPath)) return undefined;
+  for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {
+    const clean = line.replace(/\0/g, '').trim();
+    if (!clean) continue;
+    try {
+      const row = JSON.parse(clean) as { prevHash?: string };
+      return typeof row.prevHash === 'string' && /^[0-9a-f]{64}$/.test(row.prevHash) ? row.prevHash : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+/** Recreate a missing segment record from a restored chain. Does not touch write-once objects. */
+export function writeRestoredSegment(ledgerPath: string, segment: number, genesis: string, now: () => Date = () => new Date()): SegmentRecord {
+  if (!Number.isInteger(segment) || segment < 2) throw new Error('a restored segment record is only written for segment 2 or later');
+  if (!/^[0-9a-f]{64}$/.test(genesis)) throw new Error('restored segment genesis must be a sha256 hex string');
+  const record: SegmentRecord = {
+    segment,
+    genesis,
+    startedAt: now().toISOString(),
+    previous: {
+      segment: segment - 1,
+      archive: '',
+      archiveSha256: '',
+      failedAtSeq: 0,
+      failure: 'segment record missing on the ledger volume',
+      reason: 'restored from write-once checkpoints',
+    },
+  };
+  const tmp = `${recordPath(ledgerPath)}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+  renameSync(tmp, recordPath(ledgerPath));
+  return record;
 }

@@ -49,7 +49,9 @@
         "control_plane_hostnames": { "type": "array", "items": { "type": "string" } },
         "console_hostname": { "type": "string" },
         "garrison_hostname": { "type": "string" },
-        "egress_instance_type": { "type": "string" }
+        "egress_instance_type": { "type": "string" },
+        "cloudflare_tunnel_id": { "type": "string", "description": "Cloudflare Tunnel id used as the public CNAME target (<id>.cfargotunnel.com). Not a secret." },
+        "cloudflare_tunnel_token_secret_arn": { "type": "string" }
       }
     },
     "identity": {

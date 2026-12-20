@@ -10,6 +10,31 @@ import { awsEnv } from './aws.mjs';
 export const TUNNEL_SECRET = 'CLOUDFLARE_TUNNEL_TOKEN';
 export const TUNNEL_TOKEN_ENV = 'FACTORY_CLOUDFLARE_TUNNEL_TOKEN';
 
+/** Public CNAME target for a Cloudflare Tunnel. The tunnel id is not a secret. */
+export function tunnelCnameTarget(tunnelId) {
+  const id = String(tunnelId || '').trim().toLowerCase();
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? `${id}.cfargotunnel.com` : '';
+}
+
+/** Read the tunnel id out of a Cloudflare tunnel token. Never returns or logs the token or its secret. */
+export function tunnelIdFromToken(token) {
+  if (typeof token !== 'string' || !token || token === 'plan-only-placeholder') return '';
+  try {
+    const json = JSON.parse(Buffer.from(token, 'base64').toString('utf8'));
+    return tunnelCnameTarget(json?.t || json?.TunnelID || '') ? String(json.t || json.TunnelID).trim().toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+export function rememberTunnelId(rec, token) {
+  const id = tunnelIdFromToken(token);
+  if (!id) return rec?.network?.cloudflare_tunnel_id || '';
+  rec.network ??= {};
+  rec.network.cloudflare_tunnel_id = id;
+  return id;
+}
+
 export function awsTunnelSecretName(rec) {
   return `factory/${rec.environment || 'prod'}/${TUNNEL_SECRET}`;
 }

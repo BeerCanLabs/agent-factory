@@ -613,6 +613,7 @@ resource "aws_vpc_security_group_egress_rule" "control_plane_to_gatekeeper_egres
 # Platform egress, tightened (private network). The ALB reaches only targets inside the VPC. The control plane,
 # gatekeeper-egress and gatekeeper-ingress reach anything inside the VPC (each target's ingress names its source) and
 # the internet only on 443 (and 80 for redirects/OCSP), through the egress point egress_mode declares (egress.tf).
+# When enable_cloudflare_tunnel is on, gatekeeper-ingress also reaches Cloudflare Tunnel on TCP and UDP 7844.
 # Keymaster reaches auth.x.ai / auth.openai.com, gatekeeper-egress the model and tool APIs, gatekeeper-ingress
 # Discord and Buzz. Agents have no internet egress at all (E6).
 # S19: under island placement the control plane gets no 443/80 rule to the internet. Its only way out is 8081 to the
@@ -626,7 +627,12 @@ locals {
       }, k == "cp" && var.existing_vpc_service_placement == "island" ? {} : {
       "${k}_https" = [sg, "tcp", 443, "0.0.0.0/0"]
       "${k}_http"  = [sg, "tcp", 80, "0.0.0.0/0"]
-    })]...)
+    })]...),
+    # cloudflared connects to Cloudflare on 7844 (QUIC/UDP and HTTP/2/TCP). Only the ingress sidecar needs this.
+    var.enable_cloudflare_tunnel ? {
+      dm_tunnel_tcp = [aws_security_group.gatekeeper_ingress.id, "tcp", 7844, "0.0.0.0/0"]
+      dm_tunnel_udp = [aws_security_group.gatekeeper_ingress.id, "udp", 7844, "0.0.0.0/0"]
+    } : {},
   )
 }
 
