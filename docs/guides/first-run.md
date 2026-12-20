@@ -2,6 +2,8 @@
 
 The path from a new factory to a first working agent. Six steps, in this order. The Factory Manager leads with the same six, in the same order, when someone asks what to do first. One shared list (`packages/contract/src/first-run-order.ts`) holds the order for the Manager, this guide, the console setup guide, the tour and the readiness read, and a test keeps them identical.
 
+On the first admin's first login to a fresh factory, the Factory Manager greets from the lower right corner and offers to walk through the remaining setup, including giving the Manager a model and building the rest of the house staff.
+
 Why channels come before linking: a person cannot link their id on Slack or Discord until an admin has set up at least one channel to engage agents through, and a new factory has none. If you are asked to link accounts and no channel is set up, set up a channel first.
 
 Examples use `example.com` and account `123456789012` only. Replace them with your own values; do not paste real account ids or hostnames into shared notes.

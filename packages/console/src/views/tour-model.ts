@@ -128,15 +128,42 @@ export function shouldShowTour(seen: boolean | null, reopened: boolean): boolean
   return reopened || seen === false;
 }
 
-/** X1204: the generic welcome never stacks on the setup guide, which has its own tour. */
-export function welcomeVisible(due: boolean, screen: string): boolean {
-  return due && screen !== 'guide';
+/**
+ * First-login greeting. A fresh first admin lands on the setup guide, so the greeting
+ * must show there too. Hiding it on `guide` is why first login used to show no hello.
+ */
+export function welcomeVisible(due: boolean, _screen: string): boolean {
+  return due;
 }
 
-/** X1204: where the user-menu Tour button lands. The welcome is hidden on the setup guide, so reopening there moves to the fleet screen. */
+/** Reopening the greeting stays on the current screen, including the setup guide. */
 export function screenForReopenedTour(screen: ScreenId): ScreenId {
-  return screen === 'guide' ? 'fleet' : screen;
+  return screen;
 }
+
+/** The first-login hello, spoken by the Factory Manager. */
+export const GREETING_HELLO = 'Hello. I\'m the Factory Manager.';
+
+/** The offer that follows the hello on a first admin login. */
+export const GREETING_OFFER =
+  'This factory is just getting started. I can walk you through the remaining setup, including giving me a model to think with and building the rest of the house staff.';
+
+export interface GreetingWalkStep {
+  id: string;
+  title: string;
+  text: string;
+  screen: ScreenId;
+}
+
+/** Remaining setup the Manager offers to walk through on first login. */
+export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
+  { id: 'models', title: 'Give the factory a model', text: 'First, add a model, make it the default, and run a test call. Nothing else works until that succeeds.', screen: 'guide' },
+  { id: 'manager-model', title: 'Give me a model', text: 'Then admit me and connect that model, so I can help with the rest of setup.', screen: 'guide' },
+  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Next, add the Agent Builder and the Skill Builder. With me, they are the house staff: I run the factory, the Agent Builder builds agents, and the Skill Builder builds skills.', screen: 'guide' },
+  { id: 'channels', title: 'Set up channels', text: 'Set up at least one channel, such as Slack or Discord, so people can talk to agents.', screen: 'channels' },
+  { id: 'link-ids', title: 'Link channel ids', text: 'Link each person\'s channel id to their factory id, so agents know who is asking.', screen: 'profile' },
+  { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'guide' },
+];
 
 /** X1204: the admin's setup tour is due from persisted state (the manager exists and the flag is unseen), not from this session's admit. */
 export function setupTourDue(i: { managerAdmitted: boolean; admitDone: boolean; seen: boolean | null; reopened: boolean; closed: boolean }): boolean {

@@ -15,7 +15,8 @@ import { CredentialsView } from './views/CredentialsView.js';
 import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
-import { WelcomeTour, useTourFlags, shouldShowTour, FirstRunWelcome } from './views/FirstSignInTour.js';
+import { useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
+import { ManagerGreeting } from './views/ManagerGreeting.js';
 import { noAccessMessage, screenForReopenedTour, welcomeVisible } from './views/tour-model.js';
 import { ReadinessView } from './views/ReadinessView.js';
 import { SetupGuide } from './views/SetupGuide.js';
@@ -29,7 +30,6 @@ import { PeopleView } from './views/PeopleView.js';
 import { KeysView } from './views/KeysView.js';
 import { SignInProvidersView } from './views/SignInProvidersView.js';
 import { LegacyCredentialsView } from './views/LegacyCredentialsView.js';
-import { isFleetAdmin } from './auth/decide-model.js';
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, holds } from './auth/access-gate.js';
 import { DrainModal } from './components/DrainModal.js';
 import { UpdateDrawer } from './components/UpdateDrawer.js';
@@ -129,7 +129,6 @@ const MainLayout: React.FC = () => {
   const { flags: tourFlags, mark: markTour } = useTourFlags();
   const [tourReopened, setTourReopened] = useState(false);
   const showWelcome = shouldShowTour(tourFlags ? tourFlags.welcome : null, tourReopened);
-  const TourComponent = isFleetAdmin(whoami) ? FirstRunWelcome : WelcomeTour;
   const closeWelcome = () => {
     setTourReopened(false);
     void markTour({ welcome: true });
@@ -191,8 +190,9 @@ const MainLayout: React.FC = () => {
     if (landed || !fleetLoaded) return;
     setLanded(true);
     const explicitView = new URLSearchParams(window.location.search).has('view');
-    if (firstScreen({ isAdmin: hasRole('admin'), fleetLoaded, agentCount: agents.length, explicitView }) === 'guide') setCurrentScreen('guide');
-  }, [fleetLoaded, landed]);
+    // First admin is the factory's whoami answer, so a fresh factory still lands on the setup guide.
+    if (firstScreen({ isAdmin: Boolean(whoami?.roles?.includes('admin')), fleetLoaded, agentCount: agents.length, explicitView }) === 'guide') setCurrentScreen('guide');
+  }, [fleetLoaded, landed, whoami, agents.length]);
 
   const handleOpenCredentials = (agentId: string) => {
     setSelectedAgentId(agentId);
@@ -246,20 +246,6 @@ const MainLayout: React.FC = () => {
         />
 
         <main className="flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full">
-          {welcomeVisible(showWelcome, currentScreen) && (
-            <div className="mb-4">
-              <TourComponent
-                whoami={whoami}
-                onGo={(screen) => {
-                  setCurrentScreen(screen);
-                  closeWelcome();
-                }}
-                onVisit={(screen) => setCurrentScreen(screen)}
-                onSkip={closeWelcome}
-                onDone={closeWelcome}
-              />
-            </div>
-          )}
           {currentScreen === 'readiness' && <ReadinessView reopened={readinessReopened} onOpenGuide={() => setCurrentScreen('guide')} />}
 
           {currentScreen === 'guide' && (
@@ -403,6 +389,15 @@ const MainLayout: React.FC = () => {
           onSuccess={() => {
             loadData();
           }}
+        />
+      )}
+
+      {welcomeVisible(showWelcome, currentScreen) && (
+        <ManagerGreeting
+          whoami={whoami}
+          onVisit={(screen) => setCurrentScreen(screen)}
+          onSkip={closeWelcome}
+          onDone={closeWelcome}
         />
       )}
     </div>

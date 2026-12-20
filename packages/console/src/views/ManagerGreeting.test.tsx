@@ -1,0 +1,69 @@
+// First-login Factory Manager greeting: lower-right pop-in on a fresh factory.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { ManagerGreeting } from './ManagerGreeting.js';
+import { firstScreen, isFreshInstall } from './setup-guide-model.js';
+import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, shouldShowTour, welcomeVisible } from './tour-model.js';
+import { Header } from '../components/Header.js';
+import type { Whoami } from '../auth/access-gate.js';
+
+const admin: Whoami = { actor: 'user:ad', roles: ['admin'], grants: [{ role: 'admin', scope: { kind: 'fleet' } }], privileges: { fleet: ['approvals.decide', 'grants.manage'] } };
+const nobody: Whoami = { actor: 'user:nobody', roles: [], grants: [], privileges: {} };
+
+describe('first login of a fresh factory', () => {
+  const fresh = { isAdmin: true, fleetLoaded: true, agentCount: 0, explicitView: false };
+
+  it('lands the first admin on the setup guide', () => {
+    assert.equal(isFreshInstall(fresh), true);
+    assert.equal(firstScreen(fresh), 'guide');
+  });
+
+  it('shows the greeting on that first login, including while the setup guide is the screen', () => {
+    const due = shouldShowTour(false, false);
+    assert.equal(due, true);
+    assert.equal(welcomeVisible(due, firstScreen(fresh)), true);
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion />);
+    assert.match(html, /data-testid="manager-greeting"/);
+    assert.match(html, /data-phase="hello"/);
+    assert.match(html, /data-testid="greeting-hello"/);
+    assert.match(html, /Hello\. I(?:'|&#x27;)m the Factory Manager\./);
+    assert.match(html, /data-testid="greeting-offer"/);
+    assert.match(html, /giving me a model/);
+    assert.match(html, /house staff/);
+    assert.match(html, /Walk me through setup/);
+    assert.match(html, /aria-label="The Factory Manager"/);
+  });
+
+  it('the greeting is a lower-right overlay, not an inline panel', () => {
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion />);
+    assert.match(html, /class="manager-greeting/);
+    assert.match(html, /data-testid="greeting-walk"/);
+    assert.doesNotMatch(html, /data-testid="welcome-tour"/);
+  });
+
+  it('the setup offer names the remaining walkthrough, including a model and house staff', () => {
+    assert.match(GREETING_OFFER, /model/);
+    assert.match(GREETING_OFFER, /house staff/);
+    assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'manager-model'));
+    assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'house-staff'));
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" />);
+    assert.match(html, /data-phase="walk"/);
+    assert.match(html, /Give the factory a model/);
+    const staff = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={2} />);
+    assert.match(staff, /Build the rest of the house staff/);
+    assert.match(staff, /Agent Builder/);
+    assert.match(staff, /Skill Builder/);
+    assert.doesNotMatch(staff, /Personal Trainer/);
+    assert.match(html, /data-testid="greeting-character"/);
+  });
+
+  it('does not greet a person with no role', () => {
+    assert.equal(renderToStaticMarkup(<ManagerGreeting whoami={nobody} reducedMotion />), '');
+  });
+
+  it('keeps the header role drop-down removed', () => {
+    const html = renderToStaticMarkup(<Header onRefresh={() => {}} isRefreshing={false} />);
+    assert.doesNotMatch(html, /<select/);
+  });
+});
