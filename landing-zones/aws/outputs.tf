@@ -1,6 +1,6 @@
 output "alb_dns_name" {
-  description = "Point your certificate's DNS name (CNAME/alias) here."
-  value       = aws_lb.factory.dns_name
+  description = "Point your certificate's DNS name (CNAME/alias) here. Empty when the public ALB is omitted (Cloudflare tunnel ingress)."
+  value       = local.alb_enabled ? aws_lb.factory[0].dns_name : ""
 }
 
 output "ecr" {
@@ -60,6 +60,26 @@ output "island_endpoint_dns_names" {
 output "island_endpoint_service_name" {
   description = "Island placement: the endpoint service name (empty otherwise)."
   value       = var.existing_vpc_service_placement == "island" ? aws_vpc_endpoint_service.island[0].service_name : ""
+}
+
+output "cloudflare_tunnel_enabled" {
+  description = "True when cloudflared runs as a sidecar on gatekeeper-ingress."
+  value       = var.enable_cloudflare_tunnel
+}
+
+output "public_alb_enabled" {
+  description = "True when the public Application Load Balancer is planned. False when enable_public_alb is false."
+  value       = local.alb_enabled && var.existing_vpc_service_placement != "island"
+}
+
+output "vpc_endpoints_mode" {
+  description = "Interface VPC endpoint mode for the factory-managed VPC: all or off."
+  value       = var.vpc_endpoints_mode
+}
+
+output "cloudflare_tunnel_token_secret_arn" {
+  description = "Secrets Manager ARN the cloudflared sidecar reads. Empty when the tunnel is off. The installer writes the adopter-supplied token; this output never includes the token value."
+  value       = var.cloudflare_tunnel_token_secret_arn
 }
 
 output "setup_code_command" {

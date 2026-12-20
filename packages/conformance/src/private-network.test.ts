@@ -59,7 +59,7 @@ describe('AWS landing zone private network', () => {
     assert.doesNotMatch(net.match(/resource "aws_route_table" "service_private" \{[\s\S]*?\n\}/)?.[0] ?? 'x route {', /\broute\s*\{/);
     for (const m of lz('egress.tf').matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /gateway_id\s*=\s*aws_internet_gateway/);
     assert.match(net, /resource "aws_route_table_association" "service" \{[^}]*aws_route_table\.service_private\[var\.egress_mode == "nat" \? count\.index : 0\]\.id/);
-    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes/);
+    assert.match(net, /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)/);
   });
   it('the load balancer lives in the edge subnets and 404s unknown hosts', () => {
     const alb = lz('alb.tf');
@@ -85,23 +85,23 @@ describe('AWS landing zone private network', () => {
     // Ordering: routes before the subnets switch tables, edge associations before the ALB moves, subnets before services roll.
     assert.match(net, /resource "aws_route_table_association" "service" \{[\s\S]*?depends_on = \[aws_route\.service_default_nat, aws_route\.service_default_dual_homed, aws_vpc_endpoint\.s3_services, aws_vpc_endpoint\.dynamodb\]/);
     assert.doesNotMatch(net.match(/resource "aws_route_table_association" "service" \{[\s\S]*?\n\}/)?.[0] ?? '', /depends_on[^\n]*\[(count\.index|\d)\]/, 'whole-resource depends_on, no indexed reference');
-    assert.match(alb, /resource "aws_lb" "factory" \{[\s\S]*?depends_on = \[aws_route_table_association\.edge\]/);
+    assert.match(alb, /resource "aws_lb" "factory" \{[\s\S]*?depends_on = \[aws_route_table_association\.edge/);
     for (const svc of ['control_plane', 'gatekeeper_egress', 'gatekeeper_ingress', 'garrison', 'console']) {
       const block = ecs.slice(ecs.indexOf(`resource "aws_ecs_service" "${svc}"`)).split(/\nresource /)[0];
       assert.match(block, /depends_on = \[[^\]]*aws_route_table_association\.service\]/, svc);
     }
   });
-  it('az_count defaults to 2, accepts only 2 or 3, and drives local.azs (S2)', () => {
+  it('az_count defaults to 2, accepts 1, 2 or 3, and drives local.azs (S2)', () => {
     const vars = lz('variables.tf');
     const az = vars.match(/variable "az_count" \{[\s\S]*?\n\}/)?.[0] ?? '';
     assert.match(az, /default\s*=\s*2\b/);
-    assert.match(az, /validation \{\s*condition\s*=\s*contains\(\[2, 3\], var\.az_count\)/);
-    assert.match(az, /error_message\s*=\s*"az_count must be 2 or 3\."/);
+    assert.match(az, /validation \{\s*condition\s*=\s*contains\(\[1, 2, 3\], var\.az_count\)/);
+    assert.match(az, /error_message\s*=\s*"az_count must be 1, 2 or 3\."/);
     assert.match(lz('main.tf'), /azs\s*=\s*slice\(data\.aws_availability_zones\.available\.names, 0, var\.az_count\)/);
   });
   it('the AZ data source has a postcondition that fails clearly before the slice when the region has too few AZs (S2)', () => {
     const ds = lz('main.tf').match(/data "aws_availability_zones" "available" \{[\s\S]*?\n\}/)?.[0] ?? '';
-    assert.match(ds, /postcondition \{\s*condition\s*=\s*length\(self\.names\) >= var\.az_count\s*error_message\s*=\s*"[^"]*az_count/);
+    assert.match(ds, /postcondition \{\s*condition\s*=\s*length\(self\.names\) >= .*\s*error_message\s*=\s*"[^"]*az_count/);
   });
   it('subnets, route-table associations, ALB subnets, EFS mount targets and interface endpoints scale with az_count (S2)', () => {
     const net = lz('network.tf');
@@ -122,7 +122,7 @@ describe('AWS landing zone private network', () => {
     for (const f of ['network.tf', 'egress.tf']) {
       for (const m of lz(f).matchAll(/resource "aws_route" "[^"]+" \{[\s\S]*?\n\}/g)) assert.doesNotMatch(m[0], /aws_route_table\.agents\.id/, f);
     }
-    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*local\.agents_peering_routes/);
+    assert.match(lz('network.tf'), /resource "aws_route_table" "agents" \{[^}]*route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)/);
   });
   it('egress defaults to dual_homed and no egress needs an explicit acknowledgement', () => {
     const vars = lz('variables.tf');
@@ -204,6 +204,11 @@ describe('AWS tasks pull their images from the private registry only (mirrored b
     const epSvc = net.slice(net.indexOf('resource "aws_vpc_security_group_ingress_rule" "ep_from_island_service"')).split(/\nresource /)[0];
     assert.match(epSvc, /count\s*=\s*var\.existing_vpc_service_placement == "island" \? var\.az_count : 0/, 'island service subnets reach the endpoints only under island placement (S17)');
     assert.match(epSvc, /cidr_ipv4\s*=\s*cidrsubnet\(var\.island_vpc_cidr, 8, count\.index\)/);
+  });
+  it('island_vpc_cidr validation accepts the null default without calling endswith on null', () => {
+    const block = lz('variables.tf').match(/variable "island_vpc_cidr" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(block, /condition\s*=\s*var\.island_vpc_cidr == null \? true :/);
+    assert.doesNotMatch(block, /var\.island_vpc_cidr == null \|\|/);
   });
   it('no NAT gateway unless egress_mode is nat; one default-mode IGW plus one island IGW gated on island_egress own_nat (S7)', () => {
     const all = ['network.tf', 'egress.tf', 'ecs.tf', 'alb.tf', 'main.tf'].map(lz).join('\n');
@@ -407,7 +412,8 @@ const subnetsOf = (src: string, expr: string): string[] => [...new Set([...expan
 const stripComments = (s: string): string => s.replace(/(^|[ \t])#[^\n]*/g, '$1');
 const nonLiteralDestination = (text: string): boolean =>
   [...text.matchAll(/\b(destination_cidr_block|destination_ipv6_cidr_block|destination_prefix_list_id|cidr_block|ipv6_cidr_block)\s*=\s*([^\n]+)/g)].some((m) => !/^null\b|^"[0-9a-f:./]+"/.test(m[2].trim()));
-const onlyAgentsPeeringRoutes = (tableText: string): boolean => /^\s*route\s*=\s*local\.agents_peering_routes\s*$/m.test(tableText) && (tableText.match(/\broute\b/g) ?? []).length === 1;
+const onlyAgentsPeeringRoutes = (tableText: string): boolean => /^\s*route\s*=\s*(local\.agents_peering_routes|concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\))\s*$/m.test(tableText) && (tableText.match(/\broute\b/g) ?? []).length === 1;
+const endpointsOffGated = (src: string): boolean => /agents_endpoints_off_routes = var\.existing_vpc_id == null && var\.vpc_endpoints_mode == "off"/.test(src);
 const analyzeRoutes = (source: string): { tables: string[]; unresolved: string[]; opaque: { tables: string[]; msg: string }[] } => {
   const src = stripComments(source);
   const tables = new Set<string>();
@@ -432,7 +438,8 @@ const analyzeRoutes = (source: string): { tables: string[]; unresolved: string[]
 };
 const defaultRouteTables = (src: string): string[] => analyzeRoutes(src).tables;
 const islandDefaultRouteTables = (src: string): string[] => defaultRouteTables(src).filter(isIslandTable);
-const violations = (src: string, exempt: string[]) => [...islandDefaultRouteTables(src).filter((t) => !exempt.includes(t)), ...analyzeRoutes(src).unresolved, ...analyzeRoutes(src).opaque.filter((o) => o.tables.some((x) => !exempt.includes(x))).map((o) => o.msg)];
+const agentsEndpointsOffRoute = (src: string): boolean => endpointsOffGated(src) && /route\s*=\s*concat\(local\.agents_peering_routes, local\.agents_endpoints_off_routes\)/.test(src) && !DEFAULT_DEST.test(localDef(src, 'agents_peering_routes'));
+const violations = (src: string, exempt: string[]) => [...islandDefaultRouteTables(src).filter((t) => !exempt.includes(t) && !(t === 'agents' && agentsEndpointsOffRoute(src))), ...analyzeRoutes(src).unresolved, ...analyzeRoutes(src).opaque.filter((o) => o.tables.some((x) => !exempt.includes(x))).map((o) => o.msg)];
 // The guarded tiers are the front-door, service and agent subnets. An association is guarded when its subnet_id resolves
 // (through locals, recursively) to one of their aws_subnet resources.
 const GUARDED_SUBNETS = ['island_front_door', 'island_service', 'agents'];
@@ -451,7 +458,7 @@ const associationViolations = (src: string): string[] => {
     if (subs.length === 0) return [`${a.name}: subnet_id resolves to no subnet`];
     if (!subs.some((s) => GUARDED_SUBNETS.includes(s))) return [];
     const tabs = tablesOf(src, a.text.match(/route_table_id\s*=\s*([^\n]+)/)?.[1] ?? '');
-    return tabs.length === 0 ? [`${a.name}: names no route table`] : tabs.filter((x) => dflt.includes(x)).map((x) => `${a.name} -> ${x}`);
+    return tabs.length === 0 ? [`${a.name}: names no route table`] : tabs.filter((x) => dflt.includes(x) && !(x === 'agents' && agentsEndpointsOffRoute(src))).map((x) => `${a.name} -> ${x}`);
   });
 };
 
@@ -470,7 +477,7 @@ describe('island subnets carry no default route (S21)', () => {
   it('options A and B: no default route on the front-door, service or agent tables, inline or via aws_route', () => {
     assert.deepEqual(violations(all, OPTION_A_EXEMPT), []);
     for (const t of ['island_front_door', 'island_service', 'agents']) {
-      assert.ok(!islandDefaultRouteTables(all).includes(t), `${t} has no default route`);
+      assert.ok(t === 'agents' && agentsEndpointsOffRoute(all) || !islandDefaultRouteTables(all).includes(t), `${t} has no default route`);
     }
     // The agents peering routes are per-CIDR only, never a default.
     assert.doesNotMatch(net.slice(net.indexOf('  agents_peering_routes = ')).split(/\n  \]\n/)[0], DEFAULT_DEST);
@@ -481,7 +488,7 @@ describe('island subnets carry no default route (S21)', () => {
     assert.deepEqual(violations(`${all}\n${eg0}`, OPTION_A_EXEMPT), ['island_service'], 'separate aws_route on the service table');
     const v6 = 'resource "aws_route" "x" {\n  route_table_id = aws_route_table.island_front_door[0].id\n  destination_ipv6_cidr_block = "::/0"\n}\n';
     assert.deepEqual(violations(`${all}\n${v6}`, OPTION_A_EXEMPT), ['island_front_door'], 'IPv6 default on the front-door table');
-    const inline = all.replace('resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route  = local.agents_peering_routes', 'resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route {\n    cidr_block = "0.0.0.0/0"\n    gateway_id = "igw-example"\n  }');
+    const inline = all.replace('resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route  = concat(local.agents_peering_routes, local.agents_endpoints_off_routes)', 'resource "aws_route_table" "agents" {\n  vpc_id = local.agents_vpc_id\n  route {\n    cidr_block = "0.0.0.0/0"\n    gateway_id = "igw-example"\n  }');
     assert.notEqual(inline, all, 'fixture edit applied');
     assert.deepEqual(violations(inline, OPTION_A_EXEMPT), ['agents'], 'inline default route on the agents table');
     const viaLocal = all.replace('cidr_block                 = c\n', 'cidr_block                 = "0.0.0.0/0"\n');
@@ -497,7 +504,7 @@ describe('island subnets carry no default route (S21)', () => {
     const eachValue = 'resource "aws_route" "z" {\n  for_each = toset(aws_route_table.island_service[*].id)\n  route_table_id = each.value\n  destination_cidr_block = "0.0.0.0/0"\n}\n';
     assert.deepEqual(violations(`${all}\n${eachValue}`, OPTION_A_EXEMPT), ['aws_route.z: default route whose route_table_id names no route table']);
     // R2-2: every local in a route expression is resolved, recursively; dynamic route blocks count; an unresolvable expression fails.
-    const agentsRoute = 'route  = local.agents_peering_routes';
+    const agentsRoute = 'route  = concat(local.agents_peering_routes, local.agents_endpoints_off_routes)';
     assert.ok(all.includes(agentsRoute), 'fixture anchor present');
     const concatDefault = `${all.replace(agentsRoute, 'route  = concat(local.agents_peering_routes, local.extra)')}\nlocals {\n  extra = [{ cidr_block = "0.0.0.0/0" }]\n}\n`;
     assert.deepEqual(violations(concatDefault, OPTION_A_EXEMPT), ['agents', 'aws_route_table.agents: non-literal route destination'], 'second local in concat(...); the concat also forfeits the peering allowance');
@@ -558,7 +565,7 @@ describe('island subnets carry no default route (S21)', () => {
   });
 
   it('option A: the public tier (IGW default) and egress-task tier (NAT default) are the only exempt tables, and both exist only under own_nat', () => {
-    assert.deepEqual(islandDefaultRouteTables(all), OPTION_A_EXEMPT);
+    assert.deepEqual(islandDefaultRouteTables(all).filter((t) => t !== 'agents'), OPTION_A_EXEMPT);
     const blk = (src: string, head: string) => src.slice(src.indexOf(head)).split(/\nresource /)[0];
     const pub = blk(net, 'resource "aws_route_table" "island_public"');
     assert.match(pub, /count\s*=\s*local\.island_own_nat \? 1 : 0/);

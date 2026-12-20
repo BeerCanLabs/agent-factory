@@ -24,6 +24,7 @@ import { RELEASE_PUBLIC_KEYS } from './update.mjs';
 import { applyTierToRecord, formatCostScreen, formatTechnicalDetails, isTier, parseTier, parseWafProvider, resolveAwsKnobs, resolveGcpKnobs, resolveWafChoice, TIERS, CLOUDFLARE_LABEL, tierChoiceLabel, overrideChoices } from './tiers.mjs';
 import { storeTunnelToken, takeCloudflareSecretsFromAnswers, TUNNEL_TOKEN_ENV } from './cloudflare-edge.mjs';
 import { createPrompter } from './prompt.mjs';
+import { ensureInstallRelease } from './release.mjs';
 
 const PLAN_ONLY_GCP_PROJECT = 'planonly-gcp';
 const PLAN_ONLY_MANAGED_ZONE = 'planonly-zone';
@@ -607,6 +608,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     }
     rec.release ??= {};
     rec.release.module_path ??= GCP_MODULE_PATH;
+    await ensureInstallRelease(rec, { moduleDir: o['module-dir'], fetchImpl, say });
     let dir;
     try {
       dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
@@ -698,6 +700,7 @@ export async function run(argv, { stdout = process.stdout, stderr = process.stde
     await ensureCertificate(rec, dns, { write: create && !o['plan-only'] });
     const tf = await ensureTerraform({ say });
     if (create && mirror) ensureStateBucket(rec);
+    await ensureInstallRelease(rec, { moduleDir: o['module-dir'], fetchImpl, say });
     const dir = await fetchModule(rec, { moduleDir: o['module-dir'] });
     if (!rec.release?.module_url && !o['module-dir']) say('Using the landing-zone module that ships with this checkout.');
     await init(tf, rec, dir, { localState: planOnly });

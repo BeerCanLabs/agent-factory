@@ -111,7 +111,7 @@ override_resource {
 }
 
 override_resource {
-  target          = aws_lb.factory
+  target          = aws_lb.factory[0]
   override_during = plan
   values          = { arn = "arn:aws:elasticloadbalancing:us-example-1:123456789012:loadbalancer/app/factory/example" }
 }
