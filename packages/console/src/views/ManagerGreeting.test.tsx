@@ -54,7 +54,8 @@ describe('first login of a fresh factory', () => {
     assert.match(staff, /Build the rest of the house staff/);
     assert.match(staff, /Agent Builder/);
     assert.match(staff, /Skill Builder/);
-    assert.match(staff, /Personal Trainer/);
+    assert.doesNotMatch(staff, /Personal Trainer/);
+    assert.match(html, /data-testid="greeting-character"/);
   });
 
   it('does not greet a person with no role', () => {

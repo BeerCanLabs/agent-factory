@@ -159,7 +159,7 @@ export interface GreetingWalkStep {
 export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
   { id: 'models', title: 'Give the factory a model', text: 'First, add a model, make it the default, and run a test call. Nothing else works until that succeeds.', screen: 'guide' },
   { id: 'manager-model', title: 'Give me a model', text: 'Then admit me and connect that model, so I can help with the rest of setup.', screen: 'guide' },
-  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Next, add the Agent Builder, the Skill Builder, and the Personal Trainer. They are house staff: they build agents, build skills, and train skills.', screen: 'guide' },
+  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Next, add the Agent Builder and the Skill Builder. With me, they are the house staff: I run the factory, the Agent Builder builds agents, and the Skill Builder builds skills.', screen: 'guide' },
   { id: 'channels', title: 'Set up channels', text: 'Set up at least one channel, such as Slack or Discord, so people can talk to agents.', screen: 'channels' },
   { id: 'link-ids', title: 'Link channel ids', text: 'Link each person\'s channel id to their factory id, so agents know who is asking.', screen: 'profile' },
   { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'guide' },

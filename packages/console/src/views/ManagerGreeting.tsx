@@ -36,20 +36,20 @@ export const ManagerGreeting: React.FC<{
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
   const step = GREETING_WALK_STEPS[walkIndex];
   const last = walkIndex >= GREETING_WALK_STEPS.length - 1;
-  const line = phase === 'hello'
-    ? `${GREETING_HELLO} ${admin ? GREETING_OFFER : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`}`
-    : (step?.text ?? 'That is the remaining setup. You can reopen this from the user menu.');
-  const [reveal, setReveal] = useState({ index: 0, chars: 0 });
+  const offer = admin ? GREETING_OFFER : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
+  const spoken = phase === 'hello' ? offer : (step?.text ?? 'That is the remaining setup. You can reopen this from the user menu.');
+  const [reveal, setReveal] = useState({ index: 0, chars: reduced ? spoken.length : 0 });
   const chars = charsForStep(reveal, phase === 'hello' ? 0 : walkIndex + 1);
-  const shown = revealedText(line, chars, reduced);
-  const mood: AvatarMood = avatarMood(phase === 'hello' ? 0 : walkIndex, GREETING_WALK_STEPS.length + 1, chars, line.length, reduced);
+  const shown = revealedText(spoken, chars, reduced);
+  const speaking = !reduced && chars < spoken.length;
+  const mood: AvatarMood = speaking ? 'talking' : avatarMood(phase === 'hello' ? 0 : walkIndex, GREETING_WALK_STEPS.length + 1, chars, spoken.length, reduced);
 
   useEffect(() => {
     const index = phase === 'hello' ? 0 : walkIndex + 1;
-    setReveal({ index, chars: 0 });
-    if (reduced || line.length === 0) return;
-    return startTypewriter(line.length, (n) => setReveal({ index, chars: n }));
-  }, [phase, walkIndex, reduced, line.length]);
+    setReveal({ index, chars: reduced ? spoken.length : 0 });
+    if (reduced || spoken.length === 0) return;
+    return startTypewriter(spoken.length, (n) => setReveal({ index, chars: n }));
+  }, [phase, walkIndex, reduced, spoken]);
 
   if (!welcome.hasRole) return null;
 
@@ -67,60 +67,67 @@ export const ManagerGreeting: React.FC<{
       role="dialog"
       aria-label="Factory Manager greeting"
     >
-      <div className="manager-greeting-card">
-        <div className="manager-greeting-bubble" data-testid="greeting-bubble">
-          <p className="manager-greeting-kicker">Factory Manager</p>
+      <div className="manager-greeting-stage">
+        <div className={`manager-greeting-bubble ${reduced ? '' : 'manager-greeting-bubble-in'}`} data-testid="greeting-bubble">
+          <div className="manager-greeting-who">
+            <span className="manager-greeting-kicker">Factory Manager</span>
+            <span className="manager-greeting-live">{speaking ? 'Speaking' : 'Here to help'}</span>
+          </div>
           {phase === 'hello' ? (
             <>
               <p className="manager-greeting-hello" data-testid="greeting-hello">{GREETING_HELLO}</p>
-              <p className="manager-greeting-offer" data-testid="greeting-offer">{admin ? GREETING_OFFER : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`}</p>
+              <p className="manager-greeting-offer" data-testid="greeting-offer" aria-hidden="true">{shown}</p>
             </>
           ) : (
             <>
               <p className="manager-greeting-hello" data-testid="greeting-step-title">{step?.title ?? 'Setup walkthrough'}</p>
-              <p className="manager-greeting-offer" data-testid="greeting-step-text">{step?.text}</p>
-              <p className="manager-greeting-progress" data-testid="greeting-walk-progress">{Math.min(walkIndex + 1, GREETING_WALK_STEPS.length)} of {GREETING_WALK_STEPS.length}</p>
+              <p className="manager-greeting-offer" data-testid="greeting-step-text" aria-hidden="true">{shown}</p>
+              <ol className="manager-greeting-dots" data-testid="greeting-walk-progress" aria-label={`Step ${Math.min(walkIndex + 1, GREETING_WALK_STEPS.length)} of ${GREETING_WALK_STEPS.length}`}>
+                {GREETING_WALK_STEPS.map((s, i) => (
+                  <li key={s.id} data-dot={i === walkIndex ? 'current' : i < walkIndex ? 'done' : 'todo'} />
+                ))}
+              </ol>
             </>
           )}
-          <p className="sr-only" role="status" aria-live="polite">{shown}</p>
+          <p className="sr-only" role="status" aria-live="polite">{phase === 'hello' ? `${GREETING_HELLO} ${offer}` : `${step?.title ?? ''}. ${spoken}`}</p>
+          <div className="manager-greeting-actions">
+            {phase === 'hello' && (
+              <>
+                <button type="button" className="manager-greeting-primary" data-testid="greeting-walk" onClick={startWalk}>
+                  Walk me through setup
+                </button>
+                <button type="button" className="manager-greeting-secondary" data-testid="greeting-later" onClick={onSkip}>
+                  Not now
+                </button>
+              </>
+            )}
+            {phase === 'walk' && (
+              <>
+                {step && (
+                  <button type="button" className="manager-greeting-primary" data-testid="greeting-take-there" onClick={() => onVisit?.(step.screen)}>
+                    Take me there
+                  </button>
+                )}
+                {!last && (
+                  <button type="button" className="manager-greeting-secondary" data-testid="greeting-next" onClick={() => setWalkIndex((i) => i + 1)}>
+                    Next
+                  </button>
+                )}
+                {last && (
+                  <button type="button" className="manager-greeting-primary" data-testid="greeting-done" onClick={onDone}>
+                    Done
+                  </button>
+                )}
+                <button type="button" className="manager-greeting-secondary" data-testid="greeting-skip-walk" onClick={onSkip}>
+                  Close
+                </button>
+              </>
+            )}
+          </div>
         </div>
-        <div className="manager-greeting-figure">
-          <AdmitAgentAvatar mood={mood} size={88} />
+        <div className={`manager-greeting-figure ${reduced ? '' : 'manager-greeting-figure-in'}`} data-testid="greeting-character">
+          <AdmitAgentAvatar mood={mood} size={118} />
         </div>
-      </div>
-      <div className="manager-greeting-actions">
-        {phase === 'hello' && (
-          <>
-            <button type="button" className="manager-greeting-primary" data-testid="greeting-walk" onClick={startWalk}>
-              Walk me through setup
-            </button>
-            <button type="button" className="manager-greeting-secondary" data-testid="greeting-later" onClick={onSkip}>
-              Not now
-            </button>
-          </>
-        )}
-        {phase === 'walk' && (
-          <>
-            {step && (
-              <button type="button" className="manager-greeting-primary" data-testid="greeting-take-there" onClick={() => onVisit?.(step.screen)}>
-                Take me there
-              </button>
-            )}
-            {!last && (
-              <button type="button" className="manager-greeting-secondary" data-testid="greeting-next" onClick={() => setWalkIndex((i) => i + 1)}>
-                Next
-              </button>
-            )}
-            {last && (
-              <button type="button" className="manager-greeting-primary" data-testid="greeting-done" onClick={onDone}>
-                Done
-              </button>
-            )}
-            <button type="button" className="manager-greeting-secondary" data-testid="greeting-skip-walk" onClick={onSkip}>
-              Close
-            </button>
-          </>
-        )}
       </div>
     </aside>
   );
