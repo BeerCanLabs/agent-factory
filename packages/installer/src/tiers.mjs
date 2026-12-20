@@ -273,6 +273,25 @@ export function resolveGcpKnobs(rec) {
   return knobs;
 }
 
+/** Hosts the control plane may reach through the gatekeeper-egress when interface VPC endpoints are off. */
+export function controlPlaneTunnelHosts(rec) {
+  const region = rec.aws?.region || 'us-east-1';
+  return [
+    `ecr.api.${region}.amazonaws.com`,
+    `ecr.dkr.${region}.amazonaws.com`,
+    `secretsmanager.${region}.amazonaws.com`,
+    `logs.${region}.amazonaws.com`,
+    `sts.${region}.amazonaws.com`,
+    'accounts.google.com',
+    'oauth2.googleapis.com',
+    'openidconnect.googleapis.com',
+    'login.microsoftonline.com',
+    'graph.microsoft.com',
+    'github.com',
+    'api.github.com',
+  ];
+}
+
 export function awsTierTfvars(rec, { planOnly = false } = {}) {
   if (!isTier(rec.tier)) return {};
   const k = resolveAwsKnobs(rec);
@@ -289,7 +308,11 @@ export function awsTierTfvars(rec, { planOnly = false } = {}) {
     enable_public_alb: k.enable_public_alb,
     enable_cloudflare_tunnel: k.enable_cloudflare_tunnel,
   };
-  if (k.control_plane_outbound_via_gatekeeper) v.control_plane_outbound_via_gatekeeper = true;
+  if (k.control_plane_outbound_via_gatekeeper) {
+    v.control_plane_outbound_via_gatekeeper = true;
+    // Terraform requires a non-empty allowlist whenever the control plane tunnels through the gatekeeper.
+    v.control_plane_tunnel_hosts = controlPlaneTunnelHosts(rec);
+  }
   if (k.enable_cloudflare_tunnel) {
     v.cloudflare_tunnel_token_secret_arn = cloudflareSecretRef(rec)
       || (planOnly ? `arn:aws:secretsmanager:${rec.aws?.region || 'us-east-1'}:${rec.aws?.account_id || '000000000000'}:secret:factory/${rec.environment || 'prod'}/CLOUDFLARE_TUNNEL_TOKEN-planonly` : '');

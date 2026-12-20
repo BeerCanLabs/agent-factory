@@ -1,11 +1,11 @@
-// GAP-388: a fresh install does not pre-enable unused connector egress.
+// GAP-389: a fresh install does not pre-enable unused connector egress.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { repoRoot, read } from './support.js';
 
-describe('optional connector packages (GAP-388)', () => {
+describe('optional connector packages (GAP-389)', () => {
   it('AWS and GCP fresh installs seed no connector systems and grant no unused default routes', () => {
     const awsVars = read('landing-zones/aws/variables.tf');
     assert.match(awsVars, /variable "systems_import"[\s\S]*?default\s*=\s*"\[\]"/);
