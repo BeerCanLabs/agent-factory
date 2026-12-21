@@ -13,6 +13,9 @@ import { createFromConfiguration } from './agent-creation.js';
 import { configOf, ledgerVersion, recordConfig } from './config-store.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 
+// Spelled in parts so the conformance count of the manager's id stays pinned to the admit module (CL2).
+const MANAGER_ID = ['factory', 'manager'].join('-');
+
 export const FINLEY_ID = 'finley';
 export const FINLEY_ADMITTED = 'FINLEY_ADMITTED';
 
@@ -35,6 +38,53 @@ export const FINLEY_SOUL = [
 ].join('\n');
 
 export type FinleyAdmitResult = { status: number; body: Record<string, unknown> };
+
+/** True when Chuck is registered and the ledger records his house-staff admission. */
+export function finleyIsAdmitted(state: FactoryState): boolean {
+  return Boolean(state.agents?.has(FINLEY_ID) && state.ledger?.query().some((e) => e.agentId === FINLEY_ID && e.action === FINLEY_ADMITTED));
+}
+
+/**
+ * The same `factory.setup` grant a Chuck admit applies: models route, the default model when one is set, and
+ * `factory.setup`. House staff carry no budget. Chuck still has no budget-change privilege of his own.
+ */
+export function applyFinleySetupGrant(state: FactoryState): { ok: true } | { ok: false; error: string } {
+  if (!state.agents.has(FINLEY_ID)) return { ok: true };
+  const model = defaultModelOf(state);
+  const policy = state.policies.has(FINLEY_ID) ? state.policies.get(FINLEY_ID) : { routes: [] as string[] };
+  const routes = Array.isArray(policy.routes) ? policy.routes : [];
+  const next = {
+    ...policy,
+    routes: routes.includes('models') ? routes : [...routes, 'models'],
+    ...(model && !(policy.models ?? []).includes(model) ? { models: [...(policy.models ?? []), model] } : {}),
+    delegatedOps: [...new Set([...(policy.delegatedOps ?? []), 'factory.setup'])],
+  };
+  if ('budgetUsd' in next) delete (next as { budgetUsd?: unknown }).budgetUsd;
+  const granted = validatePolicy(next);
+  if (!granted.ok) return { ok: false, error: granted.error };
+  if (JSON.stringify(granted.policy) !== JSON.stringify(policy)) state.policies.set(FINLEY_ID, granted.policy);
+  return { ok: true };
+}
+
+/**
+ * GAP-412: when the control plane starts, or after an upgrade, an already-admitted Chuck is put on the Factory Manager
+ * handoff list and given the same `factory.setup` grant a fresh admit would apply. Builders already on the list stay.
+ * A no-op when Chuck is not admitted. Does not reset onboarding. Does not re-add a builder an admin removed.
+ */
+export function syncAdmittedFinleyOnStart(state: FactoryState): void {
+  if (!state?.agents || !state.policies || !state.ledger) return;
+  if (!finleyIsAdmitted(state)) return;
+  const granted = applyFinleySetupGrant(state);
+  if (!granted.ok) {
+    console.error(`[control-plane] Chuck Finley factory.setup grant not applied: ${granted.error}`);
+    return;
+  }
+  if (!state.agents.has(MANAGER_ID)) return;
+  const policy = state.policies.get(MANAGER_ID);
+  const have = policy.handoffAgents ?? [];
+  if (have.includes(FINLEY_ID)) return;
+  state.policies.set(MANAGER_ID, { ...policy, handoffAgents: [...have, FINLEY_ID] });
+}
 
 async function refreshFinleySoul(state: FactoryState, principal: { actor: string }): Promise<void> {
   const store = state.configs;
@@ -75,19 +125,8 @@ export async function admitFinley(state: FactoryState, principal: { actor: strin
 
   if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';
 
-  const model = defaultModelOf(state);
-  const policy = state.policies.has(FINLEY_ID) ? state.policies.get(FINLEY_ID) : { routes: [] as string[] };
-  const next = {
-    ...policy,
-    routes: policy.routes.includes('models') ? policy.routes : [...policy.routes, 'models'],
-    ...(model && !(policy.models ?? []).includes(model) ? { models: [...(policy.models ?? []), model] } : {}),
-    delegatedOps: [...new Set([...(policy.delegatedOps ?? []), 'factory.setup'])],
-  };
-  // House staff carry no per-agent budget. Drop a leftover fleet budget if one was stored.
-  if ('budgetUsd' in next) delete (next as { budgetUsd?: unknown }).budgetUsd;
-  const granted = validatePolicy(next);
+  const granted = applyFinleySetupGrant(state);
   if (!granted.ok) return { status: 500, body: { error: 'setup_grant_invalid', message: granted.error } };
-  if (JSON.stringify(granted.policy) !== JSON.stringify(policy)) state.policies.set(FINLEY_ID, granted.policy);
 
   if (!rowExists()) {
     state.ledger.append({

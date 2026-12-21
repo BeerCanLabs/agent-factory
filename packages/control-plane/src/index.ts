@@ -26,6 +26,7 @@ import { HelperWakeLog } from './helper-wakes.js';
 import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
+import { syncAdmittedFinleyOnStart } from './finley-admit.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
 import { isServiceTier } from '@beercanlabs/factory-executive';
@@ -638,6 +639,9 @@ if (!treasury.budgets.current()) {
 }
 state.treasury = treasury;
 setInterval(() => void checkFactoryBudgets(state).catch((e) => console.error(`[accountant] budget check: ${e instanceof Error ? e.message : String(e)}`)), 60 * 60_000).unref();
+
+// GAP-412: after policies, registry, and ledger are loaded, repair an already-admitted Chuck before serving.
+syncAdmittedFinleyOnStart(state);
 
 const server = createFactoryServer(state);
 attachEventStream(server, state, inspector);

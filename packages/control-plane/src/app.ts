@@ -2,7 +2,7 @@ import { evaluateReadiness } from './readiness.js';
 import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
 import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause, syncManagerHandoffs } from './factory-manager-admit.js';
-import { admitFinley } from './finley-admit.js';
+import { admitFinley, syncAdmittedFinleyOnStart } from './finley-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
@@ -3954,6 +3954,8 @@ import { getOpenApiDocument, getMcpSchemaCatalog, matchRoute } from './route-reg
 export function createFactoryServer(state: FactoryState): http.Server {
   // Opt-in outbound HTTPS proxy (FACTORY_OUTBOUND_HTTPS_PROXY). Unset: nothing happens. Malformed: start-up fails here.
   installOutboundProxy();
+  // GAP-412: an already-admitted Chuck is missing from stored handoff and setup grants after an upgrade.
+  syncAdmittedFinleyOnStart(state);
   wireGrantStoreKindLookup(state);
   tapActAsLedger(state);
   wireSubscriptionRuntime(state);
