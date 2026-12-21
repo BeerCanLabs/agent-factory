@@ -82,6 +82,18 @@ export const HANDOFF_SOUL_ADDITION = [
   'If the builder is not installed, say so, offer to admit it (the admin admits it from the setup page) and say you cannot hand over yet. Never claim a hand-off you did not make. When the builder is done the conversation comes back to you.',
 ].join('\n');
 
+/**
+ * GAP-403: after house staff is set up, Chuck takes over the opening guide for budgets, budget approvers, and roles.
+ * The Manager still leads the first-run path; he hands those three topics to Chuck when Chuck is listed.
+ */
+export const CHUCK_HANDOFF_SOUL_ADDITION = [
+  'After the Agent Builder, the Skill Builder, and Chuck Finley are set up, hand budgets, budget approvers, and roles to Chuck Finley (finley) with your handoff_conversation tool, giving a short summary of what the person wants. Offer Chuck only if handoff_conversation lists him on this turn.',
+  'If Chuck is not installed, say so, offer to admit him from the setup page, and do not claim a hand-off you did not make. Chuck guides those steps with the same setup actions you have, acting with the person\'s privileges. He does not change a budget on his own authority. When he is done the conversation comes back to you.',
+].join('\n');
+
+/** The Manager soul shipped before Chuck took over budgets, budget approvers, and roles. */
+export const PREVIOUS_DEFAULT_SOUL = `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}\n${HANDOFF_SOUL_ADDITION}`;
+
 /** Earlier shipped souls, never edited when equal to one of these, so admit may refresh them. */
 const REFRESHABLE_SOULS = new Set([
   PREVIOUS_SOUL,
@@ -93,9 +105,10 @@ const REFRESHABLE_SOULS = new Set([
   `${FIRST_RUN_SOUL}\n${GREETING_SOUL_ADDITION}`,
   `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}`,
   `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}`,
+  PREVIOUS_DEFAULT_SOUL,
 ]);
 
-export const DEFAULT_SOUL = `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}\n${HANDOFF_SOUL_ADDITION}`;
+export const DEFAULT_SOUL = `${PREVIOUS_DEFAULT_SOUL}\n${CHUCK_HANDOFF_SOUL_ADDITION}`;
 
 export type ModelRouteCause = 'no_default_model' | 'model_not_probed' | 'model_probe_failed';
 
@@ -112,6 +125,8 @@ export function modelRouteCause(state: FactoryState): { cause: ModelRouteCause; 
 export type AdmitResult = { status: number; body: Record<string, unknown> };
 
 const BUILDER_ADMITTED: Record<string, string> = { 'agent-builder': 'AGENT_BUILDER_ADMITTED', 'skill-builder': 'SKILL_BUILDER_ADMITTED' };
+const FINLEY_HANDOFF_ID = 'finley';
+const FINLEY_ADMITTED = 'FINLEY_ADMITTED';
 
 /** The builders that are installed: admitted (ledgered) and still registered. */
 export function installedBuilders(state: FactoryState): string[] {
@@ -120,15 +135,25 @@ export function installedBuilders(state: FactoryState): string[] {
     .map(([id]) => id);
 }
 
+/** House staff the Manager may hand a conversation to: the installed builders, and Chuck once he is admitted. */
+export function installedHandoffTargets(state: FactoryState): string[] {
+  const targets = installedBuilders(state);
+  if (state.agents.has(FINLEY_HANDOFF_ID) && state.ledger.query().some((e) => e.agentId === FINLEY_HANDOFF_ID && e.action === FINLEY_ADMITTED)) {
+    targets.push(FINLEY_HANDOFF_ID);
+  }
+  return targets;
+}
+
 /**
- * E7-S9 (#1220): sets the Manager's `handoffAgents` to include the installed builders. Only builders are added; ids an admin
- * put there stay, and a builder an admin removed returns when it is admitted again, and also when the Manager is admitted again (both call this). A no-op while the Manager is not admitted.
+ * E7-S9 (#1220): sets the Manager's `handoffAgents` to include the installed builders. GAP-403 also adds Chuck Finley once
+ * he is admitted. Only those house-staff ids are added; ids an admin put there stay, and one an admin removed returns when
+ * it is admitted again, and also when the Manager is admitted again (both call this). A no-op while the Manager is not admitted.
  */
 export function syncManagerHandoffs(state: FactoryState): void {
   if (!state.agents.has(FACTORY_MANAGER_ID)) return;
   const policy = state.policies.get(FACTORY_MANAGER_ID);
   const have = policy.handoffAgents ?? [];
-  const missing = installedBuilders(state).filter((id) => !have.includes(id));
+  const missing = installedHandoffTargets(state).filter((id) => !have.includes(id));
   if (!missing.length) return;
   state.policies.set(FACTORY_MANAGER_ID, { ...policy, handoffAgents: [...have, ...missing] });
 }

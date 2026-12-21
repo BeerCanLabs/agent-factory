@@ -1,7 +1,7 @@
 import { evaluateReadiness } from './readiness.js';
 import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
-import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause } from './factory-manager-admit.js';
+import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause, syncManagerHandoffs } from './factory-manager-admit.js';
 import { admitFinley } from './finley-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
@@ -5921,6 +5921,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const principal = await requirePrivilege(req, res, state, 'registry.register');
     if (!principal) return;
     const out = await admitFinley(state, principal, changeReason(req, 'Chuck Finley admitted'));
+    if (out.status === 200) syncManagerHandoffs(state);
     json(res, out.status, out.body);
     return;
   }

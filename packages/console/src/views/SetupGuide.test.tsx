@@ -43,6 +43,19 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
     assert.match(html, /Admit and deploy Chuck Finley/);
     assert.match(html, /does not need a model/);
     assert.doesNotMatch(html, /No models are set up yet/);
+    assert.doesNotMatch(html, /data-testid="chuck-handoff-panel"/);
+  });
+  it('GAP-403: after Chuck is deployed, the guide hands budgets, budget approvers, and roles to him', () => {
+    const html = draw({
+      admit: { phase: 'done' },
+      finleyAdmitted: true,
+      builderLinks: { onOpenAgent: () => {} },
+    });
+    assert.match(html, /data-testid="chuck-handoff-panel"/);
+    assert.match(html, /takes over the guide for budgets, budget approvers, and roles/);
+    assert.match(html, /Please hand me to Chuck Finley for budgets, budget approvers, and roles/);
+    assert.match(html, /Open Chuck Finley/);
+    assert.doesNotMatch(html, /Personal Trainer/);
   });
   it('GAP-399: house-staff buttons admit and deploy, and PENDING_DEPLOY is not treated as ready', () => {
     const html = draw({

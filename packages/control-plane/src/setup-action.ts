@@ -38,6 +38,25 @@ export const SETUP_ACTION_OPS: readonly string[] = [
   'admit_agent_builder',
 ];
 
+/**
+ * GAP-403: after house staff is set up, Chuck guides budgets, budget approvers, and roles.
+ * He reuses the Manager's existing setup actions for those jobs. Models, sign-in, and house-staff admission stay with the Manager.
+ */
+export const FINLEY_SETUP_OPS: readonly string[] = [
+  'set_spend_budgets',
+  'allocate_agent_budget',
+  'allocate_submission_budget',
+  'set_registry_agent_budget',
+  'assign_agent_role',
+  'create_principal',
+  'create_grant',
+];
+
+/** The setup-action operations this house-staff (or other delegated) agent may run. */
+export function setupActionOpsFor(agentId: string): readonly string[] {
+  return agentId.toLowerCase() === 'finley' ? FINLEY_SETUP_OPS : SETUP_ACTION_OPS;
+}
+
 /** The names of the people holding a fleet admin grant, read server-side so a person with no role can be told who to ask. */
 export function adminNamesOf(state: FactoryState): string[] {
   try {
@@ -75,9 +94,10 @@ export async function handleSetupAction(state: FactoryState, run: Run, req: http
   }
   const input = ((await readJson(req)) ?? {}) as Record<string, unknown>;
   const op = typeof input.op === 'string' ? input.op.trim() : '';
-  const route = SETUP_ACTION_OPS.includes(op) ? (CONTROL_PLANE_ROUTES as readonly Route[]).find((r) => r.operationId === op) : undefined;
+  const allowed = setupActionOpsFor(run.agentId);
+  const route = allowed.includes(op) ? (CONTROL_PLANE_ROUTES as readonly Route[]).find((r) => r.operationId === op) : undefined;
   if (!route) {
-    json(res, 400, { error: 'unknown_op', message: `op must be one of: ${SETUP_ACTION_OPS.join(', ')}` });
+    json(res, 400, { error: 'unknown_op', message: `op must be one of: ${allowed.join(', ')}` });
     return;
   }
   // The person's own privileges decide, before any card is drawn: no role, no card, just the refusal to relay.

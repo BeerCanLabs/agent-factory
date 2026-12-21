@@ -15,7 +15,8 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { recordModelProbe } from './model-probe-state.js';
-import { DEFAULT_SOUL, AGENT_BUILDER_SOUL, SKILL_BUILDER_SOUL } from './factory-manager-admit.js';
+import { DEFAULT_SOUL, AGENT_BUILDER_SOUL, SKILL_BUILDER_SOUL, CHUCK_HANDOFF_SOUL_ADDITION } from './factory-manager-admit.js';
+import { FINLEY_SOUL } from './finley-admit.js';
 
 const ADMIN = 'admin-handoff-admit-token';
 const MODEL = 'model-one.example.com';
@@ -155,5 +156,30 @@ describe('E7-S9 (#1220): the Manager hands off to the builders and takes the con
     state.policies.set(MANAGER, { ...state.policies.get(MANAGER), handoffAgents: ['skill-builder', 'extra-agent'] });
     assert.equal((await call('/api/v1/factory-manager/admit')).status, 200);
     assert.deepEqual(handoffs(), ['skill-builder', 'extra-agent', 'agent-builder']);
+  });
+
+  it('GAP-403: admitting Chuck lets the Manager hand budgets, budget approvers, and roles to him, and Chuck hands back', async () => {
+    assert.match(DEFAULT_SOUL, /hand budgets, budget approvers, and roles to Chuck Finley/);
+    assert.ok(DEFAULT_SOUL.includes(CHUCK_HANDOFF_SOUL_ADDITION));
+    assert.match(FINLEY_SOUL, /take over the opening guide for budgets, budget approvers, and roles/);
+    assert.match(FINLEY_SOUL, /setup_action/);
+    assert.match(FINLEY_SOUL, /handback_conversation/);
+    assert.equal((await call('/api/v1/finley/admit')).status, 200);
+    assert.ok(handoffs().includes('finley'), 'Chuck is on the Manager hand-off list');
+    const manager = await mkRun(MANAGER);
+    const chuck = await mkRun('finley');
+    const ho = await tool(manager, 'handoff', { to: 'finley', summary: 'set budgets, name budget approvers, and grant roles' });
+    assert.equal(ho.status, 200, JSON.stringify(ho.body));
+    const turn = await say('set a budget for the first agent');
+    assert.equal(turn.status < 300, true, JSON.stringify(turn.body));
+    const chuckSeen = JSON.stringify((await call(`/api/v1/runs/${chuck.runId}/mailbox`, 'GET', chuck.token)).body);
+    assert.match(chuckSeen, /set budgets, name budget approvers, and grant roles/);
+    const managerSeen = JSON.stringify((await call(`/api/v1/runs/${manager.runId}/mailbox`, 'GET', manager.token)).body);
+    assert.doesNotMatch(managerSeen, /set a budget for the first agent/);
+    assert.equal((await tool(chuck, 'handback')).status, 200);
+    const back = await say('thanks, what next?');
+    assert.equal(back.status < 300, true, JSON.stringify(back.body));
+    const managerAfter = JSON.stringify((await call(`/api/v1/runs/${manager.runId}/mailbox`, 'GET', manager.token)).body);
+    assert.match(managerAfter, /what next/);
   });
 });
