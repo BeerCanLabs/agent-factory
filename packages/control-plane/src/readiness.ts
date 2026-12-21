@@ -2,6 +2,7 @@
  * E5-S4 (#1163): the readiness route. One read lists the unmet readiness rows in fix order, from stored state only.
  * It makes no model call: the model route row reads the last recorded probe (`readModelProbe`).
  * Rows carry no secret. Three rows are listed as not delivered (not computed), each with the issue it waits for.
+ * X1207 (#1207): house staff carry no per-agent budget, so factory readiness does not ask for a default budget.
  */
 import { admittedManagerId, defaultModelOf, type FactoryState } from './app.js';
 import { activeHumanAdmins } from './recover.js';
@@ -45,7 +46,6 @@ export function evaluateReadiness(state: FactoryState, now: number = Date.now())
   unmet: ReadinessRow[];
   notDelivered: NotDeliveredRow[];
 } {
-  const managerPolicy = state.policies.has(admittedManagerId()) ? state.policies.get(admittedManagerId()) : undefined;
   const rows: ReadinessRow[] = [
     row('sign_in_provider', 'Sign-in provider configured and tested', (state.idpConfig?.get().providers.length ?? 0) > 0, 'no sign-in provider is live (a provider goes live only after its test sign-in)', 'Add a sign-in provider and complete its test sign-in (POST /api/v1/setup/idp/test).'),
     row('first_admin', 'First admin present', Boolean(state.grants) && activeHumanAdmins(state.grants!).length > 0, 'no active admin', 'Claim the first admin with the one-time setup code.'),
@@ -54,7 +54,6 @@ export function evaluateReadiness(state: FactoryState, now: number = Date.now())
     row('factory_manager', 'Factory Manager admitted', state.agents.has(admittedManagerId()), 'the Factory Manager is not admitted', 'Admit it, with the one-action admit in the console setup guide.'),
     { ...row('channels_configured', 'Channels configured', configuredChannels(state).length > 0, 'no channel is set up, so nobody can link a channel id', 'Set up at least one channel, such as Slack or Discord (the channel setup surface is a separate story). Until it ships this row is inferred: it reads green once any person has linked an id on a channel.'), informational: true },
     { ...row('identity_linked', 'Identity linked', hasLinkedPerson(state), 'no person has linked a channel id to their factory id', 'Set up a channel first, then link channel ids on the Identities page (admin) or ask each person to link theirs on the Profile page.'), informational: true },
-    row('default_budget', 'Default budget set', Object.keys(managerPolicy?.budgetUsd ?? {}).length > 0, 'no default budget is set', 'Admit the Factory Manager, which sets its default budget, or set it with PUT /api/v1/budget/agents/<id>.'),
     row('ledger_store', 'Ledger store reachable', ledgerReachable(state), 'the ledger store cannot be read', 'Check the ledger store and its credentials.'),
   ];
   const notDelivered: NotDeliveredRow[] = [
