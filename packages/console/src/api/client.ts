@@ -20,6 +20,8 @@ import type {
   SystemSummary,
   SystemTemplateView,
   SystemFromTemplateRequest,
+  ConnectorPackageView,
+  ConnectorAddResult,
   TriageIncident,
   StoredModel,
   StagedModel,
@@ -819,6 +821,23 @@ export const factoryApi = {
   /** E4-S4: the credential is write-only; the response carries its name and status, never its value. */
   async addSystemFromTemplate(body: SystemFromTemplateRequest): Promise<{ system: SystemDefinition; credential: { name: string; status: string } }> {
     return request('/systems/from-template', { method: 'POST', body: JSON.stringify(body) });
+  },
+
+  /** Optional connector packages (GAP-389). Listing does not enable them. */
+  async listConnectors(): Promise<ConnectorPackageView[]> {
+    const res = await request<{ connectors: ConnectorPackageView[] }>('/connectors');
+    return res.connectors ?? [];
+  },
+
+  /**
+   * Add a connector package: approve its systems. The body carries no secret.
+   * Adding does not grant any agent those routes and does not store credentials.
+   */
+  async addConnector(id: string, body: { buzzUpstream?: string } = {}): Promise<ConnectorAddResult> {
+    return request<ConnectorAddResult>(`/connectors/${encodeURIComponent(id)}/add`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
   },
 
   async proposeSystem(payload: unknown): Promise<{ system: SystemDefinition }> {
