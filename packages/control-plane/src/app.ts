@@ -3956,7 +3956,7 @@ export function createFactoryServer(state: FactoryState): http.Server {
   installOutboundProxy();
   // GAP-412: an already-admitted Chuck is missing from stored handoff and setup grants after an upgrade.
   syncAdmittedFinleyOnStart(state);
-  // GAP-414: an already-admitted Chuck can still hold a shipped soul that never tells him to read budgets, approvers, and roles.
+  // GAP-416: an already-admitted Chuck can still hold a shipped soul that never tells him to read budgets, approvers, and roles.
   void refreshAdmittedFinleySoulOnStart(state).catch((err) => console.error(`[control-plane] Chuck Finley soul not refreshed: ${err instanceof Error ? err.message : String(err)}`));
   // GAP-413: an already-admitted Manager can still hold an older shipped soul after an upgrade.
   void refreshAdmittedManagerSoulOnStart(state).catch((err) => console.error(`[control-plane] Manager soul not refreshed: ${err instanceof Error ? err.message : String(err)}`));

@@ -1,4 +1,4 @@
-// GAP-414: start and upgrade refresh an already-admitted Chuck whose stored soul is an earlier shipped text,
+// GAP-416: start and upgrade refresh an already-admitted Chuck whose stored soul is an earlier shipped text,
 // and leave an admin-edited soul unchanged.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -77,7 +77,7 @@ async function storedState(dir: string, soul: string): Promise<FactoryState> {
   return state;
 }
 
-describe('GAP-414: start and upgrade refresh an unedited older Chuck soul', { concurrency: false }, () => {
+describe('GAP-416: start and upgrade refresh an unedited older Chuck soul', { concurrency: false }, () => {
   let cp: http.Server;
   let dir: string;
   let state: FactoryState;
@@ -104,7 +104,7 @@ describe('GAP-414: start and upgrade refresh an unedited older Chuck soul', { co
   });
 });
 
-describe('GAP-414: start and upgrade leave an admin-edited Chuck soul unchanged', { concurrency: false }, () => {
+describe('GAP-416: start and upgrade leave an admin-edited Chuck soul unchanged', { concurrency: false }, () => {
   let cp: http.Server;
   let dir: string;
   let state: FactoryState;

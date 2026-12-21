@@ -1,4 +1,4 @@
-// GAP-414: after the Factory Manager hands budgets, budget approvers, and roles to Chuck,
+// GAP-416: after the Factory Manager hands budgets, budget approvers, and roles to Chuck,
 // Chuck can read those values without a write and without a confirmation.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,7 +45,7 @@ async function call(port: number, path: string, method: string, token?: string, 
   return { status: res.status, body: text ? JSON.parse(text) : null, text };
 }
 
-describe('GAP-414: Chuck can read budgets, budget approvers, and roles', { concurrency: false }, () => {
+describe('GAP-416: Chuck can read budgets, budget approvers, and roles', { concurrency: false }, () => {
   let cp: http.Server;
   let port = 0;
   let dir: string;

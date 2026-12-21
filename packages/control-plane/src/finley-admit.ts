@@ -124,7 +124,7 @@ async function refreshFinleySoul(state: FactoryState, principal: { actor: string
 const finleySoulRefreshOnStart = new WeakMap<FactoryState, Promise<void>>();
 
 /**
- * GAP-414: when the control plane starts, or after an upgrade, an already-admitted Chuck whose stored soul exactly
+ * GAP-416: when the control plane starts, or after an upgrade, an already-admitted Chuck whose stored soul exactly
  * matches an earlier shipped soul is refreshed to the current default, including the read instructions. An admin-edited
  * soul is left unchanged. A no-op when Chuck is not admitted.
  */
