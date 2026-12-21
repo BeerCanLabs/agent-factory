@@ -256,6 +256,8 @@ export function builderOffers(agents: ReadonlyArray<StaffPresence>): BuilderOffe
 
 export const HANDOFF_MESSAGE = 'I want to build an agent. Please hand me to the Agent Builder.';
 export const FIRST_QUESTION = 'What can you help me do in this factory?';
+/** GAP-409: after house staff is set up, the Manager hands budgets, budget approvers, and roles to Chuck. */
+export const CHUCK_HANDOFF_MESSAGE = 'Please hand me to Chuck Finley for budgets, budget approvers, and roles.';
 
 export type LandingInput = { isAdmin: boolean; fleetLoaded: boolean; agentCount: number; explicitView: boolean };
 

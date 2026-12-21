@@ -1274,6 +1274,7 @@ const FinleyAdmitResponseSchema: JsonSchemaObject = jsonSchema.object({
   admitted: jsonSchema.boolean({ description: 'Always true on success' }),
   alreadyAdmitted: jsonSchema.boolean({ description: 'True when Chuck Finley was admitted before this call' }),
   state: jsonSchema.string({ description: 'Agent state after admission' }),
+  delegatedOps: jsonSchema.array(jsonSchema.string(), { description: 'The operation sets it may call for the person it talks to (factory.setup)' }),
   budgetUsd: jsonSchema.object({}, { description: 'Always empty: house staff carry no budget' }),
   budgetApplies: jsonSchema.boolean({ description: 'Always false' }),
 });
@@ -4385,7 +4386,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/finley/admit",
     summary: "Admit Chuck Finley (no budget applies)",
-    description: "One admin action: admits Chuck Finley as house staff. No budget. Does not wait for a model probe. Idempotent; ledgered. Also ensures his weekly model-rate schedule exists.",
+    description: "One admin action: admits Chuck Finley as house staff. No budget. Does not wait for a model probe. Idempotent; ledgered. Also ensures his weekly model-rate schedule exists. Grants factory.setup so that, after house staff is set up, he can guide budgets, budget approvers, and roles with the person's privileges.",
     staff: "registrar",
     mcpExposure: "tool-confirm",
     toolset: "agents",
