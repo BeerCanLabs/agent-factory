@@ -378,7 +378,7 @@ describe('GAP-400: a Factory Manager run can read first-run steps and use its de
     assert.equal(outside.body.operation, 'run_agent_builder');
   });
 
-  it('GAP-403: a Chuck Finley run can use the budget, role, and grant setup actions; models stay with the Manager', async () => {
+  it('GAP-406: a Chuck Finley run can use the budget, role, and grant setup actions; models stay with the Manager', async () => {
     state.agents.set('finley', { ...agent('finley'), name: 'Chuck Finley', role: 'House staff', kind: 'personal', category: 'user' });
     state.policies.set('finley', { routes: ['models'], delegatedOps: ['factory.setup'] });
     assert.equal(houseStaffMayCallRunOperation('finley', 'run_setup_action'), true);

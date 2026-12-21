@@ -2,7 +2,7 @@
  * Chuck Finley (`finley`) is factory house staff. One admin action admits him.
  * His standing jobs do not need a model: read the cloud bill, compare agent spend with budgets, and refresh model rates.
  * Admission does not wait for a model probe. No budget is set.
- * GAP-403: after house staff is set up he takes over the opening guide for budgets, budget approvers, and roles,
+ * GAP-406: after house staff is set up he takes over the opening guide for budgets, budget approvers, and roles,
  * using the same factory.setup actions as the Factory Manager, acting with the person's privileges.
  */
 import { payloadHash } from '@beercanlabs/factory-ledger';

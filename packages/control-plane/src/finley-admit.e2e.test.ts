@@ -1,4 +1,4 @@
-// GAP-403: admitting Chuck Finley grants factory.setup and refreshes the opening-guide soul.
+// GAP-406: admitting Chuck Finley grants factory.setup and refreshes the opening-guide soul.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -23,7 +23,7 @@ const ADMIN = 'admin-finley-admit-token';
 const MODEL = 'model-one.example.com';
 const KEY = 'finley-admit-run-token-key-0123456789abcd';
 
-describe('GAP-403: admit Chuck Finley for the opening budget, approver, and role guide', { concurrency: false }, () => {
+describe('GAP-406: admit Chuck Finley for the opening budget, approver, and role guide', { concurrency: false }, () => {
   let cp: http.Server;
   let dir: string;
   let port = 0;

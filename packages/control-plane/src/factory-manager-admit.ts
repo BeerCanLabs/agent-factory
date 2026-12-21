@@ -83,7 +83,7 @@ export const HANDOFF_SOUL_ADDITION = [
 ].join('\n');
 
 /**
- * GAP-403: after house staff is set up, Chuck takes over the opening guide for budgets, budget approvers, and roles.
+ * GAP-406: after house staff is set up, Chuck takes over the opening guide for budgets, budget approvers, and roles.
  * The Manager still leads the first-run path; he hands those three topics to Chuck when Chuck is listed.
  */
 export const CHUCK_HANDOFF_SOUL_ADDITION = [
@@ -145,7 +145,7 @@ export function installedHandoffTargets(state: FactoryState): string[] {
 }
 
 /**
- * E7-S9 (#1220): sets the Manager's `handoffAgents` to include the installed builders. GAP-403 also adds Chuck Finley once
+ * E7-S9 (#1220): sets the Manager's `handoffAgents` to include the installed builders. GAP-406 also adds Chuck Finley once
  * he is admitted. Only those house-staff ids are added; ids an admin put there stay, and one an admin removed returns when
  * it is admitted again, and also when the Manager is admitted again (both call this). A no-op while the Manager is not admitted.
  */
