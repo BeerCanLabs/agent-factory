@@ -16,7 +16,7 @@ import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-registrar';
 import { recordModelProbe } from './model-probe-state.js';
-import { DEFAULT_SOUL, FACTORY_MANAGER_ID, PREVIOUS_SOUL } from './factory-manager-admit.js';
+import { DEFAULT_SOUL, FACTORY_MANAGER_ID, PRE_OPTIONAL_CHANNEL_DEFAULT_SOUL, PREVIOUS_SOUL } from './factory-manager-admit.js';
 import { admissionFailure, buildAgentImage } from '@beercanlabs/factory-property-manager/aws/codebuild';
 
 const ADMIN = 'admin-admission-token';
@@ -547,6 +547,7 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
       assert.ok(at.every((i) => i >= 0), `every step is named: ${at}`);
       assert.deepEqual([...at].sort((a, b) => a - b), at, 'the steps appear in order');
       assert.match(soul, /approving comes only from owning an agent or being named/i);
+      assert.match(soul, /Set up channels and link channel ids are optional/);
     });
   });
 
@@ -596,6 +597,19 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
     assert.doesNotMatch(DEFAULT_SOUL, /\b\d{12}\b/);
     assert.doesNotMatch(DEFAULT_SOUL, /https?:\/\//i);
     assert.doesNotMatch(DEFAULT_SOUL, /\b[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|io|dev|local|internal|edu|aws)\b/i);
+  });
+
+  it('GAP-408: a Manager admitted with the #1316 soul keeps Chuck handoff and refreshes channel steps to optional', async () => {
+    await withFixture(async (g) => {
+      await fmCall(g.port);
+      await setSoul(g.state, PRE_OPTIONAL_CHANNEL_DEFAULT_SOUL);
+      const res = await fmCall(g.port);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const soul = soulOf(g.state)!;
+      assert.equal(soul, DEFAULT_SOUL);
+      assert.match(soul, /Set up channels and link channel ids are optional/);
+      assert.match(soul, /hand budgets, budget approvers, and roles to Chuck Finley/);
+    });
   });
 
   it('a Manager admitted with the old soul has it refreshed once, and the config version is recorded', async () => {

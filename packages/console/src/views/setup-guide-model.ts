@@ -5,7 +5,7 @@
  * from `GET /api/v1/models/probe`, no live call) succeeded. A success older than seven days is shown as stale and does not
  * lock: the earlier proof still stands, the person is nudged to test again.
  */
-import { FIRST_RUN_ORDER, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { FIRST_RUN_ORDER, firstRunNext, firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 
 export const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -37,7 +37,7 @@ export function modelStepState(input: { defaultModel: string | null; probe: Guid
 }
 
 export type GuideStepId = FirstRunStepId;
-export type GuideStep = { id: GuideStepId; title: string; locked: boolean; done: boolean; blocked?: boolean; blockedCause?: string };
+export type GuideStep = { id: GuideStepId; title: string; locked: boolean; done: boolean; optional?: boolean; blocked?: boolean; blockedCause?: string };
 
 export type GuideProgress = {
   /** The Factory Manager is admitted and deployed (SLEEPING or awake). */
@@ -68,15 +68,18 @@ export function guideSteps(model: ModelStepState, progress: GuideProgress = {}):
     title: s.title,
     locked: lockedFor(s.id),
     done: done[s.id] === true,
+    ...(firstRunOptional(s.id) ? { optional: true } : {}),
     ...(s.id === 'hand-off' && blockedCause ? { blocked: true, blockedCause } : {}),
   }));
 }
 
-/** ORDER: what is done and what is left, for the summary at the top of the guide. */
-export function guideSummary(steps: ReadonlyArray<Pick<GuideStep, 'title' | 'done'>>): { doneCount: number; total: number; next: string | null; text: string } {
-  const doneCount = steps.filter((s) => s.done).length;
-  const next = steps.find((s) => !s.done)?.title ?? null;
-  return { doneCount, total: steps.length, next, text: next ? `${doneCount} of ${steps.length} done. Next: ${next}.` : `All ${steps.length} steps are done.` };
+/** ORDER: what is done and what is left, for the summary at the top of the guide. Optional channel steps do not block finishing. */
+export function guideSummary(steps: ReadonlyArray<Pick<GuideStep, 'id' | 'title' | 'done' | 'optional'>>): { doneCount: number; total: number; next: string | null; text: string } {
+  const required = steps.filter((s) => !s.optional);
+  const doneCount = required.filter((s) => s.done).length;
+  const nextId = firstRunNext(Object.fromEntries(steps.map((s) => [s.id, s.done])) as Partial<Record<FirstRunStepId, boolean>>);
+  const next = nextId ? (steps.find((s) => s.id === nextId)?.title ?? null) : null;
+  return { doneCount, total: required.length, next, text: next ? `${doneCount} of ${required.length} required done. Next: ${next}.` : `All ${required.length} required steps are done.` };
 }
 
 // ---- Admit and deploy (E5-S10, #1169) ----

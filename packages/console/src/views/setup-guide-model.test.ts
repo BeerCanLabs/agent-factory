@@ -226,8 +226,18 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     assert.ok(none.every((x) => !x.done), 'nothing is claimed done when nothing is known');
     const some = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true } });
     assert.deepEqual(some.map((x) => x.done), [true, true, false, false, false, false]);
-    assert.equal(guideSummary(some).text, '2 of 6 done. Next: Add the Agent Builder.');
+    assert.equal(guideSummary(some).text, '2 of 4 required done. Next: Add the Agent Builder.');
     const all = guideSteps(passed, { admitted: true, done: Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])) });
-    assert.equal(guideSummary(all).text, 'All 6 steps are done.');
+    assert.equal(guideSummary(all).text, 'All 4 required steps are done.');
+  });
+  it('GAP-408: opening setup finishes without the optional channel steps', () => {
+    const steps = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true } });
+    assert.equal(steps.find((s) => s.id === 'channels')?.optional, true);
+    assert.equal(steps.find((s) => s.id === 'link-ids')?.optional, true);
+    assert.equal(steps.find((s) => s.id === 'channels')?.done, false);
+    assert.equal(guideSummary(steps).next, null);
+    assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
+    const afterBuilder = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true } });
+    assert.equal(guideSummary(afterBuilder).next, 'Hand off to the Agent Builder');
   });
 });

@@ -138,6 +138,25 @@ describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
     assert.equal(steps(s).steps['hand-off'], true);
   });
 
+  it('GAP-408: after the Agent Builder, next skips optional channel steps and opening setup can finish without them', () => {
+    const s = makeState();
+    s.defaultModel = MODEL;
+    recordModelProbe(s.policies, MODEL, { ok: true, code: 200 });
+    s.agents.set(FACTORY_MANAGER_ID, { id: FACTORY_MANAGER_ID, state: 'SLEEPING', category: 'user' } as never);
+    s.agents.set('agent-builder', { id: 'agent-builder', state: 'SLEEPING' } as never);
+    const beforeHandOff = steps(s);
+    assert.equal(beforeHandOff.steps.channels, false);
+    assert.equal(beforeHandOff.steps['link-ids'], false);
+    assert.equal(beforeHandOff.next, 'hand-off');
+    assert.equal(beforeHandOff.nextLabel, 'Hand off to the Agent Builder');
+    s.agents.set('mine', { id: 'mine', state: 'SLEEPING', category: 'user' } as never);
+    const finished = steps(s);
+    assert.equal(finished.steps.channels, false);
+    assert.equal(finished.steps['link-ids'], false);
+    assert.equal(finished.next, null);
+    assert.equal(finished.nextLabel, null);
+  });
+
   it('the soul names the status tool', () => {
     assert.ok(DEFAULT_SOUL.includes('get_first_run_steps'));
   });
