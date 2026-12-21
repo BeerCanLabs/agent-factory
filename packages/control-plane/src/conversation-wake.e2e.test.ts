@@ -145,6 +145,68 @@ describe('a message always reaches an agent (GAP-176, §6.15)', () => {
     }
   });
 
+  it('a second conversation request while a no-stay-awake run is starting gets its own run and a reply', async () => {
+    const { state } = setup();
+    Object.assign(state.agents.get('rosie')!, { createdFrom: 'configuration', warmDownSeconds: 0 });
+    state.runTokens = new RunTokens('starting-handoff-run-token-key-0123456789');
+    const srv = await listen(state);
+    const call = async (path: string, token: string, init?: { method?: string; body?: unknown }) => {
+      const res = await fetch(`http://127.0.0.1:${srv.port}/api/v1${path}`, {
+        method: init?.method ?? 'GET',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    try {
+      const sleeping = await call('/agents/rosie/conversation', OPERATOR, { method: 'POST', body: { content: 'wake once' } });
+      assert.equal(sleeping.status, 202, JSON.stringify(sleeping.body));
+      assert.equal(sleeping.body.woke, true);
+      assert.equal(state.runs.list({ agentId: 'rosie' }).length, 1, 'a single message to a sleeping agent wakes one run');
+      const firstRunId = sleeping.body.runId as string;
+      const firstToken = await state.runTokens.mint({ runId: firstRunId, agentId: 'rosie' });
+      assert.equal((await call(`/runs/${firstRunId}/result`, firstToken, { method: 'POST', body: { status: 'succeeded', output: { silent: true } } })).status, 200);
+
+      const first = await call('/agents/rosie/conversation-requests', OPERATOR, { method: 'POST', body: { op: 'list' } });
+      assert.equal(first.status, 202, JSON.stringify(first.body));
+      assert.equal(first.body.woke, true);
+      const startingRunId = first.body.runId as string;
+      state.runs.update(startingRunId, { state: 'STARTING' });
+      assert.equal(state.runs.get(startingRunId)?.state, 'STARTING');
+
+      const second = await call('/agents/rosie/conversation-requests', OPERATOR, { method: 'POST', body: { op: 'turns', conversation: 'owner-check', limit: 5 } });
+      assert.equal(second.status, 202, JSON.stringify(second.body));
+      assert.equal(second.body.woke, true, 'the later request gets its own run');
+      assert.notEqual(second.body.runId, startingRunId);
+      assert.equal(state.runs.get(second.body.runId)?.state, 'QUEUED');
+      assert.equal(state.runs.get(second.body.runId)?.trigger, 'conversation');
+      assert.equal(state.mailboxes?.get('rosie')?.messages.length ?? 0, 0, 'nothing parked in a mailbox the starting run will not read');
+      const queuedInput = state.runs.get(second.body.runId)?.input as Record<string, unknown>;
+      assert.equal(queuedInput.kind, 'conversation-request');
+      assert.equal(queuedInput.factoryKind, 'conversation-request');
+      assert.deepEqual(queuedInput.request, { op: 'turns', conversation: 'owner-check', limit: 5 });
+      assert.equal(queuedInput.turnId, second.body.turnId);
+
+      const startingToken = await state.runTokens.mint({ runId: startingRunId, agentId: 'rosie' });
+      const firstInput = await call(`/runs/${startingRunId}/input`, startingToken);
+      assert.equal(firstInput.status, 200, JSON.stringify(firstInput.body));
+      assert.equal((await call(`/runs/${startingRunId}/reply`, startingToken, { method: 'POST', body: { turnId: first.body.turnId, content: 'listed' } })).status, 200);
+      assert.equal((await call(`/runs/${startingRunId}/result`, startingToken, { method: 'POST', body: { status: 'succeeded', output: { silent: true } } })).status, 200);
+
+      const next = state.runs.get(second.body.runId);
+      assert.ok(next && next.state !== 'QUEUED', `the queued request starts after the first run ends, got ${next?.state}`);
+      const nextToken = await state.runTokens.mint({ runId: second.body.runId, agentId: 'rosie' });
+      const nextInput = await call(`/runs/${second.body.runId}/input`, nextToken);
+      assert.equal(nextInput.status, 200, JSON.stringify(nextInput.body));
+      assert.equal(nextInput.body.input.turnId, second.body.turnId);
+      assert.equal((await call(`/runs/${second.body.runId}/reply`, nextToken, { method: 'POST', body: { turnId: second.body.turnId, content: 'turns for owner-check' } })).status, 200);
+      const feed = await call('/agents/rosie/replies?after=0', OPERATOR);
+      assert.ok(feed.body.replies.some((r: { turnId: string; content: string }) => r.turnId === second.body.turnId && /turns for owner-check/.test(r.content)), JSON.stringify(feed.body));
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('a warm agent still takes a turn in a live webhook run, and so does an agent not created from a configuration', async () => {
     for (const extra of [{ createdFrom: 'configuration', warmDownSeconds: 300 }, { warmDownSeconds: 0 }]) {
       const { state } = setup();
