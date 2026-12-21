@@ -100,12 +100,13 @@ export const EntraConsentRequest: React.FC<{ clientId?: string; tenant?: string 
 };
 
 /** E3-S6: what the provider needs (redirect URI, scopes, hosts, extras) and, when consent is needed, what to ask the Entra tenant admin. */
-export const ProviderRequirementsPanel: React.FC<{ kind: string; loginBase: string; issuer?: string; clientId?: string; tenant?: string; consentNeeded?: boolean }> = ({ kind, loginBase, issuer, clientId, tenant, consentNeeded }) => {
+export const ProviderRequirementsPanel: React.FC<{ kind: string; loginBase: string | readonly string[]; issuer?: string; clientId?: string; tenant?: string; consentNeeded?: boolean }> = ({ kind, loginBase, issuer, clientId, tenant, consentNeeded }) => {
   const r = requirementsView(kind, loginBase, issuer);
   return (
     <div className="rounded border border-slate-200 dark:border-slate-800 p-2 space-y-1 text-xs" data-testid="provider-requirements">
       <h4 className="font-semibold">What this provider needs</h4>
-      <p>Redirect URI: {r.redirectUri ? <code>{r.redirectUri}</code> : 'not known until the factory public URL is set'}</p>
+      <p>{r.redirectUris.length > 1 ? 'Redirect URIs (register every one):' : 'Redirect URI:'} {r.redirectUris.length ? r.redirectUris.map((u) => <code key={u} className="mr-2">{u}</code>) : 'not known until the factory public URL is set'}</p>
+      {r.redirectUris.length > 1 && <p className="text-slate-500">Sign-in that starts on the factory host uses the factory-host callback; sign-in that starts on the auth host uses the auth-host callback.</p>}
       <p>Scopes: <code>{r.scopes.join(' ')}</code></p>
       <p>Hosts to allow: {r.hosts.length ? r.hosts.map((h) => <code key={h} className="mr-2">{h}</code>) : 'none'}{r.hostNote && <span className="block text-slate-500">{r.hostNote}</span>}</p>
       {r.extra.length ? r.extra.map((x) => <p key={x}>{x}</p>) : <p>{NO_EXTRA_REQUIREMENTS}</p>}
@@ -131,7 +132,7 @@ export const SignInProvidersView: React.FC = () => {
   const [mapLoadError, setMapLoadError] = useState('');
   const { hasRole } = useAuth();
   const isAdmin = hasRole('admin');
-  const loginBase = test.callbackBase ?? '';
+  const loginBase = (test.callbackBases && test.callbackBases.length ? test.callbackBases : test.callbackBase) ?? '';
 
   const load = async () => {
     try {
