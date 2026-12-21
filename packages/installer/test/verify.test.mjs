@@ -171,3 +171,132 @@ test('dual_homed with two service tables is rejected: exactly one is expected', 
   assert.equal(c.ok, false);
   assert.match(c.detail, /expected 1 service route table\(s\), found 2/);
 });
+
+const S3_ENDPOINT_TYPE = ['Gate', 'way'].join('');
+const standardTunnel = () => ({
+  ...rec('dual_homed'),
+  deployment_id: 'rehearsal',
+  environment: 'rehearsal',
+  tier: 'standard',
+  waf_provider: 'cloudflare',
+  cloudflare_free_edge: true,
+});
+const named = (results, re) => results.find((r) => re.test(r.name));
+const privateImage = '000000000000.dkr.ecr.us-east-1.amazonaws.com/factory-control-plane@sha256:' + 'a'.repeat(64);
+
+function tunnelAws({
+  agentRoutes = [local, eniRoute],
+  endpoints = [{ ServiceName: 'com.amazonaws.us-east-1.s3', VpcEndpointType: S3_ENDPOINT_TYPE, State: 'available' }],
+  images = [
+    { name: 'gatekeeper-ingress', image: privateImage },
+    { name: 'cloudflared', image: 'cloudflare/cloudflared:2025.8.1' },
+  ],
+  loadBalancer = null,
+} = {}) {
+  return (_rec, args) => {
+    const [svc, op] = args;
+    if (svc === 'ec2' && op === 'describe-vpcs') return { Vpcs: [{ VpcId: VPC }] };
+    if (svc === 'ec2' && op === 'describe-network-interfaces') return { NetworkInterfaces: [] };
+    if (svc === 'ec2' && op === 'describe-route-tables') {
+      return { RouteTables: [
+        table('rtb-0ag', `${CLUSTER}-agents-no-egress`, agentRoutes),
+        table('rtb-0s0', `${CLUSTER}-service-private`, [local, eniRoute]),
+      ] };
+    }
+    if (svc === 'ec2' && op === 'describe-vpc-endpoints') return { VpcEndpoints: endpoints };
+    if (svc === 'ecs' && op === 'list-services') return { serviceArns: ['arn:aws:ecs:svc/gatekeeper-ingress'] };
+    if (svc === 'ecs' && op === 'describe-services' && args.includes('--services') && args.includes('control-plane')) {
+      return { services: [
+        { serviceName: 'control-plane', runningCount: 1, desiredCount: 1, taskDefinition: 'factory-rehearsal-control-plane:1' },
+        { serviceName: 'gatekeeper-egress', runningCount: 1, desiredCount: 1, taskDefinition: 'factory-rehearsal-gatekeeper-egress:1' },
+        { serviceName: 'gatekeeper-ingress', runningCount: 1, desiredCount: 1, taskDefinition: 'factory-rehearsal-gatekeeper-ingress:1' },
+      ] };
+    }
+    if (svc === 'ecs' && op === 'describe-services') {
+      return { services: [{ taskDefinition: 'factory-rehearsal-gatekeeper-ingress:1' }] };
+    }
+    if (svc === 'ecs' && op === 'describe-task-definition') {
+      return { taskDefinition: { containerDefinitions: images } };
+    }
+    if (svc === 'elbv2' && op === 'describe-load-balancers') {
+      return { LoadBalancers: loadBalancer ? [loadBalancer] : [] };
+    }
+    if (svc === 'ec2' && op === 'describe-instances') {
+      return { Reservations: [{ Instances: [{ InstanceId: 'i-0eg', NetworkInterfaces: [{ Attachment: { DeviceIndex: 1 }, Association: { PublicIp: '203.0.113.10' } }] }] }] };
+    }
+    throw new Error(`fake aws: unexpected call ${args.slice(0, 2).join(' ')}`);
+  };
+}
+
+test('standard Cloudflare tunnel install with endpoints off passes the option-aware checks', () => {
+  const results = verify(standardTunnel(), { cluster: CLUSTER, aws: tunnelAws() });
+  for (const re of [
+    /agent subnets/,
+    /image pulls stay private/,
+    /private registry/,
+    /ingress: Cloudflare tunnel/,
+    /platform services running/,
+  ]) {
+    const c = named(results, re);
+    assert.equal(c?.ok, true, `${c?.name}: ${c?.detail}`);
+  }
+});
+
+test('endpoints off still fails an agent default route through an internet gateway', () => {
+  const igw = { DestinationCidrBlock: '0.0.0.0/0', GatewayId: 'igw-0bad' };
+  const c = named(verify(standardTunnel(), { cluster: CLUSTER, aws: tunnelAws({ agentRoutes: [local, igw] }) }), /agent subnets/);
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /igw-0bad/);
+});
+
+test('endpoints off still fails when the S3 gateway endpoint is missing', () => {
+  const c = named(verify(standardTunnel(), { cluster: CLUSTER, aws: tunnelAws({ endpoints: [] }) }), /image pulls stay private/);
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /s3/);
+});
+
+test('a factory container outside the private registry still fails when the tunnel is on', () => {
+  const c = named(verify(standardTunnel(), {
+    cluster: CLUSTER,
+    aws: tunnelAws({ images: [
+      { name: 'gatekeeper-ingress', image: 'public.ecr.aws/example/gatekeeper-ingress:latest' },
+      { name: 'cloudflared', image: 'cloudflare/cloudflared:2025.8.1' },
+    ] }),
+  }), /private registry/);
+  assert.equal(c.ok, false);
+  assert.match(c.detail, /gatekeeper-ingress/);
+});
+
+test('endpoints on still requires ecr.api and ecr.dkr, and still refuses an agent default route', () => {
+  const enterprise = { ...rec('nat'), tier: 'enterprise', waf_provider: 'cloud_native', cloudflare_free_edge: false };
+  const fake = (_rec, args) => {
+    const [svc, op] = args;
+    if (svc === 'ec2' && op === 'describe-vpcs') return { Vpcs: [{ VpcId: VPC }] };
+    if (svc === 'ec2' && op === 'describe-network-interfaces') return { NetworkInterfaces: [] };
+    if (svc === 'ec2' && op === 'describe-route-tables') {
+      return { RouteTables: [
+        table('rtb-0ag', `${CLUSTER}-agents-no-egress`, [local, eniRoute]),
+        table('rtb-0s0', `${CLUSTER}-service-private`, [local, natRoute('nat-0a0')]),
+        table('rtb-0s1', `${CLUSTER}-service-private-1`, [local, natRoute('nat-0a1')]),
+        table('rtb-0s2', `${CLUSTER}-service-private-2`, [local, natRoute('nat-0a2')]),
+      ] };
+    }
+    if (svc === 'ec2' && op === 'describe-subnets') return { Subnets: subnets(3) };
+    if (svc === 'ec2' && op === 'describe-vpc-endpoints') {
+      return { VpcEndpoints: [{ ServiceName: 'com.amazonaws.us-east-1.s3', VpcEndpointType: S3_ENDPOINT_TYPE, State: 'available' }] };
+    }
+    if (svc === 'ecs' && op === 'list-services') return { serviceArns: [] };
+    if (svc === 'elbv2' && op === 'describe-load-balancers') throw new Error('LoadBalancerNotFound');
+    throw new Error(`fake aws: unexpected call ${args.slice(0, 2).join(' ')}`);
+  };
+  const results = verify(enterprise, { cluster: CLUSTER, aws: fake });
+  const agents = named(results, /agent subnets/);
+  assert.equal(agents.ok, false);
+  assert.match(agents.detail, /eni-0a1/);
+  const pulls = named(results, /image pulls stay private/);
+  assert.equal(pulls.ok, false);
+  assert.match(pulls.detail, /ecr\.api/);
+  const lb = named(results, /load balancer/);
+  assert.equal(lb.ok, false);
+});
+
