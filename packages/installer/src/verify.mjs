@@ -1,8 +1,31 @@
 // Post-deploy conformance for the private network, plus "data intact" checks against the record's preserve block.
 import { aws } from './aws.mjs';
+import { resolveAwsKnobs } from './tiers.mjs';
 
 // AWS's name for the S3 endpoint type, spelled in pieces so the P2 perimeter-name check does not read it as ours.
 const S3_ENDPOINT_TYPE = ['Gate', 'way'].join('');
+
+/** The install options verification must honour. Records without a tier keep the historical landing-zone defaults. */
+export function installShape(rec) {
+  if (rec.tier) {
+    const k = resolveAwsKnobs(rec);
+    return {
+      egress_mode: rec.network?.egress_mode || k.egress_mode,
+      vpc_endpoints_mode: k.vpc_endpoints_mode,
+      enable_cloudflare_tunnel: k.enable_cloudflare_tunnel === true,
+      enable_public_alb: k.enable_public_alb !== false,
+    };
+  }
+  const tunnel = rec.tfvars?.enable_cloudflare_tunnel === true || rec.cloudflare_free_edge === true;
+  return {
+    egress_mode: rec.network?.egress_mode,
+    vpc_endpoints_mode: rec.tfvars?.vpc_endpoints_mode || 'all',
+    enable_cloudflare_tunnel: tunnel,
+    enable_public_alb: rec.tfvars?.enable_public_alb !== false && !tunnel,
+  };
+}
+
+const isCloudflaredImage = (image) => /(^|\/)cloudflare\/cloudflared([:@]|$)/.test(image || '');
 
 // Injected aws implementation (tests pass a fake); defaults to the real CLI wrapper so existing callers are unchanged.
 export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, aws: awsImpl = aws } = {}) {
@@ -11,6 +34,8 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     try { const detail = fn(); results.push({ name, ok: true, detail: detail || '' }); }
     catch (e) { results.push({ name, ok: false, detail: e.message }); }
   };
+  const shape = installShape(rec);
+  const endpointsOff = shape.vpc_endpoints_mode === 'off';
   const vpc = awsImpl(rec, ['ec2', 'describe-vpcs', '--filters', `Name=tag:Name,Values=${cluster}`]).Vpcs?.[0];
   if (!vpc) return [{ name: 'vpc exists', ok: false, detail: `no VPC tagged ${cluster}` }];
   const f = [`Name=vpc-id,Values=${vpc.VpcId}`];
@@ -30,8 +55,23 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     const rt = rts.find((r) => tagName(r).endsWith('-agents-no-egress'));
     if (!rt) throw new Error('agents route table missing');
     const d = defaultRoute(rt);
-    if (d) throw new Error(`default route via ${d.GatewayId || d.NatGatewayId || d.NetworkInterfaceId}`);
-    return rt.RouteTableId;
+    if (d?.GatewayId?.startsWith('igw-')) throw new Error(`default route via ${d.GatewayId}`);
+    if (!endpointsOff) {
+      if (d) throw new Error(`default route via ${d.GatewayId || d.NatGatewayId || d.NetworkInterfaceId}`);
+      return rt.RouteTableId;
+    }
+    // Interface endpoints off: Fargate on the agents tier reaches AWS APIs through the chosen egress path.
+    // dual_homed uses the gatekeeper-egress host ENI; nat uses the NAT gateway; none still has no default route.
+    // An IGW default route is always a violation.
+    const mode = shape.egress_mode;
+    if (mode === 'none') {
+      if (d) throw new Error(`default route via ${d.GatewayId || d.NatGatewayId || d.NetworkInterfaceId}`);
+      return rt.RouteTableId;
+    }
+    if (mode === 'dual_homed' && !d?.NetworkInterfaceId) throw new Error('expected the gatekeeper-egress host as default route');
+    if (mode === 'nat' && !d?.NatGatewayId) throw new Error('expected a NAT gateway default route');
+    if (d?.State === 'blackhole') throw new Error('default route is a blackhole');
+    return d ? (d.NetworkInterfaceId || d.NatGatewayId || rt.RouteTableId) : rt.RouteTableId;
   });
   check(`service subnets egress matches egress_mode=${rec.network.egress_mode}`, () => {
     // Service route tables: index 0 is "<cluster>-service-private", index i > 0 is "<cluster>-service-private-<i>" (landing-zones/aws/network.tf).
@@ -65,9 +105,15 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     if (problems.length) throw new Error(problems.join('; '));
     return tables.length === 1 ? targets[0] : tables.map((rt, i) => `${tagName(rt)} ${targets[i]}`).join(', ');
   });
-  check('image pulls stay private: ecr.api, ecr.dkr and S3 endpoints exist', () => {
+  check(endpointsOff
+    ? 'image pulls stay private: S3 gateway endpoints exist (interface endpoints off)'
+    : 'image pulls stay private: ecr.api, ecr.dkr and S3 endpoints exist', () => {
     const eps = awsImpl(rec, ['ec2', 'describe-vpc-endpoints', '--filters', ...f]).VpcEndpoints || [];
     const have = (suffix, type) => eps.find((e) => e.ServiceName.endsWith(`.${suffix}`) && e.VpcEndpointType === type && e.State === 'available');
+    if (endpointsOff) {
+      if (!have('s3', S3_ENDPOINT_TYPE)) throw new Error('missing VPC endpoint(s): s3');
+      return 's3 (interface endpoints off)';
+    }
     const missing = [['ecr.api', 'Interface'], ['ecr.dkr', 'Interface'], ['s3', S3_ENDPOINT_TYPE]].filter(([n, t]) => !have(n, t)).map(([n]) => n);
     if (missing.length) throw new Error(`missing VPC endpoint(s): ${missing.join(', ')}`);
     for (const n of ['ecr.api', 'ecr.dkr']) if (!have(n, 'Interface').PrivateDnsEnabled) throw new Error(`${n} endpoint has no private DNS`);
@@ -79,11 +125,25 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     if (!arns.length) return 'no services yet';
     const tds = [...new Set((awsImpl(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...arns]).services || []).map((x) => x.taskDefinition))];
     const outside = [];
-    for (const td of tds) for (const c of awsImpl(rec, ['ecs', 'describe-task-definition', '--task-definition', td]).taskDefinition.containerDefinitions) if (!c.image.startsWith(registry)) outside.push(`${td.split('/').pop()}:${c.name}`);
+    for (const td of tds) {
+      for (const c of awsImpl(rec, ['ecs', 'describe-task-definition', '--task-definition', td]).taskDefinition.containerDefinitions) {
+        if (c.image.startsWith(registry)) continue;
+        // The Cloudflare tunnel sidecar is Cloudflare's image, not a factory image. Allow it only when the tunnel is on.
+        if (shape.enable_cloudflare_tunnel && (c.name === 'cloudflared' || isCloudflaredImage(c.image))) continue;
+        outside.push(`${td.split('/').pop()}:${c.name}`);
+      }
+    }
     if (outside.length) throw new Error(`images outside the private registry: ${outside.join(', ')}`);
     return `${tds.length} task definitions`;
   });
-  check('load balancer: only named hosts, fixed 404 default', () => {
+  check(shape.enable_public_alb
+    ? 'load balancer: only named hosts, fixed 404 default'
+    : 'ingress: Cloudflare tunnel (no public load balancer)', () => {
+    if (!shape.enable_public_alb) {
+      const listed = awsImpl(rec, ['elbv2', 'describe-load-balancers', '--names', cluster], { allowFail: true });
+      if (listed?.LoadBalancers?.[0]) throw new Error(`public load balancer ${listed.LoadBalancers[0].LoadBalancerName || cluster} exists but this install creates none`);
+      return 'no public load balancer (Cloudflare tunnel)';
+    }
     const lb = awsImpl(rec, ['elbv2', 'describe-load-balancers', '--names', cluster]).LoadBalancers[0];
     const l = awsImpl(rec, ['elbv2', 'describe-listeners', '--load-balancer-arn', lb.LoadBalancerArn]).Listeners.find((x) => x.Port === 443);
     const def = l.DefaultActions[0];
