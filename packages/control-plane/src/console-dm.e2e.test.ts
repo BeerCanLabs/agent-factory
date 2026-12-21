@@ -478,5 +478,55 @@ describe('console DM durability, unread counts, privacy, and capability (#781)',
       const feed = await reqJson(base, '/api/v1/agents/healthy/replies?after=0', 'GET', OPERATOR);
       assert.equal('cause' in feed.body, false);
     });
+
+    it('a Bedrock agent whose policy names the catalog model is not reported as having no model route', async () => {
+      await registerAgent('ga-owner-check');
+      const agent = state.agents.get('ga-owner-check') as { model?: string; state: string };
+      agent.model = 'us.anthropic.claude-sonnet-4-6';
+      agent.state = 'SLEEPING';
+      state.policies.set('ga-owner-check', { routes: ['models'], models: ['claude-sonnet-4-6'] });
+      const saved = state.modelCatalog;
+      state.modelCatalog = {
+        ...(saved ?? {}),
+        'claude-sonnet-4-6': { provider: 'bedrock-converse', id: 'us.anthropic.claude-sonnet-4-6' } as never,
+      };
+      try {
+        const out = await reqJson(base, '/api/v1/agents/ga-owner-check/conversation', 'POST', OPERATOR, {
+          content: 'Reply with exactly: owner check ok',
+        });
+        assert.equal(out.status, 202, JSON.stringify(out.body));
+        assert.equal('cause' in out.body, false, JSON.stringify(out.body));
+        const feed = await reqJson(base, '/api/v1/agents/ga-owner-check/replies?after=0', 'GET', OPERATOR);
+        assert.equal('cause' in feed.body, false, JSON.stringify(feed.body));
+        const turn = state.consoleTurns!.get(out.body.turnId)!;
+        turn.at -= 5 * 60 * 1000;
+        const late = await reqJson(base, '/api/v1/agents/ga-owner-check/replies?after=0', 'GET', OPERATOR);
+        assert.equal(late.body.cause, 'agent_unreachable', JSON.stringify(late.body));
+      } finally {
+        state.modelCatalog = saved;
+      }
+    });
+
+    it('a genuinely unrouted agent still names no_model_route', async () => {
+      await registerAgent('still-unrouted');
+      const agent = state.agents.get('still-unrouted') as { model?: string; state: string };
+      agent.model = 'us.anthropic.claude-sonnet-4-6';
+      agent.state = 'SLEEPING';
+      state.policies.set('still-unrouted', { routes: ['models'], models: ['not-offered'] });
+      const saved = state.modelCatalog;
+      state.modelCatalog = {
+        'claude-sonnet-4-6': { provider: 'bedrock-converse', id: 'us.anthropic.claude-sonnet-4-6' } as never,
+      };
+      try {
+        const out = await reqJson(base, '/api/v1/agents/still-unrouted/conversation', 'POST', OPERATOR, { content: 'hello?' });
+        assert.equal(out.body.cause, 'no_model_route', JSON.stringify(out.body));
+        const turn = state.consoleTurns!.get(out.body.turnId)!;
+        turn.at -= 5 * 60 * 1000;
+        const late = await reqJson(base, '/api/v1/agents/still-unrouted/replies?after=0', 'GET', OPERATOR);
+        assert.equal(late.body.cause, 'no_model_route', JSON.stringify(late.body));
+      } finally {
+        state.modelCatalog = saved;
+      }
+    });
   });
 });
