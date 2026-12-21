@@ -15,7 +15,7 @@
   ],
   "setup": [
     "Create a Tavily API key and store it as the platform credential TAVILY_API_KEY. Adding this package does not store the key.",
-    "Register the tavily-search skill from this package if it is not already in the skill catalog, then adopt it on the chosen agent.",
+    "Adding this package registers the tavily-search skill if it is not already in the skill catalog. Adopt it on the chosen agent.",
     "Grant the agent the tavily route. Adding this package does not grant any agent that route."
   ]
 }
