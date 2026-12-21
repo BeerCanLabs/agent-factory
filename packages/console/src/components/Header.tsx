@@ -245,7 +245,7 @@ export const Header: React.FC<HeaderProps> = ({
         </button>
       </div>
 
-      {/* Identity chip (whoami signedInWith) and role switcher */}
+      {/* Identity chip (whoami signedInWith) and the read-only role line */}
       <div className="flex items-center space-x-3">
         {/* X1203: read-only line: what this person can decide, and where the role came from. No role drop-down. */}
         {decideSummary(whoami) && (
