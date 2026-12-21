@@ -33,7 +33,7 @@ const USAGE = `factory ${version}
   factory <module> ...            run a command module you configured (absolute path; see below)
   factory connector list          list optional connector packages (none are enabled on a fresh install)
   factory connector show <id>     show one connector package
-  factory connector add <id>      add a connector package: approve its systems; does not grant agent routes
+  factory connector add <id>      add a connector package: approve its systems and register its bundled skill; does not grant agent routes or adopt the skill
   factory skill pack <dir>        package a skill directory into a conforming .tar.gz
   factory skill register <dir|package.tar.gz>  pack and register a skill package with the factory
   factory skill adopt <agent> <skill> <version> [--redeploy true|false] [--reason <text>]
@@ -457,9 +457,13 @@ export async function main(argv: string[], opts: MainOptions = {}): Promise<numb
         return 1;
       }
       await writeAll(streams.stdout, `Added connector ${id}. Systems: ${JSON.stringify((r.body as { added?: string[] }).added ?? [])}. No agent was granted those routes.\n`);
-      const skillDir = (r.body as { skill?: { dir?: string | null } }).skill?.dir;
-      if (skillDir) {
-        await writeAll(streams.stdout, `Register the bundled skill with: factory skill register ${skillDir}\n`);
+      const skill = (r.body as { skill?: { id?: string; registered?: boolean; alreadyRegistered?: boolean; error?: string } | null }).skill;
+      if (skill?.registered) {
+        await writeAll(streams.stdout, skill.alreadyRegistered
+          ? `Bundled skill ${skill.id} is already registered. Adopt it on an agent when you choose; adding the package does not adopt it.\n`
+          : `Registered bundled skill ${skill.id}. Adopt it on an agent when you choose; adding the package does not adopt it.\n`);
+      } else if (skill?.error) {
+        await writeAll(streams.stdout, `Bundled skill was not registered (${skill.error}).\n`);
       }
       return 0;
     }

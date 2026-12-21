@@ -1,13 +1,15 @@
 /**
- * Optional connector packages (GAP-389). A package lives under connectors/<id>/ and is not applied on boot.
- * Listing the catalog changes nothing. Adding a package proposes and approves its systems. It never grants an
- * agent a route (E7) and never writes a credential (S1).
+ * Optional connector packages (GAP-389, GAP-405). A package lives under connectors/<id>/ and is not applied on boot.
+ * Listing the catalog changes nothing. Adding a package proposes and approves its systems and, when a bundled skill
+ * is present and not already registered, registers that skill. It never grants an agent a route (E7), never writes a
+ * credential (S1), and never adopts the skill onto an agent (SK3).
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import http from 'node:http';
-import { validateSystemProposal, type SystemProposal } from '@beercanlabs/factory-contract';
+import { packSkillPackage, validateSystemProposal, type SystemProposal } from '@beercanlabs/factory-contract';
+import type { Principal } from '@beercanlabs/factory-auth';
 import { requirePrivilege, json, readJson, relinkVendorModels, type FactoryState } from './app.js';
 import { systemsStore } from './systems.js';
 
@@ -46,6 +48,83 @@ export function connectorSkillDir(pkg: ConnectorPackage, root = connectorsRoot()
   if (!pkg.skill) return undefined;
   const dir = join(root, pkg.id, pkg.skill);
   return existsSync(join(dir, 'skill.yaml')) ? dir : undefined;
+}
+
+type ConnectorSkillAddResult = {
+  id: string;
+  dir: string | null;
+  registered: boolean;
+  alreadyRegistered: boolean;
+  adopted: false;
+  version?: string;
+  status?: string;
+  tests?: string;
+  error?: string;
+  reasons?: string[];
+};
+
+async function registerBundledSkill(
+  state: FactoryState,
+  principal: Principal,
+  pkg: ConnectorPackage,
+  root: string,
+): Promise<ConnectorSkillAddResult | null> {
+  if (!pkg.skill) return null;
+  const dir = connectorSkillDir(pkg, root) ?? null;
+  if (!dir) {
+    return { id: pkg.id, dir: null, registered: false, alreadyRegistered: false, adopted: false, error: 'skill_missing' };
+  }
+  const packed = await packSkillPackage(dir);
+  if (!packed.ok) {
+    return {
+      id: pkg.id,
+      dir,
+      registered: false,
+      alreadyRegistered: false,
+      adopted: false,
+      error: 'package_invalid',
+      reasons: packed.issues,
+    };
+  }
+  const { skillRegistry, registerSkillPackageBuffer } = await import('./skills.js');
+  const registry = skillRegistry(state);
+  const existing = registry.versions(packed.manifest.id);
+  if (existing.length > 0) {
+    const rec = registry.get(packed.manifest.id, packed.manifest.version) ?? existing[0];
+    return {
+      id: packed.manifest.id,
+      dir,
+      registered: true,
+      alreadyRegistered: true,
+      adopted: false,
+      version: rec.version,
+      status: rec.status,
+      tests: rec.tests,
+    };
+  }
+  const registered = await registerSkillPackageBuffer(state, principal, packed.buffer);
+  if (!registered.ok) {
+    return {
+      id: packed.manifest.id,
+      dir,
+      registered: false,
+      alreadyRegistered: false,
+      adopted: false,
+      version: packed.manifest.version,
+      error: typeof registered.body.error === 'string' ? registered.body.error : 'skill_register_failed',
+      reasons: Array.isArray(registered.body.reasons) ? registered.body.reasons.filter((r): r is string => typeof r === 'string') : undefined,
+    };
+  }
+  return {
+    id: registered.record.id,
+    dir,
+    registered: true,
+    alreadyRegistered: false,
+    adopted: false,
+    version: registered.record.version,
+    status: registered.record.status,
+    tests: registered.record.tests,
+  };
 }
 
 function publicView(pkg: ConnectorPackage, root: string) {
@@ -127,6 +206,7 @@ export async function handleConnectors(
     }
     state.gatekeeperEgressHeldSecrets = new Set(store.platformCredentialNames());
     relinkVendorModels(state);
+    const skill = await registerBundledSkill(state, principal, pkg, root);
     state.ledger.append({
       timestamp: new Date().toISOString(),
       agentId: `connector:${pkg.id}`,
@@ -139,8 +219,10 @@ export async function handleConnectors(
       connector: pkg.id,
       added,
       skipped,
-      skill: pkg.skill ? { id: pkg.id, dir: connectorSkillDir(pkg, root) ?? null } : null,
+      skill,
       grantsAgentRoutes: false,
+      storesCredentials: false,
+      adoptsSkill: false,
     });
     return true;
   }

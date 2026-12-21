@@ -6703,7 +6703,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     operationId: "add_connector",
     method: "POST",
     pattern: "/api/v1/connectors/:id/add",
-    summary: "Add a connector package: approve its systems. Does not grant agent routes or store credentials.",
+    summary: "Add a connector package: approve its systems and register its bundled skill when one is present and not already registered. Does not grant agent routes, store credentials, or adopt the skill onto an agent.",
     staff: "registrar",
     mcpExposure: "console-or-cli-only",
     privilege: "systems.decide",

@@ -397,6 +397,255 @@ function ledgerKey(id: unknown, version?: unknown): string {
   return `skill:${safeId}${safeVersion}`;
 }
 
+export type SkillPackageRegisterResult =
+  | { ok: true; status: 201; record: SkillVersionRecord & { packageHash: string } }
+  | { ok: false; status: number; body: Record<string, unknown> };
+
+/**
+ * SK1: register a skill package (the same intake as `POST /api/v1/registry/skills` with `application/gzip`).
+ * Does not approve the version and does not adopt it onto any agent.
+ */
+export async function registerSkillPackageBuffer(
+  state: FactoryState,
+  principal: Principal,
+  buffer: Buffer,
+  opts: { verifiedRequester?: string } = {},
+): Promise<SkillPackageRegisterResult> {
+  const registry = skillRegistry(state);
+  const now = new Date().toISOString();
+  const isAgent = principal.actor.startsWith('agent:') || principal.actor.startsWith('token:agent:');
+  const verifiedRequester = opts.verifiedRequester;
+  const rawContentOwner = principal.onBehalfOf ?? (isAgent && verifiedRequester ? verifiedRequester : principal.actor);
+  let contentOwner = rawContentOwner;
+  if (state.principals || state.grants) {
+    try {
+      const normalized = normalizeActorToPrincipal(rawContentOwner, state.principals);
+      if (normalized.startsWith('user:')) contentOwner = normalized;
+    } catch {
+      // keep rawContentOwner
+    }
+  }
+
+  const checker = await checkerFor(state);
+  if (!checker || !checker.supportsPackages) {
+    return {
+      ok: false,
+      status: 501,
+      body: {
+        error: 'package_checks_unsupported',
+        message: checker
+          ? `the configured skill checker (${checker.name}) does not support package checks (A14)`
+          : 'no skill checker is configured; package checks cannot run (A14)',
+      },
+    };
+  }
+
+  if (!buffer.length) {
+    return { ok: false, status: 400, body: { error: 'empty_package', message: 'package body cannot be empty' } };
+  }
+
+  const validated = await validateSkillPackage(buffer);
+  if (!validated.ok) {
+    state.ledger.append({
+      timestamp: now,
+      agentId: ledgerKey(undefined, undefined),
+      type: 'action',
+      action: 'SKILL_REFUSED',
+      actor: principal.actor,
+      payloadSha256: payloadHash(validated.issues),
+    });
+    return {
+      ok: false,
+      status: 422,
+      body: {
+        error: 'package_invalid',
+        message: 'the skill package is invalid (A1, A19)',
+        reasons: validated.issues,
+      },
+    };
+  }
+
+  const manifest = validated.manifest;
+  if (manifest.id === 'defaults') {
+    return { ok: false, status: 400, body: { error: 'invalid_skill_id', message: "skill id 'defaults' is reserved" } };
+  }
+
+  const reasons: string[] = [];
+  for (const i of skillDesignIssues(manifest, { gatekeeperEgressHeld: state.gatekeeperEgressHeldSecrets })) {
+    reasons.push(`manifest.${i.path}: ${i.message}`);
+  }
+  if (reasons.length) {
+    state.ledger.append({
+      timestamp: now,
+      agentId: ledgerKey(manifest.id, manifest.version),
+      type: 'action',
+      action: 'SKILL_REFUSED',
+      actor: principal.actor,
+      payloadSha256: payloadHash(reasons),
+    });
+    return {
+      ok: false,
+      status: 422,
+      body: {
+        error: 'skill_refused',
+        id: manifest.id,
+        version: manifest.version,
+        message: `skill ${manifest.id}@${manifest.version} was not registered`,
+        reasons,
+      },
+    };
+  }
+
+  const validateExisting = (existing: SkillVersionRecord[]): { ok: boolean; reason?: string } => {
+    if (existing.length) {
+      const first = existing[0];
+      const skillOwner = first.owner ?? first.registeredBy;
+      const effectiveActor = (isAgent && verifiedRequester) ? verifiedRequester : (principal.onBehalfOf ?? principal.actor);
+      const effectivePrincipal: Principal = (isAgent && verifiedRequester)
+        ? { actor: verifiedRequester, roles: (actorIsAdmin(state, verifiedRequester) ? ['admin'] : []) as Role[] }
+        : principal;
+      const groupRoles = callerGroupRoles(state, effectiveActor, first.groupId);
+      const grantRes = effectiveGrantsForActor(state, effectivePrincipal.actor);
+      const canAddVersion = authorize({
+        principal: effectivePrincipal,
+        privilege: 'skills.version.add',
+        resource: {
+          skillId: manifest.id,
+          skillOwner,
+          groupRoles,
+          ...(grantRes.ok && grantRes.grants !== undefined ? { grants: grantRes.grants } : {}),
+        },
+      }).allowed;
+      if (!canAddVersion) {
+        return { ok: false, reason: `id: ${manifest.id} is owned by ${skillOwner}; new versions must come from the owner or an admin (A15)` };
+      }
+      const identity = (manifest as any).spec === 1 ? undefined : registry.identityIssue(manifest);
+      if (identity) {
+        return { ok: false, reason: `manifest.visibility: ${identity}` };
+      }
+      if (existing.every((v) => v.retired)) {
+        return { ok: false, reason: `id: ${manifest.id} is retired; no new version can be registered (SK6), so give the skill a different id` };
+      }
+    }
+    return { ok: true };
+  };
+
+  const preliminaryCheck = validateExisting(registry.versions(manifest.id));
+  if (!preliminaryCheck.ok) {
+    const refusalReasons = [preliminaryCheck.reason!];
+    state.ledger.append({
+      timestamp: now,
+      agentId: ledgerKey(manifest.id, manifest.version),
+      type: 'action',
+      action: 'SKILL_REFUSED',
+      actor: principal.actor,
+      payloadSha256: payloadHash(refusalReasons),
+    });
+    return {
+      ok: false,
+      status: 422,
+      body: {
+        error: 'skill_refused',
+        id: manifest.id,
+        version: manifest.version,
+        message: `skill ${manifest.id}@${manifest.version} was not registered`,
+        reasons: refusalReasons,
+      },
+    };
+  }
+
+  const store = skillPackageStore(state);
+  await store.put(validated.sha256, buffer);
+
+  const existingVersions = registry.versions(manifest.id);
+  const firstExisting = existingVersions[0];
+  const recOwner = firstExisting ? (firstExisting.owner ?? firstExisting.registeredBy) : contentOwner;
+  const recGroupId = firstExisting?.groupId;
+
+  const rec: SkillVersionRecord = {
+    id: manifest.id,
+    version: manifest.version,
+    packageHash: validated.sha256,
+    repo: '',
+    commit: validated.sha256,
+    path: '.',
+    manifest,
+    status: 'pending',
+    tests: 'pending-build',
+    registeredBy: principal.actor,
+    registeredAt: now,
+    owner: recOwner,
+    ...(recGroupId ? { groupId: recGroupId } : {}),
+  };
+
+  try {
+    const saveResult = registry.saveIfAbsent(rec, validateExisting);
+    if (!saveResult.saved) {
+      const refusalReasons = [saveResult.reason!];
+      state.ledger.append({
+        timestamp: now,
+        agentId: ledgerKey(manifest.id, manifest.version),
+        type: 'action',
+        action: 'SKILL_REFUSED',
+        actor: principal.actor,
+        payloadSha256: payloadHash(refusalReasons),
+      });
+      return {
+        ok: false,
+        status: 422,
+        body: {
+          error: 'skill_refused',
+          id: manifest.id,
+          version: manifest.version,
+          message: `skill ${manifest.id}@${manifest.version} was not registered`,
+          reasons: refusalReasons,
+        },
+      };
+    }
+  } catch (err) {
+    console.warn(`[control-plane] failed to persist skill ${rec.id}@${rec.version}:`, err);
+    return { ok: false, status: 500, body: { error: 'persist_failed', message: 'the skill record could not be written; nothing was registered' } };
+  }
+
+  if (!firstExisting && state.grants && state.grants.healthy) {
+    let grantSubject = recOwner;
+    try {
+      grantSubject = normalizeActorToPrincipal(recOwner, state.principals);
+    } catch {
+      // leave grantSubject as recOwner
+    }
+    if (isValidUserPrincipalId(grantSubject)) {
+      await state.grants
+        .grant({
+          subject: grantSubject,
+          scope: { kind: 'skill', id: rec.id },
+          role: 'content-owner',
+          by: principal.actor,
+          ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}),
+          granterIsAdmin: actorIsAdmin(state, principal.actor, principal.roles),
+          initialSubmission: true,
+          principals: state.principals,
+        })
+        .catch((err) => console.warn(`[control-plane] skill content-owner grant not seeded for ${rec.id}:`, err));
+    }
+  }
+
+  state.ledger.append({
+    timestamp: now,
+    agentId: ledgerKey(rec.id, rec.version),
+    type: 'action',
+    action: 'SKILL_REGISTERED',
+    actor: principal.actor,
+    ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}),
+    ...(verifiedRequester ? { subject: verifiedRequester } : {}),
+    commit: rec.commit,
+    payloadSha256: validated.sha256,
+  });
+
+  const started = await startSkillChecks(state, rec.id, rec.version, principal.actor);
+  return { ok: true, status: 201, record: { ...(started.record ?? rec), packageHash: validated.sha256 } };
+}
+
 async function register(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   // SK1: any authenticated user may register a skill; nothing is adoptable until an admin approves it.
   const principal = await requirePrivilege(req, res, state, 'skills.register');
@@ -458,206 +707,12 @@ async function register(state: FactoryState, req: http.IncomingMessage, res: htt
       throw err;
     }
 
-    if (!buffer.length) {
-      json(res, 400, { error: 'empty_package', message: 'package body cannot be empty' });
+    const registered = await registerSkillPackageBuffer(state, principal, buffer, { verifiedRequester });
+    if (!registered.ok) {
+      json(res, registered.status, registered.body);
       return;
     }
-
-    const validated = await validateSkillPackage(buffer);
-    if (!validated.ok) {
-      state.ledger.append({
-        timestamp: now,
-        agentId: ledgerKey(undefined, undefined),
-        type: 'action',
-        action: 'SKILL_REFUSED',
-        actor: principal.actor,
-        payloadSha256: payloadHash(validated.issues),
-      });
-      json(res, 422, {
-        error: 'package_invalid',
-        message: 'the skill package is invalid (A1, A19)',
-        reasons: validated.issues,
-      });
-      return;
-    }
-
-    const manifest = validated.manifest;
-    if (manifest.id === 'defaults') {
-      json(res, 400, { error: 'invalid_skill_id', message: "skill id 'defaults' is reserved" });
-      return;
-    }
-
-    // Synchronous section: check design issues, owner rule (A15, A23), and save atomically without await.
-    const reasons: string[] = [];
-
-    for (const i of skillDesignIssues(manifest, { gatekeeperEgressHeld: state.gatekeeperEgressHeldSecrets })) {
-      reasons.push(`manifest.${i.path}: ${i.message}`);
-    }
-
-    if (reasons.length) {
-      state.ledger.append({
-        timestamp: now,
-        agentId: ledgerKey(manifest.id, manifest.version),
-        type: 'action',
-        action: 'SKILL_REFUSED',
-        actor: principal.actor,
-        payloadSha256: payloadHash(reasons),
-      });
-      json(res, 422, {
-        error: 'skill_refused',
-        id: manifest.id,
-        version: manifest.version,
-        message: `skill ${manifest.id}@${manifest.version} was not registered`,
-        reasons,
-      });
-      return;
-    }
-
-    const validateExisting = (existing: SkillVersionRecord[]): { ok: boolean; reason?: string } => {
-      if (existing.length) {
-        const first = existing[0];
-        const skillOwner = first.owner ?? first.registeredBy;
-        const effectiveActor = (isAgent && verifiedRequester) ? verifiedRequester : (principal.onBehalfOf ?? principal.actor);
-        const effectivePrincipal: Principal = (isAgent && verifiedRequester)
-          ? { actor: verifiedRequester, roles: (actorIsAdmin(state, verifiedRequester) ? ['admin'] : []) as Role[] }
-          : principal;
-        const groupRoles = callerGroupRoles(state, effectiveActor, first.groupId);
-        const grantRes = effectiveGrantsForActor(state, effectivePrincipal.actor);
-        const canAddVersion = authorize({
-          principal: effectivePrincipal,
-          privilege: 'skills.version.add',
-          resource: {
-            skillId: manifest.id,
-            skillOwner,
-            groupRoles,
-            ...(grantRes.ok && grantRes.grants !== undefined ? { grants: grantRes.grants } : {}),
-          },
-        }).allowed;
-        if (!canAddVersion) {
-          return { ok: false, reason: `id: ${manifest.id} is owned by ${skillOwner}; new versions must come from the owner or an admin (A15)` };
-        }
-        const identity = (manifest as any).spec === 1 ? undefined : registry.identityIssue(manifest);
-        if (identity) {
-          return { ok: false, reason: `manifest.visibility: ${identity}` };
-        }
-        if (existing.every((v) => v.retired)) {
-          return { ok: false, reason: `id: ${manifest.id} is retired; no new version can be registered (SK6), so give the skill a different id` };
-        }
-      }
-      return { ok: true };
-    };
-
-    // Pre-check validateExisting on loaded versions before writing blob to package store (A15, A21)
-    const preliminaryCheck = validateExisting(registry.versions(manifest.id));
-    if (!preliminaryCheck.ok) {
-      const refusalReasons = [preliminaryCheck.reason!];
-      state.ledger.append({
-        timestamp: now,
-        agentId: ledgerKey(manifest.id, manifest.version),
-        type: 'action',
-        action: 'SKILL_REFUSED',
-        actor: principal.actor,
-        payloadSha256: payloadHash(refusalReasons),
-      });
-      json(res, 422, {
-        error: 'skill_refused',
-        id: manifest.id,
-        version: manifest.version,
-        message: `skill ${manifest.id}@${manifest.version} was not registered`,
-        reasons: refusalReasons,
-      });
-      return;
-    }
-
-    // Content-addressed store is written after synchronous design and metadata validation (A4, A21).
-    const store = skillPackageStore(state);
-    await store.put(validated.sha256, buffer);
-
-    const existingVersions = registry.versions(manifest.id);
-    const firstExisting = existingVersions[0];
-    const recOwner = firstExisting ? (firstExisting.owner ?? firstExisting.registeredBy) : contentOwner;
-    const recGroupId = firstExisting?.groupId;
-
-    const rec: SkillVersionRecord = {
-      id: manifest.id,
-      version: manifest.version,
-      packageHash: validated.sha256,
-      repo: '',
-      commit: validated.sha256,
-      path: '.',
-      manifest,
-      status: 'pending',
-      tests: 'pending-build',
-      registeredBy: principal.actor,
-      registeredAt: now,
-      owner: recOwner,
-      ...(recGroupId ? { groupId: recGroupId } : {}),
-    };
-
-    try {
-      const saveResult = registry.saveIfAbsent(rec, validateExisting);
-      if (!saveResult.saved) {
-        const refusalReasons = [saveResult.reason!];
-        state.ledger.append({
-          timestamp: now,
-          agentId: ledgerKey(manifest.id, manifest.version),
-          type: 'action',
-          action: 'SKILL_REFUSED',
-          actor: principal.actor,
-          payloadSha256: payloadHash(refusalReasons),
-        });
-        json(res, 422, {
-          error: 'skill_refused',
-          id: manifest.id,
-          version: manifest.version,
-          message: `skill ${manifest.id}@${manifest.version} was not registered`,
-          reasons: refusalReasons,
-        });
-        return;
-      }
-    } catch (err) {
-      console.warn(`[control-plane] failed to persist skill ${rec.id}@${rec.version}:`, err);
-      json(res, 500, { error: 'persist_failed', message: 'the skill record could not be written; nothing was registered' });
-      return;
-    }
-
-    if (!firstExisting && state.grants && state.grants.healthy) {
-      let grantSubject = recOwner;
-      try {
-        grantSubject = normalizeActorToPrincipal(recOwner, state.principals);
-      } catch {
-        // leave grantSubject as recOwner
-      }
-      if (isValidUserPrincipalId(grantSubject)) {
-        await state.grants
-          .grant({
-            subject: grantSubject,
-            scope: { kind: 'skill', id: rec.id },
-            role: 'content-owner',
-            by: principal.actor,
-            ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}),
-            granterIsAdmin: actorIsAdmin(state, principal.actor, principal.roles),
-            initialSubmission: true,
-            principals: state.principals,
-          })
-          .catch((err) => console.warn(`[control-plane] skill content-owner grant not seeded for ${rec.id}:`, err));
-      }
-    }
-
-    state.ledger.append({
-      timestamp: now,
-      agentId: ledgerKey(rec.id, rec.version),
-      type: 'action',
-      action: 'SKILL_REGISTERED',
-      actor: principal.actor,
-      ...(principal.onBehalfOf ? { onBehalfOf: principal.onBehalfOf } : {}),
-      ...(verifiedRequester ? { subject: verifiedRequester } : {}),
-      commit: rec.commit,
-      payloadSha256: validated.sha256,
-    });
-
-    const started = await startSkillChecks(state, rec.id, rec.version, principal.actor);
-    json(res, 201, { ...(started.record ?? rec), packageHash: validated.sha256 });
+    json(res, 201, registered.record);
     return;
   }
 

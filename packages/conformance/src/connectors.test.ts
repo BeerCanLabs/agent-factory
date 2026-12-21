@@ -42,9 +42,11 @@ describe('optional connector packages (GAP-389)', () => {
     assert.match(read('connectors/README.md'), /Slack is not a package/);
     assert.match(read('connectors/README.md'), /tavily-search/);
     assert.match(read('connectors/README.md'), /Systems & Egress/);
+    assert.match(read('connectors/README.md'), /registers that skill/);
     assert.match(read('packages/console/src/api/client.ts'), /\/connectors/);
     assert.match(read('packages/console/src/views/SystemsView.tsx'), /ConnectorPackagesPanel/);
     assert.match(read('docs/adopting/getting-started.md'), /Systems & Egress/);
+    assert.match(read('packages/control-plane/src/connectors.ts'), /registerBundledSkill/);
     assert.match(read('packages/gatekeeper/src/ingress/server.ts'), /createBuzzHead/);
     assert.doesNotMatch(read('packages/gatekeeper/src/ingress/server.ts'), /createSlackAdapter/);
   });
