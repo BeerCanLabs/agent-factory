@@ -9,7 +9,7 @@ factory connector list
 factory connector add gmail
 ```
 
-Adding a package proposes and approves its systems. It does not grant any agent those routes, and it does not store credentials. An admin still grants the route on the agent and supplies the OAuth client, bot token, or API key.
+The console Systems & Egress screen lists the same packages. An admin can add one there and grant its routes to an owner-built agent. Adding a package proposes and approves its systems. It does not grant any agent those routes, and it does not store credentials. An admin still grants the route on the agent and supplies the OAuth client, bot token, or API key.
 
 ## Packages
 
