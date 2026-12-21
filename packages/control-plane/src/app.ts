@@ -2419,8 +2419,15 @@ async function handOff(
       : undefined;
   // #345: only deliver follow-ups to a QUEUED conversational run's mailbox when the agent has warm-down enabled (so it will poll /mailbox);
   // single-shot conversational agents (warmDownSeconds <= 0) only accept mailbox deliveries while live, and otherwise queue a dedicated run.
+  // A configuration agent with no stay-awake window reads the first request and exits; it never polls /mailbox. A follow-up that
+  // arrives while that run is still starting is parked and emptied when the run ends. Give that request its own run, the same way
+  // a request that arrives while the first run is still queued already does.
   const hasWarmDown = Boolean(agent.warmDownSeconds && agent.warmDownSeconds > 0);
-  const handoffTargets = hasWarmDown ? conversationalActive : conversationalActive.filter((r) => r.state !== 'QUEUED');
+  const handoffTargets = singleShotRuntime
+    ? conversationalActive.filter((r) => r.state !== 'QUEUED' && r.state !== 'STARTING')
+    : hasWarmDown
+      ? conversationalActive
+      : conversationalActive.filter((r) => r.state !== 'QUEUED');
   // E12 item 4: a run's roles are those of the person it was started for. A message from a person whose roles deny a
   // skill route must not be handled inside someone else's run, where it would have that person's reach. It waits.
   if (handoffTargets.length > 0) {
