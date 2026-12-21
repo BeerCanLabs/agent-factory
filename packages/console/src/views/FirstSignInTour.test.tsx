@@ -436,7 +436,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
   });
 
   it('against the rows the readiness route really returns, only the first two steps can be done (the rest wait on #1256)', () => {
-    const real = ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'default_budget', 'ledger_store'].map((id) => ({ id, status: 'green' as const }));
+    const real = ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'ledger_store'].map((id) => ({ id, status: 'green' as const }));
     assert.deepEqual([...doneStepIds(real)], ['add-models', 'manager-model']);
   });
 

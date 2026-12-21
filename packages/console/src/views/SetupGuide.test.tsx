@@ -44,7 +44,7 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
     assert.match(html, /does not need a model/);
     assert.doesNotMatch(html, /No models are set up yet/);
   });
-  it('GAP-398: house-staff buttons admit and deploy, and PENDING_DEPLOY is not treated as ready', () => {
+  it('GAP-399: house-staff buttons admit and deploy, and PENDING_DEPLOY is not treated as ready', () => {
     const html = draw({
       admit: { phase: 'done' },
       onAdmitBuilder: () => {},

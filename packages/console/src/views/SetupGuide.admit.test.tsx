@@ -1,4 +1,4 @@
-// GAP-398: first-run house-staff buttons admit and then deploy, matching the Factory Manager.
+// GAP-399: first-run house-staff buttons admit and then deploy, matching the Factory Manager.
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -43,7 +43,7 @@ async function waitFor(check: () => boolean, what: string, ms = 8000) {
   assert.fail(`timed out waiting for ${what}`);
 }
 
-describe('GAP-398: first-run setup deploys house staff after admit', () => {
+describe('GAP-399: first-run setup deploys house staff after admit', () => {
   let root: Root | undefined;
   let originalFetch: typeof fetch | undefined;
 

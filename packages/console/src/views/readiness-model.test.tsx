@@ -59,3 +59,25 @@ describe('E5-S6 AC2/AC3: the rendered page collapses and reopens', () => {
     assert.match(html, /data-row="a"/);
   });
 });
+
+describe('X1207: Setup does not show a red Default budget set for house staff with no budget', () => {
+  it('a ready factory with only informational channel and identity rows does not list Default budget set', () => {
+    const rows: ReadinessRead['rows'] = [
+      { id: 'sign_in_provider', label: 'Sign-in provider configured and tested', status: 'green', detail: 'ready', fix: '' },
+      { id: 'first_admin', label: 'First admin present', status: 'green', detail: 'ready', fix: '' },
+      { id: 'default_model', label: 'Default model set', status: 'green', detail: 'ready', fix: '' },
+      { id: 'model_route', label: 'Model route healthy', status: 'green', detail: 'ready', fix: '' },
+      { id: 'factory_manager', label: 'Factory Manager admitted', status: 'green', detail: 'ready', fix: '' },
+      { id: 'channels_configured', label: 'Channels configured', status: 'red', detail: 'no channel is set up, so nobody can link a channel id', fix: 'Set up at least one channel.' },
+      { id: 'identity_linked', label: 'Identity linked', status: 'red', detail: 'no person has linked a channel id to their factory id', fix: 'Set up a channel first.' },
+      { id: 'ledger_store', label: 'Ledger store reachable', status: 'green', detail: 'ready', fix: '' },
+    ];
+    const page = readinessPage({ ready: true, rows, unmet: rows.filter((r) => r.status !== 'green'), notDelivered: nd });
+    const html = renderToStaticMarkup(<ReadinessPanel page={page} reopened={false} />);
+    assert.doesNotMatch(html, /Default budget set/);
+    assert.match(html, /data-row="channels_configured"/);
+    assert.match(html, /data-row="identity_linked"/);
+    assert.match(html, /Channels configured/);
+    assert.match(html, /Identity linked/);
+  });
+});

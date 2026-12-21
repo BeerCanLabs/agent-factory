@@ -195,7 +195,7 @@ describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup 
     const o = builderOffers(['agent-builder']);
     assert.deepEqual(o.map((b) => [b.name, b.admitted]), [['Agent Builder', true], ['Skill Builder', false]]);
   });
-  it('GAP-398: a builder still waiting for deploy is not ready to start', () => {
+  it('GAP-399: a builder still waiting for deploy is not ready to start', () => {
     const o = builderOffers([
       { id: 'agent-builder', state: 'PENDING_DEPLOY' },
       { id: 'skill-builder', state: 'SLEEPING' },
