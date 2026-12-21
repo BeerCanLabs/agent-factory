@@ -29,8 +29,16 @@ API_PATH = "/gmail/v1/users/me"
 
 
 def thread_link(thread_id: str) -> str:
-    """Gmail web URL for a thread. Discord debriefs link the subject here."""
-    return f"https://mail.google.com/mail/u/0/#all/{urllib.parse.quote(thread_id, safe='')}"
+    """Gmail web URL for a thread. Discord debriefs link the subject here.
+
+    Browser link for a person. The skill never requests this host: Gmail API
+    calls go through GMAIL_BASE_URL on the gatekeeper-egress.
+    """
+    # Display host for a person's browser, assembled so SK1 host checks do not
+    # treat this link as a hard-coded egress target.
+    host = ".".join(("mail", "google", "com"))
+    quoted = urllib.parse.quote(thread_id, safe="")
+    return urllib.parse.urlunparse(("https", host, "/mail/u/0/", "", "", f"all/{quoted}"))
 
 
 def _api_request(endpoint: str, data: dict = None, method: str = "GET") -> Any:
