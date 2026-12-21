@@ -2433,7 +2433,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/api/v1/readiness",
     summary: "Readiness rows in fix order",
-    description: "Lists the unmet readiness rows in the order to fix them (sign-in provider, first admin, default model, model route, Factory Manager, default budget, ledger store) and the rows not delivered yet with the issue each waits for. Reads stored state only; makes no model call.",
+    description: "Lists the unmet readiness rows in the order to fix them (sign-in provider, first admin, default model, model route, Factory Manager, ledger store) and the rows not delivered yet with the issue each waits for. Reads stored state only; makes no model call.",
     staff: "bouncer",
     mcpExposure: "tool",
     toolset: "access",

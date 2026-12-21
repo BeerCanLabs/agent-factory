@@ -17,8 +17,9 @@ const model = (s: FactoryState, now: number) => evaluateReadiness(s, now).rows.f
 describe('evaluateReadiness', () => {
   it('fresh state lists unmet rows in fix order and is not ready', () => {
     const r = evaluateReadiness(st());
-    assert.deepEqual(r.unmet.map((x) => x.id), ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'channels_configured', 'identity_linked', 'default_budget']);
+    assert.deepEqual(r.unmet.map((x) => x.id), ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'channels_configured', 'identity_linked']);
     assert.equal(r.ready, false);
+    assert.equal(r.rows.some((x) => x.id === 'default_budget'), false);
   });
   it('model route: none, 503, failed, stale, fresh', () => {
     const now = Date.parse('2026-12-17T00:00:00Z');
@@ -55,7 +56,7 @@ describe('evaluateReadiness', () => {
     assert.equal(r.unmet.filter((x) => !x.informational).length > 0, true);
     const ids = r.rows.map((x) => x.id);
     assert.ok(ids.indexOf('channels_configured') < ids.indexOf('identity_linked'));
-    assert.ok(ids.indexOf('identity_linked') < ids.indexOf('default_budget'));
+    assert.ok(ids.indexOf('identity_linked') < ids.indexOf('ledger_store'));
     assert.match(rowOf(st(), 'identity_linked').fix, /Set up a channel first/);
   });
   it('R3-F1: channels_configured is inferred from linked people until the registry exists', () => {
@@ -72,6 +73,25 @@ describe('evaluateReadiness', () => {
     const nd = evaluateReadiness(st()).notDelivered;
     assert.deepEqual(nd.map((x) => x.id), ['egress_hosts', 'front_door', 'backups']);
     assert.ok(nd.every((x) => x.status === 'not delivered' && /^#\d+$/.test(x.waitsFor)));
+  });
+  it('X1207: a Factory Manager with no budget does not keep the factory not-ready', () => {
+    const now = Date.parse('2026-12-21T00:00:00Z');
+    const policies = new PolicyStore();
+    policies.set('factory-manager', { budgetUsd: {}, routes: [] } as never);
+    recordModelProbe(policies, 'm', { ok: true, code: 200 }, new Date(now));
+    const ready = st({
+      idpConfig: { get: () => ({ providers: [{ id: 'google' }] }) },
+      grants: { list: () => [{ role: 'admin', state: 'active', subject: 'user:ada' }] },
+      defaultModel: 'm',
+      agents: new Map([['factory-manager', { id: 'factory-manager' }]]),
+      policies,
+    });
+    const r = evaluateReadiness(ready, now);
+    assert.equal(r.rows.some((x) => x.id === 'default_budget'), false);
+    assert.equal(r.unmet.some((x) => x.id === 'default_budget'), false);
+    assert.deepEqual(r.unmet.map((x) => x.id), ['channels_configured', 'identity_linked']);
+    assert.equal(r.ready, true);
+    assert.deepEqual(r.rows.filter((x) => x.informational).map((x) => x.id), ['channels_configured', 'identity_linked']);
   });
 });
 

@@ -76,8 +76,9 @@ describe('readiness route (#1163)', { concurrency: false }, () => {
     const r = await call(port, '/api/v1/readiness', auth);
     assert.equal(r.status, 200);
     const unmet = (r.body?.unmet as Array<{ id: string }>).map((x) => x.id);
-    assert.deepEqual(unmet, ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'channels_configured', 'identity_linked', 'default_budget']);
+    assert.deepEqual(unmet, ['sign_in_provider', 'first_admin', 'default_model', 'model_route', 'factory_manager', 'channels_configured', 'identity_linked']);
     assert.equal(r.body?.ready, false);
+    assert.equal((r.body?.rows as Array<{ id: string }>).some((x) => x.id === 'default_budget'), false);
     const nd = r.body?.notDelivered as Array<{ status: string; waitsFor: string }>;
     assert.equal(nd.length, 3);
     for (const n of nd) {
@@ -122,6 +123,18 @@ describe('readiness route (#1163)', { concurrency: false }, () => {
       globalThis.fetch = origFetch;
     }
     assert.equal(modelCalls, 0);
+  });
+
+  it('X1207: admitting the Factory Manager with no budget does not leave default_budget unmet', async () => {
+    state.agents.set('factory-manager', { id: 'factory-manager' } as never);
+    state.policies.set('factory-manager', { budgetUsd: {}, routes: [] });
+    const r = await call(port, '/api/v1/readiness', auth);
+    assert.equal(r.status, 200, r.text);
+    const rows = r.body?.rows as Array<{ id: string; status: string; informational?: boolean }>;
+    assert.equal(rows.find((x) => x.id === 'factory_manager')?.status, 'green');
+    assert.equal(rows.some((x) => x.id === 'default_budget'), false);
+    assert.equal((r.body?.unmet as Array<{ id: string }>).some((x) => x.id === 'default_budget'), false);
+    assert.deepEqual(rows.filter((x) => x.informational).map((x) => x.id), ['channels_configured', 'identity_linked']);
   });
 
   it('REST (openapi) and MCP tool lists both expose the readiness route', async () => {
