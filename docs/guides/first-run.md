@@ -16,15 +16,15 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 
 ## Step 2: Give the Factory Manager a model
 
-- Do: an admin admits the Factory Manager. It needs the default model from step 1 to have passed its probe, so it can answer.
-- Where: the console setup guide, or the admit action in the CLI (`docs/CREATING_AGENTS.md`).
-- Done when: the Factory Manager shows in the agent list, is not held for budget, and answers a message. Admitting twice changes nothing.
+- Do: an admin admits and deploys the Factory Manager. It needs the default model from step 1 to have passed its probe, so it can answer. Admit alone leaves it waiting for a deploy, and it cannot start until that deploy finishes.
+- Where: the console setup guide, **Admit and deploy the Factory Manager**, or the admit action in the CLI (`docs/CREATING_AGENTS.md`) followed by deploy.
+- Done when: the Factory Manager shows in the agent list, is deployed, is not held for budget, and answers a message. Admitting twice changes nothing.
 
 ## Step 3: Add the Agent Builder
 
-- Do: an admin admits the Agent Builder, so people have somewhere to be handed when they want a new agent.
-- Where: the console setup guide, the Agent Builder admit button, which calls `POST /api/v1/agent-builder/admit`.
-- Done when: the Agent Builder shows in the agent list and is not retired.
+- Do: an admin admits and deploys the Agent Builder, so people have somewhere to be handed when they want a new agent. The same first-run action also admits and deploys the Skill Builder. Chuck Finley is admitted and deployed from the setup guide as well. Admit alone leaves house staff in `PENDING_DEPLOY`, and they cannot start until deploy creates their compute.
+- Where: the console setup guide, **Admit and deploy the Agent Builder**, which calls `POST /api/v1/agent-builder/admit` and then `POST /api/v1/registry/agents/agent-builder/deploy`. The Skill Builder and Chuck Finley buttons do the same for those agents.
+- Done when: the Agent Builder shows in the agent list, is deployed, and is not retired.
 
 ## Step 4: Set up channels
 

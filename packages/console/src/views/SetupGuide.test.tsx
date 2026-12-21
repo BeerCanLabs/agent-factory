@@ -40,9 +40,29 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
   it('offers Chuck Finley admission even before a model test passes', () => {
     const html = renderToStaticMarkup(<GuideSteps state={modelStepState({ defaultModel: null, probe: null, now: NOW })} onAdmitFinley={() => {}} />);
     assert.match(html, /data-testid="finley-panel"/);
-    assert.match(html, /Admit Chuck Finley/);
+    assert.match(html, /Admit and deploy Chuck Finley/);
     assert.match(html, /does not need a model/);
     assert.doesNotMatch(html, /No models are set up yet/);
+  });
+  it('GAP-398: house-staff buttons admit and deploy, and PENDING_DEPLOY is not treated as ready', () => {
+    const html = draw({
+      admit: { phase: 'done' },
+      onAdmitBuilder: () => {},
+      onAdmitSkillBuilder: () => {},
+      builders: builderOffers([{ id: 'agent-builder', state: 'PENDING_DEPLOY' }]),
+    });
+    assert.match(html, /Admit and deploy the Agent Builder/);
+    assert.match(html, /Admit and deploy the Skill Builder/);
+    assert.match(html, /data-builder="agent-builder" data-admitted="false"/);
+    assert.match(html, /Not ready to start yet/);
+    const deploying = draw({
+      admit: { phase: 'done' },
+      builderAdmit: { phase: 'deploying', state: 'DEPLOYING', elapsedMs: 12000 },
+      onAdmitBuilder: () => {},
+    });
+    assert.match(deploying, /data-testid="agent-builder-admit-deploy-progress"/);
+    assert.match(deploying, /DEPLOYING/);
+    assert.doesNotMatch(deploying, /Admit and deploy the Agent Builder/);
   });
   it('shows progress while deploying, not a bare spinner', () => {
     const html = draw({ admit: { phase: 'deploying', state: 'DEPLOYING', elapsedMs: 42000 } });

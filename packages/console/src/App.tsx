@@ -252,6 +252,7 @@ const MainLayout: React.FC = () => {
             <SetupGuide
               onModelsChanged={loadData}
               agentIds={allAgents.map((a) => a.id)}
+              agents={allAgents.map((a) => ({ id: a.id, state: a.state }))}
               onOpenConversation={handleSelectAgentDm}
               onOpenStudio={() => setCurrentScreen('studio')}
               onAdmitted={loadData}
