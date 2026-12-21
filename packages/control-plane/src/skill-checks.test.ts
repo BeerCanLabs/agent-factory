@@ -198,6 +198,32 @@ describe('SK1 E1 E5 S1 the skill check script on fixture skills', { concurrency:
     ]);
   });
 
+  it('E1 the bundled Gmail skill passes the host check; a skill that calls a hard-coded host is still refused', () => {
+    const skillDir = join(REPO_ROOT, 'connectors', 'gmail', 'skill');
+    const manifest = YAML.parse(readFileSync(join(skillDir, 'skill.yaml'), 'utf8')) as SkillManifest;
+    const out = join(work, 'gmail-result.json');
+    rmSync(out, { force: true });
+    const r = spawnSync('python3', [script, '--dir', skillDir, '--manifest-b64', manifestB64(manifest), '--venv', join(work, 'gmail-venv'), '--out', out], {
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+    });
+    assert.equal(r.status, 0, `the script itself must not crash: ${r.stderr}`);
+    const res = parseSkillCheckResult(readFileSync(out, 'utf8'));
+    assert.equal(res.failures.filter((f) => f.startsWith('hosts:')).length, 0, res.failures.join('\n') || r.stdout);
+    assert.deepEqual({ passed: res.passed, failures: res.failures }, { passed: true, failures: [] }, r.stdout);
+
+    const refused = check(
+      skillFiles({
+        'discord_progress/call.py': 'import urllib.request\nurllib.request.urlopen("https://gmail.googleapis.com/gmail/v1/users/me/threads")\n',
+      }),
+    );
+    assert.equal(refused.passed, false);
+    assert.ok(
+      refused.failures.includes('hosts: discord_progress/call.py:2 hard-codes gmail.googleapis.com'),
+      refused.failures.join('\n'),
+    );
+  });
+
   it('S1 committed secrets are refused by file and line, never with the value', () => {
     const value = ['sk', 'ant', 'api03', 'Zq7XwVb2Lr9TnM4kPd8Hs1Yc'].join('-');
     const generic = ['a1b2c3d4e5', 'f6g7h8i9j0', 'k1l2'].join('');
