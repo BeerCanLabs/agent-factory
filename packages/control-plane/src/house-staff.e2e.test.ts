@@ -8,7 +8,7 @@ import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manag
 import { SpendTracker, type CloudCostSource, type ComputeSource, type CostAllocation } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { houseStaffPrivileges, houseStaffMayCallRunOperation, HOUSE_STAFF_RUN_OPERATIONS } from './house-staff.js';
+import { houseStaffPrivileges, houseStaffMayCallRunOperation, HOUSE_STAFF_RUN_OPERATIONS, houseStaffIdsMatchPrivileges } from './house-staff.js';
 import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 import type { AgentRecord } from '@beercanlabs/factory-registrar';
 
@@ -205,5 +205,94 @@ describe('X1207 (#1207): house staff have no per-agent budget and a fixed set of
     const donToken = await runTokens.mint({ runId: don.runId, agentId: 'donna' });
     const ok = await call(port, `/api/v1/runs/${don.runId}/approved-models`, 'GET', donToken);
     assert.equal(ok.status, 200, ok.text);
+  });
+});
+
+describe('GAP-395: a house-staff Factory Manager with kind personal and no budget can wake and take a console turn', { concurrency: false }, () => {
+  let cp: http.Server;
+  let port = 0;
+  let state: FactoryState;
+  const MANAGER = ['factory', 'manager'].join('-');
+
+  before(async () => {
+    state = {
+      agents: new Map<string, AgentRecord>(),
+      ledger: new MemoryLedger(),
+      auth: bearerAuth([
+        { name: 'admin', token: ADMIN, roles: ['admin'] },
+        { name: 'gatekeeper-egress', token: GATEKEEPER_EGRESS, roles: ['gatekeeper-egress'] },
+      ]),
+      version: '0.1.0-test',
+      providers: [],
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens(KEY),
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      approvals: new ApprovalStore(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      secretValues: new Set<string>(),
+    } as unknown as FactoryState;
+    state.agents.set(MANAGER, {
+      ...agent(MANAGER),
+      name: 'Factory Manager',
+      role: 'House staff',
+      kind: 'personal',
+      category: 'user',
+      warmDownSeconds: 300,
+    });
+    state.agents.set('dale-personal', {
+      ...agent('dale-personal'),
+      name: 'Dale Personal',
+      kind: 'personal',
+      category: 'user',
+    });
+    // House staff carry no budget. The ordinary personal agent is the M5(8) $0 ceiling control.
+    state.policies.set(MANAGER, { routes: ['models'] });
+    cp = createFactoryServer(state);
+    port = await listen(cp);
+  });
+
+  after(async () => {
+    await new Promise<void>((r) => cp.close(() => r()));
+  });
+
+  it('the Registrar house-staff ids match the declared privilege map', () => {
+    assert.equal(houseStaffIdsMatchPrivileges(), true);
+  });
+
+  it('wake, conversation and conversation-requests succeed, and the egress run context carries no budget', async () => {
+    const listed = await call(port, '/api/v1/agents', 'GET', ADMIN);
+    assert.equal(listed.status, 200, listed.text);
+    const manager = (listed.body as Array<Record<string, unknown>>).find((a) => a.id === MANAGER)!;
+    assert.equal(manager.kind, 'personal');
+    assert.equal(manager.houseStaff, true);
+    assert.equal(manager.budgetExempt, true);
+    assert.equal(manager.budgetUsd, undefined);
+    assert.equal((manager.budget as { standing: string }).standing, 'exempt');
+    assert.equal(handoffRefusal(state, state.agents.get(MANAGER)!), undefined);
+
+    const wake = await call(port, `/api/v1/agents/${MANAGER}/wake`, 'POST', ADMIN, {});
+    assert.equal(wake.status, 202, wake.text);
+    const runId = (wake.body as { runId?: string }).runId;
+    assert.ok(runId, 'wake started a run');
+
+    const turn = await call(port, `/api/v1/agents/${MANAGER}/conversation`, 'POST', ADMIN, { content: 'hello' });
+    assert.equal(turn.status, 202, turn.text);
+    assert.equal((turn.body as { error?: string }).error, undefined);
+
+    const request = await call(port, `/api/v1/agents/${MANAGER}/conversation-requests`, 'POST', ADMIN, { op: 'list' });
+    assert.equal(request.status, 202, request.text);
+
+    const ctx = await call(port, `/api/v1/gatekeeper-egress/runs/${runId}`, 'GET', GATEKEEPER_EGRESS);
+    assert.equal(ctx.status, 200, ctx.text);
+    assert.equal((ctx.body as { policy?: { budgetUsd?: unknown } }).policy?.budgetUsd, undefined, 'egress sees no per-agent budget');
+    assert.equal(state.ledger.query({ agent: MANAGER }).some((e) => e.action === 'WAKE_REFUSED_BUDGET_EXCEEDED'), false);
+
+    const ordinary = await call(port, '/api/v1/agents/dale-personal/wake', 'POST', ADMIN, {});
+    assert.equal(ordinary.status, 402, ordinary.text);
+    assert.deepEqual(ordinary.body, { error: 'budget_exceeded', window: 'perDay' });
   });
 });

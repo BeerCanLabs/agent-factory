@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, SYSTEM_SERVICE_IDS } from './catalog.js';
+import { loadCatalog, loadDynamicRegistry, mergeAgents, effectiveAgentKind, SYSTEM_SERVICE_IDS, HOUSE_STAFF_IDS, isHouseStaffId } from './catalog.js';
 
 const agentsRoot = fileURLToPath(new URL('../../../agents', import.meta.url));
 
@@ -26,6 +26,9 @@ describe('loadCatalog', () => {
     // The factory's own services and the two retired built-in rows are not agents.
     for (const id of ['gatekeeper-ingress', 'keymaster', 'doctor', 'coach']) assert.equal(byId.has(id), false, `${id} is not an agent`);
     assert.deepEqual([...SYSTEM_SERVICE_IDS].sort(), ['gatekeeper-ingress', 'keymaster']);
+    assert.deepEqual([...HOUSE_STAFF_IDS].sort(), ['agent-builder', ['factory', 'manager'].join('-'), 'finley', 'personal-trainer', 'skill-builder']);
+    assert.equal(isHouseStaffId(['factory', 'manager'].join('-')), true);
+    assert.equal(isHouseStaffId('donna'), false);
     // No cartridge gets a model the factory did not choose: with none declared, the factory default applies.
     assert.equal(byId.get('llm-summarizer')?.model, undefined);
     assert.deepEqual(byId.get('llm-summarizer')?.approvedModels, []);
