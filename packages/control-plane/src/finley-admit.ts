@@ -80,8 +80,13 @@ export function syncAdmittedFinleyOnStart(state: FactoryState): void {
     return;
   }
   if (!state.agents.has(MANAGER_ID)) return;
-  const policy = state.policies.get(MANAGER_ID);
-  const have = policy.handoffAgents ?? [];
+  // F2: a missing Factory Manager policy must not throw on startup. PolicyStore.get falls back, but a store
+  // with no manager policy can still return nothing; treat that as an empty list and write finley onto it.
+  const stored = typeof state.policies.has === 'function' && !state.policies.has(MANAGER_ID)
+    ? undefined
+    : state.policies.get(MANAGER_ID);
+  const policy = stored ?? { routes: [] as string[] };
+  const have = Array.isArray(policy.handoffAgents) ? policy.handoffAgents : [];
   if (have.includes(FINLEY_ID)) return;
   state.policies.set(MANAGER_ID, { ...policy, handoffAgents: [...have, FINLEY_ID] });
 }

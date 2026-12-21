@@ -17,7 +17,7 @@ import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { recordModelProbe } from './model-probe-state.js';
 import { delegatedOpsOf } from './agent-creation.js';
-import { FINLEY_ADMITTED, FINLEY_ID } from './finley-admit.js';
+import { FINLEY_ADMITTED, FINLEY_ID, syncAdmittedFinleyOnStart } from './finley-admit.js';
 import { FACTORY_MANAGER_ID } from './factory-manager-admit.js';
 import { houseStaffPrivileges } from './house-staff.js';
 
@@ -144,5 +144,46 @@ describe('GAP-412: start and upgrade repair an already-admitted Chuck', { concur
     assert.ok(handoffs().includes('agent-builder'));
     assert.ok(handoffs().includes('skill-builder'));
     assert.deepEqual(delegatedOpsOf(state, FINLEY_ID), ['factory.setup']);
+  });
+});
+
+describe('GAP-412: startup does not throw when the Factory Manager policy is missing', { concurrency: false }, () => {
+  const admittedChuckState = (policies: FactoryState['policies']): FactoryState => {
+    const ledger = new MemoryLedger();
+    admitRow(ledger, FINLEY_ID, FINLEY_ADMITTED);
+    admitRow(ledger, FACTORY_MANAGER_ID, 'FACTORY_MANAGER_ADMITTED');
+    return {
+      agents: new Map([
+        [FACTORY_MANAGER_ID, staff(FACTORY_MANAGER_ID, 'Factory Manager')],
+        [FINLEY_ID, staff(FINLEY_ID, 'Chuck Finley')],
+      ]),
+      ledger,
+      policies,
+      defaultModel: MODEL,
+    } as unknown as FactoryState;
+  };
+
+  it('a missing Factory Manager policy does not throw, and startup still adds finley', () => {
+    const policies = new PolicyStore();
+    policies.set(FINLEY_ID, { routes: ['models'] });
+    assert.equal(policies.has(FACTORY_MANAGER_ID), false);
+    const state = admittedChuckState(policies);
+    assert.doesNotThrow(() => syncAdmittedFinleyOnStart(state));
+    assert.ok((state.policies.get(FACTORY_MANAGER_ID).handoffAgents ?? []).includes(FINLEY_ID));
+    assert.deepEqual(delegatedOpsOf(state, FINLEY_ID), ['factory.setup']);
+  });
+
+  it('a policy store that returns no Factory Manager policy does not throw on startup', () => {
+    const inner = new PolicyStore();
+    inner.set(FINLEY_ID, { routes: ['models'] });
+    const policies = {
+      has: (id: string) => inner.has(id),
+      get: (id: string) => (id === FACTORY_MANAGER_ID ? undefined : inner.get(id)),
+      set: (id: string, policy: Parameters<PolicyStore['set']>[1]) => inner.set(id, policy),
+    } as unknown as FactoryState['policies'];
+    const state = admittedChuckState(policies);
+    assert.doesNotThrow(() => syncAdmittedFinleyOnStart(state));
+    assert.ok((inner.get(FACTORY_MANAGER_ID).handoffAgents ?? []).includes(FINLEY_ID));
+    assert.deepEqual(inner.get(FINLEY_ID).delegatedOps ?? [], ['factory.setup']);
   });
 });
