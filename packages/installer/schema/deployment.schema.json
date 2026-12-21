@@ -51,7 +51,9 @@
         "garrison_hostname": { "type": "string" },
         "egress_instance_type": { "type": "string" },
         "cloudflare_tunnel_id": { "type": "string", "description": "Cloudflare Tunnel id used as the public CNAME target (<id>.cfargotunnel.com). Not a secret." },
-        "cloudflare_tunnel_token_secret_arn": { "type": "string" }
+        "cloudflare_tunnel_account_id": { "type": "string", "description": "Cloudflare account id for the tunnel. Not a secret." },
+        "cloudflare_tunnel_token_secret_arn": { "type": "string" },
+        "cloudflare_tunnel_api_credential_ref": { "type": "string", "description": "Reference to a Cloudflare API token that can edit tunnel routes (keychain, Secrets Manager, or env:NAME). Never the token value." }
       }
     },
     "identity": {

@@ -107,6 +107,7 @@ Required skills and accounts the adopter (or their operator) must have:
 
 - An AWS account (or GCP project) the org is willing to put a payment method on
 - Permission to create a VPC, ECS, IAM, S3, EFS, Secrets Manager, ACM, and (for Cloudflare) a zone and Access applications
+- When using the Cloudflare tunnel: a Cloudflare Tunnel token, and a Cloudflare API token with Account.Cloudflare Tunnel Edit (a DNS-edit token alone cannot write tunnel routes)
 - A domain they control
 - Terraform and a CI identity (GitHub Actions in the documented bootstrap)
 - Someone who can complete Google Cloud OAuth consent-screen verification if staff will connect Gmail

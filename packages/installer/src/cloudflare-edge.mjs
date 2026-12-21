@@ -9,6 +9,45 @@ import { awsEnv } from './aws.mjs';
 
 export const TUNNEL_SECRET = 'CLOUDFLARE_TUNNEL_TOKEN';
 export const TUNNEL_TOKEN_ENV = 'FACTORY_CLOUDFLARE_TUNNEL_TOKEN';
+export const TUNNEL_API_TOKEN_ENVS = ['CLOUDFLARE_API_TOKEN', 'FACTORY_DNS_TOKEN'];
+export const TUNNEL_EDIT_TOKEN_HINT = 'Cloudflare API token with Account.Cloudflare Tunnel Edit (a Zone DNS Edit token is not enough)';
+
+export function tunnelEditTokenMissingError() {
+  return new Error(`Cloudflare tunnel routing needs ${TUNNEL_API_TOKEN_ENVS.join(' or ')} with Account.Cloudflare Tunnel Edit`);
+}
+
+function tunnelConfigUrl(accountId, tunnelId) {
+  return `https://api.cloudflare.com/client/v4/accounts/${accountId}/cfd_tunnel/${tunnelId}/configurations`;
+}
+
+function cloudflareErrorMessage(body, status) {
+  return (body?.errors || []).map((e) => e.message).join('; ') || `HTTP ${status}`;
+}
+
+/**
+ * Prove a Cloudflare API token can edit this tunnel's routes. GET needs Tunnel Read;
+ * writing the current configuration back needs Tunnel Edit. Never logs the token.
+ */
+export async function verifyTunnelEditToken({ accountId, tunnelId, apiToken, fetchImpl = fetch } = {}) {
+  if (!apiToken) throw tunnelEditTokenMissingError();
+  if (!tunnelId || !accountId) throw new Error('Cloudflare tunnel routing needs the tunnel id and account id from the tunnel token');
+  const url = tunnelConfigUrl(accountId, tunnelId);
+  const headers = { authorization: `Bearer ${apiToken}`, 'content-type': 'application/json' };
+  const got = await fetchImpl(url, { method: 'GET', headers });
+  const body = await got.json().catch(() => ({}));
+  if (!got.ok || body.success === false) {
+    throw new Error(`Cloudflare tunnel routing token cannot edit this tunnel (needs Account.Cloudflare Tunnel Edit): ${cloudflareErrorMessage(body, got.status)}`);
+  }
+  const config = body.result?.config && typeof body.result.config === 'object'
+    ? body.result.config
+    : { ingress: [{ service: 'http_status:404' }] };
+  const put = await fetchImpl(url, { method: 'PUT', headers, body: JSON.stringify({ config }) });
+  const putBody = await put.json().catch(() => ({}));
+  if (!put.ok || putBody.success === false) {
+    throw new Error(`Cloudflare tunnel routing token cannot edit this tunnel (needs Account.Cloudflare Tunnel Edit): ${cloudflareErrorMessage(putBody, put.status)}`);
+  }
+  return true;
+}
 
 /** Public CNAME target for a Cloudflare Tunnel. The tunnel id is not a secret. */
 export function tunnelCnameTarget(tunnelId) {
@@ -81,7 +120,7 @@ export async function configureTunnelRouting(rec, { token, apiToken, fetchImpl =
   const tunnelId = rec?.network?.cloudflare_tunnel_id || tunnelIdFromToken(token);
   const accountId = rec?.network?.cloudflare_tunnel_account_id || tunnelAccountIdFromToken(token);
   if (!tunnelId || !accountId) throw new Error('Cloudflare tunnel routing needs the tunnel id and account id from the tunnel token');
-  if (!apiToken) throw new Error('Cloudflare tunnel routing needs CLOUDFLARE_API_TOKEN or FACTORY_DNS_TOKEN with Account.Cloudflare Tunnel Edit');
+  if (!apiToken) throw tunnelEditTokenMissingError();
   const r = await fetchImpl(`https://api.cloudflare.com/client/v4/accounts/${accountId}/cfd_tunnel/${tunnelId}/configurations`, {
     method: 'PUT',
     headers: { authorization: `Bearer ${apiToken}`, 'content-type': 'application/json' },
@@ -154,12 +193,15 @@ function isSecretRef(value, cloud) {
 
 /** Pull a tunnel token out of answers/env. Never leave the token on the record. */
 export function takeCloudflareSecretsFromAnswers(rec) {
-  const pending = { tunnelToken: '' };
+  const pending = { tunnelToken: '', apiToken: '' };
   if (typeof rec.cloudflare_tunnel_token === 'string' && rec.cloudflare_tunnel_token) {
     pending.tunnelToken = rec.cloudflare_tunnel_token;
     delete rec.cloudflare_tunnel_token;
   }
-  if (typeof rec.cloudflare_api_token === 'string') delete rec.cloudflare_api_token;
+  if (typeof rec.cloudflare_api_token === 'string' && rec.cloudflare_api_token) {
+    pending.apiToken = rec.cloudflare_api_token;
+    delete rec.cloudflare_api_token;
+  } else if (typeof rec.cloudflare_api_token === 'string') delete rec.cloudflare_api_token;
   const secret = rec.secrets?.[TUNNEL_SECRET];
   if (typeof secret === 'string' && secret && !isSecretRef(secret, rec.cloud)) {
     pending.tunnelToken = secret;
