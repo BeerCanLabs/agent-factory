@@ -207,6 +207,119 @@ describe('a message always reaches an agent (GAP-176, §6.15)', () => {
     }
   });
 
+  it('a conversation request delivered to a run that is ending gets a new run and a reply', async () => {
+    const { state } = setup();
+    Object.assign(state.agents.get('rosie')!, { createdFrom: 'configuration', warmDownSeconds: 0 });
+    state.runTokens = new RunTokens('ending-run-request-token-key-0123456789');
+    const srv = await listen(state);
+    const call = async (path: string, token: string, init?: { method?: string; body?: unknown }) => {
+      const res = await fetch(`http://127.0.0.1:${srv.port}/api/v1${path}`, {
+        method: init?.method ?? 'GET',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    try {
+      const first = await call('/agents/rosie/conversation-requests', OPERATOR, { method: 'POST', body: { op: 'list' } });
+      assert.equal(first.status, 202, JSON.stringify(first.body));
+      const liveRunId = first.body.runId as string;
+      const liveToken = await state.runTokens.mint({ runId: liveRunId, agentId: 'rosie' });
+      assert.equal((await call(`/runs/${liveRunId}/input`, liveToken)).status, 200);
+      assert.equal(state.runs.get(liveRunId)?.state, 'WORKING', 'the first request is on a live run');
+      assert.equal((await call(`/runs/${liveRunId}/reply`, liveToken, { method: 'POST', body: { turnId: first.body.turnId, content: 'listed' } })).status, 200);
+
+      const open = await call('/agents/rosie/conversation-requests', OPERATOR, {
+        method: 'POST',
+        body: { op: 'turns', conversation: 's_7440c417a8f8', limit: 5 },
+      });
+      assert.equal(open.status, 202, JSON.stringify(open.body));
+      assert.equal(open.body.runId, liveRunId, 'the saved-conversation open is accepted onto the live run');
+      assert.equal(state.mailboxes?.get('rosie')?.messages.length, 1, 'the open is parked for that live run');
+
+      assert.equal((await call(`/runs/${liveRunId}/result`, liveToken, { method: 'POST', body: { status: 'succeeded', output: { silent: true } } })).status, 200);
+      assert.equal(state.runs.get(liveRunId)?.state, 'DONE');
+
+      const recovered = state.runs.list({ agentId: 'rosie' }).find((r) => r.runId !== liveRunId);
+      assert.ok(recovered, 'the accepted open starts a new run instead of being dropped');
+      assert.notEqual(recovered.runId, liveRunId);
+      assert.equal(recovered.trigger, 'conversation');
+      const recoveredInput = recovered.input as Record<string, unknown>;
+      assert.equal(recoveredInput.kind, 'conversation-request');
+      assert.equal(recoveredInput.factoryKind, 'conversation-request');
+      assert.deepEqual(recoveredInput.request, { op: 'turns', conversation: 's_7440c417a8f8', limit: 5 });
+      assert.equal(recoveredInput.turnId, open.body.turnId);
+      assert.equal(state.mailboxes?.get('rosie')?.messages.length ?? 0, 0, 'the recovered open is the new run input, not left unread');
+
+      const nextToken = await state.runTokens.mint({ runId: recovered.runId, agentId: 'rosie' });
+      const nextInput = await call(`/runs/${recovered.runId}/input`, nextToken);
+      assert.equal(nextInput.status, 200, JSON.stringify(nextInput.body));
+      assert.equal(nextInput.body.input.turnId, open.body.turnId);
+      assert.equal((await call(`/runs/${recovered.runId}/reply`, nextToken, { method: 'POST', body: { turnId: open.body.turnId, content: 'turns for s_7440c417a8f8' } })).status, 200);
+      const feed = await call('/agents/rosie/replies?after=0', OPERATOR);
+      assert.ok(feed.body.replies.some((r: { turnId: string; content: string }) => r.turnId === open.body.turnId && /turns for s_7440c417a8f8/.test(r.content)), JSON.stringify(feed.body));
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('a tool result returned as the run finishes gets a new run and a reply', async () => {
+    const { state } = setup();
+    Object.assign(state.agents.get('rosie')!, { createdFrom: 'configuration', warmDownSeconds: 0 });
+    state.runTokens = new RunTokens('ending-run-tool-result-token-key-01234567');
+    const srv = await listen(state);
+    const call = async (path: string, token: string, init?: { method?: string; body?: unknown }) => {
+      const res = await fetch(`http://127.0.0.1:${srv.port}/api/v1${path}`, {
+        method: init?.method ?? 'GET',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        ...(init?.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+      });
+      return { status: res.status, body: (await res.json()) as any };
+    };
+    try {
+      const first = await call('/agents/rosie/conversation', OPERATOR, {
+        method: 'POST',
+        body: { content: 'What setup steps are still left for this factory? Please just tell me; do not change anything.' },
+      });
+      assert.equal(first.status, 202, JSON.stringify(first.body));
+      const liveRunId = first.body.runId as string;
+      const liveToken = await state.runTokens.mint({ runId: liveRunId, agentId: 'rosie' });
+      assert.equal((await call(`/runs/${liveRunId}/input`, liveToken)).status, 200);
+      assert.equal((await call(`/runs/${liveRunId}/reply`, liveToken, {
+        method: 'POST',
+        body: { turnId: first.body.turnId, content: JSON.stringify({ type: 'tool_calls', text: 'Let me check the current readiness status now.', calls: [{ id: '1', name: 'get_readiness', arguments: {} }] }) },
+      })).status, 200);
+
+      const toolTurn = await call('/agents/rosie/conversation', OPERATOR, {
+        method: 'POST',
+        body: { toolResults: [{ id: '1', name: 'get_readiness', ok: true, result: { ready: false } }] },
+      });
+      assert.equal(toolTurn.status, 202, JSON.stringify(toolTurn.body));
+      assert.equal(toolTurn.body.runId, liveRunId, 'the tool result is accepted onto the live run');
+      const parked = state.mailboxes?.get('rosie')?.messages[0]?.payload as Record<string, unknown>;
+      assert.deepEqual(parked.toolResults, [{ id: '1', name: 'get_readiness', ok: true, result: { ready: false } }]);
+      assert.equal(parked.turnId, toolTurn.body.turnId);
+
+      assert.equal((await call(`/runs/${liveRunId}/result`, liveToken, { method: 'POST', body: { status: 'succeeded', output: { silent: true } } })).status, 200);
+
+      const recovered = state.runs.list({ agentId: 'rosie' }).find((r) => r.runId !== liveRunId);
+      assert.ok(recovered, 'the accepted tool result starts a new run instead of being dropped');
+      const recoveredInput = recovered.input as Record<string, unknown>;
+      assert.deepEqual(recoveredInput.toolResults, [{ id: '1', name: 'get_readiness', ok: true, result: { ready: false } }]);
+      assert.equal(recoveredInput.turnId, toolTurn.body.turnId);
+
+      const nextToken = await state.runTokens.mint({ runId: recovered.runId, agentId: 'rosie' });
+      const nextInput = await call(`/runs/${recovered.runId}/input`, nextToken);
+      assert.equal(nextInput.status, 200, JSON.stringify(nextInput.body));
+      assert.equal(nextInput.body.input.turnId, toolTurn.body.turnId);
+      assert.equal((await call(`/runs/${recovered.runId}/reply`, nextToken, { method: 'POST', body: { turnId: toolTurn.body.turnId, content: 'Readiness is not ready yet.' } })).status, 200);
+      const feed = await call('/agents/rosie/replies?after=0', OPERATOR);
+      assert.ok(feed.body.replies.some((r: { turnId: string; content: string }) => r.turnId === toolTurn.body.turnId && /Readiness is not ready yet/.test(r.content)), JSON.stringify(feed.body));
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('a warm agent still takes a turn in a live webhook run, and so does an agent not created from a configuration', async () => {
     for (const extra of [{ createdFrom: 'configuration', warmDownSeconds: 300 }, { warmDownSeconds: 0 }]) {
       const { state } = setup();
