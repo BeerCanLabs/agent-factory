@@ -112,10 +112,16 @@ export const CHUCK_HANDOFF_SOUL_ADDITION = [
 /** The Manager soul shipped before Chuck took over budgets, budget approvers, and roles. */
 export const PREVIOUS_DEFAULT_SOUL = `${FIRST_RUN_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}\n${HANDOFF_SOUL_ADDITION}`;
 
+/**
+ * The older shipped soul from before Chuck took over: ORDER_SOUL plus setup-action, greeting, and builder-handoff.
+ * An upgrade that never re-admits the Manager can still hold this exact text.
+ */
+export const PRE_CHUCK_DEFAULT_SOUL = `${ORDER_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}\n${HANDOFF_SOUL_ADDITION}`;
+
 /** The Manager soul #1316 shipped: required channel steps, then Chuck's handoff. Admit may refresh it after channel steps became optional. */
 export const PRE_OPTIONAL_CHANNEL_DEFAULT_SOUL = `${ORDER_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}\n${HANDOFF_SOUL_ADDITION}\n${CHUCK_HANDOFF_SOUL_ADDITION}`;
 
-/** Earlier shipped souls, never edited when equal to one of these, so admit may refresh them. */
+/** Earlier shipped souls, never edited when equal to one of these, so admit and startup may refresh them. */
 const REFRESHABLE_SOULS = new Set([
   PREVIOUS_SOUL,
   SEVEN_STEP_SOUL,
@@ -126,7 +132,7 @@ const REFRESHABLE_SOULS = new Set([
   `${ORDER_SOUL}\n${GREETING_SOUL_ADDITION}`,
   `${ORDER_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}`,
   `${ORDER_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}`,
-  `${ORDER_SOUL}\n${SETUP_ACTION_SOUL_ADDITION}\n${GREETING_SOUL_ADDITION}\n${HANDOFF_SOUL_ADDITION}`,
+  PRE_CHUCK_DEFAULT_SOUL,
   PRE_OPTIONAL_CHANNEL_DEFAULT_SOUL,
   FIRST_RUN_SOUL,
   `${FIRST_RUN_SOUL}\n${GREETING_SOUL_ADDITION}`,
@@ -185,25 +191,53 @@ export function syncManagerHandoffs(state: FactoryState): void {
   state.policies.set(FACTORY_MANAGER_ID, { ...policy, handoffAgents: [...have, ...missing] });
 }
 
+/** True when the Manager is registered and the ledger records its house-staff admission. */
+function managerIsAdmitted(state: FactoryState): boolean {
+  return Boolean(state.agents?.has(FACTORY_MANAGER_ID) && state.ledger?.query().some((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED'));
+}
+
+/**
+ * Refreshes the soul only when it equals an earlier shipped text exactly; any other stored soul (or none) is left alone.
+ * An admin-edited soul is never overwritten.
+ */
+async function refreshManagerSoul(state: FactoryState, actor: string): Promise<void> {
+  const store = state.configs;
+  const stored = store?.current(FACTORY_MANAGER_ID);
+  if (!store || !stored || !REFRESHABLE_SOULS.has(stored.agent?.soul ?? '')) return;
+  try {
+    // `replaces: ['agent']` as the settings route does: only the soul changes, roles and memory carry over.
+    const { record, created } = await store.put(
+      { ...configOf(state, FACTORY_MANAGER_ID), agent: { ...stored.agent, soul: DEFAULT_SOUL } },
+      { updatedBy: actor, reason: 'soul refreshed to the first-run default', replaces: ['agent'] },
+    );
+    if (created) ledgerVersion(state, record, actor);
+  } catch (err) {
+    console.error(`[control-plane] Manager soul not refreshed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+const soulRefreshOnStart = new WeakMap<FactoryState, Promise<void>>();
+
+/**
+ * GAP-413: when the control plane starts, or after an upgrade, an already-admitted Manager whose stored soul exactly
+ * matches an earlier shipped soul is refreshed to the current default, including the Chuck handoff lines. An admin-edited
+ * soul is left unchanged. A no-op when the Manager is not admitted. Does not reset onboarding.
+ */
+export function refreshAdmittedManagerSoulOnStart(state: FactoryState): Promise<void> {
+  const existing = soulRefreshOnStart.get(state);
+  if (existing) return existing;
+  const pending = (async () => {
+    if (!state?.agents || !state.ledger) return;
+    if (!managerIsAdmitted(state)) return;
+    await refreshManagerSoul(state, 'control-plane');
+  })();
+  soulRefreshOnStart.set(state, pending);
+  return pending;
+}
+
 export async function admitFactoryManager(state: FactoryState, principal: { actor: string }, reason?: string): Promise<AdmitResult> {
   let agent = state.agents.get(FACTORY_MANAGER_ID);
   const admittedRowExists = (): boolean => state.ledger.query().some((e) => e.agentId === FACTORY_MANAGER_ID && e.action === 'FACTORY_MANAGER_ADMITTED');
-  // Refreshes the soul only when it equals the previous default text exactly; any other stored soul (or none) is left alone.
-  const refreshSoul = async (): Promise<void> => {
-    const store = state.configs;
-    const stored = store?.current(FACTORY_MANAGER_ID);
-    if (!store || !stored || !REFRESHABLE_SOULS.has(stored.agent?.soul ?? '')) return;
-    try {
-      // `replaces: ['agent']` as the settings route does: only the soul changes, roles and memory carry over.
-      const { record, created } = await store.put(
-        { ...configOf(state, FACTORY_MANAGER_ID), agent: { ...stored.agent, soul: DEFAULT_SOUL } },
-        { updatedBy: principal.actor, reason: 'soul refreshed to the first-run default', replaces: ['agent'] },
-      );
-      if (created) ledgerVersion(state, record, principal.actor);
-    } catch (err) {
-      console.error(`[control-plane] Manager soul not refreshed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  };
   const alreadyAdmitted = Boolean(agent) && admittedRowExists();
 
   if (!alreadyAdmitted) {
@@ -227,7 +261,7 @@ export async function admitFactoryManager(state: FactoryState, principal: { acto
     agent = created.record;
   }
 
-  if (existed) await refreshSoul();
+  if (existed) await refreshManagerSoul(state, principal.actor);
 
   // No budget is set. A legacy record held for budget is released; the saves are idempotent (same file, no new config version).
   if (agent.state === 'PENDING_BUDGET') agent.state = 'PENDING_DEPLOY';

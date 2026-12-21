@@ -1,7 +1,7 @@
 import { evaluateReadiness } from './readiness.js';
 import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
-import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause, syncManagerHandoffs } from './factory-manager-admit.js';
+import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause, refreshAdmittedManagerSoulOnStart, syncManagerHandoffs } from './factory-manager-admit.js';
 import { admitFinley, syncAdmittedFinleyOnStart } from './finley-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
@@ -3956,6 +3956,8 @@ export function createFactoryServer(state: FactoryState): http.Server {
   installOutboundProxy();
   // GAP-412: an already-admitted Chuck is missing from stored handoff and setup grants after an upgrade.
   syncAdmittedFinleyOnStart(state);
+  // GAP-413: an already-admitted Manager can still hold an older shipped soul after an upgrade.
+  void refreshAdmittedManagerSoulOnStart(state).catch((err) => console.error(`[control-plane] Manager soul not refreshed: ${err instanceof Error ? err.message : String(err)}`));
   wireGrantStoreKindLookup(state);
   tapActAsLedger(state);
   wireSubscriptionRuntime(state);
