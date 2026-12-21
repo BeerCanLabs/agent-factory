@@ -4,7 +4,8 @@
  * POST /api/v1/runs/:id/setup-action { op: <route operationId>, params?: {path/query values}, body?: {...}, confirmationId? }.
  * The agent acts for the verified person it is talking to, with that person's privileges. A risky action (the admin-edited
  * `riskyOps`, `riskyOpsFor`) answers 202 `confirmation_required` with a card first and runs only after the person confirms;
- * an ordinary action runs at once. Admitting the Manager and the Agent Builder (admit_factory_manager, admit_agent_builder) is offered; the story's role/grant variants beyond assign_agent_role and create_grant are deferred. A person without the role gets the route's own 403, passed back unchanged.
+ * an ordinary action runs at once. The read `get_first_run_steps` is offered so a run can see which first-run steps are done.
+ * Admitting the Manager and the Agent Builder (admit_factory_manager, admit_agent_builder) is offered; the story's role/grant variants beyond assign_agent_role and create_grant are deferred. A person without the role gets the route's own 403, passed back unchanged.
  */
 import type http from 'node:http';
 import { authorize } from '@beercanlabs/factory-bouncer';
@@ -20,6 +21,7 @@ import { CONTROL_PLANE_ROUTES } from './route-registry.js';
 
 /** The operations this route will run: the first-run path, by route operationId. Nothing else is reachable through it. */
 export const SETUP_ACTION_OPS: readonly string[] = [
+  'get_first_run_steps',
   'admit_catalog_model',
   'set_default_model',
   'probe_model',

@@ -67,12 +67,14 @@ const DM_OPS = ['run_post_dm', 'run_post_console_dm', 'run_get_dm_surfaces', 'ru
 
 /**
  * The run-scoped (run-token) operations a house-staff run may call, by operationId. A run reads and answers its own run
- * and does its own job; waking, starting helpers, changing models, requesting roles, fleet state, holds and secret
- * checkout are outside every house-staff job. Anything not listed is refused with the same 403 and ledger row.
+ * and does its own job; waking, starting helpers, requesting roles, fleet state, holds and secret checkout are outside
+ * every house-staff job. First-run setup (`run_setup_action`) is the Manager's job. Anything not listed is refused with
+ * the same 403 and ledger row.
  */
 export const HOUSE_STAFF_RUN_OPERATIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   // E7-S9 (#1220): the Manager hands a conversation to a builder; a builder hands it back.
-  [MANAGER_ID]: Object.freeze([...OWN_RUN_OPS, ...DM_OPS, 'run_handoff_conversation']),
+  // E7-S10 / GAP-400: the Manager reads first-run steps and performs delegated factory.setup actions.
+  [MANAGER_ID]: Object.freeze([...OWN_RUN_OPS, ...DM_OPS, 'run_handoff_conversation', 'run_setup_action']),
   'agent-builder': Object.freeze([...OWN_RUN_OPS, 'run_agent_builder', 'run_handback_conversation']),
   'skill-builder': Object.freeze([...OWN_RUN_OPS, 'run_skill_builder', 'run_handback_conversation']),
   'personal-trainer': Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
