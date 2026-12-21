@@ -1,5 +1,5 @@
 /**
- * Optional connector packages (GAP-389, GAP-406). A package lives under connectors/<id>/ and is not applied on boot.
+ * Optional connector packages (GAP-389, GAP-407). A package lives under connectors/<id>/ and is not applied on boot.
  * Listing the catalog changes nothing. Adding a package proposes and approves its systems and, when a bundled skill
  * is present and not already registered, registers that skill. It never grants an agent a route (E7), never writes a
  * credential (S1), and never adopts the skill onto an agent (SK3).
