@@ -1,0 +1,28 @@
+spec: 1
+id: tavily-search
+version: 1.0.0
+name: Tavily Search
+description: Fast, real-time web search and page content extraction for AI agents via Tavily API.
+language: python
+entry: tavily_search
+dataClass: public
+requires:
+  routes: [tavily]
+actions:
+  - id: web_search
+    route: tavily
+    method: POST
+    path: /search
+    hold: false
+  - id: web_extract
+    route: tavily
+    method: POST
+    path: /extract
+    hold: false
+smoke:
+  action: web_search
+  input:
+    query: test
+    max_results: 1
+    dryRun: true
+  dryRun: true

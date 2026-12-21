@@ -138,7 +138,7 @@ Agents use **connections** to reach Google, Slack, Notion and others. The factor
 
 - ✅ An admin can view connections and their status in the dashboard.
 - 🛠️ Starting a new Google connection is a link an admin opens (`/api/v1/connections/<agent>/google/start`), which takes you to Google's own "Allow access" screen. There is no "Connect Google" button in the dashboard yet; the factory team sends you the link.
-- 🛠️ Gmail, Hotmail, Discord and Buzz are optional connector packages. A fresh install enables none of them. An admin adds a package when the organization chooses that service.
+- 🛠️ Gmail, Hotmail, Discord, Buzz and Tavily web search are optional connector packages. A fresh install enables none of them. An admin adds a package when the organization chooses that service. Web search needs a Tavily API key stored as `TAVILY_API_KEY`, then a grant of the `tavily` route to the chosen agent.
 - ⛔ Planning Center, Brightwheel, Breeze, Realm, Procare and similar church or childcare systems have no connector today. Slack is not a finished connector.
 
 Details for each service, and workarounds (shared Google Sheets, forwarding rules), are in [connectors-and-integrations.md](connectors-and-integrations.md).

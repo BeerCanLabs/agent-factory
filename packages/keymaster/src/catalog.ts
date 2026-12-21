@@ -82,6 +82,19 @@ If the token is ever exposed, choose **Reset Token** again and save the new one 
 When the factory's gatekeeper-egress holds the Notion secret for the whole platform, agents never need their own; this page then shows it as managed by the platform.`,
   },
   {
+    id: 'tavily',
+    title: 'Tavily API key',
+    kind: 'static',
+    approved: null,
+    instructions: `The factory's Tavily key, used for web search after an admin adds the tavily-search connector package. Only needed once per factory.
+
+1. Sign in at [Tavily](https://app.tavily.com) and open the API keys page.
+2. Create a key for this factory and copy it (it starts with \`tvly-\`). Tavily shows it once.
+3. ${SUPPLY}
+
+The gatekeeper-egress holds this key. Agents never receive it. Adding the connector package does not store the key and does not grant any agent the \`tavily\` route.`,
+  },
+  {
     id: 'xai',
     title: 'xAI API key',
     kind: 'static',
@@ -276,6 +289,7 @@ const INFERRED_SOURCES: Array<[RegExp, string]> = [
   [/^(GITHUB|GH)_/, 'github'],
   [/^SLACK_/, 'slack'],
   [/^NOTION_/, 'notion'],
+  [/^TAVILY_/, 'tavily'],
   [/^XAI_/, 'xai'],
   [/^ANTHROPIC_/, 'anthropic'],
   [/^(HOME_ASSISTANT|HASS|HA)_/, 'home-assistant'],
