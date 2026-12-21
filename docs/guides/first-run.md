@@ -2,9 +2,11 @@
 
 The path from a new factory to a first working agent. Six steps, in this order. The Factory Manager leads with the same six, in the same order, when someone asks what to do first. One shared list (`packages/contract/src/first-run-order.ts`) holds the order for the Manager, this guide, the console setup guide, the tour and the readiness read, and a test keeps them identical.
 
+Steps 4 and 5 (channels and linking ids) are optional. People can chat with agents in the console web interface, so opening setup can finish without those steps. Channel setup stays available later on the Channels, Profile, and Identities screens.
+
 On the first admin's first login to a fresh factory, the Factory Manager greets from the lower right corner and offers to walk through the remaining setup, including giving the Manager a model and building the rest of the house staff.
 
-Why channels come before linking: a person cannot link their id on Slack or Discord until an admin has set up at least one channel to engage agents through, and a new factory has none. If you are asked to link accounts and no channel is set up, set up a channel first.
+If you choose to link accounts: a person cannot link their id on Slack or Discord until an admin has set up at least one channel to engage agents through, and a new factory has none. If you are asked to link accounts and no channel is set up, set up a channel first.
 
 Examples use `example.com` and account `123456789012` only. Replace them with your own values; do not paste real account ids or hostnames into shared notes.
 
@@ -28,13 +30,13 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 
 ## Step 4: Set up channels
 
-- Do: set up at least one channel, such as Slack or Discord, to engage agents through. A new factory has none.
-- Where: the channel setup surface lands in a separate story. Until it ships, the console setup guide only names this step and cannot complete it.
+- Do: optional. People can chat with agents in the console web interface. Set up a channel later if you want Slack, Discord or Buzz. Opening setup can finish without this step.
+- Where: the console Channels screen. The setup guide still offers this step and can open that screen.
 - Done when: the readiness page shows `channels configured` green (informational: it does not hold overall readiness back, so `ready` can be true while this row is listed in `unmet`; read `ready`, not `unmet.length`). Until the channel registry ships this row is inferred: it also reads green once any person has linked an id on a channel, even if no admin configured one. Until then the Profile page says no channels are set up and who to ask.
 
 ## Step 5: Link channel ids to factory ids
 
-- Do: each person links their id on those channels to their factory id (their own Profile page), or an admin links it for them on the Identities page.
+- Do: optional. Needed only after a channel is set up. Each person links their id on those channels to their factory id (their own Profile page), or an admin links it for them on the Identities page. Opening setup can finish without this step.
 - Where: the console Profile and Identities pages.
 - Done when: the readiness page shows `identity linked` green: at least one non-bot person has a linked channel id.
 

@@ -547,6 +547,7 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
       assert.ok(at.every((i) => i >= 0), `every step is named: ${at}`);
       assert.deepEqual([...at].sort((a, b) => a - b), at, 'the steps appear in order');
       assert.match(soul, /approving comes only from owning an agent or being named/i);
+      assert.match(soul, /Set up channels and link channel ids are optional/);
     });
   });
 

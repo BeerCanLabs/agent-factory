@@ -65,6 +65,8 @@ describe('first login of a fresh factory', () => {
     assert.match(chuck, /Give Chuck Finley the access he needs/);
     assert.match(chuck, /cloud bill/);
     assert.doesNotMatch(GREETING_WALK_STEPS.map((s) => s.text).join(' '), /No models are set up yet/);
+    assert.match(GREETING_WALK_STEPS.find((s) => s.id === 'channels')!.text, /Optional/);
+    assert.match(GREETING_WALK_STEPS.find((s) => s.id === 'channels')!.text, /web interface/);
     assert.match(html, /data-testid="greeting-character"/);
   });
 

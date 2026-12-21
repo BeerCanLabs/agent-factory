@@ -4,7 +4,7 @@
  * booleans only: no secrets, hostnames or ids. It reads the stored model probe and live state; it makes no live call.
  */
 import { defaultModelOf, type FactoryState } from './app.js';
-import { FIRST_RUN_IDS, FIRST_RUN_ORDER, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { FIRST_RUN_IDS, FIRST_RUN_ORDER, firstRunNext, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import { configuredChannels, hasLinkedPerson } from './channel-state.js';
 /** The Agent Builder's house-staff id (the same id its admit route uses). */
 const AGENT_BUILDER_ID = 'agent-builder';
@@ -33,6 +33,7 @@ export function firstRunSteps(state: FactoryState, assistantId: string, modelRea
     'link-ids': hasLinkedPerson(state),
     'hand-off': [...state.agents.values()].some((a) => a.id !== assistantId && a.id !== AGENT_BUILDER_ID && !a.isBuiltin && a.category !== 'builtin' && !String(a.state).startsWith('RETIRED')),
   };
-  const next = FIRST_RUN_STEP_ORDER.find((s) => !steps[s]) ?? null;
+  // GAP-403: optional channel steps stay in `steps` so they can still be done, but they never become `next`.
+  const next = firstRunNext(steps);
   return { steps, next, nextLabel: next ? FIRST_RUN_STEP_LABELS[next] : null };
 }

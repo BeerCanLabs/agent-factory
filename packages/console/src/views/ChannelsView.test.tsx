@@ -86,6 +86,8 @@ describe('CH-CONSOLE AC2: add, test, remove, and the guide step', () => {
     const step = FIRST_RUN_STEPS.find((s) => s.id === 'channels');
     assert.equal(step?.screen, 'channels');
     assert.deepEqual(step?.rows, ['channels_configured']);
+    assert.equal(step?.optional, true);
+    assert.equal(step?.screen, 'channels');
   });
   it('the Profile screen links an admin to Channels when only the built in link exists', () => {
     assert.match(renderToStaticMarkup(<ProfileView onOpenChannels={() => {}} />), /profile-channels-link[\s\S]*Channels screen/);

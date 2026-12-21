@@ -4327,7 +4327,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "GET",
     pattern: "/api/v1/first-run/steps",
     summary: "Which first-run steps are done",
-    description: "Read-only. Returns each first-run step as done or not (models, manager-model, agent-builder, channels, link-ids, hand-off) and the next step to do. Booleans and step names only.",
+    description: "Read-only. Returns each first-run step as done or not (models, manager-model, agent-builder, channels, link-ids, hand-off) and the next required step to do. Channel steps are optional and never become next. Booleans and step names only.",
     staff: "executive",
     mcpExposure: "tool",
     toolset: "agents",

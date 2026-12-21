@@ -110,7 +110,7 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
   it('shows a Done badge on finished steps and a summary of what is left', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passedState} done={{ models: true, 'manager-model': true }} />);
     assert.equal((html.match(/data-testid="step-done"/g) ?? []).length, 2);
-    assert.match(html, /2 of 6 done. Next: Add the Agent Builder./);
+    assert.match(html, /2 of 4 required done. Next: Add the Agent Builder./);
   });
   it('R1-F3: linking is not gated on a channel, and the channel step links to the Channels screen', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} builderLinks={{ onOpenChannels: () => {} }} />);
@@ -118,5 +118,15 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     assert.doesNotMatch(html, /nothing to link to/);
     assert.match(html, /Set up a channel/);
     assert.doesNotMatch(html, /separate story/);
+  });
+  it('GAP-403: channel steps are marked optional, and the Channels screen is still offered', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} builderLinks={{ onOpenChannels: () => {} }} done={{ models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true }} />);
+    assert.match(html, /data-step="channels"/);
+    assert.match(html, /data-step="link-ids"/);
+    assert.equal((html.match(/data-testid="step-optional"/g) ?? []).length, 2);
+    assert.match(html, /Optional/);
+    assert.match(html, /web interface/);
+    assert.match(html, /Set up a channel/);
+    assert.match(html, /All 4 required steps are done/);
   });
 });

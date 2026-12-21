@@ -2,7 +2,7 @@
 // No identity-provider group, hostname or account id appears in any text here: the role line carries only the kind of source.
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, type Whoami } from '../auth/access-gate.js';
 import { decidableAgents, decideSummary, isFleetAdmin, roleSource } from '../auth/decide-model.js';
-import { firstRunTitle, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { firstRunOptional, firstRunTitle, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import type { ScreenId } from '../components/Sidebar.js';
 
 export interface TourStop {
@@ -17,6 +17,7 @@ export interface NextStep {
   id: string;
   text: string;
   screen: ScreenId;
+  optional?: boolean;
 }
 
 /** The role's name for the welcome. */
@@ -111,16 +112,17 @@ export const SETUP_NEXT_STEPS: NextStep[] = [
   { id: 'models', text: orderText('models'), screen: 'guide' },
   { id: 'manager-model', text: orderText('manager-model'), screen: 'guide' },
   { id: 'agent-builder', text: orderText('agent-builder'), screen: 'guide' },
-  { id: 'channels', text: orderText('channels'), screen: 'guide' },
-  { id: 'link-ids', text: orderText('link-ids'), screen: 'profile' },
+  { id: 'channels', text: orderText('channels'), screen: 'guide', optional: true },
+  { id: 'link-ids', text: orderText('link-ids'), screen: 'profile', optional: true },
   { id: 'hand-off', text: orderText('hand-off'), screen: 'workbench' },
 ];
 
-/** ORDER: what is done and what is left across the steps. An unknown map claims nothing done. */
+/** ORDER: what is done and what is left across the required steps. Optional channel steps do not block finishing. An unknown map claims nothing done. */
 export function tourProgress(steps: ReadonlyArray<NextStep>, done?: Readonly<Record<string, boolean>>): { doneCount: number; total: number; left: string[]; text: string } {
-  const doneCount = steps.filter((s) => done?.[s.id] === true).length;
-  const left = steps.filter((s) => done?.[s.id] !== true).map((s) => s.text);
-  return { doneCount, total: steps.length, left, text: left.length ? `${doneCount} of ${steps.length} done. Left: ${left.join(', ')}.` : `All ${steps.length} steps are done.` };
+  const required = steps.filter((s) => !s.optional && !firstRunOptional(s.id as FirstRunStepId));
+  const doneCount = required.filter((s) => done?.[s.id] === true).length;
+  const left = required.filter((s) => done?.[s.id] !== true).map((s) => s.text);
+  return { doneCount, total: required.length, left, text: left.length ? `${doneCount} of ${required.length} required done. Left: ${left.join(', ')}.` : `All ${required.length} required steps are done.` };
 }
 
 /** The tour shows when the flags have loaded and say it was not seen, or when the person reopened it. */
@@ -161,8 +163,8 @@ export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
   { id: 'manager-model', title: 'Give me a model', text: 'Admit me and connect that model, so I can answer later. I can walk you through setup before that.', screen: 'guide' },
   { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Add the Agent Builder, the Skill Builder, and Chuck Finley. With me, they are the house staff: I run the factory, the Agent Builder builds agents, the Skill Builder builds skills, and Chuck reads spend.', screen: 'guide' },
   { id: 'chuck-access', title: 'Give Chuck Finley the access he needs', text: 'Admit Chuck as house staff. He can then read this factory\'s cloud bill, read each agent\'s spend and budget, and refresh model rates every week. He cannot change a budget or a bill.', screen: 'guide' },
-  { id: 'channels', title: 'Set up channels', text: 'Set up at least one channel, such as Slack or Discord, so people can talk to agents.', screen: 'channels' },
-  { id: 'link-ids', title: 'Link channel ids', text: 'Link each person\'s channel id to their factory id, so agents know who is asking.', screen: 'profile' },
+  { id: 'channels', title: 'Set up channels', text: 'Optional. People can chat in the console web interface. Set up a channel later if you want Slack, Discord or Buzz.', screen: 'channels' },
+  { id: 'link-ids', title: 'Link channel ids', text: 'Optional. Link each person\'s channel id to their factory id if you set up a channel.', screen: 'profile' },
   { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'guide' },
 ];
 

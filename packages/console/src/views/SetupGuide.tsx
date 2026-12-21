@@ -124,6 +124,9 @@ export const GuideSteps: React.FC<{
               {step.blocked && !step.locked && (
                 <span className="inline-flex items-center gap-1 text-xs text-red-600"><AlertTriangle size={12} /> Blocked</span>
               )}
+              {step.optional && (
+                <span className="inline-flex items-center gap-1 text-xs text-slate-500" data-testid="step-optional">Optional</span>
+              )}
               {step.done && (
                 <span className="inline-flex items-center gap-1 text-xs text-emerald-600" data-testid="step-done"><CheckCircle size={12} /> Done</span>
               )}
@@ -197,7 +200,7 @@ export const GuideSteps: React.FC<{
             )}
             {step.id === 'channels' && !step.locked && (
               <div className="mt-2 text-xs" data-testid="channels-panel">
-                <p>Set up at least one channel, such as Slack or Discord, to engage agents through. A new factory has none, and nobody can link their account until one exists.</p>
+                <p>Optional. People can chat with agents in the console web interface. Set up a channel later if you want Slack, Discord or Buzz. A new factory has none, and nobody can link a channel account until one exists.</p>
                 {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? 'Open Channels' : 'Set up a channel'}</button>}
               </div>
             )}
@@ -205,7 +208,7 @@ export const GuideSteps: React.FC<{
               <div className="mt-2 text-xs" data-testid="link-ids-panel">
                 {!step.locked && (
                   <>
-                    <p>Link each person's id on those channels to their factory id.</p>
+                    <p>Optional. Link each person's id on those channels to their factory id, if you set up a channel.</p>
                     {builderLinks?.onOpenProfile && <button className="underline mr-3" onClick={builderLinks.onOpenProfile}>Your Profile</button>}
                     {builderLinks?.onOpenIdentities && <button className="underline" onClick={builderLinks.onOpenIdentities}>Identities page (admin)</button>}
                   </>
