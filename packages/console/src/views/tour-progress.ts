@@ -1,5 +1,6 @@
 // TOUR-2 (#1255): the tutorial reacts to real progress. No React, so every rule is testable.
 // The done marks come from the readiness rows the readiness route already returns; nothing is recomputed here.
+import { firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import type { ScreenId } from '../components/Sidebar.js';
 
 /** The slice of the readiness read this model needs. */
@@ -18,6 +19,8 @@ export interface FirstRunStep {
   where: string;
   /** The readiness rows that must all be green. A row the route does not report counts as not done. */
   rows: string[];
+  /** GAP-408: optional steps stay listed and can still be done; they do not block finishing opening setup. */
+  optional?: boolean;
 }
 
 /**
@@ -31,8 +34,8 @@ export const FIRST_RUN_STEPS: FirstRunStep[] = [
   { id: 'add-models', title: 'Add models', text: 'First, give the factory a model to think with. Add one and make it the default.', screen: 'models', where: 'Models & Providers', rows: ['default_model'] },
   { id: 'manager-model', title: 'Give the Manager a model', text: 'Now admit me and give me that model, so I can help with the rest.', screen: 'guide', where: 'the setup guide', rows: ['factory_manager', 'model_route'] },
   { id: 'agent-builder', title: 'Add the Agent Builder', text: 'Next, add the Agent Builder. It builds new agents for you.', screen: 'guide', where: 'the setup guide', rows: ['agent_builder'] },
-  { id: 'channels', title: 'Set up channels', text: 'Agents need a channel such as Slack or Discord to talk to people. Set up at least one.', screen: 'channels', where: 'Channels', rows: ['channels_configured'] },
-  { id: 'link-ids', title: 'Link channel ids', text: 'Link each person\'s channel id to their factory id, so agents know who is asking.', screen: 'profile', where: 'Profile', rows: ['identity_linked'] },
+  { id: 'channels', title: 'Set up channels', text: 'Optional. People can chat in the console web interface. Set up a channel later if you want Slack, Discord or Buzz.', screen: 'channels', where: 'Channels', rows: ['channels_configured'], optional: true },
+  { id: 'link-ids', title: 'Link channel ids', text: 'Optional. Link each person\'s channel id to their factory id if you set up a channel.', screen: 'profile', where: 'Profile', rows: ['identity_linked'], optional: true },
   { id: 'hand-off', title: 'Hand off to the Agent Builder', text: 'Last, hand off to the Agent Builder and build your first agent.', screen: 'workbench', where: 'Agent Workbench', rows: ['handed_off'] },
 ];
 
@@ -48,9 +51,14 @@ export function doneStepIds(rows: readonly ProgressRow[] | null | undefined, ste
   return done;
 }
 
-/** Index of the first step not done; `steps.length` when every step is done. */
-export function resumeIndex(done: ReadonlySet<string>, steps: readonly { id: string }[]): number {
-  const i = steps.findIndex((s) => !done.has(s.id));
+const OPTIONAL_TOUR_IDS = new Set(['channels', 'link-ids']);
+
+const stepOptional = (s: { id: string; optional?: boolean }): boolean =>
+  s.optional === true || OPTIONAL_TOUR_IDS.has(s.id) || (s.id !== 'hello' && firstRunOptional(s.id as FirstRunStepId));
+
+/** Index of the first required step not done; `steps.length` when every required step is done. Optional channel steps are skipped. */
+export function resumeIndex(done: ReadonlySet<string>, steps: readonly { id: string; optional?: boolean }[]): number {
+  const i = steps.findIndex((s) => !done.has(s.id) && !stepOptional(s));
   return i === -1 ? steps.length : i;
 }
 
@@ -61,12 +69,13 @@ export interface ChecklistItem {
   mark: ChecklistMark;
 }
 
-/** Every step marked Done, Current (the first not done) or Left, with the count and what remains. */
-export function checklist(done: ReadonlySet<string>, steps: readonly { id: string; title: string }[], unknown = false): { items: ChecklistItem[]; count: string; remaining: string[] } {
+/** Every step marked Done, Current (the first required not done) or Left, with the count and what remains. Optional channel steps stay listed and do not count as remaining required work. */
+export function checklist(done: ReadonlySet<string>, steps: readonly { id: string; title: string; optional?: boolean }[], unknown = false): { items: ChecklistItem[]; count: string; remaining: string[] } {
   const current = resumeIndex(done, steps);
   const items = steps.map((s, k): ChecklistItem => ({ id: s.id, title: s.title, mark: unknown ? 'left' : done.has(s.id) ? 'done' : k === current ? 'current' : 'left' }));
-  const n = items.filter((i) => i.mark === 'done').length;
-  return { items, count: `${n} of ${steps.length} done`, remaining: items.filter((i) => i.mark !== 'done').map((i) => i.title) };
+  const required = steps.filter((s) => !stepOptional(s));
+  const n = required.filter((s) => done.has(s.id)).length;
+  return { items, count: `${n} of ${required.length} required done`, remaining: required.filter((s) => !done.has(s.id)).map((s) => s.title) };
 }
 
 export interface ProgressMove {

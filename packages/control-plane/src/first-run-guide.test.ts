@@ -35,6 +35,15 @@ describe('first-run guide', () => {
     assert.match(soul, /no channel is set up, send them to channel setup first and do not try to link/);
     assert.ok(soul.indexOf('Set up channels') < soul.indexOf('Link channel ids'));
   });
+  it('GAP-408: the soul and the guide treat channel steps as optional, and opening setup can finish without them', () => {
+    const soul = admit.DEFAULT_SOUL as string;
+    assert.match(soul, /Set up channels and link channel ids are optional/);
+    assert.match(soul, /console web interface/);
+    assert.match(soul, /Optional channel steps do not block finishing opening setup/);
+    assert.match(guide, /optional/i);
+    assert.match(guide, /web interface/);
+    assert.match(guide, /Opening setup can finish without/);
+  });
   it('gives each step a done check and a place, states the approval rule and the risky changes', () => {
     assert.equal((guide.match(/^- Done when:/gm) ?? []).length, 6);
     assert.equal((guide.match(/^- Where:/gm) ?? []).length, 6);
