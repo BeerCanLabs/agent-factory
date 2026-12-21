@@ -14,7 +14,7 @@ import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
 import type { FactoryMetrics } from '@beercanlabs/factory-inspector';
 import type { LedgerStore } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
-import { SYSTEM_SERVICE_IDS, registryOf, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { SYSTEM_SERVICE_IDS, isHouseStaffId, registryOf, type AgentRecord } from '@beercanlabs/factory-registrar';
 import { checkCallbackUrl, deliverCallback, type CallbackPolicy } from './callbacks.js';
 import { isTerminal, type Run, type RunState, type RunStore, type RunTokens } from './runs.js';
 import type { Runtime } from './runtime.js';
@@ -487,9 +487,10 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
     }
   }
 
-  // No run exists yet, so perRun does not apply. Built-ins and smoke runs stay exempt from agent budget.
+  // No run exists yet, so perRun does not apply. Built-ins, house staff and smoke runs stay exempt from agent budget.
+  // X1207: house staff carry no per-agent budget. An unallocated personal house-staff agent is not a $0 ceiling.
   const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-  if (!isBuiltin && !isSmoke) {
+  if (!isBuiltin && !isHouseStaffId(agent.id) && !isSmoke) {
     const policy = state.policies.get(agentId);
     const budget = policy.budgetUsd;
     // M5(8) / D25: unallocated `kind: 'personal'` agents evaluate to an explicit $0 USD ceiling ({ perDay: 0, perMonth: 0 }),
