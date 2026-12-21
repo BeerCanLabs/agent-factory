@@ -1842,6 +1842,7 @@ const SetupSessionResponseSchema: JsonSchemaObject = jsonSchema.object({
   idleExpiresAt: jsonSchema.string({ description: 'When the session ends without use' }),
   expiresAt: jsonSchema.string({ description: 'When the session ends regardless' }),
   callbackBase: jsonSchema.string({ description: 'Redirect URI prefix: append <provider>/callback' }),
+  callbackBases: jsonSchema.array(jsonSchema.string({ description: 'Redirect URI prefix for one login host: append <provider>/callback' })),
   pending: { type: ['object', 'null'], description: 'The provider and admin email being set up, or null. No secret.' },
   lastTest: { type: ['object', 'null'], description: 'The last failed test sign-in, or null' },
 }, { required: ['state', 'recovery', 'idleExpiresAt', 'expiresAt', 'pending', 'lastTest'] });
@@ -1859,6 +1860,7 @@ const SetupTestResponseSchema: JsonSchemaObject = jsonSchema.object({
 
 const IdpTestStateSchema: JsonSchemaObject = jsonSchema.object({
   callbackBase: jsonSchema.string({ description: 'Login host origin; the OAuth redirect URI is <callbackBase>/api/v1/auth/<kind>/callback' }),
+  callbackBases: jsonSchema.array(jsonSchema.string({ description: 'One login origin; register <origin>/api/v1/auth/<kind>/callback' })),
   pending: jsonSchema.object({}, { additionalProperties: true, description: 'The provider waiting for a test sign-in, and who must sign in (null when none)' }),
   lastTest: jsonSchema.object({}, { additionalProperties: true, description: 'The outcome of the last provider test (null when none)' }),
 }, { required: ['pending', 'lastTest'] });

@@ -1011,6 +1011,7 @@ export type IdpGroupMappings = { claim: string; roles: GroupMapping['role'][]; m
 
 export type IdpTestState = {
   callbackBase?: string | null;
+  callbackBases?: string[];
   pending: { provider: IdpProviderView; testerEmail: string; setAt: string } | null;
   lastTest: { at: string; outcome: 'ok' | 'mismatch' | 'failed'; kind: string; message: string; cause?: string; host?: string } | null;
 };
