@@ -17,6 +17,7 @@ import { loadConnectorCatalog } from './connectors.js';
 
 const ADMIN = 'admin-connectors-token';
 const VIEWER = 'viewer-connectors-token';
+const EGRESS = 'egress-connectors-token';
 const ROOT = fileURLToPath(new URL('../../../connectors', import.meta.url));
 
 async function listen(server: http.Server): Promise<number> {
@@ -41,24 +42,27 @@ describe('optional connector packages', () => {
   let server: http.Server;
   let port: number;
   let ledger: MemoryLedger;
+  let state: FactoryState;
 
   before(async () => {
     process.env.FACTORY_CONNECTORS_ROOT = ROOT;
     tmp = mkdtempSync(join(tmpdir(), 'connectors-test-'));
     ledger = new MemoryLedger();
     const store = await SystemsStore.open(join(tmp, 'systems'), ledger);
-    const state = {
-      agents: new Map(),
+    const policies = new PolicyStore();
+    state = {
+      agents: new Map([['owner-agent', { id: 'owner-agent', name: 'Owner Agent' }]]),
       registryDir: join(tmp, 'registry'),
       ledger,
       auth: bearerAuth([
         { name: 'admin', token: ADMIN, roles: ['admin'] },
         { name: 'viewer', token: VIEWER, roles: ['viewer'] },
+        { name: 'gatekeeper-egress', token: EGRESS, roles: ['gatekeeper-egress'] },
       ]),
       runtime: noopRuntime(),
       runs: new MemoryRunStore(),
       runTokens: new RunTokens('connectors-secret-token-key-123456789'),
-      policies: new PolicyStore(),
+      policies,
       spend: new SpendTracker(),
       approvals: new ApprovalStore(),
       secretValues: new Set(),
@@ -66,6 +70,7 @@ describe('optional connector packages', () => {
       idleTimers: new Map(),
       systems: store,
     } as unknown as FactoryState;
+    policies.set('owner-agent', { routes: [] });
     server = createFactoryServer(state);
     port = await listen(server);
   });
@@ -75,17 +80,27 @@ describe('optional connector packages', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('a fresh systems store is empty, and listing connectors does not add systems', async () => {
+  it('a fresh systems store is empty, listing connectors does not add systems, and search stays off', async () => {
     const listed = await call(port, '/api/v1/systems', 'GET', VIEWER);
     assert.equal(listed.status, 200);
     assert.deepEqual(listed.body.systems, []);
     const catalog = await call(port, '/api/v1/connectors', 'GET', VIEWER);
     assert.equal(catalog.status, 200);
     const ids = (catalog.body.connectors as Array<{ id: string }>).map((c) => c.id).sort();
-    assert.deepEqual(ids, ['buzz', 'discord', 'gmail', 'hotmail']);
+    assert.deepEqual(ids, ['buzz', 'discord', 'gmail', 'hotmail', 'tavily-search']);
     assert.equal(ids.includes('slack'), false);
+    const search = (catalog.body.connectors as Array<{ id: string; skill: { present: boolean } | null; systems: string[] }>).find((c) => c.id === 'tavily-search');
+    assert.equal(search?.skill?.present, true);
+    assert.deepEqual(search?.systems, ['tavily']);
     const again = await call(port, '/api/v1/systems', 'GET', VIEWER);
     assert.deepEqual(again.body.systems, []);
+    const routes = await call(port, '/api/v1/gatekeeper-egress/routes', 'GET', EGRESS);
+    assert.equal(routes.status, 200);
+    assert.equal((routes.body.routes as Array<{ id: string }>).some((r) => r.id === 'tavily'), false);
+    assert.equal((routes.body.platformCredentials as string[]).includes('TAVILY_API_KEY'), false);
+    const policy = await call(port, '/api/v1/agents/owner-agent/policy', 'GET', VIEWER);
+    assert.equal(policy.status, 200);
+    assert.equal((policy.body.routes as string[]).includes('tavily'), false);
   });
 
   it('adding gmail approves its systems and grants no agent route', async () => {
@@ -105,6 +120,35 @@ describe('optional connector packages', () => {
     const added = await call(port, '/api/v1/connectors/hotmail/add', 'POST', ADMIN, {});
     assert.equal(added.status, 201);
     assert.ok((added.body.added as string[]).includes('microsoft-graph'));
+  });
+
+  it('adding tavily-search makes search available for an admin to grant, and grants no agent', async () => {
+    const before = await call(port, '/api/v1/agents/owner-agent/policy', 'GET', VIEWER);
+    assert.equal((before.body.routes as string[]).includes('tavily'), false);
+
+    const added = await call(port, '/api/v1/connectors/tavily-search/add', 'POST', ADMIN, {});
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    assert.deepEqual(added.body.added, ['tavily']);
+    assert.equal(added.body.grantsAgentRoutes, false);
+    assert.equal(added.body.skill?.id, 'tavily-search');
+
+    const systems = await call(port, '/api/v1/systems', 'GET', VIEWER);
+    const tavily = (systems.body.systems as Array<{ id: string; status?: string }>).find((s) => s.id === 'tavily');
+    assert.ok(tavily, 'adding the package approves the tavily system');
+
+    const routes = await call(port, '/api/v1/gatekeeper-egress/routes', 'GET', EGRESS);
+    assert.equal(routes.status, 200);
+    const route = (routes.body.routes as Array<{ id: string; upstream?: string; credential?: { secret?: string } }>).find((r) => r.id === 'tavily');
+    assert.equal(route?.upstream, 'https://api.tavily.com');
+    assert.equal(route?.credential?.secret, 'TAVILY_API_KEY');
+    assert.ok((routes.body.platformCredentials as string[]).includes('TAVILY_API_KEY'));
+
+    const ungranted = await call(port, '/api/v1/agents/owner-agent/policy', 'GET', VIEWER);
+    assert.equal((ungranted.body.routes as string[]).includes('tavily'), false, 'adding the package does not grant the route');
+
+    const granted = await call(port, '/api/v1/agents/owner-agent/policy', 'PUT', ADMIN, { routes: ['tavily'] });
+    assert.equal(granted.status, 200, JSON.stringify(granted.body));
+    assert.deepEqual(granted.body.routes, ['tavily']);
   });
 
   it('a viewer cannot add a connector', async () => {

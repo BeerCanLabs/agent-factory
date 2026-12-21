@@ -1,0 +1,21 @@
+{
+  "id": "tavily-search",
+  "name": "Web search",
+  "description": "Search the live web and extract page content through Tavily. Reuses BeerCanLabs/skill-tavily-search. The agent never holds the Tavily API key.",
+  "status": "ready",
+  "skill": "skill",
+  "systems": [
+    {
+      "id": "tavily",
+      "name": "Tavily Search",
+      "kind": "http",
+      "upstream": "https://api.tavily.com",
+      "credential": { "secret": "TAVILY_API_KEY", "header": "authorization", "format": "Bearer {}" }
+    }
+  ],
+  "setup": [
+    "Create a Tavily API key and store it as the platform credential TAVILY_API_KEY. Adding this package does not store the key.",
+    "Register the tavily-search skill from this package if it is not already in the skill catalog, then adopt it on the chosen agent.",
+    "Grant the agent the tavily route. Adding this package does not grant any agent that route."
+  ]
+}
