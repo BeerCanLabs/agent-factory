@@ -297,11 +297,13 @@ describe('gmail connector skill checks', { concurrency: false }, () => {
     assert.equal(added.body.skill?.registered, true, JSON.stringify(added.body.skill));
     assert.equal(added.body.adoptsSkill, false);
 
+    const version = added.body.skill?.version;
+    assert.equal(typeof version, 'string', JSON.stringify(added.body.skill));
     const deadline = Date.now() + 60_000;
-    let rec = skillRegistry(state).get('gmail', '1.0.0');
+    let rec = skillRegistry(state).get('gmail', version as string);
     while (rec && rec.tests === 'pending-build' && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 200));
-      rec = skillRegistry(state).get('gmail', '1.0.0');
+      rec = skillRegistry(state).get('gmail', version as string);
     }
     assert.ok(rec, 'gmail skill is registered');
     assert.notEqual(rec?.tests, 'pending-build', JSON.stringify(rec?.checks));
@@ -316,5 +318,6 @@ describe('gmail connector skill checks', { concurrency: false }, () => {
     assert.deepEqual(adopters.body, []);
     const policy = await call(port, '/api/v1/agents/owner-agent/policy', 'GET', VIEWER);
     assert.equal((policy.body.routes as string[]).includes('google-gmail'), false);
+    assert.equal((policy.body.routes as string[]).includes('google-calendar'), false);
   });
 });
