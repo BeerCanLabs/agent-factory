@@ -158,7 +158,7 @@ describe('E7-S9 (#1220): the Manager hands off to the builders and takes the con
     assert.deepEqual(handoffs(), ['skill-builder', 'extra-agent', 'agent-builder']);
   });
 
-  it('GAP-406: admitting Chuck lets the Manager hand budgets, budget approvers, and roles to him, and Chuck hands back', async () => {
+  it('GAP-409: admitting Chuck lets the Manager hand budgets, budget approvers, and roles to him, and Chuck hands back', async () => {
     assert.match(DEFAULT_SOUL, /hand budgets, budget approvers, and roles to Chuck Finley/);
     assert.ok(DEFAULT_SOUL.includes(CHUCK_HANDOFF_SOUL_ADDITION));
     assert.match(FINLEY_SOUL, /take over the opening guide for budgets, budget approvers, and roles/);

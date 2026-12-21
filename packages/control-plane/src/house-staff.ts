@@ -77,12 +77,12 @@ const DM_OPS = ['run_post_dm', 'run_post_console_dm', 'run_get_dm_surfaces', 'ru
 export const HOUSE_STAFF_RUN_OPERATIONS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   // E7-S9 (#1220): the Manager hands a conversation to a builder; a builder hands it back.
   // E7-S10 / GAP-400: the Manager reads first-run steps and performs delegated factory.setup actions.
-  // GAP-406: after house staff is set up the Manager may also hand the conversation to Chuck.
+  // GAP-409: after house staff is set up the Manager may also hand the conversation to Chuck.
   [MANAGER_ID]: Object.freeze([...OWN_RUN_OPS, ...DM_OPS, 'run_handoff_conversation', 'run_setup_action']),
   'agent-builder': Object.freeze([...OWN_RUN_OPS, 'run_agent_builder', 'run_handback_conversation']),
   'skill-builder': Object.freeze([...OWN_RUN_OPS, 'run_skill_builder', 'run_handback_conversation']),
   'personal-trainer': Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
-  // GAP-406: Chuck guides budgets, budget approvers, and roles with the same setup-action route, then hands back.
+  // GAP-409: Chuck guides budgets, budget approvers, and roles with the same setup-action route, then hands back.
   finley: Object.freeze([...OWN_RUN_OPS, 'run_setup_action', 'run_handback_conversation']),
 });
 

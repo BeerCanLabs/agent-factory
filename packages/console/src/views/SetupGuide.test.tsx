@@ -45,7 +45,7 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
     assert.doesNotMatch(html, /No models are set up yet/);
     assert.doesNotMatch(html, /data-testid="chuck-handoff-panel"/);
   });
-  it('GAP-406: after Chuck is deployed, the guide hands budgets, budget approvers, and roles to him', () => {
+  it('GAP-409: after Chuck is deployed, the guide hands budgets, budget approvers, and roles to him', () => {
     const html = draw({
       admit: { phase: 'done' },
       finleyAdmitted: true,
