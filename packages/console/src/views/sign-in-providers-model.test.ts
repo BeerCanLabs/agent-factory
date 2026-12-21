@@ -17,6 +17,10 @@ describe('#944 sign-in providers model', () => {
     assert.deepEqual(formFor(live), { kind: 'oidc', clientId: 'c', issuer: 'https://idp', tenant: '', allowedDomains: 'a.com' });
     assert.deepEqual(withoutProvider([live, { id: 'google', clientId: 'g' }], 'oidc'), [{ id: 'google', clientId: 'g' }]);
     assert.equal(redirectUri('https://auth.example.com/', 'google'), 'https://auth.example.com/api/v1/auth/google/callback');
+    assert.deepEqual(
+      requirementsView('google', ['https://auth.example.com', 'https://factory.example.com']).redirectUris,
+      ['https://auth.example.com/api/v1/auth/google/callback', 'https://factory.example.com/api/v1/auth/google/callback'],
+    );
   });
 });
 

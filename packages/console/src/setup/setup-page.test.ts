@@ -22,6 +22,14 @@ describe('setup page unfinished and used states (E3-S2)', () => {
   it('offers a new code with the command to another session', () => {
     assert.match(html, /id="claimed"[\s\S]*factory setup reissue --deployment/);
     assert.match(html, /st\.body\.unfinished === true\) return step\(0\)/);
+    assert.match(html, /A new code keeps the sign-in provider and first admin already saved/);
+  });
+  it('tells the adopter to register every callback sign-in can use', () => {
+    assert.match(html, /Redirect URIs \(paste every one into the provider's OAuth client\)/);
+    assert.match(html, /session\.callbackBases/);
+    assert.match(html, /factory-host callback/);
+    assert.match(html, /auth-host callback/);
+    assert.match(html, /Saved provider and admin stay/);
   });
   it('shows the already-used state when finished', () => {
     assert.match(html, /id="used"[\s\S]*Already set up/);

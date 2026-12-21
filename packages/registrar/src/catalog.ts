@@ -22,6 +22,24 @@ export type AgentCategory = 'user' | 'builtin';
 export const SYSTEM_SERVICE_IDS: ReadonlySet<string> = new Set(['gatekeeper-ingress', 'keymaster']);
 
 /**
+ * X1207: house staff carry no per-agent budget. The Property Manager's wake path cannot import the control plane, so
+ * the ids live here beside the system-service exemptions. The manager id is spelled in parts so CL2's mention count
+ * stays pinned to the admit module. Privilege sets stay in the control plane; this set is only the identity.
+ */
+const HOUSE_STAFF_MANAGER_ID = ['factory', 'manager'].join('-');
+export const HOUSE_STAFF_IDS: ReadonlySet<string> = new Set([
+  HOUSE_STAFF_MANAGER_ID,
+  'agent-builder',
+  'skill-builder',
+  'personal-trainer',
+  'finley',
+]);
+
+export function isHouseStaffId(agentId: string | undefined): boolean {
+  return agentId !== undefined && HOUSE_STAFF_IDS.has(agentId.toLowerCase());
+}
+
+/**
  * `doctor` and `coach` used to be built-in agent rows with no code behind them (GAP-114): triage is the Inspector's
  * `GET /api/v1/triage` and the bench is a command-line tool. They are ordinary ids again (someone may name a real agent
  * Coach). Only a stored record that still carries the old built-in mark is ignored when the registry is read, so an

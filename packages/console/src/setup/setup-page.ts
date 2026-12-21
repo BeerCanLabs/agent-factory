@@ -71,7 +71,10 @@ const JS = `
     show('tenantRow', k === 'entra');
     $('help').textContent = HELP[k] || '';
     showRequirements(k);
-    $('redirect').textContent = session && session.callbackBase ? session.callbackBase + k + '/callback' : '(set FACTORY_PUBLIC_BASE_URL)';
+    const bases = (session && session.callbackBases && session.callbackBases.length) ? session.callbackBases : (session && session.callbackBase ? [session.callbackBase] : []);
+    const uris = bases.map((b) => b + k + '/callback');
+    $('redirect').textContent = uris.length ? uris.join('\\n') : '(set FACTORY_PUBLIC_BASE_URL)';
+    $('redirectHint').textContent = uris.length > 1 ? 'Register every callback below. Sign-in that starts on the factory host uses the factory-host callback; sign-in that starts on the auth host uses the auth-host callback.' : '';
   }
   function render(s) {
     session = s;
@@ -136,7 +139,7 @@ const JS = `
     $('providerBtn').disabled = false;
     $('clientSecret').value = '';
     if (r.status === 200) return render(r.body);
-    if (r.status === 401) { step(1); return say('codeMsg', 'Your setup session ended. Enter a setup code again.'); }
+    if (r.status === 401) { step(1); return say('codeMsg', 'Your setup session ended. Issue a new setup code and enter it. Saved provider and admin stay.'); }
     say('providerMsg', r.body.message || 'That did not work (' + r.status + ').');
   });
   $('edit').addEventListener('click', () => { step(2); });
@@ -146,7 +149,7 @@ const JS = `
     $('testBtn').disabled = false;
     if (r.status === 200 && r.body.startUrl) { location.assign(r.body.startUrl); return; }
     if (r.status === 404 || r.status === 405) return say('testMsg', 'Test sign-in is not available on this factory build yet.');
-    if (r.status === 401) { step(1); return say('codeMsg', 'Your setup session ended. Enter a setup code again.'); }
+    if (r.status === 401) { step(1); return say('codeMsg', 'Your setup session ended. Issue a new setup code and enter it. Saved provider and admin stay.'); }
     say('testMsg', r.body.message || 'That did not work (' + r.status + ').');
   });
   load().catch(() => say('codeMsg', 'The factory did not answer. Try again in a minute.'));
@@ -172,7 +175,7 @@ export function setupPageHtml(nonce: string): string {
 <input id="codeInput" name="code" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autocapitalize="characters" spellcheck="false" required maxlength="64">
 <button id="codeBtn" type="submit">Continue</button> <span id="codeMsg"></span></form></section>
 <section id="claimed" class="hide"><h2>This setup was started in another session</h2>
-<p>Its code was already claimed and setup is not finished. Continue in the browser that started it, or replace it with a new code:</p>
+<p>Its code was already claimed and setup is not finished. Continue in the browser that started it, or replace it with a new code. A new code keeps the sign-in provider and first admin already saved:</p>
 <p class="mono"><code id="claimedCmd">factory setup reissue --deployment &lt;id&gt;</code></p></section>
 <section id="used" class="hide"><h2>Already set up</h2>
 <p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code id="usedCmd">factory setup reissue --deployment &lt;id&gt;</code>.</p></section>
@@ -180,7 +183,7 @@ export function setupPageHtml(nonce: string): string {
 <form id="providerForm" autocomplete="off"><label for="kind">Provider</label>
 <select id="kind"><option value="google">Google</option><option value="entra">Microsoft Entra ID</option><option value="cloudflare">Cloudflare Access</option><option value="oidc">Other OpenID Connect</option></select>
 <p class="muted" id="help"></p>
-<label>Redirect URI (paste this into the provider's OAuth client)</label><div class="mono"><span id="redirect"></span><button class="l" type="button" id="copy">Copy</button></div>
+<label>Redirect URIs (paste every one into the provider's OAuth client)</label><p class="muted" id="redirectHint"></p><div class="mono"><span id="redirect" style="white-space:pre-wrap"></span><button class="l" type="button" id="copy">Copy</button></div>
 <div id="reqs" class="muted"><b>What this provider needs</b>
 <div>Scopes: <code id="reqScopes"></code></div><div>Hosts to allow: <code id="reqHosts"></code></div><div id="reqExtra"></div></div>
 <label for="clientId">Client ID</label><input id="clientId" required maxlength="512">

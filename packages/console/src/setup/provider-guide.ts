@@ -39,10 +39,21 @@ export function issuerHost(issuer: string | undefined): string | undefined {
   }
 }
 
-export type ProviderRequirementsView = { redirectUri: string; scopes: string[]; hosts: string[]; extra: string[]; hostNote?: string };
+export type ProviderRequirementsView = { redirectUri: string; redirectUris: string[]; scopes: string[]; hosts: string[]; extra: string[]; hostNote?: string };
 
-/** What to show for a provider kind. `base` is the public sign-in base URL ('' when unknown). */
-export function requirementsView(kind: string, base: string, issuer?: string): ProviderRequirementsView {
+/** Redirect URIs to register: one per sign-in host. `base` may be one origin or every origin sign-in can use. */
+export function redirectUrisFor(kind: string, base: string | readonly string[]): string[] {
+  const bases = (Array.isArray(base) ? base : [base]).map((b) => String(b || '').replace(/\/+$/, '')).filter(Boolean);
+  const out: string[] = [];
+  for (const b of bases) {
+    const uri = `${b}/api/v1/auth/${kind}/callback`;
+    if (!out.includes(uri)) out.push(uri);
+  }
+  return out;
+}
+
+/** What to show for a provider kind. `base` is the public sign-in base URL, or every origin sign-in can use ('' when unknown). */
+export function requirementsView(kind: string, base: string | readonly string[], issuer?: string): ProviderRequirementsView {
   const g = PROVIDER_GUIDES[kind] ?? { scopes: OIDC_SCOPES, hosts: [], hostFromIssuer: false, extra: [] };
   const hosts = [...g.hosts];
   let hostNote: string | undefined;
@@ -51,8 +62,10 @@ export function requirementsView(kind: string, base: string, issuer?: string): P
     if (h) hosts.push(h);
     else hostNote = 'The issuer host, and any token or userinfo host its discovery document names, once you enter the issuer URL.';
   }
+  const redirectUris = redirectUrisFor(kind, base);
   return {
-    redirectUri: base ? `${base.replace(/\/+$/, '')}/api/v1/auth/${kind}/callback` : '',
+    redirectUri: redirectUris[0] ?? '',
+    redirectUris,
     scopes: g.scopes,
     hosts: [...new Set(hosts)],
     extra: g.extra,

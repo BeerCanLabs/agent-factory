@@ -42,6 +42,13 @@ it('E3-S6: the Entra panel lists redirect URI, scopes and hosts', () => {
   assert.match(html, /login\.microsoftonline\.com/);
 });
 
+it('lists every callback sign-in can use when factory and auth hosts both exist', () => {
+  const html = renderToStaticMarkup(<ProviderRequirementsPanel kind="google" loginBase={['https://auth.example.com', 'https://factory.example.com']} />);
+  assert.match(html, /Redirect URIs \(register every one\)/);
+  assert.match(html, /https:\/\/auth\.example\.com\/api\/v1\/auth\/google\/callback/);
+  assert.match(html, /https:\/\/factory\.example\.com\/api\/v1\/auth\/google\/callback/);
+});
+
 it('E3-S6: a provider with no extra requirements says there are none', () => {
   const html = renderToStaticMarkup(<ProviderRequirementsPanel kind="google" loginBase="" />);
   assert.match(html, /No extra requirements\./);

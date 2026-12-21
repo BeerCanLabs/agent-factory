@@ -67,7 +67,7 @@ A fresh deployment has no one who can sign in. `factory install` therefore issue
    - A factory whose setup is already locked gets no code.
 2. **The setup page (#940–#942).** The installer prints the console URL. Before setup locks, the console shows a welcome page at `/` and `/setup`. There, the owner:
    1. enters the code, which burns it and starts a 30-minute setup session (at most 2 hours);
-   2. picks one sign-in provider (Google, Microsoft Entra ID, Cloudflare Access or OIDC) and the first admin's email, and pastes the shown redirect URI into the provider's OAuth client. The client secret goes to the factory secret store as `IDP_<KIND>_CLIENT_SECRET`;
+   2. picks one sign-in provider (Google, Microsoft Entra ID, Cloudflare Access or OIDC) and the first admin's email, and pastes every shown redirect URI into the provider's OAuth client (factory host and auth host when both are used). The client secret goes to the factory secret store as `IDP_<KIND>_CLIENT_SECRET`;
    3. clicks **Test sign-in** and signs in as that admin. When the provider returns that verified email, the provider goes live, that person becomes a fleet admin and is signed in, and setup locks. A different account is reported back on the page, and nothing changes.
 3. **Recovery.** Once setup is locked, `/setup` reopens only for a code issued after the lock (`factory setup reissue`). It adds a provider and admin; nobody is removed.
 

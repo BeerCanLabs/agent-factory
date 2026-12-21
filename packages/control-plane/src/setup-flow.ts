@@ -169,7 +169,7 @@ function limitsFor(state: FactoryState, now: number): Limits {
 
 function sessionBody(state: FactoryState, doc: SetupDoc, s: SetupSessionRecord, req?: http.IncomingMessage) {
   return {
-    ...(req ? { callbackBase: setupCallbackBase(state, req) } : {}),
+    ...(req ? { callbackBase: setupCallbackBase(state, req), callbackBases: setupCallbackBases(state) } : {}),
     state: setupPhase(state, doc),
     recovery: s.recovery,
     step: resumeStep(doc),
@@ -187,8 +187,32 @@ export const SETUP_KINDS: readonly IdpKind[] = ['google', 'entra', 'oidc', 'clou
 
 /** Where the IdP sends people back: `<base><kind>/callback`. The owner pastes it into the OAuth client. */
 export function setupCallbackBase(state: FactoryState, _req?: http.IncomingMessage): string | undefined {
-  const base = loginBaseOrigin(state);
-  return base ? `${base}/api/v1/auth/` : undefined;
+  return setupCallbackBases(state)[0];
+}
+
+/**
+ * Every redirect-URI prefix a sign-in can use. Sign-in finishes on the host it started on (S12, GAP-306), so the
+ * login base and every `FACTORY_LOGIN_ALLOWED_ORIGINS` host each need `<origin>/api/v1/auth/<kind>/callback`.
+ */
+export function setupCallbackBases(state: FactoryState): string[] {
+  return loginCallbackOrigins(state).map((origin) => `${origin}/api/v1/auth/`);
+}
+
+/** Origins a browser sign-in may start and finish on: the login base, then each allowed login origin, once each. */
+export function loginCallbackOrigins(state: FactoryState): string[] {
+  const out: string[] = [];
+  const add = (raw?: string) => {
+    if (!raw) return;
+    try {
+      const origin = new URL(raw).origin;
+      if (origin && !out.includes(origin)) out.push(origin);
+    } catch {
+      // skip a malformed setting
+    }
+  };
+  add(loginBaseOrigin(state));
+  for (const origin of state.loginAllowedOrigins ?? []) add(origin);
+  return out;
 }
 
 /** The login host (FACTORY_LOGIN_BASE_URL, else FACTORY_PUBLIC_BASE_URL) as an origin. Test sign-ins run there. */
@@ -452,7 +476,12 @@ export async function handleSetupFlowRoutes(state: FactoryState, req: http.Incom
     state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: setupCodeConsumedAction(digest), actor: 'service:setup-code' });
     const secret = randomBytes(32).toString('base64url');
     const session: SetupSessionRecord = { sha256: sha(secret), issueId: digest.issueId, recovery, startedAt: stamp, lastSeenAt: stamp };
-    const next: SetupDoc = { ...doc, phase: recovery ? 'locked' : 'claimed', session, pending: undefined, lastTest: undefined };
+    // A reissued code replaces the session and keeps any provider and admin already saved. Recovery after lock starts with none, because the lock cleared them.
+    const next: SetupDoc = {
+      ...doc,
+      phase: recovery ? 'locked' : doc.pending ? 'verifying' : 'claimed',
+      session,
+    };
     await store.put(next, 'service:setup-code');
     state.ledger.append({ timestamp: stamp, agentId: 'control-plane', type: 'action', action: recovery ? 'SETUP_RECOVERY_CLAIMED' : 'SETUP_CLAIMED', actor: 'service:setup-code' });
     res.setHeader('set-cookie', setupCookie(secret, Math.floor(SETUP_ABSOLUTE_MS / 1000)));

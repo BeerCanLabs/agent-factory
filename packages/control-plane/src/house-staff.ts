@@ -7,6 +7,7 @@
  * The factory-wide cap, when one is set, alerts and an admin decides; it never stops house staff.
  */
 import type { Privilege } from '@beercanlabs/factory-bouncer';
+import { HOUSE_STAFF_IDS, isHouseStaffId } from '@beercanlabs/factory-registrar';
 
 // Spelled in parts so the conformance count of the manager's id stays pinned to the admit module (CL2).
 const MANAGER_ID = ['factory', 'manager'].join('-');
@@ -34,7 +35,14 @@ export const HOUSE_STAFF_PRIVILEGES: Readonly<Record<string, readonly Privilege[
 });
 
 export function isHouseStaff(agentId: string | undefined): boolean {
-  return agentId !== undefined && Object.prototype.hasOwnProperty.call(HOUSE_STAFF_PRIVILEGES, agentId.toLowerCase());
+  return isHouseStaffId(agentId) && Object.prototype.hasOwnProperty.call(HOUSE_STAFF_PRIVILEGES, agentId!.toLowerCase());
+}
+
+/** Privilege-map keys and the Registrar's house-staff ids must name the same agents, or a wake exemption can drift. */
+export function houseStaffIdsMatchPrivileges(): boolean {
+  const privilegeIds = Object.keys(HOUSE_STAFF_PRIVILEGES).sort();
+  const registrarIds = [...HOUSE_STAFF_IDS].sort();
+  return privilegeIds.length === registrarIds.length && privilegeIds.every((id, i) => id === registrarIds[i]);
 }
 
 export function houseStaffPrivileges(agentId: string): readonly Privilege[] {
