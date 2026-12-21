@@ -13,6 +13,7 @@ import { dirname } from 'node:path';
 import type http from 'node:http';
 import { redactSecrets } from '@beercanlabs/factory-ledger';
 import { SYSTEM, activeRun } from '@beercanlabs/factory-property-manager';
+import { effectiveAgentModels, type AgentPolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { authenticateRun, catalogEntryOf, defaultModelOf, json, readJson, requirePrivilege, resultFootnote, type FactoryState } from './app.js';
 import { DmError, resolveDmRecipient } from './dm-surfaces.js';
 import { aliasesFor } from './owner-contacts.js';
@@ -222,13 +223,27 @@ export const CONSOLE_UNREACHABLE_MS = 60_000;
 /** Agent states that cannot take a turn: nothing is deployed, or it has been stopped or retired. A SLEEPING agent wakes on a turn. */
 const NOT_RUNNABLE_STATES = new Set(['DRAFT', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'PAUSED', 'ISOLATED', 'ERROR', 'RETIRED_PENDING_PURGE', 'PURGED']);
 
+/**
+ * The catalog name the factory will serve for this agent (M2). A policy that lists models serves
+ * `currentModel`, else `primaryModel`, else `models[0]`. The agent record's `model` may be the
+ * provider id (for example a Bedrock inference profile), which is not a catalog name.
+ */
+function consoleServedModel(state: FactoryState, agent: { model?: string }, policy: AgentPolicy | undefined): string | undefined {
+  if (policy && Array.isArray(policy.models)) {
+    const current = effectiveAgentModels(policy, defaultModelOf(state)).currentModel;
+    return typeof current === 'string' && current ? current : undefined;
+  }
+  const model = policy?.currentModel ?? agent.model ?? defaultModelOf(state);
+  return typeof model === 'string' && model ? model : undefined;
+}
+
 /** The causes known before any wait: no agent to take the turn, or no model route for it. Undefined when both are fine. */
 export function consoleSendCause(state: FactoryState, agentId: string): 'no_agent_running' | 'no_model_route' | undefined {
   const agent = state.agents.get(agentId);
   if (!agent) return undefined;
   if (NOT_RUNNABLE_STATES.has(String(agent.state)) && !activeRun(state, agentId)) return 'no_agent_running';
   const policy = state.policies?.has(agentId) ? state.policies.get(agentId) : undefined;
-  const model = policy?.currentModel ?? (agent as { model?: string }).model ?? defaultModelOf(state);
+  const model = consoleServedModel(state, agent as { model?: string }, policy);
   if (!model || !catalogEntryOf(state, model)) return 'no_model_route';
   return undefined;
 }
