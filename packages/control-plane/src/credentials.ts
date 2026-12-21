@@ -16,7 +16,7 @@ import { secretPresent, writableProvider, type SecretProvider } from '@beercanla
 import { assessCredentials, assessPlatformCredentials, submittableSecrets, summarize, type CredentialItem, type CredentialSummary } from '@beercanlabs/factory-keymaster';
 import { requirePrivilege, json, type FactoryState } from './app.js';
 import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';
-import { consentUnavailable, getConnections } from './connections.js';
+import { consentUnavailable, effectiveConnections, getConnections } from './connections.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { isGithubAppKeyMaterial } from './github-app-setup.js';
 import { invalidateGithubApp } from './github-app-install.js';
@@ -39,7 +39,7 @@ const presence = new WeakMap<FactoryState, Map<string, { at: number; present: Pr
 export function invalidateCredentials(state: FactoryState): void {
   summaries.delete(state);
   presence.delete(state);
-  for (const p of state.providers) listings.delete(p);
+  for (const p of state.providers ?? []) listings.delete(p);
 }
 
 /** Cached presence check; concurrent callers share one lookup, and a failed lookup is not cached. */
@@ -103,7 +103,7 @@ export async function agentCredentials(state: FactoryState, agentId: string): Pr
   const items = await assessCredentials({
     agentId,
     secrets: declaredCredentials(agent),
-    connections: agent.connections ?? [],
+    connections: await effectiveConnections(state, agentId),
     getProvider: (name) => state.systems?.getConnectionProvider(name),
     gatekeeperEgressHeld: state.gatekeeperEgressHeldSecrets ?? new Set(),
     present: (name) => cachedPresent(state, name),
@@ -181,7 +181,7 @@ async function submitCredential(state: FactoryState, req: http.IncomingMessage, 
   if (held.has(name)) return noStore(res, 409, { error: 'managed_by_platform', name, message: 'the factory gatekeeper-egress holds this credential for every agent; supply it as a platform credential', path: platformSubmitPath(name) });
   const allowed = submittableSecrets({
     secrets: declaredCredentials(agent),
-    connections: agent.connections ?? [],
+    connections: await effectiveConnections(state, agentId),
     gatekeeperEgressHeld: held,
     getProvider: (name) => state.systems?.getConnectionProvider(name),
   });
