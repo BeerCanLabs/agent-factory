@@ -288,7 +288,8 @@ resource "aws_efs_access_point" "ledger" {
 resource "aws_ecr_repository" "repo" {
   for_each             = toset(concat(["control-plane", "gatekeeper-ingress", "gatekeeper-egress", "garrison", "agent-runtime", "console", "otel-collector"], [for id in keys(var.agents) : "agent-${id}"]))
   name                 = "factory-${each.key}"
-  image_tag_mutability = "MUTABLE"
+  # Immutable: the runtime is tagged by its commit, so a tag must never point at a second image.
+  image_tag_mutability = each.key == "agent-runtime" ? "IMMUTABLE" : "MUTABLE"
   # Platform images are rebuilt from their commit SHA, so a repository removed from this set is deleted with its
   # images instead of blocking the apply (a service rename replaces its repository, TSK-046).
   force_delete = true
