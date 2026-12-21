@@ -195,6 +195,13 @@ describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup 
     const o = builderOffers(['agent-builder']);
     assert.deepEqual(o.map((b) => [b.name, b.admitted]), [['Agent Builder', true], ['Skill Builder', false]]);
   });
+  it('GAP-399: a builder still waiting for deploy is not ready to start', () => {
+    const o = builderOffers([
+      { id: 'agent-builder', state: 'PENDING_DEPLOY' },
+      { id: 'skill-builder', state: 'SLEEPING' },
+    ]);
+    assert.deepEqual(o.map((b) => [b.id, b.admitted]), [['agent-builder', false], ['skill-builder', true]]);
+  });
   it('the limit text names the missing popup', () => {
     assert.match(HANDOFF_LIMIT, /popup/);
     assert.match(HANDOFF_LIMIT, /not built/);

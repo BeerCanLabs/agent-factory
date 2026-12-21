@@ -10,16 +10,16 @@ import {
   HANDOFF_LIMIT,
   HANDOFF_MESSAGE,
   admitAndDeploy,
-  admitFailure,
-  type CallError,
   builderOffers,
   guideSteps,
   guideSummary,
   modelStepState,
+  staffCanStart,
   type BuilderOffer,
   type GuideProbe,
   type GuideStepId,
   type ModelStepState,
+  type StaffPresence,
 } from './setup-guide-model.js';
 
 export type AdmitView =
@@ -32,6 +32,46 @@ export type AdmitView =
 export type BuilderLinks = { onOpenStudio?: () => void; onOpenAgent?: (id: string) => void; onOpenProfile?: () => void; onOpenIdentities?: () => void; onOpenChannels?: () => void };
 
 export type StepDone = Partial<Record<GuideStepId, boolean>>;
+
+const staffWorking = (admit: AdmitView) => admit.phase === 'admitting' || admit.phase === 'deploying';
+
+/** Progress and retry for one house-staff admit-and-deploy, matching the Factory Manager action. */
+const StaffAdmitBlock: React.FC<{
+  admit: AdmitView;
+  onAdmit?: () => void;
+  ready: boolean;
+  idle: string;
+  button: string;
+  done: string;
+  testId: string;
+}> = ({ admit, onAdmit, ready, idle, button, done, testId }) => {
+  const working = staffWorking(admit);
+  const btn = 'mt-2 inline-flex items-center gap-1 px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50';
+  const finished = ready || admit.phase === 'done';
+  return (
+    <div data-testid={testId}>
+      {admit.phase === 'idle' && !finished && <p>{idle}</p>}
+      {admit.phase === 'admitting' && <p role="status">Admitting...</p>}
+      {admit.phase === 'deploying' && (
+        <p role="status" data-testid={`${testId}-deploy-progress`}>
+          Deploying. This can take a few minutes; you can leave this page open. State: {admit.state ?? 'checking'}, {Math.round(admit.elapsedMs / 1000)}s so far.
+        </p>
+      )}
+      {finished && admit.phase !== 'failed' && <p role="status">{done}</p>}
+      {admit.phase === 'failed' && (
+        <div role="alert" className="text-red-600">
+          <p>{admit.message}</p>
+          <p className="mt-1 text-slate-700 dark:text-slate-300">Next: {admit.next}</p>
+        </div>
+      )}
+      {!finished && !working && onAdmit && (
+        <button className={btn} disabled={working} onClick={onAdmit}>
+          {admit.phase === 'failed' ? 'Try again' : button}
+        </button>
+      )}
+    </div>
+  );
+};
 
 /** E5-S8, E5-S10: the drawn steps. Pure, so a test can render it for each state. */
 export const GuideSteps: React.FC<{
@@ -132,12 +172,27 @@ export const GuideSteps: React.FC<{
               </div>
             )}
             {step.id === 'agent-builder' && !step.locked && (
-              <div className="mt-2 text-xs" data-testid="agent-builder-panel">
-                <p>The Agent Builder interviews a person and drafts, tests and publishes a new agent. Admit it now so there is someone to hand off to at the end.</p>
-                {builderAdmit.phase === 'failed' && <p role="alert" className="text-red-600">{builderAdmit.message} Next: {builderAdmit.next}</p>}
-                {!step.done && onAdmitBuilder && <button className={btn} onClick={onAdmitBuilder}>Admit the Agent Builder</button>}
-                {skillAdmit.phase === 'failed' && <p role="alert" className="text-red-600">{skillAdmit.message} Next: {skillAdmit.next}</p>}
-                {onAdmitSkillBuilder && <button className={btn} onClick={onAdmitSkillBuilder}>Admit the Skill Builder</button>}
+              <div className="mt-2 text-xs space-y-3" data-testid="agent-builder-panel">
+                <p>The Agent Builder interviews a person and drafts, tests and publishes a new agent. Admit and deploy it now so there is someone to hand off to at the end. The deploy can take a few minutes.</p>
+                <StaffAdmitBlock
+                  admit={builderAdmit}
+                  onAdmit={onAdmitBuilder}
+                  ready={builders.find((b) => b.id === 'agent-builder')?.admitted === true}
+                  idle="One action admits the Agent Builder, which carries no budget, and deploys it."
+                  button="Admit and deploy the Agent Builder"
+                  done="The Agent Builder is deployed and asleep until someone talks to it."
+                  testId="agent-builder-admit"
+                />
+                <p>The Skill Builder turns a described task into a skill an agent can adopt. Admit and deploy it the same way.</p>
+                <StaffAdmitBlock
+                  admit={skillAdmit}
+                  onAdmit={onAdmitSkillBuilder}
+                  ready={builders.find((b) => b.id === 'skill-builder')?.admitted === true}
+                  idle="One action admits the Skill Builder, which carries no budget, and deploys it."
+                  button="Admit and deploy the Skill Builder"
+                  done="The Skill Builder is deployed and asleep until someone talks to it."
+                  testId="skill-builder-admit"
+                />
               </div>
             )}
             {step.id === 'channels' && !step.locked && (
@@ -169,7 +224,7 @@ export const GuideSteps: React.FC<{
                       {b.admitted && builderLinks?.onOpenAgent ? (
                         <button className="underline" onClick={() => builderLinks.onOpenAgent?.(b.id)}>Open its Conversation tab</button>
                       ) : (
-                        <span className="text-slate-500">Not admitted yet.</span>
+                        <span className="text-slate-500">Not ready to start yet.</span>
                       )}
                     </li>
                   ))}
@@ -200,15 +255,16 @@ export const GuideSteps: React.FC<{
       </ol>
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs" data-testid="finley-panel">
         <p className="text-sm font-semibold">Chuck Finley</p>
-        <p className="mt-1">Chuck is house staff. Admit him so he can read this factory&apos;s cloud bill and each agent&apos;s spend against its budget. His weekly model-rate job is on by default. This step does not need a model.</p>
-        {finleyAdmitted || finleyAdmit.phase === 'done' ? (
-          <p role="status">Chuck Finley is admitted.</p>
-        ) : (
-          <>
-            {finleyAdmit.phase === 'failed' && <p role="alert" className="text-red-600">{finleyAdmit.message} Next: {finleyAdmit.next}</p>}
-            {onAdmitFinley && <button className={btn} onClick={onAdmitFinley}>Admit Chuck Finley</button>}
-          </>
-        )}
+        <p className="mt-1">Chuck is house staff. Admit and deploy him so he can read this factory&apos;s cloud bill and each agent&apos;s spend against its budget. His weekly model-rate job is on by default. This step does not need a model. The deploy can take a few minutes.</p>
+        <StaffAdmitBlock
+          admit={finleyAdmit}
+          onAdmit={onAdmitFinley}
+          ready={finleyAdmitted}
+          idle="One action admits Chuck Finley, who carries no budget, and deploys him."
+          button="Admit and deploy Chuck Finley"
+          done="Chuck Finley is deployed and asleep until someone talks to him."
+          testId="finley-admit"
+        />
       </div>
       {tour}
     </div>
@@ -217,8 +273,10 @@ export const GuideSteps: React.FC<{
 
 interface SetupGuideProps {
   onModelsChanged?: () => void;
-  /** Agent ids already in the fleet, to tell which builders exist. */
+  /** Agent ids already in the fleet, to tell which builders exist. Prefer `agents` with state so PENDING_DEPLOY is not treated as ready. */
   agentIds?: ReadonlyArray<string>;
+  /** Fleet rows with state. A house-staff agent can start only after deploy (SLEEPING or awake). */
+  agents?: ReadonlyArray<StaffPresence>;
   /** Hand the admin to the Conversation tab of an agent. */
   onOpenConversation?: (agentId: string) => void;
   onOpenStudio?: () => void;
@@ -232,7 +290,8 @@ interface SetupGuideProps {
   managerAdmitted?: boolean;
 }
 
-export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false }) => {
+export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false }) => {
+  const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
   const { flags, mark } = useTourFlags();
   const [reopened, setReopened] = useState(false);
   const [closed, setClosed] = useState(false);
@@ -276,43 +335,31 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
     void reloadDone();
   }, [reload, reloadDone]);
 
-  const runAdmitBuilder = async () => {
-    setBuilderAdmit({ phase: 'admitting' });
-    try {
-      await factoryApi.admitAgentBuilder();
-      setBuilderAdmit({ phase: 'done' });
+  const runStaffAdmit = async (
+    admit: () => Promise<{ agentId: string; state: string }>,
+    setView: (v: AdmitView) => void,
+  ) => {
+    setView({ phase: 'admitting' });
+    const out = await admitAndDeploy(
+      {
+        admit,
+        deploy: (id) => factoryApi.deployAgent(id),
+        getState: async (id) => (await factoryApi.getAgent(id)).state,
+      },
+      (p) => setView(p.phase === 'admitting' ? { phase: 'admitting' } : { phase: 'deploying', state: p.state, elapsedMs: p.elapsedMs }),
+    );
+    if (out.kind === 'done') {
+      setView({ phase: 'done' });
       onAdmitted?.();
-    } catch (e) {
-      const f = admitFailure(e as CallError);
-      setBuilderAdmit({ phase: 'failed', message: f.message, next: f.next });
+      void reloadDone();
+    } else {
+      setView({ phase: 'failed', message: out.message, next: out.next });
     }
-    await reloadDone();
   };
 
-  const runAdmitSkillBuilder = async () => {
-    setSkillAdmit({ phase: 'admitting' });
-    try {
-      await factoryApi.admitSkillBuilder();
-      setSkillAdmit({ phase: 'done' });
-      onAdmitted?.();
-    } catch (e) {
-      const f = admitFailure(e as CallError);
-      setSkillAdmit({ phase: 'failed', message: f.message, next: f.next });
-    }
-    await reloadDone();
-  };
-
-  const runAdmitFinley = async () => {
-    setFinleyAdmit({ phase: 'admitting' });
-    try {
-      await factoryApi.admitFinley();
-      setFinleyAdmit({ phase: 'done' });
-      onAdmitted?.();
-    } catch (e) {
-      const f = admitFailure(e as CallError);
-      setFinleyAdmit({ phase: 'failed', message: f.message, next: f.next });
-    }
-  };
+  const runAdmitBuilder = () => runStaffAdmit(() => factoryApi.admitAgentBuilder(), setBuilderAdmit);
+  const runAdmitSkillBuilder = () => runStaffAdmit(() => factoryApi.admitSkillBuilder(), setSkillAdmit);
+  const runAdmitFinley = () => runStaffAdmit(() => factoryApi.admitFinley(), setFinleyAdmit);
 
   const test = async () => {
     if (!defaultModel) return;
@@ -358,7 +405,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         admit={admit}
         onAdmit={runAdmit}
         chatBlockedCause={chatBlockedCause}
-        builders={builderOffers(agentIds)}
+        builders={builderOffers(fleet)}
         builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation, onOpenProfile: onGo ? () => onGo('profile') : undefined, onOpenIdentities: onGo ? () => onGo('identities') : undefined, onOpenChannels: onGo ? () => onGo('channels') : undefined }}
         done={done}
         onAdmitBuilder={runAdmitBuilder}
@@ -367,7 +414,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         skillAdmit={skillAdmit}
         onAdmitFinley={runAdmitFinley}
         finleyAdmit={finleyAdmit}
-        finleyAdmitted={agentIds.includes('finley')}
+        finleyAdmitted={staffCanStart(fleet, 'finley')}
         onReopenTour={() => {
           setClosed(false);
           setReopened(true);

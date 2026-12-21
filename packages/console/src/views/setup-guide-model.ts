@@ -231,12 +231,26 @@ export const HANDOFF_LIMIT = 'A chat popup that hands the conversation to a buil
 
 export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean };
 
-/** The two builders, with whether each already exists in the fleet (staff are never installed silently). */
-export function builderOffers(agentIds: ReadonlyArray<string>): BuilderOffer[] {
-  const have = new Set(agentIds);
+/** A fleet row the guide uses to tell whether house staff can start. An id alone is not enough: PENDING_DEPLOY cannot wake. */
+export type StaffPresence = string | { id: string; state?: string };
+
+/** True when this house-staff agent is deployed and can be woken. Admit alone leaves PENDING_DEPLOY. */
+export function staffCanStart(agents: ReadonlyArray<StaffPresence>, id: string): boolean {
+  for (const a of agents) {
+    if (typeof a === 'string') {
+      if (a === id) return true;
+      continue;
+    }
+    if (a.id === id) return isDeployedState(a.state);
+  }
+  return false;
+}
+
+/** The two builders, with whether each is deployed and can start (staff are never installed silently). */
+export function builderOffers(agents: ReadonlyArray<StaffPresence>): BuilderOffer[] {
   return [
-    { id: 'agent-builder', name: 'Agent Builder', purpose: 'Interviews you, then drafts, tests and publishes a new agent.', admitted: have.has('agent-builder') },
-    { id: 'skill-builder', name: 'Skill Builder', purpose: 'Turns a described task into a skill an agent can adopt.', admitted: have.has('skill-builder') },
+    { id: 'agent-builder', name: 'Agent Builder', purpose: 'Interviews you, then drafts, tests and publishes a new agent.', admitted: staffCanStart(agents, 'agent-builder') },
+    { id: 'skill-builder', name: 'Skill Builder', purpose: 'Turns a described task into a skill an agent can adopt.', admitted: staffCanStart(agents, 'skill-builder') },
   ];
 }
 
