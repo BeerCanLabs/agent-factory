@@ -119,7 +119,7 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     assert.match(html, /Set up a channel/);
     assert.doesNotMatch(html, /separate story/);
   });
-  it('GAP-403: channel steps are marked optional, and the Channels screen is still offered', () => {
+  it('GAP-406: channel steps are marked optional, and the Channels screen is still offered', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} builderLinks={{ onOpenChannels: () => {} }} done={{ models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true }} />);
     assert.match(html, /data-step="channels"/);
     assert.match(html, /data-step="link-ids"/);

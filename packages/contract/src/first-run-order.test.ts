@@ -10,7 +10,7 @@ it('ORDER: the one list is models, Manager model, Agent Builder, channels, link 
 it('every title is usable as a soul or guide heading (no colon or full stop)', () => {
   for (const s of FIRST_RUN_ORDER) assert.match(s.title, /^[^:.]+$/);
 });
-it('GAP-403: channel steps are optional, and opening setup can finish without them', () => {
+it('GAP-406: channel steps are optional, and opening setup can finish without them', () => {
   assert.equal(firstRunOptional('channels'), true);
   assert.equal(firstRunOptional('link-ids'), true);
   assert.deepEqual([...FIRST_RUN_REQUIRED_IDS], ['models', 'manager-model', 'agent-builder', 'hand-off']);

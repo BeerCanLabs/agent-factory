@@ -138,7 +138,7 @@ describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
     assert.equal(steps(s).steps['hand-off'], true);
   });
 
-  it('GAP-403: after the Agent Builder, next skips optional channel steps and opening setup can finish without them', () => {
+  it('GAP-406: after the Agent Builder, next skips optional channel steps and opening setup can finish without them', () => {
     const s = makeState();
     s.defaultModel = MODEL;
     recordModelProbe(s.policies, MODEL, { ok: true, code: 200 });

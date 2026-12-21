@@ -33,7 +33,7 @@ export function firstRunSteps(state: FactoryState, assistantId: string, modelRea
     'link-ids': hasLinkedPerson(state),
     'hand-off': [...state.agents.values()].some((a) => a.id !== assistantId && a.id !== AGENT_BUILDER_ID && !a.isBuiltin && a.category !== 'builtin' && !String(a.state).startsWith('RETIRED')),
   };
-  // GAP-403: optional channel steps stay in `steps` so they can still be done, but they never become `next`.
+  // GAP-406: optional channel steps stay in `steps` so they can still be done, but they never become `next`.
   const next = firstRunNext(steps);
   return { steps, next, nextLabel: next ? FIRST_RUN_STEP_LABELS[next] : null };
 }
