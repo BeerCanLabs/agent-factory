@@ -812,19 +812,10 @@ export async function finishRun(
         const w = queue.waiters.shift();
         w?.({ id: 'done', timestamp: new Date().toISOString(), payload: null });
       }
-      const hasQueuedConversational = Boolean(
-        agent &&
-        !agent.ephemeral &&
-        agent.state !== 'PAUSED' &&
-        agent.state !== 'ISOLATED' &&
-        (agent.warmDownSeconds ?? 0) > 0 &&
-        state.runs
-          .list({ agentId: done.agentId, active: true })
-          .some((r) => r.state === 'QUEUED' && r.trigger !== 'schedule' && r.trigger !== 'cron' && r.trigger !== 'smoke'),
-      );
-      if (!hasQueuedConversational) {
-        queue.messages.length = 0;
-      }
+      // Unread mailbox turns stay until a later run reads them or finishRun hands them to a new run.
+      // Emptying here dropped a conversation request, saved-conversation open, or tool result that
+      // was accepted onto a live run that then finished without polling (GAP-410). A queued warm
+      // conversational run still keeps the mailbox for its own follow-ups (#345).
     }
 
     const hasOtherRunning = state.runs.list({ agentId: done.agentId, active: true }).some((r) => r.runId !== runId && r.state !== 'QUEUED');
@@ -906,7 +897,51 @@ export async function finishRun(
       console.error(`[property-manager] failed to start queued run ${next.runId}: ${err instanceof Error ? err.message : String(err)}`);
     });
   }
+  // GAP-410: a turn accepted onto the run that just ended must be processed by a new run when nobody is left to read the mailbox.
+  await recoverUnreadMailbox(state, done.agentId);
   return done;
+}
+
+function leftoverCaller(payload: unknown): AuthenticatedCaller | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const caller = (payload as { caller?: unknown }).caller;
+  if (!caller || typeof caller !== 'object' || Array.isArray(caller)) return undefined;
+  const actor = (caller as { actor?: unknown }).actor;
+  if (typeof actor !== 'string' || !actor) return undefined;
+  return caller as AuthenticatedCaller;
+}
+
+function leftoverFactoryKind(payload: unknown): 'conversation-request' | 'approval' | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const kind = (payload as { factoryKind?: unknown }).factoryKind;
+  return kind === 'conversation-request' || kind === 'approval' ? kind : undefined;
+}
+
+/** Starts a new conversation run for mailbox turns left behind when a run ends without reading them. */
+async function recoverUnreadMailbox(state: PropertyManagerState, agentId: string): Promise<void> {
+  const agent = state.agents.get(agentId);
+  if (!agent || agent.ephemeral || agent.state === 'PAUSED' || agent.state === 'ISOLATED') return;
+  if (activeRun(state, agentId)) return;
+  const queue = state.mailboxes?.get(agentId);
+  if (!queue || queue.messages.length === 0) return;
+  const next = queue.messages[0];
+  const payload = next?.payload;
+  if (payload == null) {
+    queue.messages.shift();
+    await recoverUnreadMailbox(state, agentId);
+    return;
+  }
+  const caller = leftoverCaller(payload);
+  const factoryKind = leftoverFactoryKind(payload);
+  const out = await createRun(state, agentId, {
+    actor: caller?.actor ?? SYSTEM.runtime,
+    trigger: 'conversation',
+    input: payload,
+    factoryTurn: true,
+    ...(factoryKind ? { factoryKind } : {}),
+    ...(caller ? { caller } : {}),
+  });
+  if (out.status < 300) queue.messages.shift();
 }
 
 async function fireCallback(state: PropertyManagerState, run: Run) {
