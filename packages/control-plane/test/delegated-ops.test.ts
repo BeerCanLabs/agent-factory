@@ -19,7 +19,7 @@ import { createFactoryServer, type FactoryState } from '../src/app.js';
 import { delegatedOpsOf } from '../src/agent-creation.js';
 import { riskyOpsFor, summarize } from '../src/delegated-actions.js';
 import { DEFAULT_SOUL } from '../src/factory-manager-admit.js';
-import { SETUP_ACTION_OPS } from '../src/setup-action.js';
+import { FINLEY_SETUP_OPS, SETUP_ACTION_OPS } from '../src/setup-action.js';
 import { CONTROL_PLANE_ROUTES } from '../src/route-registry.js';
 import { createTreasury } from '../src/spend.js';
 import { loadSkills } from '../src/skills.js';
@@ -281,6 +281,9 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     for (const op of [...RISKY_FIRST_RUN, ...ORDINARY_FIRST_RUN_OPS]) assert.ok(ids.has(op), `${op} is a route`);
     for (const op of [...RISKY_FIRST_RUN, ...ORDINARY_FIRST_RUN_OPS]) assert.ok(SETUP_ACTION_OPS.includes(op), `${op} is offered on the setup-action route`);
     assert.ok(SETUP_ACTION_OPS.includes('get_first_run_steps'), 'get_first_run_steps is offered on the setup-action route');
+    for (const op of ['get_spend_budgets', 'list_grants', 'list_principals', 'list_agents', 'get_agent_policy', 'get_agent_roles', 'get_agent_role_assignments']) {
+      assert.ok(FINLEY_SETUP_OPS.includes(op), `${op} is offered to Chuck`);
+    }
     assert.ok(RISKY_FIRST_RUN.every((op) => DEFAULT_RISKY_OPS.includes(op)));
   });
 

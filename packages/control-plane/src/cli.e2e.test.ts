@@ -185,6 +185,57 @@ describe('§6.17 the factory CLI against the control plane', () => {
     await assert.rejects(viewer.converse('factory-manager', { content: 'hello' }), (e: Error) => e instanceof ConversationRefused && e.status === 403 && /needs operator/.test(e.message));
   });
 
+  it('GAP-415: after a hand-off, the CLI wait on the Factory Manager shows the holder reply', async () => {
+    state.agents.set('finley', {
+      id: 'finley', name: 'Chuck Finley', role: 'House staff', state: 'SLEEPING', provider: 'local', artifact: '',
+      requires: [], ungated: [], gated: [], triggers: [], memoryPrefix: 'finley', dir: '/tmp/finley',
+    } as never);
+    state.policies.set('factory-manager', { routes: ['models'], handoffAgents: ['finley'] });
+    const seen = new Set<string>();
+    const holder = setInterval(async () => {
+      const run = state.runs.list({ agentId: 'finley', active: true })[0];
+      if (!run) return;
+      const turns = [run.input, ...(state.mailboxes?.get('finley')?.messages.map((m) => m.payload) ?? [])] as Array<Record<string, any>>;
+      for (const t of turns) {
+        if (!t || typeof t.turnId !== 'string' || seen.has(t.turnId)) continue;
+        seen.add(t.turnId);
+        const token = await state.runTokens.mint({ runId: run.runId, agentId: 'finley' });
+        await fetch(`${base}/api/v1/runs/${run.runId}/reply`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+          body: JSON.stringify({ turnId: t.turnId, content: 'Chuck read the budgets.' }),
+        });
+      }
+    }, 10);
+    try {
+      script = () => ({ type: 'message', text: 'handing you to Chuck' });
+      const client = clientFor(ADMIN_EMAIL);
+      await talk(client, 'factory-manager', { content: 'please hand me to Chuck' }, { busy: () => {} }, { intervalMs: 10, timeoutMs: 8000 });
+      const managerRun = state.runs.list({ agentId: 'factory-manager', active: true })[0];
+      assert.ok(managerRun, 'the Factory Manager has a live run to hand off from');
+      const managerToken = await state.runTokens.mint({ runId: managerRun.runId, agentId: 'factory-manager' });
+      const handed = await fetch(`${base}/api/v1/runs/${managerRun.runId}/handoff`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${managerToken}` },
+        body: JSON.stringify({ to: 'finley', summary: 'show current budgets, budget approvers, and roles' }),
+      });
+      assert.equal(handed.status, 200, await handed.text());
+      const reply = await talk(client, 'factory-manager', { content: 'Please show me the current budgets, budget approvers and roles.' }, { busy: () => {} }, { intervalMs: 10, timeoutMs: 8000 });
+      assert.equal(reply.content, 'Chuck read the budgets.');
+      const finleyRun = state.runs.list({ agentId: 'finley', active: true })[0];
+      assert.ok(finleyRun, 'Chuck has a live run to hand back from');
+      const finleyToken = await state.runTokens.mint({ runId: finleyRun.runId, agentId: 'finley' });
+      const back = await fetch(`${base}/api/v1/runs/${finleyRun.runId}/handback`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${finleyToken}` },
+        body: '{}',
+      });
+      assert.equal(back.status, 200, await back.text());
+    } finally {
+      clearInterval(holder);
+    }
+  });
+
   it('CL5 a person connects to an agent and the agent answers through the same reply path', async () => {
     script = () => ({ type: 'connect', agent: 'factory-manager', text: 'Connecting you.' });
     const roles = (await clientFor(ADMIN_EMAIL).whoami()).roles;

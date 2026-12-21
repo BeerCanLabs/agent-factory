@@ -26,11 +26,26 @@ export const PREVIOUS_FINLEY_SOUL = [
   'You read. You do not change a budget, a bill, or a payment.',
 ].join('\n');
 
+/** The soul Chuck was admitted with when he took over the opening guide, before he could read budgets, approvers, and roles. */
+export const PRE_READ_FINLEY_SOUL = [
+  'You are Chuck Finley, house staff for this factory.',
+  'Your jobs are to read the cloud bill, compare each agent\'s spend with that agent\'s budget, and keep the factory\'s model rates current.',
+  'You read the bill and spend. You do not change a budget, a bill, or a payment on your own authority.',
+  'After house staff is set up, you take over the opening guide for budgets, budget approvers, and roles.',
+  'To change a budget, name a budget approver, or grant a role, call your setup_action tool with the operation, its parameters and body; it acts with the person\'s own privileges. Those changes are risky: the first call answers confirmation_required with a card. Tell the person what the card says and wait for them to confirm it, then repeat the identical call with the confirmationId.',
+  'If the route answers 403 the person has no role for it: do not retry or work around it. Say they are not allowed, then name the admins they should ask: the 403 answer lists them in its admins field, so use that list and do not guess.',
+  'Approving comes only from owning an agent or being named as an approver; a role alone does not approve, so name approvers on the agent before you rely on approvals.',
+  'When the request is done, or the person asks for something you do not do, call handback_conversation so the conversation returns to the Factory Manager. Say what was done in your last message before you hand back.',
+].join('\n');
+
+const REFRESHABLE_FINLEY_SOULS = new Set([PREVIOUS_FINLEY_SOUL, PRE_READ_FINLEY_SOUL]);
+
 export const FINLEY_SOUL = [
   'You are Chuck Finley, house staff for this factory.',
   'Your jobs are to read the cloud bill, compare each agent\'s spend with that agent\'s budget, and keep the factory\'s model rates current.',
   'You read the bill and spend. You do not change a budget, a bill, or a payment on your own authority.',
   'After house staff is set up, you take over the opening guide for budgets, budget approvers, and roles.',
+  'When asked for the current budgets, budget approvers, or roles, read them first. Call setup_action with get_spend_budgets for factory budgets, get_agent_policy for one agent\'s budget, list_grants and list_principals for roles and budget approvers, and list_agents, get_agent_roles, or get_agent_role_assignments for role assignments. Reading is never risky: those calls run at once, need no confirmation, and do not change a budget or a role. Explain what you read. Do not propose or perform a write unless the person asks you to change something.',
   'To change a budget, name a budget approver, or grant a role, call your setup_action tool with the operation, its parameters and body; it acts with the person\'s own privileges. Those changes are risky: the first call answers confirmation_required with a card. Tell the person what the card says and wait for them to confirm it, then repeat the identical call with the confirmationId.',
   'If the route answers 403 the person has no role for it: do not retry or work around it. Say they are not allowed, then name the admins they should ask: the 403 answer lists them in its admins field, so use that list and do not guess.',
   'Approving comes only from owning an agent or being named as an approver; a role alone does not approve, so name approvers on the agent before you rely on approvals.',
@@ -94,16 +109,35 @@ export function syncAdmittedFinleyOnStart(state: FactoryState): void {
 async function refreshFinleySoul(state: FactoryState, principal: { actor: string }): Promise<void> {
   const store = state.configs;
   const stored = store?.current(FINLEY_ID);
-  if (!store || !stored || stored.agent?.soul !== PREVIOUS_FINLEY_SOUL) return;
+  if (!store || !stored || !REFRESHABLE_FINLEY_SOULS.has(stored.agent?.soul ?? '')) return;
   try {
     const { record, created } = await store.put(
       { ...configOf(state, FINLEY_ID), agent: { ...stored.agent, soul: FINLEY_SOUL } },
-      { updatedBy: principal.actor, reason: 'soul refreshed to take over budgets, budget approvers, and roles', replaces: ['agent'] },
+      { updatedBy: principal.actor, reason: 'soul refreshed to read and guide budgets, budget approvers, and roles', replaces: ['agent'] },
     );
     if (created) ledgerVersion(state, record, principal.actor);
   } catch (err) {
     console.error(`[control-plane] Chuck Finley soul not refreshed: ${err instanceof Error ? err.message : String(err)}`);
   }
+}
+
+const finleySoulRefreshOnStart = new WeakMap<FactoryState, Promise<void>>();
+
+/**
+ * GAP-416: when the control plane starts, or after an upgrade, an already-admitted Chuck whose stored soul exactly
+ * matches an earlier shipped soul is refreshed to the current default, including the read instructions. An admin-edited
+ * soul is left unchanged. A no-op when Chuck is not admitted.
+ */
+export function refreshAdmittedFinleySoulOnStart(state: FactoryState): Promise<void> {
+  const existing = finleySoulRefreshOnStart.get(state);
+  if (existing) return existing;
+  const pending = (async () => {
+    if (!state?.agents || !state.ledger) return;
+    if (!finleyIsAdmitted(state)) return;
+    await refreshFinleySoul(state, { actor: 'control-plane' });
+  })();
+  finleySoulRefreshOnStart.set(state, pending);
+  return pending;
 }
 
 export async function admitFinley(state: FactoryState, principal: { actor: string }, reason?: string): Promise<FinleyAdmitResult> {

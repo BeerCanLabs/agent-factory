@@ -39,10 +39,18 @@ export const SETUP_ACTION_OPS: readonly string[] = [
 ];
 
 /**
- * GAP-409: after house staff is set up, Chuck guides budgets, budget approvers, and roles.
- * He reuses the Manager's existing setup actions for those jobs. Models, sign-in, and house-staff admission stay with the Manager.
+ * GAP-409 / GAP-416: after house staff is set up, Chuck guides budgets, budget approvers, and roles.
+ * He reads the current values first. Reads are never risky. Writes reuse the Manager's existing setup actions.
+ * Models, sign-in, and house-staff admission stay with the Manager.
  */
 export const FINLEY_SETUP_OPS: readonly string[] = [
+  'get_spend_budgets',
+  'list_grants',
+  'list_principals',
+  'list_agents',
+  'get_agent_policy',
+  'get_agent_roles',
+  'get_agent_role_assignments',
   'set_spend_budgets',
   'allocate_agent_budget',
   'allocate_submission_budget',

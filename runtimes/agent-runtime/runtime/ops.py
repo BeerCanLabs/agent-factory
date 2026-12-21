@@ -106,7 +106,7 @@ OPS: list[tuple[str, str, str, str, dict]] = [
         "setup_action",
         "factory.setup",
         "setup_action",
-        "Run one first-run action as the person you are talking to, with their own privileges. `op` is the route operation (for example admit_catalog_model, set_default_model, set_spend_budgets, assign_agent_role, create_grant, set_idp_config); `params` holds path values, `body` the request body. Risky actions return confirmation_required with a card: tell the person what it says, wait for them to confirm, then repeat the identical call plus confirmationId. A 403 means the person has no role: name the admins to ask, do not retry. Never claim a change happened unless a call returned ok.",
+        "Run one first-run action as the person you are talking to, with their own privileges. `op` is the route operation (for example get_spend_budgets, list_grants, get_agent_role_assignments, admit_catalog_model, set_default_model, set_spend_budgets, assign_agent_role, create_grant, set_idp_config); `params` holds path values, `body` the request body. Reads run at once and need no confirmation. Risky actions return confirmation_required with a card: tell the person what it says, wait for them to confirm, then repeat the identical call plus confirmationId. A 403 means the person has no role: name the admins to ask, do not retry. Never claim a change happened unless a call returned ok.",
         {
             "type": "object",
             "properties": {

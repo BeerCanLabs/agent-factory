@@ -401,5 +401,9 @@ describe('GAP-400: a Factory Manager run can read first-run steps and use its de
     const models = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'admit_catalog_model', body: { name: 'no-such-model' } });
     assert.equal(models.status, 400, models.text);
     assert.equal(models.body.error, 'unknown_op');
+
+    const budgets = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'get_spend_budgets' });
+    assert.notEqual(budgets.body?.error, 'unknown_op', budgets.text);
+    assert.notEqual(budgets.status, 202, budgets.text);
   });
 });

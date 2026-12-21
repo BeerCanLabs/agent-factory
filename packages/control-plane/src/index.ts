@@ -26,7 +26,7 @@ import { HelperWakeLog } from './helper-wakes.js';
 import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
-import { syncAdmittedFinleyOnStart } from './finley-admit.js';
+import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
 import { refreshAdmittedManagerSoulOnStart } from './factory-manager-admit.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
@@ -643,6 +643,8 @@ setInterval(() => void checkFactoryBudgets(state).catch((e) => console.error(`[a
 
 // GAP-412: after policies, registry, and ledger are loaded, repair an already-admitted Chuck before serving.
 syncAdmittedFinleyOnStart(state);
+// GAP-416: refresh an unedited shipped Chuck soul before serving, so he can read budgets, approvers, and roles.
+await refreshAdmittedFinleySoulOnStart(state);
 // GAP-413: refresh an unedited shipped Manager soul before serving, so an upgrade hands Chuck the opening budget guide.
 await refreshAdmittedManagerSoulOnStart(state);
 

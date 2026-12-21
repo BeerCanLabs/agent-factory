@@ -2,7 +2,7 @@ import { evaluateReadiness } from './readiness.js';
 import { lookupDocs } from './docs-lookup.js';
 import { readModelProbe, recordModelProbe } from './model-probe-state.js';
 import { admitAgentBuilder, admitSkillBuilder, admitFactoryManager, FACTORY_MANAGER_ID, modelRouteCause, refreshAdmittedManagerSoulOnStart, syncManagerHandoffs } from './factory-manager-admit.js';
-import { admitFinley, syncAdmittedFinleyOnStart } from './finley-admit.js';
+import { admitFinley, refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
 import { firstRunSteps } from './first-run-steps.js';
 import http from 'node:http';
 import { hostAllowlist } from './host-allowlist.js';
@@ -211,9 +211,9 @@ import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel
 export const FACTORY_GITHUB_WEBHOOK_SECRET = 'FACTORY_GITHUB_WEBHOOK_SECRET';
 
 /** AM2: a console turn the agent may answer through `POST /runs/:id/reply`. */
-export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number };
+export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number; /** GAP-415: the agent the person sent the turn to, when a hand-off routed it to the holder. */ frontDoorAgentId?: string };
 /** AM2: a reply to a console turn, readable only by the person who asked. */
-export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string };
+export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string; frontDoorAgentId?: string };
 
 /** AM2: how long a console turn can be answered, and how many replies the factory keeps for the console to collect. */
 const CONSOLE_TURN_TTL_MS = 60 * 60 * 1000;
@@ -2513,11 +2513,11 @@ async function handOff(
 }
 
 /** AM2: a console turn the agent may answer, kept for an hour; the oldest are dropped past the cap. */
-function rememberConsoleTurn(state: FactoryState, turnId: string, agentId: string, actor: string, extra?: { via?: string; conversationId?: string }): void {
+function rememberConsoleTurn(state: FactoryState, turnId: string, agentId: string, actor: string, extra?: { via?: string; conversationId?: string; frontDoorAgentId?: string }): void {
   if (!state.consoleTurns) state.consoleTurns = new Map();
   const now = Date.now();
   for (const [id, t] of state.consoleTurns) if (now - t.at > CONSOLE_TURN_TTL_MS || state.consoleTurns.size >= CONSOLE_TURNS_KEPT) state.consoleTurns.delete(id);
-  state.consoleTurns.set(turnId, { agentId, actor, at: now, ...(extra?.via ? { via: extra.via } : {}), ...(extra?.conversationId ? { conversationId: extra.conversationId } : {}) });
+  state.consoleTurns.set(turnId, { agentId, actor, at: now, ...(extra?.via ? { via: extra.via } : {}), ...(extra?.conversationId ? { conversationId: extra.conversationId } : {}), ...(extra?.frontDoorAgentId ? { frontDoorAgentId: extra.frontDoorAgentId } : {}) });
 }
 
 const GROUPED_CONVERSATIONS_KEPT = 20000;
@@ -3956,6 +3956,8 @@ export function createFactoryServer(state: FactoryState): http.Server {
   installOutboundProxy();
   // GAP-412: an already-admitted Chuck is missing from stored handoff and setup grants after an upgrade.
   syncAdmittedFinleyOnStart(state);
+  // GAP-416: an already-admitted Chuck can still hold a shipped soul that never tells him to read budgets, approvers, and roles.
+  void refreshAdmittedFinleySoulOnStart(state).catch((err) => console.error(`[control-plane] Chuck Finley soul not refreshed: ${err instanceof Error ? err.message : String(err)}`));
   // GAP-413: an already-admitted Manager can still hold an older shipped soul after an upgrade.
   void refreshAdmittedManagerSoulOnStart(state).catch((err) => console.error(`[control-plane] Manager soul not refreshed: ${err instanceof Error ? err.message : String(err)}`));
   wireGrantStoreKindLookup(state);
@@ -4906,7 +4908,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       turn.answeredAt = Date.now();
       // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
-      const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}) };
+      const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}), ...(turn.frontDoorAgentId ? { frontDoorAgentId: turn.frontDoorAgentId } : {}) };
       if (!state.consoleReplies) state.consoleReplies = [];
       state.consoleReplies.push(reply);
       const theirs = state.consoleReplies.filter((r) => r.actor === reply.actor);
@@ -5578,7 +5580,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const routed = caller ? routeToHolder(state, agent.id, caller.actor, caller.channel ?? 'console', payload) : { agentId: agent.id, payload };
     const target = routed.agentId === agent.id ? agent : (state.agents.get(routed.agentId) ?? agent);
     // The answerable turn belongs to whoever receives it: a routed turn is answered by the holder, not the front door.
-    if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, target.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId });
+    if (replyTo?.channel === 'console' && caller) rememberConsoleTurn(state, turnId, target.id, caller.actor, { via: delivered?.via ?? caller.via, conversationId, ...(target.id !== agent.id ? { frontDoorAgentId: agent.id } : {}) });
     const causeBeforeSend = consoleSendCause(state, target.id);
     const handed = await handOff(state, target, principal.actor, routed.payload, { requestedBy, caller });
 
@@ -5697,7 +5699,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const after = Number(url.searchParams.get('after') ?? 0) || 0;
     const conversationId = url.searchParams.get('conversationId') ?? undefined;
     const replies = (state.consoleReplies ?? [])
-      .filter((r) => r.agentId === repliesMatch[1] && r.seq > after)
+      .filter((r) => (r.agentId === repliesMatch[1] || r.frontDoorAgentId === repliesMatch[1]) && r.seq > after)
       .filter((r) => {
         if (conversationId) return r.conversationId === conversationId && (r.via === principal.actor || aliases.has(r.actor));
         return aliases.has(r.actor) || r.via === principal.actor;
