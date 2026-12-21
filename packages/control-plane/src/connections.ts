@@ -122,8 +122,35 @@ function parseScopes(raw: string | null): string[] {
   return raw ? [...new Set(raw.split(/[\s,]+/).filter(Boolean))] : [];
 }
 
-function declaredScopes(state: FactoryState, agentId: string, provider: string): string[] {
-  return state.agents.get(agentId)?.connections?.find((c) => c.provider === provider)?.scopes ?? [];
+/**
+ * Connections an agent needs (K1, K5, SK2): cartridge or repository declarations, plus connections required by
+ * skills the agent has adopted. A skill requirement is a request shown for consent, never a route grant (SK3, E7).
+ */
+export async function effectiveConnections(state: FactoryState, agentId: string): Promise<Array<{ provider: string; scopes: string[] }>> {
+  const byProvider = new Map<string, string[]>();
+  const add = (provider: string, scopes: readonly string[] | undefined) => {
+    const current = byProvider.get(provider) ?? [];
+    for (const scope of scopes ?? []) {
+      if (scope && !current.includes(scope)) current.push(scope);
+    }
+    byProvider.set(provider, current);
+  };
+  for (const c of state.agents.get(agentId)?.connections ?? []) add(c.provider, c.scopes);
+  const adopted = state.configs?.current(agentId)?.skills ?? [];
+  if (adopted.length) {
+    // Loaded at call time so connections.ts does not import the skill registry during startup.
+    const { skillRegistry } = await import('./skills.js');
+    const registry = skillRegistry(state);
+    for (const skill of adopted) {
+      const rec = registry.get(skill.id, skill.version);
+      for (const c of rec?.manifest?.requires?.connections ?? []) add(c.provider, c.scopes);
+    }
+  }
+  return [...byProvider.entries()].map(([provider, scopes]) => ({ provider, scopes }));
+}
+
+async function declaredScopes(state: FactoryState, agentId: string, provider: string): Promise<string[]> {
+  return (await effectiveConnections(state, agentId)).find((c) => c.provider === provider)?.scopes ?? [];
 }
 
 // ---- routes ------------------------------------------------------------------------------------
@@ -159,7 +186,7 @@ export async function handleConnections(state: FactoryState, req: http.IncomingM
     const base = publicBase(state);
     const key = stateKey(state);
     if (!base || !key) return json(res, 503, { error: 'connections_unconfigured', message: 'FACTORY_PUBLIC_BASE_URL and a factory signing key are required' }), true;
-    const scopes = url.searchParams.has('scopes') ? parseScopes(url.searchParams.get('scopes')) : declaredScopes(state, agentId, provider);
+    const scopes = url.searchParams.has('scopes') ? parseScopes(url.searchParams.get('scopes')) : await declaredScopes(state, agentId, provider);
     if (!scopes.length) return json(res, 400, { error: 'scopes_required', message: `no scopes given and ${agentId} declares none for ${provider}` }), true;
     const client = await getConnections(state).oauthClient(def.clientSecret);
     if (!client) return json(res, 503, { error: 'oauth_client_unconfigured', secret: def.clientSecret }), true;
@@ -194,16 +221,17 @@ export async function handleConnections(state: FactoryState, req: http.IncomingM
     const agentId = decodeURIComponent(list[1]);
     const agent = state.agents.get(agentId);
     if (!agent) return json(res, 404, { error: 'not_found' }), true;
+    const declared = await effectiveConnections(state, agentId);
     const providers = [
       ...new Set([
         ...(state.systems?.getConnectionProviders().map((p) => p.provider) ?? []),
-        ...(agent.connections?.map((c) => c.provider) ?? []),
+        ...declared.map((c) => c.provider),
       ]),
     ];
     const connections = await getConnections(state).listGrants(agentId, providers);
     json(res, 200, {
       agentId,
-      declared: agent.connections ?? [],
+      declared,
       connections: connections.map((c) => {
         const url = connectUrl(state, agentId, c.provider);
         return {

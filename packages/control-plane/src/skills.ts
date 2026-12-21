@@ -1332,6 +1332,14 @@ async function writeSkills(
     const sorted = [...skills].sort((a, b) => a.id.localeCompare(b.id));
     const { record, created } = await store.put({ ...configOf(state, agentId), skills: sorted }, { updatedBy: meta.actor, reason: meta.reason, replaces: ['skills'], ...(meta.provenance?.length ? { skillAdoptions: meta.provenance } : {}) });
     if (created) ledgerVersion(state, record, meta.actor);
+    // Adopted skills can add or drop required connections; the credentials list must not stay cached (K5).
+    // Imported at call time so skill writes do not load the credentials module during startup.
+    try {
+      const { invalidateCredentials } = await import('./credentials.js');
+      invalidateCredentials(state);
+    } catch (err) {
+      console.error(`[control-plane] credential cache not cleared after skills change for ${agentId}: ${err instanceof Error ? err.message : String(err)}`);
+    }
     return { ok: true, created, version: record.version, hash: record.hash };
   } catch (err) {
     console.error(`[control-plane] skills for ${agentId} not stored: ${err instanceof Error ? err.message : String(err)}`);
