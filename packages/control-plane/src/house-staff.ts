@@ -82,7 +82,7 @@ export const HOUSE_STAFF_RUN_OPERATIONS: Readonly<Record<string, readonly string
   'agent-builder': Object.freeze([...OWN_RUN_OPS, 'run_agent_builder', 'run_handback_conversation']),
   'skill-builder': Object.freeze([...OWN_RUN_OPS, 'run_skill_builder', 'run_handback_conversation']),
   'personal-trainer': Object.freeze([...OWN_RUN_OPS, ...DM_OPS]),
-  // GAP-409: Chuck guides budgets, budget approvers, and roles with the same setup-action route, then hands back.
+  // GAP-409 / GAP-414: Chuck reads and guides budgets, budget approvers, and roles with the same setup-action route, then hands back.
   finley: Object.freeze([...OWN_RUN_OPS, 'run_setup_action', 'run_handback_conversation']),
 });
 

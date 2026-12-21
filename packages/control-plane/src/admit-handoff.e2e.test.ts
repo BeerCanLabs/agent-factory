@@ -163,6 +163,7 @@ describe('E7-S9 (#1220): the Manager hands off to the builders and takes the con
     assert.ok(DEFAULT_SOUL.includes(CHUCK_HANDOFF_SOUL_ADDITION));
     assert.match(FINLEY_SOUL, /take over the opening guide for budgets, budget approvers, and roles/);
     assert.match(FINLEY_SOUL, /setup_action/);
+    assert.match(FINLEY_SOUL, /get_spend_budgets/);
     assert.match(FINLEY_SOUL, /handback_conversation/);
     assert.equal((await call('/api/v1/finley/admit')).status, 200);
     assert.ok(handoffs().includes('finley'), 'Chuck is on the Manager hand-off list');

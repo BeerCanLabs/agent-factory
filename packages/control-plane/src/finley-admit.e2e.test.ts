@@ -83,6 +83,8 @@ describe('GAP-409: admit Chuck Finley for the opening budget, approver, and role
     assert.equal(soul, FINLEY_SOUL);
     assert.match(soul, /budgets, budget approvers, and roles/);
     assert.match(soul, /setup_action/);
+    assert.match(soul, /get_spend_budgets/);
+    assert.match(soul, /Reading is never risky/);
     assert.doesNotMatch(soul, /Personal Trainer/);
   });
 

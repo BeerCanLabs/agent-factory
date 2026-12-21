@@ -135,6 +135,11 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     assert.equal(rep.status < 300, true, JSON.stringify(rep.body));
     const front = await call(port, `/api/v1/runs/${runs.manager.runId}/reply`, 'POST', runs.manager.token, { turnId: turn.body.turnId, content: 'x' });
     assert.equal(front.status, 404);
+    const managerFeed = await call(port, '/api/v1/agents/manager/replies?after=0', 'GET', ADMIN);
+    assert.equal(managerFeed.status, 200, JSON.stringify(managerFeed.body));
+    assert.ok(managerFeed.body.replies.some((r: { turnId: string; content: string }) => r.turnId === turn.body.turnId && r.content === 'done'), JSON.stringify(managerFeed.body));
+    const holderFeed = await call(port, '/api/v1/agents/builder/replies?after=0', 'GET', ADMIN);
+    assert.ok(holderFeed.body.replies.some((r: { turnId: string; content: string }) => r.turnId === turn.body.turnId && r.content === 'done'), JSON.stringify(holderFeed.body));
   });
 
   it('a hold is dropped when the holder leaves the allow-list', async () => {
