@@ -280,6 +280,7 @@ describe('delegated operations (#962)', { concurrency: false }, () => {
     const ids = new Set((CONTROL_PLANE_ROUTES as readonly { operationId?: string }[]).map((r) => r.operationId));
     for (const op of [...RISKY_FIRST_RUN, ...ORDINARY_FIRST_RUN_OPS]) assert.ok(ids.has(op), `${op} is a route`);
     for (const op of [...RISKY_FIRST_RUN, ...ORDINARY_FIRST_RUN_OPS]) assert.ok(SETUP_ACTION_OPS.includes(op), `${op} is offered on the setup-action route`);
+    assert.ok(SETUP_ACTION_OPS.includes('get_first_run_steps'), 'get_first_run_steps is offered on the setup-action route');
     assert.ok(RISKY_FIRST_RUN.every((op) => DEFAULT_RISKY_OPS.includes(op)));
   });
 

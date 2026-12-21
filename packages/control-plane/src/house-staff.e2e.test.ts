@@ -296,3 +296,85 @@ describe('GAP-395: a house-staff Factory Manager with kind personal and no budge
     assert.deepEqual(ordinary.body, { error: 'budget_exceeded', window: 'perDay' });
   });
 });
+
+describe('GAP-400: a Factory Manager run can read first-run steps and use its delegated setup actions', { concurrency: false }, () => {
+  let cp: http.Server;
+  let port = 0;
+  let state: FactoryState;
+  const runTokens = new RunTokens(KEY);
+  const MANAGER = ['factory', 'manager'].join('-');
+
+  before(async () => {
+    state = {
+      agents: new Map<string, AgentRecord>(),
+      ledger: new MemoryLedger(),
+      auth: bearerAuth([
+        { name: 'admin', token: ADMIN, roles: ['admin'] },
+        { name: 'gatekeeper-egress', token: GATEKEEPER_EGRESS, roles: ['gatekeeper-egress'] },
+      ]),
+      version: '0.1.0-test',
+      providers: [],
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      runTokens,
+      callbacks: { allowedProtocols: ['http:', 'https:'], allowedHostnames: ['127.0.0.1'], allowPrivateIps: true },
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      approvals: new ApprovalStore(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      secretValues: new Set<string>(),
+    } as unknown as FactoryState;
+    state.agents.set(MANAGER, { ...agent(MANAGER), name: 'Factory Manager', role: 'House staff', kind: 'personal', category: 'user' });
+    state.agents.set('agent-builder', { ...agent('agent-builder'), name: 'Agent Builder', role: 'House staff' });
+    // House staff carry no budget. The Manager is delegated factory.setup; the builder is not.
+    state.policies.set(MANAGER, { routes: ['models'], delegatedOps: ['factory.setup'] });
+    state.policies.set('agent-builder', { routes: ['models'], delegatedOps: ['agents.build'] });
+    cp = createFactoryServer(state);
+    port = await listen(cp);
+  });
+
+  after(async () => {
+    await new Promise<void>((r) => cp.close(() => r()));
+  });
+
+  const openRun = async (agentId: string) => {
+    const run = state.runs.create({
+      agentId,
+      state: 'WORKING',
+      actor: 'token:admin',
+      caller: { actor: 'token:admin', roles: ['admin'], provider: 'token' },
+      trigger: 'api',
+    } as never);
+    return { runId: run.runId, token: await runTokens.mint({ runId: run.runId, agentId }) };
+  };
+
+  it('the Manager run reads first-run steps and can call a delegated setup action; another house-staff run is still refused', async () => {
+    const adminSteps = await call(port, '/api/v1/first-run/steps', 'GET', ADMIN);
+    assert.equal(adminSteps.status, 200, adminSteps.text);
+    assert.ok(adminSteps.body.steps, adminSteps.text);
+
+    const manager = await openRun(MANAGER);
+    const status = await call(port, `/api/v1/runs/${manager.runId}/setup-action`, 'POST', manager.token, { op: 'get_first_run_steps' });
+    assert.equal(status.status, 200, status.text);
+    assert.deepEqual(status.body.steps, adminSteps.body.steps);
+    assert.equal(status.body.next, adminSteps.body.next);
+    assert.notEqual(status.body.error, 'outside_house_staff_job');
+
+    const setup = await call(port, `/api/v1/runs/${manager.runId}/setup-action`, 'POST', manager.token, { op: 'probe_model', body: { model: 'no-such-model' } });
+    assert.notEqual(setup.body?.error, 'outside_house_staff_job', setup.text);
+    assert.notEqual(setup.status, 403, setup.text);
+
+    const builder = await openRun('agent-builder');
+    const denied = await call(port, `/api/v1/runs/${builder.runId}/setup-action`, 'POST', builder.token, { op: 'get_first_run_steps' });
+    assert.equal(denied.status, 403, denied.text);
+    assert.equal(denied.body.error, 'outside_house_staff_job');
+    assert.equal(denied.body.operation, 'run_setup_action');
+    assert.ok(state.ledger.query().some((e) => e.action === 'AUTHZ_DENIED' && e.agentId === 'agent-builder' && e.reason === 'outside_house_staff_job_run_setup_action'));
+
+    const outside = await call(port, `/api/v1/runs/${manager.runId}/builder`, 'POST', manager.token, { op: 'catalog' });
+    assert.equal(outside.status, 403, outside.text);
+    assert.equal(outside.body.error, 'outside_house_staff_job');
+    assert.equal(outside.body.operation, 'run_agent_builder');
+  });
+});
