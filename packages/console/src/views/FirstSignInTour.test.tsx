@@ -295,14 +295,15 @@ describe('ORDER AC1: the tour shows what is done and what is left', () => {
     assert.equal((html.match(/data-next="/g) ?? []).length, 6);
     assert.equal((html.match(/data-testid="tour-step-done"/g) ?? []).length, 2);
     assert.equal((html.match(/data-testid="tour-step-left"/g) ?? []).length, 4);
-    assert.match(html, /2 of 6 done\. Left: Add the Agent Builder, Set up channels/);
+    assert.match(html, /2 of 4 required done\. Left: Add the Agent Builder, Hand off to the Agent Builder/);
   });
   it('without a done map nothing is claimed', async () => {
     const { SetupTour } = await import('./FirstSignInTour.js');
     assert.doesNotMatch(renderToStaticMarkup(<SetupTour initialIndex={99} />), /tour-step-done|tour-progress/);
     const { tourProgress, SETUP_NEXT_STEPS } = await import('./tour-model.js');
     assert.equal(tourProgress(SETUP_NEXT_STEPS, undefined).doneCount, 0);
-    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 6 steps are done/);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 4 required steps are done/);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true }).text, /All 4 required steps are done/);
   });
 });
 
@@ -314,6 +315,21 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
 
   it('the steps follow the shared first-run order', () => {
     assert.deepEqual(ids, ['add-models', 'manager-model', 'agent-builder', 'channels', 'link-ids', 'hand-off']);
+  });
+
+  it('GAP-408: opening setup can finish without the optional channel steps, and those steps stay listed', () => {
+    assert.equal(FIRST_RUN_STEPS.find((s) => s.id === 'channels')?.optional, true);
+    assert.equal(FIRST_RUN_STEPS.find((s) => s.id === 'link-ids')?.optional, true);
+    const done = new Set(['add-models', 'manager-model', 'agent-builder', 'hand-off']);
+    assert.equal(resumeIndex(done, FIRST_RUN_STEPS), FIRST_RUN_STEPS.length);
+    const list = checklist(done, FIRST_RUN_STEPS);
+    assert.equal(list.count, '4 of 4 required done');
+    assert.deepEqual(list.remaining, []);
+    assert.ok(list.items.some((i) => i.id === 'channels'));
+    const h = page(FIRST_RUN_STEPS.findIndex((s) => s.id === 'channels') + 1, firstRun([...done]));
+    assert.match(h, /Set up channels/);
+    assert.match(h, /web interface/);
+    assert.match(h, /4 of 4 required done/);
   });
 
   it('AC1: a step done outside the tour reads as done and the tour resumes at the first step not done', () => {
@@ -339,11 +355,11 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
   it('AC checklist: 3 steps done show 3 Done, 1 Current, the rest Left, with the count and what remains', () => {
     const done = doneStepIds(green('default_model', 'factory_manager', 'model_route', 'agent_builder', 'channels configured'));
     const list = checklist(done, FIRST_RUN_STEPS);
-    assert.deepEqual(list.items.map((i) => i.mark), ['done', 'done', 'done', 'done', 'current', 'left']);
+    assert.deepEqual(list.items.map((i) => i.mark), ['done', 'done', 'done', 'done', 'left', 'current']);
     const three = checklist(doneStepIds(green('default_model', 'factory_manager', 'model_route', 'agent_builder')), FIRST_RUN_STEPS);
-    assert.equal(three.count, '3 of 6 done');
-    assert.deepEqual(three.items.map((i) => i.mark), ['done', 'done', 'done', 'current', 'left', 'left']);
-    assert.deepEqual(three.remaining, ['Set up channels', 'Link channel ids', 'Hand off to the Agent Builder']);
+    assert.equal(three.count, '3 of 4 required done');
+    assert.deepEqual(three.items.map((i) => i.mark), ['done', 'done', 'done', 'left', 'left', 'current']);
+    assert.deepEqual(three.remaining, ['Hand off to the Agent Builder']);
   });
 
   it('R2-F1: the checklist shows every step as Left while progress is unknown', () => {
@@ -351,7 +367,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.equal((h.match(/data-check="/g) ?? []).length, 6);
     assert.equal((h.match(/data-mark="left"/g) ?? []).length, 6);
     assert.doesNotMatch(h, /data-mark="(done|current)"/);
-    assert.match(page(0, firstRun(null, { failed: true })), /data-testid="tour-checklist-count">0 of 6 done/);
+    assert.match(page(0, firstRun(null, { failed: true })), /data-testid="tour-checklist-count">0 of 4 required done/);
   });
 
   it('R2-F2: a reply that lands after the admin moved to another step is dropped', () => {
@@ -362,7 +378,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
   it('the checklist shows on every step, and each step says where to do it', () => {
     for (const i of [0, 3]) {
       const h = page(i, firstRun(['add-models']));
-      assert.match(h, /data-testid="tour-checklist-count">1 of 6 done/);
+      assert.match(h, /data-testid="tour-checklist-count">1 of 4 required done/);
       assert.equal((h.match(/data-check="/g) ?? []).length, 6);
     }
     assert.match(page(2, firstRun([])), /data-testid="tour-where">Where: the setup guide/);
@@ -457,7 +473,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.deepEqual(onProgress(null, done, 1, steps, true), { celebrate: false, index: 1 });
     assert.deepEqual(onProgress(null, done, 0, steps, false), { celebrate: false, index: 3 });
     // later changes still celebrate and advance from where the admin is
-    assert.deepEqual(onProgress(done, new Set([...done, 'agent-builder']), 3, steps, true), { celebrate: true, index: 4 });
+    assert.deepEqual(onProgress(done, new Set([...done, 'agent-builder']), 3, steps, true), { celebrate: true, index: 6 });
   });
 
   it('R4-F1: the readiness poll reads at once and on each interval, reports failure, and stops when closed', async () => {

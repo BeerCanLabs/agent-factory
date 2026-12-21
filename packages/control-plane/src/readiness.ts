@@ -52,8 +52,8 @@ export function evaluateReadiness(state: FactoryState, now: number = Date.now())
     row('default_model', 'Default model set', Boolean(defaultModelOf(state)), 'no default model is set', 'Admit a model and set it as the default.'),
     modelRouteRow(state, now),
     row('factory_manager', 'Factory Manager admitted', state.agents.has(admittedManagerId()), 'the Factory Manager is not admitted', 'Admit it, with the one-action admit in the console setup guide.'),
-    { ...row('channels_configured', 'Channels configured', configuredChannels(state).length > 0, 'no channel is set up, so nobody can link a channel id', 'Set up at least one channel, such as Slack or Discord (the channel setup surface is a separate story). Until it ships this row is inferred: it reads green once any person has linked an id on a channel.'), informational: true },
-    { ...row('identity_linked', 'Identity linked', hasLinkedPerson(state), 'no person has linked a channel id to their factory id', 'Set up a channel first, then link channel ids on the Identities page (admin) or ask each person to link theirs on the Profile page.'), informational: true },
+    { ...row('channels_configured', 'Channels configured', configuredChannels(state).length > 0, 'no channel is set up, so nobody can link a channel id', 'Optional for opening setup: people can chat in the console web interface. Set up a channel later on the Channels screen if you want Slack, Discord or Buzz. Until a channel registry is in use this row is inferred: it reads green once any person has linked an id on a channel.'), informational: true },
+    { ...row('identity_linked', 'Identity linked', hasLinkedPerson(state), 'no person has linked a channel id to their factory id', 'Optional for opening setup. Set up a channel first, then link channel ids on the Identities page (admin) or ask each person to link theirs on the Profile page.'), informational: true },
     row('ledger_store', 'Ledger store reachable', ledgerReachable(state), 'the ledger store cannot be read', 'Check the ledger store and its credentials.'),
   ];
   const notDelivered: NotDeliveredRow[] = [
