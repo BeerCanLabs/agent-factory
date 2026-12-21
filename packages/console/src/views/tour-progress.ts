@@ -19,7 +19,7 @@ export interface FirstRunStep {
   where: string;
   /** The readiness rows that must all be green. A row the route does not report counts as not done. */
   rows: string[];
-  /** GAP-406: optional steps stay listed and can still be done; they do not block finishing opening setup. */
+  /** GAP-408: optional steps stay listed and can still be done; they do not block finishing opening setup. */
   optional?: boolean;
 }
 

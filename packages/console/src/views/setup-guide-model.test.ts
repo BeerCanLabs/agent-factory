@@ -230,7 +230,7 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     const all = guideSteps(passed, { admitted: true, done: Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])) });
     assert.equal(guideSummary(all).text, 'All 4 required steps are done.');
   });
-  it('GAP-406: opening setup finishes without the optional channel steps', () => {
+  it('GAP-408: opening setup finishes without the optional channel steps', () => {
     const steps = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true } });
     assert.equal(steps.find((s) => s.id === 'channels')?.optional, true);
     assert.equal(steps.find((s) => s.id === 'link-ids')?.optional, true);

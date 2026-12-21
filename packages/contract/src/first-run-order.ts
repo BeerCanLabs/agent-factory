@@ -5,7 +5,7 @@
  *
  * Channels come before linking because a person's channel id can only be linked to their factory id once an admin has
  * set up at least one channel to engage agents through; a new factory has none.
- * GAP-406: those two channel steps are optional. GA treats a web chat as enough, so opening setup can finish without
+ * GAP-408: those two channel steps are optional. GA treats a web chat as enough, so opening setup can finish without
  * them. Channel setup stays available later.
  */
 export interface FirstRunStepDef {

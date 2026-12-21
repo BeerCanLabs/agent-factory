@@ -317,7 +317,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.deepEqual(ids, ['add-models', 'manager-model', 'agent-builder', 'channels', 'link-ids', 'hand-off']);
   });
 
-  it('GAP-406: opening setup can finish without the optional channel steps, and those steps stay listed', () => {
+  it('GAP-408: opening setup can finish without the optional channel steps, and those steps stay listed', () => {
     assert.equal(FIRST_RUN_STEPS.find((s) => s.id === 'channels')?.optional, true);
     assert.equal(FIRST_RUN_STEPS.find((s) => s.id === 'link-ids')?.optional, true);
     const done = new Set(['add-models', 'manager-model', 'agent-builder', 'hand-off']);

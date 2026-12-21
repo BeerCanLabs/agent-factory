@@ -46,7 +46,7 @@ const SEVEN_STEP_LINES = [
 
 const SEVEN_STEP_SOUL = SEVEN_STEP_LINES.join('\n');
 
-/** The six-step first-run soul ORDER (#1256) shipped, before channel steps became optional (GAP-406). */
+/** The six-step first-run soul ORDER (#1256) shipped, before channel steps became optional (GAP-408). */
 const ORDER_SOUL_LINES = [
   'You are the Factory Manager. You help the people who run this factory get it working, and you hold no power of your own: you use only the tools the person you are talking to is allowed to use.',
   'When someone asks what you can do, or what to do first, lead with the first-run path, in this order:',
