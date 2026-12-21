@@ -15,7 +15,7 @@ import {
   Globe,
 } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
-import type { SystemSummary, SystemDefinition, SystemStatus } from '../api/types.js';
+import type { AgentRecord, ConnectorPackageView, SystemSummary, SystemDefinition, SystemStatus } from '../api/types.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { Dialog } from '../components/Dialog.js';
 import type { SystemTemplateView } from '../api/types.js';
@@ -32,6 +32,19 @@ import {
   toAddRequest,
   type AddFromTemplateForm,
 } from './systems-model.js';
+import {
+  CONNECTORS_HEADING,
+  CONNECTORS_INTRO,
+  CONNECTOR_ADD_LABEL,
+  CONNECTOR_ADDED_LABEL,
+  CONNECTOR_AVAILABLE_LABEL,
+  CONNECTOR_GRANT_LABEL,
+  addConnectorBody,
+  connectorAdded,
+  grantRoutesFor,
+  grantableAgents,
+  policyWithGrantedRoutes,
+} from './connectors-model.js';
 
 const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; icon: React.ReactNode }> = {
   approved: {
@@ -139,6 +152,131 @@ export const AddFromTemplateDialog: React.FC<{
   );
 };
 
+export const GrantConnectorDialog: React.FC<{
+  pkg: ConnectorPackageView;
+  routes: string[];
+  agents: AgentRecord[];
+  onGrant: (agentId: string) => Promise<void>;
+  onClose: () => void;
+}> = ({ pkg, routes, agents, onGrant, onClose }) => {
+  const [agentId, setAgentId] = useState(agents[0]?.id ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!agentId || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onGrant(agentId);
+      onClose();
+    } catch (err: any) {
+      setError(err?.message ?? 'Failed to grant connector');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      title={`${CONNECTOR_GRANT_LABEL}: ${pkg.name}`}
+      onClose={onClose}
+      busy={busy}
+      footer={
+        <>
+          <button type="button" onClick={onClose} disabled={busy} className="px-4 py-2 text-sm border border-slate-300 dark:border-slate-700 rounded-lg">Cancel</button>
+          <button type="submit" form="grant-connector-form" disabled={!agentId || busy || routes.length === 0} className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium disabled:opacity-50">
+            {busy ? 'Granting...' : 'Grant routes'}
+          </button>
+        </>
+      }
+    >
+      <form id="grant-connector-form" onSubmit={save} className="space-y-4">
+        {error && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{error}</div>}
+        <p className="text-xs text-slate-600 dark:text-slate-300">
+          This grants {pkg.name} routes on the chosen agent. It does not store an API key or OAuth client. Those stay on Credentials after you add them yourself.
+        </p>
+        <div>
+          <div className="text-xs font-medium mb-1">Routes</div>
+          <div className="font-mono text-xs text-slate-700 dark:text-slate-200">{routes.join(', ') || 'None'}</div>
+        </div>
+        <div>
+          <label htmlFor="grant-connector-agent" className="block text-xs font-medium mb-1">Agent</label>
+          <select id="grant-connector-agent" value={agentId} onChange={(e) => setAgentId(e.target.value)} className="w-full px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg bg-white dark:bg-slate-900 text-sm">
+            {agents.length === 0 && <option value="">No owner-built agent yet</option>}
+            {agents.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.id})</option>)}
+          </select>
+        </div>
+      </form>
+    </Dialog>
+  );
+};
+
+/** Optional packages from GET /api/v1/connectors. A fresh install lists them as available, not added. */
+export const ConnectorPackagesPanel: React.FC<{
+  connectors: ConnectorPackageView[];
+  systems: SystemSummary[];
+  isAdmin: boolean;
+  busyId?: string | null;
+  onAdd: (id: string) => void;
+  onGrant: (pkg: ConnectorPackageView) => void;
+}> = ({ connectors, systems, isAdmin, busyId, onAdd, onGrant }) => (
+  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">
+    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+      <h2 className="text-sm font-bold text-slate-900 dark:text-white">{CONNECTORS_HEADING}</h2>
+      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{CONNECTORS_INTRO}</p>
+    </div>
+    {connectors.length === 0 ? (
+      <div className="px-4 py-6 text-sm text-slate-500">No optional connector packages are available.</div>
+    ) : (
+      <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+        {connectors.map((pkg) => {
+          const added = connectorAdded(pkg, systems);
+          return (
+            <li key={pkg.id} className="px-4 py-3 flex flex-col md:flex-row md:items-center gap-3" data-connector={pkg.id}>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">{pkg.name}</span>
+                  <span className="text-[11px] font-mono text-slate-500">{pkg.id}</span>
+                  <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${added ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}`}>
+                    {added ? CONNECTOR_ADDED_LABEL : CONNECTOR_AVAILABLE_LABEL}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{pkg.description}</p>
+                {added && pkg.setup.length > 0 && (
+                  <p className="text-[11px] text-slate-500 mt-1">{pkg.setup[pkg.setup.length - 1]}</p>
+                )}
+              </div>
+              {isAdmin && (
+                <div className="flex items-center gap-2 shrink-0">
+                  {!added && (
+                    <button
+                      type="button"
+                      onClick={() => onAdd(pkg.id)}
+                      disabled={busyId === pkg.id}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium disabled:opacity-50"
+                    >
+                      {busyId === pkg.id ? 'Adding...' : CONNECTOR_ADD_LABEL}
+                    </button>
+                  )}
+                  {added && (
+                    <button
+                      type="button"
+                      onClick={() => onGrant(pkg)}
+                      className="px-3 py-1.5 border border-indigo-600 text-indigo-700 dark:text-indigo-300 rounded-lg text-xs font-medium"
+                    >
+                      {CONNECTOR_GRANT_LABEL}
+                    </button>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    )}
+  </div>
+);
+
 /** The Systems body for a list: the empty state offers Add from template. */
 export const SystemsEmptyState: React.FC<{ onAdd: () => void }> = ({ onAdd }) => (
   <div className="py-8 text-center text-slate-500">
@@ -159,6 +297,11 @@ export const SystemsView: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [templates, setTemplates] = useState<SystemTemplateView[]>([]);
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [connectors, setConnectors] = useState<ConnectorPackageView[]>([]);
+  const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [connectorBusy, setConnectorBusy] = useState<string | null>(null);
+  const [grantPkg, setGrantPkg] = useState<ConnectorPackageView | null>(null);
+  const [connectorError, setConnectorError] = useState<string | null>(null);
 
   // Proposal form state
   const [formId, setFormId] = useState('');
@@ -195,6 +338,8 @@ export const SystemsView: React.FC = () => {
       const list = await factoryApi.listSystems();
       setSystems(list);
       setTemplates(await loadTemplatesFor(isAdmin, () => factoryApi.listSystemTemplates()));
+      setConnectors(await factoryApi.listConnectors().catch(() => []));
+      setAgents(isAdmin ? grantableAgents(await factoryApi.listAgents().catch(() => [])) : []);
     } catch (err) {
       console.error('Failed to load systems:', err);
     } finally {
@@ -402,9 +547,39 @@ export const SystemsView: React.FC = () => {
     await loadData();
   };
 
+  const addConnector = async (id: string) => {
+    setConnectorBusy(id);
+    setConnectorError(null);
+    try {
+      await factoryApi.addConnector(id, addConnectorBody(id));
+      await loadData();
+    } catch (err: any) {
+      setConnectorError(err?.message ?? 'Failed to add connector package');
+    } finally {
+      setConnectorBusy(null);
+    }
+  };
+
+  const grantConnector = async (agentId: string) => {
+    if (!grantPkg) return;
+    const routes = grantRoutesFor(grantPkg, systems);
+    const policy = await factoryApi.getPolicy(agentId);
+    await factoryApi.setPolicy(agentId, policyWithGrantedRoutes(policy, routes));
+    await loadData();
+  };
+
   return (
     <div className="space-y-6">
       {isAddOpen && <AddFromTemplateDialog templates={templates} onSave={addFromTemplate} onClose={() => setIsAddOpen(false)} />}
+      {grantPkg && (
+        <GrantConnectorDialog
+          pkg={grantPkg}
+          routes={grantRoutesFor(grantPkg, systems)}
+          agents={agents}
+          onGrant={grantConnector}
+          onClose={() => setGrantPkg(null)}
+        />
+      )}
       {/* Page Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -442,6 +617,16 @@ export const SystemsView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {connectorError && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{connectorError}</div>}
+      <ConnectorPackagesPanel
+        connectors={connectors}
+        systems={systems}
+        isAdmin={isAdmin}
+        busyId={connectorBusy}
+        onAdd={(id) => void addConnector(id)}
+        onGrant={setGrantPkg}
+      />
 
       {/* Systems List */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm">

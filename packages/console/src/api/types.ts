@@ -528,6 +528,27 @@ export interface SystemSummary {
   versions: SystemDefinition[];
 }
 
+/** Optional connector package from GET /api/v1/connectors. Listing does not enable it. */
+export interface ConnectorPackageView {
+  id: string;
+  name: string;
+  description: string;
+  status: string;
+  ingress: string | null;
+  skill: { id: string; present: boolean } | null;
+  systems: string[];
+  setup: string[];
+}
+
+/** POST /api/v1/connectors/:id/add. Adding never grants agent routes or stores credentials. */
+export interface ConnectorAddResult {
+  connector: string;
+  added: string[];
+  skipped: string[];
+  skill: { id: string; dir: string | null } | null;
+  grantsAgentRoutes: boolean;
+}
+
 export const IDENTITY_PROVIDERS = ['discord', 'slack', 'teams', 'webui', 'cli', 'github', 'buzz'] as const;
 export type IdentityProvider = (typeof IDENTITY_PROVIDERS)[number];
 
