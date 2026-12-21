@@ -377,4 +377,29 @@ describe('GAP-400: a Factory Manager run can read first-run steps and use its de
     assert.equal(outside.body.error, 'outside_house_staff_job');
     assert.equal(outside.body.operation, 'run_agent_builder');
   });
+
+  it('GAP-409: a Chuck Finley run can use the budget, role, and grant setup actions; models stay with the Manager', async () => {
+    state.agents.set('finley', { ...agent('finley'), name: 'Chuck Finley', role: 'House staff', kind: 'personal', category: 'user' });
+    state.policies.set('finley', { routes: ['models'], delegatedOps: ['factory.setup'] });
+    assert.equal(houseStaffMayCallRunOperation('finley', 'run_setup_action'), true);
+    assert.equal(houseStaffMayCallRunOperation('finley', 'run_handback_conversation'), true);
+    assert.equal(houseStaffPrivileges('finley').includes('spend.budget.set'), false);
+
+    const chuck = await openRun('finley');
+    const budget = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'set_spend_budgets', body: { totalMonthUsd: 5 } });
+    assert.notEqual(budget.body?.error, 'outside_house_staff_job', budget.text);
+    assert.notEqual(budget.body?.error, 'unknown_op', budget.text);
+
+    const grant = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'create_grant', body: { subject: 'user:pat', role: 'viewer', scope: { kind: 'fleet' } } });
+    assert.notEqual(grant.body?.error, 'outside_house_staff_job', grant.text);
+    assert.notEqual(grant.body?.error, 'unknown_op', grant.text);
+
+    const role = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'assign_agent_role', params: { id: 'donna', provider: 'console', subject: 'pat' }, body: { role: 'member' } });
+    assert.notEqual(role.body?.error, 'outside_house_staff_job', role.text);
+    assert.notEqual(role.body?.error, 'unknown_op', role.text);
+
+    const models = await call(port, `/api/v1/runs/${chuck.runId}/setup-action`, 'POST', chuck.token, { op: 'admit_catalog_model', body: { name: 'no-such-model' } });
+    assert.equal(models.status, 400, models.text);
+    assert.equal(models.body.error, 'unknown_op');
+  });
 });

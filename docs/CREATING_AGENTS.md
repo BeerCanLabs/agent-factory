@@ -216,7 +216,7 @@ to that agent's runs. The shared runtime offers matching tools (`agent_catalog`,
   access (`create_principal`, `assign_agent_role`, `create_grant`) sign-in (`set_idp_config`, `set_idp_group_mappings`) and house-staff admission (`admit_factory_manager`, `admit_agent_builder`).
   The risky ones (budgets, roles, grants, sign-in, admission) show a card first that states the amounts, subjects and roles; the call
   is validated before a card is drawn. A person with no role is refused with `403` and the names of the admins to ask, before
-  any card.
+  any card. After house staff is set up, Chuck Finley (`finley`) is also delegated `factory.setup` and may run only the budget, role, and grant operations on that same route; models, sign-in, and house-staff admission stay with the Factory Manager.
 - `delegatedOps` is per agent only; the global policy refuses it.
 
 ### Admitting the Factory Manager in one action (`POST /api/v1/factory-manager/admit`, E5-S9)

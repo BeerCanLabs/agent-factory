@@ -14,6 +14,8 @@ describe('optional connector packages (GAP-389)', () => {
     assert.match(gcpVars, /variable "systems_import"[\s\S]*?default\s*=\s*"\[\]"/);
     assert.doesNotMatch(read('landing-zones/aws/ecs.tf'), /FACTORY_DEFAULT_POLICY[\s\S]{0,200}google-gmail/);
     assert.doesNotMatch(read('landing-zones/gcp/cloud_run.tf'), /FACTORY_DEFAULT_POLICY[\s\S]{0,200}google-gmail/);
+    assert.doesNotMatch(read('landing-zones/aws/ecs.tf'), /FACTORY_DEFAULT_POLICY[\s\S]{0,200}google-calendar/);
+    assert.doesNotMatch(read('landing-zones/gcp/cloud_run.tf'), /FACTORY_DEFAULT_POLICY[\s\S]{0,200}google-calendar/);
     assert.doesNotMatch(read('landing-zones/aws/ecs.tf'), /FACTORY_DEFAULT_POLICY[\s\S]{0,200}tavily/);
     assert.doesNotMatch(read('landing-zones/gcp/cloud_run.tf'), /FACTORY_DEFAULT_POLICY[\s\S]{0,200}tavily/);
     assert.match(read('landing-zones/aws/ecs.tf'), /FACTORY_DEFAULT_POLICY", value = jsonencode\(\{ routes = \[\] \}\)/);
@@ -39,8 +41,23 @@ describe('optional connector packages (GAP-389)', () => {
     assert.equal(search.systems[0]?.id, 'tavily');
     assert.equal(search.systems[0]?.upstream, 'https://api.tavily.com');
     assert.equal(search.systems[0]?.credential?.secret, 'TAVILY_API_KEY');
+    const gmail = JSON.parse(readFileSync(join(root, 'gmail', 'connector.json'), 'utf8')) as {
+      skill?: string;
+      systems: Array<{ id: string; upstream?: string; connection?: string; scopes?: string[] }>;
+    };
+    assert.equal(gmail.skill, 'skill');
+    assert.deepEqual(gmail.systems.map((s) => s.id).sort(), ['google', 'google-calendar', 'google-gmail', 'google-oauth']);
+    const calendar = gmail.systems.find((s) => s.id === 'google-calendar');
+    assert.equal(calendar?.upstream, 'https://www.googleapis.com/calendar/v3');
+    assert.equal(calendar?.connection, 'google');
+    assert.deepEqual(calendar?.scopes, ['https://www.googleapis.com/auth/calendar.readonly']);
+    const skillYaml = readFileSync(join(root, 'gmail', 'skill', 'skill.yaml'), 'utf8');
+    assert.match(skillYaml, /google-calendar/);
+    assert.match(skillYaml, /calendar\.readonly/);
+    assert.equal(existsSync(join(root, 'gmail', 'skill', 'calendar_api.py')), true);
     assert.match(read('connectors/README.md'), /Slack is not a package/);
     assert.match(read('connectors/README.md'), /tavily-search/);
+    assert.match(read('connectors/README.md'), /google-calendar/);
     assert.match(read('connectors/README.md'), /Systems & Egress/);
     assert.match(read('connectors/README.md'), /registers that skill/);
     assert.match(read('packages/console/src/api/client.ts'), /\/connectors/);

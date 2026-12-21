@@ -9,13 +9,13 @@ factory connector list
 factory connector add gmail
 ```
 
-The console Systems & Egress screen lists the same packages. An admin can add one there and grant its routes to an owner-built agent. Adding a package proposes and approves its systems. When the package bundles a skill that is not already registered, adding it registers that skill so the console can adopt it. It does not grant any agent those routes, it does not store credentials, and it does not adopt the skill onto an agent. An admin still grants the route on the agent, supplies the OAuth client, bot token, or API key, and adopts the skill.
+The console Systems & Egress screen lists the same packages. An admin can add one there and grant its routes to an owner-built agent. Adding a package proposes and approves its systems. When the package bundles a skill that is not already registered, adding it registers that skill so the console can adopt it. It does not grant any agent those routes, it does not store credentials, and it does not adopt the skill onto an agent. An admin still grants the route on the agent, supplies the OAuth client, bot token, or API key, and adopts the skill. The Gmail package includes Calendar read (`google-calendar` and `calendar.readonly`); adding it still does not grant those routes.
 
 ## Packages
 
 | Package | What it reuses | What adding it creates |
 | --- | --- | --- |
-| `gmail` | Donna's Gmail skill and Google gatekeeper-egress client | `google`, `google-oauth`, `google-gmail` |
+| `gmail` | Donna's Gmail skill, Calendar read path, and Google gatekeeper-egress client | `google`, `google-oauth`, `google-gmail`, `google-calendar` |
 | `hotmail` | Higgins's Microsoft Graph client and Hotmail mail operations | `microsoft`, `microsoft-graph` |
 | `discord` | The existing Discord ingress adapter and Discord system | `discord` |
 | `buzz` | The existing Buzz ingress head and Buzz egress route | `buzz` |
