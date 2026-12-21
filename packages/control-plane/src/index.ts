@@ -27,6 +27,7 @@ import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, c
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { syncAdmittedFinleyOnStart } from './finley-admit.js';
+import { refreshAdmittedManagerSoulOnStart } from './factory-manager-admit.js';
 import { initTelemetry } from '@beercanlabs/factory-telemetry';
 import { SpendTracker, type CloudCostSource, type ComputeSource } from '@beercanlabs/factory-budget';
 import { isServiceTier } from '@beercanlabs/factory-executive';
@@ -642,6 +643,8 @@ setInterval(() => void checkFactoryBudgets(state).catch((e) => console.error(`[a
 
 // GAP-412: after policies, registry, and ledger are loaded, repair an already-admitted Chuck before serving.
 syncAdmittedFinleyOnStart(state);
+// GAP-413: refresh an unedited shipped Manager soul before serving, so an upgrade hands Chuck the opening budget guide.
+await refreshAdmittedManagerSoulOnStart(state);
 
 const server = createFactoryServer(state);
 attachEventStream(server, state, inspector);
