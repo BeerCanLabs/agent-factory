@@ -64,6 +64,7 @@ describe('first login of a fresh factory', () => {
     const chuck = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={3} />);
     assert.match(chuck, /Give Chuck Finley the access he needs/);
     assert.match(chuck, /cloud bill/);
+    assert.match(chuck, /budgets, budget approvers, and roles/);
     assert.doesNotMatch(GREETING_WALK_STEPS.map((s) => s.text).join(' '), /No models are set up yet/);
     assert.match(GREETING_WALK_STEPS.find((s) => s.id === 'channels')!.text, /Optional/);
     assert.match(GREETING_WALK_STEPS.find((s) => s.id === 'channels')!.text, /web interface/);

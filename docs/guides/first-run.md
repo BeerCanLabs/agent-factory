@@ -24,8 +24,8 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 
 ## Step 3: Add the Agent Builder
 
-- Do: an admin admits and deploys the Agent Builder, so people have somewhere to be handed when they want a new agent. The same first-run action also admits and deploys the Skill Builder. Chuck Finley is admitted and deployed from the setup guide as well. Admit alone leaves house staff in `PENDING_DEPLOY`, and they cannot start until deploy creates their compute.
-- Where: the console setup guide, **Admit and deploy the Agent Builder**, which calls `POST /api/v1/agent-builder/admit` and then `POST /api/v1/registry/agents/agent-builder/deploy`. The Skill Builder and Chuck Finley buttons do the same for those agents.
+- Do: an admin admits and deploys the Agent Builder, so people have somewhere to be handed when they want a new agent. The same first-run action also admits and deploys the Skill Builder. Chuck Finley is admitted and deployed from the setup guide as well. Admit alone leaves house staff in `PENDING_DEPLOY`, and they cannot start until deploy creates their compute. After house staff is set up, the Factory Manager hands budgets, budget approvers, and roles to Chuck.
+- Where: the console setup guide, **Admit and deploy the Agent Builder**, which calls `POST /api/v1/agent-builder/admit` and then `POST /api/v1/registry/agents/agent-builder/deploy`. The Skill Builder and Chuck Finley buttons do the same for those agents. Once Chuck is deployed, the setup guide offers the handoff to him.
 - Done when: the Agent Builder shows in the agent list, is deployed, and is not retired.
 
 ## Step 4: Set up channels
@@ -46,7 +46,7 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 - Where: the console Agents page, or `docs/CREATING_AGENTS.md`.
 - Done when: the agent is awake, answers a message, and has an owner.
 
-After the hand-off, add people and roles on the console People and Access pages, connect sign-in providers, set budgets, and build skills with the Skill Builder (`docs/SKILLS.md`). Approving comes only from owning an agent or being named as an approver; a role alone does not approve, so name approvers on the agent before you rely on approvals.
+After house staff is set up, Chuck Finley takes over the guide for budgets, budget approvers, and roles. Ask the Factory Manager to hand you to Chuck, or open Chuck's Conversation tab. Chuck uses the same first-run setup actions as the Factory Manager (`set_spend_budgets`, `allocate_agent_budget`, `allocate_submission_budget`, `set_registry_agent_budget`, `assign_agent_role`, `create_principal`, `create_grant`), acting with your privileges and a confirm card. He does not change a budget on his own authority. Then connect sign-in providers, and build skills with the Skill Builder (`docs/SKILLS.md`). Approving comes only from owning an agent or being named as an approver; a role alone does not approve, so name approvers on the agent before you rely on approvals.
 
 If the Agent Builder is not installed in your factory, build by hand from the guides named above; the Manager does not hand anyone to a builder that is not there.
 

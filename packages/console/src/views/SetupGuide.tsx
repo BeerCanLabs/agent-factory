@@ -6,6 +6,7 @@ import { setupTourDue } from './tour-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
+  CHUCK_HANDOFF_MESSAGE,
   FIRST_QUESTION,
   HANDOFF_LIMIT,
   HANDOFF_MESSAGE,
@@ -268,6 +269,15 @@ export const GuideSteps: React.FC<{
           done="Chuck Finley is deployed and asleep until someone talks to him."
           testId="finley-admit"
         />
+        {finleyAdmitted && (
+          <div className="mt-3 space-y-2" data-testid="chuck-handoff-panel">
+            <p>After house staff is set up, Chuck takes over the guide for budgets, budget approvers, and roles. He uses the same setup actions as the Factory Manager, acting with your privileges. He does not change a budget on his own authority.</p>
+            <p>Ask the Factory Manager: <em>{CHUCK_HANDOFF_MESSAGE}</em></p>
+            {builderLinks?.onOpenAgent && (
+              <button className="underline" onClick={() => builderLinks.onOpenAgent?.('finley')}>Open Chuck Finley&apos;s Conversation tab</button>
+            )}
+          </div>
+        )}
       </div>
       {tour}
     </div>
