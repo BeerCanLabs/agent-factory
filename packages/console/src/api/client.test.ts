@@ -375,6 +375,26 @@ it('E2-S4 group mappings use the mapping routes', async () => {
   assert.deepEqual(JSON.parse(String(calls[1].init?.body)), { mappings: [{ group: 'g1', role: 'admin' }] });
 });
 
+it('GAP-403 connector list and add reuse the existing connector routes and send no secret', async () => {
+  const calls: { url: string; init?: RequestInit }[] = [];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    calls.push({ url: String(url), init });
+    if (String(url).endsWith('/connectors')) {
+      return new Response(JSON.stringify({ connectors: [{ id: 'gmail' }, { id: 'tavily-search' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ connector: 'gmail', added: ['google'], skipped: [], grantsAgentRoutes: false }), { status: 201, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  const listed = await factoryApi.listConnectors();
+  assert.deepEqual(listed.map((c) => c.id), ['gmail', 'tavily-search']);
+  const added = await factoryApi.addConnector('gmail');
+  assert.equal(added.grantsAgentRoutes, false);
+  assert.equal(calls[0].url, '/api/v1/connectors');
+  assert.equal(calls[1].url, '/api/v1/connectors/gmail/add');
+  assert.equal(calls[1].init?.method, 'POST');
+  assert.deepEqual(JSON.parse(String(calls[1].init?.body)), {});
+  assert.doesNotMatch(String(calls[1].init?.body), /secret|token|key|password|credential/i);
+});
+
 it('#1196: retire and restore post to the principal routes; the list asks for retired people on request', async () => {
   const calls: { url: string; init?: RequestInit }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
