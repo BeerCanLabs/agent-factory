@@ -6,6 +6,7 @@ import { Sidebar, type ScreenId } from './components/Sidebar.js';
 import { FleetView } from './views/FleetView.js';
 import { visibleAgents } from './components/fleet-model.js';
 import { AgentWorkbench } from './views/AgentWorkbench.js';
+import { keepSelectedAgent } from './selected-agent.js';
 import { ApprovalsView } from './views/ApprovalsView.js';
 import { FinOpsView } from './views/FinOpsView.js';
 import { LedgerView } from './views/LedgerView.js';
@@ -152,9 +153,8 @@ const MainLayout: React.FC = () => {
       setFleetLoadFailed(false);
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
-      if (agentList.length > 0 && !agentList.some((a) => a.id === selectedAgentId)) {
-        setSelectedAgentId(agentList[0].id);
-      }
+      // The fleet poll holds a stale closure: decide from the current selection, not the captured one.
+      setSelectedAgentId((prev) => keepSelectedAgent(prev, agentList));
     } catch (err) {
       console.error('Failed to load fleet data:', err);
       // #1332: an empty fleet after a failed read is not a healthy one; the guide and the greeting say staff health is unknown.
