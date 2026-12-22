@@ -167,7 +167,7 @@ describe('X1207 (#1207) house staff detail', () => {
 });
 
 describe('#1329 readable web chat', () => {
-  const manager: AgentRecord = { id: 'factory-manager', name: 'Factory Manager', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+  const desk: AgentRecord = { id: 'desk', name: 'Front Desk', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
   const finley: AgentRecord = { id: 'finley', name: 'Chuck Finley', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
 
   it('renders a Chat tab, message bubbles, Markdown, and a human placeholder', () => {
@@ -204,30 +204,30 @@ describe('#1329 readable web chat', () => {
     ];
     const html = renderToStaticMarkup(
       <AgentWorkbench
-        agent={manager}
-        agents={[manager, finley]}
+        agent={desk}
+        agents={[desk, finley]}
         onSelectAgent={() => {}}
         onRefresh={() => {}}
         initialTab="terminal"
         initialReplies={replies}
       />,
     );
-    assert.match(html, /Chuck Finley \(for Factory Manager\)/);
+    assert.match(html, /Chuck Finley \(for Front Desk\)/);
   });
 
   it('shows a hand-off banner with Return to the open agent', () => {
     const html = renderToStaticMarkup(
       <AgentWorkbench
-        agent={manager}
-        agents={[manager, finley]}
+        agent={desk}
+        agents={[desk, finley]}
         onSelectAgent={() => {}}
         onRefresh={() => {}}
         initialTab="terminal"
-        initialHandoff={{ holder: 'finley', frontDoor: 'factory-manager' }}
+        initialHandoff={{ holder: 'finley', frontDoor: 'desk' }}
       />,
     );
-    assert.match(html, /data-handoff-banner="factory-manager"/);
+    assert.match(html, /data-handoff-banner="desk"/);
     assert.match(html, /You(?:'|&#x27;)re talking with Chuck Finley/);
-    assert.match(html, /Return to Factory Manager/);
+    assert.match(html, /Return to Front Desk/);
   });
 });
