@@ -1538,6 +1538,36 @@ describe('Bedrock guard user input (GAP-419, M1, M3)', () => {
     assert.deepEqual(body.messages[2].content, [{ toolResult: { toolUseId: 't1', content: [{ text: '12:00 UTC' }] } }]);
   });
 
+  it('a tool result followed by the person\'s text: only the text is tagged in the merged user turn', () => {
+    const body = toConverse(
+      {
+        messages: [
+          { role: 'user', content: 'What time is it?' },
+          { role: 'assistant', content: '', toolCalls: [{ id: 't1', type: 'function', function: { name: 'clock', arguments: '{}' } }] },
+          { role: 'tool', toolCallId: 't1', content: '12:00 UTC' },
+          { role: 'user', content: 'Also say hi.' },
+        ],
+      },
+      'm',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.deepEqual(body.messages[2], {
+      role: 'user',
+      content: [{ toolResult: { toolUseId: 't1', content: [{ text: '12:00 UTC' }] } }, { guardContent: { text: { text: 'Also say hi.' } } }],
+    });
+  });
+
+  it('a model without vision gets "[image attached]" text, which is tagged', () => {
+    const body = toConverse(
+      { messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] }] },
+      'deepseek.v3.2',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.deepEqual(body.messages[0].content, [{ guardContent: { text: { text: 'look' } } }, { guardContent: { text: { text: '[image attached]' } } }]);
+  });
+
   it('a request with an image is left untagged, so the guardrail evaluates all of it', () => {
     const body = toConverse(
       { messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] }] },
@@ -1560,5 +1590,20 @@ describe('Bedrock guard user input (GAP-419, M1, M3)', () => {
       else process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = prev;
     }
     assert.equal(JSON.stringify(await sent()).includes('guardContent'), false);
+  });
+
+  it('only the exact env value true turns it on, and an explicit false overrides the env', async () => {
+    const prev = process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+    try {
+      for (const v of ['false', 'TRUE', '1', '']) {
+        process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = v;
+        assert.equal(JSON.stringify(await sent()).includes('guardContent'), false, v);
+      }
+      process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = 'true';
+      assert.equal(JSON.stringify(await sent(false)).includes('guardContent'), false);
+    } finally {
+      if (prev === undefined) delete process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+      else process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = prev;
+    }
   });
 });

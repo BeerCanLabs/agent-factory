@@ -459,7 +459,10 @@ export type ConverseOptions = {
    * Tag the person's own text (user-role text, never tool results or the agent's earlier answers) as `guardContent`.
    * An account guardrail that guards messages selectively then checks only the person's input, so the agent's own
    * earlier replies, resent as history, are not read as a prompt attack. Without a selective guardrail the tags change
-   * nothing: Bedrock evaluates every message. A request carrying an image is left untagged, so all of it is evaluated.
+   * nothing: Bedrock evaluates every message. A request carrying an image block is left untagged, so all of it is
+   * evaluated (a model without vision gets the text "[image attached]", which is tagged like any text). Tool results
+   * are not tagged: a Converse guardrail never evaluates `toolResult` content, tagged or not.
+   * Read once when the adapter is built; only the exact string `true` turns it on.
    */
   guardUserInput?: boolean;
 };
