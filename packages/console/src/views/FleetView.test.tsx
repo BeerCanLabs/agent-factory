@@ -2,6 +2,9 @@
 // The console has no component test runner, so this renders the view to static markup and checks the control it draws.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentRecord, AgentState } from '../api/types.js';
 import { FLEET_STATE_FILTERS, FleetView, fleetQuarantineAction } from './FleetView.js';
@@ -141,5 +144,14 @@ describe('out of budget on the Fleet view', () => {
 describe('E1-S2 no submind wording in Fleet', () => {
   it('renders no text or attribute containing submind in any case', () => {
     assert.doesNotMatch(view([agent('SLEEPING')]), /submind/i);
+  });
+});
+
+describe('#1329 fleet wake prompt', () => {
+  it('does not pre-fill Process incoming operational turn', () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'FleetView.tsx'), 'utf8');
+    assert.doesNotMatch(src, /Process incoming operational turn/);
+    assert.match(src, /useState\(''\)/);
+    assert.match(src, /Optional: type a message to send when the agent wakes/);
   });
 });

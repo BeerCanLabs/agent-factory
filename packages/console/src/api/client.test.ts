@@ -412,3 +412,33 @@ it('#1196: retire and restore post to the principal routes; the list asks for re
     ['/api/v1/principals', undefined],
   ]);
 });
+
+it('#1329 / #1330 replies keep optional handoff fields and handback posts to the open agent', async () => {
+  const calls: Array<{ url: string; method?: string }> = [];
+  const previousFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push({ url: String(url), method: init?.method });
+      if (String(url).includes('/handback')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(
+        JSON.stringify({
+          replies: [{ seq: 1, runId: 'r1', content: 'Hi', at: '2026-12-21T16:50:10.605Z', agentId: 'finley', turnId: 't1' }],
+          handoff: { holder: 'finley', frontDoor: 'factory-manager' },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+    const feed = await factoryApi.replies('factory-manager', 0);
+    assert.equal(feed.replies[0].agentId, 'finley');
+    assert.equal(feed.handoff?.holder, 'finley');
+    await factoryApi.handback('factory-manager');
+    assert.deepEqual(calls, [
+      { url: '/api/v1/agents/factory-manager/replies?after=0', method: undefined },
+      { url: '/api/v1/agents/factory-manager/handback', method: 'POST' },
+    ]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
+});
