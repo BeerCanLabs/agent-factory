@@ -95,13 +95,14 @@ export function consoleConfigBody(opts: { environmentLabel?: string; garrison: b
 
 /**
  * Cache-Control for a file of the built client, by its path under the client directory. The HTML shell is never stored
- * (#1332). Only content-hashed build output under assets/ (a new build gives a new name) is cached for a year; every
- * other file is served to a verified caller only, so it is private and revalidated.
+ * (#1332). Every file here is served to a verified caller only, so nothing is public. Content-hashed build output under
+ * assets/ (a new build gives a new name) is kept by the browser for a year; every other file is revalidated.
  */
 export function staticCacheControl(relativePath: string): string {
   const p = relativePath.split(path.sep).join('/');
   if (p.toLowerCase().endsWith('.html')) return 'no-store';
-  if (/^assets\/(?:[^/]+\/)*[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(p)) return 'public, max-age=31536000, immutable';
+  // private: these files sit behind the verified-caller gate (S12), so no shared cache may keep and replay them.
+  if (/^assets\/(?:[^/]+\/)*[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(p)) return 'private, max-age=31536000, immutable';
   return 'private, no-cache';
 }
 

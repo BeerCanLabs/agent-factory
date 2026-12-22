@@ -8,14 +8,24 @@
     <script>
       // #1332 boot guard: a shell restored from the back/forward cache, or one whose app bundle is refused (401 after
       // the session expired), would leave #root blank. Reload once so the server sends the caller to sign-in; if the
-      // bundle still fails, go to /login.
+      // bundle still fails, go to /login once. If that already happened in the last minute, stop and say so: never a
+      // reload or redirect loop.
       (function () {
         var KEY = 'factory-console-boot-retry';
-        function recover() {
+        var LOGIN_KEY = 'factory-console-boot-login';
+        function stamp(key) {
           var last = 0;
-          try { last = Number(sessionStorage.getItem(KEY)) || 0; sessionStorage.setItem(KEY, String(Date.now())); } catch (_) {}
-          if (Date.now() - last < 10000) location.replace('/login');
-          else location.reload();
+          try { last = Number(sessionStorage.getItem(key)) || 0; sessionStorage.setItem(key, String(Date.now())); } catch (_) {}
+          return Date.now() - last;
+        }
+        function giveUp() {
+          var root = document.getElementById('root');
+          if (root) root.textContent = 'The console could not load. Sign in again, or reload the page.';
+        }
+        function recover() {
+          if (stamp(KEY) >= 10000) return location.reload();
+          if (stamp(LOGIN_KEY) < 60000) return giveUp();
+          location.replace('/login');
         }
         window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); });
         window.addEventListener('error', function (e) {

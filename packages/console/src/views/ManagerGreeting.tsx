@@ -10,9 +10,10 @@ import {
   revealedText,
   startTypewriter,
   welcomeFor,
+  type GreetingWalkStep,
 } from './tour-model.js';
 import { useReducedMotion } from './FirstSignInTour.js';
-import { staffAttentionText, type StaffAttention } from './setup-guide-model.js';
+import { staffHealthNote, type StaffAttention } from './setup-guide-model.js';
 
 /** The BCL Fleet product-portal onboarding graphic. The greeting uses this file itself. */
 export const FLOW_GREETING_GRAPHIC = '/flow-mascot-3d.png';
@@ -30,18 +31,23 @@ export const ManagerGreeting: React.FC<{
   initialWalkIndex?: number;
   /** #1332: house staff in ERROR or quarantined. The admin's offer names them and points to Triage. */
   attention?: ReadonlyArray<StaffAttention>;
-}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [] }) => {
+  /** #1332: the fleet could not be read, so staff health is unknown; the offer says so instead of "just getting started". */
+  staffHealthUnknown?: boolean;
+}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const welcome = welcomeFor(whoami);
   const admin = isFleetAdmin(whoami);
   const [phase, setPhase] = useState<GreetingPhase>(initialPhase);
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
-  const attentionText = staffAttentionText(attention);
-  const walkSteps = greetingWalkSteps(admin ? attentionText : null);
+  const note = admin ? staffHealthNote(attention, staffHealthUnknown) : null;
+  const liveWalk = greetingWalkSteps(note);
+  // #1332: the walk is fixed when it starts, so a fleet poll that changes staff health cannot shift the steps under walkIndex.
+  const [frozenWalk, setFrozenWalk] = useState<GreetingWalkStep[] | null>(initialPhase === 'walk' ? liveWalk : null);
+  const walkSteps = phase === 'walk' && frozenWalk ? frozenWalk : liveWalk;
   const step = walkSteps[walkIndex];
   const last = walkIndex >= walkSteps.length - 1;
-  const offer = admin ? greetingOffer(attentionText) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
+  const offer = admin ? greetingOffer(note) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
   const spoken = phase === 'hello' ? offer : (step?.text ?? 'That is the remaining setup. You can reopen this from the user menu.');
   const [reveal, setReveal] = useState({ index: 0, chars: reduced ? spoken.length : 0 });
   const chars = charsForStep(reveal, phase === 'hello' ? 0 : walkIndex + 1);
@@ -58,9 +64,10 @@ export const ManagerGreeting: React.FC<{
   if (!welcome.hasRole) return null;
 
   const startWalk = () => {
+    setFrozenWalk(liveWalk);
     setPhase('walk');
     setWalkIndex(0);
-    onVisit?.(walkSteps[0].screen);
+    onVisit?.(liveWalk[0].screen);
   };
 
   return (
@@ -97,7 +104,7 @@ export const ManagerGreeting: React.FC<{
           <div className="manager-greeting-actions">
             {phase === 'hello' && (
               <>
-                {admin && attention.length > 0 && (
+                {note && (
                   <button type="button" className="manager-greeting-primary" data-testid="greeting-triage" onClick={() => onVisit?.('triage')}>
                     Open Triage
                   </button>

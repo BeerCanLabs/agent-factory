@@ -6,12 +6,21 @@ export const STOPPED_STATES: readonly AgentState[] = ['PAUSED', 'ISOLATED'];
 /** The control plane's crash-loop window: the watchdog counts failed runs from the last 10 minutes. */
 export const CRASH_LOOP_WINDOW_MS = 10 * 60_000;
 
+/**
+ * Failed runs inside the window that make a crash loop. The control plane's default (FACTORY_CRASH_LOOP_THRESHOLD = 3);
+ * the API does not expose the configured value, so the card uses the default. The incident stream labels every
+ * generic failed run CRASH_LOOP, so one failure is a "recent failure", not a loop.
+ */
+export const CRASH_LOOP_THRESHOLD = 3;
+
 export type WatchdogSummary = {
   tone: 'normal' | 'attention' | 'unknown';
   /** Stopped by the crash-loop watchdog (the ledger says so), sorted. */
   quarantined: string[];
-  /** Not stopped, with a CRASH_LOOP incident inside the window, sorted. */
+  /** Not stopped, with at least CRASH_LOOP_THRESHOLD CRASH_LOOP incidents inside the window, sorted. */
   crashLooping: string[];
+  /** Not stopped, not in ERROR, with fewer CRASH_LOOP incidents than the threshold inside the window, sorted. */
+  recentFailures: string[];
   /** In ERROR with no recent CRASH_LOOP incident, sorted. */
   inError: string[];
   /** Stopped by an operator (or by someone an older factory does not name), sorted. Not a watchdog count. */
@@ -31,28 +40,35 @@ export function watchdogSummary(
   incidents: TriageIncident[],
   opts: { now?: number; loadFailed?: boolean } = {},
 ): WatchdogSummary {
-  const empty = { quarantined: [], crashLooping: [], inError: [], operatorPaused: [] };
+  const empty = { quarantined: [], crashLooping: [], recentFailures: [], inError: [], operatorPaused: [] };
   if (opts.loadFailed) return { tone: 'unknown', ...empty, label: 'Unknown: could not load' };
   const now = opts.now ?? Date.now();
   const quarantined = agents.filter((a) => stopped(a) && a.pausedBy === 'watchdog').map((a) => a.id);
   const operatorPaused = agents.filter((a) => stopped(a) && a.pausedBy !== 'watchdog').map((a) => a.id);
   const stoppedIds = new Set([...quarantined, ...operatorPaused]);
-  const looping = new Set<string>();
+  const failures = new Map<string, number>();
   for (const i of incidents) {
     const at = Date.parse(i.timestamp);
-    if (i.category === 'CRASH_LOOP' && i.agentId && !Number.isNaN(at) && now - at <= CRASH_LOOP_WINDOW_MS) looping.add(i.agentId);
+    if (i.category === 'CRASH_LOOP' && i.agentId && !stoppedIds.has(i.agentId) && !Number.isNaN(at) && now - at <= CRASH_LOOP_WINDOW_MS) {
+      failures.set(i.agentId, (failures.get(i.agentId) ?? 0) + 1);
+    }
   }
-  for (const id of stoppedIds) looping.delete(id);
+  const looping = new Set([...failures].filter(([, n]) => n >= CRASH_LOOP_THRESHOLD).map(([id]) => id));
   const inError = agents.filter((a) => a.state === 'ERROR' && !looping.has(a.id)).map((a) => a.id);
-  const s = { quarantined: quarantined.sort(), crashLooping: [...looping].sort(), inError: inError.sort(), operatorPaused: operatorPaused.sort() };
-  const paused = s.operatorPaused.length > 0 ? `${s.operatorPaused.length} paused by an operator` : '';
+  const errorIds = new Set(inError);
+  const recentFailures = [...failures.keys()].filter((id) => !looping.has(id) && !errorIds.has(id));
+  const s = { quarantined: quarantined.sort(), crashLooping: [...looping].sort(), recentFailures: recentFailures.sort(), inError: inError.sort(), operatorPaused: operatorPaused.sort() };
+  const extra = [
+    ...(s.recentFailures.length ? [`${s.recentFailures.length} with recent failures`] : []),
+    ...(s.operatorPaused.length ? [`${s.operatorPaused.length} paused by an operator`] : []),
+  ];
   if (s.quarantined.length + s.crashLooping.length + s.inError.length === 0) {
-    return { tone: 'normal', ...s, label: `Normal (0 quarantined${paused ? `, ${paused}` : ''})` };
+    return { tone: 'normal', ...s, label: `Normal (${['0 quarantined', ...extra].join(', ')})` };
   }
   const parts = [`${s.quarantined.length} quarantined`];
   if (s.crashLooping.length) parts.push(`${s.crashLooping.length} crash-looping`);
   if (s.inError.length) parts.push(`${s.inError.length} in error`);
-  if (paused) parts.push(paused);
+  parts.push(...extra);
   return { tone: 'attention', ...s, label: parts.join(', ') };
 }
 

@@ -81,14 +81,15 @@ export function guideSteps(model: ModelStepState, progress: GuideProgress = {}):
 export function guideSummary(
   steps: ReadonlyArray<Pick<GuideStep, 'id' | 'title' | 'done' | 'optional'>>,
   attention: ReadonlyArray<StaffAttention> = [],
+  staffHealthUnknown = false,
 ): { doneCount: number; total: number; next: string | null; text: string; attention: boolean } {
   const required = steps.filter((s) => !s.optional);
   const doneCount = required.filter((s) => s.done).length;
   const nextId = firstRunNext(Object.fromEntries(steps.map((s) => [s.id, s.done])) as Partial<Record<FirstRunStepId, boolean>>);
   const next = nextId ? (steps.find((s) => s.id === nextId)?.title ?? null) : null;
   const progress = next ? `${doneCount} of ${required.length} required done. Next: ${next}.` : `All ${required.length} required steps are done.`;
-  const warn = staffAttentionText(attention);
-  if (warn) return { doneCount, total: required.length, next, attention: true, text: `Setup needs attention. ${warn} ${next ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
+  const note = staffHealthNote(attention, staffHealthUnknown);
+  if (note) return { doneCount, total: required.length, next, attention: true, text: `${STAFF_NOTE_LEAD[note.kind]} ${note.text} ${next ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
   return { doneCount, total: required.length, next, attention: false, text: progress };
 }
 
@@ -117,6 +118,23 @@ export function staffAttention(agents: ReadonlyArray<StaffPresence>): StaffAtten
     else if ((row.state === 'PAUSED' || row.state === 'ISOLATED') && row.pausedBy === 'watchdog') out.push({ ...staff, state: 'quarantined' });
   }
   return out;
+}
+
+/**
+ * #1332: what the guide, the tour and the greeting say about house-staff health. `unknown` when the fleet could not be
+ * read: the screens must not fall back to "all is well" on a failed read. Null when every house-staff row is healthy.
+ */
+export type StaffHealthNote = { kind: 'attention' | 'unknown'; text: string };
+
+export const STAFF_HEALTH_UNKNOWN_TEXT = 'The fleet could not be loaded, so house-staff health was not checked. Open Triage, or reload the page, to check.';
+
+/** The lead of the guide's and the tour's summary line for each kind of note. */
+export const STAFF_NOTE_LEAD: Record<StaffHealthNote['kind'], string> = { attention: 'Setup needs attention.', unknown: 'Staff health unknown.' };
+
+export function staffHealthNote(attention: ReadonlyArray<StaffAttention>, unknown = false): StaffHealthNote | null {
+  if (unknown) return { kind: 'unknown', text: STAFF_HEALTH_UNKNOWN_TEXT };
+  const text = staffAttentionText(attention);
+  return text ? { kind: 'attention', text } : null;
 }
 
 /** One plain sentence naming the house staff that need attention and where to look, or null when none do. */

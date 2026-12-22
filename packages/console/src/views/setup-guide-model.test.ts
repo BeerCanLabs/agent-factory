@@ -19,6 +19,7 @@ import {
   type AdmitDeployProgress,
   modelStepState,
   staffAttention,
+  staffHealthNote,
   type GuideProbe,
 } from './setup-guide-model.js';
 
@@ -255,6 +256,11 @@ describe('#1332 house-staff health', () => {
     assert.equal(s.attention, true);
     assert.equal(s.text, 'Setup needs attention. Agent Builder (ERROR) is not healthy. Open Triage to see why. 4 of 4 required steps were completed.');
     assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
+    const unknown = guideSummary(steps, [], true);
+    assert.equal(unknown.attention, true, 'a failed fleet read never reads as done');
+    assert.match(unknown.text, /^Staff health unknown\. The fleet could not be loaded/);
+    assert.equal(staffHealthNote([], false), null);
+    assert.equal(staffHealthNote([], true)?.kind, 'unknown');
   });
   it('builder offers carry the attention state', () => {
     const offers = builderOffers([{ id: 'agent-builder', state: 'ERROR' }, { id: 'skill-builder', state: 'SLEEPING' }]);

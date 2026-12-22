@@ -189,3 +189,21 @@ describe('#1332 SetupGuide shows house-staff health', () => {
     assert.doesNotMatch(html, /All 4 required steps are done/);
   });
 });
+
+describe('#1332 SetupGuide when the fleet read failed', () => {
+  const okState = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: NOW.toISOString(), ok: true }, now: NOW });
+  const allDone = { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true };
+  it('says staff health is unknown instead of "All 4 required steps are done"', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={okState} admit={{ phase: 'done' }} done={allDone} attention={[]} staffHealthUnknown onOpenTriage={() => {}} />);
+    assert.doesNotMatch(html, /All 4 required steps are done/);
+    assert.match(html, /Staff health unknown\. The fleet could not be loaded/);
+    assert.match(html, /data-kind="unknown"/);
+    assert.match(html, /data-testid="open-triage"/);
+  });
+  it('the setup tour does not announce a finished factory either', () => {
+    const html = renderToStaticMarkup(<SetupTour done={allDone} attention={[]} staffHealthUnknown reducedMotion initialIndex={99} />);
+    assert.match(html, /Your factory may need attention/);
+    assert.doesNotMatch(html, /Your factory is set up/);
+    assert.doesNotMatch(html, /All 4 required steps are done/);
+  });
+});

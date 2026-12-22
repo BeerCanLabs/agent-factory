@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentRecord, AgentState, TriageIncident } from '../api/types.js';
-import { CRASH_LOOP_WINDOW_MS, loadTriage, watchdogSummary } from './triage-model.js';
+import { CRASH_LOOP_THRESHOLD, CRASH_LOOP_WINDOW_MS, loadTriage, watchdogSummary } from './triage-model.js';
 
 const NOW = Date.parse('2026-06-01T12:00:00Z');
 const agent = (id: string, state: AgentState, extra: Partial<AgentRecord> = {}): AgentRecord => ({ id, name: id, version: '1.0.0', state, model: 'm', ...extra });
@@ -28,8 +28,9 @@ describe('watchdogSummary (#1332)', () => {
     const s = watchdogSummary(agents, incidents, at);
     assert.equal(s.tone, 'attention');
     assert.deepEqual(s.quarantined, ['manager']);
-    assert.deepEqual(s.crashLooping, ['builder-a', 'builder-b']);
-    assert.equal(s.label, '1 quarantined, 2 crash-looping');
+    assert.deepEqual(s.crashLooping, ['builder-a'], 'three failures in the window make a loop');
+    assert.deepEqual(s.inError, ['builder-b'], 'two failures do not, but the agent is still in ERROR');
+    assert.equal(s.label, '1 quarantined, 1 crash-looping, 1 in error');
   });
 
   it('an operator pause is not a quarantine: it is shown apart and does not raise the card', () => {
@@ -48,14 +49,27 @@ describe('watchdogSummary (#1332)', () => {
     assert.equal(s.label, '1 quarantined');
   });
 
-  it('only CRASH_LOOP incidents inside the 10-minute window count; an ERROR agent without one is "in error"', () => {
-    const old = crash('y', 1, CRASH_LOOP_WINDOW_MS + 1);
-    const s = watchdogSummary([agent('y', 'SLEEPING'), agent('e', 'ERROR')], [old, crash('e', 2, CRASH_LOOP_WINDOW_MS * 3)], at);
+  it('only CRASH_LOOP incidents inside the 10-minute window count; an ERROR agent without a loop is "in error"', () => {
+    const old = [1, 2, 3].map((n) => crash('y', n, CRASH_LOOP_WINDOW_MS + 1));
+    const s = watchdogSummary([agent('y', 'SLEEPING'), agent('e', 'ERROR')], [...old, crash('e', 9, CRASH_LOOP_WINDOW_MS * 3)], at);
     assert.deepEqual(s.crashLooping, []);
+    assert.deepEqual(s.recentFailures, []);
     assert.deepEqual(s.inError, ['e']);
     assert.equal(s.label, '0 quarantined, 1 in error');
-    const fresh = watchdogSummary([agent('y', 'SLEEPING')], [crash('y', 1, 5_000), { ...crash('z', 1), category: 'OOM' }], at);
+    const fresh = watchdogSummary([agent('y', 'SLEEPING')], [1, 2, 3].map((n) => crash('y', n, 5_000)).concat([{ ...crash('z', 1), category: 'OOM' }]), at);
     assert.deepEqual(fresh.crashLooping, ['y']);
+  });
+
+  it('fewer failures than the threshold are "recent failures", not a crash loop', () => {
+    assert.equal(CRASH_LOOP_THRESHOLD, 3);
+    const s = watchdogSummary([agent('one', 'SLEEPING'), agent('two', 'SLEEPING')], [crash('one', 1), crash('two', 1), crash('two', 2)], at);
+    assert.deepEqual(s.crashLooping, []);
+    assert.deepEqual(s.recentFailures, ['one', 'two']);
+    assert.equal(s.tone, 'normal');
+    assert.equal(s.label, 'Normal (0 quarantined, 2 with recent failures)');
+    const err = watchdogSummary([agent('e', 'ERROR')], [crash('e', 1)], at);
+    assert.deepEqual(err.inError, ['e'], 'an ERROR agent with one failure is in error, not counted twice');
+    assert.deepEqual(err.recentFailures, []);
   });
 
   it('a failed load reads Unknown, never Normal', () => {

@@ -151,7 +151,7 @@ describe('A2 console forwards the caller, adds no credential', () => {
         assert.equal(shell.headers.get('cache-control'), 'no-store', `${route} shell is no-store`);
       }
       const js = await fetch(`http://127.0.0.1:${p}/assets/index-DtDZbBGG.js`, { headers: auth });
-      assert.equal(js.headers.get('cache-control'), 'public, max-age=31536000, immutable', 'content-hashed build output is immutable');
+      assert.equal(js.headers.get('cache-control'), 'private, max-age=31536000, immutable', 'content-hashed build output is immutable');
       const png = await fetch(`http://127.0.0.1:${p}/mascot.png`, { headers: auth });
       assert.equal(png.status, 200);
       assert.equal(png.headers.get('cache-control'), 'private, no-cache', 'an unhashed authenticated file is private and revalidated');
@@ -164,13 +164,14 @@ describe('A2 console forwards the caller, adds no credential', () => {
     }
   });
 
-  it('#1332: staticCacheControl: no-store HTML, immutable only for content-hashed assets, private otherwise', () => {
+  it('#1332: staticCacheControl: no-store HTML, private immutable only for content-hashed assets, private no-cache otherwise; never public', () => {
     assert.equal(staticCacheControl('index.html'), 'no-store');
-    assert.equal(staticCacheControl('assets/index-DtDZbBGG.js'), 'public, max-age=31536000, immutable');
-    assert.equal(staticCacheControl('assets/index-CL1pZ7US.css'), 'public, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/index-DtDZbBGG.js'), 'private, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/index-CL1pZ7US.css'), 'private, max-age=31536000, immutable');
     assert.equal(staticCacheControl('assets/app.js'), 'private, no-cache', 'no content hash in the name');
     assert.equal(staticCacheControl('flow-mascot-3d.png'), 'private, no-cache', 'public/ files keep their names across builds');
     assert.equal(staticCacheControl('console-config.json'), 'private, no-cache');
+    for (const f of ['index.html', 'assets/index-DtDZbBGG.js', 'flow-mascot-3d.png']) assert.doesNotMatch(staticCacheControl(f), /public/, `${f} is behind the auth gate`);
   });
 
   it('#1332: the shell carries a boot guard that recovers from a refused bundle or a bfcache restore', () => {
@@ -179,6 +180,8 @@ describe('A2 console forwards the caller, adds no credential', () => {
     assert.match(head, /addEventListener\('pageshow'/, 'a persisted (bfcache) page reloads');
     assert.match(head, /addEventListener\('error'[\s\S]*SCRIPT[\s\S]*\}, true\)/, 'a failed script load is caught in the capture phase');
     assert.match(head, /location\.replace\('\/login'\)/, 'a second failure goes to sign-in');
+    assert.match(head, /stamp\(LOGIN_KEY\) < 60000\) return giveUp\(\)/, 'sign-in is tried once a minute at most: no /login <-> /ui loop');
+    assert.match(head, /The console could not load/);
   });
 
   it('R17 / front-door Phase 0: anonymous health is minimal liveness only (no service, no version), for the ALB', async () => {

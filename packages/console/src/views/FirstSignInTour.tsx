@@ -4,7 +4,7 @@ import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { askAgent, type AskOutcome } from './tour-ask.js';
-import { staffAttentionText, type StaffAttention } from './setup-guide-model.js';
+import { staffHealthNote, type StaffAttention, type StaffHealthNote } from './setup-guide-model.js';
 import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, startReadinessPoll, submitAsk, type ChecklistMark } from './tour-progress.js';
 import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
@@ -41,15 +41,15 @@ export const TourPanel: React.FC<{
   initialIndex?: number;
   /** ORDER: which steps are done; when given, each next step shows Done or Left and a summary line. */
   stepsDone?: Readonly<Record<string, boolean>>;
-  /** #1332: a sentence naming house staff that need attention; the progress line leads with it. */
-  attention?: string | null;
+  /** #1332: house-staff health (attention or unknown); the progress line leads with it. */
+  staffNote?: StaffHealthNote | null;
   /** TOUR-2: real progress. `done` is the set of step ids done, or null when it is not known (loading, or the route failed). */
   progress?: { done: ReadonlySet<string> | null; failed?: boolean; admitted: boolean | null };
   /** TOUR-2: sends one question to the Manager. Without it there is no Ask box. */
   ask?: (question: string) => Promise<AskOutcome>;
   /** For previews and tests: an answer already in the bubble. */
   initialAnswer?: AskOutcome;
-}> = ({ heading, intro, stops, steps, onGo, onVisit, onSkip, onDone, stepsDone, attention, testId, reducedMotion, initialIndex = 0, progress, ask, initialAnswer }) => {
+}> = ({ heading, intro, stops, steps, onGo, onVisit, onSkip, onDone, stepsDone, staffNote, testId, reducedMotion, initialIndex = 0, progress, ask, initialAnswer }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const spoken = spokenSteps(intro, stops);
@@ -196,7 +196,7 @@ export const TourPanel: React.FC<{
           {done && steps.length > 0 && (
             <div>
               <p className="font-semibold">Next steps</p>
-              {stepsDone && <p data-testid="tour-progress" role="status">{tourProgress(steps, stepsDone, attention).text}</p>}
+              {stepsDone && <p data-testid="tour-progress" role="status">{tourProgress(steps, stepsDone, staffNote).text}</p>}
               <ul className="space-y-1" data-testid="tour-next-steps">
                 {steps.map((s) => (
                   <li key={s.id} data-next={s.id} {...(stepsDone ? { 'data-done': stepsDone[s.id] === true ? 'true' : 'false' } : {})}>
@@ -293,18 +293,19 @@ export const FirstRunWelcome: React.FC<React.ComponentProps<typeof WelcomeTour>>
 };
 
 /** The admin's tour after the last setup step. */
-export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onVisit?: (s: ScreenId) => void; onDone?: () => void; onSkip?: () => void; reducedMotion?: boolean; initialIndex?: number; done?: Readonly<Record<string, boolean>>; attention?: ReadonlyArray<StaffAttention> }> = ({ done, attention, ...p }) => {
-  // #1332: with house staff in ERROR or quarantined, the tour does not announce a finished factory.
-  const warn = staffAttentionText(attention ?? []);
+export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onVisit?: (s: ScreenId) => void; onDone?: () => void; onSkip?: () => void; reducedMotion?: boolean; initialIndex?: number; done?: Readonly<Record<string, boolean>>; attention?: ReadonlyArray<StaffAttention>; staffHealthUnknown?: boolean }> = ({ done, attention, staffHealthUnknown, ...p }) => {
+  // #1332: with house staff in ERROR or quarantined, or their health unknown, the tour does not announce a finished factory.
+  const note = staffHealthNote(attention ?? [], staffHealthUnknown);
+  const warn = note?.text;
   return (
     <TourPanel
       testId="setup-tour"
-      heading={warn ? 'Your factory needs attention' : 'Your factory is set up'}
+      heading={note ? (note.kind === 'unknown' ? 'Your factory may need attention' : 'Your factory needs attention') : 'Your factory is set up'}
       intro={warn ? `${warn} Then a short tour of the console, and what to do next.` : 'A short tour of the console, then what to do next.'}
       stops={SETUP_TOUR}
       steps={SETUP_NEXT_STEPS}
       stepsDone={done}
-      attention={warn}
+      staffNote={note}
       {...p}
     />
   );

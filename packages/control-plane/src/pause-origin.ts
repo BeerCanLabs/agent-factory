@@ -20,3 +20,18 @@ export function pauseOrigin(rows: ReadonlyArray<Row>, healthActor: string): Paus
   }
   return undefined;
 }
+
+/**
+ * The same answer as pauseOrigin for many agents in one pass over the ledger (oldest first), so a fleet list does one scan
+ * rather than one per stopped agent. Only the agents in `ids` are tracked; an id with no current stop is absent.
+ */
+export function pauseOrigins(rows: Iterable<Row & { agentId?: string }>, ids: ReadonlySet<string>, healthActor: string): Map<string, PauseOrigin> {
+  const out = new Map<string, PauseOrigin>();
+  if (ids.size === 0) return out;
+  for (const r of rows) {
+    if (!r.agentId || !ids.has(r.agentId) || !r.action) continue;
+    if (r.action === 'RESUME') out.delete(r.agentId);
+    else if (STOPS.has(r.action)) out.set(r.agentId, { by: r.action === 'CRASH_LOOP_PAUSED' || r.actor === healthActor ? 'watchdog' : 'operator', at: r.timestamp ?? null });
+  }
+  return out;
+}

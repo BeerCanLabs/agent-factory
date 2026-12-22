@@ -3,6 +3,7 @@
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, type Whoami } from '../auth/access-gate.js';
 import { decidableAgents, decideSummary, isFleetAdmin, roleSource } from '../auth/decide-model.js';
 import { firstRunOptional, firstRunTitle, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { STAFF_NOTE_LEAD, type StaffHealthNote } from './setup-guide-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
 
 export interface TourStop {
@@ -118,13 +119,13 @@ export const SETUP_NEXT_STEPS: NextStep[] = [
 ];
 
 /** ORDER: what is done and what is left across the required steps. Optional channel steps do not block finishing. An unknown map claims nothing done. */
-export function tourProgress(steps: ReadonlyArray<NextStep>, done?: Readonly<Record<string, boolean>>, attention?: string | null): { doneCount: number; total: number; left: string[]; text: string } {
+export function tourProgress(steps: ReadonlyArray<NextStep>, done?: Readonly<Record<string, boolean>>, note?: StaffHealthNote | null): { doneCount: number; total: number; left: string[]; text: string } {
   const required = steps.filter((s) => !s.optional && !firstRunOptional(s.id as FirstRunStepId));
   const doneCount = required.filter((s) => done?.[s.id] === true).length;
   const left = required.filter((s) => done?.[s.id] !== true).map((s) => s.text);
   const progress = left.length ? `${doneCount} of ${required.length} required done. Left: ${left.join(', ')}.` : `All ${required.length} required steps are done.`;
-  // #1332: house staff in ERROR or quarantined: say so first, and do not claim setup is done.
-  if (attention) return { doneCount, total: required.length, left, text: `Setup needs attention. ${attention} ${left.length ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
+  // #1332: house staff in ERROR or quarantined, or their health unknown: say so first, and do not claim setup is done.
+  if (note) return { doneCount, total: required.length, left, text: `${STAFF_NOTE_LEAD[note.kind]} ${note.text} ${left.length ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
   return { doneCount, total: required.length, left, text: progress };
 }
 
@@ -157,9 +158,10 @@ export const GREETING_OFFER =
  * #1332: the admin's offer, honest about house-staff health. With staff in ERROR or quarantined it names them and points
  * to Triage instead of saying the factory is just getting started.
  */
-export function greetingOffer(attention?: string | null): string {
-  if (!attention) return GREETING_OFFER;
-  return `Some of the house staff need attention first. ${attention} After that, I can walk you through the rest of setup.`;
+export function greetingOffer(note?: StaffHealthNote | null): string {
+  if (!note) return GREETING_OFFER;
+  const lead = note.kind === 'unknown' ? 'I could not check the house staff just now.' : 'Some of the house staff need attention first.';
+  return `${lead} ${note.text} After that, I can walk you through the rest of setup.`;
 }
 
 export interface GreetingWalkStep {
@@ -184,9 +186,10 @@ export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
  * #1332: the walk the greeting offers, matched to house-staff health the same way greetingOffer is. With staff in ERROR
  * or quarantined, the first stop is Triage and names them; the setup stops follow unchanged.
  */
-export function greetingWalkSteps(attention?: string | null): GreetingWalkStep[] {
-  if (!attention) return GREETING_WALK_STEPS;
-  return [{ id: 'triage', title: 'Look at Triage first', text: `${attention} Fix that first, then come back to the rest of setup.`, screen: 'triage' }, ...GREETING_WALK_STEPS];
+export function greetingWalkSteps(note?: StaffHealthNote | null): GreetingWalkStep[] {
+  if (!note) return GREETING_WALK_STEPS;
+  const then = note.kind === 'unknown' ? 'Check that first' : 'Fix that first';
+  return [{ id: 'triage', title: 'Look at Triage first', text: `${note.text} ${then}, then come back to the rest of setup.`, screen: 'triage' }, ...GREETING_WALK_STEPS];
 }
 
 /** X1204: the admin's setup tour is due from persisted state (the manager exists and the flag is unseen), not from this session's admit. */

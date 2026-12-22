@@ -114,6 +114,7 @@ const MainLayout: React.FC = () => {
   const [allAgents, setAgents] = useState<AgentRecord[]>([]);
   // E5-S8: the first admin on a fresh install lands on the setup guide, once the fleet has loaded and is empty.
   const [fleetLoaded, setFleetLoaded] = useState(false);
+  const [fleetLoadFailed, setFleetLoadFailed] = useState(false);
   const [landed, setLanded] = useState(false);
   // Test fixtures (echo-agent, llm-summarizer) stay out of every list unless the operator asks (Fleet: "Show test fixtures").
   const [showFixtures, setShowFixtures] = useState(false);
@@ -167,6 +168,7 @@ const MainLayout: React.FC = () => {
       void loadUnread();
       setAgents(agentList);
       setFleetLoaded(true);
+      setFleetLoadFailed(false);
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
       if (agentList.length > 0 && !agentList.some((a) => a.id === selectedAgentId)) {
@@ -174,6 +176,8 @@ const MainLayout: React.FC = () => {
       }
     } catch (err) {
       console.error('Failed to load fleet data:', err);
+      // #1332: an empty fleet after a failed read is not a healthy one; the guide and the greeting say staff health is unknown.
+      setFleetLoadFailed(true);
     } finally {
       setIsRefreshing(false);
     }
@@ -258,6 +262,7 @@ const MainLayout: React.FC = () => {
               onAdmitted={loadData}
               onGo={setCurrentScreen}
               managerAdmitted={allAgents.some((a) => a.id === ADMITTED_AGENT_ID)}
+              fleetLoadFailed={fleetLoadFailed}
             />
           )}
 
@@ -397,6 +402,7 @@ const MainLayout: React.FC = () => {
         <ManagerGreeting
           whoami={whoami}
           attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
+          staffHealthUnknown={fleetLoadFailed}
           onVisit={(screen) => setCurrentScreen(screen)}
           onSkip={closeWelcome}
           onDone={closeWelcome}
