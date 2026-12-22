@@ -6,6 +6,7 @@
  * lock: the earlier proof still stands, the person is nudged to test again.
  */
 import { FIRST_RUN_ORDER, firstRunNext, firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 
 export const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -95,23 +96,25 @@ export function guideSummary(
 
 /** The house staff the guide sets up, by agent id. */
 export const HOUSE_STAFF: ReadonlyArray<{ id: string; name: string }> = [
-  { id: 'factory-manager', name: 'Factory Manager' },
+  { id: ADMITTED_AGENT_ID, name: 'Factory Manager' },
   { id: 'agent-builder', name: 'Agent Builder' },
   { id: 'skill-builder', name: 'Skill Builder' },
   { id: 'finley', name: 'Chuck Finley' },
 ];
 
-/** States in which a house-staff agent cannot do its job until someone looks: ERROR, or quarantined. */
-const NEEDS_ATTENTION_STATES = new Set(['ERROR', 'PAUSED', 'ISOLATED']);
+export type StaffAttention = { id: string; name: string; /** ERROR, or "quarantined" when the crash-loop watchdog stopped it. */ state: string };
 
-export type StaffAttention = { id: string; name: string; state: string };
-
-/** House-staff agents in ERROR or quarantined, in the guide's order. A bare id (no state) claims nothing. */
+/**
+ * House-staff agents in ERROR or quarantined by the crash-loop watchdog, in the guide's order. A pause or isolation an
+ * operator chose is not a fault, so it does not raise attention. A bare id (no state) claims nothing.
+ */
 export function staffAttention(agents: ReadonlyArray<StaffPresence>): StaffAttention[] {
   const out: StaffAttention[] = [];
   for (const staff of HOUSE_STAFF) {
     const row = agents.find((a) => typeof a !== 'string' && a.id === staff.id);
-    if (row && typeof row !== 'string' && row.state && NEEDS_ATTENTION_STATES.has(row.state)) out.push({ ...staff, state: row.state });
+    if (!row || typeof row === 'string') continue;
+    if (row.state === 'ERROR') out.push({ ...staff, state: 'ERROR' });
+    else if ((row.state === 'PAUSED' || row.state === 'ISOLATED') && row.pausedBy === 'watchdog') out.push({ ...staff, state: 'quarantined' });
   }
   return out;
 }
@@ -277,7 +280,7 @@ export const HANDOFF_LIMIT = 'A chat popup that hands the conversation to a buil
 export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean; /** #1332: the fleet state when it needs attention (ERROR, PAUSED, ISOLATED). */ attentionState?: string };
 
 /** A fleet row the guide uses to tell whether house staff can start. An id alone is not enough: PENDING_DEPLOY cannot wake. */
-export type StaffPresence = string | { id: string; state?: string };
+export type StaffPresence = string | { id: string; state?: string; /** #1332: who stopped a PAUSED or ISOLATED agent. */ pausedBy?: 'watchdog' | 'operator' };
 
 /** True when this house-staff agent is deployed and can be woken. Admit alone leaves PENDING_DEPLOY. */
 export function staffCanStart(agents: ReadonlyArray<StaffPresence>, id: string): boolean {

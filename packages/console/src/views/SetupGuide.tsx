@@ -245,7 +245,7 @@ export const GuideSteps: React.FC<{
                       <strong>{b.name}</strong>: {b.purpose}{' '}
                       {b.attentionState ? (
                         <span className="text-amber-700 dark:text-amber-400" data-testid="builder-attention">
-                          In {b.attentionState}, so it cannot start.{' '}
+                          {b.attentionState === 'quarantined' ? 'Quarantined by the crash-loop watchdog' : `In ${b.attentionState}`}, so it cannot start.{' '}
                           {onOpenTriage ? <button className="underline" onClick={onOpenTriage}>Open Triage to see why</button> : 'Open Triage to see why.'}
                         </span>
                       ) : b.admitted && builderLinks?.onOpenAgent ? (

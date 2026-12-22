@@ -2,6 +2,7 @@
 // setup-guide-model.ts and are tested here; SetupGuide.tsx only draws them.
 import { FIRST_RUN_IDS, FIRST_RUN_ORDER } from '@beercanlabs/factory-contract/first-run-order';
 import { describe, it } from 'node:test';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 import assert from 'node:assert/strict';
 import {
   STALE_AFTER_MS,
@@ -244,9 +245,9 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
 });
 
 describe('#1332 house-staff health', () => {
-  it('lists house staff in ERROR or quarantined, in guide order, and ignores bare ids and healthy rows', () => {
-    const fleet = [{ id: 'skill-builder', state: 'ERROR' }, 'agent-builder', { id: 'factory-manager', state: 'ISOLATED' }, { id: 'finley', state: 'SLEEPING' }, { id: 'other', state: 'ERROR' }];
-    assert.deepEqual(staffAttention(fleet).map((a) => `${a.id}:${a.state}`), ['factory-manager:ISOLATED', 'skill-builder:ERROR']);
+  it('lists house staff in ERROR or quarantined by the watchdog, in guide order, and ignores bare ids, operator pauses and healthy rows', () => {
+    const fleet = [{ id: 'skill-builder', state: 'ERROR' }, 'agent-builder', { id: ADMITTED_AGENT_ID, state: 'ISOLATED', pausedBy: 'watchdog' as const }, { id: 'finley', state: 'PAUSED', pausedBy: 'operator' as const }, { id: 'other', state: 'ERROR' }];
+    assert.deepEqual(staffAttention(fleet).map((a) => `${a.id}:${a.state}`), [`${ADMITTED_AGENT_ID}:quarantined`, 'skill-builder:ERROR'], 'an operator pause is not attention');
   });
   it('the summary leads with attention and never claims all steps done', () => {
     const steps = ['models', 'manager-model', 'agent-builder', 'hand-off'].map((id) => ({ id: id as never, title: id, done: true }));

@@ -80,6 +80,9 @@ export interface AgentRecord {
   budget?: AgentBudgetStanding;
   /** Computed Overworld placement; absent from an older factory. */
   placement?: AgentPlacement;
+  /** #1332: on a PAUSED or ISOLATED agent, who stopped it (from the ledger); absent from an older factory. */
+  pausedBy?: 'watchdog' | 'operator';
+  pausedAt?: string;
   warmDownSeconds?: number;
   lastRunId?: string;
   lastStateChange?: string;

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { GuideSteps } from './SetupGuide.js';
 import { SetupTour } from './FirstSignInTour.js';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { builderOffers, modelStepState, staffAttention } from './setup-guide-model.js';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
@@ -149,7 +150,7 @@ describe('#1332 SetupGuide shows house-staff health', () => {
   const okState = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: NOW.toISOString(), ok: true }, now: NOW });
   const allDone = { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true };
   const fleet = [
-    { id: 'factory-manager', state: 'PAUSED' },
+    { id: ADMITTED_AGENT_ID, state: 'PAUSED', pausedBy: 'watchdog' as const },
     { id: 'agent-builder', state: 'ERROR' },
     { id: 'skill-builder', state: 'ERROR' },
   ];
@@ -162,11 +163,17 @@ describe('#1332 SetupGuide shows house-staff health', () => {
     assert.match(html, /Setup needs attention/);
     assert.match(html, /data-attention="true"/);
     assert.match(html, /data-testid="staff-attention"/);
-    assert.match(html, /Factory Manager \(PAUSED\), Agent Builder \(ERROR\) and Skill Builder \(ERROR\) are not healthy/);
+    assert.match(html, /Factory Manager \(quarantined\), Agent Builder \(ERROR\) and Skill Builder \(ERROR\) are not healthy/);
     assert.match(html, /data-testid="open-triage"/);
     assert.equal((html.match(/data-testid="builder-attention"/g) ?? []).length, 2, 'step 6 says why each builder cannot start');
     assert.match(html, /In ERROR, so it cannot start/);
     assert.doesNotMatch(html, /Not ready to start yet/);
+  });
+  it('a pause an operator chose is not attention-worthy', () => {
+    const held = [{ id: ADMITTED_AGENT_ID, state: 'PAUSED', pausedBy: 'operator' as const }, { id: 'agent-builder', state: 'ISOLATED' }];
+    assert.deepEqual(staffAttention(held), []);
+    const html = renderToStaticMarkup(<GuideSteps state={okState} admit={{ phase: 'done' }} done={allDone} builders={builderOffers(held)} attention={staffAttention(held)} />);
+    assert.doesNotMatch(html, /staff-attention/);
   });
   it('healthy house staff keep the plain done summary and no attention banner', () => {
     const healthy = fleet.map((a) => ({ ...a, state: 'SLEEPING' }));

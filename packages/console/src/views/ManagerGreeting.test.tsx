@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ManagerGreeting } from './ManagerGreeting.js';
 import { firstScreen, isFreshInstall } from './setup-guide-model.js';
-import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, greetingOffer, shouldShowTour, welcomeVisible } from './tour-model.js';
+import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, greetingOffer, greetingWalkSteps, shouldShowTour, welcomeVisible } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -88,6 +88,17 @@ describe('#1332 greeting reflects house-staff health', () => {
     assert.doesNotMatch(html, /just getting started/);
     assert.match(html, /Some of the house staff need attention first\. Agent Builder \(ERROR\) is not healthy\. Open Triage to see why\./);
     assert.match(html, /data-testid="greeting-triage"/);
+  });
+  it('the walk starts at Triage and names the staff, the same way the offer does', () => {
+    const attention = [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }];
+    const walk = greetingWalkSteps('Agent Builder (ERROR) is not healthy. Open Triage to see why.');
+    assert.equal(walk[0].screen, 'triage');
+    assert.deepEqual(walk.slice(1), GREETING_WALK_STEPS);
+    assert.equal(greetingWalkSteps(null), GREETING_WALK_STEPS);
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={attention} initialPhase="walk" />);
+    assert.match(html, /Look at Triage first/);
+    assert.match(html, /Agent Builder \(ERROR\) is not healthy/);
+    assert.match(html, new RegExp(`Step 1 of ${GREETING_WALK_STEPS.length + 1}`));
   });
   it('a healthy factory keeps the usual offer and no Triage button', () => {
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} />);

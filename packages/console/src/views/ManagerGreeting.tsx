@@ -4,8 +4,8 @@ import type { ScreenId } from '../components/Sidebar.js';
 import { isFleetAdmin } from '../auth/decide-model.js';
 import {
   GREETING_HELLO,
-  GREETING_WALK_STEPS,
   greetingOffer,
+  greetingWalkSteps,
   charsForStep,
   revealedText,
   startTypewriter,
@@ -37,9 +37,11 @@ export const ManagerGreeting: React.FC<{
   const admin = isFleetAdmin(whoami);
   const [phase, setPhase] = useState<GreetingPhase>(initialPhase);
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
-  const step = GREETING_WALK_STEPS[walkIndex];
-  const last = walkIndex >= GREETING_WALK_STEPS.length - 1;
-  const offer = admin ? greetingOffer(staffAttentionText(attention)) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
+  const attentionText = staffAttentionText(attention);
+  const walkSteps = greetingWalkSteps(admin ? attentionText : null);
+  const step = walkSteps[walkIndex];
+  const last = walkIndex >= walkSteps.length - 1;
+  const offer = admin ? greetingOffer(attentionText) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
   const spoken = phase === 'hello' ? offer : (step?.text ?? 'That is the remaining setup. You can reopen this from the user menu.');
   const [reveal, setReveal] = useState({ index: 0, chars: reduced ? spoken.length : 0 });
   const chars = charsForStep(reveal, phase === 'hello' ? 0 : walkIndex + 1);
@@ -58,7 +60,7 @@ export const ManagerGreeting: React.FC<{
   const startWalk = () => {
     setPhase('walk');
     setWalkIndex(0);
-    onVisit?.(GREETING_WALK_STEPS[0].screen);
+    onVisit?.(walkSteps[0].screen);
   };
 
   return (
@@ -84,8 +86,8 @@ export const ManagerGreeting: React.FC<{
             <>
               <p className="manager-greeting-hello" data-testid="greeting-step-title">{step?.title ?? 'Setup walkthrough'}</p>
               <p className="manager-greeting-offer" data-testid="greeting-step-text" aria-hidden="true">{shown}</p>
-              <ol className="manager-greeting-dots" data-testid="greeting-walk-progress" aria-label={`Step ${Math.min(walkIndex + 1, GREETING_WALK_STEPS.length)} of ${GREETING_WALK_STEPS.length}`}>
-                {GREETING_WALK_STEPS.map((s, i) => (
+              <ol className="manager-greeting-dots" data-testid="greeting-walk-progress" aria-label={`Step ${Math.min(walkIndex + 1, walkSteps.length)} of ${walkSteps.length}`}>
+                {walkSteps.map((s, i) => (
                   <li key={s.id} data-dot={i === walkIndex ? 'current' : i < walkIndex ? 'done' : 'todo'} />
                 ))}
               </ol>

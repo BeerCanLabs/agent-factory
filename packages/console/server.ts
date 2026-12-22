@@ -93,6 +93,18 @@ export function consoleConfigBody(opts: { environmentLabel?: string; garrison: b
   };
 }
 
+/**
+ * Cache-Control for a file of the built client, by its path under the client directory. The HTML shell is never stored
+ * (#1332). Only content-hashed build output under assets/ (a new build gives a new name) is cached for a year; every
+ * other file is served to a verified caller only, so it is private and revalidated.
+ */
+export function staticCacheControl(relativePath: string): string {
+  const p = relativePath.split(path.sep).join('/');
+  if (p.toLowerCase().endsWith('.html')) return 'no-store';
+  if (/^assets\/(?:[^/]+\/)*[^/]+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9]+$/.test(p)) return 'public, max-age=31536000, immutable';
+  return 'private, no-cache';
+}
+
 /** Served to verified callers only (see openStatic). */
 export const CONSOLE_CONFIG_PATH = '/console-config.json';
 
@@ -853,7 +865,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       // after the session ends; every load asks again and an expired session is sent to sign-in instead of a blank page.
       res.writeHead(200, {
         'Content-Type': contentType,
-        'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=31536000, immutable',
+        'Cache-Control': staticCacheControl(path.relative(clientDir, filePath)),
       });
       res.end(content);
     });

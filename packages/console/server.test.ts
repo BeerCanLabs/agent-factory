@@ -19,6 +19,7 @@ const {
   resolveGarrisonUpstream,
   rewriteGarrisonHtml,
   rewriteGarrisonLocation,
+  staticCacheControl,
   stripGarrisonPrefix,
 } = await import('./server.js');
 
@@ -134,11 +135,12 @@ describe('A2 console forwards the caller, adds no credential', () => {
     assert.equal(((await login.json()) as { path: string }).path, '/login', 'the login page comes from the control plane');
   });
 
-  it('#1332: the HTML shell is never cached (no bfcache restore after the session ends); hashed assets stay immutable', async () => {
+  it('#1332: the HTML shell is never cached (no bfcache restore after the session ends); only hashed assets are immutable', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-client-'));
     fs.mkdirSync(path.join(dir, 'assets'));
     fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><div id="root"></div>');
-    fs.writeFileSync(path.join(dir, 'assets', 'index-abc.js'), 'console.log(1)');
+    fs.writeFileSync(path.join(dir, 'assets', 'index-DtDZbBGG.js'), 'console.log(1)');
+    fs.writeFileSync(path.join(dir, 'mascot.png'), 'png');
     const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${(cp.address() as net.AddressInfo).port}`, clientDir: dir });
     const p = await listen(server);
     try {
@@ -148,8 +150,11 @@ describe('A2 console forwards the caller, adds no credential', () => {
         assert.equal(shell.status, 200, route);
         assert.equal(shell.headers.get('cache-control'), 'no-store', `${route} shell is no-store`);
       }
-      const js = await fetch(`http://127.0.0.1:${p}/assets/index-abc.js`, { headers: auth });
-      assert.equal(js.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+      const js = await fetch(`http://127.0.0.1:${p}/assets/index-DtDZbBGG.js`, { headers: auth });
+      assert.equal(js.headers.get('cache-control'), 'public, max-age=31536000, immutable', 'content-hashed build output is immutable');
+      const png = await fetch(`http://127.0.0.1:${p}/mascot.png`, { headers: auth });
+      assert.equal(png.status, 200);
+      assert.equal(png.headers.get('cache-control'), 'private, no-cache', 'an unhashed authenticated file is private and revalidated');
       const anon = await fetch(`http://127.0.0.1:${p}/ui`, { headers: { accept: 'text/html' }, redirect: 'manual' });
       assert.equal(anon.status, 302, 'an expired or missing session at /ui goes to sign-in');
       assert.equal(anon.headers.get('location'), '/login');
@@ -157,6 +162,15 @@ describe('A2 console forwards the caller, adds no credential', () => {
       server.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('#1332: staticCacheControl: no-store HTML, immutable only for content-hashed assets, private otherwise', () => {
+    assert.equal(staticCacheControl('index.html'), 'no-store');
+    assert.equal(staticCacheControl('assets/index-DtDZbBGG.js'), 'public, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/index-CL1pZ7US.css'), 'public, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/app.js'), 'private, no-cache', 'no content hash in the name');
+    assert.equal(staticCacheControl('flow-mascot-3d.png'), 'private, no-cache', 'public/ files keep their names across builds');
+    assert.equal(staticCacheControl('console-config.json'), 'private, no-cache');
   });
 
   it('#1332: the shell carries a boot guard that recovers from a refused bundle or a bfcache restore', () => {

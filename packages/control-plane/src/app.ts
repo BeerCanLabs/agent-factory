@@ -64,6 +64,7 @@ import {
   type GroupStore,
 } from '@beercanlabs/factory-registrar';
 import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue } from '@beercanlabs/factory-property-manager';
+import { pauseOrigin, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
   AGENT_SCOPED,
@@ -2337,7 +2338,14 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     budget,
     /** #638: where this agent is in the Overworld, computed once here so heads render it and keep no rule table of their own. */
     placement: placementOfAgent(a.id, a.state, activeR?.state, budget.standing === 'exhausted'),
+    /** #1332: for a stopped agent, whether the crash-loop watchdog or an operator stopped it (from the ledger). */
+    ...(!activeR && (a.state === 'PAUSED' || a.state === 'ISOLATED') ? withPausedBy(pauseOrigin(state.ledger.query({ agent: a.id }), SYSTEM.health)) : {}),
   };
+}
+
+function withPausedBy(origin: PauseOrigin | undefined): { pausedBy?: PauseOrigin['by']; pausedAt?: string } {
+  if (!origin) return {};
+  return { pausedBy: origin.by, ...(origin.at ? { pausedAt: origin.at } : {}) };
 }
 
 

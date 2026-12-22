@@ -252,7 +252,7 @@ const MainLayout: React.FC = () => {
             <SetupGuide
               onModelsChanged={loadData}
               agentIds={allAgents.map((a) => a.id)}
-              agents={allAgents.map((a) => ({ id: a.id, state: a.state }))}
+              agents={allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy }))}
               onOpenConversation={handleSelectAgentDm}
               onOpenStudio={() => setCurrentScreen('studio')}
               onAdmitted={loadData}
@@ -396,7 +396,7 @@ const MainLayout: React.FC = () => {
       {welcomeVisible(showWelcome, currentScreen) && (
         <ManagerGreeting
           whoami={whoami}
-          attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state })))}
+          attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
           onVisit={(screen) => setCurrentScreen(screen)}
           onSkip={closeWelcome}
           onDone={closeWelcome}

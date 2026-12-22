@@ -2,21 +2,23 @@ import React, { useState, useEffect } from 'react';
 import { AlertOctagon, AlertTriangle, ShieldCheck, Flame, Bug, RefreshCw } from 'lucide-react';
 import type { AgentRecord, TriageIncident } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
-import { watchdogSummary } from './triage-model.js';
+import { loadTriage, watchdogSummary } from './triage-model.js';
 
 export const TriageView: React.FC = () => {
   const [incidents, setIncidents] = useState<TriageIncident[]>([]);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const loadIncidents = async () => {
     setIsRefreshing(true);
     try {
       // #1332: the watchdog card reads the fleet states as well as the incident stream, so it cannot say Normal while an
-      // agent is quarantined or crash-looping.
-      const [data, fleet] = await Promise.all([factoryApi.getTriageIncidents(), factoryApi.listAgents().catch(() => [] as AgentRecord[])]);
-      setIncidents(data);
-      setAgents(fleet);
+      // agent is quarantined or crash-looping, and a failed read shows Unknown rather than Normal.
+      const data = await loadTriage(factoryApi);
+      setIncidents(data.incidents);
+      setAgents(data.agents);
+      setLoadFailed(data.loadFailed);
     } finally {
       setIsRefreshing(false);
     }
@@ -49,8 +51,13 @@ export const TriageView: React.FC = () => {
     }
   };
 
-  const watchdog = watchdogSummary(agents, incidents);
-  const watchdogNames = [...watchdog.quarantined.map((id) => `${id} (quarantined)`), ...watchdog.crashLooping.map((id) => `${id} (crash-looping)`)].join(', ');
+  const watchdog = watchdogSummary(agents, incidents, { loadFailed });
+  const watchdogNames = [
+    ...watchdog.quarantined.map((id) => `${id} (quarantined)`),
+    ...watchdog.crashLooping.map((id) => `${id} (crash-looping)`),
+    ...watchdog.inError.map((id) => `${id} (in error)`),
+    ...watchdog.operatorPaused.map((id) => `${id} (paused by an operator)`),
+  ].join(', ');
 
   return (
     <div className="space-y-6">
@@ -83,6 +90,10 @@ export const TriageView: React.FC = () => {
             <div className="w-10 h-10 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
               <ShieldCheck className="w-5 h-5" />
             </div>
+          ) : watchdog.tone === 'unknown' ? (
+            <div className="w-10 h-10 rounded-lg bg-slate-500/20 text-slate-600 dark:text-slate-400 flex items-center justify-center font-bold">
+              <AlertTriangle className="w-5 h-5" />
+            </div>
           ) : (
             <div className="w-10 h-10 rounded-lg bg-red-500/20 text-red-600 dark:text-red-400 flex items-center justify-center font-bold">
               <AlertOctagon className="w-5 h-5" />
@@ -93,7 +104,7 @@ export const TriageView: React.FC = () => {
             <div
               data-testid="watchdog-summary"
               title={watchdogNames || undefined}
-              className={`text-sm font-bold ${watchdog.tone === 'normal' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}
+              className={`text-sm font-bold ${watchdog.tone === 'normal' ? 'text-emerald-600 dark:text-emerald-400' : watchdog.tone === 'unknown' ? 'text-slate-600 dark:text-slate-400' : 'text-red-600 dark:text-red-400'}`}
             >
               {watchdog.label}
             </div>
@@ -106,7 +117,7 @@ export const TriageView: React.FC = () => {
           </div>
           <div>
             <div className="text-xs text-slate-500 dark:text-slate-400">Active Faults (24h)</div>
-            <div className="text-sm font-bold text-slate-900 dark:text-white">{incidents.length} Logged Incidents</div>
+            <div className="text-sm font-bold text-slate-900 dark:text-white">{loadFailed ? 'Unknown: could not load' : `${incidents.length} Logged Incidents`}</div>
           </div>
         </div>
 

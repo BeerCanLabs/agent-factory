@@ -180,6 +180,15 @@ export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
   { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'guide' },
 ];
 
+/**
+ * #1332: the walk the greeting offers, matched to house-staff health the same way greetingOffer is. With staff in ERROR
+ * or quarantined, the first stop is Triage and names them; the setup stops follow unchanged.
+ */
+export function greetingWalkSteps(attention?: string | null): GreetingWalkStep[] {
+  if (!attention) return GREETING_WALK_STEPS;
+  return [{ id: 'triage', title: 'Look at Triage first', text: `${attention} Fix that first, then come back to the rest of setup.`, screen: 'triage' }, ...GREETING_WALK_STEPS];
+}
+
 /** X1204: the admin's setup tour is due from persisted state (the manager exists and the flag is unseen), not from this session's admit. */
 export function setupTourDue(i: { managerAdmitted: boolean; admitDone: boolean; seen: boolean | null; reopened: boolean; closed: boolean }): boolean {
   if (i.closed) return false;
