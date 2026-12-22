@@ -1198,22 +1198,34 @@ export async function handleRuntimeRoutes(state: FactoryState, req: http.Incomin
         try {
           // GAP-420: an agent with a configuration but no deployedCommit (never deployed, or a first deploy that failed
           // after registering compute) is deployed onto the new pin too, or it keeps waking on an older image. One with
-          // no configuration has nothing to deploy yet, and one the factory cannot deploy here (no policy, no provider)
-          // keeps today's behaviour: only the pin is recorded.
+          // no configuration has nothing to deploy yet, and one applyConfig skips (not admitted to run, no policy, no
+          // provider) keeps today's behaviour: only the pin is recorded.
           const out = a.deployedCommit || state.configs?.current(a.id)
             ? applyConfig(state, a.id, principal.actor, 'runtime-upgrade', { firstDeploy: true })
             : undefined;
           if (out?.status === 'started') await out.done.catch(() => undefined);
-          if (!a.deployedCommit && (!out || out.status === 'skipped')) {
-            a.repo = nextPin.repo;
-            a.commit = nextPin.commit;
-            registryOf(state).save(a);
-            if (state.configs?.current(a.id)) {
-              await recordConfig(state, a.id, { actor: principal.actor, reason: 'runtime-upgrade' });
+          // The agent may have been retired, purged or replaced while its deploy ran: read it again, and never save a
+          // record that is gone or retired.
+          const now = state.agents.get(a.id);
+          if (!now || now.state === 'RETIRED_PENDING_PURGE' || now.state === 'PURGED') {
+            // nothing to record
+          } else if (out?.status === 'pending') {
+            // A deploy is already running; the apply is queued and runs when it ends. Nothing is recorded now, so the
+            // agent reads upToDate: false until then, and this says why.
+            console.warn(`[control-plane] runtime rollout for ${a.id} queued behind a running deploy`);
+            state.ledger.append({ timestamp: new Date().toISOString(), agentId: a.id, type: 'action', action: 'RUNTIME_ROLLOUT_QUEUED', actor: principal.actor, commit: nextPin.commit });
+          } else {
+            if (!now.deployedCommit && (!out || out.status === 'skipped')) {
+              now.repo = nextPin.repo;
+              now.commit = nextPin.commit;
+              registryOf(state).save(now);
+              if (state.configs?.current(now.id)) {
+                await recordConfig(state, now.id, { actor: principal.actor, reason: 'runtime-upgrade' });
+              }
             }
-          }
-          if (a.deployedCommit && a.deployedRuntime?.commit === nextPin.commit && state.configs?.current(a.id)?.source?.commit !== nextPin.commit) {
-            await recordConfig(state, a.id, { actor: principal.actor, reason: 'runtime-upgrade' });
+            if (now.deployedCommit && now.deployedRuntime?.commit === nextPin.commit && state.configs?.current(now.id)?.source?.commit !== nextPin.commit) {
+              await recordConfig(state, now.id, { actor: principal.actor, reason: 'runtime-upgrade' });
+            }
           }
         } catch (err) {
           console.warn(`[control-plane] runtime rollout for ${a.id} failed:`, err);

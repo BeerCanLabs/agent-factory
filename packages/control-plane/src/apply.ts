@@ -103,7 +103,7 @@ export async function runDeploy(state: FactoryState, job: DeployJob): Promise<De
     const next = applyAgain.get(state)?.get(job.agent.id);
     if (next) {
       applyAgain.get(state)!.delete(job.agent.id);
-      triggerApply(state, job.agent.id, next.actor, `${next.reason} (queued)`);
+      triggerApply(state, job.agent.id, next.actor, `${next.reason} (queued)`, next.firstDeploy ? { firstDeploy: true } : {});
     }
   }
 }
@@ -268,7 +268,15 @@ export type ApplyOutcome =
   | { status: 'unchanged' | 'skipped' | 'failed'; reason: string };
 
 /** Agents whose configuration changed while a deploy was running: applied again when it ends. */
-const applyAgain = new WeakMap<FactoryState, Map<string, { actor: string; reason: string }>>();
+const applyAgain = new WeakMap<FactoryState, Map<string, { actor: string; reason: string; firstDeploy?: boolean }>>();
+
+/**
+ * GAP-420: the states that show a never-deployed agent was admitted to run, so a runtime rollout may give it its first
+ * deploy. An agent still held for policy and budget (`PENDING_BUDGET`, E7), not yet deployed by a person
+ * (`PENDING_DEPLOY`), paused or isolated is never deployed by a rollout. House staff are never held in `PENDING_BUDGET`
+ * (X1207), so this needs no separate staff rule.
+ */
+const FIRST_DEPLOY_STATES: ReadonlySet<string> = new Set(['SLEEPING', 'WORKING', 'ERROR']);
 
 /**
  * Applies the agent's current configuration (SK4): when the skills it should run differ from the ones in the deployed
@@ -292,13 +300,19 @@ export function applyConfig(
   if (agent.state === 'DEPLOYING' || isDeploying(state, agentId)) {
     let flags = applyAgain.get(state);
     if (!flags) applyAgain.set(state, (flags = new Map()));
-    flags.set(agentId, { actor, reason });
+    // GAP-420: a queued first deploy keeps its flag, so it is not dropped when it is replayed.
+    const firstDeploy = Boolean(opts.firstDeploy || flags.get(agentId)?.firstDeploy);
+    flags.set(agentId, firstDeploy ? { actor, reason, firstDeploy } : { actor, reason });
     return { status: 'pending' };
   }
   // Never deployed: its first deploy builds the skills in. (Checked after the deploy-in-progress case above, so a skill
   // adopted while that first deploy builds is applied when it ends, not dropped.) GAP-420: a runtime rollout passes
-  // `firstDeploy`, so a configuration agent with a configuration but no deployedCommit is deployed onto the new pin.
-  if (!agent.deployedCommit && !opts.firstDeploy) return { status: 'skipped', reason: 'not_deployed' };
+  // `firstDeploy`, so a configuration agent with a configuration but no deployedCommit is deployed onto the new pin,
+  // but only when its state shows it was admitted to run (never past the policy and budget gate, E7).
+  if (!agent.deployedCommit) {
+    if (!opts.firstDeploy) return { status: 'skipped', reason: 'not_deployed' };
+    if (!FIRST_DEPLOY_STATES.has(agent.state)) return { status: 'skipped', reason: `not_deployed_${agent.state.toLowerCase()}` };
+  }
 
   const built = buildSkillsFor(state, agentId);
   if (!built.ok) {
@@ -364,9 +378,9 @@ export function applyConfig(
 }
 
 /** Applies in the background after a configuration change; a failure is logged and ledgered, never raised at the caller. */
-export function triggerApply(state: FactoryState, agentId: string, actor: string, reason: string): void {
+export function triggerApply(state: FactoryState, agentId: string, actor: string, reason: string, opts: { firstDeploy?: boolean } = {}): void {
   try {
-    const out = applyConfig(state, agentId, actor, reason);
+    const out = applyConfig(state, agentId, actor, reason, opts);
     if (out.status === 'started') void out.done;
   } catch (err) {
     console.error(`[control-plane] could not start applying ${agentId}:`, err);

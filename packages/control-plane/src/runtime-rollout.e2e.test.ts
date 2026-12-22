@@ -5,7 +5,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
@@ -21,6 +21,8 @@ import { IdentityLinkStore } from './identity-links.js';
 import { loadSkills, recordSkillChecks } from './skills.js';
 import { loadSharedRuntime, saveSharedRuntime, type SharedRuntimePin } from './agent-creation.js';
 import { checkRegistry } from './config-store.js';
+import { applyConfig, runDeploy } from './apply.js';
+import { registryOf } from '@beercanlabs/factory-registrar';
 
 const ADMIN = 'admin-token-runtime-rollout';
 const OPERATOR = 'operator-token-runtime-rollout';
@@ -556,6 +558,130 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
       assert.equal(after.deployedCommit, undefined);
       assert.equal(after.deployedRuntime, undefined);
       assert.equal(after.state, 'SLEEPING', 'a failed apply puts back the state the agent had');
+    } finally {
+      delete state.smokeHandler;
+    }
+  });
+
+  // GAP-420: a configuration agent created through the API (so it has a current configuration and a policy), then put
+  // in the given state with no deployedCommit.
+  const neverDeployed = async (id: string, agentState: string) => {
+    const created = await call('/api/v1/agents', 'POST', ADMIN, { id, name: id, soul: `You are ${id}.`, memory: { archetype: 'personal-assistant' }, roles: [] });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    state.policies.set(id, { routes: ['models'] } as never);
+    const agent = state.agents.get(id)!;
+    agent.state = agentState as never;
+    agent.artifact = IMAGE_1;
+    agent.commit = COMMIT_1;
+    delete agent.deployedCommit;
+    delete agent.deployedRuntime;
+    registryOf(state).save(agent);
+    assert.ok(state.configs?.current(id));
+    return agent;
+  };
+  const currentPin = () => state.sharedRuntime!;
+  const otherPin = () => (currentPin().commit === COMMIT_2 ? { commit: COMMIT_3, image: IMAGE_3 } : { commit: COMMIT_2, image: IMAGE_2 });
+
+  it('8. GAP-420: a rollout never gives a first deploy to an agent held for budget, paused or isolated; an ERROR one is deployed', async () => {
+    await neverDeployed('cfg-pending-budget', 'PENDING_BUDGET');
+    await neverDeployed('cfg-pending-deploy', 'PENDING_DEPLOY');
+    await neverDeployed('cfg-paused', 'PAUSED');
+    await neverDeployed('cfg-isolated', 'ISOLATED');
+    await neverDeployed('cfg-error', 'ERROR');
+    const next = otherPin();
+    computeRegistered.length = 0;
+    const put = await call('/api/v1/runtime', 'PUT', ADMIN, {
+      wait: true,
+      repo: 'https://github.com/BeerCanLabs/agent-factory',
+      ...next,
+      agents: ['cfg-pending-budget', 'cfg-pending-deploy', 'cfg-paused', 'cfg-isolated', 'cfg-error'],
+    });
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+    for (const [id, held] of [['cfg-pending-budget', 'PENDING_BUDGET'], ['cfg-pending-deploy', 'PENDING_DEPLOY'], ['cfg-paused', 'PAUSED'], ['cfg-isolated', 'ISOLATED']] as const) {
+      const agent = state.agents.get(id)!;
+      assert.equal(computeRegistered.some((c) => c.agentId === id), false, `${id} is not deployed`);
+      assert.equal(agent.deployedCommit, undefined, id);
+      assert.equal(agent.state, held, `${id} stays ${held}`);
+      assert.equal(agent.commit, next.commit, `${id} records the pin as before`);
+      assert.equal(ledger.query().some((e) => e.agentId === id && e.action === 'AGENT_CONFIG_APPLY_STARTED'), false, id);
+    }
+    const errored = state.agents.get('cfg-error')!;
+    assert.deepEqual(computeRegistered.filter((c) => c.agentId === 'cfg-error').map((c) => c.imageUri), [next.image]);
+    assert.equal(errored.deployedCommit, next.commit);
+    assert.equal(errored.state, 'SLEEPING');
+  });
+
+  it('9. GAP-420: the background rollout (202) gives a never-deployed SLEEPING agent its first deploy', async () => {
+    await neverDeployed('cfg-background', 'SLEEPING');
+    const next = otherPin();
+    const put = await call('/api/v1/runtime', 'PUT', ADMIN, { repo: 'https://github.com/BeerCanLabs/agent-factory', ...next, agents: ['cfg-background'] });
+    assert.equal(put.status, 202, JSON.stringify(put.body));
+    let rollout: { done: boolean } | null = null;
+    for (let i = 0; i < 200; i++) {
+      rollout = (await call('/api/v1/runtime', 'GET', VIEWER)).body.rollout;
+      if (rollout?.done) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(rollout?.done, true);
+    const agent = state.agents.get('cfg-background')!;
+    assert.equal(agent.deployedCommit, next.commit);
+    assert.equal(agent.artifact, next.image);
+    const listed = ((await call('/api/v1/runtime', 'GET', VIEWER)).body.agents as Array<{ id: string; upToDate: boolean }>).find((a) => a.id === 'cfg-background');
+    assert.equal(listed?.upToDate, true);
+  });
+
+  it('10. GAP-420: an agent retired or purged while the rollout runs is not saved again', async () => {
+    await neverDeployed('cfg-trigger', 'SLEEPING');
+    const retired = await neverDeployed('cfg-retired', 'SLEEPING');
+    await neverDeployed('cfg-gone', 'SLEEPING');
+    const goneFile = join(state.registryDir!, 'cfg-gone.json');
+    const retiredFile = join(state.registryDir!, 'cfg-retired.json');
+    assert.ok(existsSync(goneFile));
+    // While cfg-trigger deploys, cfg-retired is retired and cfg-gone is purged (record and file removed).
+    state.smokeHandler = async ({ agent }) => {
+      if (agent.id === 'cfg-trigger') {
+        const r = state.agents.get('cfg-retired')!;
+        r.state = 'RETIRED_PENDING_PURGE';
+        registryOf(state).save(r);
+        state.agents.delete('cfg-gone');
+        registryOf(state).remove('cfg-gone');
+      }
+      return { ok: true };
+    };
+    try {
+      const next = otherPin();
+      const put = await call('/api/v1/runtime', 'PUT', ADMIN, {
+        wait: true,
+        repo: 'https://github.com/BeerCanLabs/agent-factory',
+        ...next,
+        agents: ['cfg-trigger', 'cfg-retired', 'cfg-gone'],
+      });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+      assert.equal(state.agents.get('cfg-trigger')!.deployedCommit, next.commit);
+      assert.equal(existsSync(goneFile), false, 'a purged agent is not written back');
+      assert.equal(state.agents.has('cfg-gone'), false);
+      assert.equal(retired.commit, COMMIT_1, 'a retired agent is not given the new pin');
+      assert.equal(JSON.parse(readFileSync(retiredFile, 'utf8')).commit, COMMIT_1);
+      assert.equal(computeRegistered.some((c) => c.agentId === 'cfg-retired' || c.agentId === 'cfg-gone'), false);
+    } finally {
+      delete state.smokeHandler;
+    }
+  });
+
+  it('11. GAP-420: a first deploy queued behind a running deploy keeps its flag when it is replayed', async () => {
+    const agent = await neverDeployed('cfg-queued', 'SLEEPING');
+    const pin = currentPin();
+    let smokes = 0;
+    // The running deploy fails its smoke, so the agent stays never-deployed; the replayed first deploy then succeeds.
+    state.smokeHandler = async ({ agent: a }) => (a.id === 'cfg-queued' && ++smokes === 1 ? { ok: false, error: 'first smoke fails' } : { ok: true });
+    try {
+      agent.state = 'DEPLOYING';
+      const running = runDeploy(state, { agent, actor: 'token:admin', source: { repo: pin.repo, commit: pin.commit }, skills: [], previousState: 'SLEEPING', isApply: true });
+      assert.equal(applyConfig(state, 'cfg-queued', 'token:admin', 'runtime-upgrade', { firstDeploy: true }).status, 'pending');
+      assert.equal(await running, 'failed');
+      for (let i = 0; i < 100 && !state.agents.get('cfg-queued')!.deployedCommit; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(state.agents.get('cfg-queued')!.deployedCommit, pin.commit, 'the queued first deploy ran');
+      assert.equal(smokes, 2);
     } finally {
       delete state.smokeHandler;
     }
