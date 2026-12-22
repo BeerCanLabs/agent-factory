@@ -140,7 +140,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     agentName: string,
     agentState: string,
     entry: Omit<LocalConversationEntry, 'id'>,
-  ) => {
+  ): string => {
     const id = `${entry.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const orderSeq = entry.orderSeq ?? (latestSeqByAgent.current.get(agentId) ?? 0);
     const nextEntry: LocalConversationEntry = { ...entry, id, orderSeq };
@@ -148,44 +148,51 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       ...prev,
       [agentId]: [...(prev[agentId] ?? [initialInfoEntry(agentId, agentName, agentState)]), nextEntry],
     }));
+    return id;
   };
 
   const handleSendPrompt = async () => {
-    if (!convoPrompt.trim()) return;
+    const text = convoPrompt;
+    if (!text.trim() || isSendingConvo) return;
+    const agentId = agent.id;
     setIsSendingConvo(true);
+    // Clear at send time so a slow answer never wipes what the person typed next; restored below if delivery fails.
+    setConvoPrompt('');
     const now = new Date().toISOString();
-    const baselineSeq = latestSeqByAgent.current.get(agent.id) ?? 0;
-    setCause(agent.id, undefined);
-    appendLocalEntry(agent.id, agent.name, agent.state, {
+    const baselineSeq = latestSeqByAgent.current.get(agentId) ?? 0;
+    setCause(agentId, undefined);
+    // The bubble for exactly this send: its turn id is stamped onto this entry, whatever else is in flight.
+    const operatorEntryId = appendLocalEntry(agentId, agent.name, agent.state, {
       kind: 'operator',
       at: now,
-      text: convoPrompt,
+      text,
       orderSeq: baselineSeq,
     });
     try {
-      const out = await factoryApi.converse(agent.id, convoPrompt);
+      const out = await factoryApi.converse(agentId, text);
       if (out.woke) {
-        appendLocalEntry(agent.id, agent.name, agent.state, {
+        appendLocalEntry(agentId, agent.name, agent.state, {
           kind: 'system',
           at: new Date().toISOString(),
           text: `Waking ${agent.name}…`,
           orderSeq: baselineSeq,
         });
       }
-      setConvoPrompt('');
       onRefresh();
-      if (out.cause) setCause(agent.id, out.cause);
+      if (out.cause) setCause(agentId, out.cause);
       if (out.turnId) {
+        const turnId = out.turnId;
         setEntriesByAgent((prev) => ({
           ...prev,
-          [agent.id]: stampOperatorTurnId(prev[agent.id] ?? [], out.turnId!),
+          [agentId]: stampOperatorTurnId(prev[agentId] ?? [], turnId, operatorEntryId),
         }));
-        awaitReply(out.turnId);
-        setAwaitingByAgent((prev) => ({ ...prev, [agent.id]: true }));
+        pendingTurns.current.set(turnId, { agentId, since: Date.now(), kind: 'turn' });
+        setAwaitingByAgent((prev) => ({ ...prev, [agentId]: true }));
       }
     } catch (err: any) {
-      if (err?.body?.cause) setCause(agent.id, err.body.cause);
-      appendLocalEntry(agent.id, agent.name, agent.state, {
+      if (err?.body?.cause) setCause(agentId, err.body.cause);
+      setConvoPrompt((current) => (current === '' ? text : current));
+      appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
         text: `[ERROR] Failed to deliver turn: ${err.message}`,
@@ -363,31 +370,50 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const currentEntries = visibleChatEntries(entriesByAgent[agent.id] ?? [initialInfoEntry(agent.id, agent.name, agent.state)]);
   const currentHandoff = activeHandoff(handoffByAgent[agent.id], agent.id);
   const holderName = currentHandoff ? resolveAgentName(currentHandoff.holder, agents, currentHandoff.holder) : '';
+  // #1330 contract: the feed's `handoff.frontDoor` is the agent the conversation returns to, and
+  // `POST /api/v1/agents/:frontDoor/handback` is the call that returns it.
+  const frontDoorId = currentHandoff?.frontDoor || agent.id;
+  const frontDoorName = frontDoorId === agent.id ? agent.name : resolveAgentName(frontDoorId, agents, frontDoorId);
 
   const handleHandback = async () => {
+    const agentId = agent.id;
+    const target = frontDoorId;
+    const targetName = frontDoorName;
     setHandbackBusy(true);
     try {
-      await factoryApi.handback(agent.id);
-      setHandoffByAgent((prev) => ({ ...prev, [agent.id]: null }));
-      replyCursor.current.set(agent.id, 0);
-      const feed = await factoryApi.replies(agent.id, 0);
-      if (feed.handoff !== undefined) setHandoffByAgent((prev) => ({ ...prev, [agent.id]: feed.handoff ?? null }));
+      await factoryApi.handback(target);
+      setHandoffByAgent((prev) => ({ ...prev, [agentId]: null }));
+      const feed = await factoryApi.replies(agentId, 0);
+      if (feed.handoff !== undefined) setHandoffByAgent((prev) => ({ ...prev, [agentId]: feed.handoff ?? null }));
+      if (feed.cause) setCause(agentId, feed.cause);
+      let maxSeq = latestSeqByAgent.current.get(agentId) ?? 0;
+      for (const r of feed.replies) {
+        if (r.seq > maxSeq) maxSeq = r.seq;
+      }
+      latestSeqByAgent.current.set(agentId, maxSeq);
+      replyCursor.current.set(agentId, Math.max(replyCursor.current.get(agentId) ?? 0, maxSeq));
       if (feed.replies.length > 0) {
+        // Merge by seq into what is on screen: local bubbles (sent turns, errors, notices) stay.
         setEntriesByAgent((prev) => ({
           ...prev,
-          [agent.id]: mergeConversationReplies(
-            [initialInfoEntry(agent.id, agent.name, agent.state)],
+          [agentId]: mergeConversationReplies(
+            prev[agentId] ?? [initialInfoEntry(agentId, agent.name, agent.state)],
             feed.replies,
             agent.name,
           ),
         }));
       }
+      // Chat turns the holder never answered will not be answered now: stop showing "typing".
+      for (const [turnId, pending] of pendingTurns.current) {
+        if (pending.agentId === agentId && pending.kind === 'turn') pendingTurns.current.delete(turnId);
+      }
+      setAwaitingByAgent((prev) => (prev[agentId] ? { ...prev, [agentId]: false } : prev));
       onRefresh();
     } catch (err: any) {
-      appendLocalEntry(agent.id, agent.name, agent.state, {
+      appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `Could not return to ${agent.name}: ${err.message}`,
+        text: `Could not return to ${targetName}: ${err.message}`,
       });
     } finally {
       setHandbackBusy(false);
@@ -803,7 +829,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 disabled={handbackBusy}
                 className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold"
               >
-                Return to {agent.name}
+                Return to {frontDoorName}
               </button>
             </div>
           )}
@@ -814,7 +840,9 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               placeholder={`Message ${agent.name}...`}
               value={convoPrompt}
               onChange={(e) => setConvoPrompt(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && handleSendPrompt()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !isSendingConvo && permissions.canDispatchPrompt) void handleSendPrompt();
+              }}
               className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-emerald-500"
             />
             <button

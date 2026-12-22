@@ -42,13 +42,41 @@ describe('#1329 chat model', () => {
     );
   });
 
-  it('stamps the latest operator message with the returned turnId', () => {
+  it('stamps the operator message it is given with the returned turnId', () => {
     const stamped = stampOperatorTurnId(
       [{ id: 'op-1', kind: 'operator', at: 't1', text: 'Hello', orderSeq: 1 }],
       'turn-9',
+      'op-1',
     );
     assert.equal(stamped[0].kind, 'operator');
     assert.equal(stamped[0].turnId, 'turn-9');
+  });
+
+  it('two overlapping sends resolving out of order each keep their own turnId', () => {
+    let entries: ConversationEntry[] = [
+      { id: 'op-a', kind: 'operator', at: 't1', text: 'First', orderSeq: 1 },
+      { id: 'op-b', kind: 'operator', at: 't2', text: 'Second', orderSeq: 1 },
+    ];
+    // The second send's response lands first.
+    entries = stampOperatorTurnId(entries, 'turn-b', 'op-b');
+    entries = stampOperatorTurnId(entries, 'turn-a', 'op-a');
+    const byId = Object.fromEntries(entries.map((e) => [e.id, e.turnId]));
+    assert.deepEqual(byId, { 'op-a': 'turn-a', 'op-b': 'turn-b' });
+
+    entries = [
+      ...entries,
+      { id: 'reply-5', kind: 'reply', agentName: 'Donna', text: 'Answer two', at: 't3', seq: 5, turnId: 'turn-b' },
+      { id: 'reply-6', kind: 'reply', agentName: 'Donna', text: 'Answer one', at: 't4', seq: 6, turnId: 'turn-a' },
+    ];
+    assert.deepEqual(
+      associateRepliesWithTurns(entries).map((e) => e.text),
+      ['First', 'Answer one', 'Second', 'Answer two'],
+    );
+  });
+
+  it('leaves entries alone when the sent bubble is gone', () => {
+    const entries: ConversationEntry[] = [{ id: 'op-1', kind: 'operator', at: 't1', text: 'Hello', orderSeq: 1 }];
+    assert.equal(stampOperatorTurnId(entries, 'turn-9', 'op-missing')[0].turnId, undefined);
   });
 
   it('labels a holder reply as speaking for the open agent', () => {

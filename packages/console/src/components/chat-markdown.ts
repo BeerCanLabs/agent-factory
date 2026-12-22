@@ -16,14 +16,21 @@ export type MdBlock =
   | { type: 'table'; headers: MdInline[][]; rows: MdInline[][][] }
   | { type: 'hr' };
 
-const SAFE_HREF = /^(https?:\/\/|mailto:|\/|#)/i;
+/**
+ * Only these link targets are rendered as links: absolute http(s), mailto, an in-page fragment, or a same-origin path.
+ * `//host` and `/\host` are protocol-relative to browsers, so a path must not start with a second slash or a backslash.
+ */
+const SAFE_HREF = /^(?:https?:\/\/|mailto:|#|\/(?![/\\]))/i;
+// Browsers drop ASCII tab, LF and CR anywhere in a URL and trim C0 controls and spaces at its ends, so `java\tscript:`
+// would still run. Any control character or space inside a link target is refused outright.
+const CONTROL_OR_SPACE = /[\u0000-\u0020\u007f]/;
 
+/** The link target to render, or undefined to show the Markdown as plain text. Allow-list only. */
 export function safeHref(href: string): string | undefined {
-  const trimmed = href.trim();
-  if (!trimmed || trimmed.startsWith('//')) return undefined;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !SAFE_HREF.test(trimmed)) return undefined;
-  if (SAFE_HREF.test(trimmed) || !/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return trimmed;
-  return undefined;
+  const trimmed = href.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '');
+  if (!trimmed || CONTROL_OR_SPACE.test(trimmed)) return undefined;
+  if (trimmed.includes('\\')) return undefined;
+  return SAFE_HREF.test(trimmed) ? trimmed : undefined;
 }
 
 function splitTableRow(line: string): string[] {
@@ -40,6 +47,44 @@ function isTableSeparator(line: string): boolean {
 
 function isHr(line: string): boolean {
   return /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line);
+}
+
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const SPACE_CHAR = /\s/;
+
+/** An `_` closer must end a word: next is the end, whitespace, or punctuation that itself ends the word (`_this_.` yes, `__init__.py` no). */
+function underscoreCanCloseBefore(src: string, at: number): boolean {
+  const next = src[at];
+  if (next === undefined || SPACE_CHAR.test(next)) return true;
+  if (WORD_CHAR.test(next) || next === '_') return false;
+  const after = src[at + 1];
+  return after === undefined || !WORD_CHAR.test(after);
+}
+
+/**
+ * Where the emphasis opened by `mark` at `open` closes, or -1. The content may not start or end with whitespace. `_` and
+ * `__` also follow word boundaries (no intraword open or close), so `snake_case` and `__init__.py` stay literal.
+ */
+function findCloser(src: string, mark: string, open: number): number {
+  const after = src[open + mark.length];
+  if (after === undefined || SPACE_CHAR.test(after)) return -1;
+  const underscore = mark[0] === '_';
+  if (underscore && open > 0 && WORD_CHAR.test(src[open - 1])) return -1;
+  let from = open + mark.length + 1;
+  while (from <= src.length - mark.length) {
+    const end = src.indexOf(mark, from);
+    if (end === -1) return -1;
+    const before = src[end - 1];
+    const next = src[end + mark.length];
+    const doubled = mark.length === 1 && next === mark;
+    const closes =
+      !SPACE_CHAR.test(before) &&
+      !doubled &&
+      !(underscore && !underscoreCanCloseBefore(src, end + mark.length));
+    if (closes) return end;
+    from = end + (doubled ? 2 : 1);
+  }
+  return -1;
 }
 
 export function parseInline(src: string): MdInline[] {
@@ -68,7 +113,7 @@ export function parseInline(src: string): MdInline[] {
     }
     if (src.startsWith('**', i) || src.startsWith('__', i)) {
       const mark = src.slice(i, i + 2);
-      const end = src.indexOf(mark, i + 2);
+      const end = findCloser(src, mark, i);
       if (end !== -1) {
         out.push({ type: 'strong', children: parseInline(src.slice(i + 2, end)) });
         i = end + 2;
@@ -77,8 +122,8 @@ export function parseInline(src: string): MdInline[] {
     }
     if ((src[i] === '*' || src[i] === '_') && src[i + 1] !== src[i]) {
       const mark = src[i];
-      const end = src.indexOf(mark, i + 1);
-      if (end !== -1 && src[end - 1] !== ' ') {
+      const end = findCloser(src, mark, i);
+      if (end !== -1) {
         out.push({ type: 'em', children: parseInline(src.slice(i + 1, end)) });
         i = end + 1;
         continue;

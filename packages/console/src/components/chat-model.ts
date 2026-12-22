@@ -66,18 +66,19 @@ export function activeHandoff(
   return handoff;
 }
 
+/**
+ * Stamp the operator bubble `entryId` (captured when that message was sent) with the turn id the send returned. Two
+ * overlapping sends can resolve in either order, so the bubble is found by id, never by position.
+ */
 export function stampOperatorTurnId(
   entries: ReadonlyArray<ConversationEntry>,
   turnId: string,
+  entryId: string,
 ): ConversationEntry[] {
+  const index = entries.findIndex((entry) => entry.kind === 'operator' && entry.id === entryId);
+  if (index === -1) return [...entries];
   const next = [...entries];
-  for (let i = next.length - 1; i >= 0; i -= 1) {
-    const entry = next[i];
-    if (entry.kind === 'operator' && !entry.turnId) {
-      next[i] = { ...entry, turnId };
-      break;
-    }
-  }
+  next[index] = { ...(next[index] as LocalConversationEntry), turnId };
   return associateRepliesWithTurns(next);
 }
 
