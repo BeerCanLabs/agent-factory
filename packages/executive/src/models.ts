@@ -412,6 +412,7 @@ type ConverseBlock = {
   image?: { format: 'png' | 'jpeg' | 'gif' | 'webp'; source: { bytes: string } };
   toolUse?: { toolUseId: string; name: string; input: Record<string, unknown> };
   toolResult?: { toolUseId: string; content: Array<{ text: string }> };
+  guardContent?: { text: { text: string } };
 };
 
 function converseContentBlocks(content: MessageContent, vision: boolean): ConverseBlock[] {
@@ -453,7 +454,29 @@ export type { ModelCapabilities } from './capabilities.js';
  * OpenAI messages → Bedrock Converse request. Consecutive same-role turns merge (Converse requires alternation).
  * `serviceTier` (#557) comes from the catalog entry, never from the agent's request.
  */
-export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: ServiceTier): ConverseBody {
+export type ConverseOptions = {
+  /**
+   * Tag the person's own text (user-role text, never tool results or the agent's earlier answers) as `guardContent`.
+   * An account guardrail that guards messages selectively then checks only the person's input, so the agent's own
+   * earlier replies, resent as history, are not read as a prompt attack. Without a selective guardrail the tags change
+   * nothing: Bedrock evaluates every message. A request carrying an image block is left untagged, so all of it is
+   * evaluated (a model without vision gets the text "[image attached]", which is tagged like any text). Tool results
+   * are not tagged: a Converse guardrail never evaluates `toolResult` content, tagged or not.
+   * Read once when the adapter is built; only the exact string `true` turns it on.
+   */
+  guardUserInput?: boolean;
+};
+
+/** Wrap user-role text blocks in `guardContent` (see ConverseOptions.guardUserInput). */
+function guardUserText(messages: ConverseBody['messages']): void {
+  if (messages.some((m) => m.role === 'user' && m.content.some((b) => b.image))) return;
+  for (const m of messages) {
+    if (m.role !== 'user') continue;
+    m.content = m.content.map((b) => (typeof b.text === 'string' && Object.keys(b).length === 1 ? { guardContent: { text: { text: b.text } } } : b));
+  }
+}
+
+export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: ServiceTier, opts: ConverseOptions = {}): ConverseBody {
   const caps: ModelCapabilities = modelCapabilities(modelId ?? '');
   const sampling = caps.sampling;
   const system = req.messages.filter((m) => m.role === 'system').map((m) => ({ text: asText(m.content) }));
@@ -475,6 +498,7 @@ export function toConverse(req: ChatRequest, modelId?: string, serviceTier?: Ser
     if (last && last.role === role) last.content.push(...blocks);
     else messages.push({ role, content: blocks });
   }
+  if (opts.guardUserInput) guardUserText(messages);
   const inferenceConfig = {
     ...(req.maxTokens !== undefined ? { maxTokens: req.maxTokens } : {}),
     ...(sampling && req.temperature !== undefined ? { temperature: req.temperature } : {}),
@@ -617,12 +641,15 @@ export type BedrockConverseOptions = {
   endpoint?: (region: string) => string;
   fetch?: typeof fetch;
   timeoutMs?: number;
+  /** ConverseOptions.guardUserInput. Default: FACTORY_BEDROCK_GUARD_USER_INPUT=true on the gatekeeper-egress. */
+  guardUserInput?: boolean;
 };
 
 export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter {
   const creds = opts.credentials ?? awsCredentialsFromEnv();
   const endpoint = opts.endpoint ?? ((region: string) => `https://bedrock-runtime.${region}.amazonaws.com`);
   const doFetch = opts.fetch ?? fetch;
+  const guardUserInput = opts.guardUserInput ?? process.env.FACTORY_BEDROCK_GUARD_USER_INPUT === 'true';
   return {
     async complete(entry, req) {
       const region = entry.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
@@ -635,7 +662,7 @@ export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter
         throw new ModelUpstreamError(503, 'provider_credentials_unavailable', 'gatekeeper-egress has no cloud credentials');
       }
       const url = new URL(`${endpoint(region).replace(/\/$/, '')}/model/${encodeURIComponent(entry.id)}/converse`);
-      const body = JSON.stringify(toConverse(req, entry.id, entry.serviceTier));
+      const body = JSON.stringify(toConverse(req, entry.id, entry.serviceTier, { guardUserInput }));
       const headers = signV4({ method: 'POST', url, headers: { 'content-type': 'application/json', accept: 'application/json' }, body }, c, { region, service: 'bedrock' }, new Date(), { contentSha256Header: true });
       delete headers['host'];
       let res: Response;

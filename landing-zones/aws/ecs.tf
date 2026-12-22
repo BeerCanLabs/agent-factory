@@ -273,6 +273,8 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "FACTORY_PRICES", value = var.gatekeeper_egress_prices },
         { name = "FACTORY_MODEL_CATALOG", value = jsonencode({ for name, m in var.model_catalog : name => { for k, v in m : k => v if v != null } }) },
         { name = "FACTORY_DEFAULT_MODEL", value = var.default_model },
+        # GAP-419: tag the person's text as guardContent for a selective account guardrail.
+        { name = "FACTORY_BEDROCK_GUARD_USER_INPUT", value = var.bedrock_guard_user_input ? "true" : "false" },
         { name = "FACTORY_TRACE_PROMPTS", value = var.trace_prompts ? "on" : "off" },
         { name = "FACTORY_TRACE_DIR", value = "/tmp/traces" },
         { name = "MAX_A2A_HOPS", value = tostring(var.buzz_max_a2a_hops) },
