@@ -1,0 +1,128 @@
+import type { AgentRecord, ConsoleHandoff, ConsoleReplyItem } from '../api/types.js';
+import type { ConversationEntry, LocalConversationEntry, ServerConversationEntry } from './unread-dm-model.js';
+
+const ISO_PREFIX = /^\[\d{4}-\d{2}-\d{2}T[^\]]+\]\s*/;
+const HANDOFF_STATUS = /Turn handed to .+ live run\.?$/i;
+const NO_TOOLS = /(?:\n|^)\s*(?:-#\s*)?\[no tools called\]\s*$/i;
+const FOOTNOTE_LINE = /(?:\n|^)\s*(?:-#\s*)?\[[^\]]*(?:no tools called|model failed over)[^\]]*\]\s*$/i;
+
+/** Human-readable local time for a chat bubble, e.g. `1:25 AM` or `Dec 21, 1:25 AM`. */
+export function formatChatTimestamp(iso: string, now: Date = new Date()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const time = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  if (sameDay) return time;
+  const day = date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return `${day}, ${time}`;
+}
+
+/** Drop ISO prefixes, delivery-status lines, and internal footnotes from visible chat text. */
+export function displayChatText(raw: string, footnote?: string): string {
+  let text = raw.replace(/\r\n/g, '\n').replace(ISO_PREFIX, '');
+  text = text.replace(NO_TOOLS, '').replace(FOOTNOTE_LINE, '');
+  if (footnote && /no tools called/i.test(footnote)) {
+    text = text.replace(NO_TOOLS, '');
+  }
+  return text.replace(/[ \t]+\n/g, '\n').trimEnd();
+}
+
+export function isHiddenChatStatus(text: string): boolean {
+  return HANDOFF_STATUS.test(text.replace(ISO_PREFIX, '').trim());
+}
+
+export function resolveAgentName(
+  agentId: string | undefined,
+  fleet: ReadonlyArray<Pick<AgentRecord, 'id' | 'name'>>,
+  fallback: string,
+): string {
+  if (!agentId) return fallback;
+  return fleet.find((a) => a.id === agentId)?.name ?? agentId;
+}
+
+/** Label a reply bubble. A holder answering on another agent's page is named as speaking for the open agent. */
+export function speakerLabel(opts: {
+  replyAgentId?: string;
+  openAgentId: string;
+  openAgentName: string;
+  fleet: ReadonlyArray<Pick<AgentRecord, 'id' | 'name'>>;
+  fallbackName: string;
+}): string {
+  const { replyAgentId, openAgentId, openAgentName, fleet, fallbackName } = opts;
+  if (!replyAgentId || replyAgentId === openAgentId) return fallbackName || openAgentName;
+  const speaker = resolveAgentName(replyAgentId, fleet, replyAgentId);
+  return `${speaker} (for ${openAgentName})`;
+}
+
+export function activeHandoff(
+  handoff: ConsoleHandoff | null | undefined,
+  openAgentId: string,
+): ConsoleHandoff | null {
+  if (!handoff || typeof handoff.holder !== 'string' || !handoff.holder) return null;
+  if (handoff.holder === openAgentId) return null;
+  return handoff;
+}
+
+export function stampOperatorTurnId(
+  entries: ReadonlyArray<ConversationEntry>,
+  turnId: string,
+): ConversationEntry[] {
+  const next = [...entries];
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    const entry = next[i];
+    if (entry.kind === 'operator' && !entry.turnId) {
+      next[i] = { ...entry, turnId };
+      break;
+    }
+  }
+  return associateRepliesWithTurns(next);
+}
+
+/**
+ * Place each reply immediately after the operator turn it answers when both carry the same `turnId`.
+ * Replies whose turn is not in this session keep their existing order.
+ */
+export function associateRepliesWithTurns(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {
+  const operatorTurns = new Set(
+    entries.filter((e): e is LocalConversationEntry => e.kind === 'operator' && Boolean(e.turnId)).map((e) => e.turnId!),
+  );
+  if (operatorTurns.size === 0) return [...entries];
+
+  const repliesByTurn = new Map<string, ServerConversationEntry[]>();
+  for (const entry of entries) {
+    if ((entry.kind === 'reply' || entry.kind === 'dm') && entry.turnId && operatorTurns.has(entry.turnId)) {
+      const list = repliesByTurn.get(entry.turnId) ?? [];
+      list.push(entry);
+      repliesByTurn.set(entry.turnId, list);
+    }
+  }
+  for (const list of repliesByTurn.values()) list.sort((a, b) => a.seq - b.seq);
+
+  const placed = new Set<string>();
+  const out: ConversationEntry[] = [];
+  for (const entry of entries) {
+    if ((entry.kind === 'reply' || entry.kind === 'dm') && entry.turnId && operatorTurns.has(entry.turnId)) {
+      continue;
+    }
+    out.push(entry);
+    if (entry.kind === 'operator' && entry.turnId) {
+      for (const reply of repliesByTurn.get(entry.turnId) ?? []) {
+        if (placed.has(reply.id)) continue;
+        placed.add(reply.id);
+        out.push(reply);
+      }
+    }
+  }
+  return out;
+}
+
+export function visibleChatEntries(entries: ReadonlyArray<ConversationEntry>): ConversationEntry[] {
+  return entries.filter((entry) => !(entry.kind === 'system' && isHiddenChatStatus(entry.text)));
+}
+
+export function replyItemAgentId(item: Pick<ConsoleReplyItem, 'agentId'>): string | undefined {
+  return typeof item.agentId === 'string' && item.agentId ? item.agentId : undefined;
+}

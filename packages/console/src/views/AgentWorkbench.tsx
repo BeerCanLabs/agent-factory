@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
 import {
-  Terminal,
   Cpu,
   Database,
   Clock,
@@ -20,8 +19,19 @@ import {
   UploadCloud,
   Puzzle,
   Sparkles,
+  MessageSquare,
 } from 'lucide-react';
-import type { AgentRecord, ConsoleReplyCause, ConsoleReplyItem, OfferedModel } from '../api/types.js';
+import type { AgentRecord, ConsoleHandoff, ConsoleReplyCause, ConsoleReplyItem, OfferedModel } from '../api/types.js';
+import { ChatMarkdown } from '../components/ChatMarkdown.js';
+import {
+  activeHandoff,
+  displayChatText,
+  formatChatTimestamp,
+  resolveAgentName,
+  speakerLabel,
+  stampOperatorTurnId,
+  visibleChatEntries,
+} from '../components/chat-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -75,6 +85,8 @@ interface AgentWorkbenchProps {
   initialReplies?: ReadonlyArray<ConsoleReplyItem>;
   /** E5-S2: a cause already known when the tab opens (tests). */
   initialCause?: ConsoleReplyCause;
+  /** #1329 / #1330: active hand-off already known when the tab opens (tests). */
+  initialHandoff?: ConsoleHandoff | null;
 }
 
 export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
@@ -89,6 +101,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   initialTab,
   initialReplies = [],
   initialCause,
+  initialHandoff,
 }) => {
   const permissions = usePermissions();
   const normalizedUnread = normalizeUnreadCount(unreadCount);
@@ -107,6 +120,11 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // E5-S2: why no reply can arrive, per agent; cleared when the person sends again or a reply lands.
   const [causeByAgent, setCauseByAgent] = useState<Record<string, ConsoleReplyCause | undefined>>(() => (initialCause ? { [agent.id]: initialCause } : {}));
   const setCause = (agentId: string, cause: ConsoleReplyCause | undefined) => setCauseByAgent((prev) => (prev[agentId] === cause ? prev : { ...prev, [agentId]: cause }));
+  const [handoffByAgent, setHandoffByAgent] = useState<Record<string, ConsoleHandoff | null>>(() =>
+    initialHandoff !== undefined ? { [agent.id]: initialHandoff } : {},
+  );
+  const [awaitingByAgent, setAwaitingByAgent] = useState<Record<string, boolean>>({});
+  const [handbackBusy, setHandbackBusy] = useState(false);
   const latestSeqByAgent = useRef(new Map<string, number>());
   const onDmsReadRef = useRef(onDmsRead);
   const unreadCountRef = useRef(normalizedUnread);
@@ -146,19 +164,25 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     });
     try {
       const out = await factoryApi.converse(agent.id, convoPrompt);
-      const deliveredAt = new Date().toISOString();
-      appendLocalEntry(agent.id, agent.name, agent.state, {
-        kind: 'system',
-        at: deliveredAt,
-        text: out.woke
-          ? `[${deliveredAt}] No run was live: the turn woke ${agent.name} (run ${out.runId}).`
-          : `[${deliveredAt}] Turn handed to ${agent.name}'s live run.`,
-        orderSeq: baselineSeq,
-      });
+      if (out.woke) {
+        appendLocalEntry(agent.id, agent.name, agent.state, {
+          kind: 'system',
+          at: new Date().toISOString(),
+          text: `Waking ${agent.name}…`,
+          orderSeq: baselineSeq,
+        });
+      }
       setConvoPrompt('');
       onRefresh();
       if (out.cause) setCause(agent.id, out.cause);
-      if (out.turnId) awaitReply(out.turnId);
+      if (out.turnId) {
+        setEntriesByAgent((prev) => ({
+          ...prev,
+          [agent.id]: stampOperatorTurnId(prev[agent.id] ?? [], out.turnId!),
+        }));
+        awaitReply(out.turnId);
+        setAwaitingByAgent((prev) => ({ ...prev, [agent.id]: true }));
+      }
     } catch (err: any) {
       if (err?.body?.cause) setCause(agent.id, err.body.cause);
       appendLocalEntry(agent.id, agent.name, agent.state, {
@@ -270,8 +294,11 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
       busy = true;
       try {
-        const { replies, cause } = await factoryApi.replies(agentId, replyCursor.current.get(agentId) ?? 0);
+        const { replies, cause, handoff } = await factoryApi.replies(agentId, replyCursor.current.get(agentId) ?? 0);
         if (stopped) return; // the agent on screen changed while this was in flight
+        if (handoff !== undefined) {
+          setHandoffByAgent((prev) => ({ ...prev, [agentId]: handoff ?? null }));
+        }
         if (cause) setCause(agentId, cause);
         else if (replies.some((r) => !isDmReplyItem(r))) setCause(agentId, undefined);
         const transcriptItems: ConsoleReplyItem[] = [];
@@ -302,6 +329,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         if (unreadCountRef.current > 0 || replies.some((r) => isDmReplyItem(r))) {
           onDmsReadRef.current?.();
         }
+        const stillWaiting = [...pendingTurns.current.values()].some((t) => t.agentId === agentId);
+        setAwaitingByAgent((prev) => (prev[agentId] === stillWaiting ? prev : { ...prev, [agentId]: stillWaiting }));
       } catch {
         // keep waiting; a transient error is not the agent's answer
       } finally {
@@ -313,10 +342,12 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           appendLocalEntry(agentId, name, agentState, {
             kind: 'system',
             at: new Date().toISOString(),
-            text: `[${new Date().toISOString()}] No reply from ${name} yet (it may answer on another channel, or not support console replies).`,
+            text: `No reply from ${name} yet (it may answer on another channel, or not support console replies).`,
           });
         }
       }
+      const stillWaiting = [...pendingTurns.current.values()].some((t) => t.agentId === agentId);
+      setAwaitingByAgent((prev) => (prev[agentId] === stillWaiting ? prev : { ...prev, [agentId]: stillWaiting }));
     };
 
     if (activeTab === 'terminal') void syncReplies();
@@ -329,7 +360,39 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     };
   }, [agent.id, agent.name, agent.state, activeTab]);
 
-  const currentEntries = entriesByAgent[agent.id] ?? [initialInfoEntry(agent.id, agent.name, agent.state)];
+  const currentEntries = visibleChatEntries(entriesByAgent[agent.id] ?? [initialInfoEntry(agent.id, agent.name, agent.state)]);
+  const currentHandoff = activeHandoff(handoffByAgent[agent.id], agent.id);
+  const holderName = currentHandoff ? resolveAgentName(currentHandoff.holder, agents, currentHandoff.holder) : '';
+
+  const handleHandback = async () => {
+    setHandbackBusy(true);
+    try {
+      await factoryApi.handback(agent.id);
+      setHandoffByAgent((prev) => ({ ...prev, [agent.id]: null }));
+      replyCursor.current.set(agent.id, 0);
+      const feed = await factoryApi.replies(agent.id, 0);
+      if (feed.handoff !== undefined) setHandoffByAgent((prev) => ({ ...prev, [agent.id]: feed.handoff ?? null }));
+      if (feed.replies.length > 0) {
+        setEntriesByAgent((prev) => ({
+          ...prev,
+          [agent.id]: mergeConversationReplies(
+            [initialInfoEntry(agent.id, agent.name, agent.state)],
+            feed.replies,
+            agent.name,
+          ),
+        }));
+      }
+      onRefresh();
+    } catch (err: any) {
+      appendLocalEntry(agent.id, agent.name, agent.state, {
+        kind: 'error',
+        at: new Date().toISOString(),
+        text: `Could not return to ${agent.name}: ${err.message}`,
+      });
+    } finally {
+      setHandbackBusy(false);
+    }
+  };
 
   const handleRetire = async () => {
     if (!confirm(`Are you sure you want to begin Stage 1 Soft-Retirement for ${agent.name}? This will sever gatekeeper-ingress ingress and start a 7-day holding countdown.`)) {
@@ -514,7 +577,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       <div className="border-b border-slate-200 dark:border-slate-800 flex space-x-2 text-xs font-semibold">
         {[
           { id: 'runtime', label: 'Runtime & Health', icon: <Cpu className="w-3.5 h-3.5" /> },
-          { id: 'terminal', label: 'Live Mailbox & Terminal', icon: <Terminal className="w-3.5 h-3.5" /> },
+          { id: 'terminal', label: 'Chat', icon: <MessageSquare className="w-3.5 h-3.5" /> },
           { id: 'memory', label: 'Memory & Persistence', icon: <Database className="w-3.5 h-3.5" /> },
           { id: 'models', label: 'Models', icon: <Layers className="w-3.5 h-3.5" /> },
           { id: 'skills', label: 'Skills', icon: <Puzzle className="w-3.5 h-3.5" /> },
@@ -607,15 +670,14 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         </div>
       )}
 
-      {/* Tab 2: Live Mailbox & Terminal */}
+      {/* Tab 2: Chat (tab id stays `terminal` for existing tests and unread-DM routing) */}
       {activeTab === 'terminal' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4 shadow-sm transition-colors">
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4 shadow-sm transition-colors" data-chat-panel={agent.id}>
           <div className="flex items-center justify-between text-xs">
             <div className="flex items-center space-x-2">
               <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="font-bold text-slate-900 dark:text-white">Live Execution Terminal</span>
+              <span className="font-bold text-slate-900 dark:text-white">Chat with {agent.name}</span>
             </div>
-            <span className="text-slate-400 dark:text-slate-500 font-mono text-[10px]">Pipes: stdout/stderr & mailbox</span>
           </div>
 
           {causeByAgent[agent.id] && (() => {
@@ -639,53 +701,71 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             );
           })()}
 
-          <div className="bg-slate-900 dark:bg-slate-950 border border-slate-700 dark:border-slate-800 rounded-lg p-3 font-mono text-xs text-slate-300 h-64 overflow-y-auto space-y-1.5">
+          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-4 min-h-[28rem] max-h-[36rem] overflow-y-auto space-y-3">
             {currentEntries.map((entry) => {
+              const stamp = formatChatTimestamp(entry.at);
               if (entry.kind === 'error') {
                 return (
-                  <div key={entry.id} data-entry-kind="error" className="leading-relaxed text-red-400">
-                    {entry.text}
+                  <div key={entry.id} data-entry-kind="error" className="text-sm text-red-600 dark:text-red-400">
+                    {displayChatText(entry.text)}
                   </div>
                 );
               }
               if (entry.kind === 'operator') {
                 return (
-                  <div key={entry.id} data-entry-kind="operator" className="leading-relaxed text-emerald-400 font-semibold">
-                    [{entry.at}] Operator &gt;&gt; {entry.text}
+                  <div key={entry.id} data-entry-kind="operator" className="flex justify-end">
+                    <div className="max-w-[85%] rounded-2xl rounded-br-md bg-emerald-600 text-white px-3.5 py-2.5 shadow-sm">
+                      <div className="flex items-baseline justify-between gap-3 text-[11px] text-emerald-100 mb-1">
+                        <span className="font-semibold">You</span>
+                        {stamp && <time dateTime={entry.at}>{stamp}</time>}
+                      </div>
+                      <div className="text-sm whitespace-pre-wrap leading-relaxed">{entry.text}</div>
+                    </div>
                   </div>
                 );
               }
-              if (entry.kind === 'dm') {
+              if (entry.kind === 'dm' || entry.kind === 'reply') {
+                const label = speakerLabel({
+                  replyAgentId: entry.agentId,
+                  openAgentId: agent.id,
+                  openAgentName: agent.name,
+                  fleet: agents,
+                  fallbackName: entry.agentName,
+                });
                 return (
-                  <div
-                    key={entry.id}
-                    data-entry-kind="dm"
-                    className="leading-relaxed rounded px-1.5 py-0.5 bg-indigo-950/60 border border-indigo-800/60 text-indigo-100 flex items-baseline gap-2 flex-wrap"
-                  >
-                    <span className="shrink-0 inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-sans font-semibold bg-indigo-600 text-white">
-                      sent to you
-                    </span>
-                    <span>
-                      [{entry.at}] {entry.agentName} &gt;&gt; {entry.text}
-                      {entry.footnote ? `  ${entry.footnote}` : ''}
-                    </span>
-                  </div>
-                );
-              }
-              if (entry.kind === 'reply') {
-                return (
-                  <div key={entry.id} data-entry-kind="reply" className="leading-relaxed text-slate-100">
-                    [{entry.at}] {entry.agentName} &gt;&gt; {entry.text}
-                    {entry.footnote ? `  ${entry.footnote}` : ''}
+                  <div key={entry.id} data-entry-kind={entry.kind} className="flex justify-start">
+                    <div className={`max-w-[85%] rounded-2xl rounded-bl-md px-3.5 py-2.5 shadow-sm ${entry.kind === 'dm' ? 'bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-slate-900 dark:text-indigo-50' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100'}`}>
+                      <div className="flex items-baseline justify-between gap-3 text-[11px] text-slate-500 dark:text-slate-400 mb-1">
+                        <span className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                          {label}
+                          {entry.kind === 'dm' && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-indigo-600 text-white">
+                              sent to you
+                            </span>
+                          )}
+                        </span>
+                        {stamp && <time dateTime={entry.at}>{stamp}</time>}
+                      </div>
+                      <div className="text-sm leading-relaxed">
+                        <ChatMarkdown text={displayChatText(entry.text, entry.footnote)} />
+                      </div>
+                    </div>
                   </div>
                 );
               }
               return (
-                <div key={entry.id} data-entry-kind={entry.kind} className="leading-relaxed">
-                  {entry.text}
+                <div key={entry.id} data-entry-kind={entry.kind} className="text-xs text-slate-500 dark:text-slate-400 text-center">
+                  {displayChatText(entry.text)}
                 </div>
               );
             })}
+            {(awaitingByAgent[agent.id] || isSendingConvo) && (
+              <div data-chat-waiting={agent.id} className="flex justify-start">
+                <div className="rounded-2xl rounded-bl-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-xs text-slate-500 dark:text-slate-400">
+                  {agent.name} is typing…
+                </div>
+              </div>
+            )}
           </div>
 
           {/* AM5: your conversations with this agent, read through the agent; resume one to continue it here. */}
@@ -711,14 +791,31 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             ))}
           </div>
 
+          {currentHandoff && (
+            <div
+              data-handoff-banner={agent.id}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-300 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 px-3 py-2 text-xs text-indigo-900 dark:text-indigo-100"
+            >
+              <span>You're talking with {holderName}</span>
+              <button
+                type="button"
+                onClick={() => void handleHandback()}
+                disabled={handbackBusy}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold"
+              >
+                Return to {agent.name}
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center space-x-2">
             <input
               type="text"
-              placeholder="Inject follow-up turn into warm container mailbox..."
+              placeholder={`Message ${agent.name}...`}
               value={convoPrompt}
               onChange={(e) => setConvoPrompt(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleSendPrompt()}
-              className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+              className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg px-3 py-2 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-emerald-500"
             />
             <button
               onClick={handleSendPrompt}

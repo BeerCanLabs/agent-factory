@@ -82,7 +82,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [filterState, setFilterState] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [wakeModalAgent, setWakeModalAgent] = useState<AgentRecord | null>(null);
-  const [wakePrompt, setWakePrompt] = useState('Process incoming operational turn');
+  const [wakePrompt, setWakePrompt] = useState('');
   const [isWaking, setIsWaking] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [budgetModalAgent, setBudgetModalAgent] = useState<AgentRecord | null>(null);
@@ -158,6 +158,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
         setActionMessage(`Agent ${wakeModalAgent.name} awakened successfully.`);
       }
       setWakeModalAgent(null);
+      setWakePrompt('');
       onRefresh();
     } catch (err: any) {
       alert(`Failed to wake agent: ${err.message}`);
@@ -720,7 +721,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
                       {(agent.state === 'SLEEPING' || agent.state === 'ERROR') && (
                         <button
-                          onClick={() => setWakeModalAgent(agent)}
+                          onClick={() => {
+                            setWakePrompt('');
+                            setWakeModalAgent(agent);
+                          }}
                           disabled={!permissions.canWake}
                           className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
                         >
@@ -892,7 +896,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 <div className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse" />
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">Wake Agent: {wakeModalAgent.name}</h3>
               </div>
-              <button onClick={() => setWakeModalAgent(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
+              <button onClick={() => { setWakeModalAgent(null); setWakePrompt(''); }} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
                 ✕
               </button>
             </div>
@@ -908,13 +912,14 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 rows={4}
                 value={wakePrompt}
                 onChange={(e) => setWakePrompt(e.target.value)}
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3 text-xs text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
+                placeholder="Optional: type a message to send when the agent wakes"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
 
             <div className="flex items-center justify-end space-x-3 pt-2">
               <button
-                onClick={() => setWakeModalAgent(null)}
+                onClick={() => { setWakeModalAgent(null); setWakePrompt(''); }}
                 className="px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold transition"
               >
                 Cancel

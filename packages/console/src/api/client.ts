@@ -44,7 +44,7 @@ import type {
   SubscriptionSpendReport,
   UnreadDmsSummary,
   ConsoleReplyCause,
-  ConsoleReplyItem,
+  ConsoleRepliesResponse,
 } from './types.js';
 
 import type { ChannelKind, ChannelRow } from '../views/channels-model.js';
@@ -318,8 +318,16 @@ export const factoryApi = {
   },
 
   /** AM2: the agent's replies to your console turns and unprompted console DMs, after sequence number `after`. Only yours. */
-  async replies(id: string, after = 0): Promise<{ replies: ConsoleReplyItem[]; conversationId?: string; cause?: ConsoleReplyCause }> {
+  async replies(id: string, after = 0): Promise<ConsoleRepliesResponse> {
     return request(`/agents/${encodeURIComponent(id)}/replies?after=${after}`);
+  },
+
+  /** #1330: return a handed-off conversation to this agent. Missing on older control planes; the caller handles that. */
+  async handback(id: string): Promise<{ ok?: boolean }> {
+    return request<{ ok?: boolean }>(`/agents/${encodeURIComponent(id)}/handback`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
   },
 
   /** X1204: which first-sign-in tours this person has seen. Kept on the factory, so it holds across browsers. */
