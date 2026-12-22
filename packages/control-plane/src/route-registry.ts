@@ -1768,6 +1768,46 @@ const RepliesQuerySchema: JsonSchemaObject = jsonSchema.object({
   after: jsonSchema.integer({ description: 'Return console replies after sequence number' }),
 });
 
+const ConversationReplyItemSchema: JsonSchemaObject = jsonSchema.object({
+  seq: jsonSchema.integer({ description: 'Monotonic console sequence number' }),
+  turnId: jsonSchema.string({ description: 'Turn this reply answers, when the reply is to a console turn' }),
+  runId: jsonSchema.string({ description: 'Run that authored the reply' }),
+  content: jsonSchema.string({ description: 'Reply text' }),
+  footnote: jsonSchema.string({ description: 'AP3 footnote when the run used no tools or no model' }),
+  at: jsonSchema.string({ description: 'ISO timestamp of the reply' }),
+  conversationId: jsonSchema.string({ description: 'Live conversation id when the turn was speak-as' }),
+  agentId: jsonSchema.string({ description: 'Agent that authored the reply' }),
+  frontDoorAgentId: jsonSchema.string({ description: 'Front-door agent the person addressed, when a hand-off routed the turn' }),
+  kind: jsonSchema.string({ description: 'dm when the item is an unprompted console DM' }),
+  unprompted: jsonSchema.boolean({ description: 'True for an unprompted console DM' }),
+  unread: jsonSchema.boolean({ description: 'False once the reader has collected the DM' }),
+});
+
+const ActiveHandoffSchema: JsonSchemaObject = jsonSchema.object({
+  holder: jsonSchema.string({ description: 'Agent currently holding the conversation' }),
+  frontDoor: jsonSchema.string({ description: 'Front-door agent the person opened' }),
+  handedAt: jsonSchema.string({ description: 'ISO timestamp of the hand-off' }),
+  summary: jsonSchema.string({ description: 'Hand-off summary given to the holder' }),
+}, { required: ['holder', 'frontDoor', 'handedAt'] });
+
+const RepliesResponseSchema: JsonSchemaObject = jsonSchema.object({
+  replies: jsonSchema.array(ConversationReplyItemSchema, { description: 'Replies and DMs for this reader, after `after`' }),
+  handoff: {
+    type: ['object', 'null'],
+    description: 'Active hand-off for this reader on this front-door agent, or null',
+    properties: ActiveHandoffSchema.properties,
+    required: ActiveHandoffSchema.required,
+  },
+  conversationId: jsonSchema.string({ description: 'Echo of the conversationId query when one was given' }),
+  cause: jsonSchema.string({ description: 'Why no reply can arrive for an unanswered turn' }),
+}, { required: ['replies', 'handoff'] });
+
+const OperatorHandbackResponseSchema: JsonSchemaObject = jsonSchema.object({
+  ok: jsonSchema.boolean({ description: 'Operation execution status' }),
+  returnedTo: jsonSchema.string({ description: 'Front-door agent future turns return to' }),
+  cleared: jsonSchema.boolean({ description: 'True when a live hold was cleared' }),
+}, { required: ['ok', 'returnedTo', 'cleared'] });
+
 const GrantsQuerySchema: JsonSchemaObject = jsonSchema.object({
   subject: jsonSchema.string({ description: 'Filter by subject principal or group' }),
   scopeKind: jsonSchema.string({ description: 'Filter by scope kind (fleet, agent, skill)' }),
@@ -3741,7 +3781,21 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpToolName: "poll_conversation_replies",
     privilege: "agents.converse",
     querySchema: RepliesQuerySchema,
-    responseSchema: SuccessResponseSchema,
+    responseSchema: RepliesResponseSchema,
+  },
+  {
+    operationId: "handback_conversation",
+    method: "POST",
+    pattern: "/api/v1/agents/:id/handback",
+    summary: "Return the caller's handed-off conversation to this front-door agent",
+    staff: "property-manager",
+    mcpExposure: "tool",
+    toolset: "agents-converse",
+    mcpToolName: "handback_conversation",
+    privilege: "agents.converse",
+    noRequestBody: true,
+    responseSchema: OperatorHandbackResponseSchema,
+    statusCodes: [200, 404],
   },
   {
     operationId: "append_agent_memory_turns",

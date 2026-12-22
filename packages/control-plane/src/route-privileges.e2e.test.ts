@@ -154,6 +154,7 @@ const ROUTES: RouteRow[] = [
   { method: 'POST', path: '/api/v1/runs/nope/cancel', privilege: 'runs.cancel', role: 'operator', body: {} },
   { method: 'POST', path: '/api/v1/agents/nope/conversation', privilege: 'agents.converse', role: 'operator', body: {} },
   { method: 'GET', path: '/api/v1/agents/nope/replies', privilege: 'agents.converse', role: 'operator' },
+  { method: 'POST', path: '/api/v1/agents/nope/handback', privilege: 'agents.converse', role: 'operator', body: {} },
   { method: 'GET', path: '/api/v1/agents/nope/pending-actions', privilege: 'agents.converse', role: 'operator' },
   { method: 'POST', path: '/api/v1/agents/nope/pending-actions/pa_nope', privilege: 'agents.converse', role: 'operator', body: { decision: 'confirm' } },
   { method: 'POST', path: '/api/v1/agents/nope/conversation-requests', privilege: 'agents.converse', role: 'operator', body: {} },
