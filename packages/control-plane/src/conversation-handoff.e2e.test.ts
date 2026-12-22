@@ -137,9 +137,20 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     assert.equal(front.status, 404);
     const managerFeed = await call(port, '/api/v1/agents/manager/replies?after=0', 'GET', ADMIN);
     assert.equal(managerFeed.status, 200, JSON.stringify(managerFeed.body));
-    assert.ok(managerFeed.body.replies.some((r: { turnId: string; content: string }) => r.turnId === turn.body.turnId && r.content === 'done'), JSON.stringify(managerFeed.body));
+    const handed = managerFeed.body.replies.find((r: { turnId: string; content: string }) => r.turnId === turn.body.turnId && r.content === 'done');
+    assert.ok(handed, JSON.stringify(managerFeed.body));
+    assert.equal(handed.agentId, 'builder');
+    assert.equal(handed.frontDoorAgentId, 'manager');
+    assert.deepEqual(managerFeed.body.handoff, {
+      holder: 'builder',
+      frontDoor: 'manager',
+      handedAt: managerFeed.body.handoff.handedAt,
+      summary: 'again',
+    });
+    assert.equal(typeof managerFeed.body.handoff.handedAt, 'string');
     const holderFeed = await call(port, '/api/v1/agents/builder/replies?after=0', 'GET', ADMIN);
     assert.ok(holderFeed.body.replies.some((r: { turnId: string; content: string }) => r.turnId === turn.body.turnId && r.content === 'done'), JSON.stringify(holderFeed.body));
+    assert.equal(holderFeed.body.handoff, null, 'the holder page is not the front door');
   });
 
   it('a hold is dropped when the holder leaves the allow-list', async () => {
@@ -171,5 +182,64 @@ describe('conversation hand-off (E7-S7)', { concurrency: false }, () => {
     h.set('a', 'console', { from: 'manager', holder: 'builder', summary: 's', at: 'now' });
     assert.equal(h.get('a', 'discord'), undefined);
     assert.equal(h.get('b', 'console'), undefined);
+  });
+
+  it('a direct reply carries the speaking agent and no front door', async () => {
+    const holders = (state as any).conversationHolders as ConversationHolders;
+    holders.clear(PERSON, 'console');
+    const turn = await call(port, '/api/v1/agents/manager/conversation', 'POST', ADMIN, { content: 'hello' });
+    assert.equal(turn.status < 300, true, JSON.stringify(turn.body));
+    const posted = await call(port, `/api/v1/runs/${runs.manager.runId}/reply`, 'POST', runs.manager.token, { turnId: turn.body.turnId, content: 'hi from manager' });
+    assert.equal(posted.status < 300, true, JSON.stringify(posted.body));
+    const feed = await call(port, '/api/v1/agents/manager/replies?after=0', 'GET', ADMIN);
+    const got = feed.body.replies.find((r: { turnId: string }) => r.turnId === turn.body.turnId);
+    assert.ok(got, JSON.stringify(feed.body));
+    assert.equal(got.agentId, 'manager');
+    assert.equal(got.frontDoorAgentId, undefined);
+    assert.equal(feed.body.handoff, null);
+  });
+
+  it('POST /agents/:id/handback returns the conversation to the front door', async () => {
+    assert.equal((await handoff('manager', { to: 'builder', summary: 'need a builder' })).status, 200);
+    const held = await call(port, '/api/v1/agents/manager/replies?after=0', 'GET', ADMIN);
+    assert.equal(held.body.handoff?.holder, 'builder');
+    const back = await call(port, '/api/v1/agents/manager/handback', 'POST', ADMIN, {});
+    assert.equal(back.status, 200, JSON.stringify(back.body));
+    assert.deepEqual(back.body, { ok: true, returnedTo: 'manager', cleared: true });
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'manager');
+    const after = await call(port, '/api/v1/agents/manager/replies?after=0', 'GET', ADMIN);
+    assert.equal(after.body.handoff, null);
+    const again = await call(port, '/api/v1/agents/manager/handback', 'POST', ADMIN, {});
+    assert.deepEqual(again.body, { ok: true, returnedTo: 'manager', cleared: false });
+    assert.equal((await call(port, '/api/v1/agents/nope/handback', 'POST', ADMIN, {})).status, 404);
+  });
+
+  it('resetting the holder clears holds pointing at it', async () => {
+    assert.equal((await handoff('manager', { to: 'builder', summary: 'reset me' })).status, 200);
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'builder');
+    state.agents.get('builder')!.state = 'SLEEPING';
+    const reset = await call(port, '/api/v1/agents/builder/reset', 'POST', ADMIN, {});
+    assert.equal(reset.status, 200, JSON.stringify(reset.body));
+    assert.equal(((state as any).conversationHolders as ConversationHolders).get(PERSON, 'console'), undefined);
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'manager');
+    const feed = await call(port, '/api/v1/agents/manager/replies?after=0', 'GET', ADMIN);
+    assert.equal(feed.body.handoff, null);
+  });
+
+  it('resetting the front door does not clear a hold whose holder is someone else', async () => {
+    assert.equal((await handoff('manager', { to: 'builder', summary: 'keep holding' })).status, 200);
+    state.agents.get('manager')!.state = 'SLEEPING';
+    assert.equal((await call(port, '/api/v1/agents/manager/reset', 'POST', ADMIN, {})).status, 200);
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'builder');
+    assert.equal((await call(port, '/api/v1/agents/manager/handback', 'POST', ADMIN, {})).body.cleared, true);
+  });
+
+  it('an idle hold expires and the next replies poll reports no hand-off', async () => {
+    const holders = (state as any).conversationHolders as ConversationHolders;
+    const stale = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+    holders.set(PERSON, 'console', { from: 'manager', grantedBy: 'manager', holder: 'builder', summary: 'abandoned', at: stale, lastActivityAt: stale });
+    assert.equal(routeToHolder(state, 'manager', PERSON, 'console', { text: 'x' }).agentId, 'manager');
+    const feed = await call(port, '/api/v1/agents/manager/replies?after=0', 'GET', ADMIN);
+    assert.equal(feed.body.handoff, null);
   });
 });

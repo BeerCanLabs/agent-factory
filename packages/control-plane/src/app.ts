@@ -141,7 +141,7 @@ import { buildSkillsFor, isDeploying, runDeploy } from './apply.js';
 import { handleAgentBuilds } from './agent-builds.js';
 import { handleAgentIdentity } from './agent-identity.js';
 import { handleRunProgress } from './progress-routes.js';
-import { handleConversationHandoff, routeToHolder } from './conversation-handoff.js';
+import { activeHandoffFor, clearHoldsForHolder, handleConversationHandoff, operatorHandback, routeToHolder } from './conversation-handoff.js';
 import { consoleReaderAliases, consoleSendCause, consoleFeedCause, consoleDmStoreOf, handleConsoleDm, nextConsoleSeq, prepareOutgoingAgentText, type ConsoleDmStore } from './console-dm.js';
 import { handleRunDm } from './dm-surfaces.js';
 import { incidentsFromRuns, type FactoryMetrics, type Inspector } from '@beercanlabs/factory-inspector';
@@ -5362,6 +5362,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const principal = await requirePrivilege(req, res, state, 'agents.reset');
     if (!principal) return;
     const out = await resetAgent(state, resetMatch[1], principal.actor);
+    // #1330: resetting the holder returns every conversation it was holding to the front door.
+    if (out.status === 200) clearHoldsForHolder(state, resetMatch[1], principal.actor);
     json(res, out.status, out.body);
     return;
   }
@@ -5704,12 +5706,22 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         if (conversationId) return r.conversationId === conversationId && (r.via === principal.actor || aliases.has(r.actor));
         return aliases.has(r.actor) || r.via === principal.actor;
       })
-      .map(({ seq, turnId, runId, content, footnote, at, conversationId: cid }) => ({ seq, turnId, runId, content, ...(footnote ? { footnote } : {}), at, ...(cid ? { conversationId: cid } : {}) }));
+      .map(({ seq, turnId, runId, content, footnote, at, conversationId: cid, agentId, frontDoorAgentId }) => ({
+        seq,
+        turnId,
+        runId,
+        content,
+        ...(footnote ? { footnote } : {}),
+        at,
+        ...(cid ? { conversationId: cid } : {}),
+        agentId,
+        ...(frontDoorAgentId ? { frontDoorAgentId } : {}),
+      }));
     const dms = conversationId
       ? []
       : consoleDmStoreOf(state)
           .readForAgent(repliesMatch[1], aliases, after)
-          .map(({ seq, runId, content, footnote, at }) => ({
+          .map(({ seq, runId, content, footnote, at, agentId }) => ({
             seq,
             runId,
             content,
@@ -5718,10 +5730,26 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
             kind: 'dm' as const,
             unprompted: true as const,
             unread: false as const,
+            agentId,
           }));
     const merged = [...replies, ...dms].sort((a, b) => a.seq - b.seq);
     const cause = consoleFeedCause(state, repliesMatch[1], { actor: principal.actor, aliases });
-    json(res, 200, { replies: merged, ...(conversationId ? { conversationId } : {}), ...(cause ? { cause } : {}) });
+    const handoff = activeHandoffFor(state, repliesMatch[1], principal.actor, aliases);
+    json(res, 200, { replies: merged, handoff, ...(conversationId ? { conversationId } : {}), ...(cause ? { cause } : {}) });
+    return;
+  }
+
+  // #1330: the signed-in person returns their own conversation with this front-door agent from whoever currently holds it.
+  const operatorHandbackMatch = path.match(/^\/api\/v1\/agents\/([^/]+)\/handback$/);
+  if (operatorHandbackMatch && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'agents.converse', { agentId: operatorHandbackMatch[1] });
+    if (!principal) return;
+    if (!state.agents.has(operatorHandbackMatch[1])) {
+      json(res, 404, { error: 'not_found' });
+      return;
+    }
+    const aliases = consoleReaderAliases(state, principal);
+    json(res, 200, operatorHandback(state, operatorHandbackMatch[1], principal.actor, aliases));
     return;
   }
 
