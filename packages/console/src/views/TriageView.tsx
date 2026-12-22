@@ -1,17 +1,22 @@
 import React, { useState, useEffect } from 'react';
 import { AlertOctagon, AlertTriangle, ShieldCheck, Flame, Bug, RefreshCw } from 'lucide-react';
-import type { TriageIncident } from '../api/types.js';
+import type { AgentRecord, TriageIncident } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
+import { watchdogSummary } from './triage-model.js';
 
 export const TriageView: React.FC = () => {
   const [incidents, setIncidents] = useState<TriageIncident[]>([]);
+  const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const loadIncidents = async () => {
     setIsRefreshing(true);
     try {
-      const data = await factoryApi.getTriageIncidents();
+      // #1332: the watchdog card reads the fleet states as well as the incident stream, so it cannot say Normal while an
+      // agent is quarantined or crash-looping.
+      const [data, fleet] = await Promise.all([factoryApi.getTriageIncidents(), factoryApi.listAgents().catch(() => [] as AgentRecord[])]);
       setIncidents(data);
+      setAgents(fleet);
     } finally {
       setIsRefreshing(false);
     }
@@ -44,6 +49,9 @@ export const TriageView: React.FC = () => {
     }
   };
 
+  const watchdog = watchdogSummary(agents, incidents);
+  const watchdogNames = [...watchdog.quarantined.map((id) => `${id} (quarantined)`), ...watchdog.crashLooping.map((id) => `${id} (crash-looping)`)].join(', ');
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -71,12 +79,24 @@ export const TriageView: React.FC = () => {
       {/* Incident Status Overview */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center space-x-3 shadow-sm transition-colors">
-          <div className="w-10 h-10 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
+          {watchdog.tone === 'normal' ? (
+            <div className="w-10 h-10 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+          ) : (
+            <div className="w-10 h-10 rounded-lg bg-red-500/20 text-red-600 dark:text-red-400 flex items-center justify-center font-bold">
+              <AlertOctagon className="w-5 h-5" />
+            </div>
+          )}
           <div>
             <div className="text-xs text-slate-500 dark:text-slate-400">Crash-Loop Watchdog</div>
-            <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">Normal (0 quarantined)</div>
+            <div
+              data-testid="watchdog-summary"
+              title={watchdogNames || undefined}
+              className={`text-sm font-bold ${watchdog.tone === 'normal' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}
+            >
+              {watchdog.label}
+            </div>
           </div>
         </div>
 
