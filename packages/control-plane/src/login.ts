@@ -13,6 +13,7 @@ import { linkWebuiAtSignIn } from './identity-links.js';
 import { finishSetupTest, recordSetupTestFailure, setupPendingProvider, takeSetupTest, type SetupTestMode } from './setup-flow.js';
 import { META_SCOPE, OIDC_SCOPE } from './provider-requirements.js';
 import { classifyCallbackError, classifyProviderResponse, failure, SignInFailureError, type SignInFailure } from './sign-in-causes.js';
+import { httpsOrigin } from './browser-origin.js';
 
 export const SESSION_COOKIE = 'factory_session';
 /** Binds an OAuth state to the browser that started it, so nobody can sign a victim in as themselves (login CSRF). */
@@ -368,6 +369,8 @@ export function sameOrigin(state: FactoryState, req: http.IncomingMessage): bool
   const allowed = new Set<string>();
   if (state.publicBaseUrl) allowed.add(safeOrigin(state.publicBaseUrl) ?? '');
   if (state.loginBaseUrl) allowed.add(safeOrigin(state.loginBaseUrl) ?? '');
+  const consoleOrigin = httpsOrigin(state.consoleBaseUrl);
+  if (consoleOrigin) allowed.add(consoleOrigin);
   for (const o of state.loginAllowedOrigins ?? []) allowed.add(o);
   if (req.headers.host) for (const p of ['https', 'http']) allowed.add(`${p}://${req.headers.host}`);
   return allowed.has(String(origin));
@@ -541,10 +544,11 @@ export function parseLoginAllowedOrigins(raw: string | undefined): string[] {
 }
 
 /**
- * The origin a sign-in started on, if it is one of the factory's own login hosts (FACTORY_LOGIN_BASE_URL plus
- * FACTORY_LOGIN_ALLOWED_ORIGINS), else the configured login base. The console puts the browser's host in x-forwarded-host.
- * The OAuth state cookie is host-only, so the IdP must send the browser back to the host it left, or the callback
- * arrives without its cookie and fails (the factory. -> factory-dashboard. sign-in bug, 29 Nov 2026).
+ * The origin a sign-in started on, if it is one of the factory's own login hosts (FACTORY_LOGIN_BASE_URL,
+ * FACTORY_CONSOLE_BASE_URL, and FACTORY_LOGIN_ALLOWED_ORIGINS), else the configured login base. The console puts the
+ * browser's host in x-forwarded-host. The OAuth state cookie is host-only, so the IdP must send the browser back to
+ * the host it left, or the callback arrives without its cookie and fails (the factory. -> factory-dashboard. sign-in
+ * bug, 29 Nov 2026, and a console start that returned on the auth host, 21 Dec 2026).
  */
 export function loginOrigin(state: FactoryState, req: http.IncomingMessage): string {
   const base = loginBase(state)!.replace(/\/$/, '');
@@ -554,6 +558,8 @@ export function loginOrigin(state: FactoryState, req: http.IncomingMessage): str
   const candidate = safeOrigin(`https://${host}`);
   const allowed = new Set<string>([safeOrigin(base) ?? '']);
   for (const o of state.loginAllowedOrigins ?? []) allowed.add(o);
+  const consoleOrigin = httpsOrigin(state.consoleBaseUrl);
+  if (consoleOrigin) allowed.add(consoleOrigin);
   return candidate && allowed.has(candidate) ? candidate : base;
 }
 

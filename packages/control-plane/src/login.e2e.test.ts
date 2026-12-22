@@ -275,6 +275,39 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     }
   });
 
+  it('a sign-in started on the console origin returns there; a callback on another host has no state cookie', async () => {
+    state.loginBaseUrl = 'https://auth.example.test';
+    state.consoleBaseUrl = 'https://console.example.test';
+    state.loginAllowedOrigins = undefined;
+    try {
+      nextUser = { email: 'stephanie@example.com', email_verified: true };
+      const fwd = { 'x-forwarded-host': 'console.example.test' };
+      const start = await get('/api/v1/auth/oidc/start', fwd);
+      assert.equal(start.status, 302);
+      const setCookie = start.headers.get('set-cookie') ?? '';
+      assert.match(setCookie, /^factory_oauth_state=/);
+      assert.equal(/Domain=/i.test(setCookie), false, 'the state cookie is host-only');
+      assert.match(setCookie, /Path=\/api\/v1\/auth/);
+      const auth = new URL(start.headers.get('location')!);
+      assert.equal(auth.searchParams.get('redirect_uri'), 'https://console.example.test/api/v1/auth/oidc/callback');
+      const code = `code-${Math.random().toString(36).slice(2)}`;
+      challenges.set(code, auth.searchParams.get('code_challenge')!);
+      const stateParam = auth.searchParams.get('state')!;
+      const otherHost = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(stateParam)}`, { 'x-forwarded-host': 'auth.example.test' });
+      assert.equal(otherHost.status, 400);
+      assert.match(await otherHost.text(), /Sign-in expired or was not started here/);
+      const sameHost = await get(`/api/v1/auth/oidc/callback?code=${code}&state=${encodeURIComponent(stateParam)}`, { ...fwd, cookie: setCookie.split(';')[0]! });
+      const sameText = await sameHost.text();
+      assert.equal(sameHost.status, 302, sameText);
+      assert.equal(sameHost.headers.get('location'), '/');
+      assert.equal(/Domain=/i.test(sameHost.headers.get('set-cookie') ?? ''), false, 'the session cookie is host-only on the console');
+    } finally {
+      state.loginBaseUrl = undefined;
+      state.consoleBaseUrl = undefined;
+      state.loginAllowedOrigins = undefined;
+    }
+  });
+
   it('parseLoginAllowedOrigins keeps only https origins, once each', () => {
     assert.deepEqual(parseLoginAllowedOrigins(' https://factory.example.test/ ,http://insecure.test,https://factory.example.test,notaurl, https://auth.example.test '), ['https://factory.example.test', 'https://auth.example.test']);
     assert.deepEqual(parseLoginAllowedOrigins(undefined), []);

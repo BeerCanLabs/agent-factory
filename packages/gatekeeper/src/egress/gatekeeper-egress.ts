@@ -255,8 +255,13 @@ export type GatekeeperEgressOptions = {
   subscriptionWindowCacheMs?: number;
   /** How often to look for plan-limit windows that need a probe (ms); default 60_000. 0 turns the timer off (probes then run only when a call meets the window). */
   subscriptionProbeIntervalMs?: number;
-  /** The factory's public URL (K4): the only host a sign-in link in a message may point at. */
+  /** The factory's public URL (K4): a host a sign-in link in a message may point at. */
   factoryPublicUrl?: string;
+  /**
+   * Other factory hosts a person's browser session lives on (the console, the login host).
+   * A connect link on one of these is the factory's own link. Any other sign-in URL is still removed.
+   */
+  factoryBrowserUrls?: readonly string[];
   /** Batching for run progress events (defaults: every 250 ms, 50 per batch, at most 1000 queued). */
   progress?: ProgressOptions;
   /** How often to refresh routes from control plane (ms); default 10_000. */
@@ -2821,7 +2826,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (route.stripSignInLinks && raw.length && /json/i.test(String(req.headers['content-type'] ?? ''))) {
         const parsed = tryJson(raw);
         if (parsed !== undefined) {
-          const r = stripSignInLinksFromJson(parsed, opts.factoryPublicUrl);
+          const factoryUrls = [opts.factoryPublicUrl, ...(opts.factoryBrowserUrls ?? [])].filter((url): url is string => Boolean(url && url.trim()));
+          const r = stripSignInLinksFromJson(parsed, factoryUrls);
           if (r.removed) {
             raw = Buffer.from(JSON.stringify(r.value));
             // Never the URLs themselves: only that links were removed, and how many.

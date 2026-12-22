@@ -10,7 +10,9 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { ConnectionKeymaster, grantSecretName, type Grant } from '@beercanlabs/factory-keymaster';
+import { GrantStore, MemoryDocBackend, PrincipalStore, type GrantsDoc, type PrincipalsDoc } from '@beercanlabs/factory-bouncer';
 import { createFactoryServer, type FactoryState } from './app.js';
+import { SessionStore } from './login.js';
 import { signConsentState, verifyConsentState } from './connections.js';
 import { SystemsStore } from './systems.js';
 
@@ -278,5 +280,79 @@ describe('Keymaster connections API (§6.11)', { concurrency: false }, () => {
     assert.equal(revoked.json().connectUrl, `${BASE}/api/v1/connections/donna/google/start`);
     const list = await req('/api/v1/connections/donna', { token: VIEWER });
     assert.equal(list.json().connections[0].status, 'needs_reconsent');
+  });
+
+  it('a console session starts consent, and a browser on the API host is sent to that session host', async () => {
+    const API = 'https://api.example.test';
+    const CONSOLE = 'https://console.example.test';
+    const principals = await PrincipalStore.open(new MemoryDocBackend<PrincipalsDoc>());
+    const grants = await GrantStore.open(new MemoryDocBackend<GrantsDoc>(), { principals });
+    await principals.create({ id: 'user:dale', displayName: 'Dale', emails: ['dale@example.com'], by: 'user:admin' });
+    await grants.grant({ subject: 'user:dale', scope: { kind: 'fleet' }, role: 'admin', by: 'user:admin', granterIsAdmin: true });
+    const sessions = new SessionStore();
+    const sid = sessions.create('dale@example.com', 'google');
+    const previous = {
+      publicBaseUrl: state.publicBaseUrl,
+      consoleBaseUrl: state.consoleBaseUrl,
+      loginBaseUrl: state.loginBaseUrl,
+      principals: state.principals,
+      grants: state.grants,
+      sessions: state.sessions,
+    };
+    state.publicBaseUrl = API;
+    state.consoleBaseUrl = CONSOLE;
+    state.loginBaseUrl = 'https://auth.example.test';
+    state.principals = principals;
+    state.grants = grants;
+    state.sessions = sessions;
+    const nav = (path: string, headers: Record<string, string>) => fetch(`http://127.0.0.1:${port}${path}`, { redirect: 'manual', headers });
+    try {
+      const started = await nav(`/api/v1/connections/donna/google/start?scopes=${encodeURIComponent(CAL)}`, {
+        cookie: `factory_session=${sid}`,
+        'x-forwarded-host': 'console.example.test',
+        accept: 'text/html',
+      });
+      const startedText = await started.text();
+      assert.equal(started.status, 302, startedText);
+      const consent = new URL(started.headers.get('location')!);
+      assert.equal(consent.origin + consent.pathname, 'https://accounts.google.com/o/oauth2/v2/auth');
+      assert.equal(consent.searchParams.get('redirect_uri'), `${API}/api/v1/connections/google/callback`);
+      assert.equal(startedText.includes('client-secret'), false);
+
+      const apiBrowser = await nav(`/api/v1/connections/donna/google/start?scopes=${encodeURIComponent(CAL)}`, {
+        'x-forwarded-host': 'api.example.test',
+        accept: 'text/html',
+        'sec-fetch-mode': 'navigate',
+      });
+      assert.equal(apiBrowser.status, 302, await apiBrowser.text());
+      assert.equal(apiBrowser.headers.get('location'), `${CONSOLE}/api/v1/connections/donna/google/start?scopes=${encodeURIComponent(CAL)}`);
+
+      const apiClient = await nav('/api/v1/connections/donna/google/start', {
+        'x-forwarded-host': 'api.example.test',
+        accept: 'application/json',
+      });
+      assert.equal(apiClient.status, 401);
+
+      const unknownHost = await nav('/api/v1/connections/donna/google/start', {
+        'x-forwarded-host': 'evil.example.test',
+        accept: 'text/html',
+      });
+      assert.equal(unknownHost.status, 401);
+
+      const bearer = await nav('/api/v1/connections/donna/google/start', {
+        authorization: `Bearer ${ADMIN}`,
+        'x-forwarded-host': 'api.example.test',
+        accept: 'text/html',
+      });
+      assert.equal(bearer.status, 302, await bearer.text());
+      assert.match(bearer.headers.get('location') ?? '', /^https:\/\/accounts\.google\.com\//);
+    } finally {
+      state.publicBaseUrl = previous.publicBaseUrl;
+      state.consoleBaseUrl = previous.consoleBaseUrl;
+      state.loginBaseUrl = previous.loginBaseUrl;
+      state.principals = previous.principals;
+      state.grants = previous.grants;
+      state.sessions = previous.sessions;
+    }
   });
 });

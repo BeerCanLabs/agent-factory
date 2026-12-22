@@ -216,6 +216,19 @@ describe('Keymaster credentials API (§6.11 K5)', { concurrency: false }, () => 
     assert.equal(by.google.action.url, `${BASE}/api/v1/connections/donna/google/start`);
     assert.equal(by.google.action.available, false, 'consent waits for the OAuth client');
     assert.equal(by.GOOGLE_OAUTH_CLIENT.managedBy, 'platform');
+
+    state.publicBaseUrl = 'https://api.example.test';
+    state.consoleBaseUrl = 'https://console.example.test';
+    state.loginBaseUrl = 'https://auth.example.test';
+    try {
+      const split = await item('google');
+      assert.equal(split.action.path, '/api/v1/connections/donna/google/start');
+      assert.equal(split.action.url, 'https://console.example.test/api/v1/connections/donna/google/start');
+    } finally {
+      state.publicBaseUrl = BASE;
+      state.consoleBaseUrl = undefined;
+      state.loginBaseUrl = undefined;
+    }
     // The two gatekeeper-held keys are platform credentials and, unset here, outstanding (K5: the Keymaster owns them).
     assert.deepEqual(body.summary, { total: 7, outstanding: 7, present: 0 });
     assert.equal(body.credentials.every((c: { instructions: unknown }) => c.instructions === null || typeof c.instructions === 'object'), true);
