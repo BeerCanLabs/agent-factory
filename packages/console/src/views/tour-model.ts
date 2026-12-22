@@ -118,11 +118,14 @@ export const SETUP_NEXT_STEPS: NextStep[] = [
 ];
 
 /** ORDER: what is done and what is left across the required steps. Optional channel steps do not block finishing. An unknown map claims nothing done. */
-export function tourProgress(steps: ReadonlyArray<NextStep>, done?: Readonly<Record<string, boolean>>): { doneCount: number; total: number; left: string[]; text: string } {
+export function tourProgress(steps: ReadonlyArray<NextStep>, done?: Readonly<Record<string, boolean>>, attention?: string | null): { doneCount: number; total: number; left: string[]; text: string } {
   const required = steps.filter((s) => !s.optional && !firstRunOptional(s.id as FirstRunStepId));
   const doneCount = required.filter((s) => done?.[s.id] === true).length;
   const left = required.filter((s) => done?.[s.id] !== true).map((s) => s.text);
-  return { doneCount, total: required.length, left, text: left.length ? `${doneCount} of ${required.length} required done. Left: ${left.join(', ')}.` : `All ${required.length} required steps are done.` };
+  const progress = left.length ? `${doneCount} of ${required.length} required done. Left: ${left.join(', ')}.` : `All ${required.length} required steps are done.`;
+  // #1332: house staff in ERROR or quarantined: say so first, and do not claim setup is done.
+  if (attention) return { doneCount, total: required.length, left, text: `Setup needs attention. ${attention} ${left.length ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
+  return { doneCount, total: required.length, left, text: progress };
 }
 
 /** The tour shows when the flags have loaded and say it was not seen, or when the person reopened it. */
@@ -149,6 +152,15 @@ export const GREETING_HELLO = 'Hello. I\'m the Factory Manager.';
 /** The offer that follows the hello on a first admin login. */
 export const GREETING_OFFER =
   'This factory is just getting started. I can walk you through the remaining setup: adding a model, building the rest of the house staff, and giving Chuck Finley the access his jobs need.';
+
+/**
+ * #1332: the admin's offer, honest about house-staff health. With staff in ERROR or quarantined it names them and points
+ * to Triage instead of saying the factory is just getting started.
+ */
+export function greetingOffer(attention?: string | null): string {
+  if (!attention) return GREETING_OFFER;
+  return `Some of the house staff need attention first. ${attention} After that, I can walk you through the rest of setup.`;
+}
 
 export interface GreetingWalkStep {
   id: string;

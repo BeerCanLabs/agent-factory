@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ManagerGreeting } from './ManagerGreeting.js';
 import { firstScreen, isFreshInstall } from './setup-guide-model.js';
-import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, shouldShowTour, welcomeVisible } from './tour-model.js';
+import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, greetingOffer, shouldShowTour, welcomeVisible } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -78,5 +78,21 @@ describe('first login of a fresh factory', () => {
   it('keeps the header role drop-down removed', () => {
     const html = renderToStaticMarkup(<Header onRefresh={() => {}} isRefreshing={false} />);
     assert.doesNotMatch(html, /<select/);
+  });
+});
+
+describe('#1332 greeting reflects house-staff health', () => {
+  it('names house staff in ERROR and offers Triage instead of "just getting started"', () => {
+    const attention = [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }];
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={attention} />);
+    assert.doesNotMatch(html, /just getting started/);
+    assert.match(html, /Some of the house staff need attention first\. Agent Builder \(ERROR\) is not healthy\. Open Triage to see why\./);
+    assert.match(html, /data-testid="greeting-triage"/);
+  });
+  it('a healthy factory keeps the usual offer and no Triage button', () => {
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} />);
+    assert.match(html, /just getting started/);
+    assert.doesNotMatch(html, /greeting-triage/);
+    assert.equal(greetingOffer(null), GREETING_OFFER);
   });
 });

@@ -3,7 +3,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { GuideSteps } from './SetupGuide.js';
-import { builderOffers, modelStepState } from './setup-guide-model.js';
+import { SetupTour } from './FirstSignInTour.js';
+import { builderOffers, modelStepState, staffAttention } from './setup-guide-model.js';
 
 const NOW = new Date('2026-12-15T12:00:00.000Z');
 const render = (probe: { at: string; ok: boolean } | null) =>
@@ -141,5 +142,43 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     assert.match(html, /web interface/);
     assert.match(html, /Set up a channel/);
     assert.match(html, /All 4 required steps are done/);
+  });
+});
+
+describe('#1332 SetupGuide shows house-staff health', () => {
+  const okState = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: NOW.toISOString(), ok: true }, now: NOW });
+  const allDone = { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true };
+  const fleet = [
+    { id: 'factory-manager', state: 'PAUSED' },
+    { id: 'agent-builder', state: 'ERROR' },
+    { id: 'skill-builder', state: 'ERROR' },
+  ];
+  it('does not say all steps are done while builders are in ERROR, and points to Triage', () => {
+    let opened = 0;
+    const html = renderToStaticMarkup(
+      <GuideSteps state={okState} admit={{ phase: 'done' }} done={allDone} builders={builderOffers(fleet)} attention={staffAttention(fleet)} onOpenTriage={() => opened++} />,
+    );
+    assert.doesNotMatch(html, /All 4 required steps are done/);
+    assert.match(html, /Setup needs attention/);
+    assert.match(html, /data-attention="true"/);
+    assert.match(html, /data-testid="staff-attention"/);
+    assert.match(html, /Factory Manager \(PAUSED\), Agent Builder \(ERROR\) and Skill Builder \(ERROR\) are not healthy/);
+    assert.match(html, /data-testid="open-triage"/);
+    assert.equal((html.match(/data-testid="builder-attention"/g) ?? []).length, 2, 'step 6 says why each builder cannot start');
+    assert.match(html, /In ERROR, so it cannot start/);
+    assert.doesNotMatch(html, /Not ready to start yet/);
+  });
+  it('healthy house staff keep the plain done summary and no attention banner', () => {
+    const healthy = fleet.map((a) => ({ ...a, state: 'SLEEPING' }));
+    const html = renderToStaticMarkup(<GuideSteps state={okState} admit={{ phase: 'done' }} done={allDone} builders={builderOffers(healthy)} attention={staffAttention(healthy)} />);
+    assert.match(html, /All 4 required steps are done/);
+    assert.doesNotMatch(html, /staff-attention/);
+  });
+  it('the setup tour announces attention instead of a finished factory', () => {
+    const html = renderToStaticMarkup(<SetupTour done={allDone} attention={staffAttention(fleet)} reducedMotion initialIndex={99} />);
+    assert.match(html, /Your factory needs attention/);
+    assert.doesNotMatch(html, /Your factory is set up/);
+    assert.match(html, /Setup needs attention/);
+    assert.doesNotMatch(html, /All 4 required steps are done/);
   });
 });

@@ -4,14 +4,15 @@ import type { ScreenId } from '../components/Sidebar.js';
 import { isFleetAdmin } from '../auth/decide-model.js';
 import {
   GREETING_HELLO,
-  GREETING_OFFER,
   GREETING_WALK_STEPS,
+  greetingOffer,
   charsForStep,
   revealedText,
   startTypewriter,
   welcomeFor,
 } from './tour-model.js';
 import { useReducedMotion } from './FirstSignInTour.js';
+import { staffAttentionText, type StaffAttention } from './setup-guide-model.js';
 
 /** The BCL Fleet product-portal onboarding graphic. The greeting uses this file itself. */
 export const FLOW_GREETING_GRAPHIC = '/flow-mascot-3d.png';
@@ -27,7 +28,9 @@ export const ManagerGreeting: React.FC<{
   /** Tests and previews: start on the hello or already in the walkthrough. */
   initialPhase?: GreetingPhase;
   initialWalkIndex?: number;
-}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0 }) => {
+  /** #1332: house staff in ERROR or quarantined. The admin's offer names them and points to Triage. */
+  attention?: ReadonlyArray<StaffAttention>;
+}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [] }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const welcome = welcomeFor(whoami);
@@ -36,7 +39,7 @@ export const ManagerGreeting: React.FC<{
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
   const step = GREETING_WALK_STEPS[walkIndex];
   const last = walkIndex >= GREETING_WALK_STEPS.length - 1;
-  const offer = admin ? GREETING_OFFER : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
+  const offer = admin ? greetingOffer(staffAttentionText(attention)) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
   const spoken = phase === 'hello' ? offer : (step?.text ?? 'That is the remaining setup. You can reopen this from the user menu.');
   const [reveal, setReveal] = useState({ index: 0, chars: reduced ? spoken.length : 0 });
   const chars = charsForStep(reveal, phase === 'hello' ? 0 : walkIndex + 1);
@@ -92,6 +95,11 @@ export const ManagerGreeting: React.FC<{
           <div className="manager-greeting-actions">
             {phase === 'hello' && (
               <>
+                {admin && attention.length > 0 && (
+                  <button type="button" className="manager-greeting-primary" data-testid="greeting-triage" onClick={() => onVisit?.('triage')}>
+                    Open Triage
+                  </button>
+                )}
                 <button type="button" className="manager-greeting-primary" data-testid="greeting-walk" onClick={startWalk}>
                   Walk me through setup
                 </button>

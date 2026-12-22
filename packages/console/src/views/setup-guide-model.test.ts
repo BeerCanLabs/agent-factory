@@ -17,6 +17,7 @@ import {
   type AdmitDeployApi,
   type AdmitDeployProgress,
   modelStepState,
+  staffAttention,
   type GuideProbe,
 } from './setup-guide-model.js';
 
@@ -239,5 +240,25 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
     const afterBuilder = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true } });
     assert.equal(guideSummary(afterBuilder).next, 'Hand off to the Agent Builder');
+  });
+});
+
+describe('#1332 house-staff health', () => {
+  it('lists house staff in ERROR or quarantined, in guide order, and ignores bare ids and healthy rows', () => {
+    const fleet = [{ id: 'skill-builder', state: 'ERROR' }, 'agent-builder', { id: 'factory-manager', state: 'ISOLATED' }, { id: 'finley', state: 'SLEEPING' }, { id: 'other', state: 'ERROR' }];
+    assert.deepEqual(staffAttention(fleet).map((a) => `${a.id}:${a.state}`), ['factory-manager:ISOLATED', 'skill-builder:ERROR']);
+  });
+  it('the summary leads with attention and never claims all steps done', () => {
+    const steps = ['models', 'manager-model', 'agent-builder', 'hand-off'].map((id) => ({ id: id as never, title: id, done: true }));
+    const s = guideSummary(steps, [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }]);
+    assert.equal(s.attention, true);
+    assert.equal(s.text, 'Setup needs attention. Agent Builder (ERROR) is not healthy. Open Triage to see why. 4 of 4 required steps were completed.');
+    assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
+  });
+  it('builder offers carry the attention state', () => {
+    const offers = builderOffers([{ id: 'agent-builder', state: 'ERROR' }, { id: 'skill-builder', state: 'SLEEPING' }]);
+    assert.equal(offers[0].attentionState, 'ERROR');
+    assert.equal(offers[0].admitted, false);
+    assert.equal(offers[1].attentionState, undefined);
   });
 });

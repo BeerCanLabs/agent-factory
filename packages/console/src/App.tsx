@@ -20,7 +20,7 @@ import { ManagerGreeting } from './views/ManagerGreeting.js';
 import { noAccessMessage, screenForReopenedTour, welcomeVisible } from './views/tour-model.js';
 import { ReadinessView } from './views/ReadinessView.js';
 import { SetupGuide } from './views/SetupGuide.js';
-import { firstScreen } from './views/setup-guide-model.js';
+import { firstScreen, staffAttention } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
 import { ProfileView } from './views/ProfileView.js';
@@ -396,6 +396,7 @@ const MainLayout: React.FC = () => {
       {welcomeVisible(showWelcome, currentScreen) && (
         <ManagerGreeting
           whoami={whoami}
+          attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state })))}
           onVisit={(screen) => setCurrentScreen(screen)}
           onSkip={closeWelcome}
           onDone={closeWelcome}
