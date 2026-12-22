@@ -358,6 +358,12 @@ variable "config_noncurrent_retention_days" {
   }
 }
 
+variable "bedrock_guard_user_input" {
+  description = "Tag the person's own text in Bedrock Converse requests as guardContent (GAP-419). Pair it with an account guardrail that guards messages selectively, so the guardrail checks the person's input and not the agent's own earlier answers resent as history. With a comprehensive guardrail it changes nothing. Off by default."
+  type        = bool
+  default     = false
+}
+
 variable "trace_prompts" {
   type    = bool
   default = false
