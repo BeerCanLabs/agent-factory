@@ -649,14 +649,11 @@ export const factoryApi = {
   },
 
   // Triage Incidents
+  /** #1332: a failed read throws, so the Triage page can say it could not load instead of showing an empty, healthy stream. */
   async getTriageIncidents(): Promise<TriageIncident[]> {
-    try {
-      const res = await request<TriageIncident[] | { incidents: TriageIncident[] }>('/triage');
-      if (Array.isArray(res)) return res;
-      return res.incidents || [];
-    } catch {
-      return [];
-    }
+    const res = await request<TriageIncident[] | { incidents: TriageIncident[] }>('/triage');
+    if (Array.isArray(res)) return res;
+    return res.incidents || [];
   },
 
   // Keymaster credentials (§6.11 K5). Values are write-only: nothing here ever reads one back.

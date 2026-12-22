@@ -2,6 +2,7 @@
 // setup-guide-model.ts and are tested here; SetupGuide.tsx only draws them.
 import { FIRST_RUN_IDS, FIRST_RUN_ORDER } from '@beercanlabs/factory-contract/first-run-order';
 import { describe, it } from 'node:test';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 import assert from 'node:assert/strict';
 import {
   STALE_AFTER_MS,
@@ -17,6 +18,8 @@ import {
   type AdmitDeployApi,
   type AdmitDeployProgress,
   modelStepState,
+  staffAttention,
+  staffHealthNote,
   type GuideProbe,
 } from './setup-guide-model.js';
 
@@ -239,5 +242,30 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
     const afterBuilder = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true } });
     assert.equal(guideSummary(afterBuilder).next, 'Hand off to the Agent Builder');
+  });
+});
+
+describe('#1332 house-staff health', () => {
+  it('lists house staff in ERROR or quarantined by the watchdog, in guide order, and ignores bare ids, operator pauses and healthy rows', () => {
+    const fleet = [{ id: 'skill-builder', state: 'ERROR' }, 'agent-builder', { id: ADMITTED_AGENT_ID, state: 'ISOLATED', pausedBy: 'watchdog' as const }, { id: 'finley', state: 'PAUSED', pausedBy: 'operator' as const }, { id: 'other', state: 'ERROR' }];
+    assert.deepEqual(staffAttention(fleet).map((a) => `${a.id}:${a.state}`), [`${ADMITTED_AGENT_ID}:quarantined`, 'skill-builder:ERROR'], 'an operator pause is not attention');
+  });
+  it('the summary leads with attention and never claims all steps done', () => {
+    const steps = ['models', 'manager-model', 'agent-builder', 'hand-off'].map((id) => ({ id: id as never, title: id, done: true }));
+    const s = guideSummary(steps, [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }]);
+    assert.equal(s.attention, true);
+    assert.equal(s.text, 'Setup needs attention. Agent Builder (ERROR) is not healthy. Open Triage to see why. 4 of 4 required steps were completed.');
+    assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
+    const unknown = guideSummary(steps, [], true);
+    assert.equal(unknown.attention, true, 'a failed fleet read never reads as done');
+    assert.match(unknown.text, /^Staff health unknown\. The fleet could not be loaded/);
+    assert.equal(staffHealthNote([], false), null);
+    assert.equal(staffHealthNote([], true)?.kind, 'unknown');
+  });
+  it('builder offers carry the attention state', () => {
+    const offers = builderOffers([{ id: 'agent-builder', state: 'ERROR' }, { id: 'skill-builder', state: 'SLEEPING' }]);
+    assert.equal(offers[0].attentionState, 'ERROR');
+    assert.equal(offers[0].admitted, false);
+    assert.equal(offers[1].attentionState, undefined);
   });
 });

@@ -15,11 +15,14 @@ import {
   guideSteps,
   guideSummary,
   modelStepState,
+  staffAttention,
+  staffHealthNote,
   staffCanStart,
   type BuilderOffer,
   type GuideProbe,
   type GuideStepId,
   type ModelStepState,
+  type StaffAttention,
   type StaffPresence,
 } from './setup-guide-model.js';
 
@@ -99,9 +102,15 @@ export const GuideSteps: React.FC<{
   onAdmitFinley?: () => void;
   finleyAdmit?: AdmitView;
   finleyAdmitted?: boolean;
-}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour, done, onAdmitBuilder, builderAdmit = { phase: 'idle' }, onAdmitSkillBuilder, skillAdmit = { phase: 'idle' }, onAdmitFinley, finleyAdmit = { phase: 'idle' }, finleyAdmitted = false }) => {
+  /** #1332: house staff in ERROR or quarantined. The guide shows an attention state instead of claiming all is well. */
+  attention?: ReadonlyArray<StaffAttention>;
+  /** #1332: the fleet could not be read: staff health is shown as unknown, never as fine. */
+  staffHealthUnknown?: boolean;
+  onOpenTriage?: () => void;
+}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour, done, onAdmitBuilder, builderAdmit = { phase: 'idle' }, onAdmitSkillBuilder, skillAdmit = { phase: 'idle' }, onAdmitFinley, finleyAdmit = { phase: 'idle' }, finleyAdmitted = false, attention = [], staffHealthUnknown = false, onOpenTriage }) => {
   const steps = guideSteps(state, { admitted: admit.phase === 'done' || done?.['manager-model'] === true, chatBlockedCause, done });
-  const summary = guideSummary(steps);
+  const summary = guideSummary(steps, attention, staffHealthUnknown);
+  const staffNote = staffHealthNote(attention, staffHealthUnknown);
   const stale = state.status === 'stale';
   const working = admit.phase === 'admitting' || admit.phase === 'deploying';
   const btn = 'mt-2 inline-flex items-center gap-1 px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50';
@@ -110,7 +119,18 @@ export const GuideSteps: React.FC<{
       <header>
         <h1 className="text-xl font-semibold">Set up your factory</h1>
         <p className="text-xs text-slate-500 mt-1">Start with a model. The next steps open once a test call to the default model has passed.</p>
-        {done && <p className="text-xs font-medium mt-1" data-testid="guide-summary" role="status">{summary.text}</p>}
+        {done && (
+          <p className={`text-xs font-medium mt-1 ${summary.attention ? 'text-amber-700 dark:text-amber-400' : ''}`} data-testid="guide-summary" data-attention={summary.attention ? 'true' : undefined} role="status">
+            {summary.text}
+          </p>
+        )}
+        {staffNote && (
+          <div role="alert" className="mt-2 text-xs rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300 p-2 flex items-center gap-2" data-testid="staff-attention" data-kind={staffNote.kind}>
+            <AlertTriangle size={12} />
+            <span>{staffNote.text}</span>
+            {onOpenTriage && <button className="underline" data-testid="open-triage" onClick={onOpenTriage}>Open Triage</button>}
+          </div>
+        )}
         {onReopenTour && <button className="text-xs underline mt-1" data-testid="reopen-setup-tour" onClick={onReopenTour}>Show the tour</button>}
       </header>
       <ol className="space-y-3">
@@ -225,7 +245,12 @@ export const GuideSteps: React.FC<{
                   {builders.map((b) => (
                     <li key={b.id} data-builder={b.id} data-admitted={b.admitted}>
                       <strong>{b.name}</strong>: {b.purpose}{' '}
-                      {b.admitted && builderLinks?.onOpenAgent ? (
+                      {b.attentionState ? (
+                        <span className="text-amber-700 dark:text-amber-400" data-testid="builder-attention">
+                          {b.attentionState === 'quarantined' ? 'Quarantined by the crash-loop watchdog' : `In ${b.attentionState}`}, so it cannot start.{' '}
+                          {onOpenTriage ? <button className="underline" onClick={onOpenTriage}>Open Triage to see why</button> : 'Open Triage to see why.'}
+                        </span>
+                      ) : b.admitted && builderLinks?.onOpenAgent ? (
                         <button className="underline" onClick={() => builderLinks.onOpenAgent?.(b.id)}>Open its Conversation tab</button>
                       ) : (
                         <span className="text-slate-500">Not ready to start yet.</span>
@@ -301,10 +326,13 @@ interface SetupGuideProps {
   onGo?: (screen: ScreenId) => void;
   /** X1204: the manager already exists in the fleet (from persisted state), so the tour is due even after a reload. */
   managerAdmitted?: boolean;
+  /** #1332: the last fleet read failed, so house-staff health is unknown. */
+  fleetLoadFailed?: boolean;
 }
 
-export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false }) => {
+export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false, fleetLoadFailed = false }) => {
   const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
+  const attention = staffAttention(fleet);
   const { flags, mark } = useTourFlags();
   const [reopened, setReopened] = useState(false);
   const [closed, setClosed] = useState(false);
@@ -428,6 +456,9 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         onAdmitFinley={runAdmitFinley}
         finleyAdmit={finleyAdmit}
         finleyAdmitted={staffCanStart(fleet, 'finley')}
+        attention={attention}
+        staffHealthUnknown={fleetLoadFailed}
+        onOpenTriage={onGo ? () => onGo('triage') : undefined}
         onReopenTour={() => {
           setClosed(false);
           setReopened(true);
@@ -435,7 +466,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         tour={
           setupTourDue({ managerAdmitted, admitDone: admit.phase === 'done', seen: flags ? flags.setup : null, reopened, closed })
             // No onVisit here on purpose: leaving the guide screen would unmount the tour and lose its place, so every step is a plain Next.
-            ? <SetupTour done={done} onGo={onGo} onDone={closeTour} onSkip={closeTour} />
+            ? <SetupTour done={done} attention={attention} staffHealthUnknown={fleetLoadFailed} onGo={onGo} onDone={closeTour} onSkip={closeTour} />
             : undefined
         }
         onOpenConversation={managerId && onOpenConversation ? () => onOpenConversation(managerId) : undefined}

@@ -6,6 +6,7 @@
  * lock: the earlier proof still stands, the person is nudged to test again.
  */
 import { FIRST_RUN_ORDER, firstRunNext, firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 
 export const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -73,13 +74,75 @@ export function guideSteps(model: ModelStepState, progress: GuideProgress = {}):
   }));
 }
 
-/** ORDER: what is done and what is left, for the summary at the top of the guide. Optional channel steps do not block finishing. */
-export function guideSummary(steps: ReadonlyArray<Pick<GuideStep, 'id' | 'title' | 'done' | 'optional'>>): { doneCount: number; total: number; next: string | null; text: string } {
+/**
+ * ORDER: what is done and what is left, for the summary at the top of the guide. Optional channel steps do not block finishing.
+ * #1332: when house staff need attention (ERROR or quarantined), the summary says so instead of claiming setup is done.
+ */
+export function guideSummary(
+  steps: ReadonlyArray<Pick<GuideStep, 'id' | 'title' | 'done' | 'optional'>>,
+  attention: ReadonlyArray<StaffAttention> = [],
+  staffHealthUnknown = false,
+): { doneCount: number; total: number; next: string | null; text: string; attention: boolean } {
   const required = steps.filter((s) => !s.optional);
   const doneCount = required.filter((s) => s.done).length;
   const nextId = firstRunNext(Object.fromEntries(steps.map((s) => [s.id, s.done])) as Partial<Record<FirstRunStepId, boolean>>);
   const next = nextId ? (steps.find((s) => s.id === nextId)?.title ?? null) : null;
-  return { doneCount, total: required.length, next, text: next ? `${doneCount} of ${required.length} required done. Next: ${next}.` : `All ${required.length} required steps are done.` };
+  const progress = next ? `${doneCount} of ${required.length} required done. Next: ${next}.` : `All ${required.length} required steps are done.`;
+  const note = staffHealthNote(attention, staffHealthUnknown);
+  if (note) return { doneCount, total: required.length, next, attention: true, text: `${STAFF_NOTE_LEAD[note.kind]} ${note.text} ${next ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
+  return { doneCount, total: required.length, next, attention: false, text: progress };
+}
+
+// ---- House-staff health (#1332) ----
+
+/** The house staff the guide sets up, by agent id. */
+export const HOUSE_STAFF: ReadonlyArray<{ id: string; name: string }> = [
+  { id: ADMITTED_AGENT_ID, name: 'Factory Manager' },
+  { id: 'agent-builder', name: 'Agent Builder' },
+  { id: 'skill-builder', name: 'Skill Builder' },
+  { id: 'finley', name: 'Chuck Finley' },
+];
+
+export type StaffAttention = { id: string; name: string; /** ERROR, or "quarantined" when the crash-loop watchdog stopped it. */ state: string };
+
+/**
+ * House-staff agents in ERROR or quarantined by the crash-loop watchdog, in the guide's order. A pause or isolation an
+ * operator chose is not a fault, so it does not raise attention. A bare id (no state) claims nothing.
+ */
+export function staffAttention(agents: ReadonlyArray<StaffPresence>): StaffAttention[] {
+  const out: StaffAttention[] = [];
+  for (const staff of HOUSE_STAFF) {
+    const row = agents.find((a) => typeof a !== 'string' && a.id === staff.id);
+    if (!row || typeof row === 'string') continue;
+    if (row.state === 'ERROR') out.push({ ...staff, state: 'ERROR' });
+    else if ((row.state === 'PAUSED' || row.state === 'ISOLATED') && row.pausedBy === 'watchdog') out.push({ ...staff, state: 'quarantined' });
+  }
+  return out;
+}
+
+/**
+ * #1332: what the guide, the tour and the greeting say about house-staff health. `unknown` when the fleet could not be
+ * read: the screens must not fall back to "all is well" on a failed read. Null when every house-staff row is healthy.
+ */
+export type StaffHealthNote = { kind: 'attention' | 'unknown'; text: string };
+
+export const STAFF_HEALTH_UNKNOWN_TEXT = 'The fleet could not be loaded, so house-staff health was not checked. Open Triage, or reload the page, to check.';
+
+/** The lead of the guide's and the tour's summary line for each kind of note. */
+export const STAFF_NOTE_LEAD: Record<StaffHealthNote['kind'], string> = { attention: 'Setup needs attention.', unknown: 'Staff health unknown.' };
+
+export function staffHealthNote(attention: ReadonlyArray<StaffAttention>, unknown = false): StaffHealthNote | null {
+  if (unknown) return { kind: 'unknown', text: STAFF_HEALTH_UNKNOWN_TEXT };
+  const text = staffAttentionText(attention);
+  return text ? { kind: 'attention', text } : null;
+}
+
+/** One plain sentence naming the house staff that need attention and where to look, or null when none do. */
+export function staffAttentionText(attention: ReadonlyArray<StaffAttention>): string | null {
+  if (attention.length === 0) return null;
+  const names = attention.map((a) => `${a.name} (${a.state})`);
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+  return `${list} ${attention.length === 1 ? 'is' : 'are'} not healthy. Open Triage to see why.`;
 }
 
 // ---- Admit and deploy (E5-S10, #1169) ----
@@ -232,10 +295,10 @@ export async function admitAndDeploy(api: AdmitDeployApi, report: (p: AdmitDeplo
 
 export const HANDOFF_LIMIT = 'A chat popup that hands the conversation to a builder inside the same window is not built yet (#974). Until it is, you open each builder yourself.';
 
-export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean };
+export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean; /** #1332: the fleet state when it needs attention (ERROR, PAUSED, ISOLATED). */ attentionState?: string };
 
 /** A fleet row the guide uses to tell whether house staff can start. An id alone is not enough: PENDING_DEPLOY cannot wake. */
-export type StaffPresence = string | { id: string; state?: string };
+export type StaffPresence = string | { id: string; state?: string; /** #1332: who stopped a PAUSED or ISOLATED agent. */ pausedBy?: 'watchdog' | 'operator' };
 
 /** True when this house-staff agent is deployed and can be woken. Admit alone leaves PENDING_DEPLOY. */
 export function staffCanStart(agents: ReadonlyArray<StaffPresence>, id: string): boolean {
@@ -251,9 +314,14 @@ export function staffCanStart(agents: ReadonlyArray<StaffPresence>, id: string):
 
 /** The two builders, with whether each is deployed and can start (staff are never installed silently). */
 export function builderOffers(agents: ReadonlyArray<StaffPresence>): BuilderOffer[] {
+  const attention = staffAttention(agents);
+  const state = (id: string) => {
+    const hit = attention.find((a) => a.id === id);
+    return hit ? { attentionState: hit.state } : {};
+  };
   return [
-    { id: 'agent-builder', name: 'Agent Builder', purpose: 'Interviews you, then drafts, tests and publishes a new agent.', admitted: staffCanStart(agents, 'agent-builder') },
-    { id: 'skill-builder', name: 'Skill Builder', purpose: 'Turns a described task into a skill an agent can adopt.', admitted: staffCanStart(agents, 'skill-builder') },
+    { id: 'agent-builder', name: 'Agent Builder', purpose: 'Interviews you, then drafts, tests and publishes a new agent.', admitted: staffCanStart(agents, 'agent-builder'), ...state('agent-builder') },
+    { id: 'skill-builder', name: 'Skill Builder', purpose: 'Turns a described task into a skill an agent can adopt.', admitted: staffCanStart(agents, 'skill-builder'), ...state('skill-builder') },
   ];
 }
 

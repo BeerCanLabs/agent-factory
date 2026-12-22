@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ManagerGreeting } from './ManagerGreeting.js';
 import { firstScreen, isFreshInstall } from './setup-guide-model.js';
-import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, shouldShowTour, welcomeVisible } from './tour-model.js';
+import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, greetingOffer, greetingWalkSteps, shouldShowTour, welcomeVisible } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -78,5 +78,68 @@ describe('first login of a fresh factory', () => {
   it('keeps the header role drop-down removed', () => {
     const html = renderToStaticMarkup(<Header onRefresh={() => {}} isRefreshing={false} />);
     assert.doesNotMatch(html, /<select/);
+  });
+});
+
+describe('#1332 greeting reflects house-staff health', () => {
+  it('names house staff in ERROR and offers Triage instead of "just getting started"', () => {
+    const attention = [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }];
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={attention} />);
+    assert.doesNotMatch(html, /just getting started/);
+    assert.match(html, /Some of the house staff need attention first\. Agent Builder \(ERROR\) is not healthy\. Open Triage to see why\./);
+    assert.match(html, /data-testid="greeting-triage"/);
+  });
+  it('the walk starts at Triage and names the staff, the same way the offer does', () => {
+    const attention = [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }];
+    const walk = greetingWalkSteps({ kind: 'attention', text: 'Agent Builder (ERROR) is not healthy. Open Triage to see why.' });
+    assert.equal(walk[0].screen, 'triage');
+    assert.deepEqual(walk.slice(1), GREETING_WALK_STEPS);
+    assert.equal(greetingWalkSteps(null), GREETING_WALK_STEPS);
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={attention} initialPhase="walk" />);
+    assert.match(html, /Look at Triage first/);
+    assert.match(html, /Agent Builder \(ERROR\) is not healthy/);
+    assert.match(html, new RegExp(`Step 1 of ${GREETING_WALK_STEPS.length + 1}`));
+  });
+  it('a healthy factory keeps the usual offer and no Triage button', () => {
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} />);
+    assert.match(html, /just getting started/);
+    assert.doesNotMatch(html, /greeting-triage/);
+    assert.equal(greetingOffer(null), GREETING_OFFER);
+  });
+});
+
+describe('#1332 greeting when staff health is unknown, and a frozen walk', () => {
+  it('a failed fleet read is not a healthy factory: the offer says health was not checked and offers Triage', () => {
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} staffHealthUnknown />);
+    assert.doesNotMatch(html, /just getting started/);
+    assert.match(html, /I could not check the house staff just now\. The fleet could not be loaded/);
+    assert.match(html, /data-testid="greeting-triage"/);
+    const walk = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion staffHealthUnknown initialPhase="walk" />);
+    assert.match(walk, /Look at Triage first/);
+    assert.match(walk, /Check that first/);
+  });
+  it('the walk that started keeps its steps when staff health changes under it', async () => {
+    const { JSDOM } = await import('jsdom');
+    const dom = new JSDOM('<!doctype html><div id="r"></div>', { pretendToBeVisual: true });
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document };
+    g.window = dom.window;
+    g.document = dom.window.document;
+    (g as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    try {
+      const { createRoot } = await import('react-dom/client');
+      const { act } = await import('react');
+      const root = createRoot(dom.window.document.getElementById('r')!);
+      const attention = [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }];
+      await act(async () => root.render(<ManagerGreeting whoami={admin} reducedMotion attention={attention} initialPhase="walk" initialWalkIndex={1} />));
+      const title = () => dom.window.document.querySelector('[data-testid="greeting-step-title"]')?.textContent;
+      assert.equal(title(), GREETING_WALK_STEPS[0].title, 'step 2 of the attention walk is the first setup stop');
+      await act(async () => root.render(<ManagerGreeting whoami={admin} reducedMotion attention={[]} initialPhase="walk" initialWalkIndex={1} />));
+      assert.equal(title(), GREETING_WALK_STEPS[0].title, 'staff got healthy mid-walk: the same step is still shown');
+      await act(async () => root.unmount());
+    } finally {
+      g.window = saved.window;
+      g.document = saved.document;
+    }
   });
 });

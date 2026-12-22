@@ -3,6 +3,9 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 process.env.FACTORY_TOKEN = 'console-must-never-send-this'; // secret-scan:allow (test fixture)
 const {
@@ -16,6 +19,7 @@ const {
   resolveGarrisonUpstream,
   rewriteGarrisonHtml,
   rewriteGarrisonLocation,
+  staticCacheControl,
   stripGarrisonPrefix,
 } = await import('./server.js');
 
@@ -129,6 +133,55 @@ describe('A2 console forwards the caller, adds no credential', () => {
     assert.ok(ok.status !== 401 && ok.status !== 302, String(ok.status));
     const login = await fetch(`http://127.0.0.1:${port}/login`);
     assert.equal(((await login.json()) as { path: string }).path, '/login', 'the login page comes from the control plane');
+  });
+
+  it('#1332: the HTML shell is never cached (no bfcache restore after the session ends); only hashed assets are immutable', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-client-'));
+    fs.mkdirSync(path.join(dir, 'assets'));
+    fs.writeFileSync(path.join(dir, 'index.html'), '<!doctype html><div id="root"></div>');
+    fs.writeFileSync(path.join(dir, 'assets', 'index-DtDZbBGG.js'), 'console.log(1)');
+    fs.writeFileSync(path.join(dir, 'mascot.png'), 'png');
+    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${(cp.address() as net.AddressInfo).port}`, clientDir: dir });
+    const p = await listen(server);
+    try {
+      const auth = { 'cf-access-jwt-assertion': 'signed.jwt' };
+      for (const route of ['/ui', '/', '/index.html']) {
+        const shell = await fetch(`http://127.0.0.1:${p}${route}`, { headers: { ...auth, accept: 'text/html' } });
+        assert.equal(shell.status, 200, route);
+        assert.equal(shell.headers.get('cache-control'), 'no-store', `${route} shell is no-store`);
+      }
+      const js = await fetch(`http://127.0.0.1:${p}/assets/index-DtDZbBGG.js`, { headers: auth });
+      assert.equal(js.headers.get('cache-control'), 'private, max-age=31536000, immutable', 'content-hashed build output is immutable');
+      const png = await fetch(`http://127.0.0.1:${p}/mascot.png`, { headers: auth });
+      assert.equal(png.status, 200);
+      assert.equal(png.headers.get('cache-control'), 'private, no-cache', 'an unhashed authenticated file is private and revalidated');
+      const anon = await fetch(`http://127.0.0.1:${p}/ui`, { headers: { accept: 'text/html' }, redirect: 'manual' });
+      assert.equal(anon.status, 302, 'an expired or missing session at /ui goes to sign-in');
+      assert.equal(anon.headers.get('location'), '/login');
+    } finally {
+      server.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('#1332: staticCacheControl: no-store HTML, private immutable only for content-hashed assets, private no-cache otherwise; never public', () => {
+    assert.equal(staticCacheControl('index.html'), 'no-store');
+    assert.equal(staticCacheControl('assets/index-DtDZbBGG.js'), 'private, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/index-CL1pZ7US.css'), 'private, max-age=31536000, immutable');
+    assert.equal(staticCacheControl('assets/app.js'), 'private, no-cache', 'no content hash in the name');
+    assert.equal(staticCacheControl('flow-mascot-3d.png'), 'private, no-cache', 'public/ files keep their names across builds');
+    assert.equal(staticCacheControl('console-config.json'), 'private, no-cache');
+    for (const f of ['index.html', 'assets/index-DtDZbBGG.js', 'flow-mascot-3d.png']) assert.doesNotMatch(staticCacheControl(f), /public/, `${f} is behind the auth gate`);
+  });
+
+  it('#1332: the shell carries a boot guard that recovers from a refused bundle or a bfcache restore', () => {
+    const html = fs.readFileSync(new URL('./index.html', import.meta.url), 'utf8');
+    const head = html.slice(0, html.indexOf('</head>'));
+    assert.match(head, /addEventListener\('pageshow'/, 'a persisted (bfcache) page reloads');
+    assert.match(head, /addEventListener\('error'[\s\S]*SCRIPT[\s\S]*\}, true\)/, 'a failed script load is caught in the capture phase');
+    assert.match(head, /location\.replace\('\/login'\)/, 'a second failure goes to sign-in');
+    assert.match(head, /stamp\(LOGIN_KEY\) < 60000\) return giveUp\(\)/, 'sign-in is tried once a minute at most: no /login <-> /ui loop');
+    assert.match(head, /The console could not load/);
   });
 
   it('R17 / front-door Phase 0: anonymous health is minimal liveness only (no service, no version), for the ALB', async () => {

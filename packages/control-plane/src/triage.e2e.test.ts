@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
-import { createFactoryServer, type FactoryState } from './app.js';
+import { createFactoryServer, enrichAgent, enrichAgents, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { SpendTracker } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
@@ -94,5 +94,35 @@ describe('§6.5 /api/v1/triage: incidents derived from failed runs', { concurren
     (state.runs as unknown as { runs: Map<string, { updatedAt: string }> }).runs.get(r.runId)!.updatedAt = '';
     const mine = (await get(VIEWER)).body.find((i) => i.agentId === 'b-ts')!;
     assert.equal(mine.timestamp, '2026-10-08T01:00:00.000Z');
+  });
+
+  it('#1332: a stopped agent says whether the crash-loop watchdog or an operator stopped it', () => {
+    const base = { version: '1.0.0', model: 'm' };
+    const ago = new Date(Date.now() - 60_000).toISOString();
+    const rec = (id: string) => ({ id, name: id, state: 'PAUSED', ...base }) as never;
+    state.ledger.append({ timestamp: ago, agentId: 'q-watch', type: 'action', action: 'PAUSE', actor: 'factory:health' });
+    state.ledger.append({ timestamp: ago, agentId: 'q-watch', type: 'action', action: 'CRASH_LOOP_PAUSED', actor: 'factory:health' });
+    state.ledger.append({ timestamp: ago, agentId: 'q-ops', type: 'action', action: 'PAUSE', actor: 'user:ops' });
+    const watched = enrichAgent(state, rec('q-watch')) as Record<string, unknown>;
+    assert.equal(watched.pausedBy, 'watchdog');
+    assert.equal(watched.pausedAt, ago);
+    assert.equal((enrichAgent(state, rec('q-ops')) as Record<string, unknown>).pausedBy, 'operator');
+    const sleeping = enrichAgent(state, { id: 'q-sleep', name: 'q-sleep', state: 'SLEEPING', ...base } as never) as Record<string, unknown>;
+    assert.equal('pausedBy' in sleeping, false);
+    // A list reads the ledger once for all its stopped agents and agrees with the single-agent read.
+    const ledger = state.ledger;
+    let scans = 0;
+    const query = ledger.query.bind(ledger);
+    ledger.query = ((f?: never) => (scans++, query(f))) as typeof ledger.query;
+    try {
+      const list = enrichAgents(state, [rec('q-watch'), rec('q-ops'), { id: 'q-sleep', name: 'q-sleep', state: 'SLEEPING', ...base } as never]) as Array<Record<string, unknown>>;
+      assert.equal(scans, 1);
+      assert.deepEqual(list.map((x) => x.pausedBy), ['watchdog', 'operator', undefined]);
+      scans = 0;
+      enrichAgents(state, [{ id: 'q-sleep', name: 'q-sleep', state: 'SLEEPING', ...base } as never]);
+      assert.equal(scans, 0, 'no stopped agent, no ledger read');
+    } finally {
+      ledger.query = query;
+    }
   });
 });

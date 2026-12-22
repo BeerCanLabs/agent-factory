@@ -64,6 +64,7 @@ import {
   type GroupStore,
 } from '@beercanlabs/factory-registrar';
 import { AdmissionRefusedError, SYSTEM, ownMindPrefix, activeRun, applyKillSwitch, blockRun, createRun, deliverToMailbox, finishRun, haltUnhealthy, isTerminal, markRunReady, resetAgent, routeEvents, scheduleTimeout, unblockRun, type CallbackPolicy, type DeployProvider, type PurgeComputeResult, type Run, type RunStore, type Runtime, type RunTokens, type SourceRef, type MailboxMessage, type MailboxQueue } from '@beercanlabs/factory-property-manager';
+import { pauseOrigin, pauseOrigins, type PauseOrigin } from './pause-origin.js';
 import { ZERO_BUDGET_LIMITS, isZeroPrice, checkStanding, spendDetail, type BudgetLimits, type Price, type SpendTracker } from '@beercanlabs/factory-budget';
 import {
   AGENT_SCOPED,
@@ -2298,7 +2299,21 @@ export function agentBudgetStanding(state: FactoryState, agent: AgentRecord, liv
 
 const round4 = (n: number) => Number(n.toFixed(4));
 
-export function enrichAgent(state: FactoryState, a: AgentRecord) {
+/** Whether the record reads as stopped (PAUSED or ISOLATED with no live run), so its pause origin is worth reading. */
+const readsStopped = (state: FactoryState, a: AgentRecord) => (a.state === 'PAUSED' || a.state === 'ISOLATED') && !activeRun(state, a.id);
+
+/**
+ * #1332: enrich a whole list with one ledger pass for the pause origins of its stopped agents, instead of one ledger
+ * scan per stopped agent on every fleet poll. No stopped agent: no ledger read at all.
+ */
+export function enrichAgents(state: FactoryState, agents: AgentRecord[]) {
+  const stopped = new Set(agents.filter((a) => readsStopped(state, a)).map((a) => a.id));
+  const origins = stopped.size > 0 ? pauseOrigins(state.ledger.query(), stopped, SYSTEM.health) : new Map<string, PauseOrigin>();
+  return agents.map((a) => enrichAgent(state, a, origins));
+}
+
+/** `origins`: pause origins already read for a list (see enrichAgents); without it a stopped agent reads its own rows. */
+export function enrichAgent(state: FactoryState, a: AgentRecord, origins?: ReadonlyMap<string, PauseOrigin>) {
   const { accountableLead: _storedLead, ...baseAgent } = a;
   const kind = effectiveAgentKind(a);
   const resolvedLead = kind === 'team' ? accountableLeadOf(state, a.id, a) : undefined;
@@ -2337,7 +2352,16 @@ export function enrichAgent(state: FactoryState, a: AgentRecord) {
     budget,
     /** #638: where this agent is in the Overworld, computed once here so heads render it and keep no rule table of their own. */
     placement: placementOfAgent(a.id, a.state, activeR?.state, budget.standing === 'exhausted'),
+    /** #1332: for a stopped agent, whether the crash-loop watchdog or an operator stopped it (from the ledger). */
+    ...(!activeR && (a.state === 'PAUSED' || a.state === 'ISOLATED')
+      ? withPausedBy(origins ? origins.get(a.id) : pauseOrigin(state.ledger.query({ agent: a.id }), SYSTEM.health))
+      : {}),
   };
+}
+
+function withPausedBy(origin: PauseOrigin | undefined): { pausedBy?: PauseOrigin['by']; pausedAt?: string } {
+  if (!origin) return {};
+  return { pausedBy: origin.by, ...(origin.at ? { pausedAt: origin.at } : {}) };
 }
 
 
@@ -5080,7 +5104,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
 
   if (path === '/api/v1/agents' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'agents.read'))) return;
-    json(res, 200, [...state.agents.values()].map((a) => enrichAgent(state, a)));
+    json(res, 200, enrichAgents(state, [...state.agents.values()]));
     return;
   }
 
@@ -7439,7 +7463,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   
   if (path === '/api/v1/registry/agents' && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'agents.read'))) return;
-    json(res, 200, Array.from(state.agents.values()).filter((a) => !a.ephemeral).map((a) => enrichAgent(state, a)));
+    json(res, 200, enrichAgents(state, Array.from(state.agents.values()).filter((a) => !a.ephemeral)));
     return;
   }
 
