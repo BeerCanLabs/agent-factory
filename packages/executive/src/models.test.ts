@@ -1483,3 +1483,82 @@ describe('Bedrock service tier (#557)', () => {
     assert.equal(formatModelDisplayLabel({ id: 'deepseek.v3.2', provider: 'bedrock-converse' }), 'deepseek.v3.2 · Bedrock');
   });
 });
+
+describe('Bedrock guard user input (GAP-419, M1, M3)', () => {
+  const CREDS = { accessKeyId: 'AKIDGUARD', secretAccessKey: 'guard-secret-key' };
+  const OK = { output: { message: { content: [{ text: 'Hi.' }] } }, stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 1 } };
+  const REQ: ChatRequest = {
+    messages: [
+      { role: 'system', content: 'You are the builder.' },
+      { role: 'user', content: 'Process incoming operational turn' },
+      { role: 'assistant', content: 'What must it do, and what must it never do?' },
+      { role: 'user', content: 'Show my agents as a table.' },
+    ],
+  };
+  const sent = async (guardUserInput?: boolean) => {
+    const bodies: Record<string, unknown>[] = [];
+    const f = (async (_url: URL, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify(OK), { status: 200 });
+    }) as unknown as typeof fetch;
+    await bedrockConverse({ credentials: async () => CREDS, endpoint: (r) => `https://bedrock.test/${r}/`, fetch: f, guardUserInput }).complete({ provider: 'bedrock-converse', id: 'm', region: 'us-east-1' }, REQ);
+    return bodies[0];
+  };
+
+  it('is off by default: every block stays plain text', () => {
+    const body = toConverse(REQ, 'm');
+    assert.equal(JSON.stringify(body).includes('guardContent'), false);
+  });
+
+  it('tags only the person\'s text; the system prompt and the agent\'s answers stay plain', () => {
+    const body = toConverse(REQ, 'm', undefined, { guardUserInput: true });
+    assert.deepEqual(body.system, [{ text: 'You are the builder.' }]);
+    assert.deepEqual(body.messages, [
+      { role: 'user', content: [{ guardContent: { text: { text: 'Process incoming operational turn' } } }] },
+      { role: 'assistant', content: [{ text: 'What must it do, and what must it never do?' }] },
+      { role: 'user', content: [{ guardContent: { text: { text: 'Show my agents as a table.' } } }] },
+    ]);
+  });
+
+  it('leaves tool calls and tool results untagged', () => {
+    const body = toConverse(
+      {
+        messages: [
+          { role: 'user', content: 'What time is it?' },
+          { role: 'assistant', content: '', toolCalls: [{ id: 't1', type: 'function', function: { name: 'clock', arguments: '{}' } }] },
+          { role: 'tool', toolCallId: 't1', content: '12:00 UTC' },
+        ],
+      },
+      'm',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.deepEqual(body.messages[0].content, [{ guardContent: { text: { text: 'What time is it?' } } }]);
+    assert.deepEqual(body.messages[1].content, [{ toolUse: { toolUseId: 't1', name: 'clock', input: {} } }]);
+    assert.deepEqual(body.messages[2].content, [{ toolResult: { toolUseId: 't1', content: [{ text: '12:00 UTC' }] } }]);
+  });
+
+  it('a request with an image is left untagged, so the guardrail evaluates all of it', () => {
+    const body = toConverse(
+      { messages: [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }] }] },
+      'us.anthropic.claude-sonnet-4-5',
+      undefined,
+      { guardUserInput: true },
+    );
+    assert.equal(JSON.stringify(body).includes('guardContent'), false);
+  });
+
+  it('the adapter tags user input when asked or when FACTORY_BEDROCK_GUARD_USER_INPUT=true', async () => {
+    assert.equal(JSON.stringify(await sent(true)).includes('guardContent'), true);
+    assert.equal(JSON.stringify(await sent(false)).includes('guardContent'), false);
+    const prev = process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+    process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = 'true';
+    try {
+      assert.equal(JSON.stringify(await sent()).includes('guardContent'), true);
+    } finally {
+      if (prev === undefined) delete process.env.FACTORY_BEDROCK_GUARD_USER_INPUT;
+      else process.env.FACTORY_BEDROCK_GUARD_USER_INPUT = prev;
+    }
+    assert.equal(JSON.stringify(await sent()).includes('guardContent'), false);
+  });
+});
