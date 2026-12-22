@@ -1,4 +1,5 @@
 import type { AgentRecord, ConsoleReplyItem, UnreadDmsSummary } from '../api/types.js';
+import { associateRepliesWithTurns, displayChatText } from './chat-model.js';
 
 export interface UnreadAgentEntry {
   agentId: string;
@@ -12,6 +13,7 @@ export type LocalConversationEntry = {
   text: string;
   at: string;
   orderSeq?: number;
+  turnId?: string;
 };
 
 export type ServerConversationEntry = {
@@ -22,6 +24,8 @@ export type ServerConversationEntry = {
   footnote?: string;
   at: string;
   seq: number;
+  turnId?: string;
+  agentId?: string;
 };
 
 export type ConversationEntry = LocalConversationEntry | ServerConversationEntry;
@@ -100,10 +104,11 @@ export function mergeConversationReplies(
       id: `${isDmReplyItem(item) ? 'dm' : 'reply'}-${item.seq}`,
       kind: isDmReplyItem(item) ? 'dm' : 'reply',
       agentName,
-      text: item.content,
-      ...(item.footnote ? { footnote: item.footnote } : {}),
+      text: displayChatText(item.content, item.footnote),
       at: item.at,
       seq: item.seq,
+      ...(item.turnId ? { turnId: item.turnId } : {}),
+      ...(item.agentId ? { agentId: item.agentId } : {}),
     });
   }
 
@@ -137,7 +142,7 @@ export function mergeConversationReplies(
     result.push(entry);
   }
   while (sIdx < sortedServer.length) result.push(sortedServer[sIdx++]);
-  return result;
+  return associateRepliesWithTurns(result);
 }
 
 /** Fetch unread summary for the console poller without failing the surrounding refresh on transient errors. */

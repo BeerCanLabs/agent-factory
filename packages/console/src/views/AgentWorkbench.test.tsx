@@ -165,3 +165,69 @@ describe('X1207 (#1207) house staff detail', () => {
     assert.match(html, /No role, group or skill widens them/);
   });
 });
+
+describe('#1329 readable web chat', () => {
+  const desk: AgentRecord = { id: 'desk', name: 'Front Desk', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+  const finley: AgentRecord = { id: 'finley', name: 'Chuck Finley', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+
+  it('renders a Chat tab, message bubbles, Markdown, and a human placeholder', () => {
+    const replies: ConsoleReplyItem[] = [
+      {
+        seq: 1,
+        turnId: 't1',
+        runId: 'r1',
+        content: '# Plan\n\n| Item | State |\n| --- | --- |\n| Chat | Ready |\n\n- keep tables\n\nHello **Donna**\n[no tools called]',
+        footnote: '[no tools called]',
+        at: '2026-12-21T16:50:10.605Z',
+      },
+    ];
+    const html = renderToStaticMarkup(
+      <AgentWorkbench agent={donna} agents={[donna]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="terminal" initialReplies={replies} />,
+    );
+    assert.match(html, />Chat</);
+    assert.doesNotMatch(html, /Live Mailbox &amp; Terminal/);
+    assert.match(html, /placeholder="Message Donna\.\.\."/);
+    assert.doesNotMatch(html, /Inject follow-up turn into warm container mailbox/);
+    assert.match(html, /data-entry-kind="reply"/);
+    assert.match(html, /<h1[^>]*>Plan<\/h1>/);
+    assert.match(html, /<table[\s\S]*Chat[\s\S]*Ready/);
+    assert.match(html, /<strong>Donna<\/strong>/);
+    assert.doesNotMatch(html, /\[no tools called\]/);
+    assert.doesNotMatch(html, /\[2026-12-21T16:50:10\.605Z\]/);
+    assert.match(html, /<time dateTime="2026-12-21T16:50:10.605Z">[^<]+<\/time>/);
+    assert.doesNotMatch(html, /Agent &gt;&gt;/);
+  });
+
+  it('labels a holder reply as speaking for the open agent', () => {
+    const replies: ConsoleReplyItem[] = [
+      { seq: 2, turnId: 't2', runId: 'r2', content: 'Budget is on track.', at: '2026-12-21T16:51:00.000Z', agentId: 'finley' },
+    ];
+    const html = renderToStaticMarkup(
+      <AgentWorkbench
+        agent={desk}
+        agents={[desk, finley]}
+        onSelectAgent={() => {}}
+        onRefresh={() => {}}
+        initialTab="terminal"
+        initialReplies={replies}
+      />,
+    );
+    assert.match(html, /Chuck Finley \(for Front Desk\)/);
+  });
+
+  it('shows a hand-off banner with Return to the open agent', () => {
+    const html = renderToStaticMarkup(
+      <AgentWorkbench
+        agent={desk}
+        agents={[desk, finley]}
+        onSelectAgent={() => {}}
+        onRefresh={() => {}}
+        initialTab="terminal"
+        initialHandoff={{ holder: 'finley', frontDoor: 'desk' }}
+      />,
+    );
+    assert.match(html, /data-handoff-banner="desk"/);
+    assert.match(html, /You(?:'|&#x27;)re talking with Chuck Finley/);
+    assert.match(html, /Return to Front Desk/);
+  });
+});

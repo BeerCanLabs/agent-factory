@@ -935,6 +935,24 @@ export interface ConsoleReplyItem {
   unprompted?: boolean;
   unread?: boolean;
   conversationId?: string;
+  /** #1330: the agent that actually spoke, when a hand-off routed the turn. */
+  agentId?: string;
+  frontDoorAgentId?: string;
+}
+
+/** #1330: the signed-in person's active conversation hand-off, when the replies API reports one. */
+export interface ConsoleHandoff {
+  holder: string;
+  frontDoor: string;
+  handedAt?: string;
+  summary?: string;
+}
+
+export interface ConsoleRepliesResponse {
+  replies: ConsoleReplyItem[];
+  conversationId?: string;
+  cause?: ConsoleReplyCause;
+  handoff?: ConsoleHandoff | null;
 }
 
 /** E5-S3 / E5-S8: the last recorded probe of a model. Never holds a prompt, an output or a secret. */

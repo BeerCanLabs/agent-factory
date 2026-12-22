@@ -39,30 +39,11 @@ import { factoryApi, ADMITTED_AGENT_ID } from './api/client.js';
 import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from './api/types.js';
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
+import { screenFromSearch } from './console-location.js';
 
-/** Deep link, e.g. from the OAuth consent page: `/?view=credentials&agent=<id>`, or `/?view=identities`, `/?view=skills`, `/?view=systems`, `/?view=models`, `/?view=subscriptions`. */
+/** Deep link, e.g. from the OAuth consent page: `/?view=guide`, `/?view=credentials&agent=<id>`, or `/?view=identities`. */
 function initialLocation(): { screen: ScreenId; agentId?: string } {
-  const q = new URLSearchParams(window.location.search);
-  const view = q.get('view');
-  return {
-    screen:
-      view === 'readiness' ||
-      view === 'credentials' ||
-      view === 'identities' ||
-      view === 'skills' ||
-      view === 'systems' ||
-      view === 'models' ||
-      view === 'subscriptions' ||
-      view === 'studio' ||
-      view === 'keys' ||
-      view === 'profile' ||
-      view === 'sign-in' ||
-      view === 'channels' ||
-      view === 'legacy-credentials'
-        ? view
-        : 'fleet',
-    agentId: q.get('agent') ?? undefined,
-  };
+  return screenFromSearch(window.location.search);
 }
 
 
