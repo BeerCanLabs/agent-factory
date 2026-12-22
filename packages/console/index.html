@@ -5,6 +5,25 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2310b981'><path d='M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5'/></svg>" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agent Factory Console | BeerCanLabs</title>
+    <script>
+      // #1332 boot guard: a shell restored from the back/forward cache, or one whose app bundle is refused (401 after
+      // the session expired), would leave #root blank. Reload once so the server sends the caller to sign-in; if the
+      // bundle still fails, go to /login.
+      (function () {
+        var KEY = 'factory-console-boot-retry';
+        function recover() {
+          var last = 0;
+          try { last = Number(sessionStorage.getItem(KEY)) || 0; sessionStorage.setItem(KEY, String(Date.now())); } catch (_) {}
+          if (Date.now() - last < 10000) location.replace('/login');
+          else location.reload();
+        }
+        window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); });
+        window.addEventListener('error', function (e) {
+          var t = e.target;
+          if (t && t !== window && (t.tagName === 'SCRIPT' || (t.tagName === 'LINK' && t.rel === 'stylesheet'))) recover();
+        }, true);
+      })();
+    </script>
   </head>
   <body class="bg-slate-950 text-slate-100 antialiased min-h-screen">
     <div id="root"></div>

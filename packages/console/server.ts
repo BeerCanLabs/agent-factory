@@ -849,9 +849,11 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         return res.end('Not Found');
       }
+      // #1332: the HTML shell is no-store, so the browser never restores or reuses it (back/forward cache, HTTP cache)
+      // after the session ends; every load asks again and an expired session is sent to sign-in instead of a blank page.
       res.writeHead(200, {
         'Content-Type': contentType,
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+        'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=31536000, immutable',
       });
       res.end(content);
     });
