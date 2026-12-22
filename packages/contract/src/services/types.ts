@@ -178,6 +178,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/provider-requirements.ts',
       'packages/control-plane/src/idp-group-mappings.ts',
       'packages/control-plane/src/login.ts',
+      'packages/control-plane/src/browser-origin.ts',
       'packages/control-plane/src/account-sessions.ts',
       'packages/control-plane/src/revocation-set.ts',
       'packages/control-plane/src/host-allowlist.ts',

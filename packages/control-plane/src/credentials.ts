@@ -16,6 +16,7 @@ import { secretPresent, writableProvider, type SecretProvider } from '@beercanla
 import { assessCredentials, assessPlatformCredentials, submittableSecrets, summarize, type CredentialItem, type CredentialSummary } from '@beercanlabs/factory-keymaster';
 import { requirePrivilege, json, type FactoryState } from './app.js';
 import { SYSTEM_SERVICE_IDS, declaredCredentials, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { browserSessionOrigin } from './browser-origin.js';
 import { consentUnavailable, effectiveConnections, getConnections } from './connections.js';
 import { invalidateSecret } from './app-setup-providers.js';
 import { isGithubAppKeyMaterial } from './github-app-setup.js';
@@ -99,7 +100,9 @@ export async function agentCredentials(state: FactoryState, agentId: string): Pr
   if (isBuiltin(agent)) return [];
   const km = getConnections(state);
   const enc = encodeURIComponent(agentId);
-  const base = state.publicBaseUrl?.replace(/\/$/, '') ?? '';
+  // The consent link a person opens. The session cookie is host-only, so this is the console (or login) host,
+  // not the API public base, when those differ.
+  const base = browserSessionOrigin(state) ?? '';
   const items = await assessCredentials({
     agentId,
     secrets: declaredCredentials(agent),

@@ -238,6 +238,7 @@ const maxA2aHops = maxA2aHopsRaw && /^\d+$/.test(maxA2aHopsRaw) ? Number(maxA2aH
 
 const server = createGatekeeperEgress({
   factoryPublicUrl: process.env.FACTORY_PUBLIC_BASE_URL || undefined,
+  factoryBrowserUrls: [process.env.FACTORY_CONSOLE_BASE_URL, process.env.FACTORY_LOGIN_BASE_URL].filter((url): url is string => Boolean(url && url.trim())),
   routes: config.routes ?? [],
   prices: config.prices ?? {},
   runTokens: new RunTokens(required('FACTORY_RUN_TOKEN_KEY')),

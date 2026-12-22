@@ -12,6 +12,7 @@ import http from 'node:http';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { ConnectionKeymaster, grantSecretName, type Grant } from '@beercanlabs/factory-keymaster';
 import { requirePrivilege, json, readJson, type FactoryState } from './app.js';
+import { browserSessionOrigin, knownFactoryOrigins, requestHttpsOrigin } from './browser-origin.js';
 import { isTerminal } from '@beercanlabs/factory-property-manager';
 import { invalidateCredentials } from './credentials.js';
 import { getSubscriptions } from './subscriptions.js';
@@ -33,25 +34,61 @@ export function getConnections(state: FactoryState): ConnectionKeymaster {
   return state.connections;
 }
 
-/** The factory's public origin (e.g. https://factory.example.com); set by the landing zone. Never hard-coded. */
+/** The factory's public origin (e.g. https://api.example.com); set by the landing zone. Never hard-coded. */
 function publicBase(state: FactoryState): string | undefined {
   return state.publicBaseUrl?.replace(/\/$/, '') || undefined;
+}
+
+/**
+ * The host a person's browser will send factory_session to. Connect links use this, not the API public base:
+ * the session cookie is host-only, so a link on the API host is opened with no session and consent never starts.
+ */
+function sessionBase(state: FactoryState): string | undefined {
+  return browserSessionOrigin(state);
 }
 
 export function connectUrl(state: FactoryState, agentId: string, provider: string): string | undefined {
   const def = state.systems?.getConnectionProvider(provider);
   if (!def || def.kind !== 'oauth-user') return undefined;
   const path = `/api/v1/connections/${encodeURIComponent(agentId)}/${encodeURIComponent(provider)}/start`;
-  const base = publicBase(state);
+  const base = sessionBase(state);
   return base ? `${base}${path}` : path;
 }
 
 const callbackUrl = (base: string, provider: string) => `${base}/api/v1/connections/${provider}/callback`;
 
-/** The agent's credentials page in the console (K5.3), served under the factory's public base URL. */
+/** The agent's credentials page on the host that holds the browser session (K5.3). */
 export function consoleCredentialsUrl(state: FactoryState, agentId: string): string | undefined {
-  const base = publicBase(state);
+  const base = sessionBase(state);
   return base ? `${base}/?view=credentials&agent=${encodeURIComponent(agentId)}` : undefined;
+}
+
+function browserNavigation(req: http.IncomingMessage): boolean {
+  const mode = String(req.headers['sec-fetch-mode'] ?? '').toLowerCase();
+  if (mode === 'navigate' || mode === 'nested-navigate') return true;
+  return String(req.headers.accept ?? '').toLowerCase().includes('text/html');
+}
+
+/**
+ * A browser opened consent start on a factory host that will not receive the session cookie.
+ * Send it to the same path on the session host. A caller that already presented a credential,
+ * and a non-browser client, stay here and get the normal answer. The destination host comes
+ * only from factory configuration.
+ */
+function bounceToSessionHost(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, agentId: string, provider: string, url: URL): boolean {
+  const sessionHost = sessionBase(state);
+  const here = requestHttpsOrigin(req);
+  if (!sessionHost || !here || here === sessionHost) return false;
+  if (!knownFactoryOrigins(state).has(here)) return false;
+  if (req.headers.authorization || /(?:^|;\s*)factory_session=/.test(String(req.headers.cookie ?? ''))) return false;
+  if (!browserNavigation(req)) return false;
+  if (!SLUG.test(agentId) || !SLUG.test(provider)) return false;
+  const dest = new URL(`/api/v1/connections/${encodeURIComponent(agentId)}/${encodeURIComponent(provider)}/start`, sessionHost);
+  const scopes = url.searchParams.get('scopes');
+  if (scopes !== null) dest.searchParams.set('scopes', scopes);
+  res.writeHead(302, { Location: dest.toString(), 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  res.end();
+  return true;
 }
 
 /** Why a consent flow cannot start on this factory, or undefined when it can. */
@@ -177,12 +214,15 @@ export async function handleConnections(state: FactoryState, req: http.IncomingM
 
   const start = path.match(/^\/api\/v1\/connections\/([^/]+)\/([^/]+)\/start$/);
   if (start && req.method === 'GET') {
-    const principal = await requirePrivilege(req, res, state, 'connections.start', { agentId: decodeURIComponent(start[1]) });
-    if (!principal) return true;
     const [agentId, provider] = [decodeURIComponent(start[1]), decodeURIComponent(start[2])];
+    if (bounceToSessionHost(state, req, res, agentId, provider, url)) return true;
+    const principal = await requirePrivilege(req, res, state, 'connections.start', { agentId });
+    if (!principal) return true;
     const def = state.systems?.getConnectionProvider(provider);
     if (!def || def.kind !== 'oauth-user') return json(res, 404, { error: 'unknown_provider', provider }), true;
     if (!state.agents.has(agentId)) return json(res, 404, { error: 'not_found' }), true;
+    // The provider redirect_uri stays on the public base. That URL is what the provider was registered with.
+    // The callback does not need the browser session: the signed state is the authorization.
     const base = publicBase(state);
     const key = stateKey(state);
     if (!base || !key) return json(res, 503, { error: 'connections_unconfigured', message: 'FACTORY_PUBLIC_BASE_URL and a factory signing key are required' }), true;

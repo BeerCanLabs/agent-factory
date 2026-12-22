@@ -148,6 +148,8 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_LOGIN_BASE_URL", value = var.factory_login_base_url },
         # GAP-306: hosts a sign-in may start and finish on (factory., auth.), so the callback follows the host people browse.
         { name = "FACTORY_LOGIN_ALLOWED_ORIGINS", value = join(",", var.factory_login_allowed_origins) },
+        # The host people browse. factory_session is host-only, so consent links and a sign-in started here must use this origin.
+        { name = "FACTORY_CONSOLE_BASE_URL", value = var.ui_hostname != "" ? "https://${var.ui_hostname}" : "" },
         # Origins that never get CORS even when listed above (a legacy host). No built-in names.
         { name = "FACTORY_CORS_DENIED_ORIGINS", value = join(",", var.cors_denied_origins) },
         { name = "FACTORY_GATEKEEPER_EGRESS_URL", value = local.gatekeeper_egress_url },
@@ -262,8 +264,10 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         local.runtime_secret_prefix_env,
         # The only hosts the control plane itself may reach through this gatekeeper (port 443). Empty: none.
         { name = "FACTORY_GATEKEEPER_CONTROL_TUNNEL_HOSTS", value = join(",", var.control_plane_tunnel_hosts) },
-        # K4 (GAP-067): the only host a sign-in link in an agent's message may point at.
+        # K4 (GAP-067): hosts a sign-in link in an agent's message may point at. The console host holds the browser session.
         { name = "FACTORY_PUBLIC_BASE_URL", value = var.factory_public_base_url },
+        { name = "FACTORY_CONSOLE_BASE_URL", value = var.ui_hostname != "" ? "https://${var.ui_hostname}" : "" },
+        { name = "FACTORY_LOGIN_BASE_URL", value = var.factory_login_base_url },
         # The project a gcp-sa-jwt billing route may query. Empty: those routes answer 503.
         { name = "FACTORY_GCP_BILLING_PROJECT", value = var.gcp_billing_project },
         { name = "FACTORY_PRICES", value = var.gatekeeper_egress_prices },

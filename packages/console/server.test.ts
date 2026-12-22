@@ -697,3 +697,55 @@ describe('installed heads and environment label (/console-config.json)', () => {
     }
   });
 });
+
+describe('Google consent start on the console host carries the signed-in session', () => {
+  function rawGet(port: number, path: string, headers: Record<string, string>): Promise<{ status: number; location?: string }> {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path, method: 'GET', headers }, (res) => {
+        res.resume();
+        const location = Array.isArray(res.headers.location) ? res.headers.location[0] : res.headers.location;
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, location }));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  it('proxies the same-origin start path with factory_session and passes the provider redirect through', async () => {
+    const seen: Array<{ cookie?: string; forwardedHost?: string | string[]; url?: string }> = [];
+    const cp = http.createServer((req, res) => {
+      seen.push({ cookie: req.headers.cookie, forwardedHost: req.headers['x-forwarded-host'], url: req.url });
+      if (String(req.headers.cookie ?? '').includes('factory_session=g')) {
+        res.writeHead(302, { Location: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=test', 'Cache-Control': 'no-store' });
+        return res.end();
+      }
+      res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+    });
+    const consoleServer = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}` });
+    const port = await listen(consoleServer);
+    try {
+      const start = await rawGet(port, '/api/v1/connections/ga-owner-check/google/start?scopes=email', {
+        cookie: 'factory_session=g',
+        host: 'console.example.test',
+        accept: 'text/html',
+      });
+      assert.equal(start.status, 302);
+      assert.match(start.location ?? '', /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth/);
+      assert.match(seen[0]?.cookie ?? '', /factory_session=g/);
+      assert.equal(seen[0]?.forwardedHost, 'console.example.test');
+      assert.match(seen[0]?.url ?? '', /^\/api\/v1\/connections\/ga-owner-check\/google\/start/);
+
+      seen.length = 0;
+      const missing = await rawGet(port, '/api/v1/connections/ga-owner-check/google/start', {
+        host: 'console.example.test',
+        accept: 'text/html',
+      });
+      assert.equal(missing.status, 401);
+      assert.equal(String(seen[0]?.cookie ?? '').includes('factory_session='), false);
+    } finally {
+      consoleServer.close();
+      cp.close();
+    }
+  });
+});

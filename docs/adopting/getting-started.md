@@ -137,7 +137,7 @@ When a limit is reached, the agent stops and waits; nothing is overspent. Start 
 Agents use **connections** to reach Google, Slack, Notion and others. The factory holds the login; the agent never sees it.
 
 - ✅ An admin can view connections and their status in the dashboard.
-- 🛠️ Starting a new Google connection is a link an admin opens (`/api/v1/connections/<agent>/google/start`), which takes you to Google's own "Allow access" screen. There is no "Connect Google" button in the dashboard yet; the factory team sends you the link.
+- ✅ Connect on an agent's credentials page stays on the console host, which is where the signed-in browser session is. The consent link the credentials API returns uses that same host. A browser that opens an older link on the API host is sent to the console host, then to Google. Google still returns to the public callback. That callback does not need the session cookie.
 - 🛠️ Gmail, Hotmail, Discord, Buzz and Tavily web search are optional connector packages. A fresh install enables none of them. An admin adds a package from Systems & Egress in the console, or with `factory connector add`, when the organization chooses that service. Adding a package does not grant any agent and does not store a key. Web search needs a Tavily API key stored as `TAVILY_API_KEY`, then a grant of the `tavily` route to the chosen agent.
 - ⛔ Planning Center, Brightwheel, Breeze, Realm, Procare and similar church or childcare systems have no connector today. Slack is not a finished connector.
 
