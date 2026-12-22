@@ -28,6 +28,8 @@ from runtime.wake import wake_agents_of, wake_tools
 from runtime.ops import TOOL_NAMES as OPS_TOOL_NAMES, delegated_ops_of, ops_tools
 
 MAX_ROUNDS = 6
+# The OpenAI finish_reason the gatekeeper-egress reports when the model provider's safety filter blocked the answer.
+CONTENT_FILTER = "content_filter"
 MAX_USER_CHARS = 20000
 # Helper/subagent run results store the model text under output.reply (sdlc-reviewer _reply_text).
 MAX_HELPER_REPLY_CHARS = 20000
@@ -900,9 +902,18 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     rounds = max_rounds or MAX_ROUNDS
     if client_names or frame is not None:
         rounds = max(0, min(rounds, client_tools.MAX_TURN_ROUNDS - rounds_used))
+    # The model provider's safety filter blocked the answer. When the request carried earlier turns, one of those may be
+    # what it blocked, and resending them would block every later turn too: retry once with only this message.
+    filtered = False
+    retried_fresh = False
     for _ in range(rounds):
         answer = factory.complete(messages, specs or None)
         rounds_used += 1
+        filtered = answer.get("finish_reason") == CONTENT_FILTER
+        if filtered and history and frame is None and not retried_fresh:
+            retried_fresh = True
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
+            continue
         calls = answer.get("tool_calls") or []
         if not calls:
             reply = str(answer.get("content") or "")
@@ -987,12 +998,20 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             reply = f"{reply}\n\n{DM_FAILURE_NOTE}".strip()
     elif turn_handoffs and not used and not reply.strip():
         reply = turn_handoffs[-1].get("_note") or ""
+    set_aside_note = None
+    if retried_fresh and not filtered:
+        # The fresh request got through, so the earlier turns were the trouble: stop resending them.
+        set_aside_note = mind.set_aside(who, payload)
     remembered = reply
     if used and reply.strip() and not episodic.is_silent_reply(reply):
         remembered = f"{reply}\n\n{tools_used_note(used)}"
-    mind.remember(who, payload, user_text, remembered, surface=(payload.get("replyTo") or {}).get("channel", "factory"), channel_id=(payload.get("replyTo") or {}).get("channelId"))
-    if pending and reply and not episodic.is_silent_reply(reply) and memory_dir:
-        mark_unseen_delivered(who, memory_dir, owners)
+    if not filtered:
+        # A blocked exchange is never kept: resent as history, it would block the turns after it.
+        mind.remember(who, payload, user_text, remembered, surface=(payload.get("replyTo") or {}).get("channel", "factory"), channel_id=(payload.get("replyTo") or {}).get("channelId"))
+        if pending and reply and not episodic.is_silent_reply(reply) and memory_dir:
+            mark_unseen_delivered(who, memory_dir, owners)
+    if set_aside_note:
+        reply = f"{reply}\n\n{set_aside_note}".strip()
     if client_names or frame is not None:
         return client_tools.plain(reply)
     return reply

@@ -91,7 +91,14 @@ class Factory:
         if tools:
             body["tools"] = tools
         out = self._call("POST", f"{self.model_base}/chat/completions", body)
-        return out["choices"][0]["message"]
+        choice = out["choices"][0]
+        message = dict(choice["message"])
+        # Why the model stopped (stop | length | tool_calls | content_filter). The loop never resends this message dict
+        # as-is, so the extra key stays on our side of the wire.
+        reason = choice.get("finish_reason")
+        if isinstance(reason, str) and reason:
+            message["finish_reason"] = reason
+        return message
 
     def reply_console(self, turn_id: str, content: str) -> None:
         self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/reply", {"turnId": turn_id, "content": content}, timeout=30)

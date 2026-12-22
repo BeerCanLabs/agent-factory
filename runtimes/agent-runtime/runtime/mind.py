@@ -78,6 +78,10 @@ def _connect(path: Path) -> sqlite3.Connection:
     return db
 
 
+# One line for the person when a turn in their recent history was blocked and the runtime started them afresh.
+SET_ASIDE_NOTE = "I set our earlier conversation aside because the model provider's safety filter blocked it."
+
+
 class Mind:
     """What the loop needs of memory: the history for this turn, a place to remember it, and the AM5 answers."""
 
@@ -101,6 +105,13 @@ class Mind:
 
     def tools(self) -> list[tuple[dict, Any]]:
         return []
+
+    def set_aside(self, who: str, payload: dict) -> str | None:
+        """Stop resending this person's recent history on later turns (the provider blocked a turn in it).
+
+        Returns a short line telling the person where that history went, or None when this mind cannot set it aside.
+        """
+        return None
 
     def conversations(self, who: str, op: str, conversation: str | None, limit: int) -> dict:
         return {"conversations": []} if op == "list" else {"conversation": None, "turns": []}
@@ -162,6 +173,11 @@ class PurposeBuilt(Mind):
 
     def remember(self, who, payload, user_text, reply, surface, channel_id):
         self._board(who, payload).remember_turn(user_text, reply)
+
+    def set_aside(self, who, payload):
+        board = self._board(who, payload)
+        self.boards = {k: v for k, v in self.boards.items() if v is not board}
+        return SET_ASIDE_NOTE
 
 
 class PersonalAssistant(Mind):
@@ -235,6 +251,13 @@ class PersonalAssistant(Mind):
     def history(self, who, payload):
         session_user, session_id, name = self._session_scope(who, payload)
         return episodic.load_whiteboard(self.db, user_id=session_user, session_id=session_id, session_name=name, max_messages=self.bounds["max_messages"], max_chars=self.bounds["max_chars"])
+
+    def set_aside(self, who, payload):
+        # Only a person's own conversation: a group room or a schedule has one session, which /new does not reach either.
+        if is_group_turn(payload) or is_scheduled_payload(payload):
+            return None
+        episodic.start_new_session(self.db, user_id=who)
+        return f"{SET_ASIDE_NOTE} Say /sessions to find it again."
 
     def remember(self, who, payload, user_text, reply, surface, channel_id):
         session_user, session_id, _ = self._session_scope(who, payload)
