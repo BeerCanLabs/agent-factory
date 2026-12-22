@@ -175,6 +175,9 @@ class PurposeBuilt(Mind):
         self._board(who, payload).remember_turn(user_text, reply)
 
     def set_aside(self, who, payload):
+        # Only a person's own conversation, never their window in a group room or a schedule's.
+        if is_group_turn(payload) or is_scheduled_payload(payload):
+            return None
         board = self._board(who, payload)
         self.boards = {k: v for k, v in self.boards.items() if v is not board}
         return SET_ASIDE_NOTE

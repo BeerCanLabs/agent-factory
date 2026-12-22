@@ -902,18 +902,29 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     rounds = max_rounds or MAX_ROUNDS
     if client_names or frame is not None:
         rounds = max(0, min(rounds, client_tools.MAX_TURN_ROUNDS - rounds_used))
-    # The model provider's safety filter blocked the answer. When the request carried earlier turns, one of those may be
-    # what it blocked, and resending them would block every later turn too: retry once with only this message.
+    # The model provider's safety filter blocked the answer. When the turn's first request carried earlier turns, one of
+    # those may be what it blocked, and resending them would block every later turn too: retry once with only this
+    # message. The retry is not one of the turn's steps. A block after a tool round is never retried.
     filtered = False
-    retried_fresh = False
-    for _ in range(rounds):
+    retrying = False
+    set_aside_due = False
+    calls_made = 0
+    real_answer = True
+    step = 0
+    while step < rounds:
         answer = factory.complete(messages, specs or None)
-        rounds_used += 1
         filtered = answer.get("finish_reason") == CONTENT_FILTER
-        if filtered and history and frame is None and not retried_fresh:
-            retried_fresh = True
+        if filtered and calls_made == 0 and history and frame is None:
+            calls_made += 1
+            retrying = True
             messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
             continue
+        if retrying and not filtered:
+            set_aside_due = True  # the fresh request got through, so the earlier turns were the trouble
+        retrying = False
+        calls_made += 1
+        rounds_used += 1
+        step += 1
         calls = answer.get("tool_calls") or []
         if not calls:
             reply = str(answer.get("content") or "")
@@ -984,11 +995,15 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                 },
             )
             if saved:
+                if set_aside_due:
+                    mind.set_aside(who, payload)  # the turn goes on from its saved frame, which carries no history
                 return client_tools.protocol_calls(head_calls, str(answer.get("content") or ""))
             reply = "That request grew too large for me to keep going. Please ask again, more narrowly."
+            real_answer = False
             break
     else:
         reply = "I could not finish that within the steps I am allowed."
+        real_answer = False
     factory.last_classifications = classifications
     reply = strip_tools_used(reply)
     if any(not h.get("ok") for h in turn_handoffs):
@@ -999,8 +1014,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     elif turn_handoffs and not used and not reply.strip():
         reply = turn_handoffs[-1].get("_note") or ""
     set_aside_note = None
-    if retried_fresh and not filtered:
-        # The fresh request got through, so the earlier turns were the trouble: stop resending them.
+    if set_aside_due and real_answer:
+        # Stop resending the earlier turns, even when a later round of this turn was blocked on its own.
         set_aside_note = mind.set_aside(who, payload)
     remembered = reply
     if used and reply.strip() and not episodic.is_silent_reply(reply):

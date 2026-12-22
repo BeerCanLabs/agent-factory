@@ -1,4 +1,5 @@
 """A turn the model provider's safety filter blocks must not lock the conversation (finish_reason content_filter)."""
+import json
 import sys
 import tempfile
 import unittest
@@ -146,7 +147,156 @@ class PersonalAssistantFilteredHistory(unittest.TestCase):
         self.assertEqual([t["content"] for t in next(iter(after.values()))], ["an earlier question", "an earlier answer", "Hello", "fine"])
 
 
+def scripted(*answers):
+    script = list(answers)
+    return lambda messages: script.pop(0)
+
+
+def recall_call(cid="c1"):
+    return {
+        "role": "assistant",
+        "content": None,
+        "finish_reason": "tool_calls",
+        "tool_calls": [{"id": cid, "type": "function", "function": {"name": "recall_conversation", "arguments": json.dumps({"query": "x"})}}],
+    }
+
+
+def group_turn(text, actor="user:pat"):
+    return {
+        "message": text,
+        "caller": {"actor": actor, "name": "Pat"},
+        "turnId": "t1",
+        "audience": {"kind": "group", "channel": "discord"},
+        "replyTo": {"channel": "discord", "channelId": "4242"},
+    }
+
+
+class FilteredTurnShapes(unittest.TestCase):
+    """The retry is narrow: first call only, never a step of the turn, and a set-aside survives a later block."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mind = open_mind({"archetype": "personal-assistant"}, Path(self.tmp.name) / "mind")
+        payload = turn("x")
+        self.who = loop.who_of(payload)
+        self.mind.remember(self.who, payload, "an earlier question", "an earlier answer", surface="console", channel_id=None)
+        self.old_session = self._sessions()[0]["id"]
+
+    def tearDown(self):
+        self.mind.close()
+        self.tmp.cleanup()
+
+    def _sessions(self):
+        return self.mind.conversations(self.who, "list", None, 10)["conversations"]
+
+    def _turns(self, session_id):
+        return self.mind.conversations(self.who, "turns", session_id, 50)["turns"]
+
+    def _active(self):
+        return [s["id"] for s in self._sessions() if s["is_active"]]
+
+    def test_a_block_after_a_tool_round_is_not_retried_or_kept(self):
+        stub = Stub(scripted(recall_call(), blocked()))
+        reply = loop.converse(stub, "Be helpful.", self.mind, {}, turn("Hello"))
+        self.assertEqual(reply, BLOCKED)
+        self.assertEqual(len(stub.seen), 2, "no retry after a tool round")
+        self.assertEqual(sum(1 for m in stub.seen[-1] if m.get("role") == "tool"), 1, "the tool ran once, not again")
+        self.assertEqual(self._active(), [self.old_session], "nothing set aside")
+        self.assertEqual(len(self._turns(self.old_session)), 2, "nothing kept")
+
+    def test_the_retry_is_not_a_step_of_the_turn(self):
+        stub = Stub(scripted(blocked(), ok("fine")))
+        reply = loop.converse(stub, "Be helpful.", self.mind, {}, turn("Hello"), max_rounds=1)
+        self.assertTrue(reply.startswith("fine"), reply)
+        self.assertNotIn("could not finish", reply)
+        self.assertIn(SET_ASIDE_NOTE, reply)
+
+    def test_a_blocked_retry_with_one_step_returns_the_block(self):
+        stub = Stub(scripted(blocked(), blocked()))
+        reply = loop.converse(stub, "Be helpful.", self.mind, {}, turn("Hello"), max_rounds=1)
+        self.assertEqual(reply, BLOCKED)
+
+    def test_retry_then_a_tool_call_answers_and_sets_aside(self):
+        stub = Stub(scripted(blocked(), recall_call(), ok("found it")))
+        reply = loop.converse(stub, "Be helpful.", self.mind, {}, turn("Hello"))
+        self.assertTrue(reply.startswith("found it"), reply)
+        self.assertIn(SET_ASIDE_NOTE, reply)
+        self.assertEqual(len(stub.seen), 3)
+        self.assertEqual([m["role"] for m in stub.seen[1]], ["system", "user"])
+        self.assertEqual([m["role"] for m in stub.seen[2]], ["system", "user", "assistant", "tool"], "the tool round builds on the retry")
+        active = self._active()
+        self.assertEqual(len(active), 1)
+        self.assertNotEqual(active[0], self.old_session)
+        self.assertEqual(self._turns(active[0])[0]["content"], "Hello")
+        self.assertEqual(len(self._turns(self.old_session)), 2)
+
+    def test_retry_ok_then_a_later_block_still_sets_aside_and_keeps_nothing(self):
+        stub = Stub(scripted(blocked(), recall_call(), blocked()))
+        reply = loop.converse(stub, "Be helpful.", self.mind, {}, turn("Hello"))
+        self.assertTrue(reply.startswith(BLOCKED), reply)
+        active = self._active()
+        self.assertEqual(len(active), 1)
+        self.assertNotEqual(active[0], self.old_session, "the history that was blocked is still set aside")
+        self.assertEqual(self._turns(active[0]), [], "the blocked exchange is not stored")
+        self.assertEqual(len(self._turns(self.old_session)), 2)
+
+    def test_running_out_of_steps_after_a_retry_does_not_set_aside(self):
+        stub = Stub(scripted(blocked(), recall_call()))
+        reply = loop.converse(stub, "Be helpful.", self.mind, {}, turn("Hello"), max_rounds=1)
+        self.assertIn("could not finish", reply)
+        self.assertEqual(self._active(), [self.old_session])
+
+    def test_a_group_room_block_sets_nothing_aside_and_keeps_nothing(self):
+        room = group_turn("x")
+        self.mind.remember(self.who, room, "a room question", "a room answer", surface="discord", channel_id="4242")
+        room_before, _ = self.mind.history(self.who, room)
+        stub = Stub(lambda messages: blocked())
+        reply = loop.converse(stub, "Be helpful.", self.mind, {}, group_turn("Hello"))
+        self.assertEqual(reply, BLOCKED)
+        self.assertNotIn(SET_ASIDE_NOTE, reply)
+        self.assertEqual(self.mind.history(self.who, room)[0], room_before, "the room's history is unchanged")
+        self.assertEqual(self._active(), [self.old_session], "the person's own conversation is untouched")
+        self.assertEqual(len(self._turns(self.old_session)), 2)
+
+    def test_finish_reason_is_never_sent_to_the_model(self):
+        bodies: list[dict] = []
+        answers = [
+            {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": recall_call()["tool_calls"]}, "finish_reason": "tool_calls"}]},
+            {"choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]},
+            {"choices": [{"message": {"role": "assistant", "content": BLOCKED}, "finish_reason": "content_filter"}]},
+            {"choices": [{"message": {"role": "assistant", "content": "again"}, "finish_reason": "stop"}]},
+            {"choices": [{"message": {"role": "assistant", "content": "later"}, "finish_reason": "stop"}]},
+        ]
+        factory = Factory({"FACTORY_MODEL_BASE_URL": "http://models.invalid/v1"})
+        factory.owners = []
+        factory.memory_dir = None
+
+        def call(method, url, body=None, timeout=300):
+            bodies.append(json.loads(json.dumps(body)))
+            return answers.pop(0)
+
+        factory._call = call
+        loop.converse(factory, "Be helpful.", self.mind, {}, turn("first"))
+        loop.converse(factory, "Be helpful.", self.mind, {}, turn("second"))
+        loop.converse(factory, "Be helpful.", self.mind, {}, turn("third"))
+        self.assertEqual(len(bodies), 5)
+        self.assertNotIn("finish_reason", json.dumps(bodies))
+
+
 class PurposeBuiltFilteredHistory(unittest.TestCase):
+    def test_a_group_room_window_is_never_cleared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mind = open_mind({"archetype": "purpose-built"}, Path(tmp) / "mind")
+            room = group_turn("x")
+            who = loop.who_of(room)
+            mind.remember(who, room, "some flagged words", "an earlier answer", surface="discord", channel_id="4242")
+            reply = loop.converse(Stub(poisoned), "Be helpful.", mind, {}, group_turn("Hello"))
+            self.assertNotIn(SET_ASIDE_NOTE, reply)
+            history, _ = mind.history(who, room)
+            self.assertTrue(any("flagged words" in str(m["content"]) for m in history), "the window is kept")
+            mind.close()
+
+
     def test_the_live_window_is_cleared_when_it_was_the_trouble(self):
         with tempfile.TemporaryDirectory() as tmp:
             mind = open_mind({"archetype": "purpose-built"}, Path(tmp) / "mind")
