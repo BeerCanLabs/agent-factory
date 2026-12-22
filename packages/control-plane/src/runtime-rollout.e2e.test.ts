@@ -449,4 +449,115 @@ describe('Admin-approved runtime rollout (TSK-280, RT1, L4, GAP-206)', { concurr
     assert.equal(state.agents.get('cfg-zero')!.deployedCommit, COMMIT_2);
     assert.equal(state.agents.get('cfg-one')!.deployedCommit, before, 'an agent outside the canary list is untouched');
   });
+
+  it('6. GAP-420: an agent with a configuration but no deployedCommit is deployed onto the new pin; one with no configuration only records it', async () => {
+    // cfg-undeployed: created from a configuration with a policy, SLEEPING on an older image whose deploy never recorded a
+    // deployedCommit (the live case: compute registered, then the deploy failed and restored the empty deployedCommit).
+    const created = await call('/api/v1/agents', 'POST', ADMIN, {
+      id: 'cfg-undeployed',
+      name: 'Config Undeployed',
+      soul: 'You are cfg-undeployed.',
+      memory: { archetype: 'personal-assistant' },
+      roles: [],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    await call('/api/v1/agents/cfg-undeployed/policy', 'PUT', ADMIN, { routes: ['models'] });
+    const undeployed = state.agents.get('cfg-undeployed')!;
+    undeployed.state = 'SLEEPING';
+    undeployed.artifact = IMAGE_1;
+    delete undeployed.deployedCommit;
+    delete undeployed.deployedRuntime;
+    assert.ok(state.configs?.current('cfg-undeployed'), 'cfg-undeployed has a current configuration');
+
+    // cfg-noconfig: a configuration agent with no current configuration has nothing to deploy yet.
+    state.agents.set('cfg-noconfig', {
+      id: 'cfg-noconfig',
+      name: 'Config No Config',
+      role: 'Worker',
+      state: 'PENDING_DEPLOY',
+      provider: 'cloud',
+      artifact: '',
+      repo: 'https://github.com/BeerCanLabs/agent-factory',
+      commit: COMMIT_1,
+      requires: [],
+      ungated: [],
+      gated: [],
+      triggers: [],
+      dir: '/tmp/cfg-noconfig',
+      createdFrom: 'configuration',
+    });
+    state.policies.set('cfg-noconfig', { routes: ['models'], budgetUsd: { perRun: 1.0, perDay: 10.0, perMonth: 50.0 } });
+    assert.equal(state.configs?.current('cfg-noconfig'), undefined);
+
+    const before = (await call('/api/v1/runtime', 'GET', VIEWER)).body.agents as Array<{ id: string; upToDate: boolean; deployedRuntime: unknown }>;
+    assert.equal(before.find((a) => a.id === 'cfg-undeployed')?.upToDate, false);
+    assert.equal(before.find((a) => a.id === 'cfg-undeployed')?.deployedRuntime, null);
+
+    computeRegistered.length = 0;
+    const put = await call('/api/v1/runtime', 'PUT', ADMIN, {
+      wait: true,
+      repo: 'https://github.com/BeerCanLabs/agent-factory',
+      commit: COMMIT_3,
+      image: IMAGE_3,
+      agents: ['cfg-undeployed', 'cfg-noconfig'],
+    });
+    assert.equal(put.status, 200, JSON.stringify(put.body));
+
+    // Applied: compute registered on the new image, and the agent records it as deployed.
+    const rolled = state.agents.get('cfg-undeployed')!;
+    assert.deepEqual(computeRegistered.filter((c) => c.agentId === 'cfg-undeployed').map((c) => c.imageUri), [IMAGE_3]);
+    assert.equal(rolled.deployedCommit, COMMIT_3);
+    assert.equal(rolled.artifact, IMAGE_3);
+    assert.deepEqual(rolled.deployedRuntime, { repo: 'https://github.com/BeerCanLabs/agent-factory', commit: COMMIT_3, image: IMAGE_3 });
+    assert.equal(rolled.state, 'SLEEPING');
+    assert.ok(ledger.query().some((e) => e.agentId === 'cfg-undeployed' && e.action === 'AGENT_CONFIG_APPLIED' && e.commit === COMMIT_3));
+    assert.equal(state.configs?.current('cfg-undeployed')?.source?.commit, COMMIT_3);
+
+    // Not applied: only the pin is recorded, nothing is deployed.
+    const noconfig = state.agents.get('cfg-noconfig')!;
+    assert.equal(computeRegistered.some((c) => c.agentId === 'cfg-noconfig'), false);
+    assert.equal(noconfig.deployedCommit, undefined);
+    assert.equal(noconfig.commit, COMMIT_3);
+    assert.equal(noconfig.state, 'PENDING_DEPLOY');
+    assert.equal(ledger.query().some((e) => e.agentId === 'cfg-noconfig' && e.action === 'AGENT_CONFIG_APPLY_STARTED'), false);
+
+    const after = (await call('/api/v1/runtime', 'GET', VIEWER)).body.agents as Array<{ id: string; upToDate: boolean }>;
+    assert.equal(after.find((a) => a.id === 'cfg-undeployed')?.upToDate, true);
+    assert.equal(after.find((a) => a.id === 'cfg-noconfig')?.upToDate, false);
+  });
+
+  it('7. GAP-420: a failed first deploy during a rollout leaves the never-deployed agent as it was', async () => {
+    const created = await call('/api/v1/agents', 'POST', ADMIN, {
+      id: 'cfg-undeployed-fail',
+      name: 'Config Undeployed Fail',
+      soul: 'You are cfg-undeployed-fail.',
+      memory: { archetype: 'personal-assistant' },
+      roles: [],
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    await call('/api/v1/agents/cfg-undeployed-fail/policy', 'PUT', ADMIN, { routes: ['models'] });
+    const agent = state.agents.get('cfg-undeployed-fail')!;
+    agent.state = 'SLEEPING';
+    delete agent.deployedCommit;
+    delete agent.deployedRuntime;
+
+    state.smokeHandler = async () => ({ ok: false, error: 'simulated smoke failure' });
+    try {
+      const put = await call('/api/v1/runtime', 'PUT', ADMIN, {
+        wait: true,
+        repo: 'https://github.com/BeerCanLabs/agent-factory',
+        commit: COMMIT_2,
+        image: IMAGE_2,
+        agents: ['cfg-undeployed-fail'],
+      });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+      const after = state.agents.get('cfg-undeployed-fail')!;
+      assert.ok(ledger.query().some((e) => e.agentId === 'cfg-undeployed-fail' && e.action === 'AGENT_CONFIG_APPLY_FAILED' && e.commit === COMMIT_2));
+      assert.equal(after.deployedCommit, undefined);
+      assert.equal(after.deployedRuntime, undefined);
+      assert.equal(after.state, 'SLEEPING', 'a failed apply puts back the state the agent had');
+    } finally {
+      delete state.smokeHandler;
+    }
+  });
 });

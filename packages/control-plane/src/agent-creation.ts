@@ -1196,16 +1196,21 @@ export async function handleRuntimeRoutes(state: FactoryState, req: http.Incomin
     const rollout = async (): Promise<void> => {
       for (const a of targets) {
         try {
-          if (!a.deployedCommit) {
+          // GAP-420: an agent with a configuration but no deployedCommit (never deployed, or a first deploy that failed
+          // after registering compute) is deployed onto the new pin too, or it keeps waking on an older image. One with
+          // no configuration has nothing to deploy yet, and one the factory cannot deploy here (no policy, no provider)
+          // keeps today's behaviour: only the pin is recorded.
+          const out = a.deployedCommit || state.configs?.current(a.id)
+            ? applyConfig(state, a.id, principal.actor, 'runtime-upgrade', { firstDeploy: true })
+            : undefined;
+          if (out?.status === 'started') await out.done.catch(() => undefined);
+          if (!a.deployedCommit && (!out || out.status === 'skipped')) {
             a.repo = nextPin.repo;
             a.commit = nextPin.commit;
             registryOf(state).save(a);
             if (state.configs?.current(a.id)) {
               await recordConfig(state, a.id, { actor: principal.actor, reason: 'runtime-upgrade' });
             }
-          } else {
-            const out = applyConfig(state, a.id, principal.actor, 'runtime-upgrade');
-            if (out.status === 'started') await out.done.catch(() => undefined);
           }
           if (a.deployedCommit && a.deployedRuntime?.commit === nextPin.commit && state.configs?.current(a.id)?.source?.commit !== nextPin.commit) {
             await recordConfig(state, a.id, { actor: principal.actor, reason: 'runtime-upgrade' });

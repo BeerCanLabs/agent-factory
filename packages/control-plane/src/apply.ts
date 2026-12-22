@@ -273,10 +273,16 @@ const applyAgain = new WeakMap<FactoryState, Map<string, { actor: string; reason
 /**
  * Applies the agent's current configuration (SK4): when the skills it should run differ from the ones in the deployed
  * image, builds and deploys the new image. Does nothing for an agent that was never deployed (its first deploy builds
- * the skills in), for a built-in agent, or when the image already matches. A change that arrives during a deploy is
- * applied when that deploy ends, so it is never dropped.
+ * the skills in) unless `firstDeploy` is set (a runtime rollout, GAP-420), for a built-in agent, or when the image
+ * already matches. A change that arrives during a deploy is applied when that deploy ends, so it is never dropped.
  */
-export function applyConfig(state: FactoryState, agentId: string, actor: string, reason: string): ApplyOutcome {
+export function applyConfig(
+  state: FactoryState,
+  agentId: string,
+  actor: string,
+  reason: string,
+  opts: { firstDeploy?: boolean } = {},
+): ApplyOutcome {
   const agent = state.agents.get(agentId);
   if (!agent) return { status: 'skipped', reason: 'unknown_agent' };
   if (agent.isBuiltin || SYSTEM_SERVICE_IDS.has(agent.id)) return { status: 'skipped', reason: 'builtin_agent' };
@@ -290,8 +296,9 @@ export function applyConfig(state: FactoryState, agentId: string, actor: string,
     return { status: 'pending' };
   }
   // Never deployed: its first deploy builds the skills in. (Checked after the deploy-in-progress case above, so a skill
-  // adopted while that first deploy builds is applied when it ends, not dropped.)
-  if (!agent.deployedCommit) return { status: 'skipped', reason: 'not_deployed' };
+  // adopted while that first deploy builds is applied when it ends, not dropped.) GAP-420: a runtime rollout passes
+  // `firstDeploy`, so a configuration agent with a configuration but no deployedCommit is deployed onto the new pin.
+  if (!agent.deployedCommit && !opts.firstDeploy) return { status: 'skipped', reason: 'not_deployed' };
 
   const built = buildSkillsFor(state, agentId);
   if (!built.ok) {
