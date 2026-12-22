@@ -93,9 +93,16 @@ describe('X1204 once, per person, reopenable', () => {
 
 describe('X1204 setup tour', () => {
   const passed = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T12:30:00.000Z') });
-  it('AC4: the tour and next steps appear after the last step', () => {
-    const html = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} tour={<SetupTour />} />);
-    assert.ok(html.indexOf('data-testid="setup-tour"') > html.indexOf('data-step="hand-off"'));
+  it('AC4: the setup tour docks in the lower right, not at the bottom of the guide scroll', () => {
+    const html = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} />);
+    assert.doesNotMatch(html, /data-testid="setup-tour"/);
+    const tour = renderToStaticMarkup(<SetupTour onSkip={() => {}} />);
+    assert.match(tour, /data-testid="setup-tour"/);
+    assert.match(tour, /data-docked="true"/);
+    assert.match(tour, /data-testid="setup-tour-dock"/);
+    assert.match(tour, /src="\/flow-mascot-3d\.png"/);
+    assert.match(tour, /Skip the tour/);
+    assert.match(tour, /Skip step/);
     assert.match(renderToStaticMarkup(<SetupTour initialIndex={SETUP_TOUR.length + 1} />), /data-testid="tour-next-steps"/);
   });
   it('is not drawn when the guide is given no tour, and can be reopened from the guide', () => {
@@ -206,10 +213,13 @@ describe('TOUR-1 animated tutorial', () => {
     assert.ok(h.indexOf('data-testid="tour-speech"') < h.indexOf('class="flex items-start gap-3'));
     assert.equal((h.match(/role="status"/g) ?? []).length, 1);
   });
-  it('the setup tour has no go-there action: its primary action is a plain Next', () => {
-    const h = renderToStaticMarkup(<SetupTour reducedMotion={false} initialIndex={1} />);
-    assert.match(h, /data-testid="tour-primary"[^>]*>Next</);
-    assert.doesNotMatch(h, /Take me there/);
+  it('the setup tour can take the admin to the step screen, and still offers Next', () => {
+    const plain = renderToStaticMarkup(<SetupTour reducedMotion={false} initialIndex={1} />);
+    assert.match(plain, /data-testid="tour-primary"[^>]*>Next</);
+    const guided = renderToStaticMarkup(<SetupTour reducedMotion={false} initialIndex={1} onVisit={() => {}} />);
+    assert.match(guided, /Take me there/);
+    assert.match(guided, /data-testid="tour-next"/);
+    assert.match(guided, /data-step="fleet"|Fleet Command/);
   });
   it('the typewriter reveals in steps, stops its own timer once the line is fully shown, and can be cancelled', () => {
     const run = (cancelAfter?: number) => {

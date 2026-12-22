@@ -87,10 +87,24 @@ export function guideSummary(
   const doneCount = required.filter((s) => s.done).length;
   const nextId = firstRunNext(Object.fromEntries(steps.map((s) => [s.id, s.done])) as Partial<Record<FirstRunStepId, boolean>>);
   const next = nextId ? (steps.find((s) => s.id === nextId)?.title ?? null) : null;
-  const progress = next ? `${doneCount} of ${required.length} required done. Next: ${next}.` : `All ${required.length} required steps are done.`;
+  const progress = next
+    ? `Step ${Math.min(doneCount + 1, required.length)} of ${required.length}. Next: ${next}.`
+    : `${doneCount} of ${required.length} required steps complete.`;
   const note = staffHealthNote(attention, staffHealthUnknown);
   if (note) return { doneCount, total: required.length, next, attention: true, text: `${STAFF_NOTE_LEAD[note.kind]} ${note.text} ${next ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
   return { doneCount, total: required.length, next, attention: false, text: progress };
+}
+
+/** The required step the guide should elevate: the first unlocked required step that is not done. */
+export function guideActiveStepId(steps: ReadonlyArray<Pick<GuideStep, 'id' | 'done' | 'locked' | 'optional'>>): GuideStepId | null {
+  const open = steps.find((s) => !s.optional && !s.done && !s.locked);
+  return open?.id ?? null;
+}
+
+/** True when every required first-run step is reported done. Optional channel steps do not count. */
+export function requiredSetupComplete(done?: Partial<Record<string, boolean>> | null): boolean {
+  if (!done) return false;
+  return FIRST_RUN_ORDER.filter((s) => !firstRunOptional(s.id)).every((s) => done[s.id] === true);
 }
 
 // ---- House-staff health (#1332) ----
@@ -293,7 +307,7 @@ export async function admitAndDeploy(api: AdmitDeployApi, report: (p: AdmitDeplo
 
 // ---- Handoff (E5-S10) ----
 
-export const HANDOFF_LIMIT = 'A chat popup that hands the conversation to a builder inside the same window is not built yet (#974). Until it is, you open each builder yourself.';
+export const HANDOFF_LIMIT = 'Open Chat with the Agent Builder when you are ready to build your first agent.';
 
 export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean; /** #1332: the fleet state when it needs attention (ERROR, PAUSED, ISOLATED). */ attentionState?: string };
 

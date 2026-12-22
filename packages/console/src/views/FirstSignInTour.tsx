@@ -6,7 +6,7 @@ import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { askAgent, type AskOutcome } from './tour-ask.js';
 import { staffHealthNote, type StaffAttention, type StaffHealthNote } from './setup-guide-model.js';
 import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, startReadinessPoll, submitAsk, type ChecklistMark } from './tour-progress.js';
-import { charsForStep, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
+import { charsForStep, FLOW_GREETING_GRAPHIC, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
 export function useReducedMotion(): boolean {
@@ -49,7 +49,9 @@ export const TourPanel: React.FC<{
   ask?: (question: string) => Promise<AskOutcome>;
   /** For previews and tests: an answer already in the bubble. */
   initialAnswer?: AskOutcome;
-}> = ({ heading, intro, stops, steps, onGo, onVisit, onSkip, onDone, stepsDone, staffNote, testId, reducedMotion, initialIndex = 0, progress, ask, initialAnswer }) => {
+  /** #1346: dock the panel in the lower-right with the Factory Manager graphic. */
+  docked?: boolean;
+}> = ({ heading, intro, stops, steps, onGo, onVisit, onSkip, onDone, stepsDone, staffNote, testId, reducedMotion, initialIndex = 0, progress, ask, initialAnswer, docked = false }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const spoken = spokenSteps(intro, stops);
@@ -140,6 +142,11 @@ export const TourPanel: React.FC<{
   const back = () => setIndex((i) => prevIndex(i, count));
   const visit = step?.screen && onVisit ? onVisit : undefined;
   const primary = () => runPrimary(step?.screen, onVisit, next);
+  useEffect(() => {
+    if (docked && step?.screen && onVisit) onVisit(step.screen);
+    // Visit the step's screen when the docked tour lands on it. Tests without onVisit stay put.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docked, index, step?.screen]);
   const onKey = (e: React.KeyboardEvent) => {
     const action = keyAction(e.key, index, done);
     if (action === 'next') next();
@@ -147,8 +154,23 @@ export const TourPanel: React.FC<{
   };
   const btn = 'px-3 py-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40';
 
-  return (
-    <section ref={panelRef} tabIndex={-1} role="dialog" aria-label={heading} data-testid={testId} data-step={done ? 'complete' : step?.id} onKeyDown={onKey} className="bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-xl p-4 space-y-3 text-xs">
+  const avatar = docked ? (
+    <img
+      src={FLOW_GREETING_GRAPHIC}
+      alt="The Factory Manager"
+      width={112}
+      height={106}
+      data-testid="tour-avatar"
+      data-mood={mood}
+      className="setup-tour-graphic"
+    />
+  ) : (
+    <AdmitAgentAvatar mood={mood} />
+  );
+
+  const panel = (
+    <section ref={panelRef} tabIndex={-1} role="dialog" aria-label={heading} data-testid={testId} data-step={done ? 'complete' : step?.id} data-docked={docked ? 'true' : undefined} onKeyDown={onKey} className={docked ? 'setup-tour-panel space-y-3 text-xs' : 'bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-800 rounded-xl p-4 space-y-3 text-xs'}>
+      {docked && <p className="manager-greeting-kicker">Factory Manager</p>}
       <h2 className="text-base font-semibold">{heading}</h2>
       {count > 1 && (
         <ol className="flex flex-wrap gap-1" data-testid="tour-trail" aria-label={`Step ${Math.min(index + 1, count)} of ${count}`}>
@@ -176,7 +198,7 @@ export const TourPanel: React.FC<{
       )}
       <p className="sr-only" role="status" aria-live="polite" data-testid="tour-speech">{line}</p>
       <div key={done ? 'complete' : index} className={`flex items-start gap-3 ${reduced ? '' : 'tour-step'}`}>
-        <AdmitAgentAvatar mood={mood} />
+        {avatar}
         <div className="flex-1 space-y-2">
           <div className="rounded-xl bg-emerald-50 dark:bg-slate-800 border border-emerald-200 dark:border-slate-700 p-3 space-y-1" data-testid="tour-bubble">
             {step && <p className="font-semibold">{step.title}</p>}
@@ -222,6 +244,13 @@ export const TourPanel: React.FC<{
         {onSkip && !done && <button className={btn} onClick={onSkip}>Skip the tour</button>}
       </div>
     </section>
+  );
+
+  if (!docked) return panel;
+  return (
+    <aside className={`manager-greeting setup-tour-dock ${reduced ? '' : 'manager-greeting-in'}`} data-testid="setup-tour-dock">
+      {panel}
+    </aside>
   );
 };
 
@@ -306,6 +335,7 @@ export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onVisit?: (s: S
       steps={SETUP_NEXT_STEPS}
       stepsDone={done}
       staffNote={note}
+      docked
       {...p}
     />
   );

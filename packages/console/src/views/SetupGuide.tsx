@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle, Lock, AlertTriangle, Play } from 'lucide-react';
-import { factoryApi } from '../api/client.js';
-import { SetupTour, useTourFlags } from './FirstSignInTour.js';
-import { setupTourDue } from './tour-model.js';
+import { CheckCircle, Lock, AlertTriangle, Play, ChevronDown, ChevronRight } from 'lucide-react';
+import { factoryApi, ADMITTED_AGENT_ID } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -12,6 +10,7 @@ import {
   HANDOFF_MESSAGE,
   admitAndDeploy,
   builderOffers,
+  guideActiveStepId,
   guideSteps,
   guideSummary,
   modelStepState,
@@ -20,6 +19,7 @@ import {
   staffCanStart,
   type BuilderOffer,
   type GuideProbe,
+  type GuideStep,
   type GuideStepId,
   type ModelStepState,
   type StaffAttention,
@@ -39,6 +39,9 @@ export type StepDone = Partial<Record<GuideStepId, boolean>>;
 
 const staffWorking = (admit: AdmitView) => admit.phase === 'admitting' || admit.phase === 'deploying';
 
+const primaryBtn = 'mt-2 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-teal-700 text-white dark:bg-teal-500 dark:text-slate-950 disabled:opacity-50';
+const quietBtn = 'mt-2 inline-flex items-center gap-1 px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50';
+
 /** Progress and retry for one house-staff admit-and-deploy, matching the Factory Manager action. */
 const StaffAdmitBlock: React.FC<{
   admit: AdmitView;
@@ -48,9 +51,10 @@ const StaffAdmitBlock: React.FC<{
   button: string;
   done: string;
   testId: string;
-}> = ({ admit, onAdmit, ready, idle, button, done, testId }) => {
+  primary?: boolean;
+}> = ({ admit, onAdmit, ready, idle, button, done, testId, primary }) => {
   const working = staffWorking(admit);
-  const btn = 'mt-2 inline-flex items-center gap-1 px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50';
+  const btn = primary ? primaryBtn : quietBtn;
   const finished = ready || admit.phase === 'done';
   return (
     <div data-testid={testId}>
@@ -77,7 +81,37 @@ const StaffAdmitBlock: React.FC<{
   );
 };
 
-/** E5-S8, E5-S10: the drawn steps. Pure, so a test can render it for each state. */
+const StepBadges: React.FC<{
+  step: GuideStep;
+  state: ModelStepState;
+  admit: AdmitView;
+}> = ({ step, state, admit }) => (
+  <>
+    {step.locked && (
+      <span className="inline-flex items-center gap-1 text-xs text-slate-500"><Lock size={12} /> Locked</span>
+    )}
+    {step.blocked && !step.locked && (
+      <span className="inline-flex items-center gap-1 text-xs text-red-600"><AlertTriangle size={12} /> Blocked</span>
+    )}
+    {step.optional && (
+      <span className="inline-flex items-center gap-1 text-xs text-slate-500" data-testid="step-optional">Optional</span>
+    )}
+    {step.done && (
+      <span className="inline-flex items-center gap-1 text-xs text-emerald-600" data-testid="step-done"><CheckCircle size={12} /> Done</span>
+    )}
+    {step.id === 'models' && state.status === 'passed' && (
+      <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle size={12} /> Passed</span>
+    )}
+    {step.id === 'models' && state.status === 'stale' && (
+      <span className="inline-flex items-center gap-1 text-xs text-amber-600"><AlertTriangle size={12} /> Stale</span>
+    )}
+    {step.id === 'manager-model' && admit.phase === 'done' && !step.done && (
+      <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle size={12} /> Ready</span>
+    )}
+  </>
+);
+
+/** E5-S8, E5-S10: the drawn steps. Pure enough that a test can render it for each state. */
 export const GuideSteps: React.FC<{
   state: ModelStepState;
   busy?: boolean;
@@ -89,7 +123,7 @@ export const GuideSteps: React.FC<{
   builders?: BuilderOffer[];
   builderLinks?: BuilderLinks;
   onOpenConversation?: () => void;
-  /** X1204: the tour and next steps after the last step, when there is one to show. */
+  /** X1204: kept so older tests can still pass a tour node; the live tour docks in the console shell. */
   tour?: React.ReactNode;
   onReopenTour?: () => void;
   /** ORDER: which steps the factory reports done. Absent means not known. */
@@ -111,199 +145,245 @@ export const GuideSteps: React.FC<{
   const steps = guideSteps(state, { admitted: admit.phase === 'done' || done?.['manager-model'] === true, chatBlockedCause, done });
   const summary = guideSummary(steps, attention, staffHealthUnknown);
   const staffNote = staffHealthNote(attention, staffHealthUnknown);
-  const stale = state.status === 'stale';
   const working = admit.phase === 'admitting' || admit.phase === 'deploying';
-  const btn = 'mt-2 inline-flex items-center gap-1 px-3 py-1 rounded bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50';
+  const activeId = guideActiveStepId(steps);
+  const [expanded, setExpanded] = useState<Partial<Record<GuideStepId, boolean>>>({});
+  const required = steps.filter((s) => !s.optional);
+  const optional = steps.filter((s) => s.optional);
+  const toggle = (id: GuideStepId) => setExpanded((cur) => ({ ...cur, [id]: !cur[id] }));
+
+  const renderBody = (step: GuideStep) => (
+    <>
+      {step.id === 'models' && (
+        <div className="mt-2 text-xs">
+          <p>{state.message}</p>
+          {state.status !== 'no_default' && onTest && (
+            <button className={step.id === activeId ? primaryBtn : quietBtn} disabled={busy} onClick={onTest}>
+              <Play size={12} /> {busy ? 'Testing...' : 'Run a test call'}
+            </button>
+          )}
+          <div className="mt-4">{children}</div>
+        </div>
+      )}
+      {step.id === 'manager-model' && !step.locked && (
+        <div className="mt-2 text-xs" data-testid="admit-panel">
+          {admit.phase === 'idle' && <p>Admit the Factory Manager and connect the default model so it can answer in Chat.</p>}
+          {admit.phase === 'admitting' && <p role="status">Admitting the Factory Manager...</p>}
+          {admit.phase === 'deploying' && (
+            <p role="status" data-testid="deploy-progress">
+              Deploying. This can take a few minutes; you can leave this page open. State: {admit.state ?? 'checking'}, {Math.round(admit.elapsedMs / 1000)}s so far.
+            </p>
+          )}
+          {admit.phase === 'done' && <p role="status">The Factory Manager is deployed. Open Chat when you want to talk to it.</p>}
+          {admit.phase === 'failed' && (
+            <div role="alert" className="text-red-600" data-testid="admit-failed">
+              <p>{admit.message}</p>
+              <p className="mt-1 text-slate-700 dark:text-slate-300">Next: {admit.next}</p>
+            </div>
+          )}
+          {(admit.phase === 'idle' || admit.phase === 'failed') && onAdmit && (
+            <button className={step.id === activeId ? primaryBtn : quietBtn} disabled={working} onClick={onAdmit}>
+              {admit.phase === 'failed' ? 'Try again' : 'Admit and deploy the Factory Manager'}
+            </button>
+          )}
+        </div>
+      )}
+      {step.id === 'agent-builder' && !step.locked && (
+        <div className="mt-2 text-xs space-y-3" data-testid="agent-builder-panel">
+          <p>The Agent Builder interviews you and publishes a new agent. Admit and deploy it so there is someone to hand off to.</p>
+          <StaffAdmitBlock
+            admit={builderAdmit}
+            onAdmit={onAdmitBuilder}
+            ready={builders.find((b) => b.id === 'agent-builder')?.admitted === true}
+            idle="One action admits the Agent Builder and deploys it."
+            button="Admit and deploy the Agent Builder"
+            done="The Agent Builder is deployed. Open Chat with Agent Builder when you want to talk to it."
+            testId="agent-builder-admit"
+            primary={step.id === activeId}
+          />
+          <p>The Skill Builder turns a described task into a skill an agent can adopt. Admit and deploy it the same way.</p>
+          <StaffAdmitBlock
+            admit={skillAdmit}
+            onAdmit={onAdmitSkillBuilder}
+            ready={builders.find((b) => b.id === 'skill-builder')?.admitted === true}
+            idle="One action admits the Skill Builder and deploys it."
+            button="Admit and deploy the Skill Builder"
+            done="The Skill Builder is deployed. Open Chat with Skill Builder when you want to talk to it."
+            testId="skill-builder-admit"
+          />
+        </div>
+      )}
+      {step.id === 'channels' && !step.locked && (
+        <div className="mt-2 text-xs" data-testid="channels-panel">
+          <p>People can chat with agents in the console. Set up Slack, Discord or Buzz later if you want those channels.</p>
+          {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? 'Open Channels' : 'Set up a channel'}</button>}
+        </div>
+      )}
+      {step.id === 'link-ids' && (
+        <div className="mt-2 text-xs" data-testid="link-ids-panel">
+          {!step.locked && (
+            <>
+              <p>Link each person's id on those channels to their factory id, if you set up a channel.</p>
+              {builderLinks?.onOpenProfile && <button className="underline mr-3" onClick={builderLinks.onOpenProfile}>Your Profile</button>}
+              {builderLinks?.onOpenIdentities && <button className="underline" onClick={builderLinks.onOpenIdentities}>Identities page (admin)</button>}
+            </>
+          )}
+        </div>
+      )}
+      {step.id === 'hand-off' && !step.locked && (
+        <>
+        <div className="mt-2 text-xs space-y-2" data-testid="handoff-panel">
+          <p>Ask the Factory Manager to hand you to the Agent Builder. {HANDOFF_LIMIT}</p>
+          <p>Ask it: <em>{HANDOFF_MESSAGE}</em></p>
+          <ul className="space-y-1">
+            {builders.map((b) => (
+              <li key={b.id} data-builder={b.id} data-admitted={b.admitted}>
+                <strong>{b.name}</strong>: {b.purpose}{' '}
+                {b.attentionState ? (
+                  <span className="text-amber-700 dark:text-amber-400" data-testid="builder-attention">
+                    {b.attentionState === 'quarantined' ? 'Quarantined by the crash-loop watchdog' : `In ${b.attentionState}`}, so it cannot start.{' '}
+                    {onOpenTriage ? <button className="underline" onClick={onOpenTriage}>Open Triage to see why</button> : 'Open Triage to see why.'}
+                  </span>
+                ) : b.admitted && builderLinks?.onOpenAgent ? (
+                  <button className="underline" onClick={() => builderLinks.onOpenAgent?.(b.id)}>Chat with {b.name}</button>
+                ) : (
+                  <span className="text-slate-500">Not ready to start yet.</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          {builderLinks?.onOpenStudio && (
+            <p>You can also <button className="underline" onClick={builderLinks.onOpenStudio}>open Cartridge Studio</button> to register an agent by hand.</p>
+          )}
+        </div>
+        <div className="mt-2 text-xs" data-testid="first-question-panel">
+          {step.blocked ? (
+            <p role="alert" className="text-red-600">Chat is blocked, so this step cannot finish yet: {step.blockedCause}. The steps above still work.</p>
+          ) : (
+            <>
+              <p>Open Chat with the Factory Manager and ask: <em>{FIRST_QUESTION}</em></p>
+              {onOpenConversation && <button className={primaryBtn} onClick={onOpenConversation}>Chat with Factory Manager</button>}
+            </>
+          )}
+        </div>
+        </>
+      )}
+      {step.id !== 'models' && step.locked && (
+        <p className="mt-2 text-xs text-slate-500">
+          {state.locked ? 'Locked until the test call of the default model passes.' : 'Locked until the Factory Manager is deployed.'}
+        </p>
+      )}
+    </>
+  );
+
+  const renderStep = (step: GuideStep, index: number, compactOptional = false) => {
+    const isActive = step.id === activeId;
+    const forceOpen = Boolean(step.blocked) || (step.id === 'hand-off' && builders.some((b) => b.attentionState));
+    const canCollapse = Boolean(done) && step.done && !isActive && !forceOpen && !step.optional;
+    const collapsed = canCollapse && !expanded[step.id];
+    const frame = isActive
+      ? 'bg-white dark:bg-slate-900 border-2 border-teal-600 dark:border-teal-400 rounded-xl p-4 shadow-sm'
+      : collapsed
+        ? 'bg-white/70 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2'
+        : compactOptional
+          ? 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3'
+          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4';
+    return (
+      <li
+        key={step.id}
+        className={frame}
+        data-step={step.id}
+        data-locked={step.locked}
+        data-blocked={step.blocked ? 'true' : undefined}
+        data-active={isActive ? 'true' : undefined}
+        data-collapsed={collapsed ? 'true' : undefined}
+      >
+        <div className="flex items-center gap-2 text-sm font-semibold">
+          <span>{index}.</span>
+          <span>{step.title}</span>
+          <StepBadges step={step} state={state} admit={admit} />
+          {canCollapse && (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 underline"
+              data-testid="step-details"
+              aria-expanded={!collapsed}
+              onClick={() => toggle(step.id)}
+            >
+              {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+              {collapsed ? 'Details' : 'Hide'}
+            </button>
+          )}
+        </div>
+        {!collapsed && renderBody(step)}
+      </li>
+    );
+  };
+
   return (
     <div className="space-y-4" data-testid="setup-guide">
-      <header>
-        <h1 className="text-xl font-semibold">Set up your factory</h1>
-        <p className="text-xs text-slate-500 mt-1">Start with a model. The next steps open once a test call to the default model has passed.</p>
-        {done && (
-          <p className={`text-xs font-medium mt-1 ${summary.attention ? 'text-amber-700 dark:text-amber-400' : ''}`} data-testid="guide-summary" data-attention={summary.attention ? 'true' : undefined} role="status">
-            {summary.text}
-          </p>
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold">Set up your factory</h1>
+          <p className="text-sm text-slate-500 mt-1">Start with a model. Later steps open after a test call to the default model passes.</p>
+          {done && (
+            <p className={`text-sm font-medium mt-2 ${summary.attention ? 'text-amber-700 dark:text-amber-400' : 'text-slate-700 dark:text-slate-200'}`} data-testid="guide-summary" data-attention={summary.attention ? 'true' : undefined} role="status">
+              {summary.text}
+            </p>
+          )}
+        </div>
+        {onReopenTour && (
+          <button
+            type="button"
+            className="inline-flex items-center justify-center px-3 py-2 rounded-lg bg-teal-700 text-white text-sm font-medium dark:bg-teal-500 dark:text-slate-950"
+            data-testid="reopen-setup-tour"
+            onClick={onReopenTour}
+          >
+            Factory Manager tour
+          </button>
         )}
-        {staffNote && (
-          <div role="alert" className="mt-2 text-xs rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300 p-2 flex items-center gap-2" data-testid="staff-attention" data-kind={staffNote.kind}>
-            <AlertTriangle size={12} />
-            <span>{staffNote.text}</span>
-            {onOpenTriage && <button className="underline" data-testid="open-triage" onClick={onOpenTriage}>Open Triage</button>}
-          </div>
-        )}
-        {onReopenTour && <button className="text-xs underline mt-1" data-testid="reopen-setup-tour" onClick={onReopenTour}>Show the tour</button>}
       </header>
+      {staffNote && (
+        <div role="alert" className="text-xs rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300 p-2 flex items-center gap-2" data-testid="staff-attention" data-kind={staffNote.kind}>
+          <AlertTriangle size={12} />
+          <span>{staffNote.text}</span>
+          {onOpenTriage && <button className="underline" data-testid="open-triage" onClick={onOpenTriage}>Open Triage</button>}
+        </div>
+      )}
       <ol className="space-y-3">
-        {steps.map((step, i) => (
-          <li key={step.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4" data-step={step.id} data-locked={step.locked} data-blocked={step.blocked ? 'true' : undefined}>
-            <div className="flex items-center gap-2 text-sm font-semibold">
-              <span>{i + 1}.</span>
-              <span>{step.title}</span>
-              {step.locked && (
-                <span className="inline-flex items-center gap-1 text-xs text-slate-500"><Lock size={12} /> Locked</span>
-              )}
-              {step.blocked && !step.locked && (
-                <span className="inline-flex items-center gap-1 text-xs text-red-600"><AlertTriangle size={12} /> Blocked</span>
-              )}
-              {step.optional && (
-                <span className="inline-flex items-center gap-1 text-xs text-slate-500" data-testid="step-optional">Optional</span>
-              )}
-              {step.done && (
-                <span className="inline-flex items-center gap-1 text-xs text-emerald-600" data-testid="step-done"><CheckCircle size={12} /> Done</span>
-              )}
-              {step.id === 'models' && state.status === 'passed' && (
-                <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle size={12} /> Passed</span>
-              )}
-              {step.id === 'models' && stale && (
-                <span className="inline-flex items-center gap-1 text-xs text-amber-600"><AlertTriangle size={12} /> Stale</span>
-              )}
-              {step.id === 'manager-model' && admit.phase === 'done' && !step.done && (
-                <span className="inline-flex items-center gap-1 text-xs text-emerald-600"><CheckCircle size={12} /> Ready</span>
-              )}
-            </div>
-            {step.id === 'models' && (
-              <div className="mt-2 text-xs">
-                <p>{state.message}</p>
-                {state.status !== 'no_default' && onTest && (
-                  <button className={btn} disabled={busy} onClick={onTest}>
-                    <Play size={12} /> {busy ? 'Testing...' : 'Run a test call'}
-                  </button>
-                )}
-                <div className="mt-4">{children}</div>
-              </div>
-            )}
-            {step.id === 'manager-model' && !step.locked && (
-              <div className="mt-2 text-xs" data-testid="admit-panel">
-                {admit.phase === 'idle' && <p>One action admits the Factory Manager, which carries no budget, and deploys it. The deploy can take a few minutes.</p>}
-                {admit.phase === 'admitting' && <p role="status">Admitting the Factory Manager...</p>}
-                {admit.phase === 'deploying' && (
-                  <p role="status" data-testid="deploy-progress">
-                    Deploying. This can take a few minutes; you can leave this page open. State: {admit.state ?? 'checking'}, {Math.round(admit.elapsedMs / 1000)}s so far.
-                  </p>
-                )}
-                {admit.phase === 'done' && <p role="status">The Factory Manager is deployed and asleep until someone talks to it.</p>}
-                {admit.phase === 'failed' && (
-                  <div role="alert" className="text-red-600" data-testid="admit-failed">
-                    <p>{admit.message}</p>
-                    <p className="mt-1 text-slate-700 dark:text-slate-300">Next: {admit.next}</p>
-                  </div>
-                )}
-                {(admit.phase === 'idle' || admit.phase === 'failed') && onAdmit && (
-                  <button className={btn} disabled={working} onClick={onAdmit}>
-                    {admit.phase === 'failed' ? 'Try again' : 'Admit and deploy the Factory Manager'}
-                  </button>
-                )}
-              </div>
-            )}
-            {step.id === 'agent-builder' && !step.locked && (
-              <div className="mt-2 text-xs space-y-3" data-testid="agent-builder-panel">
-                <p>The Agent Builder interviews a person and drafts, tests and publishes a new agent. Admit and deploy it now so there is someone to hand off to at the end. The deploy can take a few minutes.</p>
-                <StaffAdmitBlock
-                  admit={builderAdmit}
-                  onAdmit={onAdmitBuilder}
-                  ready={builders.find((b) => b.id === 'agent-builder')?.admitted === true}
-                  idle="One action admits the Agent Builder, which carries no budget, and deploys it."
-                  button="Admit and deploy the Agent Builder"
-                  done="The Agent Builder is deployed and asleep until someone talks to it."
-                  testId="agent-builder-admit"
-                />
-                <p>The Skill Builder turns a described task into a skill an agent can adopt. Admit and deploy it the same way.</p>
-                <StaffAdmitBlock
-                  admit={skillAdmit}
-                  onAdmit={onAdmitSkillBuilder}
-                  ready={builders.find((b) => b.id === 'skill-builder')?.admitted === true}
-                  idle="One action admits the Skill Builder, which carries no budget, and deploys it."
-                  button="Admit and deploy the Skill Builder"
-                  done="The Skill Builder is deployed and asleep until someone talks to it."
-                  testId="skill-builder-admit"
-                />
-              </div>
-            )}
-            {step.id === 'channels' && !step.locked && (
-              <div className="mt-2 text-xs" data-testid="channels-panel">
-                <p>Optional. People can chat with agents in the console web interface. Set up a channel later if you want Slack, Discord or Buzz. A new factory has none, and nobody can link a channel account until one exists.</p>
-                {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? 'Open Channels' : 'Set up a channel'}</button>}
-              </div>
-            )}
-            {step.id === 'link-ids' && (
-              <div className="mt-2 text-xs" data-testid="link-ids-panel">
-                {!step.locked && (
-                  <>
-                    <p>Optional. Link each person's id on those channels to their factory id, if you set up a channel.</p>
-                    {builderLinks?.onOpenProfile && <button className="underline mr-3" onClick={builderLinks.onOpenProfile}>Your Profile</button>}
-                    {builderLinks?.onOpenIdentities && <button className="underline" onClick={builderLinks.onOpenIdentities}>Identities page (admin)</button>}
-                  </>
-                )}
-              </div>
-            )}
-            {step.id === 'hand-off' && !step.locked && (
-              <>
-              <div className="mt-2 text-xs space-y-2" data-testid="handoff-panel">
-                <p>Last step: the Factory Manager hands you to the Agent Builder. {HANDOFF_LIMIT}</p>
-                <p>Ask it: <em>{HANDOFF_MESSAGE}</em></p>
-                <ul className="space-y-1">
-                  {builders.map((b) => (
-                    <li key={b.id} data-builder={b.id} data-admitted={b.admitted}>
-                      <strong>{b.name}</strong>: {b.purpose}{' '}
-                      {b.attentionState ? (
-                        <span className="text-amber-700 dark:text-amber-400" data-testid="builder-attention">
-                          {b.attentionState === 'quarantined' ? 'Quarantined by the crash-loop watchdog' : `In ${b.attentionState}`}, so it cannot start.{' '}
-                          {onOpenTriage ? <button className="underline" onClick={onOpenTriage}>Open Triage to see why</button> : 'Open Triage to see why.'}
-                        </span>
-                      ) : b.admitted && builderLinks?.onOpenAgent ? (
-                        <button className="underline" onClick={() => builderLinks.onOpenAgent?.(b.id)}>Open its Conversation tab</button>
-                      ) : (
-                        <span className="text-slate-500">Not ready to start yet.</span>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-                {builderLinks?.onOpenStudio && (
-                  <p>What exists today: <button className="underline" onClick={builderLinks.onOpenStudio}>Cartridge Studio</button> to build an agent by hand.</p>
-                )}
-              </div>
-              <div className="mt-2 text-xs" data-testid="first-question-panel">
-                {step.blocked ? (
-                  <p role="alert" className="text-red-600">Chat is blocked, so this step cannot finish yet: {step.blockedCause}. The steps above still work.</p>
-                ) : (
-                  <>
-                    <p>Open the Conversation tab of the Factory Manager and ask: <em>{FIRST_QUESTION}</em></p>
-                    {onOpenConversation && <button className={btn} onClick={onOpenConversation}>Open the Conversation tab</button>}
-                  </>
-                )}
-              </div>
-              </>
-            )}
-            {step.id !== 'models' && step.locked && (
-              <p className="mt-2 text-xs text-slate-500">
-                {state.locked ? 'Locked until the test call of the default model passes.' : 'Locked until the Factory Manager is deployed.'}
-              </p>
-            )}
-          </li>
-        ))}
+        {required.map((step, i) => renderStep(step, i + 1))}
       </ol>
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs" data-testid="finley-panel">
-        <p className="text-sm font-semibold">Chuck Finley</p>
-        <p className="mt-1">Chuck is house staff. Admit and deploy him so he can read this factory&apos;s cloud bill and each agent&apos;s spend against its budget. His weekly model-rate job is on by default. This step does not need a model. The deploy can take a few minutes.</p>
+        <p className="text-sm font-semibold">House staff: Chuck Finley</p>
+        <p className="mt-1">Chuck reads this factory's cloud bill and each agent's spend against its budget. Admit and deploy him when you want that help. This step does not need a model.</p>
         <StaffAdmitBlock
           admit={finleyAdmit}
           onAdmit={onAdmitFinley}
           ready={finleyAdmitted}
-          idle="One action admits Chuck Finley, who carries no budget, and deploys him."
+          idle="One action admits Chuck Finley and deploys him."
           button="Admit and deploy Chuck Finley"
-          done="Chuck Finley is deployed and asleep until someone talks to him."
+          done="Chuck Finley is deployed. Open Chat when you want to talk to him."
           testId="finley-admit"
         />
         {finleyAdmitted && (
           <div className="mt-3 space-y-2" data-testid="chuck-handoff-panel">
-            <p>After house staff is set up, Chuck takes over the guide for budgets, budget approvers, and roles. He uses the same setup actions as the Factory Manager, acting with your privileges. He does not change a budget on his own authority.</p>
+            <p>Chuck can walk you through budgets, budget approvers, and roles. He uses your privileges and does not change a budget on his own.</p>
             <p>Ask the Factory Manager: <em>{CHUCK_HANDOFF_MESSAGE}</em></p>
             {builderLinks?.onOpenAgent && (
-              <button className="underline" onClick={() => builderLinks.onOpenAgent?.('finley')}>Open Chuck Finley&apos;s Conversation tab</button>
+              <button className={primaryBtn} onClick={() => builderLinks.onOpenAgent?.('finley')}>Chat with Chuck Finley</button>
             )}
           </div>
         )}
       </div>
+      {optional.length > 0 && (
+        <section className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-3 space-y-2" data-testid="optional-steps">
+          <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Optional</h2>
+          <p className="text-xs text-slate-500">Channels and identity linking can wait. Chat in the console is enough to get started.</p>
+          <ol className="space-y-2">
+            {optional.map((step, i) => renderStep(step, required.length + i + 1, true))}
+          </ol>
+        </section>
+      )}
       {tour}
     </div>
   );
@@ -315,7 +395,7 @@ interface SetupGuideProps {
   agentIds?: ReadonlyArray<string>;
   /** Fleet rows with state. A house-staff agent can start only after deploy (SLEEPING or awake). */
   agents?: ReadonlyArray<StaffPresence>;
-  /** Hand the admin to the Conversation tab of an agent. */
+  /** Hand the admin to Chat with an agent. */
   onOpenConversation?: (agentId: string) => void;
   onOpenStudio?: () => void;
   /** E5-S1: why chat cannot work, when the cause is outside the console and control plane. Absent means chat is expected to work. */
@@ -328,19 +408,13 @@ interface SetupGuideProps {
   managerAdmitted?: boolean;
   /** #1332: the last fleet read failed, so house-staff health is unknown. */
   fleetLoadFailed?: boolean;
+  /** #1346: reopen the docked Factory Manager tour from the guide header. */
+  onReopenTour?: () => void;
 }
 
-export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false, fleetLoadFailed = false }) => {
+export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false, fleetLoadFailed = false, onReopenTour }) => {
   const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
   const attention = staffAttention(fleet);
-  const { flags, mark } = useTourFlags();
-  const [reopened, setReopened] = useState(false);
-  const [closed, setClosed] = useState(false);
-  const closeTour = () => {
-    setReopened(false);
-    setClosed(true);
-    void mark({ setup: true });
-  };
   const [admit, setAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [managerId, setManagerId] = useState<string | null>(null);
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
@@ -459,17 +533,8 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         attention={attention}
         staffHealthUnknown={fleetLoadFailed}
         onOpenTriage={onGo ? () => onGo('triage') : undefined}
-        onReopenTour={() => {
-          setClosed(false);
-          setReopened(true);
-        }}
-        tour={
-          setupTourDue({ managerAdmitted, admitDone: admit.phase === 'done', seen: flags ? flags.setup : null, reopened, closed })
-            // No onVisit here on purpose: leaving the guide screen would unmount the tour and lose its place, so every step is a plain Next.
-            ? <SetupTour done={done} attention={attention} staffHealthUnknown={fleetLoadFailed} onGo={onGo} onDone={closeTour} onSkip={closeTour} />
-            : undefined
-        }
-        onOpenConversation={managerId && onOpenConversation ? () => onOpenConversation(managerId) : undefined}
+        onReopenTour={onReopenTour}
+        onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
         <ExecutiveOfficeView
           onCatalogChanged={() => {

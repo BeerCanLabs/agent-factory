@@ -196,6 +196,32 @@ body {
   border-color: #334155;
 }
 
+.setup-tour-dock {
+  width: min(22rem, calc(100vw - 1.2rem));
+}
+.setup-tour-panel {
+  pointer-events: auto;
+  width: 100%;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+  color: #0f172a;
+  border: 1px solid rgba(15, 118, 110, 0.18);
+  border-radius: 1.4rem 1.4rem 0.45rem 1.4rem;
+  padding: 1.05rem 1.15rem 1rem;
+  box-shadow: 0 24px 50px rgba(15, 23, 42, 0.22), 0 2px 0 rgba(255, 255, 255, 0.7) inset;
+}
+.dark .setup-tour-panel {
+  background: linear-gradient(180deg, #132033 0%, #0b1624 100%);
+  color: #f8fafc;
+  border-color: rgba(94, 234, 212, 0.22);
+  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.5);
+}
+.setup-tour-graphic {
+  display: block;
+  width: 72px;
+  height: auto;
+  filter: drop-shadow(0 10px 16px rgba(4, 47, 46, 0.28));
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tour-avatar, .tour-avatar-eyes, .tour-step, .manager-greeting-figure-in, .manager-greeting-bubble-in, .manager-greeting-figure .tour-avatar { animation: none !important; }
 }

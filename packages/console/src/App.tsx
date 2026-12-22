@@ -16,12 +16,12 @@ import { CredentialsView } from './views/CredentialsView.js';
 import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { IdentitiesView } from './views/IdentitiesView.js';
-import { useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
+import { SetupTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
 import { ManagerGreeting } from './views/ManagerGreeting.js';
-import { noAccessMessage, screenForReopenedTour, welcomeVisible } from './views/tour-model.js';
+import { noAccessMessage, screenForReopenedTour, setupTourDue, welcomeVisible } from './views/tour-model.js';
 import { ReadinessView } from './views/ReadinessView.js';
 import { SetupGuide } from './views/SetupGuide.js';
-import { firstScreen, staffAttention } from './views/setup-guide-model.js';
+import { firstScreen, requiredSetupComplete, staffAttention } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
 import { ProfileView } from './views/ProfileView.js';
@@ -116,6 +116,27 @@ const MainLayout: React.FC = () => {
     setTourReopened(false);
     void markTour({ welcome: true });
   };
+  const [setupTourReopened, setSetupTourReopened] = useState(false);
+  const [setupTourClosed, setSetupTourClosed] = useState(false);
+  const [firstRunDone, setFirstRunDone] = useState<Record<string, boolean> | undefined>(undefined);
+  const managerAdmitted = allAgents.some((a) => a.id === ADMITTED_AGENT_ID);
+  const setupComplete = requiredSetupComplete(firstRunDone);
+  const showSetupTour = !showWelcome && setupTourDue({
+    managerAdmitted,
+    admitDone: false,
+    seen: tourFlags ? tourFlags.setup : null,
+    reopened: setupTourReopened,
+    closed: setupTourClosed,
+  });
+  const closeSetupTour = () => {
+    setSetupTourReopened(false);
+    setSetupTourClosed(true);
+    void markTour({ setup: true });
+  };
+  const reopenSetupTour = () => {
+    setSetupTourClosed(false);
+    setSetupTourReopened(true);
+  };
   const [isUpdateDrawerOpen, setIsUpdateDrawerOpen] = useState(false);
   const [selectedAgentForUpdate, setSelectedAgentForUpdate] = useState<AgentRecord | null>(null);
 
@@ -124,6 +145,14 @@ const MainLayout: React.FC = () => {
   const handleCheckUpdate = async (agentId: string) => {
     await factoryApi.checkAgentUpdate(agentId);
     await loadData();
+  };
+
+  const loadFirstRun = async () => {
+    try {
+      setFirstRunDone((await factoryApi.getFirstRunSteps()).steps);
+    } catch {
+      setFirstRunDone(undefined);
+    }
   };
 
   // Outstanding credentials per agent (§6.11 K5). Admin-only on the API; others simply see no counts.
@@ -153,6 +182,7 @@ const MainLayout: React.FC = () => {
       setFleetLoadFailed(false);
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
+      void loadFirstRun();
       // The fleet poll holds a stale closure: decide from the current selection, not the captured one.
       setSelectedAgentId((prev) => keepSelectedAgent(prev, agentList));
     } catch (err) {
@@ -208,7 +238,8 @@ const MainLayout: React.FC = () => {
         onOpenUpdates={() => setIsUpdateDrawerOpen(true)}
         onOpenTour={() => {
           setCurrentScreen(screenForReopenedTour(currentScreen));
-          setTourReopened(true);
+          if (managerAdmitted) reopenSetupTour();
+          else setTourReopened(true);
         }}
       />
 
@@ -230,7 +261,7 @@ const MainLayout: React.FC = () => {
           onSelectAgentDm={handleSelectAgentDm}
         />
 
-        <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) ? 'pb-72' : ''}`}>
+        <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72' : ''}`}>
           {currentScreen === 'readiness' && <ReadinessView reopened={readinessReopened} onOpenGuide={() => setCurrentScreen('guide')} />}
 
           {currentScreen === 'guide' && (
@@ -242,8 +273,9 @@ const MainLayout: React.FC = () => {
               onOpenStudio={() => setCurrentScreen('studio')}
               onAdmitted={loadData}
               onGo={setCurrentScreen}
-              managerAdmitted={allAgents.some((a) => a.id === ADMITTED_AGENT_ID)}
+              managerAdmitted={managerAdmitted}
               fleetLoadFailed={fleetLoadFailed}
+              onReopenTour={reopenSetupTour}
             />
           )}
 
@@ -384,9 +416,22 @@ const MainLayout: React.FC = () => {
           whoami={whoami}
           attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
           staffHealthUnknown={fleetLoadFailed}
+          setupComplete={setupComplete}
           onVisit={(screen) => setCurrentScreen(screen)}
           onSkip={closeWelcome}
           onDone={closeWelcome}
+        />
+      )}
+
+      {showSetupTour && (
+        <SetupTour
+          done={firstRunDone}
+          attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
+          staffHealthUnknown={fleetLoadFailed}
+          onGo={setCurrentScreen}
+          onVisit={setCurrentScreen}
+          onDone={closeSetupTour}
+          onSkip={closeSetupTour}
         />
       )}
     </div>
