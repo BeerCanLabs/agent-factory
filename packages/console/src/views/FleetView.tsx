@@ -26,7 +26,6 @@ import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
-import { memorySizeLabel } from '../components/agent-facts.js';
 import { FACTORY_SYSTEM_SERVICES, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import {
@@ -456,10 +455,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
       </div>
 
       {/* KPI Metric Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Fleet Size</span>
+            <span>Agents</span>
             <Zap className="w-4 h-4 text-blue-500" />
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{displayedAgents.length}</div>
@@ -470,32 +469,24 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Active Containers</span>
+            <span>Working now</span>
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{runningCount}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{sleepingCount} Cold / Sleeping</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{sleepingCount} asleep (costs nothing)</div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
           <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Total Monthly Cost</span>
+            <span>Spent this month</span>
             <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">${totalMonthlyCost.toFixed(2)}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">of ${totalMonthlyBudget.toFixed(2)} allocated budget</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            {totalMonthlyBudget > 0 ? `of $${totalMonthlyBudget.toFixed(2)} monthly budget` : 'No monthly budget set'}
+          </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400 flex items-center justify-between">
-            <span>Perimeter Isolation</span>
-            <span className="text-[10px] bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-400 px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-800">
-              Zero-Trust
-            </span>
-          </div>
-          <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 mt-1">No Public IPs</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">Egress only via gatekeeper-egress</div>
-        </div>
       </div>
 
       {/* Filter & Search Bar */}
@@ -559,11 +550,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <thead className="bg-slate-100 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Agent</th>
-                <th className="py-3 px-4">Department</th>
                 <th className="py-3 px-4">State</th>
                 <th className="py-3 px-4">Active Model</th>
                 <th className="py-3 px-4">Spend</th>
-                <th className="py-3 px-4">Persistence</th>
                 <th className="py-3 px-4 text-right">Quick Controls</th>
               </tr>
             </thead>
@@ -661,7 +650,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       )}
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-slate-700 dark:text-slate-300 font-medium">{agent.domain || 'Core'}</td>
                   <td className="py-3 px-4">{getStateBadge(agent)}</td>
                   <td className="py-3 px-4">
                     {(() => {
@@ -698,15 +686,14 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       );
                     })()}
                     <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                      cap: {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
-                        ? 'Exempt'
+                      {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
+                        ? 'No limit'
                         : agent.spendLimitMonthlyUsd
-                        ? `$${agent.spendLimitMonthlyUsd}/mo`
-                        : `$${agent.spendLimitUsd || 0}/day`}
+                        ? `Limit $${agent.spendLimitMonthlyUsd}/month`
+                        : agent.spendLimitUsd
+                        ? `Limit $${agent.spendLimitUsd}/day`
+                        : 'No budget set'}
                     </div>
-                  </td>
-                  <td className="py-3 px-4">
-                    <div className="text-[11px] text-slate-700 dark:text-slate-300">{memorySizeLabel(agent.sqliteSizeKb)}</div>
                   </td>
                   <td className="py-3 px-4 text-right">
                     <div className="flex items-center justify-end space-x-1.5">
@@ -822,9 +809,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
               ))}
               {filteredAgents.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="p-4">
+                  <td colSpan={5} className="p-4">
                     {agents.length === 0 ? (
-                      <EmptyState title="No agents yet." body="Create one from Setup or the agent builder, and it shows up here." />
+                      <EmptyState title="No agents yet." body="Add one with the Agent Builder or Add an agent, and it shows up here." />
                     ) : (
                       <EmptyState title="No agents match." body="Clear the search or pick another tab to see the rest." />
                     )}

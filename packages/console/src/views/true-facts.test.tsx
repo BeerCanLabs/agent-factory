@@ -45,6 +45,17 @@ const BANNED = [
   'BeerCanLabs Engine',
   'v0.1.0',
   'Cryptographically Sealed',
+  // GAP-436: internal or never-reported text on the Agents page and the header.
+  'Perimeter Isolation',
+  'No Public IPs',
+  'gatekeeper-egress',
+  'Active Containers',
+  'Cold / Sleeping',
+  'allocated budget',
+  'Persistence',
+  'Department',
+  'Ledger WORM',
+  'Pending Verify',
   'Pre-Flight Passed',
 ];
 
@@ -106,5 +117,28 @@ describe('GAP-425 d1: screens state only true facts', () => {
       <FleetView agents={[{ ...ada, installedVersion: '2.3.4' }]} onSelectAgent={() => {}} onRefresh={() => {}} />,
     );
     assert.match(versioned, />v2\.3\.4</);
+  });
+});
+
+describe('GAP-436: the Agents page and header in plain, true words', () => {
+  it('the cost card names a monthly budget only when one is set', () => {
+    const none = renderToStaticMarkup(<FleetView agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.match(none, /Spent this month/);
+    assert.match(none, /No monthly budget set/);
+    const set = renderToStaticMarkup(<FleetView agents={[{ ...ada, spendLimitMonthlyUsd: 20 }]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.match(set, /of \$20\.00 monthly budget/);
+    assert.match(set, /Limit \$20\/month/);
+  });
+
+  it('the spend line says "No budget set" for an agent with no limit, and counts working and asleep agents', () => {
+    const html = screens['agent list'];
+    assert.match(html, /No budget set/);
+    assert.match(html, /Working now/);
+    assert.match(html, /1 asleep \(costs nothing\)/);
+  });
+
+  it('the header says "Activity log" with a Check button', () => {
+    assert.match(screens.header, /Activity log:/);
+    assert.match(screens.header, />Check</);
   });
 });

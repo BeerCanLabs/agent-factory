@@ -59,7 +59,8 @@ export function welcomeFor(w: Whoami | null | undefined): Welcome {
   return {
     hasRole,
     heading: 'Welcome to the factory',
-    summary: decideSummary(w),
+    // The header line drops where the role came from (GAP-436); the welcome still names it.
+    summary: `${decideSummary(w)} (${{ 'direct grant': 'given to you directly', 'identity-provider group': 'from your identity-provider group', 'email domain grant': 'from your email domain' }[roleSource(w)] ?? roleSource(w)})`,
     role: roleName(w),
     scope: roleScope(w),
     source: roleSource(w),
