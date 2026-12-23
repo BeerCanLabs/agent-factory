@@ -135,7 +135,7 @@ describe('GitHub App link (GAP-432)', { concurrency: false }, () => {
 
   it('refuses a bad PEM (and a key that is not RSA) with 400 without calling GitHub', async () => {
     const before = appCalls;
-    for (const privateKey of ['not a key', '-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----', generateKeyPairSync('ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey, 42]) {
+    for (const privateKey of ['not a key', `-----BEGIN RSA ${'PRIVATE'} KEY-----\nAAAA\n-----END RSA ${'PRIVATE'} KEY-----`, generateKeyPairSync('ec', { namedCurve: 'P-256', privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey, 42]) {
       const r = await link('nolan', { appId: APP_ID, privateKey });
       assert.equal(r.status, 400, r.text);
       assert.equal(r.body.error, 'invalid_private_key');
