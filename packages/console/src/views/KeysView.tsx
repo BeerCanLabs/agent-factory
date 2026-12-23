@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi, type AccountSession, type KeyView, type OAuthClientAdminView, type OAuthConsentView, type RefreshFamily } from '../api/client.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, oauthClientToggleCopy, oauthClientsAdminIntro, sessionLifetimeCopy, type FactoryIssuerInfo } from './keys-model.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
@@ -23,6 +24,8 @@ export const KeysView: React.FC = () => {
   );
   const [sessions, setSessions] = useState<AccountSession[]>([]);
   const [families, setFamilies] = useState<RefreshFamily[]>([]);
+  // GAP-425: revoke key, rotate key and revoke refresh family ask first and say what stops working.
+  const [pending, setPending] = useState<{ title: string; confirmLabel: string; consequence: string; act: () => Promise<unknown> } | null>(null);
 
   const load = async () => {
     try {
@@ -91,6 +94,20 @@ export const KeysView: React.FC = () => {
 
   return (
     <div className="space-y-8 text-xs max-w-5xl">
+      {pending && (
+        <ConfirmDialog
+          title={pending.title}
+          confirmLabel={pending.confirmLabel}
+          onCancel={() => setPending(null)}
+          onConfirm={async () => {
+            const act = pending.act;
+            setPending(null);
+            await run(act);
+          }}
+        >
+          <p>{pending.consequence}</p>
+        </ConfirmDialog>
+      )}
       <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Factory issuer</h2>
         <p className="text-slate-500 dark:text-slate-400">{keysAccessTokenCopy().issuer}</p>
@@ -160,7 +177,19 @@ export const KeysView: React.FC = () => {
                 <td className="px-2 py-2">{f.holder === 'device' ? 'device (90-day)' : 'person (30-day)'}</td>
                 <td className="px-2 py-2 text-slate-500">{new Date(f.expiresAt).toLocaleString()}</td>
                 <td className="px-2 py-2 text-right">
-                  <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeRefreshFamily(f.familyId))}>Revoke</button>
+                  <button
+                    className={dangerBtn}
+                    onClick={() =>
+                      setPending({
+                        title: `Sign ${f.clientName} out?`,
+                        confirmLabel: 'Revoke',
+                        consequence: `${f.clientName} is signed out and can no longer renew its sign-in. Whoever uses it must sign in again.`,
+                        act: () => factoryApi.revokeRefreshFamily(f.familyId),
+                      })
+                    }
+                  >
+                    Revoke
+                  </button>
                 </td>
               </tr>
             ))}
@@ -250,10 +279,30 @@ export const KeysView: React.FC = () => {
                     <td className="px-3 py-2 text-right space-x-1">
                       {!k.revokedAt && (
                         <>
-                          <button className={btn} onClick={() => run(() => factoryApi.rotateKey(k.id))}>
+                          <button
+                            className={btn}
+                            onClick={() =>
+                              setPending({
+                                title: `Rotate key ${k.id}?`,
+                                confirmLabel: 'Rotate',
+                                consequence: 'The current key stops working now. You get a new key once, here. Anything that uses the old key fails until you give it the new one.',
+                                act: () => factoryApi.rotateKey(k.id),
+                              })
+                            }
+                          >
                             Rotate
                           </button>
-                          <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeKey(k.id))}>
+                          <button
+                            className={dangerBtn}
+                            onClick={() =>
+                              setPending({
+                                title: `Revoke key ${k.id}?`,
+                                confirmLabel: 'Revoke',
+                                consequence: 'This key stops working now and cannot be turned back on. Anything that uses it fails until you give it a new key.',
+                                act: () => factoryApi.revokeKey(k.id),
+                              })
+                            }
+                          >
                             Revoke
                           </button>
                         </>

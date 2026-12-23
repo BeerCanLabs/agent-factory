@@ -63,7 +63,7 @@ export const LedgerView: React.FC = () => {
             <span>Immutable WORM Execution Ledger</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Write-Once-Read-Many cryptographic audit trail backed by S3 Object Lock & GCS Bucket Retention.
+            A record of every action in this factory. Each entry is chained to the one before it, so a change shows up when the log is checked.
           </p>
         </div>
 
