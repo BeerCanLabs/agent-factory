@@ -33,6 +33,7 @@ import {
 } from './workload-identity.js';
 import { SESSION_COOKIE, cookieValue, sameOrigin, sessionEmail, sessionIdp } from './login.js';
 import { isSnapshotConflict } from './revocation-set.js';
+import { signInPage } from './sign-in-style.js';
 
 export type McpOAuthClientRecord = {
   clientId: string;
@@ -1255,31 +1256,7 @@ export function consentPageHtml(input: {
   const items = input.scopes
     .map((scope) => `<li data-scope="${esc(scope.id)}"><span class="scope-id">${esc(scope.id)}</span> ${esc(scope.label)}</li>`)
     .join('');
-  return `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Connect MCP Application</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1.5rem; color: #111; line-height: 1.5; }
-    .box { border: 1px solid #ccc; border-radius: 8px; padding: 1.5rem; background: #fafafa; }
-    h1 { font-size: 1.4rem; margin-top: 0; }
-    .origin-host { font-size: 1.05rem; }
-    .client-origin { font-family: monospace; font-size: 0.85rem; }
-    ul.scope-list { padding-left: 1.2rem; }
-    ul.scope-list li { margin: 0.35rem 0; }
-    .scope-id { font-family: monospace; font-size: 0.8rem; color: #555; margin-right: 0.35rem; }
-    .note { font-size: 0.85rem; color: #444; }
-    .btn-row { display: flex; gap: 1rem; margin-top: 1.5rem; }
-    button { flex: 1; padding: 0.6rem 1rem; font-size: 1rem; border-radius: 6px; cursor: pointer; border: 1px solid #888; }
-    button.primary { background: #0066cc; color: #fff; border-color: #0055aa; font-weight: 600; }
-    button.secondary { background: #fff; color: #333; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h1>Authorize MCP Client</h1>
+  const body = `<div class="card">
     <p class="origin-host"><strong>${esc(host)}</strong> wants to act as you.</p>
     <p>Origin: <code class="client-origin">${esc(input.origin)}</code></p>
     <p class="note">This is a third-party application. Factory Console, Garrison, Web Chat, and Connect are first-party apps and are not shown this screen.</p>
@@ -1297,9 +1274,25 @@ export function consentPageHtml(input: {
         <button type="submit" name="decision" value="approve" class="primary">Approve</button>
       </div>
     </form>
-  </div>
-</body>
-</html>`;
+  </div>`;
+  return signInPage({ title: 'Connect MCP Application', heading: 'Authorize MCP Client', body, css: CONSENT_CSS });
+}
+
+/** Consent-page details on top of the shared sign-in look (TSK-519). */
+const CONSENT_CSS = [
+  '.note{font-size:.9rem;color:#a9cbd6}',
+  '.client-origin{word-break:break-all}',
+  '.meta{margin-top:1rem}',
+  'ul.scope-list{padding-left:1.2rem;margin:.35rem 0 0}',
+  'ul.scope-list li{margin:.35rem 0}',
+  '.scope-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem;color:#a9cbd6;margin-right:.35rem}',
+  '.btn-row{display:flex;gap:1rem;margin-top:1.5rem}',
+  '.btn-row button{flex:1}',
+].join('');
+
+/** A short refusal page on the authorize path, in the shared sign-in look. */
+function authorizeRefusalPage(heading: string, message: string): string {
+  return signInPage({ title: heading, heading, body: `<div class="card"><p>${esc(message)}</p></div>` });
 }
 
 function issueAuthorizationCode(
@@ -1473,7 +1466,7 @@ async function handleAuthorizeGet(
   const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false);
   if (!who.actor.startsWith('user:')) {
     res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
-    res.end('<!doctype html><html><body><h1>Access Denied</h1><p>You are signed in, but this factory has not granted you access yet.</p></body></html>');
+    res.end(authorizeRefusalPage('Access Denied', 'You are signed in, but this factory has not granted you access yet.'));
     return true;
   }
   const principalId = who.actor;
@@ -1482,7 +1475,7 @@ async function handleAuthorizeGet(
   const existingConsents = store.listConsents(principalId);
   if (existingConsents.length >= 15 && !existingConsents.some((c) => c.clientId === client!.clientId)) {
     res.writeHead(400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
-    res.end('<!doctype html><html><body><h1>Limit Reached</h1><p>Maximum connected MCP applications limit reached (15). Revoke an existing app before connecting a new one.</p></body></html>');
+    res.end(authorizeRefusalPage('Limit Reached', 'Maximum connected MCP applications limit reached (15). Revoke an existing app before connecting a new one.'));
     return true;
   }
 
