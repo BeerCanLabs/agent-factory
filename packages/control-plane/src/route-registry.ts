@@ -1390,6 +1390,20 @@ const GitHubAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
   ci: jsonSchema.boolean({
     description: 'Grant checks and statuses (read) without subscribing to events.',
   }),
+  // GAP-431: the same allowlist as EXPLICIT_APP_PERMISSIONS in github-app-setup.ts (github-app-start-schema.test.ts checks it).
+  permissions: {
+    ...jsonSchema.object(
+      Object.fromEntries(
+        ['actions', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages', 'pull_requests', 'repository_projects', 'statuses', 'workflows', 'organization_projects']
+          .map((key) => [key, jsonSchema.string({ description: `GitHub App ${key} permission`, enum: ['read', 'write'] })]),
+      ),
+      {
+        additionalProperties: false,
+        description: 'The app\'s exact permissions: GitHub App permission name to read or write, at most 20. Replaces the permissions derived from the agent\'s skills; metadata (read) is always added. Events and the webhook are still decided by the agent\'s skills and the flags above.',
+      },
+    ),
+    maxProperties: 20,
+  },
 });
 
 const GitHubAppInstallationsBodySchema: JsonSchemaObject = jsonSchema.object({
