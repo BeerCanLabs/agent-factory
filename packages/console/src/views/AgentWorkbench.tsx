@@ -54,16 +54,18 @@ import {
   type ConversationEntry,
   type LocalConversationEntry,
 } from '../components/unread-dm-model.js';
+import { agentDisplayName, houseStaffJob, plainAgentState, plainState } from '../copy/plain-state.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 type WorkbenchTab = 'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle';
 
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
 const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, state: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
   no_agent_running: {
-    sentence: (name, state) => `No agent is running: ${name} is not running (state: ${state}), so it cannot answer.`,
+    sentence: (name, state) => `No agent is running: ${name} is not running right now (${plainState(state)}), so it cannot answer.`,
     action: (state) =>
       state === 'PENDING_BUDGET'
-        ? { text: 'See the budget notice on this agent: the budget is raised on Fleet or FinOps' }
+        ? { text: `See the budget notice on this agent: raise its budget on ${screenTitle('fleet')} or ${screenTitle('finops')}` }
         : { text: 'Open Lifecycle to see why it is not running', tab: 'lifecycle' },
   },
   no_model_route: {
@@ -456,7 +458,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const handleReinstate = async () => {
     try {
       await factoryApi.reinstateAgent(agent.id);
-      lifecycleOk(`${agent.name} reinstated to active service (SLEEPING).`);
+      lifecycleOk(`${agent.name} reinstated. It is asleep until someone messages it.`);
       onRefresh();
     } catch (err: any) {
       lifecycleFailed(`bring ${agent.name} back`, err);
@@ -512,17 +514,17 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 onChange={(e) => onSelectAgent(e.target.value)}
                 className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-bold text-base rounded px-2 py-1 border border-slate-300 dark:border-slate-800 cursor-pointer focus:outline-none focus:border-emerald-500"
               >
-                <optgroup label="User Agents">
+                <optgroup label="Your agents">
                   {agents.filter((a) => !a.isBuiltin && a.category !== 'builtin').map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({a.id})
+                      {agentDisplayName(a)} ({a.id})
                     </option>
                   ))}
                 </optgroup>
-                <optgroup label="Built-in System Actors">
+                <optgroup label="Built-in">
                   {agents.filter((a) => a.isBuiltin || a.category === 'builtin').map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({a.id})
+                      {agentDisplayName(a)} ({a.id})
                     </option>
                   ))}
                 </optgroup>
@@ -533,7 +535,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 </span>
               ) : (
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                  User Agent
+                  Your agent
                 </span>
               )}
               <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
@@ -547,14 +549,14 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                     <span>{cat ? modelDisplayLabel(cat) : agent.model}</span>
                     {cat && isPersonalByomModel(cat) && (
                       <span className="font-sans text-[9px] font-semibold text-purple-600 dark:text-purple-400">
-                        (BYOM)
+                        (your own plan)
                       </span>
                     )}
                   </span>
                 );
               })()}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{agent.role || 'Autonomous Cartridge'}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{agent.role || houseStaffJob(agent) || 'Agent'}</p>
           </div>
         </div>
 
@@ -580,8 +582,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           )}
 
           <div className="text-right">
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Current State</div>
-            <div className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{agent.state}</div>
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">State</div>
+            <div className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{plainAgentState(agent)}</div>
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
           <div className="text-right">
@@ -593,7 +595,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend Cap</div>
             <div className="font-bold text-slate-700 dark:text-slate-300">
               {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
-                ? agent.houseStaff ? 'No budget applies' : 'Exempt (System Core)'
+                ? 'No budget applies'
                 : agent.spendLimitMonthlyUsd && agent.spendLimitUsd
                 ? `$${agent.spendLimitMonthlyUsd}/mo ($${agent.spendLimitUsd}/day)`
                 : agent.spendLimitMonthlyUsd
@@ -619,7 +621,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             className="flex items-start space-x-2 bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-300 rounded-xl px-4 py-3 text-xs"
           >
             <span className="font-bold whitespace-nowrap">{agent.name} is out of budget.</span>
-            <span>{detail} Raise it with the budget control on the Fleet or FinOps view.</span>
+            <span>{detail} Raise it with the budget control on {screenTitle('fleet')} or {screenTitle('finops')}.</span>
           </div>
         );
       })()}
@@ -673,7 +675,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <div className="space-y-2 text-xs">
               <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
                 <span className="text-slate-500 dark:text-slate-400">State</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{agent.state}</span>
+                <span className="text-slate-700 dark:text-slate-200 text-right">{plainAgentState(agent)}</span>
               </div>
               <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
                 <span className="text-slate-500 dark:text-slate-400">Last state change</span>

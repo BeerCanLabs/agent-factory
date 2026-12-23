@@ -4,6 +4,7 @@ import { IDENTITY_PROVIDERS, type IdentityProvider } from '../api/types.js';
 import { OPTIONAL_PROVIDERS, PROVIDER_LABELS, addRefusal, channelsNotice, confirmUnlinkText, profileRows, withoutLink, type ProfileLink } from './profile-model.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 
@@ -72,7 +73,7 @@ export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () 
 
   return (
     <div className="space-y-4 text-sm">
-      <h2 className="text-lg font-semibold">Profile</h2>
+      <h2 className="text-lg font-semibold">{screenTitle('profile')}</h2>
       {error ? <ErrorBanner error={error} /> : null}
       <section aria-label="Linked channels">
         <h3 className="font-medium mb-2">Linked channels</h3>

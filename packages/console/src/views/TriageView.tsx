@@ -5,6 +5,7 @@ import { factoryApi } from '../api/client.js';
 import { loadTriage, watchdogSummary } from './triage-model.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { EmptyState } from '../components/EmptyState.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 export const TriageView: React.FC = () => {
   const [incidents, setIncidents] = useState<TriageIncident[]>([]);
@@ -37,19 +38,19 @@ export const TriageView: React.FC = () => {
       case 'CRITICAL':
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-950 text-red-400 border border-red-800">
-            CRITICAL
+            Critical
           </span>
         );
       case 'ERROR':
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-950 text-amber-400 border border-amber-800">
-            ERROR
+            Error
           </span>
         );
       default:
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
-            WARNING
+            Warning
           </span>
         );
     }
@@ -71,7 +72,7 @@ export const TriageView: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <AlertOctagon className="w-5 h-5 text-red-500 dark:text-red-400" />
-            <span>Triage & Unified Fault Center</span>
+            <span>{screenTitle('triage')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Centralized error and crash stream: container OOMs, pre-flight secret validation failures, and egress timeouts.

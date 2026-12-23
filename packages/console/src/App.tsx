@@ -45,6 +45,7 @@ import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from '
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
 import { screenFromSearch } from './console-location.js';
+import { screenTitle } from './copy/screen-names.js';
 
 /** Deep link, e.g. from the OAuth consent page: `/?view=guide`, `/?view=credentials&agent=<id>`, or `/?view=identities`. */
 function initialLocation(): { screen: ScreenId; agentId?: string } {
@@ -79,7 +80,7 @@ const Banners: React.FC = () => {
         </div>
       )}
       {Boolean(whoami?.breakGlassAlert) && (
-        <div className="bg-red-100 text-red-900 text-xs px-4 py-2">Break-glass key was used. Rotate it in Your API Keys / People &amp; Access.</div>
+        <div className="bg-red-100 text-red-900 text-xs px-4 py-2">Break-glass key was used. Rotate it in {screenTitle('keys')} or {screenTitle('people')}.</div>
       )}
     </>
   );
@@ -272,6 +273,10 @@ const MainLayout: React.FC = () => {
             />
           )}
 
+          {(currentScreen === 'workbench' || currentScreen === 'credentials') && (
+            <h1 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">{screenTitle(currentScreen)}</h1>
+          )}
+
           {currentScreen === 'workbench' && selectedAgent && (
             <AgentWorkbench
               agent={selectedAgent}
@@ -303,7 +308,7 @@ const MainLayout: React.FC = () => {
             hasRole('admin') ? (
               <IdentitiesView />
             ) : (
-              <NoPageAccess role="admin" what="Chat account links are managed by admins. To link your own, open Profile." />
+              <NoPageAccess role="admin" what={`Chat account links are managed by admins. To link your own, open ${screenTitle('profile')}.`} />
             )
           )}
 

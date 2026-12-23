@@ -1,5 +1,6 @@
 import type { AgentRecord, ConsoleReplyItem, UnreadDmsSummary } from '../api/types.js';
 import { associateRepliesWithTurns, displayChatText } from './chat-model.js';
+import { plainState } from '../copy/plain-state.js';
 
 export interface UnreadAgentEntry {
   agentId: string;
@@ -72,7 +73,7 @@ export function initialInfoEntry(agentId: string, agentName: string, agentState:
     id: `info-${agentId}`,
     kind: 'info',
     at: new Date().toISOString(),
-    text: `${agentName} is ${agentState}. Turns sent here go to the agent; replies and private DMs appear below.`,
+    text: `${agentName}: ${plainState(agentState)}. Messages you send here go to the agent; its replies and private messages appear below.`,
   };
 }
 

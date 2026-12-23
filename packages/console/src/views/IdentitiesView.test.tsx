@@ -72,7 +72,7 @@ it('the error boundary renders its children, and a message once a child has thro
   const boundary = new IdentitiesErrorBoundary({ children: null });
   boundary.state = { error: new Error('bad row') };
   const html = renderToStaticMarkup(boundary.render() as ReactElement);
-  assert.match(html, /could not render/);
+  assert.match(html, /could not be shown/);
   assert.match(html, /bad row/);
 });
 

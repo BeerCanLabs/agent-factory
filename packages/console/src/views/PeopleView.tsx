@@ -9,6 +9,7 @@ import { AGENT_ROLES, clearRetiredSubject, FLEET_ROLES, filterAccess, grantsToCr
 import { sessionLifetimeCopy } from './keys-model.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /** Admin list/revoke of one person's sessions and refresh families (D-4, #436). */
 function PersonSessions({ owner }: { owner: string }) {
@@ -157,7 +158,7 @@ export const PeopleView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-lg font-semibold">People &amp; Access</h1>
+      <h1 className="text-lg font-semibold">{screenTitle('people')}</h1>
       {roleRemoval && (
         <ConfirmDialog
           title={`Remove ${roleRemoval.what} from ${roleRemoval.who}?`}

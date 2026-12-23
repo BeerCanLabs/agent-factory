@@ -63,7 +63,8 @@ describe('#492 fleet quarantine control', () => {
 
   it('the state filter lists ISOLATED beside the states it already offered', () => {
     const html = view([]);
-    for (const chip of FLEET_STATE_FILTERS) {
+    assert.equal(FLEET_STATE_FILTERS.length, 5);
+    for (const chip of ['All', 'Working', 'Asleep', 'Paused', 'Paused and cut off']) {
       assert.match(html, new RegExp(`>\\s*${chip}\\s*<`), chip);
     }
   });
@@ -126,7 +127,7 @@ describe('out of budget on the Fleet view', () => {
   it('an exhausted agent shows the Out of budget badge, which outranks its stored ERROR', () => {
     const html = view([flow]);
     assert.match(html, /data-budget-badge="flow"/);
-    assert.match(html, /OUT OF BUDGET/);
+    assert.match(html, />Out of budget</);
     assert.doesNotMatch(html, />ERROR</);
   });
   it('the spend column shows month-to-date spend against a monthly cap', () => {
@@ -137,7 +138,7 @@ describe('out of budget on the Fleet view', () => {
   it('an agent in good standing keeps its state badge', () => {
     const html = view([{ ...agent('ERROR', 'geordi'), budget: { standing: 'ok', window: null, spentUsd: 1, limitUsd: 30 } }]);
     assert.doesNotMatch(html, /data-budget-badge/);
-    assert.match(html, />ERROR</);
+    assert.match(html, />\s*Needs attention\s*</);
   });
 });
 

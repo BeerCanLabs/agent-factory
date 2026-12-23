@@ -4,6 +4,7 @@ import type { AgentRecord } from '../api/types.js';
 import { STUDIO_EXAMPLE_MANIFEST, parseStudioManifest, studioFailure, studioRegistrationBody, type StudioFailure } from './studio-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 interface StudioViewProps {
   onRefresh: () => void;
@@ -58,7 +59,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
       <div>
         <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
           <Cpu className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-          <span>Cartridge Studio & Cloud Provisioning</span>
+          <span>{screenTitle('studio')}</span>
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
           Add an agent from its manifest (and its repository, if it has one), then deploy it.
@@ -109,7 +110,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
             <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
               <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Locksmith Pre-Flight Security Validation</span>
+              <span>Checks before deploy</span>
             </h3>
 
             <div className="space-y-3 text-xs">
@@ -128,7 +129,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
                 <div>
                   <div className="font-semibold text-slate-900 dark:text-white">Dynamic Egress Policy Synthesis</div>
                   <p className="text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                    Outbound routes and external hosts declared in <code className="text-emerald-600 dark:text-emerald-400">cartridge.yaml</code> are requests: an admin grants them in policy, never beyond what is declared (E7, E8).
+                    Outbound routes and external hosts declared in <code className="text-emerald-600 dark:text-emerald-400">cartridge.yaml</code> are requests: an admin grants them in the agent's rules, never beyond what is declared.
                   </p>
                 </div>
               </div>

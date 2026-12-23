@@ -9,6 +9,7 @@ import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
 import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 interface FinOpsViewProps {
   agents: AgentRecord[];
@@ -118,7 +119,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <DollarSign className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <span>FinOps Governance & Spend Circuit Breakers</span>
+            <span>{screenTitle('finops')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Real-time token burn attribution, departmental cost caps, and emergency egress kill-switches.
@@ -212,7 +213,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                 <th className="py-3 px-4">Current Spend</th>
                 <th className="py-3 px-4">Configured Budget</th>
                 <th className="py-3 px-4">Headroom</th>
-                <th className="py-3 px-4 text-right">FinOps Actions</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
@@ -255,7 +256,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                               {cat && isSubscriptionModel(cat) && (
                                 <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-sans font-semibold rounded bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                                   <Sparkles className="w-2.5 h-2.5" />
-                                  {isPersonalByomModel(cat) ? 'BYOM $0' : 'Subscription'}
+                                  {isPersonalByomModel(cat) ? 'Own plan $0' : 'Subscription'}
                                 </span>
                               )}
                             </div>
@@ -392,7 +393,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <div>
               <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center space-x-2">
                 <Sparkles className="w-4 h-4 text-purple-500" />
-                <span>Subscription Token Usage (§6.9 M5)</span>
+                <span>Usage on subscriptions</span>
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Subscription turns consume vendor plan quota and optional daily token caps; token volume is tracked separately from USD API billing.
@@ -466,7 +467,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <div>
             <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 flex items-center space-x-2">
               <Cpu className="w-4 h-4 text-emerald-500" />
-              <span>Office of the Accountant — Model Token Rates</span>
+              <span>Model prices</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Live token pricing per million tokens enforced at gatekeeper egress. Editable via REST API & MCP without factory redeployment.
@@ -501,7 +502,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         {isSubscriptionModel(m) && (
                           <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[9px] font-semibold rounded bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                             <Sparkles className="w-2.5 h-2.5" />
-                            {isPersonalByomModel(m) ? 'Personal BYOM' : 'Subscription'}
+                            {isPersonalByomModel(m) ? 'Your own plan' : 'Subscription'}
                           </span>
                         )}
                       </div>
@@ -540,7 +541,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       {isPersonalByomModel(m) ? (
-                        <span className="text-[10px] font-semibold text-slate-400">Fixed $0.00 (BYOM)</span>
+                        <span className="text-[10px] font-semibold text-slate-400">Fixed $0.00 (your own plan)</span>
                       ) : isEditing ? (
                         <div className="flex items-center justify-end gap-1.5">
                           <button

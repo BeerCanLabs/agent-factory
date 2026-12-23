@@ -3,6 +3,7 @@ import { factoryApi } from '../api/client.js';
 import { formatLegacyTimestamp, legacyCredentialRows, legacyCredentialSuccess, type LegacyCredentialRow } from './legacy-credentials-model.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /** Slice 5 (#566): operators see remaining old-credential use before Phase 3 removes those paths. */
 export const LegacyCredentialsView: React.FC = () => {
@@ -56,7 +57,7 @@ export const LegacyCredentialsView: React.FC = () => {
   return (
     <div className="space-y-4 text-xs max-w-5xl">
       <div className="space-y-2">
-        <h2 id={headingId} className="text-sm font-semibold text-slate-900 dark:text-white">Who still uses old credentials</h2>
+        <h2 id={headingId} className="text-sm font-semibold text-slate-900 dark:text-white">{screenTitle('legacy-credentials')}</h2>
         <p className="text-slate-500 dark:text-slate-400">
           These paths still sign people in. "Since start" counts requests on this control plane since it booted. "Ledger samples" are the audit rows (one per caller and key every 15 minutes) and stay after a restart. An empty since-start count is not a reason to turn a path off.
         </p>

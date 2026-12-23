@@ -5,6 +5,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, oauthClientToggleCopy, oauthClientsAdminIntro, sessionLifetimeCopy, type FactoryIssuerInfo } from './keys-model.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
@@ -202,7 +203,7 @@ export const KeysView: React.FC = () => {
       {/* API Keys Section */}
       <div className="space-y-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-900 dark:text-white">Your API keys</h1>
+          <h1 className="text-lg font-semibold text-slate-900 dark:text-white">{screenTitle('keys')}</h1>
           <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">{keysAccessTokenCopy().keys}</p>
         </div>
 

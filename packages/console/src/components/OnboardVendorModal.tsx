@@ -314,10 +314,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Onboard AI Provider & Models
+                Connect an AI provider
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Collaborative onboarding across Registrar, Keymaster, Executive & Accountant
+                Pick a provider, add its key, choose models, then check prices
               </p>
             </div>
           </div>
@@ -333,22 +333,22 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         <div className="px-6 py-3 bg-slate-50 dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-medium">
           <div className={`flex items-center gap-2 ${step >= 1 ? 'text-indigo-600 dark:text-indigo-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">1</span>
-            <span>Registrar</span>
+            <span>Pick a provider</span>
           </div>
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 2 ? 'text-amber-600 dark:text-amber-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">2</span>
-            <span>{isCloud ? 'Cloud identity' : 'Keymaster'}</span>
+            <span>{isCloud ? 'Cloud sign-in' : 'Add its key'}</span>
           </div>
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 3 ? 'text-purple-600 dark:text-purple-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">3</span>
-            <span>Executive</span>
+            <span>Choose models</span>
           </div>
           <div className="h-px w-6 bg-slate-300 dark:bg-slate-700" />
           <div className={`flex items-center gap-2 ${step >= 4 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : 'text-slate-400'}`}>
             <span className="w-5 h-5 rounded-full border flex items-center justify-center text-[10px]">4</span>
-            <span>Accountant</span>
+            <span>Check prices</span>
           </div>
         </div>
 
@@ -363,10 +363,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200/60 dark:border-indigo-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-indigo-900 dark:text-indigo-300 flex items-center gap-2">
                   <Server className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                  Office of the Registrar (§6.8 E10)
+                  Pick a provider
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Select an AI Model Provider template or register a custom provider endpoint to establish the upstream egress contract.
+                  Choose a known AI provider, or add your own by its web address.
                 </p>
               </div>
 
@@ -465,7 +465,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-amber-900 dark:text-amber-300 flex items-center gap-2">
                   <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  Office of the Keymaster (§6.11 K1–K5)
+                  Add its key
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
                   Provide the API key for <strong className="font-semibold">{currentTemplate?.name || customName || vendorId}</strong>. It will be stored write-only as a gatekeeper-held platform credential (<code className="font-mono text-[10px]">{heldSecret}</code>) and never logged or exposed to agents.
@@ -485,7 +485,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                   autoFocus
                 />
                 <p className="text-[10px] text-slate-500">
-                  The Keymaster immediately seals this secret and uses it exclusively to authenticate discovery and model completion calls.
+                  The factory stores this key straight away and uses it only to list the provider's models and to call them.
                 </p>
               </div>
             </div>
@@ -595,10 +595,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200/60 dark:border-purple-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-purple-900 dark:text-purple-300 flex items-center gap-2">
                   <Cpu className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-                  Office of the Executive (§6.9 M1–M4)
+                  Choose models
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  The Executive queried the vendor endpoint to discover available models. Select the models you want admitted to the factory catalog.
+                  These are the models the provider offers. Pick the ones your agents may use.
                 </p>
               </div>
 
@@ -675,10 +675,10 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               <div className="p-4 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/60 dark:border-emerald-800/60 rounded-xl space-y-1">
                 <p className="text-xs font-semibold text-emerald-900 dark:text-emerald-300 flex items-center gap-2">
                   <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  Office of the Accountant (§6.4 FinOps & Token Pricing)
+                  Check prices
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Review and customize token pricing per million tokens for admitted models. The Accountant enforces these rates during metered egress.
+                  Check the price per million tokens for each model you picked. The factory uses these prices to track what agents spend.
                 </p>
               </div>
 
@@ -770,7 +770,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 onClick={handleStep1Next}
                 className="px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg flex items-center gap-1.5 shadow-sm"
               >
-                {isCloud ? 'Scan models (no key needed)' : 'Proceed to Keymaster'} <ArrowRight className="w-3.5 h-3.5" />
+                {isCloud ? 'Find models (no key needed)' : 'Next: add its key'} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -780,7 +780,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 onClick={handleStep2Next}
                 className="px-4 py-2 text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white rounded-lg flex items-center gap-1.5 shadow-sm"
               >
-                Save & Scan with Executive <ArrowRight className="w-3.5 h-3.5" />
+                Save and find models <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 
@@ -791,7 +791,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                 disabled={isScanning || selectedRawIds.size === 0}
                 className="px-4 py-2 text-xs font-semibold bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-lg flex items-center gap-1.5 shadow-sm"
               >
-                Set Pricing with Accountant <ArrowRight className="w-3.5 h-3.5" />
+                Next: check prices <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
 

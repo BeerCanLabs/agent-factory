@@ -26,6 +26,7 @@ import {
   type StaffAttention,
   type StaffPresence,
 } from './setup-guide-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 export type AdmitView =
   | { phase: 'idle' }
@@ -118,7 +119,7 @@ export const GuideSteps: React.FC<{
   return (
     <div className="space-y-4" data-testid="setup-guide">
       <header>
-        <h1 className="text-xl font-semibold">Set up your factory</h1>
+        <h1 className="text-xl font-semibold">{screenTitle('guide')}</h1>
         <p className="text-xs text-slate-500 mt-1">Start with a model. The next steps open once a test call to the default model has passed.</p>
         {done && (
           <p className={`text-xs font-medium mt-1 ${summary.attention ? 'text-amber-700 dark:text-amber-400' : ''}`} data-testid="guide-summary" data-attention={summary.attention ? 'true' : undefined} role="status">
@@ -260,7 +261,7 @@ export const GuideSteps: React.FC<{
                   ))}
                 </ul>
                 {builderLinks?.onOpenStudio && (
-                  <p>What exists today: <button className="underline" onClick={builderLinks.onOpenStudio}>Cartridge Studio</button> to build an agent by hand.</p>
+                  <p>Or add an agent yourself: <button className="underline" onClick={builderLinks.onOpenStudio}>{screenTitle('studio')}</button>.</p>
                 )}
               </div>
               <div className="mt-2 text-xs" data-testid="first-question-panel">

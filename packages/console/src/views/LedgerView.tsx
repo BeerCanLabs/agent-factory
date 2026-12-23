@@ -5,6 +5,7 @@ import { factoryApi } from '../api/client.js';
 import { failed, friendlyText } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { EmptyState } from '../components/EmptyState.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 export const LedgerView: React.FC = () => {
   const [events, setEvents] = useState<LedgerEvent[]>([]);
@@ -71,7 +72,7 @@ export const LedgerView: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <FileText className="w-5 h-5 text-blue-500" />
-            <span>Immutable WORM Execution Ledger</span>
+            <span>{screenTitle('ledger')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             A record of every action in this factory. Each entry is chained to the one before it, so a change shows up when the log is checked.
@@ -228,7 +229,7 @@ export const LedgerView: React.FC = () => {
         {selectedEvent && (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
             <div className="border-b border-slate-200 dark:border-slate-800 pb-3">
-              <span className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500">Event Inspector</span>
+              <span className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500">Event details</span>
               <h3 className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">{selectedEvent.type}</h3>
               <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center space-x-1">
                 <Clock className="w-3 h-3 text-slate-400" />

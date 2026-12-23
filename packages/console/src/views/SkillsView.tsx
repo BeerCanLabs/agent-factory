@@ -20,6 +20,7 @@ import {
 } from './skills/skills-model.js';
 import { btnQuiet, card, input } from './skills/ui.js';
 import { BuildSkillSession } from './skills/BuildSkillPanel.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /**
  * The skill registry and catalog (DESIGN_AUTHORITY.md §6.14 SK1 to SK7). Every signed-in user sees the catalog and can
@@ -217,7 +218,7 @@ export const SkillsView: React.FC = () => {
             <Puzzle className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">Skills</h2>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">{screenTitle('skills')}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Tools agents adopt through the factory. A public skill can be given to any agent; a private one belongs to a single agent. Each version is pinned to a commit, checked by the factory, and approved by an admin.
             </p>

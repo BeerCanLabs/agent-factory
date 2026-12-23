@@ -6,8 +6,8 @@ import type { AgentRecord, PlacementState } from '../api/types.js';
  * cartridge, run, budget or wake. The System tab lists them so an operator still sees what the perimeter is made of.
  */
 export const FACTORY_SYSTEM_SERVICES: readonly { id: string; title: string; role: string }[] = [
-  { id: 'gatekeeper-ingress', title: 'Gatekeeper ingress', role: 'Front door: presence, triggers and wakes for every agent (a service inside the control plane).' },
-  { id: 'keymaster', title: 'Keymaster', role: 'Credential custody: stores and injects secrets, and raises credential requests (a service inside the control plane).' },
+  { id: 'gatekeeper-ingress', title: 'Front door', role: 'Receives messages and scheduled jobs for every agent and wakes the agent they are for (part of the factory itself).' },
+  { id: 'keymaster', title: 'Saved logins', role: 'Keeps the logins agents use, adds them to agent requests without showing them to agents, and asks you when a login is missing (part of the factory itself).' },
 ];
 
 /** A test fixture is a cartridge the factory runs on itself (deploy check, compose proof). Lists hide it unless asked. */
@@ -22,12 +22,12 @@ export function visibleAgents(agents: AgentRecord[], showFixtures: boolean): Age
 
 /** Plain words for every Overworld placement state (a conformance test checks none is missing). */
 export const PLACEMENT_STATE_LABELS: Record<PlacementState, string> = {
-  sleeping: 'Asleep in the Barracks',
-  idle: 'Idle in the Barracks',
-  working: 'Working in the Factory',
+  sleeping: 'Asleep',
+  idle: 'Awake and waiting for work',
+  working: 'Working',
   hold: 'Waiting on a person',
-  out_of_budget: 'At the Treasury: out of budget',
-  unhealthy: 'In the Infirmary',
+  out_of_budget: 'Out of budget',
+  unhealthy: 'Needs attention',
 };
 
 type BudgetView = Pick<AgentRecord, 'budget' | 'placement'>;
