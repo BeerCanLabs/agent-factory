@@ -190,3 +190,16 @@ describe('#1329 / #1330 chat send and hand-back', () => {
     assert.equal(document.querySelector('[data-chat-waiting="desk"]'), null, 'no longer shown as typing');
   });
 });
+
+describe('GAP-435 (d17 rehearsal): an agent owner chats on a per-agent grant', () => {
+  it('Send is on for a viewer who holds agents.converse on this agent, and off for one who does not', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { asRole, memberWhoami, ada } = await import('../copy/screen-renders.js');
+    const sendButton = (html: string) => html.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*<span>Send<\/span>/)?.[0] ?? '';
+    const owner = { ...memberWhoami, privileges: { fleet: [], agents: { [ada.id]: ['agents.converse', 'agents.wake'] } } };
+    const page = (w: typeof memberWhoami) => asRole(w, <AgentWorkbench agent={ada} agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.ok(sendButton(page(owner)).includes("<span>Send</span>"));
+    assert.doesNotMatch(sendButton(page(owner)), /\sdisabled=""/);
+    assert.match(sendButton(page(memberWhoami)), /\sdisabled=""/);
+  });
+});

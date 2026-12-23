@@ -394,7 +394,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {filterCategory === 'USER'
-              ? 'User-defined staff agent personas and autonomous operational agents.'
+              ? 'The agents people in this factory added.'
               : filterCategory === 'BUILTIN'
               ? 'The factory\'s own services, and any built-in cartridges.'
               : 'Complete unified view of all factory agents and system actors.'}
@@ -824,7 +824,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 <tr>
                   <td colSpan={8} className="p-4">
                     {agents.length === 0 ? (
-                      <EmptyState title="No agents yet." body="Create one from Setup or the agent builder, and it shows up here." />
+                      <EmptyState title="No agents yet." body="Build one with the Agent Builder on Get started, and it shows up here." />
                     ) : (
                       <EmptyState title="No agents match." body="Clear the search or pick another tab to see the rest." />
                     )}

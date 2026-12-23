@@ -86,7 +86,7 @@ export const LedgerView: React.FC = () => {
             className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 shadow transition"
           >
             <ShieldCheck className="w-4 h-4" />
-            <span>{isVerifying ? 'Verifying Hash Chain...' : 'Verify Cryptographic WORM'}</span>
+            <span>{isVerifying ? 'Checking the activity log…' : 'Check the activity log'}</span>
           </button>
           <button
             onClick={handleExport}
@@ -105,7 +105,7 @@ export const LedgerView: React.FC = () => {
             <div className="flex items-center space-x-2.5">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <div>
-                <span className="font-bold">Cryptographic WORM Verification PASSED!</span>
+                <span className="font-bold">Check passed: nothing in the activity log was changed.</span>
                 <p className="text-emerald-700 dark:text-emerald-400/80 mt-0.5">
                   All {verifyResult.checkpoints} audit checkpoints verified against cloud object-lock immutable sinks. Hash chain unbroken.
                 </p>
@@ -127,7 +127,7 @@ export const LedgerView: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <span className="font-bold">Cryptographic WORM Verification FAILED!</span>
+                    <span className="font-bold">Check failed: the activity log does not match its saved copy.</span>
                     <p className="text-rose-700 dark:text-rose-400/80 mt-0.5">
                       Ledger verification detected tampered or unverified records: {verifyResult.reason || 'Hash chain mismatch or unreachable sink'}.
                     </p>

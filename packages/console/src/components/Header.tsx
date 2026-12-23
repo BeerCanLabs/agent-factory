@@ -149,7 +149,7 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Your agents, their costs and their approvals</p>
         </div>
       </div>
 
@@ -184,16 +184,16 @@ export const Header: React.FC<HeaderProps> = ({
         {/* WORM Status */}
         <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800">
           <Database className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-          <span className="text-slate-600 dark:text-slate-400 font-medium">Ledger WORM:</span>
+          <span className="text-slate-600 dark:text-slate-400 font-medium">Activity log:</span>
           {wormStatus === 'verified' ? (
             <span className="flex items-center text-emerald-600 dark:text-emerald-400 font-semibold space-x-1">
               <CheckCircle className="w-3.5 h-3.5" />
-              <span>Cryptographically Sealed</span>
+              <span>Checked, unchanged</span>
             </span>
           ) : wormStatus === 'unverified' ? (
             <span data-ledger-badge="unverified" className="flex items-center text-amber-600 dark:text-amber-400 font-semibold space-x-1">
               <AlertTriangle className="w-3.5 h-3.5" />
-              <span>Pending Verify</span>
+              <span>Check failed</span>
             </span>
           ) : (
             // GAP-425: nothing is claimed about the ledger until a check has run.
@@ -204,7 +204,7 @@ export const Header: React.FC<HeaderProps> = ({
             disabled={verifyingWorm}
             className="ml-2 text-[10px] bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 transition"
           >
-            {verifyingWorm ? 'Verifying...' : 'Verify'}
+            {verifyingWorm ? 'Checking…' : 'Check'}
           </button>
         </div>
 

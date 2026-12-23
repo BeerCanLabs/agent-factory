@@ -17,7 +17,8 @@ describe('the console banned-terms list', () => {
       ['cloud literal', ['s3://some-bucket/ada/', 'arn:aws:iam::role/x', 'acct.dkr.ecr.region', 'vpc-factory-private', 'factory-gatekeeper-egress:3001']],
       ['cloud account id', ['Account 123456789012']],
       ['cloud claim', ['AWS ECS Fargate', 'EventBridge', 'Secrets Manager', 'SQLite']],
-      ['false claim', ['Cryptographically Sealed', 'v0.1.0']],
+      ['false claim', ['Cryptographically Sealed', 'v0.1.0', 'Last saved: Recently']],
+      ['jargon', ['Ledger WORM:', 'Send Turn', 'token burn attribution', '402 Payment Required', 'Held by the gatekeeper-egress']],
       ['section sign', ['(§6.9 M5)']],
       ['rule id', ['E9 Hold', 'SK2', 'CL3', 'SV1', 'X1207']],
       ['gap id', ['GAP-070']],
@@ -48,7 +49,7 @@ describe('the console banned-terms list', () => {
   });
 
   it('the source list is the subset that is never code, and the raw-error patterns catch alert and err.message', () => {
-    assert.deepEqual(BANNED_IN_SOURCE.map(([w]) => w), ['section sign', 'gap id', 'task id', 'issue number', 'persona name']);
+    assert.deepEqual(BANNED_IN_SOURCE.map(([w]) => w), ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name']);
     assert.ok(RAW_ERROR_RENDERING.alert.test('alert("done")') && RAW_ERROR_RENDERING.alert.test('window.alert(x)'));
     assert.ok(!RAW_ERROR_RENDERING.alert.test('showAlert(x)') && !RAW_ERROR_RENDERING.alert.test('role.alert(x)'));
     assert.ok(RAW_ERROR_RENDERING.message.test('setError(`Failed: ${err.message}`)') && RAW_ERROR_RENDERING.message.test('{this.state.error.message}'));

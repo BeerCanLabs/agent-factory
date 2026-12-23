@@ -6,7 +6,7 @@ import type { ApprovalItem } from '../api/types.js';
 
 /** The page subtitle for an egress hold or a tool call. Kept identical to the pre-#520 copy. */
 export const EGRESS_PAGE_INTRO =
-  'Held by the gatekeeper-egress: nothing here has been sent. Approving sends exactly what you see, once.';
+  'Held by the factory: nothing here has been sent. Approving sends exactly what you see, once.';
 
 /** The page subtitle while a decision hold is selected. The run is not paused, and approving sends nothing. */
 export const DECISION_PAGE_INTRO = 'A decision the agent asked for. The run is not paused, and approving sends nothing.';

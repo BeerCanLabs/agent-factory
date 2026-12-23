@@ -38,6 +38,9 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   ['cloud claim', /AWS ECS Fargate|\bECS task\b|\bEventBridge\b|\bObject Lock\b|\bSecrets Manager\b|\bIAM Task Role\b|\bS3 WAL\b|S3 Remote Mind Vault|\bSQLite\b|PRAGMA WAL/],
   // Claims the console made without the factory reporting them (GAP-425).
   ['false claim', /\bRecently\b|BeerCanLabs Engine|\bv0\.1\.0\b|Cryptographically Sealed|Pre-Flight Passed/],
+  // Engineering words found on the d17 rehearsal (GAP-435): what a manager met on the header, Costs, Ledger, Agents,
+  // Approvals and chat screens. Each was reworded; the entry keeps it from coming back.
+  ['jargon', /\bWORM\b|Cryptographic|Hash Chain|Send Turn|token burn|kill-switch|Circuit Breaker|Payment Required|Pricing Rate Engine|agent personas|Held by the gatekeeper-egress|Autonomous Fleet Operations/],
   // Rule and issue codes (GAP-426): section signs, invariant ids such as E9, K4, SK2, M5, CL3, SV1, X1207, and
   // GAP-, TSK- and #1234 references.
   ['section sign', /§/],
@@ -52,9 +55,12 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   ['old menu name', /Fleet Command|Agent Workbench|Immutable Ledger|(?<!Cloud )FinOps|Systems & Egress|Cartridge Studio|Skill Catalog|Credentials & Vault|People & Access|Identities & Access|Models & Providers|Triage & |Your API Keys|Sign-in providers|\bopen Profile\b/],
 ];
 
-/** The entries that are words in any source line (outside comments): states, rule ids and menu names also name code. */
+/**
+ * The entries that are words in any source line (outside comments): states, rule ids and menu names also name code.
+ * False claims and jargon are here too, because a screen state a test does not render (a check that passed) still shows them.
+ */
 export const BANNED_IN_SOURCE: readonly BannedTerm[] = BANNED_ON_SCREEN.filter(([what]) =>
-  ['section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
+  ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
 );
 
 /** Raw error rendering (GAP-427): a browser alert, or a caught error's own text on a screen instead of friendlyError. */
