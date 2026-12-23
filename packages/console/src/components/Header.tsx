@@ -94,7 +94,7 @@ export const Header: React.FC<HeaderProps> = ({
   const { realRole } = usePermissions();
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
-  const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>('verified');
+  const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>(null);
   const currentHead = activeHead ?? resolveActiveHead(typeof window !== 'undefined' ? window.location.pathname : '/');
   const config = useConsoleConfig();
   const heads = headsOverride ?? installedHeads(config);
@@ -190,11 +190,14 @@ export const Header: React.FC<HeaderProps> = ({
               <CheckCircle className="w-3.5 h-3.5" />
               <span>Cryptographically Sealed</span>
             </span>
-          ) : (
-            <span className="flex items-center text-amber-600 dark:text-amber-400 font-semibold space-x-1">
+          ) : wormStatus === 'unverified' ? (
+            <span data-ledger-badge="unverified" className="flex items-center text-amber-600 dark:text-amber-400 font-semibold space-x-1">
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>Pending Verify</span>
             </span>
+          ) : (
+            // GAP-425: nothing is claimed about the ledger until a check has run.
+            <span data-ledger-badge="not-checked" className="text-slate-500 dark:text-slate-400 font-semibold">Not checked yet</span>
           )}
           <button
             onClick={handleVerifyWorm}

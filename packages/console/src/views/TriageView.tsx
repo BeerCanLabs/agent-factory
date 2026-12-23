@@ -85,7 +85,7 @@ export const TriageView: React.FC = () => {
       </div>
 
       {/* Incident Status Overview */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center space-x-3 shadow-sm transition-colors">
           {watchdog.tone === 'normal' ? (
             <div className="w-10 h-10 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
@@ -122,15 +122,6 @@ export const TriageView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center space-x-3 shadow-sm transition-colors">
-          <div className="w-10 h-10 rounded-lg bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
-            <Flame className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">Alert Notification Sink</div>
-            <div className="text-sm font-bold text-slate-700 dark:text-slate-300">AWS EventBridge & SQS</div>
-          </div>
-        </div>
       </div>
 
       {/* Incident List */}

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi, type AccountSession, type GrantView, type PrincipalView, type RefreshFamily } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
@@ -145,6 +146,8 @@ export const PeopleView: React.FC = () => {
   const listed = visiblePrincipals(principals, showRetired);
   const retiredCount = principals.filter((p) => p.retiredAt).length;
   const toCreate = grantsToCreate(form.subject, form.role, form.scope, form.agents);
+  // GAP-425: removing a role chip asks first and says what is lost.
+  const [roleRemoval, setRoleRemoval] = useState<{ grantId: string; who: string; what: string } | null>(null);
   const revokeAll = (id: string, name: string) => {
     if (!window.confirm(`Revoke ALL access for ${name} (${id})?\n\nRemoves every grant and group membership and ends their sign-in sessions and CLI logins. Their API keys stay but have no power without grants.`)) return;
     void act(() => factoryApi.revokeAllAccess(id));
@@ -153,6 +156,20 @@ export const PeopleView: React.FC = () => {
   return (
     <div className="space-y-4">
       <h1 className="text-lg font-semibold">People &amp; Access</h1>
+      {roleRemoval && (
+        <ConfirmDialog
+          title={`Remove ${roleRemoval.what} from ${roleRemoval.who}?`}
+          confirmLabel="Remove role"
+          onCancel={() => setRoleRemoval(null)}
+          onConfirm={async () => {
+            const grantId = roleRemoval.grantId;
+            setRoleRemoval(null);
+            await act(() => factoryApi.revokeGrant(grantId));
+          }}
+        >
+          <p>{roleRemoval.who} loses {roleRemoval.what} now. Anything they could do only through it stops working. You can grant it again later.</p>
+        </ConfirmDialog>
+      )}
       {error && <p className="text-red-600 text-xs">{error}</p>}
       {agents.some((a) => a.houseStaff) && (
         <section className={box} aria-label="House staff">
@@ -254,16 +271,16 @@ export const PeopleView: React.FC = () => {
               {p.subject.startsWith('user:') && !p.retired && <PersonSessions owner={p.subject} />}
               {p.fleet.length > 0 && (
                 <div className="mt-1">Fleet: {p.fleet.map((f) => (
-                  <span key={f.grantId} className="inline-flex items-center mr-2">{f.role}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${f.role}`} onClick={() => act(() => factoryApi.revokeGrant(f.grantId))}>×</button></span>
+                  <span key={f.grantId} className="inline-flex items-center mr-2">{f.role}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${f.role}`} onClick={() => setRoleRemoval({ grantId: f.grantId, who: p.name, what: `the ${f.role} role on the whole fleet` })}>×</button></span>
                 ))}</div>
               )}
               {p.agents.map((r) => (
                 <div key={r.role} className="mt-1">{r.role} on: {r.items.map((i) => (
-                  <span key={i.grantId} className="inline-flex items-center mr-2">{i.name}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${r.role} on ${i.name}`} onClick={() => act(() => factoryApi.revokeGrant(i.grantId))}>×</button></span>
+                  <span key={i.grantId} className="inline-flex items-center mr-2">{i.name}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${r.role} on ${i.name}`} onClick={() => setRoleRemoval({ grantId: i.grantId, who: p.name, what: `the ${r.role} role on ${i.name}` })}>×</button></span>
                 ))}</div>
               ))}
               {p.other.map((o) => (
-                <div key={o.grantId} className="mt-1">{o.role} on {o.scope}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${o.role} on ${o.scope}`} onClick={() => act(() => factoryApi.revokeGrant(o.grantId))}>×</button></div>
+                <div key={o.grantId} className="mt-1">{o.role} on {o.scope}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${o.role} on ${o.scope}`} onClick={() => setRoleRemoval({ grantId: o.grantId, who: p.name, what: `the ${o.role} role on ${o.scope}` })}>×</button></div>
               ))}
             </div>
           ))}

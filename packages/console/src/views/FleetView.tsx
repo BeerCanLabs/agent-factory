@@ -22,6 +22,8 @@ import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { memorySizeLabel } from '../components/agent-facts.js';
 import { FACTORY_SYSTEM_SERVICES, PLACEMENT_STATE_LABELS, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import {
@@ -211,7 +213,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
     }
   };
 
+  // GAP-425: Pause asks first and says what stops.
+  const [pauseConfirm, setPauseConfirm] = useState<AgentRecord | null>(null);
   const handlePause = async (agent: AgentRecord) => {
+    setPauseConfirm(null);
     try {
       await factoryApi.pauseAgent(agent.id);
       setActionMessage(`Agent ${agent.name} quarantined/paused.`);
@@ -343,6 +348,19 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {pauseConfirm && (
+        <ConfirmDialog
+          title={`Pause ${pauseConfirm.name}?`}
+          confirmLabel="Pause"
+          onConfirm={() => handlePause(pauseConfirm)}
+          onCancel={() => setPauseConfirm(null)}
+        >
+          <p>
+            {pauseConfirm.name} stops and will not wake or answer anyone until someone resumes it. Messages sent to it wait until
+            then.
+          </p>
+        </ConfirmDialog>
+      )}
       {/* Action Notification */}
       {actionMessage && (
         <div className="bg-emerald-950/80 border border-emerald-800 text-emerald-300 px-4 py-2.5 rounded-lg flex items-center justify-between text-xs animate-fade-in">
@@ -595,9 +613,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                       ) : (
                         <>
-                          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800">
-                            v{agent.installedVersion || '0.1.0'}
-                          </span>
+                          {agent.installedVersion && (
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800">
+                              v{agent.installedVersion}
+                            </span>
+                          )}
                           {agent.updateAvailable && (
                             <button
                               onClick={() => onOpenUpdateModal?.(agent)}
@@ -681,10 +701,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     </div>
                   </td>
                   <td className="py-3 px-4">
-                    <div className="text-[11px] text-slate-700 dark:text-slate-300">
-                      SQLite: {(agent.sqliteSizeKb || 0) > 1024 ? `${((agent.sqliteSizeKb || 0) / 1024).toFixed(1)}MB` : `${agent.sqliteSizeKb || 0}KB`}
-                    </div>
-                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400/80">S3 WAL Checkpointed</div>
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300">{memorySizeLabel(agent.sqliteSizeKb)}</div>
                   </td>
                   <td className="py-3 px-4 text-right">
                     <div className="flex items-center justify-end space-x-1.5">
@@ -758,7 +775,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
                       {fleetQuarantineAction(agent.state) === 'pause' ? (
                         <button
-                          onClick={() => handlePause(agent)}
+                          onClick={() => setPauseConfirm(agent)}
                           disabled={!permissions.canPause}
                           title="Quarantine / Pause Agent"
                           className="p-1 text-slate-500 dark:text-slate-400 hover:text-amber-500 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
@@ -902,8 +919,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Awakening will initialize the container from cold storage, pull remote mind SQLite notebook from S3,
-              and start the warm operational window.
+              Waking starts the agent with its saved memory. It goes back to sleep after it has been idle for a while.
             </p>
 
             <div className="space-y-1.5">

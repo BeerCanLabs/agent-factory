@@ -319,10 +319,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
-          <span>BeerCanLabs Engine</span>
-          <span className="font-mono text-[10px]">v0.1.0</span>
-        </div>
       </div>
     </aside>
   );
