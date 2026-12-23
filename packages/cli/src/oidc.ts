@@ -9,6 +9,12 @@ import type { AddressInfo } from 'node:net';
 import { NeedsLoginError, type CredentialStore } from './credentials.js';
 import type { Credential, Session } from './session.js';
 
+/** The loopback page in the same look as the factory sign-in pages (TSK-519). */
+const LOOPBACK_CSS =
+  'body{margin:0;min-height:100vh;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#e8f1f5;background-color:#040c18;background-image:radial-gradient(circle at 92% 14%,rgba(20,184,166,.22),transparent 44%),linear-gradient(rgba(56,189,248,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(56,189,248,.055) 1px,transparent 1px),linear-gradient(180deg,#061322 0%,#040c18 100%);background-size:auto,32px 32px,32px 32px,auto}' +
+  '.wrap{max-width:520px;margin:0 auto;padding:48px 32px}' +
+  '.card{background:rgba(7,20,36,.86);border:1px solid rgba(56,189,248,.22);border-radius:18px;padding:22px 24px}';
+
 export type OidcConfig = {
   issuer: string;
   clientId: string;
@@ -92,7 +98,7 @@ export async function startLoopback(port = 0): Promise<{ redirectUri: string; wa
     const error = url.searchParams.get('error');
     const code = url.searchParams.get('code');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(`<!doctype html><meta charset="utf-8"><title>Factory CLI</title><body style="font:16px system-ui;margin:3rem">${error ? 'Sign-in did not complete.' : 'Signed in. You can close this tab and return to the terminal.'}</body>`);
+    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Factory CLI</title><style>${LOOPBACK_CSS}</style><body><main class="wrap"><div class="card">${error ? 'Sign-in did not complete.' : 'Signed in. You can close this tab and return to the terminal.'}</div></main></body>`);
     onResult?.(error ? { error: error.slice(0, 200).replace(/[^\w .:/-]/g, '') } : { code: code ?? undefined });
   });
   await new Promise<void>((resolve, reject) => {

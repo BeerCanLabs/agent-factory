@@ -14,6 +14,7 @@ import { finishSetupTest, recordSetupTestFailure, setupPendingProvider, takeSetu
 import { META_SCOPE, OIDC_SCOPE } from './provider-requirements.js';
 import { classifyCallbackError, classifyProviderResponse, failure, SignInFailureError, type SignInFailure } from './sign-in-causes.js';
 import { httpsOrigin } from './browser-origin.js';
+import { signInPage } from './sign-in-style.js';
 
 export const SESSION_COOKIE = 'factory_session';
 /** Binds an OAuth state to the browser that started it, so nobody can sign a victim in as themselves (login CSRF). */
@@ -418,9 +419,10 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 export function loginPage(state: FactoryState, error?: string, cli?: CliLogin, oauthReq?: string): string {
   const providers = state.idpConfig?.get().providers ?? [];
   const buttons = providers.length
-    ? providers.map((p) => `<li><a class="b" href="/api/v1/auth/${p.id}/start${esc(authQuery(cli, oauthReq))}">Sign in with ${esc(LABELS[p.id])}</a></li>`).join('')
-    : '<li>No sign-in provider is configured yet.</li>';
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent Factory: sign in</title><style>body{font-family:system-ui,sans-serif;max-width:24rem;margin:4rem auto;padding:0 1rem}ul{list-style:none;padding:0}.b{display:block;padding:.7rem 1rem;margin:.5rem 0;border:1px solid #888;border-radius:.4rem;text-decoration:none;color:inherit}.e{color:#b00}</style></head><body><main><h1>Agent Factory</h1>${error ? `<p class="e">${esc(error)}</p>` : ''}<ul>${buttons}</ul></main></body></html>`;
+    ? `<ul class="idps">${providers.map((p) => `<li><a class="btn" href="/api/v1/auth/${p.id}/start${esc(authQuery(cli, oauthReq))}">Sign in with ${esc(LABELS[p.id])}</a></li>`).join('')}</ul>`
+    : '<p>No sign-in provider is configured yet.</p>';
+  const body = `${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}<div class="card">${buttons}</div>`;
+  return signInPage({ title: 'Agent Factory: sign in', heading: 'Sign in', subtitle: 'Choose how to sign in to the Agent Factory.', body });
 }
 
 export function sendLoginPage(state: FactoryState, res: http.ServerResponse, status = 200, error?: string, cli?: CliLogin, oauthReq?: string): void {
