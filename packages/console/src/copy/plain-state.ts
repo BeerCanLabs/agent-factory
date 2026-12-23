@@ -41,7 +41,7 @@ export function plainAgentState(agent: Pick<AgentRecord, 'state' | 'placement' |
 
 /** What a house-staff agent does, shown beside its name when the name does not already say it. */
 const HOUSE_STAFF_JOBS: Record<string, string> = {
-  finley: 'cost assistant',
+  finley: 'Cloud FinOps',
 };
 
 /** The job to show beside a house-staff agent's name, or undefined when its name is already its job. */
@@ -49,7 +49,7 @@ export function houseStaffJob(agent: Pick<AgentRecord, 'id' | 'houseStaff'>): st
   return HOUSE_STAFF_JOBS[agent.id];
 }
 
-/** An agent's name with its job when it is house staff: "Chuck Finley, cost assistant". */
+/** An agent's name with its job when it is house staff: "Chuck Finley, Cloud FinOps". */
 export function agentDisplayName(agent: Pick<AgentRecord, 'id' | 'name' | 'houseStaff'>): string {
   const job = houseStaffJob(agent);
   return job ? `${agent.name}, ${job}` : agent.name;

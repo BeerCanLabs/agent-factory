@@ -75,11 +75,20 @@ describe('d7: no blank screens', () => {
 
   it('every gated screen in App renders a NoAccess card instead of nothing', () => {
     const app = code(join(SRC, 'App.tsx'));
-    for (const screen of ['people', 'channels', 'sign-in', 'legacy-credentials', 'identities', 'subscriptions', 'studio']) {
+    // Slice 4: sign-in, legacy-credentials and identities are tabs of Security and People; their screens show NoAccess per tab.
+    for (const screen of ['get-started', 'people', 'channels', 'subscriptions', 'studio']) {
       const at = app.indexOf(`currentScreen === '${screen}'`);
       assert.ok(at >= 0, screen);
       assert.match(app.slice(at, at + 700), /<NoPageAccess role="[^"]+"/, `${screen} has a no-access card`);
     }
     assert.match(app, /\(currentScreen === 'workbench' \|\| currentScreen === 'credentials'\) && !selectedAgent/);
+    for (const [file, tabs] of [['views/SecurityScreen.tsx', ["'sign-in'", "'old-sign-in'"]], ['views/PeopleScreen.tsx', ["'chat-accounts'"]]] as const) {
+      const src = code(join(SRC, file));
+      for (const t of tabs) {
+        const at = src.indexOf(`=== ${t} &&`);
+        assert.ok(at >= 0, `${file} ${t}`);
+        assert.match(src.slice(at, at + 400), /<NoAccess role="[^"]+"/, `${file} ${t} has a no-access card`);
+      }
+    }
   });
 });

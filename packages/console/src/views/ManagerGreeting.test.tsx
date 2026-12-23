@@ -29,11 +29,11 @@ describe('first login of a fresh factory', () => {
     assert.match(html, /data-testid="greeting-hello"/);
     assert.match(html, /Hello\. I(?:'|&#x27;)m the Factory Manager\./);
     assert.match(html, /data-testid="greeting-offer"/);
-    assert.match(html, /adding a model/);
-    assert.match(html, /house staff/);
-    assert.match(html, /Chuck Finley/);
+    // Slice 4 (d11): an admin on an unfinished factory is told what is left, from the Get started rows.
+    assert.match(html, /steps are left before your factory is ready: connect an AI model\./);
     assert.doesNotMatch(html, /so I can help with the rest of setup/);
-    assert.match(html, /Walk me through setup/);
+    assert.match(html, /Finish setup/);
+    assert.match(html, /You can open this again from the Tour button at the top\./);
     assert.match(html, /alt="The Factory Manager"/);
     assert.match(html, /src="\/flow-mascot-3d\.png"/);
     assert.match(html, /data-testid="greeting-flow-graphic"/);
@@ -51,18 +51,15 @@ describe('first login of a fresh factory', () => {
     assert.match(GREETING_OFFER, /house staff/);
     assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'manager-model'));
     assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'house-staff'));
+    // Slice 4 (d11): the admin's walk is the unfinished Get started rows.
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" />);
     assert.match(html, /data-phase="walk"/);
-    assert.match(html, /Add a model/);
-    assert.match(html, /does not need a model/);
-    const staff = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={2} />);
-    assert.match(staff, /Build the rest of the house staff/);
-    assert.match(staff, /Agent Builder/);
-    assert.match(staff, /Skill Builder/);
+    assert.match(html, /Connect an AI model/);
+    const staff = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={3} />);
+    assert.match(staff, /Turn on Chuck Finley, Cloud FinOps/);
     assert.match(staff, /Chuck Finley/);
     assert.doesNotMatch(staff, /Personal Trainer/);
     const chuck = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={3} />);
-    assert.match(chuck, /Give Chuck Finley the access he needs/);
     assert.match(chuck, /cloud bill/);
     assert.match(chuck, /budgets, budget approvers, and roles/);
     assert.doesNotMatch(GREETING_WALK_STEPS.map((s) => s.text).join(' '), /No models are set up yet/);
@@ -102,14 +99,14 @@ describe('#1332 greeting reflects house-staff health', () => {
   });
   it('a healthy factory keeps the usual offer and no Triage button', () => {
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} />);
-    assert.match(html, /just getting started/);
+    assert.match(html, /left before your factory is ready/);
     assert.doesNotMatch(html, /greeting-triage/);
     assert.equal(greetingOffer(null), GREETING_OFFER);
   });
   it('#1346: a factory whose required setup is done greets as ready, not just getting started', () => {
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} setupComplete />);
     assert.doesNotMatch(html, /just getting started/);
-    assert.match(html, /Your factory is ready/);
+    assert.match(html, /Your factory is set up\. Want a quick look at where things are\?/);
     assert.match(html, /Show me around/);
     assert.equal(greetingOffer(null, true), GREETING_READY);
     const walk = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion setupComplete initialPhase="walk" />);

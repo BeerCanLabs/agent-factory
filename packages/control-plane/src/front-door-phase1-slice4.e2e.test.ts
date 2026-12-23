@@ -175,7 +175,7 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
     assert.doesNotMatch(auth.html, /data-scope="admin"/);
     assert.doesNotMatch(auth.html, /data-scope="grants:manage"/);
     assert.doesNotMatch(auth.html, /data-scope="keys:manage"/);
-    assert.match(auth.html, /Your API Keys &gt; Connected apps/);
+    assert.match(auth.html, /Security &gt; API keys, in Connected apps/);
     const nonce = auth.html.match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1] ?? '';
     const csrf = auth.html.match(/name="csrf_token"\s+value="([^"]+)"/)?.[1] ?? '';
     const approve = await postForm('/authorize', { consent_nonce: nonce, decision: 'approve', csrf_token: csrf }, { cookie, origin: BASE });

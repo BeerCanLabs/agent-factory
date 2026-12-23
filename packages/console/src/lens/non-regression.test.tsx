@@ -33,7 +33,9 @@ import { KeysView } from '../views/KeysView.js';
 import { SignInProvidersView } from '../views/SignInProvidersView.js';
 import { LegacyCredentialsView } from '../views/LegacyCredentialsView.js';
 import { ChannelsView } from '../views/ChannelsView.js';
-import { ReadinessView } from '../views/ReadinessView.js';
+import { GetStartedPanel } from '../views/GetStartedView.js';
+import { getStartedRows } from '../views/get-started-model.js';
+import { SecurityScreen } from '../views/SecurityScreen.js';
 import { SetupGuide } from '../views/SetupGuide.js';
 import { OverworldLens } from './OverworldLens.js';
 import { lensHeadHref } from './return-to.js';
@@ -46,7 +48,10 @@ const agent: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'S
 
 const consoleViews: Record<ScreenId, { component: string; marker: string; html: string }> = {
   guide: { component: 'SetupGuide', marker: 'Add models', html: renderToStaticMarkup(<SetupGuide />) },
-  readiness: { component: 'ReadinessView', marker: 'Loading setup status', html: renderToStaticMarkup(<ReadinessView />) },
+  // Slice 4 (TSK-528): the setup checklist is part of Get started now.
+  readiness: { component: 'GetStartedView', marker: 'Get started', html: renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} onAct={noop} />) },
+  'get-started': { component: 'GetStartedView', marker: 'Get started', html: renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} onAct={noop} />) },
+  security: { component: 'SecurityScreen', marker: 'Security', html: renderToStaticMarkup(<SecurityScreen isAdmin={false} readsLedger={false} onSelectTab={noop} />) },
   fleet: { component: 'FleetView', marker: 'Agents', html: renderToStaticMarkup(<FleetView agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   workbench: { component: 'AgentWorkbench', marker: 'Ada', html: renderToStaticMarkup(<AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   credentials: { component: 'CredentialsView', marker: 'Ada declares', html: renderToStaticMarkup(<CredentialsView agents={[agent]} agentId="ada" onSelectAgent={noop} onChanged={noop} />) },
@@ -80,7 +85,8 @@ function walk(dir: string): string[] {
 
 describe('#625 Console views, Garrison 3D head, and shared Lens session', () => {
   it('still renders every Console view, including the fleet row for this session', () => {
-    const app = fs.readFileSync(path.join(here, '../App.tsx'), 'utf8');
+    // Slice 4: a view inside a merged screen (People, Security, Get started) is mounted through that screen.
+    const app = ['../App.tsx', '../views/GetStartedView.tsx', '../views/PeopleScreen.tsx', '../views/SecurityScreen.tsx'].map((f) => fs.readFileSync(path.join(here, f), 'utf8')).join('\n');
     const sidebar = renderToStaticMarkup(
       <Sidebar currentScreen="fleet" onSelectScreen={noop} pendingApprovalsCount={1} activeAgentsCount={1} />,
     );

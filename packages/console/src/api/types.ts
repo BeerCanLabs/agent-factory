@@ -86,6 +86,8 @@ export interface AgentRecord {
   warmDownSeconds?: number;
   lastRunId?: string;
   lastStateChange?: string;
+  /** Set by the factory when the agent is retired (POST /registry/agents/:id/retire). */
+  retiredAt?: string;
   retireCountdownEnd?: string;
   domain?: string;
   manifest?: Record<string, any>;

@@ -139,7 +139,7 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} builderLinks={{ onOpenChannels: () => {} }} />);
     assert.match(html, /data-step="link-ids" data-locked="false"/);
     assert.doesNotMatch(html, /nothing to link to/);
-    assert.match(html, /Set up a channel/);
+    assert.match(html, /Set up chat apps/);
     assert.doesNotMatch(html, /separate story/);
   });
   it('GAP-408: channel steps are marked optional, and the Channels screen is still offered', () => {
@@ -149,7 +149,7 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     assert.equal((html.match(/data-testid="step-optional"/g) ?? []).length, 2);
     assert.match(html, /Optional/);
     assert.match(html, /Chat in the console is enough/);
-    assert.match(html, /Set up a channel/);
+    assert.match(html, /Set up chat apps/);
     assert.match(html, /4 of 4 required steps complete/);
     assert.match(html, /data-testid="optional-steps"/);
   });

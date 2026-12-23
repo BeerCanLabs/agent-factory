@@ -14,18 +14,21 @@ import {
   Server,
   Fingerprint,
   Sparkles,
-  LogIn,
+  UserCircle,
   ListChecks,
   MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { canAccessSubscriptions, canManagePeople, holds } from '../auth/access-gate.js';
+import { canAccessSubscriptions, canManagePeople } from '../auth/access-gate.js';
 import type { AgentRecord } from '../api/types.js';
 import { channelsOffered } from '../views/channels-model.js';
 import { SCREEN_NAMES, SCREEN_SECTIONS } from '../copy/screen-names.js';
+import { resolveScreen } from '../copy/screen-routes.js';
 import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from './unread-dm-model.js';
 
 export type ScreenId =
+  | 'get-started'
+  | 'security'
   | 'guide'
   | 'readiness'
   | 'fleet'
@@ -91,7 +94,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isAdmin = hasRole('admin');
   const managesPeople = canManagePeople(whoami);
   const seesSubscriptions = canAccessSubscriptions(whoami);
-  const seesLegacyCredentials = holds(whoami, 'ledger.read');
 
   type NavItem = NavSection['items'][number];
   const item = (id: ScreenId, icon: React.ReactNode, extra: Partial<NavItem> = {}): NavItem => ({
@@ -102,8 +104,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
 
   // Menu order inside each section; the section each item sits under comes from the names map.
+  // Slice 4 (TSK-528): the 17 menu items. Get started is admin-only; every other item keeps who could see it before.
   const items: NavItem[] = [
-    item('readiness', <ListChecks className="w-4 h-4" />),
+    ...(isAdmin ? [item('get-started', <ListChecks className="w-4 h-4" />)] : []),
     item('fleet', <Users className="w-4 h-4" />, {
       badge: activeAgentsCount > 0 ? activeAgentsCount : undefined,
       badgeColor: 'bg-emerald-950 text-emerald-400 border border-emerald-800/80',
@@ -124,11 +127,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }),
     ...(channelsOffered(isAdmin) ? [item('channels', <MessageSquare className="w-4 h-4" />)] : []),
     ...(managesPeople ? [item('people', <Users className="w-4 h-4" />)] : []),
-    ...(isAdmin ? [item('identities', <Fingerprint className="w-4 h-4" />)] : []),
-    item('profile', <Users className="w-4 h-4" />),
-    ...(isAdmin ? [item('sign-in', <LogIn className="w-4 h-4" />)] : []),
-    item('keys', <KeyRound className="w-4 h-4" />),
-    ...(seesLegacyCredentials ? [item('legacy-credentials', <KeyRound className="w-4 h-4" />)] : []),
+    item('security', <Fingerprint className="w-4 h-4" />),
+    item('profile', <UserCircle className="w-4 h-4" />),
     item('finops', <DollarSign className="w-4 h-4" />),
     item('approvals', <CheckSquare className="w-4 h-4" />, {
       badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
@@ -152,7 +152,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {section.section}
             </div>
             {section.items.map((item) => {
-              const isActive = currentScreen === item.id;
+              const isActive = resolveScreen(currentScreen).screen === item.id;
               return (
                 <div key={item.id} className="space-y-1">
                   <button

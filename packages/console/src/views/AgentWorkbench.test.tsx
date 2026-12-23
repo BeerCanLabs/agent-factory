@@ -74,7 +74,7 @@ describe('#782 AgentWorkbench conversation DMs', () => {
         onSelectAgent={() => {}}
         onRefresh={() => {}}
         unreadCount={2}
-        initialTab="runtime"
+        initialTab="status"
       />,
     );
     assert.match(html, /data-unread-badge="donna"/);
@@ -114,17 +114,17 @@ describe('E5-S2 conversation tab names why no reply can arrive', () => {
     const html = render('no_agent_running');
     assert.match(html, /data-reply-cause="no_agent_running"/);
     assert.match(html, /No agent is running/);
-    assert.match(html, /Open Lifecycle to see why it is not running/);
+    assert.match(html, /Open Status to see why it is not running/);
     assert.doesNotMatch(html, /deploy or start/i);
   });
 
-  it('AC a: a PENDING_BUDGET agent points to the budget notice, not Lifecycle', () => {
+  it('AC a: a PENDING_BUDGET agent points to the budget notice, not Status', () => {
     const budget: AgentRecord = { ...donna, state: 'PENDING_BUDGET' };
     const html = renderToStaticMarkup(
       <AgentWorkbench agent={budget} agents={[budget]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="terminal" initialCause="no_agent_running" />,
     );
     assert.match(html, /raise its budget on Agents or Costs and budgets/);
-    assert.doesNotMatch(html, /Open Lifecycle/);
+    assert.doesNotMatch(html, /Open Status/);
   });
 
   it('AC b: no model route shows that sentence and a next action', () => {

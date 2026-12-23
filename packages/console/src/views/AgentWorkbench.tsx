@@ -57,7 +57,28 @@ import {
 import { agentDisplayName, houseStaffJob, plainAgentState, plainState } from '../copy/plain-state.js';
 import { screenTitle } from '../copy/screen-names.js';
 
-type WorkbenchTab = 'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle';
+/** Slice 4 (TSK-528, decision 5): Chat (id `terminal`, the default), Status, Models, Skills, Rules (id `policy`), Owners, Retire. */
+export type WorkbenchTab = 'terminal' | 'status' | 'models' | 'skills' | 'policy' | 'owners' | 'retire';
+
+export const WORKBENCH_TABS: ReadonlyArray<{ id: WorkbenchTab; label: string }> = [
+  { id: 'terminal', label: 'Chat' },
+  { id: 'status', label: 'Status' },
+  { id: 'models', label: 'Models' },
+  { id: 'skills', label: 'Skills' },
+  { id: 'policy', label: 'Rules' },
+  { id: 'owners', label: 'Owners' },
+  { id: 'retire', label: 'Retire' },
+];
+
+const TAB_ICONS: Record<WorkbenchTab, React.ReactNode> = {
+  terminal: <MessageSquare className="w-3.5 h-3.5" />,
+  status: <Cpu className="w-3.5 h-3.5" />,
+  models: <Layers className="w-3.5 h-3.5" />,
+  skills: <Puzzle className="w-3.5 h-3.5" />,
+  policy: <Shield className="w-3.5 h-3.5" />,
+  owners: <Users className="w-3.5 h-3.5" />,
+  retire: <AlertTriangle className="w-3.5 h-3.5" />,
+};
 
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
 const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, state: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
@@ -66,7 +87,7 @@ const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, 
     action: (state) =>
       state === 'PENDING_BUDGET'
         ? { text: `See the budget notice on this agent: raise its budget on ${screenTitle('fleet')} or ${screenTitle('finops')}` }
-        : { text: 'Open Lifecycle to see why it is not running', tab: 'lifecycle' },
+        : { text: 'Open Status to see why it is not running', tab: 'status' },
   },
   no_model_route: {
     sentence: (name) => `There is no model route for ${name}, so it has nothing to think with.`,
@@ -74,7 +95,7 @@ const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, 
   },
   agent_unreachable: {
     sentence: (name) => `No reply from ${name} within a minute, so it may be unreachable.`,
-    action: () => ({ text: 'Open Runtime to check the run, then send again', tab: 'runtime' }),
+    action: () => ({ text: 'Open Status to check it, then send again', tab: 'status' }),
   },
 };
 
@@ -95,6 +116,37 @@ interface AgentWorkbenchProps {
   initialHandoff?: ConsoleHandoff | null;
 }
 
+/** One Status row: shown only when the factory reported the value (GAP-425, decision 5). */
+export function statusRows(agent: AgentRecord): Array<{ label: string; value: string }> {
+  const when = (iso?: string) => (iso ? formatChatTimestamp(iso) || iso : '');
+  const rows: Array<{ label: string; value: string }> = [];
+  const since = when(agent.lastStateChange);
+  rows.push({ label: 'State', value: since ? `${plainAgentState(agent)} since ${since}` : plainAgentState(agent) });
+  if (agent.model) rows.push({ label: 'Model', value: agent.model });
+  if (typeof agent.warmDownSeconds === 'number') rows.push({ label: 'Goes to sleep', value: `after ${agent.warmDownSeconds} seconds with no work` });
+  if (agent.pausedBy) rows.push({ label: 'Stopped by', value: `${agent.pausedBy === 'watchdog' ? 'The factory (it kept failing)' : 'A person'}${agent.pausedAt ? `, ${when(agent.pausedAt)}` : ''}` });
+  const memory = memorySizeLabel(agent.sqliteSizeKb);
+  if (memory !== 'Not reported') rows.push({ label: 'Memory', value: `${memory} saved` });
+  const spend = rowSpend(agent);
+  const reported = spend.period === 'month to date' ? agent.currentSpendMonthlyUsd : agent.currentSpendUsd;
+  if (typeof reported === 'number' && Number.isFinite(reported)) rows.push({ label: `Spent (${spend.period})`, value: `$${spend.usd.toFixed(2)}` });
+  if (agent.retiredAt) rows.push({ label: 'Retired', value: when(agent.retiredAt) });
+  return rows;
+}
+
+/**
+ * The Retire tab's sentence, by consequence. The factory notes a date a week after retiring, but nothing deletes a retired
+ * agent on its own (no job acts on that date), so the console promises no countdown: it can come back until someone
+ * deletes it permanently.
+ */
+export function retireConsequence(agent: Pick<AgentRecord, 'name' | 'state' | 'retiredAt'>): string {
+  if (agent.state === 'RETIRED_PENDING_PURGE') {
+    const since = agent.retiredAt ? ` since ${formatChatTimestamp(agent.retiredAt) || agent.retiredAt}` : '';
+    return `${agent.name} has been retired${since}. It does not answer and its runs are stopped. Its memory, saved logins and settings are kept: bring it back and it answers again. Nothing is deleted until someone chooses Delete permanently.`;
+  }
+  return `It stops answering and its runs stop. Its memory, saved logins and settings are kept, so you can bring it back from this tab at any time until someone deletes it permanently.`;
+}
+
 export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   agent,
   agents,
@@ -112,7 +164,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const permissions = usePermissions();
   const normalizedUnread = normalizeUnreadCount(unreadCount);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(
-    initialTab ?? (normalizedUnread > 0 ? 'terminal' : 'runtime'),
+    // Decision 5 / demo d12: the agent page opens on Chat.
+    initialTab ?? 'terminal',
   );
   const [convoPrompt, setConvoPrompt] = useState('');
   const [isSendingConvo, setIsSendingConvo] = useState(false);
@@ -448,7 +501,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     setConfirming(null);
     try {
       await factoryApi.retireAgent(agent.id);
-      lifecycleOk(`${agent.name} has entered RETIRED_PENDING_PURGE (Scream Test).`);
+      lifecycleOk(`${agent.name} is retired. It no longer answers. You can bring it back from this tab.`);
       onRefresh();
     } catch (err: any) {
       lifecycleFailed(`retire ${agent.name}`, err);
@@ -458,7 +511,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const handleReinstate = async () => {
     try {
       await factoryApi.reinstateAgent(agent.id);
-      lifecycleOk(`${agent.name} reinstated. It is asleep until someone messages it.`);
+      lifecycleOk(`${agent.name} is back. It answers the next time someone messages it.`);
       onRefresh();
     } catch (err: any) {
       lifecycleFailed(`bring ${agent.name} back`, err);
@@ -628,19 +681,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
       {/* Tabs Header */}
       <div className="border-b border-slate-200 dark:border-slate-800 flex space-x-2 text-xs font-semibold">
-        {[
-          { id: 'runtime', label: 'Runtime & Health', icon: <Cpu className="w-3.5 h-3.5" /> },
-          { id: 'terminal', label: 'Chat', icon: <MessageSquare className="w-3.5 h-3.5" /> },
-          { id: 'memory', label: 'Memory & Persistence', icon: <Database className="w-3.5 h-3.5" /> },
-          { id: 'models', label: 'Models', icon: <Layers className="w-3.5 h-3.5" /> },
-          { id: 'skills', label: 'Skills', icon: <Puzzle className="w-3.5 h-3.5" /> },
-          { id: 'policy', label: 'Policy', icon: <Shield className="w-3.5 h-3.5" /> },
-          { id: 'owners', label: 'Owners', icon: <Users className="w-3.5 h-3.5" /> },
-          { id: 'lifecycle', label: 'Lifecycle & Decommission', icon: <AlertTriangle className="w-3.5 h-3.5" /> },
-        ].map((tab) => (
+        {WORKBENCH_TABS.map((t) => ({ ...t, icon: TAB_ICONS[t.id] })).map((tab) => (
           <button
             key={tab.id}
-            onClick={() => setActiveTab(tab.id as any)}
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            data-tab={tab.id}
+            onClick={() => setActiveTab(tab.id)}
             className={`flex items-center space-x-2 px-4 py-2.5 border-b-2 transition ${
               activeTab === tab.id
                 ? 'border-emerald-500 text-emerald-600 dark:text-emerald-400 bg-white/60 dark:bg-slate-900/60'
@@ -664,50 +711,22 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         ))}
       </div>
 
-      {/* Tab 1: Runtime & Health. GAP-425: only what the factory returned for this agent, or "Not reported". */}
-      {activeTab === 'runtime' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div data-runtime-facts={agent.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
-            <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-              <Cpu className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>What the factory reports</span>
-            </h4>
-            <div className="space-y-2 text-xs">
-              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">State</span>
-                <span className="text-slate-700 dark:text-slate-200 text-right">{plainAgentState(agent)}</span>
+      {/* Status (decision 5): Runtime and Memory in one tab. GAP-425: a row shows only when the factory reported it. */}
+      {activeTab === 'status' && (
+        <div data-status-facts={agent.id} data-runtime-facts={agent.id} data-memory-facts={agent.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 shadow-sm transition-colors max-w-2xl">
+          <h4 className="text-sm font-bold text-slate-900 dark:text-white">What the factory reports</h4>
+          <dl className="text-xs divide-y divide-slate-100 dark:divide-slate-800/80">
+            {statusRows(agent).map((r) => (
+              <div key={r.label} className="flex justify-between gap-4 py-1.5" data-status-row={r.label}>
+                <dt className="text-slate-500 dark:text-slate-400">{r.label}</dt>
+                <dd className="text-slate-700 dark:text-slate-200 text-right">{r.value}</dd>
               </div>
-              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Last state change</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{agent.lastStateChange ? formatChatTimestamp(agent.lastStateChange) || agent.lastStateChange : 'Not reported'}</span>
-              </div>
-              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Model</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{agent.model || 'Not set'}</span>
-              </div>
-              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Warm-down time</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{typeof agent.warmDownSeconds === 'number' ? `${agent.warmDownSeconds} seconds` : 'Not reported'}</span>
-              </div>
-              {agent.pausedBy && (
-                <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Stopped by</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{agent.pausedBy === 'watchdog' ? 'The factory (it kept failing)' : 'A person'}{agent.pausedAt ? ` · ${formatChatTimestamp(agent.pausedAt) || agent.pausedAt}` : ''}</span>
-              </div>
-              )}
-            </div>
-          </div>
-
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 shadow-sm transition-colors">
-            <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-              <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>How it is connected</span>
-            </h4>
-            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Every outside connection this agent makes goes through the factory's gatekeeper, which allows only what an admin
-              granted and records each call. The agent never holds the real keys.
-            </p>
-          </div>
+            ))}
+          </dl>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            {agent.name} keeps its own notes. The factory saves them when it goes to sleep and gives them back when it wakes.
+            Every outside connection it makes goes through the factory, which allows only what an admin granted; it never holds the real keys.
+          </p>
         </div>
       )}
 
@@ -872,24 +891,6 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         </div>
       )}
 
-      {/* Tab 3: Memory & Persistence. GAP-425: no storage claims the factory did not report. */}
-      {activeTab === 'memory' && (
-        <div data-memory-facts={agent.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
-          <div className="flex items-center space-x-2">
-            <Database className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <h4 className="text-sm font-bold text-slate-900 dark:text-white">Memory</h4>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            {agent.name} keeps its own notes in its memory folder. The factory saves them when it goes to sleep and gives them
-            back when it wakes.
-          </p>
-          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs">
-            <span className="text-slate-500">Memory size</span>
-            <div className="text-lg font-bold text-slate-900 dark:text-white mt-1">{memorySizeLabel(agent.sqliteSizeKb)}</div>
-          </div>
-        </div>
-      )}
-
       {/* Tab 4: Models */}
       {activeTab === 'models' && <ModelsView agent={agent} onRefresh={onRefresh} />}
 
@@ -908,82 +909,52 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       {/* Tab 6: Owners */}
       {activeTab === 'owners' && <OwnersEditor agent={agent} canEdit={permissions.canSetOwners} />}
 
-      {/* Tab 7: Lifecycle & Decommission */}
-      {activeTab === 'lifecycle' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-6 shadow-sm transition-colors">
-          <div>
-            <h4 className="text-sm font-bold text-slate-900 dark:text-white">Two-Stage Retirement & Purge Lifecycle</h4>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Guarantees zero-cost cloud compute while protecting against accidental infrastructure deletion.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Stage 1: Soft-Retire */}
-            <div className="bg-slate-50 dark:bg-slate-950 border border-amber-300 dark:border-amber-800/40 rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider">
-                  Stage 1: Soft-Retire ("Scream Test")
-                </span>
-                <span className="text-[10px] bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 px-1.5 py-0.5 rounded border border-amber-300 dark:border-amber-800">
-                  Zero Compute Cost
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Immediately drops active compute to $0 and severs its gatekeeper-ingress presence. Mind storage and vault secrets are preserved
-                during the 7-day holding period in case reinstatement is requested.
-              </p>
-              {agent.state === 'RETIRED_PENDING_PURGE' ? (
-                <button
-                  onClick={handleReinstate}
-                  disabled={!permissions.canRetire}
-                  className="w-full py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Abort Retirement & Reinstate</span>
-                </button>
-              ) : (
-                <button
-                  onClick={() => setConfirming('retire')}
-                  disabled={!permissions.canRetire}
-                  className="w-full py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  <span>Trigger Soft-Retirement</span>
-                </button>
-              )}
-            </div>
-
-            {/* Stage 2: Permanent Purge */}
-            <div className="bg-slate-50 dark:bg-slate-950 border border-red-300 dark:border-red-800/40 rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-red-600 dark:text-red-400 uppercase tracking-wider">
-                  Stage 2: Permanent Purge & Archival
-                </span>
-                <span className="text-[10px] bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 px-1.5 py-0.5 rounded border border-red-300 dark:border-red-800">
-                  Irreversible
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Permanently removes the agent: its compute, its stored keys, its memory and its settings. The activity log keeps
-                its records. Offered only after the agent is retired.
-              </p>
+      {/* Retire (decision 5): worded by what happens. The factory deletes nothing on its own: a retired agent stays until someone deletes it. */}
+      {activeTab === 'retire' && (
+        <div data-retire-tab={agent.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5 shadow-sm transition-colors max-w-3xl">
+          <div className="space-y-3">
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white">{agent.state === 'RETIRED_PENDING_PURGE' ? `${agent.name} is retired` : 'Retire this agent'}</h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed" data-testid="retire-consequence">{retireConsequence(agent)}</p>
+            {agent.state === 'RETIRED_PENDING_PURGE' ? (
               <button
-                onClick={() => setConfirming('purge')}
-                disabled={!permissions.canPurge || agent.state !== 'RETIRED_PENDING_PURGE'}
-                title={agent.state !== 'RETIRED_PENDING_PURGE' ? 'Retire the agent first' : undefined}
-                className="w-full py-2 bg-red-700 hover:bg-red-600 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition"
+                onClick={handleReinstate}
+                disabled={!permissions.canRetire}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold rounded-lg inline-flex items-center space-x-1.5 transition"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Execute Permanent Purge</span>
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Bring {agent.name} back</span>
               </button>
-            </div>
+            ) : (
+              <button
+                onClick={() => setConfirming('retire')}
+                disabled={!permissions.canRetire}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white text-xs font-semibold rounded-lg inline-flex items-center space-x-1.5 transition"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                <span>Retire {agent.name}</span>
+              </button>
+            )}
+          </div>
+          <div className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-4">
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed" data-testid="purge-consequence">
+              <strong>Delete permanently</strong> removes its memory, saved logins and settings now, and turns its compute off for good.
+              This cannot be undone. The activity log keeps its records. You can delete an agent only after it is retired.
+            </p>
+            <button
+              onClick={() => setConfirming('purge')}
+              disabled={!permissions.canPurge || agent.state !== 'RETIRED_PENDING_PURGE'}
+              title={agent.state !== 'RETIRED_PENDING_PURGE' ? 'Retire the agent first' : undefined}
+              className="px-4 py-2 bg-red-700 hover:bg-red-600 disabled:opacity-40 text-white text-xs font-semibold rounded-lg inline-flex items-center space-x-1.5 transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete permanently</span>
+            </button>
           </div>
           {confirming === 'retire' && (
             <ConfirmDialog title={`Retire ${agent.name}?`} confirmLabel="Retire" onConfirm={handleRetire} onCancel={() => setConfirming(null)}>
               <p>
-                {agent.name} stops answering everywhere and its compute is turned off. Its memory, keys and settings are kept, so
-                you can reinstate it until it is deleted.
+                {agent.name} stops answering everywhere and its runs stop. Its memory, saved logins and settings are kept, so you can
+                bring it back from this tab until someone deletes it permanently.
               </p>
             </ConfirmDialog>
           )}
@@ -996,7 +967,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               onCancel={() => setConfirming(null)}
             >
               <p>
-                This removes {agent.name}'s compute, stored keys, memory and settings. It cannot be undone. The activity log keeps
+                This removes {agent.name}'s memory, saved logins and settings now. It cannot be undone. The activity log keeps
                 its records.
               </p>
             </ConfirmDialog>

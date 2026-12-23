@@ -149,6 +149,8 @@ body {
   color: #334155;
 }
 .dark .manager-greeting-offer { color: #cbd5e1; }
+.manager-greeting-hint { margin: 0.4rem 0 0; font-size: 0.75rem; color: #64748b; }
+.dark .manager-greeting-hint { color: #94a3b8; }
 .manager-greeting-dots {
   display: flex;
   gap: 0.35rem;

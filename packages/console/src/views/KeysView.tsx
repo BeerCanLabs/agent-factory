@@ -10,10 +10,21 @@ import { screenTitle } from '../copy/screen-names.js';
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
 
-/** S9 / TSK-340: your own API keys and connected MCP OAuth apps. */
-export const KeysView: React.FC = () => {
+export type KeysPart = 'sign-in' | 'sessions' | 'api-keys';
+
+/**
+ * S9 / TSK-340: your own API keys and connected MCP OAuth apps. Slice 4 (TSK-528): Security shows one `part` per tab:
+ * `sign-in` (the factory issuer and the apps allowed to sign in, admin), `sessions` (the one session list, for you or,
+ * for an admin, the person in `owner`) and `api-keys` (your keys and connected apps). Without `part` all of it shows.
+ */
+export const KeysView: React.FC<{ part?: KeysPart; owner?: string }> = ({ part, owner }) => {
   const { hasRole } = useAuth();
   const isAdmin = hasRole('admin');
+  const showSignIn = !part || part === 'sign-in';
+  const showSessions = !part || part === 'sessions';
+  const showKeys = !part || part === 'api-keys';
+  // Another person's sessions are an admin's to see; anyone else sees their own.
+  const sessionOwner = isAdmin && owner ? owner : undefined;
   const [keys, setKeys] = useState<KeyView[]>([]);
   const [consents, setConsents] = useState<OAuthConsentView[]>([]);
   const [oauthClients, setOauthClients] = useState<OAuthClientAdminView[]>([]);
@@ -36,8 +47,8 @@ export const KeysView: React.FC = () => {
       const [keysRes, consentsRes, sessionRes, familyRes, clientsRes, discovery] = await Promise.all([
         factoryApi.listKeys(),
         factoryApi.listOAuthConsents().catch(() => ({ consents: [] })),
-        factoryApi.listAccountSessions().catch(() => ({ sessions: [] as AccountSession[] })),
-        factoryApi.listRefreshFamilies().catch(() => ({ refreshFamilies: [] as RefreshFamily[] })),
+        factoryApi.listAccountSessions(sessionOwner).catch(() => ({ sessions: [] as AccountSession[] })),
+        factoryApi.listRefreshFamilies(sessionOwner).catch(() => ({ refreshFamilies: [] as RefreshFamily[] })),
         isAdmin
           ? factoryApi.listOAuthClients().catch(() => ({ clients: [] as OAuthClientAdminView[] }))
           : Promise.resolve({ clients: [] as OAuthClientAdminView[] }),
@@ -56,7 +67,7 @@ export const KeysView: React.FC = () => {
     }
   };
 
-  useEffect(() => void load(), [isAdmin]);
+  useEffect(() => void load(), [isAdmin, sessionOwner]);
 
   const run = async (f: () => Promise<{ secret?: string } | unknown>) => {
     setError(null);
@@ -97,6 +108,7 @@ export const KeysView: React.FC = () => {
 
   return (
     <div className="space-y-8 text-xs max-w-5xl">
+      {error ? <ErrorBanner error={error} /> : null}
       {pending && (
         <ConfirmDialog
           title={pending.title}
@@ -111,6 +123,7 @@ export const KeysView: React.FC = () => {
           <p>{pending.consequence}</p>
         </ConfirmDialog>
       )}
+      {showSignIn && (
       <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/40 p-4">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Factory issuer</h2>
         <p className="text-slate-500 dark:text-slate-400">{keysAccessTokenCopy().issuer}</p>
@@ -129,9 +142,11 @@ export const KeysView: React.FC = () => {
           </div>
         </dl>
       </div>
+      )}
 
+      {showSessions && (<>
       <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Sign-in sessions</h2>
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{sessionOwner ? `Where ${sessionOwner} is signed in` : 'Where you are signed in'}</h2>
         <p className="text-slate-500 dark:text-slate-400">{sessionLifetimeCopy()}</p>
         <table className="w-full text-left">
           <thead className="text-[11px] font-semibold text-slate-500">
@@ -151,7 +166,7 @@ export const KeysView: React.FC = () => {
                 <td className="px-2 py-2">{s.idp}</td>
                 <td className="px-2 py-2 text-slate-500">{new Date(s.lastSeenAt).toLocaleString()}</td>
                 <td className="px-2 py-2 text-right">
-                  <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeAccountSession(s.sid))}>Revoke</button>
+                  <button className={dangerBtn} onClick={() => run(() => factoryApi.revokeAccountSession(s.sid, sessionOwner))}>Revoke</button>
                 </td>
               </tr>
             ))}
@@ -160,7 +175,7 @@ export const KeysView: React.FC = () => {
       </div>
 
       <div className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Refresh tokens</h2>
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Stay-signed-in tokens</h2>
         <p className="text-slate-500 dark:text-slate-400">People: 30-day sliding refresh. Devices: 90-day sliding refresh. Revoking a family signs that app out.</p>
         <table className="w-full text-left">
           <thead className="text-[11px] font-semibold text-slate-500">
@@ -187,7 +202,7 @@ export const KeysView: React.FC = () => {
                         title: `Sign ${f.clientName} out?`,
                         confirmLabel: 'Revoke',
                         consequence: `${f.clientName} is signed out and can no longer renew its sign-in. Whoever uses it must sign in again.`,
-                        act: () => factoryApi.revokeRefreshFamily(f.familyId),
+                        act: () => factoryApi.revokeRefreshFamily(f.familyId, sessionOwner),
                       })
                     }
                   >
@@ -199,15 +214,19 @@ export const KeysView: React.FC = () => {
           </tbody>
         </table>
       </div>
+      </>)}
 
       {/* API Keys Section */}
+      {showKeys && (
       <div className="space-y-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-900 dark:text-white">{screenTitle('keys')}</h1>
+          {part ? (
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">{screenTitle('keys')}</h2>
+          ) : (
+            <h1 className="text-lg font-semibold text-slate-900 dark:text-white">{screenTitle('keys')}</h1>
+          )}
           <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">{keysAccessTokenCopy().keys}</p>
         </div>
-
-        {error ? <ErrorBanner error={error} /> : null}
 
         {secret && (
           <div className="border border-amber-400 bg-amber-50 dark:bg-amber-950/50 rounded-xl p-4 space-y-2">
@@ -314,8 +333,10 @@ export const KeysView: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
 
       {/* Connected apps */}
+      {showKeys && (
       <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
         <div>
           <h2 className="text-base font-semibold text-slate-900 dark:text-white">Connected apps</h2>
@@ -378,8 +399,9 @@ export const KeysView: React.FC = () => {
           </table>
         </div>
       </div>
+      )}
 
-      {isAdmin && (
+      {showSignIn && isAdmin && (
         <div className="space-y-4 pt-4 border-t border-slate-200 dark:border-slate-800">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">OAuth clients</h2>

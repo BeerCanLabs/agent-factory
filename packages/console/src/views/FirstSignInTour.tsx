@@ -6,7 +6,7 @@ import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { askAgent, type AskOutcome } from './tour-ask.js';
 import { staffHealthNote, type StaffAttention, type StaffHealthNote } from './setup-guide-model.js';
 import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, startReadinessPoll, submitAsk, type ChecklistMark } from './tour-progress.js';
-import { charsForStep, FLOW_GREETING_GRAPHIC, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
+import { charsForStep, FLOW_GREETING_GRAPHIC, REOPEN_HINT, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
 export function useReducedMotion(): boolean {
@@ -81,7 +81,7 @@ export const TourPanel: React.FC<{
     shownIndex.current = index;
     setAnswer(undefined);
   }, [index]);
-  const base = done ? 'That is the tour. You can open it again from the Setup entry.' : step?.text ?? '';
+  const base = done ? `That is the tour. ${REOPEN_HINT}` : step?.text ?? '';
   const line = answer ? answer.text : base;
 
   // TOUR-2: react to real progress. The first read resumes at the first step not done; a step that turns done celebrates and advances.
