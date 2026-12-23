@@ -3,12 +3,16 @@ import { AlertOctagon, AlertTriangle, ShieldCheck, Flame, Bug, RefreshCw } from 
 import type { AgentRecord, TriageIncident } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { loadTriage, watchdogSummary } from './triage-model.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 export const TriageView: React.FC = () => {
   const [incidents, setIncidents] = useState<TriageIncident[]>([]);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   const loadIncidents = async () => {
     setIsRefreshing(true);
@@ -19,6 +23,7 @@ export const TriageView: React.FC = () => {
       setIncidents(data.incidents);
       setAgents(data.agents);
       setLoadFailed(data.loadFailed);
+      setLoaded(true);
     } finally {
       setIsRefreshing(false);
     }
@@ -33,19 +38,19 @@ export const TriageView: React.FC = () => {
       case 'CRITICAL':
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-950 text-red-400 border border-red-800">
-            CRITICAL
+            Critical
           </span>
         );
       case 'ERROR':
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-950 text-amber-400 border border-amber-800">
-            ERROR
+            Error
           </span>
         );
       default:
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
-            WARNING
+            Warning
           </span>
         );
     }
@@ -67,7 +72,7 @@ export const TriageView: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <AlertOctagon className="w-5 h-5 text-red-500 dark:text-red-400" />
-            <span>Triage & Unified Fault Center</span>
+            <span>{screenTitle('triage')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             Centralized error and crash stream: container OOMs, pre-flight secret validation failures, and egress timeouts.
@@ -85,7 +90,7 @@ export const TriageView: React.FC = () => {
       </div>
 
       {/* Incident Status Overview */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center space-x-3 shadow-sm transition-colors">
           {watchdog.tone === 'normal' ? (
             <div className="w-10 h-10 rounded-lg bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold">
@@ -122,16 +127,9 @@ export const TriageView: React.FC = () => {
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex items-center space-x-3 shadow-sm transition-colors">
-          <div className="w-10 h-10 rounded-lg bg-blue-500/20 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold">
-            <Flame className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-xs text-slate-500 dark:text-slate-400">Alert Notification Sink</div>
-            <div className="text-sm font-bold text-slate-700 dark:text-slate-300">AWS EventBridge & SQS</div>
-          </div>
-        </div>
       </div>
+
+      {loadFailed ? <ErrorBanner error="Couldn't load the problem list. Refresh to try again." /> : null}
 
       {/* Incident List */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm transition-colors">
@@ -140,6 +138,9 @@ export const TriageView: React.FC = () => {
           <span>Incident Stream</span>
         </div>
 
+        {loaded && !loadFailed && incidents.length === 0 ? (
+          <EmptyState title="No problems right now." body="Agents with a problem show up here." />
+        ) : null}
         <div className="divide-y divide-slate-200 dark:divide-slate-800/60">
           {incidents.map((inc) => (
             <div key={inc.id} className="p-4 hover:bg-slate-50 dark:hover:bg-slate-850 transition space-y-2">

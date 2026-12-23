@@ -5,6 +5,7 @@ import { canDecideApproval, whoCanDecide } from '../auth/decide-model.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { Dialog } from '../components/Dialog.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import {
   DECISION_PAGE_INTRO,
   EGRESS_PAGE_INTRO,
@@ -24,6 +25,7 @@ import {
   type DecisionCard,
   type StoryRow,
 } from './approvals-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 interface ApprovalsViewProps {
   approvals: ApprovalItem[];
@@ -246,7 +248,7 @@ const DecisionHoldBody: React.FC<{ card: DecisionCard }> = ({ card }) => {
       )}
       {card.finopsUrl && (
         <a href={card.finopsUrl} target="_blank" rel="noreferrer noopener" className="inline-block text-sky-700 dark:text-sky-400 font-semibold hover:underline">
-          FinOps estimate
+          Cost estimate
         </a>
       )}
       {card.epics.length > 0 && (
@@ -276,7 +278,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
   const [showRaw, setShowRaw] = useState(false);
   const [pending, setPending] = useState<Decision | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
@@ -339,7 +341,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
       setNotes('');
       onRefresh();
     } catch (err: any) {
-      setError(err?.message ?? String(err));
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -353,7 +355,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <CheckSquare className="w-5 h-5 text-amber-500 dark:text-amber-400" />
-            <span>Approvals</span>
+            <span>{screenTitle('approvals')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {selected && isDecisionHold(selected) ? DECISION_PAGE_INTRO : EGRESS_PAGE_INTRO}
@@ -574,7 +576,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
               : rejectConfirm(pending.approval, pending.notes)}
           </p>
           {pending.notes && <blockquote className="border-l-2 border-slate-300 dark:border-slate-700 pl-3 italic">{pending.notes}</blockquote>}
-          {error && <p className="text-rose-600 dark:text-rose-400 font-semibold">{error}</p>}
+          {error ? <ErrorBanner error={error} /> : null}
         </Dialog>
       )}
     </div>

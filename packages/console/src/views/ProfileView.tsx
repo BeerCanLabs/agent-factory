@@ -2,6 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { ApiError, factoryApi } from '../api/client.js';
 import { IDENTITY_PROVIDERS, type IdentityProvider } from '../api/types.js';
 import { OPTIONAL_PROVIDERS, PROVIDER_LABELS, addRefusal, channelsNotice, confirmUnlinkText, profileRows, withoutLink, type ProfileLink } from './profile-model.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 
@@ -27,7 +30,7 @@ export const NoChannelsNotice: React.FC<{ channels: ReadonlyArray<string> | null
 export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () => void; onOpenChannels?: () => void }> = ({ isAdmin = false, onOpenChannelSetup, onOpenChannels }) => {
   const [links, setLinks] = useState<ProfileLink[]>([]);
   const [channels, setChannels] = useState<string[] | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
   const [provider, setProvider] = useState<IdentityProvider>('discord');
   const [id, setId] = useState('');
@@ -38,14 +41,14 @@ export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () 
       setLinks(read.identities);
       setChannels(read.channels);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('load your linked channels', e));
     }
   };
   useEffect(() => void load(), []);
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
+    setError(null);
     setNotice('');
     try {
       await factoryApi.addMyIdentity(provider, id.trim());
@@ -53,25 +56,25 @@ export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () 
       await load();
     } catch (err) {
       if (err instanceof ApiError) setNotice(addRefusal(provider, err.status, err.body?.error));
-      else setError(err instanceof Error ? err.message : String(err));
+      else setError(failed('link the channel', err));
     }
   };
 
   const unlink = async (row: ReturnType<typeof profileRows>[number]) => {
     if (!window.confirm(confirmUnlinkText(row))) return;
-    setError('');
+    setError(null);
     try {
       await factoryApi.unlinkMyIdentity(row.provider, row.id);
       setLinks((cur) => withoutLink(cur, row.provider, row.id));
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(failed('unlink the channel', err));
     }
   };
 
   return (
     <div className="space-y-4 text-sm">
-      <h2 className="text-lg font-semibold">Profile</h2>
-      {error && <p className="text-rose-600">{error}</p>}
+      <h2 className="text-lg font-semibold">{screenTitle('profile')}</h2>
+      {error ? <ErrorBanner error={error} /> : null}
       <section aria-label="Linked channels">
         <h3 className="font-medium mb-2">Linked channels</h3>
         <ul className="space-y-1">

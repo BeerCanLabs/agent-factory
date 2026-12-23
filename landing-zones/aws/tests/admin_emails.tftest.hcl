@@ -48,6 +48,37 @@ variables {
 
 # Values the plan leaves unknown (generated ids and ARNs) that feed the control-plane task definition. Pinned during plan so
 # the task definition JSON is evaluable without an apply, and nothing is created (the module's prevent_destroy resources never exist).
+# §6.20 (TSK-516): the add-on host settings the control plane is given.
+override_resource {
+  target          = aws_security_group.addons
+  override_during = plan
+  values          = { id = "sg-addons" }
+}
+
+override_resource {
+  target          = aws_efs_file_system.addons
+  override_during = plan
+  values          = { id = "fs-addons", arn = "arn:aws:elasticfilesystem:us-example-1:123456789012:file-system/fs-addons" }
+}
+
+override_resource {
+  target          = aws_iam_role.addon_task
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/addon-task" }
+}
+
+override_resource {
+  target          = aws_iam_role.execution
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/execution" }
+}
+
+override_resource {
+  target          = aws_service_discovery_private_dns_namespace.factory
+  override_during = plan
+  values          = { id = "ns-example", hosted_zone = "Z0000000000000" }
+}
+
 override_resource {
   target          = aws_security_group.agents
   override_during = plan

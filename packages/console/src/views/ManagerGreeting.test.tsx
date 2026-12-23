@@ -113,7 +113,7 @@ describe('#1332 greeting reflects house-staff health', () => {
     assert.match(html, /Show me around/);
     assert.equal(greetingOffer(null, true), GREETING_READY);
     const walk = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion setupComplete initialPhase="walk" />);
-    assert.match(walk, /Fleet Command/);
+    assert.match(walk, /Agents/);
     assert.doesNotMatch(walk, /Add a model/);
   });
 });

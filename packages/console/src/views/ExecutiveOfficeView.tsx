@@ -6,7 +6,6 @@ import {
   Plus,
   Trash2,
   CheckCircle,
-  AlertTriangle,
   Layers,
   ArrowRight,
   DollarSign,
@@ -14,11 +13,14 @@ import {
   Cloud,
 } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse, CloudProviderInfo } from '../api/types.js';
 import { recommendedCloudProvider } from '../components/cloud-onboarding-model.js';
 import { OnboardVendorModal } from '../components/OnboardVendorModal.js';
 import { HelperModelsPanel } from '../components/HelperModelsPanel.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 interface ExecutiveOfficeViewProps {
   onOpenSubscriptions?: () => void;
@@ -29,7 +31,7 @@ interface ExecutiveOfficeViewProps {
 export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpenSubscriptions, onCatalogChanged }) => {
   const [catalog, setCatalog] = useState<ModelsCatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isOnboardModalOpen, setIsOnboardModalOpen] = useState(false);
   // Epic #1002 item 17: the empty state offers the factory's own cloud AI service (Bedrock / Vertex AI) in one click.
@@ -47,7 +49,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       setCatalog(data);
       onCatalogChanged?.();
     } catch (e: any) {
-      setError(e.message);
+      setError(e);
     } finally {
       setLoading(false);
     }
@@ -78,7 +80,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       setSuccessMsg(`Set "${name}" as the factory default model.`);
       void loadCatalog();
     } catch (e: any) {
-      setError(`Failed to set default model: ${e.message}`);
+      setError(failed('set the default model', e));
     } finally {
       setSettingDefault(null);
     }
@@ -101,7 +103,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       }
       void loadCatalog();
     } catch (e: any) {
-      setError(`Failed to retire model: ${e.message}`);
+      setError(failed('retire the model', e));
     } finally {
       setRetiringModel(null);
     }
@@ -118,7 +120,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       setSuccessMsg(`Admitted ${staged.suggestedFriendlyName} to factory model catalog!`);
       void loadCatalog();
     } catch (e: any) {
-      setError(`Failed to admit model: ${e.message}`);
+      setError(failed('admit the model', e));
     }
   };
 
@@ -143,13 +145,10 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-lg font-bold text-slate-900 dark:text-white">Office of the Executive</h1>
-              <span className="px-2 py-0.5 text-[10px] font-semibold bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 rounded-md">
-                §6.9 M1–M5
-              </span>
+              <h1 className="text-lg font-bold text-slate-900 dark:text-white">{screenTitle('models')}</h1>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl leading-relaxed">
-              The Executive orchestrates model discovery, API vendor admissions, and subscription-backed catalog entries. Every model shows its upstream ID and billing route (API key vs named subscription).
+              The AI models your agents can use. Connect a provider, choose its models and set the default. Each model shows whether it is paid by an API key or a subscription.
             </p>
           </div>
         </div>
@@ -168,7 +167,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
               onClick={onOpenSubscriptions}
               className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors border border-slate-200 dark:border-slate-700"
             >
-              <Sparkles className="w-4 h-4 text-purple-500" /> Subscriptions &amp; BYOM
+              <Sparkles className="w-4 h-4 text-purple-500" /> {screenTitle('subscriptions')}
             </button>
           )}
           <button
@@ -192,16 +191,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
         </div>
       )}
 
-      {error && (
-        <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-800 dark:text-rose-300 flex items-center justify-between">
-          <span className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-600" /> {error}
-          </span>
-          <button onClick={() => setError(null)} className="text-rose-600 hover:underline">
-            Dismiss
-          </button>
-        </div>
-      )}
+      {error ? <ErrorBanner error={error} onDismiss={() => setError(null)} /> : null}
 
       {/* Offered Models Section */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
@@ -293,7 +283,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-semibold rounded">
                             <Sparkles className="w-2.5 h-2.5" />
                             {isPersonalByomModel(model)
-                              ? `Personal BYOM${model.ownerPrincipalId ? ` · ${model.ownerPrincipalId}` : ''}`
+                              ? 'Your own plan'
                               : `Subscription${model.connectionName ? ` · ${model.connectionName}` : ''}`}
                           </span>
                         )}

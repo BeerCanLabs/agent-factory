@@ -7,6 +7,7 @@
  * here is still refused there.
  */
 import type { SkillAction, SkillAdopter, SkillSummary, SkillVersion, SkillVisibility } from '../../api/types.js';
+import { friendlyText } from '../../components/friendly-error.js';
 
 export type StatusKey = 'pending' | 'running' | 'passed' | 'failed' | 'approved' | 'rejected' | 'revoked' | 'retired';
 
@@ -30,7 +31,8 @@ export const decisionLabel = (v: Pick<SkillVersion, 'status' | 'revoked'>): stri
 export const when = (iso?: string) => (iso ? new Date(iso).toLocaleString() : '');
 export const shortSha = (sha: string) => sha.slice(0, 7);
 export const key = (id: string, version: string) => `${id}@${version}`;
-export const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+/** A caught error in plain words with its next step (TSK-522): never the raw `err.message`. */
+export const errorText = (err: unknown) => friendlyText(err);
 
 /** A browsable link for the pin: GitHub-style `tree/<sha>/<path>` on github.com, the repository itself elsewhere. */
 export function sourceLinks(v: { repo: string; path: string; commit: string }): { repo: string; pin: string } {

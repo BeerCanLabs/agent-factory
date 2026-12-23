@@ -19,9 +19,10 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { canAccessSubscriptions, canManageFactorySubscriptions, canManagePeople, holds } from '../auth/access-gate.js';
+import { canAccessSubscriptions, canManagePeople, holds } from '../auth/access-gate.js';
 import type { AgentRecord } from '../api/types.js';
 import { channelsOffered } from '../views/channels-model.js';
+import { SCREEN_NAMES, SCREEN_SECTIONS } from '../copy/screen-names.js';
 import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from './unread-dm-model.js';
 
 export type ScreenId =
@@ -61,7 +62,7 @@ interface SidebarProps {
 }
 
 interface NavSection {
-  office: string;
+  section: string;
   items: Array<{
     id: ScreenId;
     label: string;
@@ -90,149 +91,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isAdmin = hasRole('admin');
   const managesPeople = canManagePeople(whoami);
   const seesSubscriptions = canAccessSubscriptions(whoami);
-  const managesFactorySubs = canManageFactorySubscriptions(whoami);
   const seesLegacyCredentials = holds(whoami, 'ledger.read');
 
-  const navSections: NavSection[] = [
-    {
-      office: 'Executive Office',
-      items: [
-        { id: 'readiness' as const, label: 'Setup', icon: <ListChecks className="w-4 h-4" /> },
-        {
-          id: 'models',
-          label: 'Models & Providers',
-          icon: <Cpu className="w-4 h-4" />,
-        },
-        ...(seesSubscriptions
-          ? [
-              {
-                id: 'subscriptions' as const,
-                label: managesFactorySubs ? 'Subscriptions & BYOM' : 'My Subscriptions',
-                icon: <Sparkles className="w-4 h-4" />,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      office: 'Property Manager',
-      items: [
-        {
-          id: 'fleet',
-          label: 'Fleet Command',
-          icon: <Users className="w-4 h-4" />,
-          badge: activeAgentsCount > 0 ? activeAgentsCount : undefined,
-          badgeColor: 'bg-emerald-950 text-emerald-400 border border-emerald-800/80',
-        },
-        {
-          id: 'workbench',
-          label: 'Agent Workbench',
-          icon: <Terminal className="w-4 h-4" />,
-          badge: totalUnread > 0 ? totalUnread : undefined,
-          badgeAriaLabel: totalUnread > 0 ? unreadDmAriaLabel(totalUnread) : undefined,
-          badgeColor: 'bg-indigo-600 text-white border border-indigo-400/60',
-        },
-      ],
-    },
-    {
-      office: 'Registrar',
-      items: [
-        {
-          id: 'systems',
-          label: 'Systems & Egress',
-          icon: <Server className="w-4 h-4" />,
-        },
-        {
-          id: 'skills',
-          label: 'Skill Catalog',
-          icon: <Puzzle className="w-4 h-4" />,
-        },
-        ...(isAdmin
-          ? [
-              {
-                id: 'studio' as const,
-                label: 'Cartridge Studio',
-                icon: <Cpu className="w-4 h-4" />,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      office: 'Keymaster',
-      items: [
-        {
-          id: 'credentials',
-          label: 'Credentials & Vault',
-          icon: <KeyRound className="w-4 h-4" />,
-          badge: outstandingCredentialsCount > 0 ? outstandingCredentialsCount : undefined,
-          badgeColor: 'bg-amber-950 text-amber-400 border border-amber-800/80',
-        },
-        { id: 'keys' as const, label: 'Your API Keys', icon: <KeyRound className="w-4 h-4" /> },
-        { id: 'profile' as const, label: 'Profile', icon: <Users className="w-4 h-4" /> },
-        ...(seesLegacyCredentials
-          ? [{ id: 'legacy-credentials' as const, label: 'Who uses old keys', icon: <KeyRound className="w-4 h-4" /> }]
-          : []),
-        ...(managesPeople ? [{ id: 'people' as const, label: 'People & Access', icon: <Users className="w-4 h-4" /> }] : []),
-        ...(channelsOffered(isAdmin) ? [{ id: 'channels' as const, label: 'Channels', icon: <MessageSquare className="w-4 h-4" /> }] : []),
-        ...(isAdmin ? [{ id: 'sign-in' as const, label: 'Sign-in providers', icon: <LogIn className="w-4 h-4" /> }] : []),
-        ...(isAdmin
-          ? [
-              {
-                id: 'identities' as const,
-                label: 'Identities & Access',
-                icon: <Fingerprint className="w-4 h-4" />,
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      office: 'Accountant',
-      items: [
-        {
-          id: 'finops',
-          label: 'FinOps & Pricing',
-          icon: <DollarSign className="w-4 h-4" />,
-        },
-      ],
-    },
-    {
-      office: 'Inspector',
-      items: [
-        {
-          id: 'approvals',
-          label: 'Approvals',
-          icon: <CheckSquare className="w-4 h-4" />,
-          badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
-          badgeColor: 'bg-amber-950 text-amber-400 border border-amber-800/80 animate-pulse',
-        },
-        {
-          id: 'triage',
-          label: 'Triage & Incidents',
-          icon: <AlertOctagon className="w-4 h-4" />,
-        },
-      ],
-    },
-    {
-      office: 'Auditor',
-      items: [
-        {
-          id: 'ledger',
-          label: 'Immutable Ledger',
-          icon: <FileText className="w-4 h-4" />,
-        },
-      ],
-    },
+  type NavItem = NavSection['items'][number];
+  const item = (id: ScreenId, icon: React.ReactNode, extra: Partial<NavItem> = {}): NavItem => ({
+    id,
+    label: SCREEN_NAMES[id].label,
+    icon,
+    ...extra,
+  });
+
+  // Menu order inside each section; the section each item sits under comes from the names map.
+  const items: NavItem[] = [
+    item('readiness', <ListChecks className="w-4 h-4" />),
+    item('fleet', <Users className="w-4 h-4" />, {
+      badge: activeAgentsCount > 0 ? activeAgentsCount : undefined,
+      badgeColor: 'bg-emerald-950 text-emerald-400 border border-emerald-800/80',
+    }),
+    item('workbench', <Terminal className="w-4 h-4" />, {
+      badge: totalUnread > 0 ? totalUnread : undefined,
+      badgeAriaLabel: totalUnread > 0 ? unreadDmAriaLabel(totalUnread) : undefined,
+      badgeColor: 'bg-indigo-600 text-white border border-indigo-400/60',
+    }),
+    ...(isAdmin ? [item('studio', <Cpu className="w-4 h-4" />)] : []),
+    item('models', <Cpu className="w-4 h-4" />),
+    ...(seesSubscriptions ? [item('subscriptions', <Sparkles className="w-4 h-4" />)] : []),
+    item('systems', <Server className="w-4 h-4" />),
+    item('skills', <Puzzle className="w-4 h-4" />),
+    item('credentials', <KeyRound className="w-4 h-4" />, {
+      badge: outstandingCredentialsCount > 0 ? outstandingCredentialsCount : undefined,
+      badgeColor: 'bg-amber-950 text-amber-400 border border-amber-800/80',
+    }),
+    ...(channelsOffered(isAdmin) ? [item('channels', <MessageSquare className="w-4 h-4" />)] : []),
+    ...(managesPeople ? [item('people', <Users className="w-4 h-4" />)] : []),
+    ...(isAdmin ? [item('identities', <Fingerprint className="w-4 h-4" />)] : []),
+    item('profile', <Users className="w-4 h-4" />),
+    ...(isAdmin ? [item('sign-in', <LogIn className="w-4 h-4" />)] : []),
+    item('keys', <KeyRound className="w-4 h-4" />),
+    ...(seesLegacyCredentials ? [item('legacy-credentials', <KeyRound className="w-4 h-4" />)] : []),
+    item('finops', <DollarSign className="w-4 h-4" />),
+    item('approvals', <CheckSquare className="w-4 h-4" />, {
+      badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+      badgeColor: 'bg-amber-950 text-amber-400 border border-amber-800/80 animate-pulse',
+    }),
+    item('triage', <AlertOctagon className="w-4 h-4" />),
+    item('ledger', <FileText className="w-4 h-4" />),
   ];
+
+  const navSections: NavSection[] = SCREEN_SECTIONS.map((section) => ({
+    section,
+    items: items.filter((i) => SCREEN_NAMES[i.id].section === section),
+  })).filter((s) => s.items.length > 0);
 
   return (
     <aside className="w-64 bg-slate-100/70 dark:bg-slate-900/50 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between shrink-0 min-h-[calc(100vh-57px)] transition-colors overflow-y-auto">
       <div className="p-4 space-y-4">
         {navSections.map((section) => (
-          <div key={section.office} className="space-y-1">
+          <div key={section.section} className="space-y-1">
             <div className="px-3 py-1 text-[9px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              {section.office}
+              {section.section}
             </div>
             {section.items.map((item) => {
               const isActive = currentScreen === item.id;
@@ -305,7 +222,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Role Notice & Links */}
       <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
         <div className="bg-white dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800/80 shadow-sm">
-          <div className="text-[10px] uppercase font-bold text-slate-500">Effective Permissions</div>
+          <div className="text-[10px] uppercase font-bold text-slate-500">Your role</div>
           <div className="text-xs font-semibold text-slate-800 dark:text-slate-300 mt-0.5 flex items-center justify-between">
             <span className="capitalize">{activeRole}</span>
             <span className="text-[10px] text-emerald-700 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-800">
@@ -313,16 +230,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
           </div>
           <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-            {activeRole === 'admin' && 'Full sovereign authority: cloud provisioning, budgets & purge.'}
-            {activeRole === 'operator' && 'Operational authority: wake, dispatch, pause, model switch.'}
-            {activeRole === 'viewer' && 'Read-only access to fleet metrics, spend, and ledger.'}
+            {activeRole === 'admin' && 'Can change everything: setup, budgets, people and deleting agents.'}
+            {activeRole === 'operator' && 'Can run agents: wake, pause, send work and change models.'}
+            {activeRole === 'viewer' && 'Can look at agents, costs and the activity log, but not change them.'}
           </p>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 px-1">
-          <span>BeerCanLabs Engine</span>
-          <span className="font-mono text-[10px]">v0.1.0</span>
-        </div>
       </div>
     </aside>
   );

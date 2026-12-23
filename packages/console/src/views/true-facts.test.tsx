@@ -1,0 +1,107 @@
+// GAP-425 (console map demo d1): screens state only true facts. Each view is rendered with fixtures and must carry none
+// of the hard-coded infrastructure claims it used to print, and the agent page shows the factory's own values.
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { AgentRecord } from '../api/types.js';
+import { AgentWorkbench } from './AgentWorkbench.js';
+import { FleetView } from './FleetView.js';
+import { TriageView } from './TriageView.js';
+import { LedgerView } from './LedgerView.js';
+import { StudioView } from './StudioView.js';
+import { Header } from '../components/Header.js';
+import { Sidebar } from '../components/Sidebar.js';
+import { memorySizeLabel } from '../components/agent-facts.js';
+
+/** What the factory returns today for an agent it has not measured: a made-up bucket path and a zero size. */
+const ada: AgentRecord = {
+  id: 'ada',
+  name: 'Ada',
+  version: '1.0.0',
+  state: 'SLEEPING',
+  model: 'test-model',
+  lastStateChange: '2026-12-01T10:00:00.000Z',
+  mindPrefix: 's3://beercanlabs-minds/ada/',
+  sqliteSizeKb: 0,
+};
+
+const BANNED = [
+  'AWS ECS Fargate',
+  'ECS task',
+  'vpc-factory-private',
+  'factory-gatekeeper-egress:3001',
+  'Recently',
+  'SQLite',
+  'PRAGMA WAL',
+  'S3 WAL',
+  'S3 Remote Mind Vault',
+  'beercanlabs-minds',
+  'EventBridge',
+  'Object Lock',
+  'Secrets Manager',
+  'IAM Task Role',
+  '123456789012',
+  'dkr.ecr',
+  'BeerCanLabs Engine',
+  'v0.1.0',
+  'Cryptographically Sealed',
+  'Pre-Flight Passed',
+];
+
+const tabs = ['runtime', 'memory', 'lifecycle'] as const;
+const screens: Record<string, string> = {
+  ...Object.fromEntries(
+    tabs.map((tab) => [
+      `agent page (${tab})`,
+      renderToStaticMarkup(
+        <AgentWorkbench agent={ada} agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab={tab} unreadCount={0} />,
+      ),
+    ]),
+  ),
+  'agent list': renderToStaticMarkup(<FleetView agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} />),
+  Problems: renderToStaticMarkup(<TriageView />),
+  'Activity log': renderToStaticMarkup(<LedgerView />),
+  Studio: renderToStaticMarkup(<StudioView onRefresh={() => {}} />),
+  header: renderToStaticMarkup(<Header onRefresh={() => {}} isRefreshing={false} />),
+  sidebar: renderToStaticMarkup(
+    <Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={1} />,
+  ),
+};
+
+describe('GAP-425 d1: screens state only true facts', () => {
+  for (const [name, html] of Object.entries(screens)) {
+    it(`${name} carries no hard-coded cloud, storage or org claim`, () => {
+      for (const banned of BANNED) assert.ok(!html.includes(banned), `${name} shows "${banned}"`);
+    });
+  }
+
+  it('the agent status tab shows the values the factory returned, or "Not reported"', () => {
+    const runtime = screens['agent page (runtime)'];
+    assert.match(runtime, /data-runtime-facts="ada"/);
+    assert.match(runtime, />Asleep</);
+    assert.match(runtime, />test-model</);
+    // No warm-down was reported, so none is invented.
+    assert.match(runtime, /Warm-down time<\/span><span[^>]*>Not reported</);
+    const memory = screens['agent page (memory)'];
+    assert.match(memory, /Memory size[\s\S]*Not reported/);
+  });
+
+  it('a reported memory size is shown; zero or missing reads "Not reported"', () => {
+    assert.equal(memorySizeLabel(2048), '2.0 MB');
+    assert.equal(memorySizeLabel(12), '12 KB');
+    assert.equal(memorySizeLabel(0), 'Not reported');
+    assert.equal(memorySizeLabel(undefined), 'Not reported');
+  });
+
+  it('the header ledger badge starts as "Not checked yet"', () => {
+    assert.match(screens.header, /data-ledger-badge="not-checked"[^>]*>Not checked yet</);
+  });
+
+  it('the agent list shows no version the factory did not report', () => {
+    assert.doesNotMatch(screens['agent list'], />v\d/);
+    const versioned = renderToStaticMarkup(
+      <FleetView agents={[{ ...ada, installedVersion: '2.3.4' }]} onSelectAgent={() => {}} onRefresh={() => {}} />,
+    );
+    assert.match(versioned, />v2\.3\.4</);
+  });
+});

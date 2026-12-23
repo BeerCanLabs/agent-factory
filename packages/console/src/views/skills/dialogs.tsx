@@ -3,8 +3,10 @@ import { AlertTriangle, Archive, Loader2, PauseCircle, RotateCcw, ShieldCheck, S
 import type { SkillAdopter, SkillSummary, SkillVersion } from '../../api/types.js';
 import { ApiError, factoryApi } from '../../api/client.js';
 import { Dialog } from '../../components/Dialog.js';
+import { failed, friendlyText } from '../../components/friendly-error.js';
+import { ErrorBanner } from '../../components/ErrorBanner.js';
 import { Requirements } from './Requirements.js';
-import { errorText, key, retireConfirmed, retireEffect, retireImpact, shortSha, sourceLinks } from './skills-model.js';
+import { key, retireConfirmed, retireEffect, retireImpact, shortSha, sourceLinks } from './skills-model.js';
 import { adoptionApplyText, applyOf } from './agent-skills-model.js';
 import { btnDanger, btnPrimary, btnQuiet, input, label } from './ui.js';
 import { displayPrincipal } from '../../api/principal.js';
@@ -23,7 +25,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
   const [agents, setAgents] = useState<string[]>([]);
   const [acknowledged, setAcknowledged] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const name = `${v.id}@${v.version}`;
 
   const submit = async (force = false) => {
@@ -54,7 +56,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
       } else if (body?.error === 'checks_pending') {
         setError("The factory's checks have not passed yet; approval waits for them.");
       } else {
-        setError(body?.message ? `${errorText(err)}: ${body.message}` : errorText(err));
+        setError(failed(`${revoke ? 'revoke' : kind} ${name}`, err));
       }
     } finally {
       setBusy(false);
@@ -69,9 +71,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
       </div>
     </div>
   );
-  const errorBox = error && (
-    <p className="text-[11px] text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded px-2 py-1.5">{error}</p>
-  );
+  const errorBox = error ? <ErrorBanner error={error} /> : null;
   const cancel = (
     <button className={btnQuiet} onClick={onClose} disabled={busy}>
       Cancel
@@ -247,14 +247,7 @@ export const DecisionDialog: React.FC<{ decision: Decision; onClose: () => void;
 };
 
 
-const errorBoxOf = (error: string | null) =>
-  error && <p className="text-[11px] text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded px-2 py-1.5">{error}</p>;
-
-/** What the control plane said, in words: its message when it sent one. */
-const apiText = (err: unknown): string => {
-  const body = err instanceof ApiError ? err.body : null;
-  return body?.message ? `${errorText(err)}: ${body.message}` : errorText(err);
-};
+const errorBoxOf = (error: unknown) => (error ? <ErrorBanner error={error} /> : null);
 
 /**
  * SK6: retire every version of a skill. If no agent runs it, one click and a reason. If agents run it, the factory
@@ -266,7 +259,7 @@ export const RetireDialog: React.FC<{ skill: SkillSummary; adopters: SkillAdopte
   const [reason, setReason] = useState('');
   const [typed, setTyped] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   // The list the screen holds can be a minute old, and this dialog says which agents will be paused: ask again now.
   const [checking, setChecking] = useState(true);
   const [stale, setStale] = useState(false);
@@ -308,7 +301,7 @@ export const RetireDialog: React.FC<{ skill: SkillSummary; adopters: SkillAdopte
       } else if (body?.error === 'already_retired') {
         setError('This skill is already retired.');
       } else {
-        setError(apiText(err));
+        setError(failed(`retire ${skill.id}`, err));
       }
     } finally {
       setBusy(false);
@@ -398,7 +391,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
   const [reason, setReason] = useState('');
   const [redeploy, setRedeploy] = useState(adopter.redeploy !== false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const target = kind === 'upgrade' ? skill.latestApproved : adopter.version;
   const what = `${skill.id}@${target ?? adopter.version}`;
   const agent = adopter.agentId;
@@ -426,7 +419,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
           const approved = await factoryApi.approveAdoption(agent, skill.id, text, redeploy);
           onDone(`Moved ${agent} from ${skill.id}@${adopter.version} to ${what}. ${adoptionApplyText(agent, applyOf(approved))}`);
         } catch (err) {
-          onDone(`Asked for ${what} for ${agent}, but approving it failed (${apiText(err)}). The request is waiting in the list.`);
+          onDone(`Asked for ${what} for ${agent}, but approving it failed (${friendlyText(err)}). The request is waiting in the list.`);
           return;
         }
       }
@@ -435,7 +428,7 @@ export const AdoptionDialog: React.FC<{ action: AdoptionAction; onClose: () => v
       if (body?.error === 'no_request') setError('There is no pending request any more; someone else may have decided it. Refresh the list.');
       else if (body?.error === 'skill_retired') setError('This skill is retired, so it can no longer be adopted.');
       else if (body?.error === 'already_adopted') setError(`${agent} already runs ${what}.`);
-      else setError(apiText(err));
+      else setError(failed(kind === 'approve' ? `approve ${what} for ${agent}` : kind === 'reject' ? `reject ${agent}’s request` : kind === 'remove' ? `remove ${skill.id} from ${agent}` : `upgrade ${agent} to ${what}`, err));
     } finally {
       setBusy(false);
     }

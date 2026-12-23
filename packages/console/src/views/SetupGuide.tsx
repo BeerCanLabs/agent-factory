@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle, Lock, AlertTriangle, Play, ChevronDown, ChevronRight } from 'lucide-react';
 import { factoryApi, ADMITTED_AGENT_ID } from '../api/client.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -253,7 +255,7 @@ export const GuideSteps: React.FC<{
             ))}
           </ul>
           {builderLinks?.onOpenStudio && (
-            <p>You can also <button className="underline" onClick={builderLinks.onOpenStudio}>open Cartridge Studio</button> to register an agent by hand.</p>
+            <p>You can also <button className="underline" onClick={builderLinks.onOpenStudio}>{screenTitle('studio')}</button> to register an agent by hand.</p>
           )}
         </div>
         <div className="mt-2 text-xs" data-testid="first-question-panel">
@@ -324,7 +326,7 @@ export const GuideSteps: React.FC<{
     <div className="space-y-4" data-testid="setup-guide">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h1 className="text-xl font-semibold">Set up your factory</h1>
+          <h1 className="text-xl font-semibold">{screenTitle('guide')}</h1>
           <p className="text-sm text-slate-500 mt-1">Start with a model. Later steps open after a test call to the default model passes.</p>
           {done && (
             <p className={`text-sm font-medium mt-2 ${summary.attention ? 'text-amber-700 dark:text-amber-400' : 'text-slate-700 dark:text-slate-200'}`} data-testid="guide-summary" data-attention={summary.attention ? 'true' : undefined} role="status">
@@ -420,7 +422,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [probe, setProbe] = useState<GuideProbe | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<StepDone | undefined>(undefined);
   const [builderAdmit, setBuilderAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [skillAdmit, setSkillAdmit] = useState<AdmitView>({ phase: 'idle' });
@@ -432,7 +434,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
       setDefaultModel(r.model);
       setProbe(r.probe);
     } catch (e: any) {
-      setError(e.message);
+      setError(e);
     }
   }, []);
 
@@ -483,7 +485,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
     try {
       await factoryApi.probeModel(defaultModel);
     } catch (e: any) {
-      setError(e.message);
+      setError(e);
     } finally {
       await reload();
       setBusy(false);
@@ -512,7 +514,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
 
   return (
     <>
-      {error && <p className="text-xs text-red-600 mb-2">{error}</p>}
+      {error ? <ErrorBanner error={error} className="mb-2" /> : null}
       <GuideSteps
         state={modelStepState({ defaultModel, probe })}
         busy={busy}

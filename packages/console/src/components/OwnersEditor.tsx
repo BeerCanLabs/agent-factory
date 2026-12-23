@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle, UserPlus, Users, X } from 'lucide-react';
+import { CheckCircle, UserPlus, Users, X } from 'lucide-react';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { canonicalPrincipal, displayPrincipal, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
 
 const MAX_OWNERS = 10;
 
@@ -60,7 +62,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   const [owners, setOwners] = useState<string[]>([]);
   const [rawStored, setRawStored] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [savedAt, setSavedAt] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -75,7 +77,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
     setError(null);
     setSavedAt(null);
     setSaved(null);
-    factoryApi.getOwners(agent.id).then(load).catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    factoryApi.getOwners(agent.id).then(load).catch((e) => setError(failed('load the owners', e)));
   }, [agent.id]);
 
   // The actor the factory knows this signed-in person by (from /api/auth/me), for the "add me" shortcut.
@@ -106,7 +108,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
       load(await factoryApi.setOwners(agent.id, ownersForSave(owners, rawStored), `console: owners of ${agent.id} set by ${user.email || 'admin'}`));
       setSavedAt(new Date().toLocaleTimeString());
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('save the owners', e));
     } finally {
       setBusy(false);
     }
@@ -155,12 +157,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
         )}
       </div>
 
-      {error && (
-        <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400">
-          <AlertTriangle className="w-4 h-4" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error ? <ErrorBanner error={error} /> : null}
       {savedAt && !error && !dirty && (
         <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
           <CheckCircle className="w-4 h-4" />

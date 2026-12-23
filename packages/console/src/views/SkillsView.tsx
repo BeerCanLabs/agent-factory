@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Hammer, Plus, Puzzle, RefreshCw } from 'lucide-react';
 import type { SkillSummary, SkillVersion } from '../api/types.js';
-import { ApiError, factoryApi } from '../api/client.js';
+import { factoryApi } from '../api/client.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { RegisterForm } from './skills/RegisterForm.js';
 import { SkillCard } from './skills/SkillCard.js';
 import { AdoptionDialog, DecisionDialog, RetireDialog, type AdoptionAction, type Decision } from './skills/dialogs.js';
 import {
   adoptionRequestCount,
-  errorText,
   filterSkills,
   key,
   openByDefault,
@@ -19,6 +20,7 @@ import {
 } from './skills/skills-model.js';
 import { btnQuiet, card, input } from './skills/ui.js';
 import { BuildSkillSession } from './skills/BuildSkillPanel.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /**
  * The skill registry and catalog (DESIGN_AUTHORITY.md §6.14 SK1 to SK7). Every signed-in user sees the catalog and can
@@ -51,7 +53,7 @@ export const SkillsView: React.FC = () => {
   const [registering, setRegistering] = useState(false);
   const [building, setBuilding] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
@@ -62,7 +64,7 @@ export const SkillsView: React.FC = () => {
       const d = await factoryApi.getSkill(id);
       setDetails((prev) => ({ ...prev, [id]: d }));
     } catch (err) {
-      setError(`Could not load ${id}: ${errorText(err)}`);
+      setError(failed(`load ${id}`, err));
     }
   }, []);
 
@@ -81,7 +83,7 @@ export const SkillsView: React.FC = () => {
       }
       await Promise.all([...open].filter((id) => list.some((s) => s.id === id)).map(loadDetail));
     } catch (err) {
-      setError(errorText(err));
+      setError(failed('load the skills', err));
     } finally {
       setLoading(false);
     }
@@ -159,8 +161,7 @@ export const SkillsView: React.FC = () => {
       follow(v.id, v.version);
       load();
     } catch (err) {
-      const body = err instanceof ApiError ? err.body : null;
-      setError(`Could not re-run the checks for ${v.id}@${v.version}: ${body?.message ?? errorText(err)}`);
+      setError(failed(`re-run the checks for ${v.id}@${v.version}`, err));
     }
   };
 
@@ -188,8 +189,7 @@ export const SkillsView: React.FC = () => {
       await load();
       await loadDetail(id);
     } catch (err) {
-      const body = err instanceof ApiError ? err.body : null;
-      setError(`Could not update default skill ${id}: ${body?.message ?? errorText(err)}`);
+      setError(failed(`update the default skill ${id}`, err));
     }
   };
 
@@ -218,7 +218,7 @@ export const SkillsView: React.FC = () => {
             <Puzzle className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">Skills</h2>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white">{screenTitle('skills')}</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Tools agents adopt through the factory. A public skill can be given to any agent; a private one belongs to a single agent. Each version is pinned to a commit, checked by the factory, and approved by an admin.
             </p>
@@ -257,7 +257,7 @@ export const SkillsView: React.FC = () => {
       {notice && (
         <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg px-3 py-2">{notice}</div>
       )}
-      {error && <div className="text-xs text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg px-3 py-2">{error}</div>}
+      {error ? <ErrorBanner error={error} /> : null}
 
       {registering && <RegisterForm onRegistered={onRegistered} onClose={() => setRegistering(false)} />}
       {building && <BuildSkillSession onClose={() => setBuilding(false)} />}

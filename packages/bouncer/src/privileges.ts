@@ -136,6 +136,9 @@ export const PRIVILEGES = [
   'subscriptions.own',
   // TSK-346 (GAP-260): the fleet's one go/stop state (running, deploy-freeze, ..., paused), set only by an admin.
   'fleet.state.set',
+  // TSK-514 (§6.20 AS2): add-on services, installed, upgraded and removed only by an admin.
+  'addons.read',
+  'addons.manage',
 ] as const;
 
 export type Privilege = (typeof PRIVILEGES)[number];
@@ -367,6 +370,8 @@ export const ROLE_PRIVILEGES: Record<Role, readonly Privilege[]> = {
     'subscriptions.own',
     'identity.self',
     'fleet.state.set',
+    'addons.read',
+    'addons.manage',
   ],
 };
 

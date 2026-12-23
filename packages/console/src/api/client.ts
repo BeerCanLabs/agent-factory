@@ -791,8 +791,9 @@ export const factoryApi = {
   },
 
   // Register New Cartridge
-  async registerCartridge(payload: { gitUrl?: string; manifestYaml?: string }): Promise<{ ok: boolean; agentId: string }> {
-    return request<{ ok: boolean; agentId: string }>('/registry/agents', {
+  // GAP-425: the API reads the cartridge object (and `repo`), and answers with the recorded agent.
+  async registerCartridge(payload: { cartridge: Record<string, unknown>; repo?: string }): Promise<AgentRecord & { warnings?: string[] }> {
+    return request<AgentRecord & { warnings?: string[] }>('/registry/agents', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

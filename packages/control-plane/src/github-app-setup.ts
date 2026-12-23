@@ -78,6 +78,36 @@ export function appNeeds(agent: { skillIds?: string[]; skillRoutes?: Record<stri
 }
 
 /**
+ * GAP-431: the GitHub App permissions a caller may name explicitly in `permissions` on start, so a product creates each
+ * agent's app with only what that agent needs. Repository and organization permissions an agent's work uses. Left out on
+ * purpose, because they hand an app control over the account or its secrets rather than over the work: `administration`,
+ * `secrets`, `environments` (also manages environment secrets), `repository_hooks` and `organization_hooks` (can redirect
+ * events elsewhere), `members`, `organization_administration`, `organization_secrets`, `security_events`, and every
+ * account (user) permission. `metadata` is always read (GitHub requires it).
+ */
+export const EXPLICIT_APP_PERMISSIONS = [
+  'actions', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages',
+  'pull_requests', 'repository_projects', 'statuses', 'workflows', 'organization_projects',
+] as const;
+export const MAX_EXPLICIT_PERMISSIONS = 20;
+export type AppPermissions = Record<string, 'read' | 'write'>;
+
+/** A valid explicit permissions map, or a plain message saying what is wrong. */
+export function parseAppPermissions(value: unknown): { permissions: AppPermissions } | { message: string } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return { message: 'permissions is an object of GitHub App permission name to "read" or "write"' };
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length > MAX_EXPLICIT_PERMISSIONS) return { message: `permissions: at most ${MAX_EXPLICIT_PERMISSIONS} entries` };
+  const allowed = new Set<string>(EXPLICIT_APP_PERMISSIONS);
+  const permissions: AppPermissions = {};
+  for (const [key, level] of entries) {
+    if (!allowed.has(key)) return { message: `permissions: "${key}" is not one the factory can grant. Allowed: ${EXPLICIT_APP_PERMISSIONS.join(', ')}` };
+    if (level !== 'read' && level !== 'write') return { message: `permissions: "${key}" must be "read" or "write"` };
+    permissions[key] = level;
+  }
+  return { permissions };
+}
+
+/**
  * The manifest GitHub prefills. Permissions are what a coding agent needs; the admin can narrow them on GitHub.
  * GAP-257 (Dale, chat, 2026-11-15): only an agent that needs them gets more. An agent that takes app events gets an
  * active hook on its own `/hooks/:agentId`, the events above, and checks and statuses (read) to read CI results (the
@@ -87,7 +117,7 @@ export function appNeeds(agent: { skillIds?: string[]; skillRoutes?: Record<stri
  * sends `public` (GitHub's form then defaults to "Only on this account", a private app), and an agent that takes no
  * events gets no hook at all. Only documented manifest keys are sent.
  */
-export function buildManifest(publicBase: string, agentId: string, agentName: string, needs: AppNeeds = {}, name?: string) {
+export function buildManifest(publicBase: string, agentId: string, agentName: string, needs: AppNeeds = {}, name?: string, permissions?: AppPermissions) {
   return {
     // GitHub App names are global and a created app keeps its name: qualify the agent's name with this factory's
     // host, plus a short random tag so a second Start (after a lost callback, or for a replacement) is never refused
@@ -96,7 +126,8 @@ export function buildManifest(publicBase: string, agentId: string, agentName: st
     url: publicBase,
     redirect_url: `${publicBase}/api/v1/keymaster/github-app/callback`,
     ...(needs.events || needs.workflows ? { hook_attributes: { url: `${publicBase}/api/v1/hooks/${encodeURIComponent(agentId)}`, active: true } } : {}),
-    default_permissions: {
+    // GAP-431: an explicit map (validated by the start route) replaces the skill-derived set; metadata is always read.
+    default_permissions: permissions ? { ...permissions, metadata: 'read' } : {
       contents: 'write',
       pull_requests: 'write',
       issues: 'write',
@@ -176,6 +207,12 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
       if (typeof body.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9 ()._-]{0,33}$/.test(body.name) || body.name.length > 34) return json(res, 400, { error: 'invalid_name', message: 'name: 1 to 34 letters, digits, spaces and ( ) . _ -' }), true;
       name = body.name;
     }
+    let permissions: AppPermissions | undefined;
+    if (body.permissions !== undefined) {
+      const parsed = parseAppPermissions(body.permissions);
+      if ('message' in parsed) return json(res, 400, { error: 'invalid_permissions', message: parsed.message }), true;
+      permissions = parsed.permissions;
+    }
     // An app already stored for this agent (and owner): say so instead of sending the admin to create a second one.
     const existing = await readSecret(state, githubAppSecretNames(agentId, owner).slug);
     if (existing && body.replace !== true) {
@@ -187,8 +224,8 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
     // A user-owned app is created under the signed-in GitHub user's own settings (that user must be the owner).
     const where = org ? `/organizations/${encodeURIComponent(org)}/settings/apps/new` : '/settings/apps/new';
     const action = `${webBase(state)}${where}?state=${encodeURIComponent(signed)}`;
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_APP_SETUP_STARTED', actor: principal.actor, ...(org ? { org } : {}), ...(owner ? { owner, ownerType } : {}) });
-    json(res, 200, { action, manifest: buildManifest(pub, agentId, agent.name ?? agentId, appNeeds(agent, body), name), state: signed, ...(owner ? { owner, ownerType } : {}) });
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_APP_SETUP_STARTED', actor: principal.actor, ...(org ? { org } : {}), ...(owner ? { owner, ownerType } : {}), ...(permissions ? { permissions: 'explicit' } : {}) });
+    json(res, 200, { action, manifest: buildManifest(pub, agentId, agent.name ?? agentId, appNeeds(agent, body), name, permissions), state: signed, ...(owner ? { owner, ownerType } : {}) });
     return true;
   }
 

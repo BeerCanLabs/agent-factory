@@ -1,12 +1,15 @@
 import React, { useEffect, useId, useState } from 'react';
 import { factoryApi } from '../api/client.js';
 import { formatLegacyTimestamp, legacyCredentialRows, legacyCredentialSuccess, type LegacyCredentialRow } from './legacy-credentials-model.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /** Slice 5 (#566): operators see remaining old-credential use before Phase 3 removes those paths. */
 export const LegacyCredentialsView: React.FC = () => {
   const headingId = useId();
   const [rows, setRows] = useState<LegacyCredentialRow[]>(() => legacyCredentialRows([]));
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,7 +30,7 @@ export const LegacyCredentialsView: React.FC = () => {
         .catch((err: unknown) => {
           if (cancelled || mySeq !== seq) return;
           if (err && typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') return;
-          setError(err instanceof Error ? err.message : String(err));
+          setError(failed('load who still uses old credentials', err));
         })
         .finally(() => {
           if (!cancelled && mySeq === seq) activeAbort = null;
@@ -54,12 +57,12 @@ export const LegacyCredentialsView: React.FC = () => {
   return (
     <div className="space-y-4 text-xs max-w-5xl">
       <div className="space-y-2">
-        <h2 id={headingId} className="text-sm font-semibold text-slate-900 dark:text-white">Who still uses old credentials</h2>
+        <h2 id={headingId} className="text-sm font-semibold text-slate-900 dark:text-white">{screenTitle('legacy-credentials')}</h2>
         <p className="text-slate-500 dark:text-slate-400">
           These paths still sign people in. "Since start" counts requests on this control plane since it booted. "Ledger samples" are the audit rows (one per caller and key every 15 minutes) and stay after a restart. An empty since-start count is not a reason to turn a path off.
         </p>
       </div>
-      {error && <p className="text-rose-600 dark:text-rose-400" role="alert">{error}</p>}
+      {error ? <ErrorBanner error={error} /> : null}
       <div tabIndex={0} role="region" aria-labelledby={headingId} className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
         <table className="w-full text-left">
           <thead className="bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase tracking-wide text-slate-500">

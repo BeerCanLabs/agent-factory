@@ -165,7 +165,7 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
       scope: 'admin grants:manage keys:manage mcp agents:read',
     });
     assert.equal(auth.status, 200, 'a third-party client still stops for consent');
-    assert.match(auth.html, /Authorize MCP Client/);
+    assert.match(auth.html, /to use your Agent Factory account\?/);
     assert.match(auth.html, /thisismadeup\.ai/);
     assert.match(auth.html, /https:\/\/thisismadeup\.ai/);
     assert.match(auth.html, /See your agents and their status/);
@@ -175,7 +175,7 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
     assert.doesNotMatch(auth.html, /data-scope="admin"/);
     assert.doesNotMatch(auth.html, /data-scope="grants:manage"/);
     assert.doesNotMatch(auth.html, /data-scope="keys:manage"/);
-    assert.match(auth.html, /third-party application/);
+    assert.match(auth.html, /Your API Keys &gt; Connected apps/);
     const nonce = auth.html.match(/name="consent_nonce"\s+value="([^"]+)"/)?.[1] ?? '';
     const csrf = auth.html.match(/name="csrf_token"\s+value="([^"]+)"/)?.[1] ?? '';
     const approve = await postForm('/authorize', { consent_nonce: nonce, decision: 'approve', csrf_token: csrf }, { cookie, origin: BASE });
@@ -496,7 +496,7 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
     assert.notEqual(again, clientId, 'DCR re-registration is a new client id');
     const consent = await authorize({ cookie: adminCookie, clientId: again, redirect, scope: 'mcp' });
     assert.equal(consent.status, 200, 'the new client shows the consent screen');
-    assert.match(consent.html, /Authorize MCP Client/);
+    assert.match(consent.html, /to use your Agent Factory account\?/);
   });
 
   it('#595: a deleted CIMD client registers again and the user sees the consent screen', async () => {
@@ -525,7 +525,7 @@ describe('front-door Phase 1 Slice 4 (#565)', { concurrency: false }, () => {
       assert.equal(state.mcpOAuthStore!.getClient(cimdUrl), undefined);
       const second = await authorize({ cookie: adminCookie, clientId: cimdUrl, redirect, scope: 'mcp' });
       assert.equal(second.status, 200, 're-registration shows the consent screen again');
-      assert.match(second.html, /Authorize MCP Client/);
+      assert.match(second.html, /to use your Agent Factory account\?/);
       const next = state.mcpOAuthStore!.getClient(cimdUrl);
       assert.equal(next?.isCimd, true);
       assert.equal(next?.firstParty, false);

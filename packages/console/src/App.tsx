@@ -26,6 +26,10 @@ import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
 import { ProfileView } from './views/ProfileView.js';
 import { ChannelsView } from './views/ChannelsView.js';
+import { failed } from './components/friendly-error.js';
+import { ErrorBanner } from './components/ErrorBanner.js';
+import { EmptyState } from './components/EmptyState.js';
+import { NoAccess as NoPageAccess } from './components/NoAccess.js';
 import { channelsOffered } from './views/channels-model.js';
 import { PeopleView } from './views/PeopleView.js';
 import { KeysView } from './views/KeysView.js';
@@ -41,6 +45,7 @@ import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from '
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
 import { screenFromSearch } from './console-location.js';
+import { screenTitle } from './copy/screen-names.js';
 
 /** Deep link, e.g. from the OAuth consent page: `/?view=guide`, `/?view=credentials&agent=<id>`, or `/?view=identities`. */
 function initialLocation(): { screen: ScreenId; agentId?: string } {
@@ -75,7 +80,7 @@ const Banners: React.FC = () => {
         </div>
       )}
       {Boolean(whoami?.breakGlassAlert) && (
-        <div className="bg-red-100 text-red-900 text-xs px-4 py-2">Break-glass key was used. Rotate it in Your API Keys / People &amp; Access.</div>
+        <div className="bg-red-100 text-red-900 text-xs px-4 py-2">Break-glass key was used. Rotate it in {screenTitle('keys')} or {screenTitle('people')}.</div>
       )}
     </>
   );
@@ -97,6 +102,7 @@ const MainLayout: React.FC = () => {
   // E5-S8: the first admin on a fresh install lands on the setup guide, once the fleet has loaded and is empty.
   const [fleetLoaded, setFleetLoaded] = useState(false);
   const [fleetLoadFailed, setFleetLoadFailed] = useState(false);
+  const [fleetLoadError, setFleetLoadError] = useState<unknown>(null);
   const [landed, setLanded] = useState(false);
   // Test fixtures (echo-agent, llm-summarizer) stay out of every list unless the operator asks (Fleet: "Show test fixtures").
   const [showFixtures, setShowFixtures] = useState(false);
@@ -180,6 +186,7 @@ const MainLayout: React.FC = () => {
       setAgents(agentList);
       setFleetLoaded(true);
       setFleetLoadFailed(false);
+      setFleetLoadError(null);
       setApprovals(apprList);
       setCatalogModels(catRes.models ?? []);
       void loadFirstRun();
@@ -187,6 +194,8 @@ const MainLayout: React.FC = () => {
       setSelectedAgentId((prev) => keepSelectedAgent(prev, agentList));
     } catch (err) {
       console.error('Failed to load fleet data:', err);
+      // TSK-522 (d6): the person is told, not only the browser console.
+      setFleetLoadError(err);
       // #1332: an empty fleet after a failed read is not a healthy one; the guide and the greeting say staff health is unknown.
       setFleetLoadFailed(true);
     } finally {
@@ -262,6 +271,7 @@ const MainLayout: React.FC = () => {
         />
 
         <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72' : ''}`}>
+          {fleetLoadError ? <ErrorBanner className="mb-4" error={failed('load the agents', fleetLoadError)} /> : null}
           {currentScreen === 'readiness' && <ReadinessView reopened={readinessReopened} onOpenGuide={() => setCurrentScreen('guide')} />}
 
           {currentScreen === 'guide' && (
@@ -295,6 +305,10 @@ const MainLayout: React.FC = () => {
             />
           )}
 
+          {(currentScreen === 'workbench' || currentScreen === 'credentials') && (
+            <h1 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">{screenTitle(currentScreen)}</h1>
+          )}
+
           {currentScreen === 'workbench' && selectedAgent && (
             <AgentWorkbench
               agent={selectedAgent}
@@ -306,6 +320,11 @@ const MainLayout: React.FC = () => {
               onDmsRead={loadUnread}
               openConversationSignal={openConversationSignal}
             />
+          )}
+
+          {/* TSK-522 (d7): with no agent to show, these screens say so instead of rendering nothing. */}
+          {(currentScreen === 'workbench' || currentScreen === 'credentials') && !selectedAgent && fleetLoaded && (
+            <EmptyState title="No agents yet." body="Create one, and you can talk to it and manage its keys here." action={{ label: 'Create one', onClick: () => setCurrentScreen('guide') }} />
           )}
 
           {currentScreen === 'credentials' && selectedAgent && (
@@ -321,21 +340,16 @@ const MainLayout: React.FC = () => {
             hasRole('admin') ? (
               <IdentitiesView />
             ) : (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center text-xs text-slate-500">
-                <p className="font-semibold text-slate-700 dark:text-slate-300">Admin Privileges Required</p>
-                <p className="text-slate-500 text-[11px] mt-1">
-                  Viewing and managing Bouncer external identity links requires administrator authority.
-                </p>
-              </div>
+              <NoPageAccess role="admin" what={`Chat account links are managed by admins. To link your own, open ${screenTitle('profile')}.`} />
             )
           )}
 
-          {currentScreen === 'people' && canManagePeople(whoami) && <PeopleView />}
+          {currentScreen === 'people' && (canManagePeople(whoami) ? <PeopleView /> : <NoPageAccess role="admin" />)}
           {currentScreen === 'keys' && <KeysView />}
           {currentScreen === 'profile' && <ProfileView isAdmin={hasRole('admin')} onOpenChannelSetup={() => setCurrentScreen(channelsOffered(hasRole('admin')) ? 'channels' : 'guide')} onOpenChannels={channelsOffered(hasRole('admin')) ? () => setCurrentScreen('channels') : undefined} />}
-          {currentScreen === 'channels' && channelsOffered(hasRole('admin')) && <ChannelsView />}
-          {currentScreen === 'sign-in' && hasRole('admin') && <SignInProvidersView />}
-          {currentScreen === 'legacy-credentials' && holds(whoami, 'ledger.read') && <LegacyCredentialsView />}
+          {currentScreen === 'channels' && (channelsOffered(hasRole('admin')) ? <ChannelsView /> : <NoPageAccess role="admin" />)}
+          {currentScreen === 'sign-in' && (hasRole('admin') ? <SignInProvidersView /> : <NoPageAccess role="admin" />)}
+          {currentScreen === 'legacy-credentials' && (holds(whoami, 'ledger.read') ? <LegacyCredentialsView /> : <NoPageAccess role="viewer" />)}
           {currentScreen === 'models' && (
             <ExecutiveOfficeView
               onOpenSubscriptions={canAccessSubscriptions(whoami) ? () => setCurrentScreen('subscriptions') : undefined}
@@ -350,12 +364,7 @@ const MainLayout: React.FC = () => {
                 }}
               />
             ) : (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center text-xs text-slate-500">
-                <p className="font-semibold text-slate-700 dark:text-slate-300">Subscription Privileges Required</p>
-                <p className="text-slate-500 text-[11px] mt-1">
-                  Connecting personal BYOM plans requires Agent Owner authority (`subscriptions.own`); factory-shared plans require Factory Admin authority.
-                </p>
-              </div>
+              <NoPageAccess role="agent owner" what="Connecting your own AI plan needs the agent owner role; plans shared with the whole factory need an admin." />
             )
           )}
           {currentScreen === 'skills' && <SkillsView />}
@@ -378,12 +387,7 @@ const MainLayout: React.FC = () => {
             hasRole('admin') ? (
               <StudioView onRefresh={loadData} />
             ) : (
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center text-xs text-slate-500">
-                <p className="font-semibold text-slate-700 dark:text-slate-300">Admin Privileges Required</p>
-                <p className="text-slate-500 text-[11px] mt-1">
-                  Registering new cartridge agents requires administrator authority.
-                </p>
-              </div>
+              <NoPageAccess role="admin" />
             )
           )}
         </main>

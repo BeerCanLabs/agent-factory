@@ -74,20 +74,23 @@ describe('consent page', () => {
     const html = consentPageHtml({
       clientName: 'Made Up',
       origin: 'https://thisismadeup.ai',
-      principalId: 'user:stephanie',
+      signedInAs: 'stephanie@example.com',
       scopes: [{ id: 'mcp', label: FACTORY_SCOPE_LABELS.mcp }, { id: 'agents:read', label: FACTORY_SCOPE_LABELS['agents:read'] }],
       consentNonce: 'n',
       csrfToken: 'c',
     });
-    assert.match(html, /Authorize MCP Client/);
+    assert.match(html, /<h1>Allow Made Up to use your Agent Factory account\?<\/h1>/);
+    assert.match(html, /Signed in as:<\/strong> stephanie@example\.com/);
     assert.match(html, /thisismadeup\.ai/);
     assert.match(html, /https:\/\/thisismadeup\.ai/);
     assert.match(html, new RegExp(FACTORY_SCOPE_LABELS.mcp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     assert.match(html, /data-scope="mcp"/);
     assert.match(html, /data-scope="agents:read"/);
     assert.doesNotMatch(html, /data-scope="admin"/);
-    assert.match(html, /third-party application/);
-    assert.match(html, /Factory Console, Garrison, Web Chat, and Connect/);
+    // TSK-522 (d8): plain permissions only, no scope ids or product code names, and where to remove the app.
+    assert.doesNotMatch(html.replace(/data-scope="[^"]*"/g, ''), /agents:read|>mcp</);
+    assert.doesNotMatch(html, /Garrison|Connect\b|user:stephanie/);
+    assert.match(html, /You can remove this any time in the console under Your API Keys &gt; Connected apps\./);
   });
 });
 

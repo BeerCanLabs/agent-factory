@@ -227,6 +227,12 @@ SDK_MODULES = ('boto3', 'botocore', 'aiobotocore', 'aioboto3', 'anthropic', 'ope
 SDK_PACKAGES = re.compile(r'^(boto3|botocore|aiobotocore|aioboto3|anthropic|openai|xai|xai-sdk|vertexai|google-genai|google-generativeai|google-ai-generativelanguage|google-cloud(-[a-z0-9-]+)?)$')
 
 URL = re.compile(r'\b(?:https?|wss?|ftp)://([^/\s"\'<>:]+)', re.IGNORECASE)
+# GAP-430, TSK-525: namespace identifiers that are names, never fetched (the JSON Schema meta-schema, W3C XML namespaces).
+# The whole URI must match, and it must sit where a namespace id goes (after xmlns= or xmlns:x=, or as a $schema
+# value), so a call that fetches one of these URIs, or any other path on these hosts, is still a hard-coded host.
+NS_URI = re.compile(r'^https?://(?:json-schema\.org/(?:draft-0[0-9]/|draft/[0-9]{4}-[0-9]{2}/)?schema#?|www\.w3\.org/(?:2000/svg|1999/xlink|1999/xhtml|XML/1998/namespace|2000/xmlns/?|1998/Math/MathML))$', re.IGNORECASE)
+NS_BEFORE = re.compile(r'(?:\bxmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\s*=\s*|[\x22\x27]\$schema[\x22\x27]\s*:\s*)[\x22\x27]$')
+URI_AT = re.compile(r'(?:https?|wss?|ftp)://[^\s\x22\x27<>]+', re.IGNORECASE)
 HOST = re.compile(r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|ai|dev|app|gg|co|cloud|xyz|uk|eu)(?::\d+)?(?:/.*)?$', re.IGNORECASE)
 IPV4 = re.compile(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d+)?(?:/.*)?$')
 
@@ -262,8 +268,15 @@ def external_host(host):
         return not (a in (0, 10, 127) or (a == 169 and b == 254) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168))
     return True
 
+def namespace_uri(text, at):
+    m = URI_AT.match(text, at)
+    return bool(m) and bool(NS_BEFORE.search(text[max(0, at - 80):at])) and bool(NS_URI.match(m.group(0).rstrip('.,;)]\x7d')))
+
+def url_hosts(text):
+    return [m.group(1) for m in URL.finditer(text) if external_host(m.group(1)) and not namespace_uri(text, m.start())]
+
 def hosts_in(text):
-    found = [m.group(1) for m in URL.finditer(text) if external_host(m.group(1))]
+    found = url_hosts(text)
     s = text.strip()
     if not found and (HOST.match(s) or IPV4.match(s)) and external_host(s.split('/')[0].split(':')[0]): found.append(s.split('/')[0])
     return found
@@ -321,7 +334,7 @@ def check_other_hosts(root, files, failures):
         text = read_text(root, rel)
         if text is None: continue
         for n, line in enumerate(text.splitlines(), 1):
-            hosts = [m.group(1) for m in URL.finditer(line) if external_host(m.group(1))]
+            hosts = url_hosts(line)
             if hosts: failures.append('hosts: %s:%d hard-codes %s' % (rel, n, hosts[0]))
 
 def requirement_name(spec):

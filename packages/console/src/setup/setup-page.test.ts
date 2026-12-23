@@ -68,3 +68,31 @@ describe('E3-S6 setup page requirements and Entra consent', () => {
     assert.match(html, /Microsoft Graph, delegated permissions: openid, email, profile/);
   });
 });
+
+describe('setup page in the Product Portal look (TSK-523)', async () => {
+  const { SIGN_IN_CSS, PORTAL_COLORS } = await import('@beercanlabs/factory-contract/portal-style');
+  const { readFileSync } = await import('node:fs');
+  const html = setupPageHtml('nonce');
+  it('uses the sign-in stylesheet and the sign-in page frame', () => {
+    assert.ok(html.includes(`<style nonce="nonce">${SIGN_IN_CSS}`), 'starts with the shared sign-in stylesheet');
+    assert.match(html, /<header class="top"><span class="wordmark">Agent Factory<\/span><\/header><main class="wrap">/);
+    assert.ok(html.includes(`background:${PORTAL_COLORS.navy}`), 'form fields sit on the Portal navy');
+    assert.doesNotMatch(html, /#2563eb/, 'the old blue button is gone');
+  });
+  it('loads nothing from anywhere (D22)', () => {
+    assert.doesNotMatch(html.replace(/<script nonce="nonce">[\s\S]*<\/script>/, ''), /<link|<img|@import|url\(|src=/i);
+  });
+  it('says where the deployment id comes from, with no bare <id> or variable name', () => {
+    assert.ok(!html.includes('&lt;id&gt;'), 'no escaped <id> in the markup');
+    assert.match(html, /factory setup code --deployment your-installation-name/);
+    assert.match(html, /Your installation name is the name you gave when <code>factory install<\/code> asked/);
+    assert.ok(!html.includes('FACTORY_PUBLIC_BASE_URL'));
+    assert.match(html, /function plain\(c\) \{ return String\(c\)\.replace\(\/<id>\/g, 'your-installation-name'\)/);
+    assert.match(html, /\$\(id\)\.textContent = plain\(c\)/);
+  });
+  it('the console image carries the Portal tokens the setup page imports at run time', () => {
+    const docker = readFileSync(new URL('../../Dockerfile', import.meta.url), 'utf8');
+    assert.match(docker, /COPY --from=builder \/app\/packages\/contract\/dist\/portal-style\.js \.\/node_modules\/@beercanlabs\/factory-contract\/dist\/portal-style\.js/);
+    assert.match(docker, /COPY --from=builder \/app\/packages\/contract\/package\.json \.\/node_modules\/@beercanlabs\/factory-contract\/package\.json/);
+  });
+});

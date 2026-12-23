@@ -59,7 +59,7 @@ export function subscriptionTabsFor(whoami: Whoami | null | undefined): Subscrip
     tabs.push({
       id: 'personal',
       label: 'My Subscriptions',
-      description: 'Connect your own ChatGPT or Grok subscription ($0 BYOM) for your personal agents.',
+      description: 'Connect your own ChatGPT or Grok subscription ($0) for your personal agents.',
     });
   }
   if (canReadAllSubscriptions(whoami) || canManageFactorySubscriptions(whoami)) {
@@ -71,7 +71,7 @@ export function subscriptionTabsFor(whoami: Whoami | null | undefined): Subscrip
     tabs.push({
       id: 'fleet',
       label: 'All Connections (Audit)',
-      description: 'Fleet-wide audit view across both factory-shared and personal BYOM connections.',
+      description: 'Every connection in the factory, shared and personal.',
     });
   }
   return tabs;
@@ -437,11 +437,11 @@ export function formatSubscriptionApiError(err: unknown): string {
     if (code === 'user_principal_required') {
       return (
         msg ||
-        'Personal BYOM subscriptions require signing in as a canonical user principal (or using Admin Act-As for a user:<id>).'
+        'To connect your own subscription, sign in with your own account (an admin can act as you).'
       );
     }
     if (code === 'personal_model_price_immutable') {
-      return msg || 'Personal BYOM subscription models have a fixed immutable $0 price.';
+      return msg || 'Models from your own subscription always cost $0.';
     }
     if (msg) return `${msg} (${code})`;
     return `${err.message} (HTTP ${err.status})`;

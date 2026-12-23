@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { ArrowRight, AlertTriangle, Clock, Zap, CheckCircle2, X } from 'lucide-react';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
 
 interface DrainModalProps {
   agent: AgentRecord;
@@ -13,7 +15,7 @@ interface DrainModalProps {
 export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, onSuccess }) => {
   const [mode, setMode] = useState<'drain' | 'restart_now'>('drain');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   if (!isOpen) return null;
 
@@ -33,7 +35,7 @@ export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, 
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(err?.message || 'Failed to install update');
+      setError(failed('install the update', err));
     } finally {
       setLoading(false);
     }
@@ -160,11 +162,7 @@ export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, 
             </div>
           )}
 
-          {error && (
-            <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-600 dark:text-rose-400">
-              {error}
-            </div>
-          )}
+          {error ? <ErrorBanner error={error} /> : null}
         </div>
 
         {/* Footer */}

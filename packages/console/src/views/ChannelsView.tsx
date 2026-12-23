@@ -15,6 +15,7 @@ import {
   type ChannelRow,
   type ChannelsClient,
 } from './channels-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
@@ -38,7 +39,7 @@ export const ChannelsPanel: React.FC<{
   busy?: boolean;
 }> = ({ channels, adding = false, form = emptyForm(), onForm, onStartAdd, onCancelAdd, onSubmit, onTest, removing = null, onAskRemove, onConfirmRemove, results = {}, error, busy }) => (
   <div className="space-y-4 text-sm" data-testid="channels-view">
-    <h2 className="text-lg font-semibold">Channels</h2>
+    <h2 className="text-lg font-semibold">{screenTitle('channels')}</h2>
     <p className="text-xs text-slate-500">A channel is where agents talk to people, such as Slack or Discord. Name a credential already stored in the vault; its value is never shown here.</p>
     {error && <p role="alert" className="text-rose-600">{error}</p>}
     {channels === null && !error && <p className="text-slate-500">Loading channels...</p>}

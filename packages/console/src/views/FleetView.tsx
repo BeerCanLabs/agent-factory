@@ -1,4 +1,7 @@
-import React, { useState } from 'react';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
+import React, { useEffect, useState } from 'react';
 import {
   Play,
   Square,
@@ -22,7 +25,9 @@ import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
-import { FACTORY_SYSTEM_SERVICES, PLACEMENT_STATE_LABELS, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { memorySizeLabel } from '../components/agent-facts.js';
+import { FACTORY_SYSTEM_SERVICES, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import {
   budgetFormFromPolicy,
@@ -32,6 +37,8 @@ import {
   modelDisplayLabel,
   type BudgetFormData,
 } from '../components/models-model.js';
+import { screenTitle } from '../copy/screen-names.js';
+import { plainState, agentDisplayName } from '../copy/plain-state.js';
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
 export const FLEET_STATE_FILTERS = ['ALL', 'RUNNING', 'SLEEPING', 'PAUSED', 'ISOLATED'] as const;
@@ -85,6 +92,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [wakePrompt, setWakePrompt] = useState('');
   const [isWaking, setIsWaking] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  // TSK-522 (d6): a failed action shows an inline banner, never a browser alert.
+  const [actionError, setActionError] = useState<unknown>(null);
+  useEffect(() => {
+    if (actionMessage) setActionError(null);
+  }, [actionMessage]);
   const [budgetModalAgent, setBudgetModalAgent] = useState<AgentRecord | null>(null);
   const [budgetForm, setBudgetForm] = useState<BudgetFormData>({
     monthlyUsd: '',
@@ -92,7 +104,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
     dailyUsd: '',
   });
   const [budgetPolicy, setBudgetPolicy] = useState<AgentPolicy | null>(null);
-  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetError, setBudgetError] = useState<unknown>(null);
   const [isSettingBudget, setIsSettingBudget] = useState(false);
 
   const userAgents = agents.filter((a) => !a.isBuiltin && a.category !== 'builtin');
@@ -161,7 +173,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setWakePrompt('');
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to wake agent: ${err.message}`);
+      setActionError(failed(`wake ${wakeModalAgent.name}`, err));
     } finally {
       setIsWaking(false);
     }
@@ -191,7 +203,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setBudgetModalAgent(null);
       onRefresh();
     } catch (err: any) {
-      setBudgetError(err.message || 'Failed to update budget');
+      setBudgetError(failed(`update ${budgetModalAgent.name}'s budget`, err));
     } finally {
       setIsSettingBudget(false);
     }
@@ -199,7 +211,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   const handleSleep = async (agent: AgentRecord) => {
     if (!agent.lastRunId) {
-      alert('Agent is already cold or has no active run.');
+      setActionMessage(`${agent.name} is already asleep; there is nothing to stop.`);
       return;
     }
     try {
@@ -207,17 +219,20 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Sleep command sent to ${agent.name}.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to sleep agent: ${err.message}`);
+      setActionError(failed(`sleep ${agent.name}`, err));
     }
   };
 
+  // GAP-425: Pause asks first and says what stops.
+  const [pauseConfirm, setPauseConfirm] = useState<AgentRecord | null>(null);
   const handlePause = async (agent: AgentRecord) => {
+    setPauseConfirm(null);
     try {
       await factoryApi.pauseAgent(agent.id);
       setActionMessage(`Agent ${agent.name} quarantined/paused.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to pause agent: ${err.message}`);
+      setActionError(failed(`pause ${agent.name}`, err));
     }
   };
 
@@ -229,7 +244,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Agent ${agent.name} reset. It is asleep and its budget and memory are unchanged.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to reset agent: ${err.message}`);
+      setActionError(failed(`reset ${agent.name}`, err));
     }
   };
 
@@ -239,7 +254,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Agent ${agent.name} resumed to active service.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to resume agent: ${err.message}`);
+      setActionError(failed(`resume ${agent.name}`, err));
     }
   };
 
@@ -249,7 +264,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Deployment triggered for ${agent.name}. Compute identity and task definitions are provisioning.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to deploy agent: ${err.message}`);
+      setActionError(failed(`deploy ${agent.name}`, err));
     }
   };
 
@@ -261,7 +276,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage('Checked GitHub for latest release.');
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to check update: ${err.message}`);
+      setActionError(failed('check for an update', err));
     } finally {
       setCheckingUpdateId(null);
     }
@@ -273,11 +288,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
       return (
         <span
           data-budget-badge={agent.id}
-          title={`${PLACEMENT_STATE_LABELS.out_of_budget}. Wakes are refused until the budget is raised. Stored state: ${agent.state}.`}
+          title="Out of budget. It cannot wake until its budget is raised."
           className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800"
         >
           <DollarSign className="w-3 h-3 mr-1 text-red-600 dark:text-red-400" />
-          OUT OF BUDGET
+          {plainState(agent.state, 'out_of_budget')}
         </span>
       );
     }
@@ -287,55 +302,55 @@ export const FleetView: React.FC<FleetViewProps> = ({
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-800">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-1.5" />
-            RUNNING
+            {plainState(state)}
           </span>
         );
       case 'SLEEPING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
             <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mr-1.5" />
-            SLEEPING ($0 Compute)
+            {plainState(state)} (costs nothing)
           </span>
         );
       case 'PENDING_DEPLOY':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
             <Clock className="w-3 h-3 mr-1 text-blue-600 dark:text-blue-400" />
-            PENDING DEPLOY
+            {plainState(state)}: waiting to deploy
           </span>
         );
       case 'DEPLOYING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-ping mr-1.5" />
-            DEPLOYING...
+            {plainState(state)}: deploying
           </span>
         );
       case 'PENDING_BUDGET':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
             <AlertCircle className="w-3 h-3 mr-1 text-amber-600 dark:text-amber-400" />
-            PENDING BUDGET
+            {plainState(state)}: needs a budget
           </span>
         );
       case 'PAUSED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-400 border border-amber-800">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5" />
-            PAUSED (Quarantine)
+            {plainState(state)}
           </span>
         );
       case 'RETIRED_PENDING_PURGE':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-950 text-red-400 border border-red-800">
             <AlertCircle className="w-3 h-3 mr-1" />
-            SCREAM TEST (Retiring)
+            {plainState(state)}
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700">
-            {state}
+            {plainState(state)}
           </span>
         );
     }
@@ -343,7 +358,21 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {pauseConfirm && (
+        <ConfirmDialog
+          title={`Pause ${pauseConfirm.name}?`}
+          confirmLabel="Pause"
+          onConfirm={() => handlePause(pauseConfirm)}
+          onCancel={() => setPauseConfirm(null)}
+        >
+          <p>
+            {pauseConfirm.name} stops and will not wake or answer anyone until someone resumes it. Messages sent to it wait until
+            then.
+          </p>
+        </ConfirmDialog>
+      )}
       {/* Action Notification */}
+      <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
       {actionMessage && (
         <div className="bg-emerald-950/80 border border-emerald-800 text-emerald-300 px-4 py-2.5 rounded-lg flex items-center justify-between text-xs animate-fade-in">
           <div className="flex items-center space-x-2">
@@ -361,13 +390,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <Zap className="w-5 h-5 text-indigo-500" />
-            <span>
-              {filterCategory === 'USER'
-                ? 'Autonomous Agents'
-                : filterCategory === 'BUILTIN'
-                ? 'System'
-                : 'All Fleet Cartridges'}
-            </span>
+            <span>{screenTitle('fleet')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {filterCategory === 'USER'
@@ -387,7 +410,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <span>User Agents</span>
+            <span>Your agents</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 filterCategory === 'USER'
@@ -441,7 +464,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{displayedAgents.length}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {filterCategory === 'USER' ? 'Staff Agent Personas' : filterCategory === 'BUILTIN' ? 'System Utilities' : 'Autonomous Cartridges'}
+            {filterCategory === 'USER' ? 'Your agents' : filterCategory === 'BUILTIN' ? 'Built-in services' : 'All agents'}
           </div>
         </div>
 
@@ -510,7 +533,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800'
               }`}
             >
-              {st}
+              {st === 'ALL' ? 'All' : st === 'ISOLATED' ? 'Paused and cut off' : plainState(st)}
             </button>
           ))}
         </div>
@@ -553,7 +576,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         onClick={() => onSelectAgent(agent.id)}
                         className="text-left font-bold text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 transition flex items-center space-x-1.5"
                       >
-                        <span>{agent.name}</span>
+                        <span>{agentDisplayName(agent)}</span>
                         <ExternalLink className="w-3 h-3 text-slate-400" />
                       </button>
                       {agent.isBuiltin || agent.category === 'builtin' ? (
@@ -562,7 +585,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                       ) : (
                         <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                          User Agent
+                          Your agent
                         </span>
                       )}
                       {(() => {
@@ -595,9 +618,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                       ) : (
                         <>
-                          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800">
-                            v{agent.installedVersion || '0.1.0'}
-                          </span>
+                          {agent.installedVersion && (
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800">
+                              v{agent.installedVersion}
+                            </span>
+                          )}
                           {agent.updateAvailable && (
                             <button
                               onClick={() => onOpenUpdateModal?.(agent)}
@@ -650,7 +675,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                             {cat && isSubscriptionModel(cat) && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                                 <Sparkles className="w-2.5 h-2.5" />
-                                {isPersonalByomModel(cat) ? 'BYOM' : 'Sub'}
+                                {isPersonalByomModel(cat) ? 'Own plan' : 'Sub'}
                               </span>
                             )}
                           </div>
@@ -681,10 +706,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     </div>
                   </td>
                   <td className="py-3 px-4">
-                    <div className="text-[11px] text-slate-700 dark:text-slate-300">
-                      SQLite: {(agent.sqliteSizeKb || 0) > 1024 ? `${((agent.sqliteSizeKb || 0) / 1024).toFixed(1)}MB` : `${agent.sqliteSizeKb || 0}KB`}
-                    </div>
-                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400/80">S3 WAL Checkpointed</div>
+                    <div className="text-[11px] text-slate-700 dark:text-slate-300">{memorySizeLabel(agent.sqliteSizeKb)}</div>
                   </td>
                   <td className="py-3 px-4 text-right">
                     <div className="flex items-center justify-end space-x-1.5">
@@ -723,6 +745,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         <button
                           onClick={() => {
                             setWakePrompt('');
+                            setActionError(null);
                             setWakeModalAgent(agent);
                           }}
                           disabled={!permissions.canWake}
@@ -758,7 +781,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
                       {fleetQuarantineAction(agent.state) === 'pause' ? (
                         <button
-                          onClick={() => handlePause(agent)}
+                          onClick={() => setPauseConfirm(agent)}
                           disabled={!permissions.canPause}
                           title="Quarantine / Pause Agent"
                           className="p-1 text-slate-500 dark:text-slate-400 hover:text-amber-500 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
@@ -797,6 +820,17 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   </td>
                 </tr>
               ))}
+              {filteredAgents.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="p-4">
+                    {agents.length === 0 ? (
+                      <EmptyState title="No agents yet." body="Create one from Setup or the agent builder, and it shows up here." />
+                    ) : (
+                      <EmptyState title="No agents match." body="Clear the search or pick another tab to see the rest." />
+                    )}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -861,11 +895,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               </div>
             </div>
 
-            {budgetError && (
-              <div className="text-xs text-red-600 dark:text-red-400">
-                {budgetError}
-              </div>
-            )}
+            <ErrorBanner error={budgetError} />
             
             <div className="flex items-center justify-end space-x-3 pt-2">
               <button
@@ -902,10 +932,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Awakening will initialize the container from cold storage, pull remote mind SQLite notebook from S3,
-              and start the warm operational window.
+              Waking starts the agent with its saved memory. It goes back to sleep after it has been idle for a while.
             </p>
 
+            <ErrorBanner error={actionError} />
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Initial Turn Prompt / Input Payload</label>
               <textarea

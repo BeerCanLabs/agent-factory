@@ -185,6 +185,56 @@ api "$CP/api/v1/ledger" | jq -e 'map(select(.action=="AGENT_SMOKE_FAILED")) | le
 api -X PUT -d "{\"wait\":true,\"repo\":\"https://github.com/BeerCanLabs/agent-factory\",\"image\":\"$rt_digest\",\"commit\":\"fedcba9876543210fedcba9876543210fedcba98\"}" $CP/api/v1/runtime >/dev/null
 ok "convert in place, runtime rollout, and activation smoke pass/fail"
 
+echo "== add-on service (§6.20 AS1, AS2: installed through the API, digest-pinned, data kept across an upgrade)"
+docker build -q -t factory-addon-hello:dev - >/dev/null <<'DOCKERFILE' || die "build the test add-on image"
+FROM node:22-alpine
+RUN mkdir -p /data && chown 1000:1000 /data
+RUN printf '%s\n' "const http=require('http'),fs=require('fs');const base=process.env.ADDON_BASE_PATH||'';const dir=process.env.ADDON_DATA_DIR||'/tmp';" "http.createServer((q,r)=>{if(q.url===base+'/healthz'){r.writeHead(200);return r.end('ok');}if(!q.url.startsWith(base)){r.writeHead(404);return r.end();}fs.appendFileSync(dir+'/paths',q.method+' '+q.url+'\\n');const f=dir+'/visits';const n=(fs.existsSync(f)?+fs.readFileSync(f,'utf8'):0)+(q.headers['x-visit']?1:0);fs.writeFileSync(f,String(n));r.setHeader('content-type','application/json');r.end(JSON.stringify({name:process.env.ADDON_NAME,base,visits:n,factory:process.env.FACTORY_URL||null}));}).listen(+process.env.PORT||8080);" > /srv.js
+CMD ["node","/srv.js"]
+DOCKERFILE
+# Nothing left from an earlier run: the add-on starts with an empty data volume.
+docker rm -f factory-addon-hello >/dev/null 2>&1 || true
+docker volume rm factory-addon-hello-data >/dev/null 2>&1 || true
+# A registry on this host, so the factory pulls the add-on by its digest like any real one.
+docker rm -f factory-e2e-registry >/dev/null 2>&1 || true
+docker run -d --name factory-e2e-registry -p 127.0.0.1:5000:5000 registry:2 >/dev/null || die "start a local registry"
+for _ in $(seq 1 30); do curl -sf http://127.0.0.1:5000/v2/ >/dev/null && break; sleep 1; done
+docker tag factory-addon-hello:dev localhost:5000/factory-addon-hello:dev
+docker push -q localhost:5000/factory-addon-hello:dev >/dev/null || die "push the test add-on image"
+hello_image="$(docker image inspect localhost:5000/factory-addon-hello:dev | jq -r '[.[0].RepoDigests[] | select(startswith("localhost:5000/"))][0] // empty')"
+[[ "$hello_image" == localhost:5000/factory-addon-hello@sha256:* ]] || die "no digest for the test add-on image ($hello_image)"
+docker rmi -f localhost:5000/factory-addon-hello:dev factory-addon-hello:dev >/dev/null
+in_addons() { docker run --rm --network factory-addons --entrypoint node "$RT" -e "$1"; }
+visits() { in_addons "fetch('http://factory-addon-hello:8080/hello',{headers:{'x-visit':'1'}}).then(r=>r.json()).then(j=>{console.log(j.visits);process.exit(j.name==='hello'&&j.base==='/hello'?0:1)},()=>process.exit(1))"; }
+[ "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"image":"localhost:5000/factory-addon-hello:dev"}' $CP/api/v1/addons/hello)" = 400 ] || die "a mutable image tag was accepted"
+[ "$(api -o /dev/null -w '%{http_code}' -X PUT -d "{\"image\":\"$hello_image\"}" $CP/api/v1/addons/api)" = 400 ] || die "a reserved add-on name was accepted"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'content-type: application/json' -d "{\"image\":\"$hello_image\"}" $CP/api/v1/addons/hello)" = 401 ] || die "an add-on was installed without signing in"
+inst="$(api -X PUT -d "{\"image\":\"$hello_image\",\"settings\":{\"GREETING\":\"hi\"}}" $CP/api/v1/addons/hello)"
+jq -e '.name == "hello" and .path == "/hello" and .revision == 1' >/dev/null <<<"$inst" || die "install add-on: $inst"
+state=""
+for _ in $(seq 1 30); do state="$(api $CP/api/v1/addons/hello | jq -r .state)"; [ "$state" = running ] && break; sleep 1; done
+[ "$state" = running ] || die "add-on did not become running (state: $state)"
+curl -s "$CP/api/v1/addons/routes" | jq -e '.routes == [{"name":"hello","path":"/hello","port":8080}]' >/dev/null || die "public add-on routes"
+v1="$(visits)" || die "add-on does not answer at its base path with the factory's variables"
+in_addons "fetch('https://api.github.com',{signal:AbortSignal.timeout(5000)}).then(()=>process.exit(1),()=>process.exit(0))" \
+  || die "add-on network reached the internet"
+[ "$(docker inspect factory-addon-hello --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}')" = "factory-addons " ] || die "add-on container joined a network other than its own"
+docker inspect factory-addon-hello --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}} {{.Config.User}}' | grep -qx 'true false factory-addons 1000:1000' || die "add-on container is not hardened on its own network"
+"${DC[@]}" restart control-plane >/dev/null
+"${DC[@]}" up -d --wait control-plane >/dev/null
+api $CP/api/v1/addons/hello | jq -e '.revision == 1' >/dev/null || die "add-on record lost across a control-plane restart"
+up="$(api -X PUT -d "{\"image\":\"$hello_image\",\"settings\":{\"GREETING\":\"hello again\"}}" $CP/api/v1/addons/hello)"
+jq -e '.revision == 2' >/dev/null <<<"$up" || die "upgrade add-on: $up"
+for _ in $(seq 1 30); do [ "$(api $CP/api/v1/addons/hello | jq -r .state)" = running ] && break; sleep 1; done
+v2="$(visits)" || die "add-on does not answer after an upgrade"
+[ "$v1" -eq 1 ] && [ "$v2" -eq 2 ] || die "add-on data was lost across an upgrade (visits $v1 then $v2; requests: $(docker exec factory-addon-hello cat /data/paths | tr '\n' ',' ))"
+api "$CP/api/v1/ledger?agent=addon:hello" | jq -e '[.[].action] | index("ADDON_INSTALLED") != null and index("ADDON_UPGRADED") != null' >/dev/null || die "add-on changes are not ledgered"
+api -X DELETE "$CP/api/v1/addons/hello?purge=true" | jq -e '.removed == true' >/dev/null || die "remove add-on"
+! docker inspect factory-addon-hello >/dev/null 2>&1 || die "add-on container still running after remove"
+! docker volume inspect factory-addon-hello-data >/dev/null 2>&1 || die "add-on data kept after purge"
+docker rm -f factory-e2e-registry >/dev/null
+ok "add-on pulled by digest, running at /hello on its own network, kept across a restart and an upgrade with its data, ledgered, purged"
+
 echo "== ledger integrity"
 api "$CP/api/v1/ledger/verify" | jq -e '.ok == true' >/dev/null || die "ledger does not verify"
 api "$CP/api/v1/ledger?agent=llm-summarizer" | jq -e 'all(.[]; (.prompt == null) and (.messages == null) and (.content == null))' >/dev/null || die "payload text in ledger"

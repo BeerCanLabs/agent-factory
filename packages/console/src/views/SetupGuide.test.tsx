@@ -98,7 +98,7 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
     assert.match(html, /data-builder="skill-builder" data-admitted="true"/);
     assert.match(html, /Chat with Skill Builder/);
     assert.doesNotMatch(html, /#974|not built yet|What exists today|asleep until someone talks|Conversation tab/);
-    assert.match(html, /Cartridge Studio/);
+    assert.match(html, /Add an agent from code/);
   });
   it('hands over to Chat with a suggested first question', () => {
     const html = draw({ admit: { phase: 'done' }, onOpenConversation: () => {} });

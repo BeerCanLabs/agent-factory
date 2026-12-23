@@ -112,6 +112,7 @@ import { handleCredentials } from './credentials.js';
 import { githubAppSecretNames, handleGitHubAppSetup } from './github-app-setup.js';
 import { deliveryOwner, ownerApp, ownerApps } from './github-app-owners.js';
 import { handleGitHubAppInstall } from './github-app-install.js';
+import { handleGitHubAppLink } from './github-app-link.js';
 import { handleDiscordAppSetup } from './discord-app-setup.js';
 import { handleAppSetup, readSecretCached } from './app-setup-providers.js';
 import { handleAgentSettings, agentInForce } from './agent-settings.js';
@@ -122,6 +123,8 @@ import { handleAgentBuilder } from './agent-builder.js';
 import { handleSkillBuilder } from './skill-builder.js';
 import { handleSetupAction } from './setup-action.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
+import { handleAddons, type AddonRecord } from './addons.js';
+import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
@@ -236,6 +239,13 @@ export type FactoryState = {
   agents: Map<string, AgentRecord>;
   /** E1.1 (#292): helper (subagent) definitions, kept apart from `agents` so chat agent lists never show them. */
   subagents?: Map<string, SubagentRecord>;
+  /** §6.20 (TSK-514): add-on service records, by name, and the host that runs them (none: add-ons are not supported). */
+  addons?: Map<string, AddonRecord>;
+  /** §6.20: where add-on records are kept (`FACTORY_ADDONS_DIR`, default `<data>/addons`). Unset: in memory only. */
+  addonsDir?: string;
+  addonHost?: AddonHost;
+  /** Tests: the fetch the add-on health probe uses. */
+  addonFetch?: typeof fetch;
   /** Dynamic model store (§6.9 M3, GAP-162). */
   modelStore?: ModelStore;
   /** Models the factory offers (§6.9 M3, FACTORY_MODEL_CATALOG), by neutral name. */
@@ -4264,6 +4274,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (path.startsWith('/api/v1/subscriptions') && (await handleSubscriptions(state, req, res, path))) return;
   if (path.startsWith('/api/v1/gatekeeper-egress/subscription-windows') && (await handleSubscriptionWindows(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleGitHubAppSetup(state, req, res, path))) return;
+  if (path.startsWith('/api/v1/keymaster/') && path.endsWith('/github-app/link') && (await handleGitHubAppLink(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleDiscordAppSetup(state, req, res, path))) return;
   if (path.startsWith('/api/v1/keymaster/') && (await handleAppSetup(state, req, res, path))) return;
   if ((path.startsWith('/api/v1/keymaster/') || path === '/api/v1/gatekeeper-egress/github-app/token') && (await handleGitHubAppInstall(state, req, res, path))) return;
@@ -4272,6 +4283,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleAgentMemory(state, req, res, path)) return;
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
+  if (await handleAddons(state, req, res, path)) return;
   if (await handleConvertAgent(state, req, res, path)) return;
   if (await handleRuntimeRoutes(state, req, res, path)) return;
   if (await handleAgentBundle(state, req, res, path)) return;

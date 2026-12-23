@@ -1,3 +1,5 @@
+import { failed, friendlyText } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
 import {
@@ -35,6 +37,8 @@ import {
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
+import { memorySizeLabel } from '../components/agent-facts.js';
 import { ModelsView } from '../components/ModelsView.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
 import { outOfBudgetDetail, rowSpend } from '../components/fleet-model.js';
@@ -50,16 +54,18 @@ import {
   type ConversationEntry,
   type LocalConversationEntry,
 } from '../components/unread-dm-model.js';
+import { agentDisplayName, houseStaffJob, plainAgentState, plainState } from '../copy/plain-state.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 type WorkbenchTab = 'runtime' | 'terminal' | 'memory' | 'models' | 'skills' | 'policy' | 'owners' | 'lifecycle';
 
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
 const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, state: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
   no_agent_running: {
-    sentence: (name, state) => `No agent is running: ${name} is not running (state: ${state}), so it cannot answer.`,
+    sentence: (name, state) => `No agent is running: ${name} is not running right now (${plainState(state)}), so it cannot answer.`,
     action: (state) =>
       state === 'PENDING_BUDGET'
-        ? { text: 'See the budget notice on this agent: the budget is raised on Fleet or FinOps' }
+        ? { text: `See the budget notice on this agent: raise its budget on ${screenTitle('fleet')} or ${screenTitle('finops')}` }
         : { text: 'Open Lifecycle to see why it is not running', tab: 'lifecycle' },
   },
   no_model_route: {
@@ -195,7 +201,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `[ERROR] Failed to deliver turn: ${err.message}`,
+        text: friendlyText(failed('send your message', err)),
         orderSeq: baselineSeq,
       });
     } finally {
@@ -220,7 +226,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `[ERROR] Could not ask ${agent.name} for conversations: ${err.message}`,
+        text: friendlyText(failed(`ask ${agent.name} for your conversations`, err)),
       });
     }
   };
@@ -235,7 +241,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `[ERROR] Could not resume: ${err.message}`,
+        text: friendlyText(failed('resume the conversation', err)),
       });
     }
   };
@@ -413,33 +419,49 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `Could not return to ${targetName}: ${err.message}`,
+        text: friendlyText(failed(`return to ${targetName}`, err)),
       });
     } finally {
       setHandbackBusy(false);
     }
   };
 
+  // GAP-425: retiring and purging ask first in an in-page confirm; purge needs the agent's name typed.
+  const [confirming, setConfirming] = useState<'retire' | 'purge' | null>(null);
+  // TSK-522 (d6): lifecycle results show inline, never in a browser alert.
+  const [lifecycleNotice, setLifecycleNotice] = useState<string | null>(null);
+  const [lifecycleError, setLifecycleError] = useState<unknown>(null);
+  const lifecycleOk = (text: string) => {
+    setLifecycleError(null);
+    setLifecycleNotice(text);
+  };
+  const lifecycleFailed = (action: string, err: unknown) => {
+    setLifecycleNotice(null);
+    setLifecycleError(failed(action, err));
+  };
+  useEffect(() => {
+    setLifecycleNotice(null);
+    setLifecycleError(null);
+  }, [agent.id]);
+
   const handleRetire = async () => {
-    if (!confirm(`Are you sure you want to begin Stage 1 Soft-Retirement for ${agent.name}? This will sever gatekeeper-ingress ingress and start a 7-day holding countdown.`)) {
-      return;
-    }
+    setConfirming(null);
     try {
       await factoryApi.retireAgent(agent.id);
-      alert(`${agent.name} has entered RETIRED_PENDING_PURGE (Scream Test).`);
+      lifecycleOk(`${agent.name} has entered RETIRED_PENDING_PURGE (Scream Test).`);
       onRefresh();
     } catch (err: any) {
-      alert(`Retirement failed: ${err.message}`);
+      lifecycleFailed(`retire ${agent.name}`, err);
     }
   };
 
   const handleReinstate = async () => {
     try {
       await factoryApi.reinstateAgent(agent.id);
-      alert(`${agent.name} reinstated to active service (SLEEPING).`);
+      lifecycleOk(`${agent.name} reinstated. It is asleep until someone messages it.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Reinstatement failed: ${err.message}`);
+      lifecycleFailed(`bring ${agent.name} back`, err);
     }
   };
 
@@ -450,30 +472,35 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'system',
         at: now,
-        text: `[${now}] Cloud deployment triggered. Provisioning AWS IAM roles & ECS task definition...`,
+        text: `[${now}] Deploy started.`,
       });
-      alert(`Deployment initiated for ${agent.name}. It will transition to SLEEPING once compute registration finishes.`);
+      lifecycleOk(`Deployment initiated for ${agent.name}. It will transition to SLEEPING once compute registration finishes.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Deployment failed: ${err.message}`);
+      lifecycleFailed(`deploy ${agent.name}`, err);
     }
   };
 
   const handlePurge = async () => {
-    if (!confirm(`CAUTION: Stage 2 Permanent Purge will permanently destroy ECS task definitions, purge vault secrets, and compress mind state to cold archive. Proceed?`)) {
-      return;
-    }
+    setConfirming(null);
     try {
       await factoryApi.purgeAgent(agent.id);
-      alert(`${agent.name} has been permanently purged.`);
+      lifecycleOk(`${agent.name} has been permanently purged.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Purge failed: ${err.message}`);
+      lifecycleFailed(`purge ${agent.name}`, err);
     }
   };
 
   return (
     <div className="space-y-6">
+      <ErrorBanner error={lifecycleError} onDismiss={() => setLifecycleError(null)} />
+      {lifecycleNotice && (
+        <div role="status" className="flex items-center justify-between rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+          <span>{lifecycleNotice}</span>
+          <button type="button" onClick={() => setLifecycleNotice(null)} aria-label="Dismiss" className="ml-3">✕</button>
+        </div>
+      )}
       {/* Top Agent Selector Bar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm transition-colors">
         <div className="flex items-center space-x-3">
@@ -487,17 +514,17 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 onChange={(e) => onSelectAgent(e.target.value)}
                 className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-bold text-base rounded px-2 py-1 border border-slate-300 dark:border-slate-800 cursor-pointer focus:outline-none focus:border-emerald-500"
               >
-                <optgroup label="User Agents">
+                <optgroup label="Your agents">
                   {agents.filter((a) => !a.isBuiltin && a.category !== 'builtin').map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({a.id})
+                      {agentDisplayName(a)} ({a.id})
                     </option>
                   ))}
                 </optgroup>
-                <optgroup label="Built-in System Actors">
+                <optgroup label="Built-in">
                   {agents.filter((a) => a.isBuiltin || a.category === 'builtin').map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.name} ({a.id})
+                      {agentDisplayName(a)} ({a.id})
                     </option>
                   ))}
                 </optgroup>
@@ -508,7 +535,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 </span>
               ) : (
                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                  User Agent
+                  Your agent
                 </span>
               )}
               <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
@@ -522,14 +549,14 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                     <span>{cat ? modelDisplayLabel(cat) : agent.model}</span>
                     {cat && isPersonalByomModel(cat) && (
                       <span className="font-sans text-[9px] font-semibold text-purple-600 dark:text-purple-400">
-                        (BYOM)
+                        (your own plan)
                       </span>
                     )}
                   </span>
                 );
               })()}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{agent.role || 'Autonomous Cartridge'}</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{agent.role || houseStaffJob(agent) || 'Agent'}</p>
           </div>
         </div>
 
@@ -555,8 +582,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           )}
 
           <div className="text-right">
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Current State</div>
-            <div className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{agent.state}</div>
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">State</div>
+            <div className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{plainAgentState(agent)}</div>
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
           <div className="text-right">
@@ -568,7 +595,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend Cap</div>
             <div className="font-bold text-slate-700 dark:text-slate-300">
               {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
-                ? agent.houseStaff ? 'No budget applies' : 'Exempt (System Core)'
+                ? 'No budget applies'
                 : agent.spendLimitMonthlyUsd && agent.spendLimitUsd
                 ? `$${agent.spendLimitMonthlyUsd}/mo ($${agent.spendLimitUsd}/day)`
                 : agent.spendLimitMonthlyUsd
@@ -594,7 +621,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             className="flex items-start space-x-2 bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-300 rounded-xl px-4 py-3 text-xs"
           >
             <span className="font-bold whitespace-nowrap">{agent.name} is out of budget.</span>
-            <span>{detail} Raise it with the budget control on the Fleet or FinOps view.</span>
+            <span>{detail} Raise it with the budget control on {screenTitle('fleet')} or {screenTitle('finops')}.</span>
           </div>
         );
       })()}
@@ -637,61 +664,49 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         ))}
       </div>
 
-      {/* Tab 1: Runtime & Health */}
+      {/* Tab 1: Runtime & Health. GAP-425: only what the factory returned for this agent, or "Not reported". */}
       {activeTab === 'runtime' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
+          <div data-runtime-facts={agent.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
             <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-              <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Container & Network Isolation</span>
+              <Cpu className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>What the factory reports</span>
             </h4>
             <div className="space-y-2 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Compute Service:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200">AWS ECS Fargate</span>
+              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
+                <span className="text-slate-500 dark:text-slate-400">State</span>
+                <span className="text-slate-700 dark:text-slate-200 text-right">{plainAgentState(agent)}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Network Subnet:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200">vpc-factory-private (No IGW / NAT)</span>
+              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
+                <span className="text-slate-500 dark:text-slate-400">Last state change</span>
+                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{agent.lastStateChange ? formatChatTimestamp(agent.lastStateChange) || agent.lastStateChange : 'Not reported'}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Public IP:</span>
-                <span className="font-mono text-emerald-600 dark:text-emerald-400 font-semibold">None (0.0.0.0/0 blocked)</span>
+              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
+                <span className="text-slate-500 dark:text-slate-400">Model</span>
+                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{agent.model || 'Not set'}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Egress Conduit:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200">http://factory-gatekeeper-egress:3001</span>
+              <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
+                <span className="text-slate-500 dark:text-slate-400">Warm-down time</span>
+                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{typeof agent.warmDownSeconds === 'number' ? `${agent.warmDownSeconds} seconds` : 'Not reported'}</span>
               </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Warm-Down Timer:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200">{agent.warmDownSeconds || 300} seconds</span>
+              {agent.pausedBy && (
+                <div className="flex justify-between gap-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80">
+                <span className="text-slate-500 dark:text-slate-400">Stopped by</span>
+                <span className="font-mono text-slate-700 dark:text-slate-200 text-right">{agent.pausedBy === 'watchdog' ? 'The factory (it kept failing)' : 'A person'}{agent.pausedAt ? ` · ${formatChatTimestamp(agent.pausedAt) || agent.pausedAt}` : ''}</span>
               </div>
+              )}
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 shadow-sm transition-colors">
             <h4 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-              <Clock className="w-4 h-4 text-blue-500" />
-              <span>gatekeeper-ingress: presence &amp; triggers</span>
+              <Shield className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>How it is connected</span>
             </h4>
-            <div className="space-y-2 text-xs">
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">gatekeeper-ingress:</span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Online (24/7 WebSocket)</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Ingress Channels:</span>
-                <span className="font-mono text-slate-700 dark:text-slate-200">Discord Gateway & API Mailbox</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Scale-to-Zero Strategy:</span>
-                <span className="text-slate-700 dark:text-slate-300">Awakened on mention / sleep on idle</span>
-              </div>
-              <div className="flex justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80">
-                <span className="text-slate-500 dark:text-slate-400">Last Task Wakeup:</span>
-                <span className="text-slate-700 dark:text-slate-300">{agent.lastStateChange || 'Recently'}</span>
-              </div>
-            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              Every outside connection this agent makes goes through the factory's gatekeeper, which allows only what an admin
+              granted and records each call. The agent never holds the real keys.
+            </p>
           </div>
         </div>
       )}
@@ -857,46 +872,20 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         </div>
       )}
 
-      {/* Tab 3: Memory & Persistence */}
+      {/* Tab 3: Memory & Persistence. GAP-425: no storage claims the factory did not report. */}
       {activeTab === 'memory' && (
-        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
+        <div data-memory-facts={agent.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
           <div className="flex items-center space-x-2">
             <Database className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-            <h4 className="text-sm font-bold text-slate-900 dark:text-white">The "Notebook & Safe" Architecture</h4>
+            <h4 className="text-sm font-bold text-slate-900 dark:text-white">Memory</h4>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Cartridges write strictly to an embedded SQLite database in <code className="text-emerald-600 dark:text-emerald-400 font-mono">$MEMORY_DIR</code>.
-            Cloud storage SDKs are completely purged from the container. The Factory Console shim handles atomic S3 synchronization
-            on wake and sleep.
+            {agent.name} keeps its own notes in its memory folder. The factory saves them when it goes to sleep and gives them
+            back when it wakes.
           </p>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs">
-              <span className="text-slate-500">Local Notebook Size</span>
-              <div className="text-lg font-bold text-slate-900 dark:text-white mt-1">
-                {(agent.sqliteSizeKb || 0) > 1024
-                  ? `${((agent.sqliteSizeKb || 0) / 1024).toFixed(2)} MB`
-                  : `${agent.sqliteSizeKb || 0} KB`}
-              </div>
-              <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">Sub-second S3 sync guaranteed</span>
-            </div>
-
-            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs">
-              <span className="text-slate-500">WAL Mode & Timeout</span>
-              <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-1">PRAGMA WAL</div>
-              <span className="text-[10px] text-slate-500 dark:text-slate-400">busy_timeout=5000ms</span>
-            </div>
-
-            <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs">
-              <span className="text-slate-500">Atomic Checkpoint</span>
-              <div className="text-lg font-bold text-slate-900 dark:text-white mt-1">TRUNCATE</div>
-              <span className="text-[10px] text-slate-500 dark:text-slate-400">No dangling -wal lock artifacts</span>
-            </div>
-          </div>
-
-          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs space-y-1">
-            <div className="text-slate-500 dark:text-slate-400 font-semibold">S3 Remote Mind Vault:</div>
-            <div className="font-mono text-slate-700 dark:text-slate-300 break-all">{agent.mindPrefix || `s3://beercanlabs-minds/${agent.id}/`}</div>
+          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs">
+            <span className="text-slate-500">Memory size</span>
+            <div className="text-lg font-bold text-slate-900 dark:text-white mt-1">{memorySizeLabel(agent.sqliteSizeKb)}</div>
           </div>
         </div>
       )}
@@ -955,7 +944,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 </button>
               ) : (
                 <button
-                  onClick={handleRetire}
+                  onClick={() => setConfirming('retire')}
                   disabled={!permissions.canRetire}
                   className="w-full py-2 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition"
                 >
@@ -976,12 +965,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Permanently tears down ECS task definitions, destroys secrets in the cloud vault, and compresses mind storage
-                into cold archive tier. Cryptographic ledger records remain immutable forever.
+                Permanently removes the agent: its compute, its stored keys, its memory and its settings. The activity log keeps
+                its records. Offered only after the agent is retired.
               </p>
               <button
-                onClick={handlePurge}
-                disabled={!permissions.canPurge}
+                onClick={() => setConfirming('purge')}
+                disabled={!permissions.canPurge || agent.state !== 'RETIRED_PENDING_PURGE'}
+                title={agent.state !== 'RETIRED_PENDING_PURGE' ? 'Retire the agent first' : undefined}
                 className="w-full py-2 bg-red-700 hover:bg-red-600 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-1.5 transition"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -989,6 +979,28 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               </button>
             </div>
           </div>
+          {confirming === 'retire' && (
+            <ConfirmDialog title={`Retire ${agent.name}?`} confirmLabel="Retire" onConfirm={handleRetire} onCancel={() => setConfirming(null)}>
+              <p>
+                {agent.name} stops answering everywhere and its compute is turned off. Its memory, keys and settings are kept, so
+                you can reinstate it until it is deleted.
+              </p>
+            </ConfirmDialog>
+          )}
+          {confirming === 'purge' && (
+            <ConfirmDialog
+              title={`Delete ${agent.name} permanently?`}
+              confirmLabel="Delete permanently"
+              typeToConfirm={agent.name}
+              onConfirm={handlePurge}
+              onCancel={() => setConfirming(null)}
+            >
+              <p>
+                This removes {agent.name}'s compute, stored keys, memory and settings. It cannot be undone. The activity log keeps
+                its records.
+              </p>
+            </ConfirmDialog>
+          )}
         </div>
       )}
     </div>

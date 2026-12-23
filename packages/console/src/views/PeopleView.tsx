@@ -1,18 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
+import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi, type AccountSession, type GrantView, type PrincipalView, type RefreshFamily } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { validActAs } from '../auth/access-gate.js';
 import { AGENT_ROLES, clearRetiredSubject, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants, pickerPrincipals, retireConfirmCopy, retireErrorMessage, retiredSelf, retiredSelfMessage, visibleAccess, visiblePrincipals } from './people-model.js';
 import { sessionLifetimeCopy } from './keys-model.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /** Admin list/revoke of one person's sessions and refresh families (D-4, #436). */
 function PersonSessions({ owner }: { owner: string }) {
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<AccountSession[]>([]);
   const [families, setFamilies] = useState<RefreshFamily[]>([]);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const load = async () => {
     const [s, f] = await Promise.all([factoryApi.listAccountSessions(owner), factoryApi.listRefreshFamilies(owner)]);
     setSessions(s.sessions);
@@ -20,27 +24,27 @@ function PersonSessions({ owner }: { owner: string }) {
   };
   const toggle = async () => {
     if (open) return setOpen(false);
-    setError('');
+    setError(null);
     try {
       await load();
       setOpen(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('load the sessions', e));
     }
   };
   const revoke = async (f: () => Promise<unknown>) => {
-    setError('');
+    setError(null);
     try {
       await f();
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('end the session', e));
     }
   };
   return (
     <div className="mt-1">
       <button className={btn} onClick={() => void toggle()}>{open ? 'Hide sessions' : 'Sessions'}</button>
-      {error && <p className="text-red-600">{error}</p>}
+      {error ? <ErrorBanner error={error} className="mt-1" /> : null}
       {open && (
         <div className="mt-1 space-y-1">
           <p className="text-slate-500">{sessionLifetimeCopy()}</p>
@@ -94,7 +98,7 @@ export const PeopleView: React.FC = () => {
   const { setActAs, whoami } = useAuth();
   const [principals, setPrincipals] = useState<PrincipalView[]>([]);
   const [grants, setGrants] = useState<GrantView[]>([]);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [form, setForm] = useState<{ subject: string; role: string; scope: 'fleet' | 'agents'; agents: string[] }>({ subject: '', role: 'viewer', scope: 'fleet', agents: [] });
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [q, setQ] = useState('');
@@ -105,14 +109,14 @@ export const PeopleView: React.FC = () => {
   const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
 
   const load = async () => {
-    setError('');
+    setError(null);
     try {
       const [p, g, a] = await Promise.all([factoryApi.listPrincipals({ includeRetired: true }), factoryApi.listGrants(), factoryApi.listAgents().catch(() => [])]);
       setPrincipals(p.principals);
       setGrants(g.grants);
       setAgents(a.map((x) => ({ ...x, name: x.name || x.id })));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('load people and access', e));
     }
   };
   useEffect(() => void load(), []);
@@ -121,7 +125,7 @@ export const PeopleView: React.FC = () => {
       await f();
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('make the change', e));
     }
   };
   /** #1196: retire and restore show the server's reason in plain words (last admin, email taken). */
@@ -145,6 +149,8 @@ export const PeopleView: React.FC = () => {
   const listed = visiblePrincipals(principals, showRetired);
   const retiredCount = principals.filter((p) => p.retiredAt).length;
   const toCreate = grantsToCreate(form.subject, form.role, form.scope, form.agents);
+  // GAP-425: removing a role chip asks first and says what is lost.
+  const [roleRemoval, setRoleRemoval] = useState<{ grantId: string; who: string; what: string } | null>(null);
   const revokeAll = (id: string, name: string) => {
     if (!window.confirm(`Revoke ALL access for ${name} (${id})?\n\nRemoves every grant and group membership and ends their sign-in sessions and CLI logins. Their API keys stay but have no power without grants.`)) return;
     void act(() => factoryApi.revokeAllAccess(id));
@@ -152,8 +158,22 @@ export const PeopleView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-lg font-semibold">People &amp; Access</h1>
-      {error && <p className="text-red-600 text-xs">{error}</p>}
+      <h1 className="text-lg font-semibold">{screenTitle('people')}</h1>
+      {roleRemoval && (
+        <ConfirmDialog
+          title={`Remove ${roleRemoval.what} from ${roleRemoval.who}?`}
+          confirmLabel="Remove role"
+          onCancel={() => setRoleRemoval(null)}
+          onConfirm={async () => {
+            const grantId = roleRemoval.grantId;
+            setRoleRemoval(null);
+            await act(() => factoryApi.revokeGrant(grantId));
+          }}
+        >
+          <p>{roleRemoval.who} loses {roleRemoval.what} now. Anything they could do only through it stops working. You can grant it again later.</p>
+        </ConfirmDialog>
+      )}
+      {error ? <ErrorBanner error={error} /> : null}
       {agents.some((a) => a.houseStaff) && (
         <section className={box} aria-label="House staff">
           <h2 className="font-semibold mb-2">House staff</h2>
@@ -254,16 +274,16 @@ export const PeopleView: React.FC = () => {
               {p.subject.startsWith('user:') && !p.retired && <PersonSessions owner={p.subject} />}
               {p.fleet.length > 0 && (
                 <div className="mt-1">Fleet: {p.fleet.map((f) => (
-                  <span key={f.grantId} className="inline-flex items-center mr-2">{f.role}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${f.role}`} onClick={() => act(() => factoryApi.revokeGrant(f.grantId))}>×</button></span>
+                  <span key={f.grantId} className="inline-flex items-center mr-2">{f.role}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${f.role}`} onClick={() => setRoleRemoval({ grantId: f.grantId, who: p.name, what: `the ${f.role} role on the whole fleet` })}>×</button></span>
                 ))}</div>
               )}
               {p.agents.map((r) => (
                 <div key={r.role} className="mt-1">{r.role} on: {r.items.map((i) => (
-                  <span key={i.grantId} className="inline-flex items-center mr-2">{i.name}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${r.role} on ${i.name}`} onClick={() => act(() => factoryApi.revokeGrant(i.grantId))}>×</button></span>
+                  <span key={i.grantId} className="inline-flex items-center mr-2">{i.name}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${r.role} on ${i.name}`} onClick={() => setRoleRemoval({ grantId: i.grantId, who: p.name, what: `the ${r.role} role on ${i.name}` })}>×</button></span>
                 ))}</div>
               ))}
               {p.other.map((o) => (
-                <div key={o.grantId} className="mt-1">{o.role} on {o.scope}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${o.role} on ${o.scope}`} onClick={() => act(() => factoryApi.revokeGrant(o.grantId))}>×</button></div>
+                <div key={o.grantId} className="mt-1">{o.role} on {o.scope}<button className="ml-1 text-slate-400 hover:text-red-600" aria-label={`Revoke ${o.role} on ${o.scope}`} onClick={() => setRoleRemoval({ grantId: o.grantId, who: p.name, what: `the ${o.role} role on ${o.scope}` })}>×</button></div>
               ))}
             </div>
           ))}

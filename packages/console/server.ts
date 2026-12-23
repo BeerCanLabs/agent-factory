@@ -66,7 +66,80 @@ export type ConsoleOptions = {
   environmentLabel?: string;
   /** Whether the Overworld head is installed (`FACTORY_CONSOLE_OVERWORLD=on`). Off by default: no link, `/lens/overworld` is 404. */
   overworld?: boolean;
+  /**
+   * §6.20 AS3: where an add-on service listens, as a template with `{name}` and `{port}`
+   * (`FACTORY_CONSOLE_ADDON_UPSTREAM`, e.g. `http://factory-addon-{name}:{port}`). Unset: no add-on is proxied.
+   */
+  addonUpstream?: string;
+  /** How long the add-on route list from the control plane is cached. Default 15 seconds. */
+  addonRoutesTtlMs?: number;
 };
+
+/** One add-on front door, as `GET /api/v1/addons/routes` lists it. */
+export type AddonRoute = { name: string; path: string; port: number };
+
+const ADDON_SEGMENT = /^\/([a-z][a-z0-9-]{1,30}[a-z0-9])(?:\/|$)/;
+
+/** The add-on name a request path could belong to (`/fleet/x` gives `fleet`), or undefined. */
+export function addonNameOf(pathname: string): string | undefined {
+  return ADDON_SEGMENT.exec(pathname)?.[1];
+}
+
+/** AS3: an add-on never receives a factory credential: no Authorization, no Access assertion, no factory cookie. */
+export function stripFactoryCredentials(headers: http.OutgoingHttpHeaders): void {
+  delete headers.authorization;
+  delete headers['proxy-authorization'];
+  delete headers['cf-access-jwt-assertion'];
+  const raw = headers.cookie;
+  if (raw === undefined) return;
+  const kept = (Array.isArray(raw) ? raw.join('; ') : String(raw))
+    .split(';')
+    .map((c) => c.trim())
+    .filter((c) => c && !/^(factory_[A-Za-z0-9_]*|CF_Authorization)=/.test(c));
+  if (kept.length) headers.cookie = kept.join('; ');
+  else delete headers.cookie;
+}
+
+/**
+ * AS3: an add-on may set only its own cookies, scoped to its own path. A cookie named like a factory cookie, one with a
+ * Domain, or one whose Path is outside `/<name>` is dropped; one with no Path gets `Path=/<name>`.
+ */
+export function addonSetCookies(name: string, raw: string | string[] | undefined): string[] {
+  const base = `/${name}`;
+  const out: string[] = [];
+  for (const cookie of raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]) {
+    const [pair, ...attrs] = cookie.split(';').map((p) => p.trim());
+    const cookieName = (pair ?? '').split('=')[0]?.trim() ?? '';
+    if (!cookieName || /^(factory_|cf_|__host-|__secure-factory)/i.test(cookieName)) continue;
+    if (attrs.some((a) => /^domain=/i.test(a))) continue;
+    const pathAttr = attrs.find((a) => /^path=/i.test(a));
+    if (pathAttr) {
+      const p = pathAttr.slice(5).trim();
+      if (p !== base && !p.startsWith(`${base}/`)) continue;
+      out.push(cookie);
+    } else {
+      out.push(`${cookie}; Path=${base}`);
+    }
+  }
+  return out;
+}
+
+/** The upstream URL for an add-on request; the path is passed unchanged so the add-on sees its own base path. */
+export function resolveAddonTarget(template: string, route: AddonRoute, pathname: string, search: string): URL | undefined {
+  if (pathname.includes('\\') || pathname.startsWith('//')) return undefined;
+  try {
+    const base = new URL(template.replace(/\{name\}/g, route.name).replace(/\{port\}/g, String(route.port)));
+    const target = new URL(`${pathname}${search}`, base);
+    return target.origin === base.origin ? target : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isAddonRoute(value: unknown): value is AddonRoute {
+  const r = value as AddonRoute;
+  return Boolean(r) && typeof r.name === 'string' && ADDON_SEGMENT.test(`/${r.name}`) && r.path === `/${r.name}` && Number.isInteger(r.port) && r.port > 0 && r.port < 65536;
+}
 
 /** `FACTORY_ENVIRONMENT_LABEL`: free text, trimmed, at most 32 characters. Blank means no badge. */
 export function resolveEnvironmentLabel(env: NodeJS.ProcessEnv = process.env): string | undefined {
@@ -266,6 +339,50 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   const bearer = opts.bearer === true;
   const sessions = new BffSessions();
   const clock = opts.now ?? (() => Date.now());
+  const addonUpstream = opts.addonUpstream?.trim() || undefined;
+  const addonTtl = opts.addonRoutesTtlMs ?? 15_000;
+  let addonCache: { at: number; routes: AddonRoute[] } | undefined;
+  let addonInflight: Promise<AddonRoute[]> | undefined;
+
+  /** The add-on routes the control plane publishes, cached; on a failed refresh the last good list is kept. */
+  function addonRoutes(): Promise<AddonRoute[]> {
+    if (addonCache && clock() - addonCache.at < addonTtl) return Promise.resolve(addonCache.routes);
+    addonInflight ??= (async () => {
+      let routes = addonCache?.routes ?? [];
+      try {
+        const r = await fetch(new URL('/api/v1/addons/routes', cp), { headers: { accept: 'application/json' } });
+        if (r.ok) {
+          const body = (await r.json()) as { routes?: unknown };
+          if (Array.isArray(body.routes)) routes = body.routes.filter(isAddonRoute);
+        }
+      } catch {
+        // keep the last good list
+      }
+      addonCache = { at: clock(), routes };
+      return routes;
+    })().finally(() => {
+      addonInflight = undefined;
+    });
+    return addonInflight;
+  }
+
+  function proxyAddon(req: http.IncomingMessage, res: http.ServerResponse, target: URL, name: string) {
+    const headers = forwardHeaders(req, target);
+    stripFactoryCredentials(headers);
+    headers['x-forwarded-proto'] = req.headers['x-forwarded-proto'] ?? 'http';
+    const proxyReq = transportOf(target).request(target, { method: req.method, headers }, (proxyRes) => {
+      proxyRes.on('error', () => res.destroy());
+      const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+      const cookies = addonSetCookies(name, proxyRes.headers['set-cookie']);
+      if (cookies.length) outHeaders['set-cookie'] = cookies;
+      else delete outHeaders['set-cookie'];
+      res.writeHead(proxyRes.statusCode || 502, outHeaders);
+      proxyRes.pipe(res);
+    });
+    proxyReq.on('error', () => sendJsonError(res, 502, 'addon_unreachable', 'The add-on service is not answering'));
+    req.on('aborted', () => proxyReq.destroy());
+    req.pipe(proxyReq);
+  }
 
   function originOf(req: http.IncomingMessage): string {
     if (opts.publicOrigin?.trim()) return opts.publicOrigin.trim().replace(/\/$/, '');
@@ -495,6 +612,20 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   }
 
   const server = http.createServer((req, res) => {
+    // §6.20 AS3: `/<name>` and `/<name>/*` go to an installed add-on service, without any factory credential.
+    const candidate = addonUpstream ? addonNameOf(parseUrlSafe(req.url, CONSOLE_LOCAL)?.pathname ?? '') : undefined;
+    if (!addonUpstream || !candidate) return handle(req, res);
+    void addonRoutes().then((routes) => {
+      const route = routes.find((r) => r.name === candidate);
+      if (!route) return handle(req, res);
+      const url = parseUrlSafe(req.url, CONSOLE_LOCAL);
+      const target = url && resolveAddonTarget(addonUpstream, route, url.pathname, url.search);
+      if (!target) return sendJsonError(res, 400, 'bad_request', 'Invalid add-on path');
+      proxyAddon(req, res, target, route.name);
+    });
+  });
+
+  const handle = (req: http.IncomingMessage, res: http.ServerResponse): unknown => {
     const parsedUrl = parseUrlSafe(req.url, CONSOLE_LOCAL);
     if (!parsedUrl) return sendJsonError(res, 400, 'bad_request', 'Invalid request URL');
     const pathname = parsedUrl.pathname;
@@ -751,7 +882,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       })().catch((err) => sendJsonError(res, 502, 'bff_error', err instanceof Error ? err.message : 'bff'));
       return;
     }
-  });
+  };
 
   server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
     let aborted = false;
@@ -889,6 +1020,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
     oauthIssuer: process.env.FACTORY_OAUTH_ISSUER || process.env.FACTORY_FACTORY_ORIGIN,
     environmentLabel: resolveEnvironmentLabel(),
     overworld: overworldEnabled(),
+    addonUpstream: process.env.FACTORY_CONSOLE_ADDON_UPSTREAM,
   }).listen(PORT, '0.0.0.0', () => {
     console.log(`[factory-console] Listening on http://0.0.0.0:${PORT}`);
     console.log(`[factory-console] Control Plane target: ${CP_URL}`);

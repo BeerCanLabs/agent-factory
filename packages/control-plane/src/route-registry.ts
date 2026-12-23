@@ -31,6 +31,8 @@ export const ROUTE_PROTECTION_MECHANISMS = [
   'oauth-token-pkce',
   'bootstrap-token',
   'setup-session',
+  // §6.20 (TSK-514): a read that only lists what the public site already serves (add-on names, paths and ports).
+  'public-discovery',
 ] as const;
 
 export type RouteProtectionMechanism = (typeof ROUTE_PROTECTION_MECHANISMS)[number];
@@ -55,6 +57,11 @@ export interface RouteException {
  * their protection mechanisms.
  */
 export const ROUTE_EXCEPTIONS = {
+  'addon-routes': {
+    id: 'addon-routes',
+    protection: 'public-discovery',
+    rationale: 'The console reads which add-on services to proxy at /<name> before anyone signs in; it lists only names, paths and ports, never settings or addresses (§6.20 AS3, TSK-514)',
+  },
   'webhook-hooks': {
     id: 'webhook-hooks',
     protection: 'webhook-hmac',
@@ -410,6 +417,24 @@ export function pathToRegex(pattern: string): RegExp {
 // Reusable Response Schemas
 const SuccessResponseSchema: JsonSchemaObject = jsonSchema.object({
   ok: jsonSchema.boolean({ description: 'Operation execution status' }),
+});
+
+// §6.20 (TSK-514): add-on services.
+const AddonRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
+  name: jsonSchema.string({ description: 'Add-on name; its path is /<name>' }),
+  path: jsonSchema.string({ description: 'Path on the factory host' }),
+  image: jsonSchema.string({ description: 'Image pinned by digest' }),
+  state: jsonSchema.string({ description: 'starting, running or failed' }),
+  revision: jsonSchema.number({ description: 'Bumped on every install or upgrade' }),
+});
+const AddonInstallBodySchema: JsonSchemaObject = jsonSchema.object({
+  image: jsonSchema.string({ description: '<repository>@sha256:<digest>' }),
+});
+const AddonListResponseSchema: JsonSchemaObject = jsonSchema.object({
+  items: jsonSchema.array(AddonRecordResponseSchema),
+});
+const AddonRoutesResponseSchema: JsonSchemaObject = jsonSchema.object({
+  routes: jsonSchema.array(jsonSchema.object({ name: jsonSchema.string({ description: 'Add-on name' }), path: jsonSchema.string({ description: 'Path' }), port: jsonSchema.number({ description: 'Container port' }) })),
 });
 
 const PurgeAgentResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -1365,7 +1390,47 @@ const GitHubAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
   ci: jsonSchema.boolean({
     description: 'Grant checks and statuses (read) without subscribing to events.',
   }),
+  // GAP-431: the same allowlist as EXPLICIT_APP_PERMISSIONS in github-app-setup.ts (github-app-start-schema.test.ts checks it).
+  permissions: {
+    ...jsonSchema.object(
+      Object.fromEntries(
+        ['actions', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages', 'pull_requests', 'repository_projects', 'statuses', 'workflows', 'organization_projects']
+          .map((key) => [key, jsonSchema.string({ description: `GitHub App ${key} permission`, enum: ['read', 'write'] })]),
+      ),
+      {
+        additionalProperties: false,
+        description: 'The app\'s exact permissions: GitHub App permission name to read or write, at most 20. Replaces the permissions derived from the agent\'s skills; metadata (read) is always added. Events and the webhook are still decided by the agent\'s skills and the flags above.',
+      },
+    ),
+    maxProperties: 20,
+  },
 });
+
+// GAP-432: every field handleGitHubAppLink reads. github-app-link.e2e.test.ts fails when the handler reads a field
+// this schema does not declare.
+const GitHubAppLinkBodySchema: JsonSchemaObject = jsonSchema.object({
+  appId: {
+    ...jsonSchema.string({ description: 'The existing GitHub App id (digits). A JSON number is also accepted.', pattern: '^[0-9]{1,20}$' }),
+    type: ['string', 'integer'],
+  } as JsonSchemaObject,
+  privateKey: jsonSchema.string({ description: 'The app\'s RSA private key in PEM form, as GitHub downloads it. Write-only: never returned, logged or ledgered.' }),
+  slug: jsonSchema.string({ description: 'The app slug, if known. GitHub\'s answer is used; a different slug is refused.', pattern: '^[a-z0-9][a-z0-9-]{0,99}$' }),
+  owner: {
+    ...jsonSchema.string({
+      description: 'GitHub org or user login whose own app this is. The agent\'s other apps stay. Without it, this is the agent\'s original app.',
+      pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$',
+    }),
+    minLength: 1,
+    maxLength: 39,
+  },
+  ownerType: jsonSchema.string({ description: 'Whether owner is an organization or a personal account. Checked against GitHub.', enum: ['org', 'user'] }),
+  orgs: {
+    ...jsonSchema.array(jsonSchema.string({ pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$' }), { description: 'Orgs to add to the original app\'s chosen list, as the installations route does. Not with owner.' }),
+    minItems: 1,
+    maxItems: 50,
+  } as JsonSchemaObject,
+  replace: jsonSchema.boolean({ description: 'Replace an app already stored for this agent (and owner). Without it, an existing app is refused.' }),
+}, { required: ['appId', 'privateKey'] });
 
 const GitHubAppInstallationsBodySchema: JsonSchemaObject = jsonSchema.object({
   orgs: jsonSchema.array(jsonSchema.string(), { description: 'GitHub organization names' }),
@@ -5491,6 +5556,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     statusCodes: [200],
   },
   {
+    operationId: "link_github_app",
+    method: "POST",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/link",
+    summary: "Link an agent to a GitHub App that already exists",
+    description: "Body { appId, privateKey, slug?, owner?, ownerType?, orgs?, replace? }. GitHub confirms the key (GET /app) before anything is stored; the app is stored as the manifest conversion stores it, with no webhook secret. Answers { appId, slug, installUrl } only; the key is never returned. Not an MCP tool: a private key is never an MCP argument (K5.7).",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.agent.set",
+    requestBodySchema: GitHubAppLinkBodySchema,
+    responseSchema: GitHubAppConversionResponseSchema,
+    statusCodes: [200],
+  },
+  {
     operationId: "github_app_oauth_callback",
     method: "GET",
     pattern: "/api/v1/keymaster/github-app/callback",
@@ -6669,6 +6747,62 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "groups.manage",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "list_addon_routes",
+    method: "GET",
+    pattern: "/api/v1/addons/routes",
+    summary: "List add-on paths for the front door",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "addon-routes",
+    responseSchema: AddonRoutesResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_addons",
+    method: "GET",
+    pattern: "/api/v1/addons",
+    summary: "List add-on services",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.read",
+    responseSchema: AddonListResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_addon",
+    method: "GET",
+    pattern: "/api/v1/addons/:name",
+    summary: "Read an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.read",
+    responseSchema: AddonRecordResponseSchema,
+    statusCodes: [200, 404],
+  },
+  {
+    operationId: "install_addon",
+    method: "PUT",
+    pattern: "/api/v1/addons/:name",
+    summary: "Install or upgrade an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.manage",
+    requestBodySchema: AddonInstallBodySchema,
+    responseSchema: AddonRecordResponseSchema,
+    statusCodes: [200, 201, 400, 501, 502],
+  },
+  {
+    operationId: "remove_addon",
+    method: "DELETE",
+    pattern: "/api/v1/addons/:name",
+    summary: "Remove an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.manage",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 502],
   },
   {
     operationId: "register_subagent",
