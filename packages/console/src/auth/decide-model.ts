@@ -28,17 +28,17 @@ export function roleSource(w: Whoami | null | undefined): string {
 
 const list = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 
-/** The read-only line in the header. */
+/** The read-only line in the header, in plain words (GAP-436): what this person can run and approve. */
 export function decideSummary(w: Whoami | null | undefined): string {
   if (!w) return '';
-  if (isFleetAdmin(w)) return `Admin: decides everything except decision holds (${roleSource(w)})`;
+  if (isFleetAdmin(w)) return 'Admin: can approve anything except a hold that names other people';
   const owned = decidableAgents(w);
   const operatesAgents = Object.entries(w.privileges?.agents ?? {}).filter(([, p]) => p.includes('agents.wake')).map(([id]) => id).sort();
   const isOperator = Boolean(w.roles?.includes('operator'));
   const head = isOperator ? 'Operator' : operatesAgents.length ? 'Agent owner' : w.roles?.includes('viewer') ? 'Viewer' : 'No role';
-  const runs = isOperator ? 'runs agents' : operatesAgents.length ? `runs ${list(operatesAgents)}` : '';
-  const decides = owned.length ? `approves for ${list(owned)}` : 'approves nothing unless named on a hold';
-  return `${head}: ${[runs, decides].filter(Boolean).join(', ')} (${roleSource(w)})`;
+  const runs = isOperator ? 'can run agents' : operatesAgents.length ? `can run ${list(operatesAgents)}` : '';
+  const decides = owned.length ? `approves for ${list(owned)}` : 'approves only holds that name you';
+  return `${head}: ${[runs, decides].filter(Boolean).join(', ')}`;
 }
 
 export type ApprovalForDecide = { kind?: string; agentId: string; hold?: { approvers?: string[] } };

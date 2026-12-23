@@ -41,8 +41,9 @@ describe('X1203 decide model', () => {
     assert.equal(canDecideApproval(lead, { kind: 'tool', agentId: 'a' }), false);
     assert.equal(canDecideApproval(admin, { kind: 'change', agentId: 'a' }), true);
   });
-  it('the header line says what the person can decide and where the role came from', () => {
-    assert.equal(decideSummary(admin), 'Admin: decides everything except decision holds (direct grant)');
-    assert.match(decideSummary(operator), /^Operator: runs agents, approves for a \(identity-provider group\)$/);
+  it('the header line says in plain words what the person can run and approve (GAP-436)', () => {
+    assert.equal(decideSummary(admin), 'Admin: can approve anything except a hold that names other people');
+    assert.equal(decideSummary(operator), 'Operator: can run agents, approves for a');
+    assert.doesNotMatch(decideSummary(admin) + decideSummary(operator), /grant|identity-provider|decision holds/);
   });
 });
