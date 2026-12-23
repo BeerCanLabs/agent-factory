@@ -6,7 +6,6 @@ import {
   Plus,
   Trash2,
   CheckCircle,
-  AlertTriangle,
   Layers,
   ArrowRight,
   DollarSign,
@@ -14,6 +13,8 @@ import {
   Cloud,
 } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse, CloudProviderInfo } from '../api/types.js';
 import { recommendedCloudProvider } from '../components/cloud-onboarding-model.js';
 import { OnboardVendorModal } from '../components/OnboardVendorModal.js';
@@ -29,7 +30,7 @@ interface ExecutiveOfficeViewProps {
 export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpenSubscriptions, onCatalogChanged }) => {
   const [catalog, setCatalog] = useState<ModelsCatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [isOnboardModalOpen, setIsOnboardModalOpen] = useState(false);
   // Epic #1002 item 17: the empty state offers the factory's own cloud AI service (Bedrock / Vertex AI) in one click.
@@ -47,7 +48,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       setCatalog(data);
       onCatalogChanged?.();
     } catch (e: any) {
-      setError(e.message);
+      setError(e);
     } finally {
       setLoading(false);
     }
@@ -78,7 +79,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       setSuccessMsg(`Set "${name}" as the factory default model.`);
       void loadCatalog();
     } catch (e: any) {
-      setError(`Failed to set default model: ${e.message}`);
+      setError(failed('set the default model', e));
     } finally {
       setSettingDefault(null);
     }
@@ -101,7 +102,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       }
       void loadCatalog();
     } catch (e: any) {
-      setError(`Failed to retire model: ${e.message}`);
+      setError(failed('retire the model', e));
     } finally {
       setRetiringModel(null);
     }
@@ -118,7 +119,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       setSuccessMsg(`Admitted ${staged.suggestedFriendlyName} to factory model catalog!`);
       void loadCatalog();
     } catch (e: any) {
-      setError(`Failed to admit model: ${e.message}`);
+      setError(failed('admit the model', e));
     }
   };
 
@@ -192,16 +193,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
         </div>
       )}
 
-      {error && (
-        <div className="p-4 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-800 dark:text-rose-300 flex items-center justify-between">
-          <span className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-600" /> {error}
-          </span>
-          <button onClick={() => setError(null)} className="text-rose-600 hover:underline">
-            Dismiss
-          </button>
-        </div>
-      )}
+      {error ? <ErrorBanner error={error} onDismiss={() => setError(null)} /> : null}
 
       {/* Offered Models Section */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">

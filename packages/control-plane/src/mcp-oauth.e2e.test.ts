@@ -357,7 +357,7 @@ describe('TSK-339: MCP OAuth 2.1 AS, RFC 9728 Discovery, Consent, Multi-Client D
     assert.equal(authRes.status, 200, 'Must return 200 consent screen, never auto-approve');
     assert.equal(authRes.headers.get('x-frame-options'), 'DENY');
     const html = await authRes.text();
-    assert.ok(html.includes('Authorize MCP Client'));
+    assert.ok(html.includes('Allow New Attack Client to use your Agent Factory account?'));
     assert.ok(html.includes('New Attack Client'));
 
     // Extract consent_nonce & csrf_token from HTML
@@ -864,4 +864,40 @@ describe('TSK-339: MCP OAuth 2.1 AS, RFC 9728 Discovery, Consent, Multi-Client D
     const forbiddenBody = (await callForbidden.json()) as any;
     assert.equal(forbiddenBody.result?.isError, true, 'Executing ungranted tool must return isError: true');
   });
+
+  it('TSK-522 (d8): a browser that opens /authorize with a bad request gets the styled page with a way back; an API caller keeps JSON', async () => {
+    const browser = { accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'sec-fetch-mode': 'navigate' };
+    const cases = [
+      ['/authorize?redirect_uri=https%3A%2F%2Fa.test%2Fcb', /missing its app id/, 'invalid_request'],
+      ['/authorize?client_id=c', /missing where to send you back/, 'invalid_request'],
+      ['/authorize?client_id=nobody&redirect_uri=https%3A%2F%2Fa.test%2Fcb', /doesn&#39;t recognise this app/, 'invalid_client'],
+    ] as const;
+    for (const [path, sentence, code] of cases) {
+      const page = await get(path, browser);
+      assert.equal(page.status, 400, path);
+      assert.match(page.headers.get('content-type') ?? '', /^text\/html/, path);
+      const html = await page.text();
+      assert.match(html, sentence, path);
+      assert.match(html, /class="btn" href="[^"]+">Go to the console</, `${path} has a way back`);
+      assert.doesNotMatch(html, /"error"\s*:|client_id is required|redirect_uri/, `${path} shows no JSON or parameter names`);
+      const api = await get(path);
+      assert.equal(api.status, 400);
+      assert.equal(((await api.json()) as { error: string }).error, code, `${path} keeps JSON for an API caller`);
+    }
+  });
+
+  it('TSK-522 (d8): Access Denied names the person and offers Try again and a different account', async () => {
+    const redirectUri = 'https://denied.test/cb';
+    const reg = await postJson('/api/v1/auth/register', { client_name: 'Denied App', redirect_uris: [redirectUri] });
+    const clientId = ((await reg.json()) as { client_id: string }).client_id;
+    const cookie = createUserSession('nobody@example.com');
+    const res = await get(`/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=c&code_challenge_method=S256`, { cookie, accept: 'text/html' });
+    assert.equal(res.status, 403);
+    const html = await res.text();
+    assert.match(html, /<h1>Access Denied<\/h1>/);
+    assert.match(html, /signed in as nobody@example\.com/);
+    assert.match(html, />Try again</);
+    assert.match(html, /href="\/login">Use a different account</);
+  });
+
 });

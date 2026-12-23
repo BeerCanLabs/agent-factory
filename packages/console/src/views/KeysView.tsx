@@ -3,6 +3,8 @@ import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi, type AccountSession, type KeyView, type OAuthClientAdminView, type OAuthConsentView, type RefreshFamily } from '../api/client.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { connectedAppCopy, connectedAppsIntro, factoryIssuerInfo, keysAccessTokenCopy, oauthClientToggleCopy, oauthClientsAdminIntro, sessionLifetimeCopy, type FactoryIssuerInfo } from './keys-model.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
@@ -16,7 +18,7 @@ export const KeysView: React.FC = () => {
   const [oauthClients, setOauthClients] = useState<OAuthClientAdminView[]>([]);
   const [secret, setSecret] = useState('');
   const [family, setFamily] = useState('cli');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [revokingClientId, setRevokingClientId] = useState<string | null>(null);
   const [updatingOAuthClientId, setUpdatingOAuthClientId] = useState<string | null>(null);
   const [issuer, setIssuer] = useState<FactoryIssuerInfo>(() =>
@@ -49,44 +51,44 @@ export const KeysView: React.FC = () => {
       setOauthClients(clientsRes.clients || []);
       setIssuer(factoryIssuerInfo(origin, discovery));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('load your keys', e));
     }
   };
 
   useEffect(() => void load(), [isAdmin]);
 
   const run = async (f: () => Promise<{ secret?: string } | unknown>) => {
-    setError('');
+    setError(null);
     try {
       const out = (await f()) as { secret?: string };
       setSecret(out?.secret ?? '');
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('make the change', e));
     }
   };
 
   const handleRevokeConsent = async (clientId: string) => {
-    setError('');
+    setError(null);
     setRevokingClientId(clientId);
     try {
       await factoryApi.revokeOAuthConsent(clientId);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('disconnect the app', e));
     } finally {
       setRevokingClientId(null);
     }
   };
 
   const handleToggleOAuthClient = async (clientId: string, patch: { firstParty?: boolean; blocked?: boolean }) => {
-    setError('');
+    setError(null);
     setUpdatingOAuthClientId(clientId);
     try {
       await factoryApi.updateOAuthClient(clientId, patch);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('update the app', e));
     } finally {
       setUpdatingOAuthClientId(null);
     }
@@ -204,11 +206,7 @@ export const KeysView: React.FC = () => {
           <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">{keysAccessTokenCopy().keys}</p>
         </div>
 
-        {error && (
-          <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-lg text-rose-700 dark:text-rose-400">
-            {error}
-          </div>
-        )}
+        {error ? <ErrorBanner error={error} /> : null}
 
         {secret && (
           <div className="border border-amber-400 bg-amber-50 dark:bg-amber-950/50 rounded-xl p-4 space-y-2">

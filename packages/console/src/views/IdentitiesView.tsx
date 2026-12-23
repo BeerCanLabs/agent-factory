@@ -15,6 +15,8 @@ import type { FactoryRole, IdentityLink, IdentityProvider } from '../api/types.j
 import { IDENTITY_PROVIDERS } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { Dialog } from '../components/Dialog.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 
 import { canonicalRoles as canonicalAgentRoles, sameRoles, summarizeRoles, type AgentRoleMap } from './identities/access-model.js';
 
@@ -161,7 +163,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
   const [links, setLinks] = useState<IdentityLink[]>(initialLinks ?? []);
   const [loading, setLoading] = useState(initialLinks === undefined);
   const [refreshing, setRefreshing] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProvider, setSelectedProvider] = useState<IdentityProvider | 'all'>('all');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -171,7 +173,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
   // Unlink Modal State
   const [unlinkTarget, setUnlinkTarget] = useState<IdentityLink | null>(null);
   const [unlinking, setUnlinking] = useState(false);
-  const [unlinkError, setUnlinkError] = useState<string | null>(null);
+  const [unlinkError, setUnlinkError] = useState<unknown>(null);
 
   const loadData = useCallback(async () => {
     try {
@@ -181,7 +183,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
       setLinks(data);
     } catch (err: any) {
       console.error('Failed to load identity links:', err);
-      setLoadError(err.message || 'Failed to load identity links.');
+      setLoadError(err);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -215,7 +217,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
       setUnlinkTarget(null);
       await loadData();
     } catch (err: any) {
-      setUnlinkError(err.message || 'Failed to unlink identity.');
+      setUnlinkError(failed('unlink the identity', err));
     } finally {
       setUnlinking(false);
     }
@@ -383,7 +385,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
             <AlertCircle className="w-8 h-8 mx-auto text-rose-500" />
             <div>
               <p className="font-semibold text-rose-300">Failed to load identity mappings</p>
-              <p className="text-slate-400 text-[11px] mt-0.5 font-mono">{loadError}</p>
+              <ErrorBanner error={loadError} className="mt-2 text-left" />
             </div>
             <button
               onClick={() => void loadData()}
@@ -402,7 +404,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
               </p>
               <p className="text-slate-500 text-[11px] mt-0.5">
                 {links.length === 0
-                  ? 'Map a Discord, Slack, Teams, WebUI, or CLI ID to your own identity to enable interaction.'
+                  ? 'Each person links their own Discord, Slack, Teams or other chat account on their Profile page. Links show up here.'
                   : 'Try adjusting your search query or provider filter.'}
               </p>
             </div>
@@ -584,12 +586,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
           }
         >
           <div className="space-y-3">
-            {unlinkError && (
-              <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-rose-400 text-xs flex items-center space-x-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{unlinkError}</span>
-              </div>
-            )}
+            {unlinkError ? <ErrorBanner error={unlinkError} /> : null}
             <p>
               Are you sure you want to unlink{' '}
               <strong className="text-white font-mono">
@@ -626,7 +623,7 @@ export class IdentitiesErrorBoundary extends React.Component<{ children: React.R
         <div className="p-12 text-center text-xs text-rose-400 space-y-3">
           <AlertCircle className="w-8 h-8 mx-auto text-rose-500" />
           <p className="font-semibold text-rose-300">Identities & Access could not render</p>
-          <p className="text-slate-400 text-[11px] font-mono">{this.state.error.message}</p>
+          <ErrorBanner error={this.state.error} className="text-left" />
           <button
             type="button"
             onClick={() => this.setState({ error: null })}

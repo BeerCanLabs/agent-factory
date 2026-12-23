@@ -3,6 +3,8 @@ import { KeyRound, Link2, RefreshCw, ShieldCheck, AlertTriangle, CheckCircle2, S
 import type { AgentCredentials, AgentRecord, CredentialItem, CredentialStatus } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi, PLATFORM_CREDENTIALS, type AppSetupAction, type AppSetupProvider } from '../api/client.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 
 // DESIGN_AUTHORITY.md §6.11 K5: a client of the Keymaster API only. It adds no logic of its own, and a credential
 // value typed here is sent once, write-only, and never shown again.
@@ -62,7 +64,7 @@ const StaticSecretInput: React.FC<{ agentId: string; item: CredentialItem; canWr
   // Held only until it is sent; cleared on success or failure, and never rendered back.
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   const save = async () => {
     if (!draft.trim()) return;
@@ -73,7 +75,7 @@ const StaticSecretInput: React.FC<{ agentId: string; item: CredentialItem; canWr
       const res = await factoryApi.submitCredential(item.action.path, draft);
       onSaved(`${item.name} ${res.action === 'CREDENTIAL_ROTATED' ? 'rotated' : 'saved'}.`);
     } catch (err: any) {
-      setError(`Not saved: ${err.message}`);
+      setError(failed(`save ${item.name}`, err));
     } finally {
       setDraft('');
       setSaving(false);
@@ -105,7 +107,7 @@ const StaticSecretInput: React.FC<{ agentId: string; item: CredentialItem; canWr
         </button>
       </div>
       <p className="text-[10px] text-slate-500 dark:text-slate-400">Stored in the secret manager. The factory never shows a saved value again.</p>
-      {error && <p className="text-[11px] text-rose-600 dark:text-rose-400">{error}</p>}
+      {error ? <ErrorBanner error={error} /> : null}
     </div>
   );
 };
@@ -190,7 +192,7 @@ const CredentialCard: React.FC<{ agentId: string; item: CredentialItem; canWrite
 };
 
 /** E5.3: one panel for every app setup provider. It knows the three step kinds and nothing about any provider. */
-const StepAction: React.FC<{ action: AppSetupAction; onDone: () => void; onError: (m: string) => void }> = ({ action, onDone, onError }) => {
+const StepAction: React.FC<{ action: AppSetupAction; onDone: () => void; onError: (err: unknown) => void }> = ({ action, onDone, onError }) => {
   // A secret is held only until it is sent, and never rendered back.
   const [draft, setDraft] = useState('');
   const run = async () => {
@@ -214,7 +216,7 @@ const StepAction: React.FC<{ action: AppSetupAction; onDone: () => void; onError
       }
       onDone();
     } catch (err: any) {
-      onError(err.message);
+      onError(failed('finish this step', err));
     } finally {
       setDraft('');
     }
@@ -234,12 +236,12 @@ const StepAction: React.FC<{ action: AppSetupAction; onDone: () => void; onError
 
 const AppSetupPanel: React.FC<{ agentId: string }> = ({ agentId }) => {
   const [providers, setProviders] = useState<AppSetupProvider[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const load = () => factoryApi.getAppSetup(agentId).then((r) => setProviders(r.providers)).catch((e: any) => setError(e.message));
+  const [error, setError] = useState<unknown>(null);
+  const load = () => factoryApi.getAppSetup(agentId).then((r) => setProviders(r.providers)).catch((e: unknown) => setError(failed('load the app setup steps', e)));
   useEffect(() => { setProviders([]); setError(null); load(); }, [agentId]);
   return (
     <>
-      {error && <p className="text-xs text-rose-600">{error}</p>}
+      {error ? <ErrorBanner error={error} /> : null}
       {providers.map((p) => (
         <section key={p.id} className="text-xs space-y-2 border border-slate-200 dark:border-slate-800 rounded-xl p-3">
           <h2 className="font-bold uppercase tracking-wider text-slate-500">{p.title}{p.configured ? ' · set up' : ''}</h2>
@@ -259,7 +261,7 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ agents, agentI
   const permissions = usePermissions();
   const [data, setData] = useState<AgentCredentials | null>(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const agent = agents.find((a) => a.id === agentId);
   const isPlatform = agentId === PLATFORM_CREDENTIALS;
@@ -271,7 +273,7 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ agents, agentI
       setData(await (isPlatform ? factoryApi.getPlatformCredentials() : factoryApi.getCredentials(agentId)));
     } catch (err: any) {
       setData(null);
-      setError(err.message);
+      setError(failed('load credentials', err));
     } finally {
       setLoading(false);
     }
@@ -342,7 +344,7 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ agents, agentI
       )}
       {!isPlatform && permissions.canManageCredentials && <AppSetupPanel agentId={agentId} />}
       {notice && <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg px-3 py-2">{notice}</div>}
-      {error && <div className="text-xs text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg px-3 py-2">Could not load credentials: {error}</div>}
+      {error ? <ErrorBanner error={error} /> : null}
       {data && data.credentials.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">{isPlatform ? 'The gatekeeper-egress holds no platform keys.' : 'This agent declares no credentials.'}</p>}
 
       {outstanding.length > 0 && (
