@@ -193,6 +193,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/setup-flow.ts',
       'packages/control-plane/src/idp-admin.ts',
       'packages/control-plane/src/sign-in-causes.ts',
+      'packages/control-plane/src/sign-in-failure.ts',
       'packages/control-plane/src/sign-in-style.ts',
       'packages/control-plane/src/service-key-seed.ts',
       'packages/control-plane/src/submissions.ts',
