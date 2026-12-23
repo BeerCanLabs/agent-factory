@@ -8,7 +8,9 @@ if ! type -P terraform >/dev/null; then
   echo "conformance: terraform is not installed or not on PATH; it is required to validate and test the landing zone (install Terraform >= 1.10)" >&2
   exit 1
 fi
-npx tsx --test packages/conformance/src/private-network.test.ts packages/conformance/src/egress.test.ts packages/conformance/src/console-words.test.ts
+npx tsx --test packages/conformance/src/private-network.test.ts packages/conformance/src/egress.test.ts packages/conformance/src/console-words.test.ts packages/conformance/src/plain-language.test.ts
+# Plain-language guard (GAP-435): every console screen is rendered and checked against the banned-terms list.
+(cd packages/console && npx tsx --test src/copy/plain-language.test.tsx)
 terraform -chdir=landing-zones/aws init -backend=false -input=false >/dev/null
 terraform -chdir=landing-zones/aws validate
 terraform -chdir=landing-zones/aws test
