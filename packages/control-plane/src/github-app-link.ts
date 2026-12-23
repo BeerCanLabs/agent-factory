@@ -16,7 +16,7 @@ import { writableProvider } from '@beercanlabs/factory-secrets-bind';
 import { requirePrivilege, json, type FactoryState } from './app.js';
 import { invalidateCredentials } from './credentials.js';
 import { invalidateSecret, readSecret } from './app-setup-providers.js';
-import { GITHUB_CALL_TIMEOUT_MS, appJwt, invalidateGithubApp } from './github-app-install.js';
+import { GITHUB_CALL_TIMEOUT_MS, appJwt, describeCause, githubCause, invalidateGithubApp, thrownCause } from './github-app-install.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { OWNER, legacyOrgs, readAppRecord, writeAppRecord, type OwnerType } from './github-app-owners.js';
 
@@ -124,20 +124,35 @@ export async function handleGitHubAppLink(state: FactoryState, req: http.Incomin
   if ((owner || orgs) && !state.registryDir) return json(res, 503, { error: 'no_registry_dir' }), true;
 
   // Ask GitHub which app this key signs for, before anything is stored.
+  // GAP-434: a failure says why (GitHub's status and short redacted message, or a thrown error's class and code), in
+  // one log line and in the answer. Never the key, the JWT or the authorization header.
   let app: { id?: unknown; slug?: unknown; owner?: unknown };
+  let jwt: string | undefined;
   try {
+    jwt = appJwt(appId, pem);
     const r = await fetch(`${apiBase(state)}/app`, {
-      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${appJwt(appId, pem)}` },
+      headers: { accept: 'application/vnd.github+json', authorization: `Bearer ${jwt}` },
       signal: AbortSignal.timeout(GITHUB_CALL_TIMEOUT_MS),
     });
     if (r.status === 401) {
       state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_APP_LINK_REFUSED', actor: principal.actor, reason: 'app_key_mismatch' });
       return json(res, 400, { error: 'app_key_mismatch', message: `GitHub did not accept this key for app ${appId}. Check that the app id and the private key belong to the same app. Nothing was stored.` }), true;
     }
-    if (!r.ok) throw new Error(String(r.status));
+    if (!r.ok) {
+      const cause = await githubCause(state, r, [pem, jwt]);
+      console.warn(`[keymaster] github-app link: GitHub GET /app ${describeCause(cause)}`);
+      return json(res, 502, {
+        error: 'github_unavailable',
+        message: `GitHub did not confirm the app (it answered ${cause.githubStatus}). Nothing was stored.`,
+        ...cause,
+        ...(cause.githubStatus === 403 ? { hint: 'GitHub refused this app\'s own request (403). If the organization uses an IP allow list, add the factory\'s outbound address, or allow installed GitHub Apps.' } : {}),
+      }), true;
+    }
     app = (await r.json()) as typeof app;
-  } catch {
-    return json(res, 502, { error: 'github_unavailable', message: 'GitHub did not confirm the app. Nothing was stored. Try again.' }), true;
+  } catch (err) {
+    const cause = thrownCause(err);
+    console.warn(`[keymaster] github-app link: GitHub GET /app failed (${cause})`);
+    return json(res, 502, { error: 'github_unavailable', message: 'GitHub did not confirm the app. Nothing was stored. Try again.', githubError: cause }), true;
   }
   if (typeof app.id !== 'number' || typeof app.slug !== 'string' || !APP_SLUG.test(app.slug)) {
     return json(res, 502, { error: 'github_unavailable', message: 'GitHub returned an incomplete app. Nothing was stored.' }), true;

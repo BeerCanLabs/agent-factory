@@ -13,12 +13,15 @@ import { bearerAuth } from '@beercanlabs/factory-auth';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { githubAppSecretNames } from './github-app-names.js';
 import { readAppRecord } from './github-app-owners.js';
+import { redactGithubText, thrownCause } from './github-app-install.js';
 import { CONTROL_PLANE_ROUTES, getMcpSchemaCatalog, getOpenApiDocument } from './route-registry.js';
 
 const ADMIN = 'admin-token';
 const VIEWER = 'viewer-token';
 const APP_ID = 4242;
 const OTHER_ID = 5555; // GitHub answers for this iss with a different app id
+const FORBIDDEN_ID = 7777; // GAP-434: GitHub answers 403 for this iss, as an org IP allow list does
+const FORBIDDEN_MESSAGE = 'Although you appear to have the correct authorization credentials, the `Acme-Org` organization has an IP allow list enabled.';
 const pair = () => generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const RIGHT = pair(); // the key GitHub holds for the app
 const WRONG = pair(); // a valid RSA key that is not the app's
@@ -34,6 +37,7 @@ describe('GitHub App link (GAP-432)', { concurrency: false }, () => {
   const stored = new Map<string, string>();
   const jwts: Array<{ iat: number; exp: number; iss: string; at: number }> = [];
   let appCalls = 0;
+  const tokensSeen: string[] = [];
   const dir = mkdtempSync(join(tmpdir(), 'gh-app-link-'));
   const agents = ['castle', 'ivy', 'mallory', 'nolan', 'otto', 'pia', 'quinn', 'ruth', 'sid'];
 
@@ -47,6 +51,8 @@ describe('GitHub App link (GAP-432)', { concurrency: false }, () => {
         if (!ok) { res.writeHead(401, { 'content-type': 'application/json' }); return res.end('{"message":"A JSON web token could not be decoded"}'); }
         const claims = JSON.parse(Buffer.from(p!, 'base64url').toString()) as { iat: number; exp: number; iss: string };
         jwts.push({ ...claims, at: Math.floor(Date.now() / 1000) });
+        tokensSeen.push(token);
+        if (claims.iss === String(FORBIDDEN_ID)) { res.writeHead(403, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ message: FORBIDDEN_MESSAGE, documentation_url: 'https://docs.github.example/rest' })); }
         const id = claims.iss === String(OTHER_ID) ? 9999 : APP_ID;
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ id, slug: 'legacy-archie', owner: { login: 'Acme-Org', type: 'Organization' }, permissions: { contents: 'write' } }));
@@ -219,6 +225,52 @@ describe('GitHub App link (GAP-432)', { concurrency: false }, () => {
       Object.assign(console, orig);
     }
     assert.ok(!lines.join('\n').includes(keyFragment));
+  });
+
+  it('a GitHub 403 is a 502 that carries GitHub\'s status, message and a hint, and the log line has neither the key nor the JWT (GAP-434)', async () => {
+    const lines: string[] = [];
+    const orig = { log: console.log, error: console.error, warn: console.warn };
+    for (const k of ['log', 'error', 'warn'] as const) console[k] = (...a: unknown[]) => { lines.push(a.map(String).join(' ')); };
+    const seen = tokensSeen.length;
+    let r: Awaited<ReturnType<typeof link>>;
+    try {
+      r = await link('pia', { appId: FORBIDDEN_ID, privateKey: RIGHT.privateKey });
+    } finally {
+      Object.assign(console, orig);
+    }
+    assert.equal(r.status, 502, r.text);
+    assert.equal(r.body.error, 'github_unavailable');
+    assert.equal(r.body.githubStatus, 403);
+    assert.equal(r.body.githubMessage, FORBIDDEN_MESSAGE);
+    assert.match(r.body.message, /answered 403/);
+    assert.match(r.body.hint, /IP allow list/);
+    assert.equal(storedFor('pia').key, undefined, 'nothing is stored');
+    const jwt = tokensSeen.slice(seen).at(-1);
+    assert.ok(jwt, 'GitHub was asked with an app JWT');
+    const line = lines.find((l) => l.startsWith('[keymaster] github-app link: GitHub GET /app answered 403'));
+    assert.ok(line, `one log line with the cause: ${lines.join(' | ')}`);
+    assert.ok(line.includes(FORBIDDEN_MESSAGE), 'GitHub\'s short message is logged');
+    const all = lines.join('\n') + r.text;
+    assert.ok(!all.includes(keyFragment), 'the key is in neither the log nor the answer');
+    assert.ok(!all.includes(jwt), 'the JWT is in neither the log nor the answer');
+    assert.ok(!all.includes(jwt.split('.')[2]!), 'nor its signature');
+    assert.ok(!/Bearer/.test(all), 'nor the authorization header');
+  });
+
+  it('GitHub text is redacted and a thrown error is described by its class and code only (GAP-434)', () => {
+    const jwt = `eyJhbGciOiJSUzI1NiJ9.${Buffer.from('{"iss":"1"}').toString('base64url')}.c2lnbmF0dXJl`;
+    const pemHead = `-----BEGIN RSA ${'PRIVATE'} KEY-----`; // built at runtime, so no PEM header is in the source
+    const fake = { secretValues: new Set(['stored-secret-value']) } as unknown as FactoryState;
+    const out = redactGithubText(fake, `bad ${jwt} and stored-secret-value and ${pemHead}\nAAAA\nline\u0007end`, ['extra-key-text']);
+    assert.ok(!out.includes(jwt) && !out.includes('c2lnbmF0dXJl'), out);
+    assert.ok(!out.includes('stored-secret-value'), out);
+    assert.ok(!out.includes('BEGIN') && !out.includes('AAAA'), out);
+    assert.ok(!/[\u0000-\u001f]/.test(out), 'one line');
+    assert.equal(redactGithubText(fake, 'quote extra-key-text', ['extra-key-text']), 'quote ***');
+    const err = Object.assign(new TypeError(`fetch failed for ${keyFragment}`), { cause: Object.assign(new Error('connect refused'), { code: 'ECONNREFUSED' }) });
+    assert.equal(thrownCause(err), 'TypeError ECONNREFUSED');
+    const timeout = new DOMException(`aborted ${jwt}`, 'TimeoutError');
+    assert.equal(thrownCause(timeout), 'TimeoutError');
   });
 
   it('is registered with a body schema that declares every field the handler reads, in OpenAPI and not as an MCP tool', () => {
