@@ -1,0 +1,213 @@
+/**
+ * §6.20 AS1 to AS3 (GAP-423, TSK-514): add-on services. An admin installs a product's web service through the factory
+ * API; the Property Manager's add-on host runs it, and the console reaches it at `/<name>`. A record is kept per
+ * add-on under the registry directory, so the factory brings every add-on back after a restart.
+ */
+import type http from 'node:http';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { addonNameIssue, validateAddon, type AddonRecord } from '@beercanlabs/factory-contract';
+import type { AddonHost } from '@beercanlabs/factory-property-manager';
+import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
+
+export type { AddonRecord };
+
+const PROBE_TIMEOUT_MS = 3000;
+
+function dirOf(state: FactoryState): string | undefined {
+  return state.addonsDir;
+}
+
+/** The add-on records, read back from the registry directory on first use. */
+export function addonsOf(state: FactoryState): Map<string, AddonRecord> {
+  if (state.addons) return state.addons;
+  const map = new Map<string, AddonRecord>();
+  const dir = dirOf(state);
+  if (dir && existsSync(dir)) {
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+      try {
+        const r = JSON.parse(readFileSync(join(dir, f), 'utf8')) as AddonRecord;
+        const v = validateAddon(r.name, { image: r.image, port: r.port, healthPath: r.healthPath, settings: r.settings, egress: r.egress });
+        if (v.ok) map.set(r.name, r);
+        else console.warn(`[control-plane] skipped invalid add-on record ${f}`);
+      } catch (err) {
+        console.warn(`[control-plane] failed to read add-on record ${f}`, err);
+      }
+    }
+  }
+  state.addons = map;
+  return map;
+}
+
+function save(state: FactoryState, record: AddonRecord): void {
+  const dir = dirOf(state);
+  if (!dir) return;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${record.name}.json`), JSON.stringify(record, null, 2), 'utf8');
+}
+
+function forget(state: FactoryState, name: string): void {
+  const dir = dirOf(state);
+  if (dir) rmSync(join(dir, `${name}.json`), { force: true });
+}
+
+/** The variables the factory sets for an add-on, on top of its settings (docs/design/addon-services.md). */
+export function addonEnv(state: FactoryState, record: Pick<AddonRecord, 'name' | 'settings'>): Record<string, string> {
+  return {
+    ...record.settings,
+    ADDON_NAME: record.name,
+    ADDON_BASE_PATH: `/${record.name}`,
+    ...(state.publicUrl ? { FACTORY_URL: state.publicUrl } : {}),
+    ...(state.consoleBaseUrl ? { FACTORY_PUBLIC_URL: state.consoleBaseUrl } : {}),
+  };
+}
+
+/** Running when the host says so and the service answers HTTP at its health path (any status below 500). */
+async function probe(state: FactoryState, host: AddonHost, record: AddonRecord): Promise<Pick<AddonRecord, 'state' | 'health'>> {
+  const st = await host.status(record.name).catch((err: unknown) => ({ running: false, detail: err instanceof Error ? err.message : 'status failed' }));
+  if (!st.running || !('address' in st) || !st.address) return { state: 'failed', health: st.detail ?? 'not running' };
+  const fetchImpl = state.addonFetch ?? fetch;
+  try {
+    const res = await fetchImpl(`${st.address}${record.path}${record.healthPath ?? '/healthz'}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    return res.status < 500 ? { state: 'running', health: 'ok' } : { state: 'failed', health: `HTTP ${res.status}` };
+  } catch {
+    return { state: 'starting', health: 'not answering yet' };
+  }
+}
+
+async function refresh(state: FactoryState, host: AddonHost, record: AddonRecord): Promise<AddonRecord> {
+  const next = { ...record, ...(await probe(state, host, record)) };
+  if (next.state !== record.state || next.health !== record.health) {
+    addonsOf(state).set(next.name, next);
+    try {
+      save(state, next);
+    } catch {
+      /* a status refresh that cannot be written is still answered */
+    }
+  }
+  return next;
+}
+
+/** On start: brings every recorded add-on back on its recorded image. Failures are logged, not thrown. */
+export async function reconcileAddons(state: FactoryState): Promise<void> {
+  const host = state.addonHost;
+  if (!host) return;
+  for (const record of addonsOf(state).values()) {
+    try {
+      await host.ensure({ name: record.name, image: record.image, port: record.port, env: addonEnv(state, record) });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.warn(`[control-plane] add-on ${record.name} could not be started:`, detail);
+      // Not routed while it is down (addonRoutes leaves out failed add-ons); the next status read probes it again.
+      const failed = { ...record, state: 'failed' as const, health: `not started: ${detail}`.slice(0, 200) };
+      addonsOf(state).set(record.name, failed);
+      try {
+        save(state, failed);
+      } catch {
+        /* kept in memory */
+      }
+    }
+  }
+}
+
+/** The public routing table the console reads: only names, paths and ports of running add-ons. */
+export function addonRoutes(state: FactoryState): Array<{ name: string; path: string; port: number }> {
+  return [...addonsOf(state).values()].filter((r) => r.state !== 'failed').map((r) => ({ name: r.name, path: r.path, port: r.port }));
+}
+
+/** Handles /api/v1/addons[/:name]; returns false when the path is not one of these. */
+export async function handleAddons(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
+  if (!path.startsWith('/api/v1/addons')) return false;
+  if (path === '/api/v1/addons/routes' && req.method === 'GET') {
+    res.setHeader('cache-control', 'no-store');
+    json(res, 200, { routes: addonRoutes(state) });
+    return true;
+  }
+  const host = state.addonHost;
+  if (path === '/api/v1/addons' && req.method === 'GET') {
+    if (!(await requirePrivilege(req, res, state, 'addons.read'))) return true;
+    const list = [...addonsOf(state).values()];
+    json(res, 200, { items: host ? await Promise.all(list.map((r) => refresh(state, host, r))) : list });
+    return true;
+  }
+  const m = path.match(/^\/api\/v1\/addons\/([^/]+)$/);
+  if (!m) return false;
+  let name: string;
+  try {
+    name = decodeURIComponent(m[1]);
+  } catch {
+    json(res, 400, { error: 'invalid_name' });
+    return true;
+  }
+  if (req.method === 'GET') {
+    if (!(await requirePrivilege(req, res, state, 'addons.read'))) return true;
+    const record = addonsOf(state).get(name);
+    if (!record) return json(res, 404, { error: 'not_found' }), true;
+    json(res, 200, host ? await refresh(state, host, record) : record);
+    return true;
+  }
+  if (req.method === 'PUT') {
+    const principal = await requirePrivilege(req, res, state, 'addons.manage');
+    if (!principal) return true;
+    if (!host) return json(res, 501, { error: 'addons_not_supported', message: 'this factory has no add-on host' }), true;
+    const v = validateAddon(name, await readJson(req));
+    if (!v.ok) return json(res, 400, { error: 'invalid_addon', errors: v.errors }), true;
+    const current = addonsOf(state).get(name);
+    const now = new Date().toISOString();
+    const base: AddonRecord = {
+      ...v.value,
+      name,
+      path: `/${name}`,
+      state: 'starting',
+      revision: (current?.revision ?? 0) + 1,
+      installedBy: current?.installedBy ?? principal.actor,
+      installedAt: current?.installedAt ?? now,
+      updatedAt: now,
+    };
+    try {
+      await host.ensure({ name, image: base.image, port: base.port, env: addonEnv(state, base) });
+    } catch (err) {
+      json(res, 502, { error: 'addon_not_started', message: err instanceof Error ? err.message : 'the add-on host refused' });
+      return true;
+    }
+    const record = { ...base, ...(await probe(state, host, base)) };
+    try {
+      save(state, record);
+    } catch (err) {
+      console.warn(`[control-plane] failed to persist add-on ${name}:`, err);
+      json(res, 500, { error: 'addon_not_stored' });
+      return true;
+    }
+    addonsOf(state).set(name, record);
+    state.ledger.append({
+      timestamp: now,
+      agentId: `addon:${name}`,
+      type: 'action',
+      action: current ? 'ADDON_UPGRADED' : 'ADDON_INSTALLED',
+      actor: principal.actor,
+      detail: `image ${record.image}`,
+    });
+    json(res, current ? 200 : 201, record);
+    return true;
+  }
+  if (req.method === 'DELETE') {
+    const principal = await requirePrivilege(req, res, state, 'addons.manage');
+    if (!principal) return true;
+    if (addonNameIssue(name)) return json(res, 400, { error: 'invalid_name' }), true;
+    const record = addonsOf(state).get(name);
+    if (!record) return json(res, 404, { error: 'not_found' }), true;
+    const purge = new URL(req.url ?? '/', 'http://x').searchParams.get('purge') === 'true';
+    try {
+      if (host) await (purge ? host.purge(name) : host.remove(name));
+    } catch (err) {
+      json(res, 502, { error: 'addon_not_removed', message: err instanceof Error ? err.message : 'the add-on host refused' });
+      return true;
+    }
+    forget(state, name);
+    addonsOf(state).delete(name);
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId: `addon:${name}`, type: 'action', action: 'ADDON_REMOVED', actor: principal.actor, detail: purge ? 'data deleted' : 'data kept' });
+    json(res, 200, { name, removed: true, dataDeleted: purge });
+    return true;
+  }
+  return false;
+}

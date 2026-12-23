@@ -121,6 +121,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/smoke.ts',
       'packages/control-plane/src/console-dm.ts',
       'packages/control-plane/src/conversation-handoff.ts',
+      'packages/control-plane/src/addons.ts',
     ],
   },
   auditor: {

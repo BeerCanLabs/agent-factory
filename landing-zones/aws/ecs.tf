@@ -172,7 +172,7 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "MEMORY_STORE_DIR", value = "/tmp/mind" },
         { name = "MEMORY_EPHEMERAL_DIR", value = "/tmp/ephemeral" },
         { name = "FACTORY_IDLE_MS", value = "3600000" },
-        ], local.control_plane_outbound_proxy_env, var.shared_runtime_image == "" ? [] : [
+        ], local.addon_control_plane_env, local.control_plane_outbound_proxy_env, var.shared_runtime_image == "" ? [] : [
         # RT1, CF6: the pinned shared runtime new agents run on. Unset, POST /api/v1/agents answers 503.
         { name = "FACTORY_RUNTIME_IMAGE", value = var.shared_runtime_image },
         { name = "FACTORY_RUNTIME_COMMIT", value = var.shared_runtime_commit },
@@ -526,7 +526,7 @@ resource "aws_ecs_task_definition" "console" {
         { name = "FACTORY_CONSOLE_OVERWORLD", value = var.enable_overworld ? "on" : "off" },
         # The neck the console's Overworld head calls: this deployment's own api host. The console has no built-in default.
         { name = "FACTORY_API_ORIGIN", value = "https://${var.api_hostname}" },
-      ], local.garrison_on ? [{ name = "GARRISON_UPSTREAM", value = "http://garrison.factory.internal:3000" }] : [])
+      ], local.garrison_on ? [{ name = "GARRISON_UPSTREAM", value = "http://garrison.factory.internal:3000" }] : [], local.addon_console_env)
       # §6.12 A2: no secrets. The console forwards each caller's own Access assertion; it holds no factory token.
       logConfiguration = {
         logDriver = "awslogs"

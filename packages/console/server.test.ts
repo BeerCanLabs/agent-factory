@@ -21,6 +21,10 @@ const {
   rewriteGarrisonLocation,
   staticCacheControl,
   stripGarrisonPrefix,
+  addonNameOf,
+  resolveAddonTarget,
+  stripFactoryCredentials,
+  addonSetCookies,
 } = await import('./server.js');
 
 async function listen(server: http.Server): Promise<number> {
@@ -800,5 +804,135 @@ describe('Google consent start on the console host carries the signed-in session
       consoleServer.close();
       cp.close();
     }
+  });
+});
+
+describe('§6.20 AS3 add-on front door', () => {
+  const addonSeen: { url?: string; headers: http.IncomingHttpHeaders }[] = [];
+  let routesCalls = 0;
+  let routes: unknown = { routes: [{ name: 'fleet', path: '/fleet', port: 0 }] };
+  let cp: http.Server;
+  let addon: http.Server;
+  let consoleServer: http.Server;
+  let port = 0;
+
+  before(async () => {
+    addon = http.createServer((req, res) => {
+      addonSeen.push({ url: req.url, headers: req.headers });
+      res.writeHead(200, {
+        'Content-Type': 'text/plain',
+        'Set-Cookie': ['fleet_session=abc; Path=/fleet; HttpOnly', 'factory_bff=stolen; Path=/', 'wide=1; Path=/'],
+      });
+      res.end(`addon ${req.url}`);
+    });
+    const addonPort = await listen(addon);
+    routes = { routes: [{ name: 'fleet', path: '/fleet', port: addonPort }, { name: 'bad', path: '/elsewhere', port: addonPort }] };
+    cp = http.createServer((req, res) => {
+      if (req.url === '/api/v1/addons/routes') {
+        routesCalls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify(routes));
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not_found' }));
+    });
+    const cpPort = await listen(cp);
+    const clientDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-addon-'));
+    fs.writeFileSync(path.join(clientDir, 'index.html'), '<html>console</html>');
+    consoleServer = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${cpPort}`, clientDir, addonUpstream: 'http://127.0.0.1:{port}' });
+    port = await listen(consoleServer);
+  });
+
+  after(() => {
+    consoleServer.close();
+    cp.close();
+    addon.close();
+  });
+
+  it('proxies /fleet and /fleet/* to the add-on with the path unchanged', async () => {
+    const root = await fetch(`http://127.0.0.1:${port}/fleet`);
+    assert.equal(root.status, 200);
+    assert.equal(await root.text(), 'addon /fleet');
+    const deep = await fetch(`http://127.0.0.1:${port}/fleet/auth/callback?code=x&state=y`);
+    assert.equal(await deep.text(), 'addon /fleet/auth/callback?code=x&state=y');
+    assert.deepEqual(deep.headers.getSetCookie(), ['fleet_session=abc; Path=/fleet; HttpOnly'], 'only its own cookie, on its own path');
+  });
+
+  it('never forwards a factory credential to the add-on, and keeps the add-on cookie', async () => {
+    addonSeen.length = 0;
+    await fetch(`http://127.0.0.1:${port}/fleet/settings`, {
+      headers: {
+        authorization: 'Bearer fk_secret',
+        'cf-access-jwt-assertion': 'jwt',
+        cookie: 'factory_session=g; factory_bff=b; factory_bff_pkce=p; factory_lens_return=/ui; CF_Authorization=c; fleet_session=abc',
+      },
+    });
+    const h = addonSeen[0]!.headers;
+    assert.equal(h.authorization, undefined);
+    assert.equal(h['cf-access-jwt-assertion'], undefined);
+    assert.equal(h.cookie, 'fleet_session=abc');
+  });
+
+  it('serves the console for a path no add-on owns, and refuses a route that is not its own path', async () => {
+    const other = await fetch(`http://127.0.0.1:${port}/nothing-here`);
+    assert.notEqual(await other.text(), 'addon /nothing-here');
+    addonSeen.length = 0;
+    await fetch(`http://127.0.0.1:${port}/bad`);
+    assert.equal(addonSeen.length, 0);
+  });
+
+  it('caches the route list', async () => {
+    const before = routesCalls;
+    await fetch(`http://127.0.0.1:${port}/fleet`);
+    await fetch(`http://127.0.0.1:${port}/fleet/x`);
+    assert.equal(routesCalls, before);
+  });
+
+  it('an add-on cannot set a factory cookie, a cookie for another path or a domain cookie', () => {
+    assert.deepEqual(
+      addonSetCookies('fleet', [
+        'factory_bff=x; Path=/fleet',
+        'CF_Authorization=x; Path=/fleet',
+        'a=1; Path=/',
+        'b=1; Path=/fleetx',
+        'c=1; Path=/fleet; Domain=example.com',
+        'd=1; Path=/fleet/auth; HttpOnly',
+        'e=1; HttpOnly',
+      ]),
+      ['d=1; Path=/fleet/auth; HttpOnly', 'e=1; HttpOnly; Path=/fleet'],
+    );
+  });
+
+  it('helpers: name, target and credential stripping', () => {
+    assert.equal(addonNameOf('/fleet'), 'fleet');
+    assert.equal(addonNameOf('/fleet/a/b'), 'fleet');
+    assert.equal(addonNameOf('/ui'), undefined);
+    assert.equal(addonNameOf('/Fleet'), undefined);
+    const route = { name: 'fleet', path: '/fleet', port: 8080 };
+    assert.equal(resolveAddonTarget('http://factory-addon-{name}:{port}', route, '/fleet/x', '?a=1')?.toString(), 'http://factory-addon-fleet:8080/fleet/x?a=1');
+    assert.equal(resolveAddonTarget('http://factory-addon-{name}:{port}', route, '//evil.example/x', ''), undefined);
+    const headers: http.OutgoingHttpHeaders = { authorization: 'Bearer x', cookie: 'factory_session=g' };
+    stripFactoryCredentials(headers);
+    assert.deepEqual(headers, {});
+  });
+});
+
+describe('§6.20 AS3 add-on front door is off without an upstream', () => {
+  it('does not look up add-on routes', async () => {
+    let calls = 0;
+    const cp = http.createServer((req, res) => {
+      if (req.url === '/api/v1/addons/routes') calls += 1;
+      res.writeHead(404);
+      res.end();
+    });
+    const cpPort = await listen(cp);
+    const clientDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-noaddon-'));
+    fs.writeFileSync(path.join(clientDir, 'index.html'), '<html>console</html>');
+    const server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${cpPort}`, clientDir });
+    const p = await listen(server);
+    await fetch(`http://127.0.0.1:${p}/fleet`);
+    server.close();
+    cp.close();
+    assert.equal(calls, 0);
   });
 });
