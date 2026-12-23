@@ -211,6 +211,10 @@ const ROUTES: RouteRow[] = [
   { method: 'PUT', path: '/api/v1/fleet/state', privilege: 'fleet.state.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/subagents', privilege: 'registry.register', role: 'admin', body: {} },
+  { method: 'GET', path: '/api/v1/addons', privilege: 'addons.read', role: 'admin' },
+  { method: 'GET', path: '/api/v1/addons/nope', privilege: 'addons.read', role: 'admin' },
+  { method: 'PUT', path: '/api/v1/addons/nope', privilege: 'addons.manage', role: 'admin', body: {} },
+  { method: 'DELETE', path: '/api/v1/addons/nope', privilege: 'addons.manage', role: 'admin' },
   { method: 'PUT', path: '/api/v1/registry/subagents/x/models', privilege: 'registry.register', role: 'admin', body: {} },
   { method: 'PUT', path: '/api/v1/registry/agents/nope/budget', privilege: 'registry.budget.set', role: 'admin', body: {} },
   { method: 'POST', path: '/api/v1/registry/agents/nope/retire', privilege: 'registry.retire', role: 'admin', body: {} },
@@ -633,7 +637,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
   });
 
   it('public routes and the OAuth callback answer every credential alike, and whoami needs only a verified principal', async () => {
-    for (const path of ['/ui', '/login', '/api/v1/auth/oidc/start', '/api/v1/auth/oidc/callback', '/api/v1/connections/p/callback', '/api/v1/keymaster/github-app/callback']) {
+    for (const path of ['/ui', '/login', '/api/v1/auth/oidc/start', '/api/v1/auth/oidc/callback', '/api/v1/connections/p/callback', '/api/v1/keymaster/github-app/callback', '/api/v1/addons/routes']) {
       for (const cred of CREDENTIALS) {
         const r = await call(port, 'GET', path, cred);
         assert.ok(r.status !== 401 && r.status !== 403, `${path} as ${cred}: ${r.status}`);

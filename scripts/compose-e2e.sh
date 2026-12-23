@@ -185,6 +185,44 @@ api "$CP/api/v1/ledger" | jq -e 'map(select(.action=="AGENT_SMOKE_FAILED")) | le
 api -X PUT -d "{\"wait\":true,\"repo\":\"https://github.com/BeerCanLabs/agent-factory\",\"image\":\"$rt_digest\",\"commit\":\"fedcba9876543210fedcba9876543210fedcba98\"}" $CP/api/v1/runtime >/dev/null
 ok "convert in place, runtime rollout, and activation smoke pass/fail"
 
+echo "== add-on service (§6.20 AS1, AS2: installed through the API, digest-pinned, data kept across an upgrade)"
+docker build -q -t factory-addon-hello:dev - >/dev/null <<'DOCKERFILE' || die "build the test add-on image"
+FROM node:22-alpine
+RUN printf '%s\n' "const http=require('http'),fs=require('fs');const base=process.env.ADDON_BASE_PATH||'';const dir=process.env.ADDON_DATA_DIR||'/tmp';" "http.createServer((q,r)=>{if(!q.url.startsWith(base)){r.writeHead(404);return r.end();}const f=dir+'/visits';const n=(fs.existsSync(f)?+fs.readFileSync(f,'utf8'):0)+1;fs.writeFileSync(f,String(n));r.setHeader('content-type','application/json');r.end(JSON.stringify({name:process.env.ADDON_NAME,base,visits:n,factory:process.env.FACTORY_URL||null}));}).listen(+process.env.PORT||8080);" > /srv.js
+CMD ["node","/srv.js"]
+DOCKERFILE
+hello_id="$(docker image inspect factory-addon-hello:dev --format '{{.Id}}' | sed 's/sha256://')"
+[ "$(api -o /dev/null -w '%{http_code}' -X PUT -d '{"image":"factory-addon-hello:dev"}' $CP/api/v1/addons/hello)" = 400 ] || die "a mutable image tag was accepted"
+[ "$(api -o /dev/null -w '%{http_code}' -X PUT -d "{\"image\":\"factory-addon-hello@sha256:$hello_id\"}" $CP/api/v1/addons/api)" = 400 ] || die "a reserved add-on name was accepted"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'content-type: application/json' -d "{\"image\":\"factory-addon-hello@sha256:$hello_id\"}" $CP/api/v1/addons/hello)" = 401 ] || die "an add-on was installed without signing in"
+inst="$(api -X PUT -d "{\"image\":\"factory-addon-hello@sha256:$hello_id\",\"settings\":{\"GREETING\":\"hi\"}}" $CP/api/v1/addons/hello)"
+jq -e '.name == "hello" and .path == "/hello" and .revision == 1' >/dev/null <<<"$inst" || die "install add-on: $inst"
+state=""
+for _ in $(seq 1 30); do state="$(api $CP/api/v1/addons/hello | jq -r .state)"; [ "$state" = running ] && break; sleep 1; done
+[ "$state" = running ] || die "add-on did not become running (state: $state)"
+api "$CP/api/v1/addons/routes" >/dev/null
+curl -s "$CP/api/v1/addons/routes" | jq -e '.routes == [{"name":"hello","path":"/hello","port":8080}]' >/dev/null || die "public add-on routes"
+docker run --rm --network factory-agents --entrypoint node "$RT" -e \
+  "fetch('http://factory-addon-hello:8080/hello').then(r=>r.json()).then(j=>process.exit(j.name==='hello'&&j.base==='/hello'&&j.visits===1?0:1),()=>process.exit(1))" \
+  || die "add-on does not answer at its base path with the factory's variables"
+docker run --rm --network factory-agents --entrypoint node "$RT" -e \
+  "fetch('https://api.github.com',{signal:AbortSignal.timeout(5000)}).then(()=>process.exit(1),()=>process.exit(0))" \
+  || die "agent network reached the internet"
+docker inspect factory-addon-hello --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{.HostConfig.NetworkMode}}' | grep -qx 'true false factory-agents' || die "add-on container is not hardened on the agent network"
+"${DC[@]}" restart control-plane >/dev/null
+"${DC[@]}" up -d --wait control-plane >/dev/null
+api $CP/api/v1/addons/hello | jq -e '.revision == 1' >/dev/null || die "add-on record lost across a control-plane restart"
+up="$(api -X PUT -d "{\"image\":\"factory-addon-hello@sha256:$hello_id\",\"settings\":{\"GREETING\":\"hello again\"}}" $CP/api/v1/addons/hello)"
+jq -e '.revision == 2' >/dev/null <<<"$up" || die "upgrade add-on: $up"
+for _ in $(seq 1 30); do [ "$(api $CP/api/v1/addons/hello | jq -r .state)" = running ] && break; sleep 1; done
+docker run --rm --network factory-agents --entrypoint node "$RT" -e \
+  "fetch('http://factory-addon-hello:8080/hello').then(r=>r.json()).then(j=>process.exit(j.visits===2?0:1),()=>process.exit(1))" \
+  || die "add-on data was lost across an upgrade"
+api "$CP/api/v1/ledger?agent=addon:hello" | jq -e '[.[].action] | index("ADDON_INSTALLED") != null and index("ADDON_UPGRADED") != null' >/dev/null || die "add-on changes are not ledgered"
+api -X DELETE "$CP/api/v1/addons/hello?purge=true" | jq -e '.removed == true' >/dev/null || die "remove add-on"
+! docker inspect factory-addon-hello >/dev/null 2>&1 || die "add-on container still running after remove"
+ok "add-on installed by digest, running at /hello on the agent network, kept across a restart and an upgrade, ledgered, removed"
+
 echo "== ledger integrity"
 api "$CP/api/v1/ledger/verify" | jq -e '.ok == true' >/dev/null || die "ledger does not verify"
 api "$CP/api/v1/ledger?agent=llm-summarizer" | jq -e 'all(.[]; (.prompt == null) and (.messages == null) and (.content == null))' >/dev/null || die "payload text in ledger"

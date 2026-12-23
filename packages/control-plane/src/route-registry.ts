@@ -31,6 +31,8 @@ export const ROUTE_PROTECTION_MECHANISMS = [
   'oauth-token-pkce',
   'bootstrap-token',
   'setup-session',
+  // §6.20 (TSK-514): a read that only lists what the public site already serves (add-on names, paths and ports).
+  'public-discovery',
 ] as const;
 
 export type RouteProtectionMechanism = (typeof ROUTE_PROTECTION_MECHANISMS)[number];
@@ -55,6 +57,11 @@ export interface RouteException {
  * their protection mechanisms.
  */
 export const ROUTE_EXCEPTIONS = {
+  'addon-routes': {
+    id: 'addon-routes',
+    protection: 'public-discovery',
+    rationale: 'The console reads which add-on services to proxy at /<name> before anyone signs in; it lists only names, paths and ports, never settings or addresses (§6.20 AS3, TSK-514)',
+  },
   'webhook-hooks': {
     id: 'webhook-hooks',
     protection: 'webhook-hmac',
@@ -410,6 +417,24 @@ export function pathToRegex(pattern: string): RegExp {
 // Reusable Response Schemas
 const SuccessResponseSchema: JsonSchemaObject = jsonSchema.object({
   ok: jsonSchema.boolean({ description: 'Operation execution status' }),
+});
+
+// §6.20 (TSK-514): add-on services.
+const AddonRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
+  name: jsonSchema.string({ description: 'Add-on name; its path is /<name>' }),
+  path: jsonSchema.string({ description: 'Path on the factory host' }),
+  image: jsonSchema.string({ description: 'Image pinned by digest' }),
+  state: jsonSchema.string({ description: 'starting, running or failed' }),
+  revision: jsonSchema.number({ description: 'Bumped on every install or upgrade' }),
+});
+const AddonInstallBodySchema: JsonSchemaObject = jsonSchema.object({
+  image: jsonSchema.string({ description: '<repository>@sha256:<digest>' }),
+});
+const AddonListResponseSchema: JsonSchemaObject = jsonSchema.object({
+  items: jsonSchema.array(AddonRecordResponseSchema),
+});
+const AddonRoutesResponseSchema: JsonSchemaObject = jsonSchema.object({
+  routes: jsonSchema.array(jsonSchema.object({ name: jsonSchema.string({ description: 'Add-on name' }), path: jsonSchema.string({ description: 'Path' }), port: jsonSchema.number({ description: 'Container port' }) })),
 });
 
 const PurgeAgentResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -6669,6 +6694,62 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "groups.manage",
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "list_addon_routes",
+    method: "GET",
+    pattern: "/api/v1/addons/routes",
+    summary: "List add-on paths for the front door",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    exception: "addon-routes",
+    responseSchema: AddonRoutesResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "list_addons",
+    method: "GET",
+    pattern: "/api/v1/addons",
+    summary: "List add-on services",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.read",
+    responseSchema: AddonListResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "get_addon",
+    method: "GET",
+    pattern: "/api/v1/addons/:name",
+    summary: "Read an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.read",
+    responseSchema: AddonRecordResponseSchema,
+    statusCodes: [200, 404],
+  },
+  {
+    operationId: "install_addon",
+    method: "PUT",
+    pattern: "/api/v1/addons/:name",
+    summary: "Install or upgrade an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.manage",
+    requestBodySchema: AddonInstallBodySchema,
+    responseSchema: AddonRecordResponseSchema,
+    statusCodes: [200, 201, 400, 501, 502],
+  },
+  {
+    operationId: "remove_addon",
+    method: "DELETE",
+    pattern: "/api/v1/addons/:name",
+    summary: "Remove an add-on service",
+    staff: "property-manager",
+    mcpExposure: "internal",
+    privilege: "addons.manage",
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200, 404, 502],
   },
   {
     operationId: "register_subagent",

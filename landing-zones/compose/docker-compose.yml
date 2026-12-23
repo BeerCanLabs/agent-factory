@@ -22,6 +22,8 @@ services:
     environment:
       CONTAINERS: 1
       POST: 1
+      # §6.20 (TSK-514): each add-on service keeps its data on a named volume.
+      VOLUMES: 1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks: [control]

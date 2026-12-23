@@ -1,0 +1,50 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { validateAddon } from './addon.js';
+
+const image = `ghcr.io/example/portal@sha256:${'a'.repeat(64)}`;
+
+describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret', () => {
+  it('an add-on with a pinned image and plain settings is valid, with defaults', () => {
+    const v = validateAddon('fleet', { image, settings: { PORTAL_TITLE: 'Fleet' } });
+    assert.equal(v.ok, true);
+    if (v.ok) {
+      assert.equal(v.value.port, 8080);
+      assert.deepEqual(v.value.egress, { routes: [] });
+    }
+  });
+
+  it('a mutable tag is refused', () => {
+    const v = validateAddon('fleet', { image: 'ghcr.io/example/portal:latest' });
+    assert.equal(v.ok, false);
+    if (!v.ok) assert.equal(v.errors[0].field, 'image');
+  });
+
+  it('reserved and malformed names are refused', () => {
+    for (const name of ['api', 'ui', 'login', 'mcp', 'Fleet', 'f', 'fleet-', '../x']) {
+      const v = validateAddon(name, { image });
+      assert.equal(v.ok, false, name);
+      if (!v.ok) assert.ok(v.errors.some((e) => e.field === 'name'), name);
+    }
+  });
+
+  it('a setting may not hold a secret or set a factory variable', () => {
+    const cases: Array<Record<string, string>> = [
+      { GITHUB_TOKEN: 'x' },
+      { API_KEY: 'x' },
+      { NOTE: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' },
+      { NOTE: 'fk_live_123' },
+      { NOTE: '-----BEGIN RSA PRIVATE KEY-----\nabc' },
+      { FACTORY_URL: 'http://evil' },
+      { HTTPS_PROXY: 'http://evil' },
+      { no_proxy: '*' },
+      { ALL_PROXY: 'http://evil' },
+      { 'bad-name': 'x' },
+    ];
+    for (const settings of cases) assert.equal(validateAddon('fleet', { image, settings }).ok, false, JSON.stringify(settings));
+  });
+
+  it('unknown fields are refused', () => {
+    assert.equal(validateAddon('fleet', { image, secrets: ['x'] }).ok, false);
+  });
+});

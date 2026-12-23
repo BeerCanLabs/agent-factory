@@ -23,7 +23,8 @@ import { CheckStateLog, DeliveryLog } from './github-webhooks.js';
 import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { reconcileAddons } from './addons.js';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerAddonHost, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -427,6 +428,17 @@ const state: FactoryState = {
   idleMs: IDLE_MS,
   idleTimers: new Map(),
   gatekeeperIngressUrl: process.env.GATEKEEPER_INGRESS_URL,
+  addonsDir: process.env.FACTORY_ADDONS_DIR || join(DATA_DIR, 'addons'),
+  // §6.20 (TSK-514): the add-on host. Docker on compose; ECS and Cloud Run follow (TSK-516, TSK-517). Off with FACTORY_ADDONS=off.
+  ...(process.env.FACTORY_ADDONS !== 'off' && process.env.FACTORY_RUNTIME === 'docker'
+    ? {
+        addonHost: dockerAddonHost({
+          api: dockerApi(process.env.DOCKER_HOST || 'unix:///var/run/docker.sock'),
+          network: process.env.FACTORY_DOCKER_NETWORK || 'factory-agents',
+          memoryMb: parseInt(process.env.FACTORY_DOCKER_ADDON_MEMORY_MB || '512', 10),
+        }),
+      }
+    : {}),
   runtime:
     process.env.FACTORY_RUNTIME === 'docker'
       ? dockerRuntime({
@@ -542,6 +554,7 @@ try {
 
 recoverInterruptedDeploys(state);
 await reconcileRuns(state);
+await reconcileAddons(state);
 startupMark('reconciled');
 // GAP-263: re-scope existing agent roles. In the background; it never throws. It retires nothing when the registry
 // may be incomplete (the same guard as pruneOrphans), and re-checks membership right before each retire, so an agent
