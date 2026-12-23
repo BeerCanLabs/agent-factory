@@ -78,7 +78,18 @@ const STATIC_RULES: Array<{ rule: string; re: RegExp }> = [
   { rule: 'SK1.provider-sdk', re: /\b(?:boto3|botocore|anthropic|openai|vertexai|google\.cloud|google\.genai|google\.generativeai)\b/ },
 ];
 
-const HOST_URL = /\b(?:https?|wss?):\/\/([^/\s"'<>]+)/gi;
+const HOST_URL = /\b((?:https?|wss?):\/\/([^/\s"'<>]+)[^\s"'<>]*)/gi;
+
+/**
+ * GAP-430, TSK-525: namespace identifiers that are names, never fetched (the JSON Schema meta-schema, W3C XML
+ * namespaces). The whole URI must match, so any other path on these hosts is still a hard-coded host.
+ */
+const NAMESPACE_URI =
+  /^https?:\/\/(?:json-schema\.org\/(?:draft-0[0-9]\/|draft\/[0-9]{4}-[0-9]{2}\/)?schema#?|www\.w3\.org\/(?:2000\/svg|1999\/xlink|1999\/xhtml|XML\/1998\/namespace|2000\/xmlns\/?|1998\/Math\/MathML))$/i;
+
+export function isNamespaceUri(uri: string): boolean {
+  return NAMESPACE_URI.test(uri.replace(/[.,;)\]}]+$/, ''));
+}
 
 function allow(state: FactoryState, principal: Principal, privilege: Privilege, resource: AuthorizeResource = {}): boolean {
   const actor = principal.onBehalfOf ?? principal.actor;
@@ -173,8 +184,8 @@ function staticDiagnostics(files: Array<{ path: string; content: Buffer }>): Ski
       }
       HOST_URL.lastIndex = 0;
       for (const match of line.matchAll(HOST_URL)) {
-        if (externalHost(match[1])) {
-          out.push(diagnostic('SK1.network', `${file.path}:${index + 1} hard-codes ${match[1]}`, {
+        if (externalHost(match[2]) && !isNamespaceUri(match[1])) {
+          out.push(diagnostic('SK1.network', `${file.path}:${index + 1} hard-codes ${match[2]}`, {
             path: file.path,
             line: index + 1,
             stderr: line.trim(),

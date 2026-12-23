@@ -198,6 +198,19 @@ describe('SK1 E1 E5 S1 the skill check script on fixture skills', { concurrency:
     ]);
   });
 
+  it('E1 GAP-430: namespace identifiers ($schema, SVG xmlns) pass the host check; other paths on those hosts do not', () => {
+    const res = check(
+      skillFiles({
+        'render/svg.py': 'SVG = f\'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">\'\nOLD = "http://json-schema.org/draft-07/schema#"\nBAD = "https://www.w3.org/2000/svg-evil"\n',
+        'schemas/map.schema.json': '{\n  "$schema": "https://json-schema.org/draft/2020-12/schema",\n  "$id": "https://json-schema.org/other"\n}\n',
+      }),
+    );
+    assert.deepEqual(res.failures.filter((f) => f.startsWith('hosts:')).sort(), [
+      'hosts: render/svg.py:3 hard-codes www.w3.org',
+      'hosts: schemas/map.schema.json:3 hard-codes json-schema.org',
+    ]);
+  });
+
   it('E1 the bundled Gmail skill passes the host check; a skill that calls a hard-coded host is still refused', () => {
     const skillDir = join(REPO_ROOT, 'connectors', 'gmail', 'skill');
     const manifest = YAML.parse(readFileSync(join(skillDir, 'skill.yaml'), 'utf8')) as SkillManifest;
