@@ -198,14 +198,15 @@ describe('SK1 E1 E5 S1 the skill check script on fixture skills', { concurrency:
     ]);
   });
 
-  it('E1 GAP-430: namespace identifiers ($schema, SVG xmlns) pass the host check; other paths on those hosts do not', () => {
+  it('E1 GAP-430: namespace identifiers ($schema, SVG xmlns) pass the host check; fetching one, or another path on those hosts, does not', () => {
     const res = check(
       skillFiles({
-        'render/svg.py': 'SVG = f\'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">\'\nOLD = "http://json-schema.org/draft-07/schema#"\nBAD = "https://www.w3.org/2000/svg-evil"\n',
+        'render/svg.py': 'SVG = f\'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">\'\nFETCH = urllib.request.urlopen("http://json-schema.org/draft-07/schema#")\nBAD = \'<svg xmlns="https://www.w3.org/2000/svg-evil">\'\n',
         'schemas/map.schema.json': '{\n  "$schema": "https://json-schema.org/draft/2020-12/schema",\n  "$id": "https://json-schema.org/other"\n}\n',
       }),
     );
     assert.deepEqual(res.failures.filter((f) => f.startsWith('hosts:')).sort(), [
+      'hosts: render/svg.py:2 hard-codes json-schema.org',
       'hosts: render/svg.py:3 hard-codes www.w3.org',
       'hosts: schemas/map.schema.json:3 hard-codes json-schema.org',
     ]);

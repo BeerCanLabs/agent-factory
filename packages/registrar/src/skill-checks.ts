@@ -228,8 +228,10 @@ SDK_PACKAGES = re.compile(r'^(boto3|botocore|aiobotocore|aioboto3|anthropic|open
 
 URL = re.compile(r'\b(?:https?|wss?|ftp)://([^/\s"\'<>:]+)', re.IGNORECASE)
 # GAP-430, TSK-525: namespace identifiers that are names, never fetched (the JSON Schema meta-schema, W3C XML namespaces).
-# The whole URI must match, so any other path on these hosts is still a hard-coded host.
+# The whole URI must match, and it must sit where a namespace id goes (after xmlns= or xmlns:x=, or as a "$schema"
+# value), so a call that fetches one of these URIs, or any other path on these hosts, is still a hard-coded host.
 NS_URI = re.compile(r'^https?://(?:json-schema\.org/(?:draft-0[0-9]/|draft/[0-9]{4}-[0-9]{2}/)?schema#?|www\.w3\.org/(?:2000/svg|1999/xlink|1999/xhtml|XML/1998/namespace|2000/xmlns/?|1998/Math/MathML))$', re.IGNORECASE)
+NS_BEFORE = re.compile(r'(?:\bxmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\s*=\s*|["\']\$schema["\']\s*:\s*)["\']$')
 URI_AT = re.compile(r'(?:https?|wss?|ftp)://[^\s"\'<>]+', re.IGNORECASE)
 HOST = re.compile(r'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|ai|dev|app|gg|co|cloud|xyz|uk|eu)(?::\d+)?(?:/.*)?$', re.IGNORECASE)
 IPV4 = re.compile(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d+)?(?:/.*)?$')
@@ -268,7 +270,7 @@ def external_host(host):
 
 def namespace_uri(text, at):
     m = URI_AT.match(text, at)
-    return bool(m) and bool(NS_URI.match(m.group(0).rstrip('.,;)]}')))
+    return bool(m) and bool(NS_BEFORE.search(text[max(0, at - 80):at])) and bool(NS_URI.match(m.group(0).rstrip('.,;)]}')))
 
 def url_hosts(text):
     return [m.group(1) for m in URL.finditer(text) if external_host(m.group(1)) and not namespace_uri(text, m.start())]

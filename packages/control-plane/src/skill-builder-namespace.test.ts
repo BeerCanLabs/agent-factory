@@ -1,7 +1,7 @@
 // GAP-430, TSK-525: the skill builder's SK1.network check skips well-known namespace identifiers, and only those.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { isNamespaceUri } from './skill-builder.js';
+import { isNamespaceAt, isNamespaceUri } from './skill-builder.js';
 
 describe('SK1.network namespace identifiers (GAP-430)', () => {
   it('SK1 a JSON Schema $schema and the W3C XML namespaces are names, not hosts', () => {
@@ -28,5 +28,15 @@ describe('SK1.network namespace identifiers (GAP-430)', () => {
       'https://json-schema.org.evil.com/schema',
       'https://api.example.com/schema',
     ]) assert.equal(isNamespaceUri(uri), false, uri);
+  });
+
+  it('SK1 a namespace URI is exempt only where a namespace id goes, never as a URL that is fetched', () => {
+    const at = (line: string, uri: string) => isNamespaceAt(line, line.indexOf(uri), uri);
+    assert.equal(at('<svg xmlns="http://www.w3.org/2000/svg">', 'http://www.w3.org/2000/svg'), true);
+    assert.equal(at('<svg xmlns:xlink=\'http://www.w3.org/1999/xlink\'>', 'http://www.w3.org/1999/xlink'), true);
+    assert.equal(at('  "$schema": "https://json-schema.org/draft/2020-12/schema",', 'https://json-schema.org/draft/2020-12/schema'), true);
+    assert.equal(at('fetch("http://www.w3.org/2000/svg")', 'http://www.w3.org/2000/svg'), false);
+    assert.equal(at('urlopen("https://json-schema.org/draft/2020-12/schema")', 'https://json-schema.org/draft/2020-12/schema'), false);
+    assert.equal(at('"$id": "https://json-schema.org/draft/2020-12/schema"', 'https://json-schema.org/draft/2020-12/schema'), false);
   });
 });
