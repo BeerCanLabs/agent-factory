@@ -12,6 +12,7 @@ import { StudioView } from './StudioView.js';
 import { Header } from '../components/Header.js';
 import { Sidebar } from '../components/Sidebar.js';
 import { memorySizeLabel } from '../components/agent-facts.js';
+import { offences } from '@beercanlabs/factory-conformance/plain-language';
 
 /** What the factory returns today for an agent it has not measured: a made-up bucket path and a zero size. */
 const ada: AgentRecord = {
@@ -25,39 +26,6 @@ const ada: AgentRecord = {
   sqliteSizeKb: 0,
 };
 
-const BANNED = [
-  'AWS ECS Fargate',
-  'ECS task',
-  'vpc-factory-private',
-  'factory-gatekeeper-egress:3001',
-  'Recently',
-  'SQLite',
-  'PRAGMA WAL',
-  'S3 WAL',
-  'S3 Remote Mind Vault',
-  'beercanlabs-minds',
-  'EventBridge',
-  'Object Lock',
-  'Secrets Manager',
-  'IAM Task Role',
-  '123456789012',
-  'dkr.ecr',
-  'BeerCanLabs Engine',
-  'v0.1.0',
-  'Cryptographically Sealed',
-  // GAP-436: internal or never-reported text on the Agents page and the header.
-  'Perimeter Isolation',
-  'No Public IPs',
-  'gatekeeper-egress',
-  'Active Containers',
-  'Cold / Sleeping',
-  'allocated budget',
-  'Persistence',
-  'Department',
-  'Ledger WORM',
-  'Pending Verify',
-  'Pre-Flight Passed',
-];
 
 const tabs = ['status', 'retire'] as const;
 const screens: Record<string, string> = {
@@ -82,7 +50,8 @@ const screens: Record<string, string> = {
 describe('GAP-425 d1: screens state only true facts', () => {
   for (const [name, html] of Object.entries(screens)) {
     it(`${name} carries no hard-coded cloud, storage or org claim`, () => {
-      for (const banned of BANNED) assert.ok(!html.includes(banned), `${name} shows "${banned}"`);
+      // The shared banned-terms list (GAP-435) holds the cloud literals and false claims this screen used to print.
+      assert.deepEqual(offences(name, html), []);
     });
   }
 

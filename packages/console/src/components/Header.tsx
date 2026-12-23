@@ -149,7 +149,7 @@ export const Header: React.FC<HeaderProps> = ({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Autonomous Fleet Operations & Governance</p>
+          <p className="text-xs text-slate-500 dark:text-slate-400">Your agents, their costs and their approvals</p>
         </div>
       </div>
 

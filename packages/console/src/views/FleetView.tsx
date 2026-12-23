@@ -393,7 +393,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {filterCategory === 'USER'
-              ? 'User-defined staff agent personas and autonomous operational agents.'
+              ? 'The agents people in this factory added.'
               : filterCategory === 'BUILTIN'
               ? 'The factory\'s own services, and any built-in cartridges.'
               : 'Complete unified view of all factory agents and system actors.'}

@@ -1,0 +1,102 @@
+/**
+ * The console's banned-terms list (GAP-435, TSK-530; shared contract "Banned terms list" of the console plain-language
+ * epic map). One list for every check that a console screen speaks plain words and states only true facts:
+ *  - packages/console/src/copy/plain-language.test.tsx renders every screen and scans console source with it;
+ *  - packages/console/src/copy/plain-words.test.tsx (slice 2), states.test.tsx (slice 3) and true-facts.test.tsx
+ *    (slice 1) read from it instead of keeping their own copies;
+ *  - plain-language.test.ts (next to this file) proves each entry catches what it names.
+ * Each entry names what it catches, so a failure says why. This module has no imports, so the console can load it.
+ */
+
+/** The agent states the factory stores. A screen shows the plain label (plainState), never the constant. */
+export const RAW_AGENT_STATES = [
+  'DRAFT',
+  'PENDING_BUDGET',
+  'PENDING_DEPLOY',
+  'DEPLOYING',
+  'SLEEPING',
+  'RUNNING',
+  'WORKING',
+  'IDLE',
+  'TRAINING',
+  'PAUSED',
+  'ISOLATED',
+  'BLOCKED_FOR_HUMAN',
+  'ERROR',
+  'RETIRED_PENDING_PURGE',
+  'PURGED',
+] as const;
+
+export type BannedTerm = readonly [what: string, pattern: RegExp];
+
+/** Words and literals that must never reach a screen, matched against the text a person sees. */
+export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
+  // Cloud literals: storage paths, resource names and account ids are facts about one installation, and the console
+  // printed made-up ones (GAP-425). "S3" alone is a fine word; a path or a bucket is not.
+  ['cloud literal', /s3:\/\/|\barn:aws\b|\.amazonaws\.com|dkr\.ecr|\bbeercanlabs-minds\b|\bvpc-[a-z0-9][a-z0-9-]*|factory-gatekeeper-egress:\d+/i],
+  ['cloud account id', /(?<![\d.,:-])\d{12}(?![\d.,:-])/],
+  ['cloud claim', /AWS ECS Fargate|\bECS task\b|\bEventBridge\b|\bObject Lock\b|\bSecrets Manager\b|\bIAM Task Role\b|\bS3 WAL\b|S3 Remote Mind Vault|\bSQLite\b|PRAGMA WAL/],
+  // Claims the console made without the factory reporting them (GAP-425).
+  ['false claim', /\bRecently\b|BeerCanLabs Engine|\bv0\.1\.0\b|Cryptographically Sealed|Pre-Flight Passed/],
+  // Facts the Agents page and header printed that the factory never reports (GAP-436).
+  ['unreported fact', /Perimeter Isolation|No Public IPs|Active Containers|Cold \/ Sleeping|allocated budget|\bPersistence\b|\bDepartment\b|Pending Verify/],
+  // Engineering words found on the d17 rehearsal (GAP-435): what a manager met on the header, Costs, Ledger, Agents,
+  // Approvals and chat screens. Each was reworded; the entry keeps it from coming back.
+  ['jargon', /\bWORM\b|Cryptographic|Hash Chain|Send Turn|token burn|kill-switch|Circuit Breaker|Payment Required|Pricing Rate Engine|agent personas|gatekeeper-egress|Autonomous Fleet Operations/],
+  // Rule and issue codes (GAP-426): section signs, invariant ids such as E9, K4, SK2, M5, CL3, SV1, X1207, and
+  // GAP-, TSK- and #1234 references.
+  ['section sign', /§/],
+  ['rule id', /\b(?:E|K|SK|M|AS|CL|SV)\d{1,2}\b|\bX\d{4}\b/],
+  ['gap id', /\bGAP-\d+/],
+  ['task id', /\bTSK-\d+/],
+  ['issue number', /\(#\d+\)|#\d{3,}\b/],
+  // Persona and office names Dale dropped from the console (GAP-426, GAP-433).
+  ['persona name', /Office of the|\bRegistrar\b|\bKeymaster\b|Executive Office|\bAccountant\b|\bBouncer\b|\bLocksmith\b|Property Manager|\bInspector\b|\bAuditor\b|\bTreasurer\b|\bTimekeeper\b|\bLandlord\b|\bBYOM\b/],
+  ['raw agent state', new RegExp(`\\b(?:${RAW_AGENT_STATES.join('|')})\\b`)],
+  // Old menu names. "Cloud FinOps" is Chuck Finley's job label (Dale, 2026-12-23); the old "FinOps & Pricing" stays banned.
+  ['old menu name', /Fleet Command|Agent Workbench|Immutable Ledger|(?<!Cloud )FinOps|Systems & Egress|Cartridge Studio|Skill Catalog|Credentials & Vault|People & Access|Identities & Access|Models & Providers|Triage & |Your API Keys|Sign-in providers|\bopen Profile\b/],
+];
+
+/**
+ * The entries that are words in any source line (outside comments): states, rule ids and menu names also name code.
+ * False claims and jargon are here too, because a screen state a test does not render (a check that passed) still shows them.
+ */
+export const BANNED_IN_SOURCE: readonly BannedTerm[] = BANNED_ON_SCREEN.filter(([what]) =>
+  ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
+);
+
+/** Raw error rendering (GAP-427): a browser alert, or a caught error's own text on a screen instead of friendlyError. */
+export const RAW_ERROR_RENDERING = {
+  alert: /(^|[^\w.])(window\.)?alert\(/,
+  /** Checked in .tsx files only: a screen showing e.message, err.message, error.message or reason.message. */
+  message: /\b(e|err|error|reason)\??\.message\b/,
+} as const;
+
+/** The words a person sees in rendered HTML: text between tags plus the attributes a browser shows. */
+export function visibleText(html: string): string {
+  const attrs = [...html.matchAll(/\s(?:title|aria-label|placeholder|label|alt)="([^"]*)"/g)].map((m) => m[1]);
+  const text = html.replace(/<(script|style)[\s\S]*?<\/\1>/g, ' ').replace(/<[^>]+>/g, ' ');
+  return [text, ...attrs]
+    .join(' \n ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;/g, "'");
+}
+
+/**
+ * Every banned term on one screen, as `<where>: <what> "<term>" in "…context…"`. `where` names the screen, so a failure
+ * names the screen and the word. Cloud literals are also looked for in the raw HTML (an href or a data attribute).
+ */
+export function offences(where: string, html: string, list: readonly BannedTerm[] = BANNED_ON_SCREEN): string[] {
+  const text = visibleText(html);
+  return list.flatMap(([what, re]) => {
+    const source = what === 'cloud literal' && !re.test(text) ? html : text;
+    const m = source.match(re);
+    if (!m) return [];
+    const at = m.index ?? 0;
+    const context = source.slice(Math.max(0, at - 40), at + 40).replace(/\s+/g, ' ');
+    return [`${where}: ${what} "${m[0]}" in "…${context}…"`];
+  });
+}

@@ -14,6 +14,11 @@ describe('friendlyError', () => {
     assert.equal(friendlyError(api(403, 'forbidden')).nextStep, 'Ask an admin for access.');
     assert.equal(friendlyError(api(404)).sentence, 'That item no longer exists.');
     assert.equal(friendlyError(api(409, 'version_mismatch')).sentence, 'Someone else changed this at the same time.');
+    // GAP-435: a 409 the console does not know is a precondition, never claimed as a concurrent edit.
+    assert.doesNotMatch(friendlyError(api(409, 'setup_not_finished')).sentence, /Someone else/);
+    assert.equal(friendlyError(api(409)).sentence, "This can't be done yet: something else has to happen first.");
+    assert.match(friendlyError(api(409, 'policy_required')).sentence, /needs a rule/);
+    assert.equal(friendlyError(api(409, 'single_owner_only')).sentence, 'A personal agent can have only one owner.');
     for (const s of [500, 502, 504]) assert.equal(friendlyError(api(s)).sentence, 'The factory had a problem finishing this.', String(s));
     assert.match(friendlyError(api(503)).sentence, /not available right now/);
     for (const s of [401, 403, 404, 409, 500]) assert.ok(friendlyError(api(s)).nextStep, `next step for ${s}`);

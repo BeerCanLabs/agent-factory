@@ -122,7 +122,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <span>{screenTitle('finops')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Real-time token burn attribution, departmental cost caps, and emergency egress kill-switches.
+            What each agent has spent, its budget, and what happens when a budget runs out.
           </p>
         </div>
 
@@ -173,20 +173,18 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 shadow-sm transition-colors">
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Pricing Rate Engine</span>
-          <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">Metered by gatekeeper-egress</div>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">How spending is counted</span>
+          <div className="text-lg font-bold text-emerald-600 dark:text-emerald-400">Every AI call is counted</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            All tokens priced synchronously at outbound proxy layer before upstream forwarding. 
-            Zero unmetered LLM egress permitted.
+            The factory prices each call to an AI model as it happens, so no call goes uncounted.
           </p>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 shadow-sm transition-colors">
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Automated Circuit Breakers</span>
-          <div className="text-lg font-bold text-slate-900 dark:text-white">Active (Multi-Window)</div>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">When a budget runs out</span>
+          <div className="text-lg font-bold text-slate-900 dark:text-white">The agent stops</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            When an agent reaches 100% of its spend ceiling, gatekeeper-egress returns 402 Payment Required 
-            and freezes execution. Built-in platform actors are exempt.
+            When an agent has spent its whole budget, the factory refuses its next AI call until the budget is raised. House staff have no budget.
           </p>
         </div>
       </div>
@@ -208,7 +206,6 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <thead className="bg-slate-100 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Agent</th>
-                <th className="py-3 px-4">Department</th>
                 <th className="py-3 px-4">Active Model</th>
                 <th className="py-3 px-4">Current Spend</th>
                 <th className="py-3 px-4">Configured Budget</th>
@@ -238,9 +235,6 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                     <td className="py-3 px-4">
                       <div className="font-bold text-slate-900 dark:text-white">{agent.name}</div>
                       <div className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">{agent.id}</div>
-                    </td>
-                    <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
-                      {agent.domain || 'Autonomous Agent Operations'}
                     </td>
                     <td className="py-3 px-4">
                       {(() => {
@@ -470,7 +464,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
               <span>Model prices</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Live token pricing per million tokens enforced at gatekeeper egress. Editable via REST API & MCP without factory redeployment.
+              What each AI model costs, per million tokens. The factory uses these prices to count spending; an admin can change them at any time.
             </p>
           </div>
           {pricingSuccess && (

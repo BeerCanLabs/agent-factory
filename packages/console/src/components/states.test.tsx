@@ -29,17 +29,8 @@ const hits = (re: RegExp, files: string[]) =>
   files.flatMap((p) => code(p).split('\n').flatMap((line, i) => (re.test(line) ? [`${relative(SRC, p)}:${i + 1}`] : [])));
 
 describe('d6: errors read as sentences', () => {
-  it('no console screen calls alert()', () => {
-    assert.deepEqual(hits(/(^|[^\w.])(window\.)?alert\(/, sources()), []);
-  });
-
-  it('no console screen shows a caught error message as is (it goes through friendlyError)', () => {
-    // A caught error's own text (e.message, err.message, reason.message, this.state.error.message) on a screen.
-    const RAW = /\b(e|err|error|reason)\??\.message\b/;
-    const screens = sources().filter((p) => /\.tsx$/.test(p));
-    assert.deepEqual(hits(RAW, screens), []);
-    assert.ok(RAW.test('setError(`Failed: ${err.message}`)') && RAW.test('{this.state.error.message}') && !RAW.test('{inc.message}'));
-  });
+  // The alert() and raw err.message source checks moved to the shared plain-language guard
+  // (copy/plain-language.test.tsx, GAP-435), with their patterns in packages/conformance/src/plain-language.ts.
 
   it('the banner shows the sentence and next step, with the raw code under Details', () => {
     const html = renderToStaticMarkup(<ErrorBanner error={failed('wake Donna', new ApiError('forbidden', 403, { error: 'forbidden' }))} />);

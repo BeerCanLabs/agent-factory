@@ -116,7 +116,7 @@ describe('console sign-in uses the factory role', () => {
     });
   }
 
-  it('signs in as admin, shows admin permissions, and enables Send Turn', async () => {
+  it('signs in as admin, shows admin permissions, and enables Send', async () => {
     await signIn(['admin']);
     await waitFor(() => (document.querySelector('[data-testid="real-role"]')?.textContent ?? '').includes('admin'), 'real role admin');
 
@@ -125,17 +125,17 @@ describe('console sign-in uses the factory role', () => {
     assert.match(document.body.textContent ?? '', /Admin/);
     assert.match(document.body.textContent ?? '', /Can change everything/);
     assert.equal(document.querySelector('header select'), null);
-    assert.equal(buttonNamed('Send Turn').disabled, false);
+    assert.equal(buttonNamed('Send').disabled, false);
     assert.equal(buttonNamed('My conversations').disabled, false);
     assert.equal(buttonNamed('Wake').disabled, false);
   });
 
-  it('signs in as viewer and keeps Send Turn disabled', async () => {
+  it('signs in as viewer and keeps Send disabled', async () => {
     await signIn(['viewer']);
     await waitFor(() => (document.querySelector('[data-testid="real-role"]')?.textContent ?? '').includes('viewer'), 'real role viewer');
 
     assert.match(document.body.textContent ?? '', /Can look at agents/);
-    assert.equal(buttonNamed('Send Turn').disabled, true);
+    assert.equal(buttonNamed('Send').disabled, true);
     assert.equal(buttonNamed('Wake').disabled, true);
   });
 });

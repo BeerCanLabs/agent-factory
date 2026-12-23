@@ -306,7 +306,7 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ agents, agentI
               onChange={(e) => onSelectAgent(e.target.value)}
               className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-bold text-base rounded px-2 py-1 border border-slate-300 dark:border-slate-800 cursor-pointer focus:outline-none focus:border-emerald-500"
             >
-              <option value={PLATFORM_CREDENTIALS}>Platform (gatekeeper-egress-held keys)</option>
+              <option value={PLATFORM_CREDENTIALS}>Factory-wide keys (held by the factory)</option>
               {agents.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name} ({a.id})
@@ -315,7 +315,7 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ agents, agentI
             </select>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {isPlatform
-                ? 'Keys the gatekeeper-egress holds for every agent (model providers, shared integrations). Agents never see them.'
+                ? 'Keys the factory holds for every agent (AI model providers, shared connections). Agents never see them.'
                 : <>Credentials {agent?.name ?? agentId} declares.</>}{' '}Values are write-only and never shown back.
             </p>
           </div>
@@ -345,7 +345,7 @@ export const CredentialsView: React.FC<CredentialsViewProps> = ({ agents, agentI
       {!isPlatform && permissions.canManageCredentials && <AppSetupPanel agentId={agentId} />}
       {notice && <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg px-3 py-2">{notice}</div>}
       {error ? <ErrorBanner error={error} /> : null}
-      {data && data.credentials.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">{isPlatform ? 'The gatekeeper-egress holds no platform keys.' : 'This agent declares no credentials.'}</p>}
+      {data && data.credentials.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">{isPlatform ? 'The factory holds no factory-wide keys yet.' : 'This agent declares no credentials.'}</p>}
 
       {outstanding.length > 0 && (
         <section className="space-y-3">
