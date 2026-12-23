@@ -1,6 +1,6 @@
 # Add-on services
 
-Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS4), Dale's decision on 2026-12-22. Gap: GAP-422. Tasks: TSK-513 to TSK-517.
+Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS4), Dale's decision on 2026-12-22. Gap: GAP-423. Tasks: TSK-514 to TSK-518.
 
 An add-on service is a web service that a product built for the factory needs, such as the BCL Fleet's Product
 Portal. The factory runs it, so the product brings no hosting or identity provider of its own.
@@ -35,7 +35,7 @@ The factory sets these, in addition to `settings`:
 | `FACTORY_URL` | The factory's internal API address, for server-side calls |
 | `FACTORY_PUBLIC_URL` | The factory's public address; the OAuth issuer the service signs people in with |
 | `ADDON_DATA_DIR` | A directory that survives restarts and upgrades, kept for this service alone |
-| `HTTPS_PROXY`, `HTTP_PROXY` | The gatekeeper-egress, with the service's own token (TSK-514) |
+| `HTTPS_PROXY`, `HTTP_PROXY` | The gatekeeper-egress, with the service's own token (TSK-515) |
 
 ## How it is reached
 
@@ -62,10 +62,10 @@ check marks a service `failed` when the container stops answering.
 
 ## Tasks
 
-- **TSK-513:** contract, control-plane API, Bouncer privileges, ledger rows, the Docker host and compose wiring,
+- **TSK-514:** contract, control-plane API, Bouncer privileges, ledger rows, the Docker host and compose wiring,
   and the console proxy. Demos 1 and 2 on compose.
-- **TSK-514:** egress. The service's traffic goes through the gatekeeper-egress under its own policy, with no
+- **TSK-515:** egress. The service's traffic goes through the gatekeeper-egress under its own policy, with no
   egress by default and every call ledgered (Demo 3).
-- **TSK-515:** AWS. The ECS host, EFS storage, IAM and landing-zone variables.
-- **TSK-516:** GCP. The Cloud Run host and storage.
-- **TSK-517:** the CLI: `factory addon install`, `list` and `remove`.
+- **TSK-516:** AWS. The ECS host, EFS storage, IAM and landing-zone variables.
+- **TSK-517:** GCP. The Cloud Run host and storage.
+- **TSK-518:** the CLI: `factory addon install`, `list` and `remove`.
