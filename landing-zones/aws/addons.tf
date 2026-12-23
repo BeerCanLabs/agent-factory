@@ -104,6 +104,19 @@ resource "aws_vpc_security_group_ingress_rule" "addons_from_console" {
   description                  = "add-on from console and control plane"
 }
 
+# The add-on's own server calls to the factory API (sign-in discovery, token, whoami) land on the control plane on 8088.
+# The add-on group's egress names the control plane; this is the matching ingress, without which those calls time out.
+# 8081 to the gatekeeper-egress is opened with the add-on's egress policy (TSK-515), not here.
+resource "aws_vpc_security_group_ingress_rule" "control_plane_from_addons" {
+  count                        = local.addons_on ? 1 : 0
+  security_group_id            = aws_security_group.control_plane.id
+  ip_protocol                  = "tcp"
+  from_port                    = 8088
+  to_port                      = 8088
+  referenced_security_group_id = aws_security_group.addons[0].id
+  description                  = "factory API from add-ons"
+}
+
 # ---- add-on data: one file system, one access point per add-on (made by the control plane) --------------------------
 
 resource "aws_security_group" "addons_efs" {

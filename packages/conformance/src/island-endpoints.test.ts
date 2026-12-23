@@ -50,6 +50,16 @@ describe('island placement endpoints cover every AWS SDK client (X1208)', () => 
     assert.match(ep, /existing_vpc_service_placement == "island" \? toset\(\["elasticfilesystem", "servicediscovery"\]\)/);
     assert.match(ep, /private_dns_enabled = true/);
   });
+  it('add-ons reach the factory API: the control plane admits the add-on group on 8088 (AS4, TSK-516)', () => {
+    const addons = read('landing-zones/aws/addons.tf');
+    const at = addons.indexOf('resource "aws_vpc_security_group_ingress_rule" "control_plane_from_addons"');
+    assert.ok(at >= 0, 'the add-on group has egress to the control plane on 8088, so the control plane needs the matching ingress');
+    const rule = addons.slice(at).split(/\n}\n/)[0];
+    assert.match(rule, /security_group_id\s*=\s*aws_security_group\.control_plane\.id/);
+    assert.match(rule, /from_port\s*=\s*8088/);
+    assert.match(rule, /to_port\s*=\s*8088/);
+    assert.match(rule, /referenced_security_group_id\s*=\s*aws_security_group\.addons\[0\]\.id/);
+  });
   it('the island list carries iam, codebuild, events, sqs and ce', () => {
     for (const s of ['iam', 'codebuild', 'events', 'sqs', 'ce']) assert.ok(islandList.includes(s), s);
   });
