@@ -37,6 +37,7 @@ describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret',
       { NOTE: 'fk_live_123' },
       { NOTE: '-----BEGIN RSA PRIVATE KEY-----\nabc' }, // secret-scan:allow (test fixture)
       { FACTORY_URL: 'http://evil' },
+      { ADDON_OAUTH_CLIENT_ID: 'mcp-claude' }, // AS5: the factory sets the add-on's client id
       { HTTPS_PROXY: 'http://evil' },
       { DATABASE_URL: 'postgres://u:pw@db:5432/x' },
       { FLEET_KEY: 'opaque' },

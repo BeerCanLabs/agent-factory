@@ -34,8 +34,19 @@ The factory sets these, in addition to `settings`:
 | `ADDON_BASE_PATH` | `/<name>`; the service serves every page under it |
 | `FACTORY_URL` | The factory's internal API address, for server-side calls |
 | `FACTORY_PUBLIC_URL` | The factory's public address; the OAuth issuer the service signs people in with |
+| `ADDON_OAUTH_CLIENT_ID` | `addon-<name>`: the service's own first-party sign-in client (AS5) |
 | `ADDON_DATA_DIR` | A directory that survives restarts and upgrades, kept for this service alone |
 | `HTTPS_PROXY`, `HTTP_PROXY` | The gatekeeper-egress, with the service's own token (TSK-515) |
+
+## How it signs people in (AS5)
+
+Installing the service registers an OAuth client, `addon-<name>`, as first-party. It has one redirect address:
+`<factory public address>/<name>/auth/callback`. The service uses this client instead of registering one itself.
+A first-party client may ask for `admin`, so the person who signs in keeps their own grants. Their live grants
+are the ceiling (A2): a viewer who signs in still has viewer rights. Without the client, the service would be a
+third-party client, held below `admin`, `grants:manage` and `keys:manage`, and could not do the admin's setup
+work. The client is registered again on each restart if it is missing. Removing the service deletes the client
+and revokes its sign-ins. A factory with no public address sets no client.
 
 ## How it is reached
 
@@ -78,3 +89,4 @@ and unrouted when it cannot), and reads health at `/<name><healthPath>` (`/<name
 - **TSK-516:** AWS. The ECS host, EFS storage, IAM and landing-zone variables.
 - **TSK-517:** GCP. The Cloud Run host and storage.
 - **TSK-518:** the CLI: `factory addon install`, `list` and `remove`.
+- **TSK-524:** the service's own first-party sign-in client (AS5, GAP-429).

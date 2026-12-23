@@ -1,14 +1,15 @@
 /**
- * §6.20 AS1 to AS3 (GAP-423, TSK-514): add-on services. An admin installs a product's web service through the factory
+ * §6.20 AS1 to AS3 and AS5 (GAP-423, TSK-514; GAP-429, TSK-524): add-on services. An admin installs a product's web service through the factory
  * API; the Property Manager's add-on host runs it, and the console reaches it at `/<name>`. A record is kept per
  * add-on under the registry directory, so the factory brings every add-on back after a restart.
  */
 import type http from 'node:http';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { addonNameIssue, validateAddon, type AddonRecord } from '@beercanlabs/factory-contract';
+import { addonNameIssue, addonOAuthClientId, validateAddon, type AddonRecord } from '@beercanlabs/factory-contract';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
+import { applyFamilyRevocation } from './mcp-oauth.js';
 
 export type { AddonRecord };
 
@@ -51,12 +52,49 @@ function forget(state: FactoryState, name: string): void {
   if (dir) rmSync(join(dir, `${name}.json`), { force: true });
 }
 
+/** The one redirect of an add-on's own sign-in client: `/<name>/auth/callback` on the factory's public address. */
+function addonCallback(state: FactoryState, name: string): string | undefined {
+  if (!state.consoleBaseUrl) return undefined;
+  try {
+    return `${new URL(state.consoleBaseUrl).origin}/${name}/auth/callback`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * §6.20 AS5: the add-on's first-party OAuth client, `addon-<name>`, with exactly its callback. An admin installed the
+ * add-on by digest, so a person signing in to it gets no third-party consent screen and the add-on acts with that
+ * person's own grants. Returns the client id, or undefined when this factory has no OAuth store or public address.
+ */
+async function ensureAddonClient(state: FactoryState, name: string): Promise<string | undefined> {
+  const store = state.mcpOAuthStore;
+  const redirect = addonCallback(state, name);
+  if (!store || !redirect) return undefined;
+  const clientId = addonOAuthClientId(name);
+  await store.upsertAdminClient({ clientId, clientName: `Add-on ${name}`, redirectUris: [redirect], firstParty: true });
+  return clientId;
+}
+
+/** Removing an add-on deletes its client, its consents and its refresh families; outstanding tokens are revoked. */
+async function removeAddonClient(state: FactoryState, name: string): Promise<void> {
+  const store = state.mcpOAuthStore;
+  if (!store) return;
+  try {
+    const removed = await store.deleteClient(addonOAuthClientId(name));
+    if (removed.families.length > 0) await applyFamilyRevocation(state, removed.families, 'addon-removed');
+  } catch (err) {
+    if (!(err instanceof Error && err.message === 'not_found')) throw err;
+  }
+}
+
 /** The variables the factory sets for an add-on, on top of its settings (docs/design/addon-services.md). */
 export function addonEnv(state: FactoryState, record: Pick<AddonRecord, 'name' | 'settings'>): Record<string, string> {
   return {
     ...record.settings,
     ADDON_NAME: record.name,
     ADDON_BASE_PATH: `/${record.name}`,
+    ...(state.mcpOAuthStore && addonCallback(state, record.name) ? { ADDON_OAUTH_CLIENT_ID: addonOAuthClientId(record.name) } : {}),
     ...(state.publicUrl ? { FACTORY_URL: state.publicUrl } : {}),
     ...(state.consoleBaseUrl ? { FACTORY_PUBLIC_URL: state.consoleBaseUrl } : {}),
   };
@@ -94,6 +132,7 @@ export async function reconcileAddons(state: FactoryState): Promise<void> {
   if (!host) return;
   for (const record of addonsOf(state).values()) {
     try {
+      await ensureAddonClient(state, record.name);
       await host.ensure({ name: record.name, image: record.image, port: record.port, env: addonEnv(state, record) });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
@@ -165,6 +204,7 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
       updatedAt: now,
     };
     try {
+      await ensureAddonClient(state, name);
       await host.ensure({ name, image: base.image, port: base.port, env: addonEnv(state, base) });
     } catch (err) {
       json(res, 502, { error: 'addon_not_started', message: err instanceof Error ? err.message : 'the add-on host refused' });
@@ -201,6 +241,12 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
       if (host) await (purge ? host.purge(name) : host.remove(name));
     } catch (err) {
       json(res, 502, { error: 'addon_not_removed', message: err instanceof Error ? err.message : 'the add-on host refused' });
+      return true;
+    }
+    try {
+      await removeAddonClient(state, name);
+    } catch (err) {
+      json(res, 500, { error: 'addon_client_not_removed', message: err instanceof Error ? err.message : 'the sign-in client was not removed' });
       return true;
     }
     forget(state, name);
