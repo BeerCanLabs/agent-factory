@@ -2,6 +2,7 @@
 // The done marks come from the readiness rows the readiness route already returns; nothing is recomputed here.
 import { firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import type { ScreenId } from '../components/Sidebar.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /** The slice of the readiness read this model needs. */
 export interface ProgressRow {
@@ -31,12 +32,12 @@ export interface FirstRunStep {
  * The shared first-run order: models, the Manager's model, the Agent Builder, channels, linked ids, hand-off.
  */
 export const FIRST_RUN_STEPS: FirstRunStep[] = [
-  { id: 'add-models', title: 'Add models', text: 'First, give the factory a model to think with. Add one and make it the default.', screen: 'models', where: 'Models & Providers', rows: ['default_model'] },
+  { id: 'add-models', title: 'Add models', text: 'First, give the factory a model to think with. Add one and make it the default.', screen: 'models', where: screenTitle('models'), rows: ['default_model'] },
   { id: 'manager-model', title: 'Give the Manager a model', text: 'Now admit me and give me that model, so I can help with the rest.', screen: 'guide', where: 'the setup guide', rows: ['factory_manager', 'model_route'] },
   { id: 'agent-builder', title: 'Add the Agent Builder', text: 'Next, add the Agent Builder. It builds new agents for you.', screen: 'guide', where: 'the setup guide', rows: ['agent_builder'] },
-  { id: 'channels', title: 'Set up channels', text: 'Optional. People can chat in the console web interface. Set up a channel later if you want Slack, Discord or Buzz.', screen: 'channels', where: 'Channels', rows: ['channels_configured'], optional: true },
-  { id: 'link-ids', title: 'Link channel ids', text: 'Optional. Link each person\'s channel id to their factory id if you set up a channel.', screen: 'profile', where: 'Profile', rows: ['identity_linked'], optional: true },
-  { id: 'hand-off', title: 'Hand off to the Agent Builder', text: 'Last, hand off to the Agent Builder and build your first agent.', screen: 'workbench', where: 'Agent Workbench', rows: ['handed_off'] },
+  { id: 'channels', title: 'Set up channels', text: 'Optional. People can chat in the console web interface. Set up a channel later if you want Slack, Discord or Buzz.', screen: 'channels', where: screenTitle('channels'), rows: ['channels_configured'], optional: true },
+  { id: 'link-ids', title: 'Link channel ids', text: 'Optional. Link each person\'s channel id to their factory id if you set up a channel.', screen: 'profile', where: screenTitle('profile'), rows: ['identity_linked'], optional: true },
+  { id: 'hand-off', title: 'Hand off to the Agent Builder', text: 'Last, hand off to the Agent Builder and build your first agent.', screen: 'workbench', where: screenTitle('workbench'), rows: ['handed_off'] },
 ];
 
 /** Row ids are matched without regard to case, spaces or hyphens, so "channels configured" and channels_configured are one row. */

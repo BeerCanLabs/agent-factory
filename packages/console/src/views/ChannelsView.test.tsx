@@ -99,13 +99,13 @@ describe('CH-CONSOLE AC3: a non-admin is not offered the screen', () => {
     assert.equal(channelsOffered(true), true);
     assert.equal(channelsOffered(false), false);
     const html = renderToStaticMarkup(<Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />);
-    assert.doesNotMatch(html, />Channels</);
+    assert.doesNotMatch(html, />Chat apps</);
     const asAdmin = renderToStaticMarkup(
       <AuthContext.Provider value={{ user: { roles: ['admin'] } as never, activeRole: 'admin', setActiveRole: () => {}, isLoading: false, hasRole: () => true, actAs: null, setActAs: () => {} }}>
         <Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />
       </AuthContext.Provider>,
     );
-    assert.match(asAdmin, />Channels</);
+    assert.match(asAdmin, />Chat apps</);
   });
   it('a refusal reads as admin only', () => {
     assert.equal(failureText({ status: 403 }), 'Only an admin can set up channels.');

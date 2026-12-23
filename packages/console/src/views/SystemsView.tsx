@@ -47,6 +47,7 @@ import {
   grantableAgents,
   policyWithGrantedRoutes,
 } from './connectors-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 const STATUS_BADGE: Record<SystemStatus, { label: string; className: string; icon: React.ReactNode }> = {
   approved: {
@@ -591,10 +592,10 @@ export const SystemsView: React.FC = () => {
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2">
             <Server className="w-6 h-6 text-indigo-500" />
-            External Systems Catalog
+            {screenTitle('systems')}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Systems as factory data (§6.3.1 E10). Defined once, approved by admin, resolved by gatekeeper-egress with zero deploy.
+            The outside services agents can reach. An admin adds and approves each one; agents start using it without a redeploy.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -716,7 +717,7 @@ export const SystemsView: React.FC = () => {
                         {active?.hold ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
                             <ShieldAlert className="w-3 h-3" />
-                            E9 Hold ({active.hold.methods.join(',')})
+                            Asks a person first ({active.hold.methods.join(',')})
                           </span>
                         ) : (
                           <span className="text-slate-400">Direct</span>
@@ -731,7 +732,7 @@ export const SystemsView: React.FC = () => {
                         {active?.stripSignInLinks && (
                           <div>
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300 border border-sky-300 dark:border-sky-800">
-                              K4 Strip Links
+                              Hides sign-in links
                             </span>
                           </div>
                         )}
@@ -910,7 +911,7 @@ export const SystemsView: React.FC = () => {
             </div>
 
             <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">Credential Injected by Gatekeeper</label>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">How agents sign in to this service</label>
               <div className="flex gap-4 mb-3">
                 <label className="flex items-center gap-1.5 text-xs cursor-pointer">
                   <input
@@ -937,7 +938,7 @@ export const SystemsView: React.FC = () => {
                     checked={credKind === 'connection'}
                     onChange={() => setCredKind('connection')}
                   />
-                  Keymaster OAuth Connection
+                  Sign-in connection (OAuth)
                 </label>
               </div>
 
@@ -1030,7 +1031,7 @@ export const SystemsView: React.FC = () => {
                   checked={oauthEnabled}
                   onChange={(e) => setOauthEnabled(e.target.checked)}
                 />
-                Define Keymaster OAuth Provider (TSK-067)
+                Set up a sign-in provider (OAuth) for this service
               </label>
 
               {oauthEnabled && (
@@ -1084,7 +1085,7 @@ export const SystemsView: React.FC = () => {
                         <label className="block text-[11px] font-medium text-slate-500 mb-1">Client entry name (optional)</label>
                         <input
                           type="text"
-                          placeholder="Leave blank: the Keymaster names it"
+                          placeholder="Leave blank: the factory names it"
                           value={oauthClientSecret}
                           onChange={(e) => setOauthClientSecret(e.target.value)}
                           className="w-full px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded font-mono"
@@ -1120,7 +1121,7 @@ export const SystemsView: React.FC = () => {
                         <label className="block text-[11px] font-medium text-slate-500 mb-1">Key entry name (optional)</label>
                         <input
                           type="text"
-                          placeholder="Leave blank: the Keymaster names it"
+                          placeholder="Leave blank: the factory names it"
                           value={oauthKeySecret}
                           onChange={(e) => setOauthKeySecret(e.target.value)}
                           className="w-full px-2 py-1 text-xs border border-slate-300 dark:border-slate-700 rounded font-mono"
@@ -1150,7 +1151,7 @@ export const SystemsView: React.FC = () => {
                   checked={holdPost}
                   onChange={(e) => setHoldPost(e.target.checked)}
                 />
-                E9 Hold on write actions (POST, PUT, PATCH, DELETE wait for human review)
+                Ask a person before posting or changing anything (POST, PUT, PATCH and DELETE wait for review)
               </label>
 
               {holdPost && (
@@ -1172,7 +1173,7 @@ export const SystemsView: React.FC = () => {
                   checked={stripLinks}
                   onChange={(e) => setStripLinks(e.target.checked)}
                 />
-                K4 Strip Sign-In Links (rewrites third-party OAuth links to factory host)
+                Hide sign-in links in agent replies (sign-in links from the service point to this factory instead)
               </label>
 
               <label className="flex items-center gap-2 text-xs font-medium">

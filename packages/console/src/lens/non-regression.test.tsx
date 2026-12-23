@@ -47,25 +47,25 @@ const agent: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'S
 const consoleViews: Record<ScreenId, { component: string; marker: string; html: string }> = {
   guide: { component: 'SetupGuide', marker: 'Add models', html: renderToStaticMarkup(<SetupGuide />) },
   readiness: { component: 'ReadinessView', marker: 'Loading setup status', html: renderToStaticMarkup(<ReadinessView />) },
-  fleet: { component: 'FleetView', marker: 'Autonomous Agents', html: renderToStaticMarkup(<FleetView agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
+  fleet: { component: 'FleetView', marker: 'Agents', html: renderToStaticMarkup(<FleetView agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   workbench: { component: 'AgentWorkbench', marker: 'Ada', html: renderToStaticMarkup(<AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={noop} onRefresh={noop} />) },
   credentials: { component: 'CredentialsView', marker: 'Ada declares', html: renderToStaticMarkup(<CredentialsView agents={[agent]} agentId="ada" onSelectAgent={noop} onChanged={noop} />) },
-  identities: { component: 'IdentitiesView', marker: 'Identities &amp; Access', html: renderToStaticMarkup(<AuthContext.Provider value={{ user: { roles: ['admin'] } as never, activeRole: 'admin', setActiveRole: noop, isLoading: false, hasRole: () => true, actAs: null, setActAs: noop }}><IdentitiesView initialLinks={[]} /></AuthContext.Provider>) },
+  identities: { component: 'IdentitiesView', marker: 'Chat accounts', html: renderToStaticMarkup(<AuthContext.Provider value={{ user: { roles: ['admin'] } as never, activeRole: 'admin', setActiveRole: noop, isLoading: false, hasRole: () => true, actAs: null, setActAs: noop }}><IdentitiesView initialLinks={[]} /></AuthContext.Provider>) },
   skills: { component: 'SkillsView', marker: 'Skills', html: renderToStaticMarkup(<SkillsView />) },
-  systems: { component: 'SystemsView', marker: 'External Systems Catalog', html: renderToStaticMarkup(<SystemsView />) },
-  models: { component: 'ExecutiveOfficeView', marker: 'Office of the Executive', html: renderToStaticMarkup(<ExecutiveOfficeView />) },
-  subscriptions: { component: 'SubscriptionsView', marker: 'Subscriptions', html: renderToStaticMarkup(<SubscriptionsView />) },
+  systems: { component: 'SystemsView', marker: 'Connected services', html: renderToStaticMarkup(<SystemsView />) },
+  models: { component: 'ExecutiveOfficeView', marker: 'AI models', html: renderToStaticMarkup(<ExecutiveOfficeView />) },
+  subscriptions: { component: 'SubscriptionsView', marker: 'AI subscriptions', html: renderToStaticMarkup(<SubscriptionsView />) },
   approvals: { component: 'ApprovalsView', marker: 'Approvals', html: renderToStaticMarkup(<ApprovalsView approvals={[]} onRefresh={noop} />) },
-  finops: { component: 'FinOpsView', marker: 'FinOps Governance', html: renderToStaticMarkup(<FinOpsView agents={[agent]} onRefresh={noop} />) },
-  ledger: { component: 'LedgerView', marker: 'Immutable WORM Execution Ledger', html: renderToStaticMarkup(<LedgerView />) },
-  triage: { component: 'TriageView', marker: 'Triage &amp; Unified Fault Center', html: renderToStaticMarkup(<TriageView />) },
-  studio: { component: 'StudioView', marker: 'Cartridge Studio', html: renderToStaticMarkup(<StudioView onRefresh={noop} />) },
-  people: { component: 'PeopleView', marker: 'People &amp; Access', html: renderToStaticMarkup(<PeopleView />) },
+  finops: { component: 'FinOpsView', marker: 'Costs and budgets', html: renderToStaticMarkup(<FinOpsView agents={[agent]} onRefresh={noop} />) },
+  ledger: { component: 'LedgerView', marker: 'Activity log', html: renderToStaticMarkup(<LedgerView />) },
+  triage: { component: 'TriageView', marker: 'Problems', html: renderToStaticMarkup(<TriageView />) },
+  studio: { component: 'StudioView', marker: 'Add an agent from code', html: renderToStaticMarkup(<StudioView onRefresh={noop} />) },
+  people: { component: 'PeopleView', marker: 'People', html: renderToStaticMarkup(<PeopleView />) },
   profile: { component: 'ProfileView', marker: 'Linked channels', html: renderToStaticMarkup(<ProfileView />) },
   keys: { component: 'KeysView', marker: 'Your API keys', html: renderToStaticMarkup(<KeysView />) },
-  'sign-in': { component: 'SignInProvidersView', marker: 'Sign-in providers', html: renderToStaticMarkup(<SignInProvidersView />) },
-  channels: { component: 'ChannelsView', marker: 'Channels', html: renderToStaticMarkup(<ChannelsView />) },
-  'legacy-credentials': { component: 'LegacyCredentialsView', marker: 'Who still uses old credentials', html: renderToStaticMarkup(<LegacyCredentialsView />) },
+  'sign-in': { component: 'SignInProvidersView', marker: 'Sign-in methods', html: renderToStaticMarkup(<SignInProvidersView />) },
+  channels: { component: 'ChannelsView', marker: 'Chat apps', html: renderToStaticMarkup(<ChannelsView />) },
+  'legacy-credentials': { component: 'LegacyCredentialsView', marker: 'Old sign-in methods', html: renderToStaticMarkup(<LegacyCredentialsView />) },
 };
 
 function walk(dir: string): string[] {
@@ -84,7 +84,7 @@ describe('#625 Console views, Garrison 3D head, and shared Lens session', () => 
     const sidebar = renderToStaticMarkup(
       <Sidebar currentScreen="fleet" onSelectScreen={noop} pendingApprovalsCount={1} activeAgentsCount={1} />,
     );
-    for (const label of ['Fleet Command', 'Agent Workbench', 'Approvals', 'Immutable Ledger']) {
+    for (const label of ['Agents', 'Talk to an agent', 'Approvals', 'Activity log']) {
       assert.match(sidebar, new RegExp(label));
     }
     for (const [id, view] of Object.entries(consoleViews)) {

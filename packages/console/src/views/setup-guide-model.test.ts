@@ -207,7 +207,7 @@ describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup 
   });
   it('the limit text names the missing popup', () => {
     assert.match(HANDOFF_LIMIT, /popup/);
-    assert.match(HANDOFF_LIMIT, /not built/);
+    assert.match(HANDOFF_LIMIT, /cannot yet/);
   });
 });
 

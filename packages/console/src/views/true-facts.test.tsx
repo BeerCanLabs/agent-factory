@@ -78,7 +78,7 @@ describe('GAP-425 d1: screens state only true facts', () => {
   it('the agent status tab shows the values the factory returned, or "Not reported"', () => {
     const runtime = screens['agent page (runtime)'];
     assert.match(runtime, /data-runtime-facts="ada"/);
-    assert.match(runtime, />SLEEPING</);
+    assert.match(runtime, />Asleep</);
     assert.match(runtime, />test-model</);
     // No warm-down was reported, so none is invented.
     assert.match(runtime, /Warm-down time<\/span><span[^>]*>Not reported</);

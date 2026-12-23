@@ -121,9 +121,9 @@ describe('console sign-in uses the factory role', () => {
     await waitFor(() => (document.querySelector('[data-testid="real-role"]')?.textContent ?? '').includes('admin'), 'real role admin');
 
     assert.match(document.querySelector('[data-testid="real-role"]')!.textContent ?? '', /Real role:\s*admin/);
-    assert.match(document.body.textContent ?? '', /Effective Permissions/);
+    assert.match(document.body.textContent ?? '', /Your role/);
     assert.match(document.body.textContent ?? '', /Admin/);
-    assert.match(document.body.textContent ?? '', /Full sovereign authority/);
+    assert.match(document.body.textContent ?? '', /Can change everything/);
     assert.equal(document.querySelector('header select'), null);
     assert.equal(buttonNamed('Send Turn').disabled, false);
     assert.equal(buttonNamed('My conversations').disabled, false);
@@ -134,7 +134,7 @@ describe('console sign-in uses the factory role', () => {
     await signIn(['viewer']);
     await waitFor(() => (document.querySelector('[data-testid="real-role"]')?.textContent ?? '').includes('viewer'), 'real role viewer');
 
-    assert.match(document.body.textContent ?? '', /Read-only access/);
+    assert.match(document.body.textContent ?? '', /Can look at agents/);
     assert.equal(buttonNamed('Send Turn').disabled, true);
     assert.equal(buttonNamed('Wake').disabled, true);
   });

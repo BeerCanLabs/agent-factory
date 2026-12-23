@@ -4,6 +4,7 @@ import { useAuth } from '../auth/CloudflareAuth.js';
 import { friendlyText } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { MAPPING_NOTE, MAPPING_ROLES, PROVIDER_KINDS, PROVIDER_LABELS, NO_EXTRA_REQUIREMENTS, emptyForm, entraConsentRequest, formFor, needsEntraConsent, requirementsView, providerFromForm, saveMappings, withMapping, withoutMapping, withoutProvider, type ProviderForm, type ProviderKind } from './sign-in-providers-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 const btn = 'px-2 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition';
 const dangerBtn = 'px-2 py-1 rounded border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 transition';
@@ -202,7 +203,7 @@ export const SignInProvidersView: React.FC = () => {
   return (
     <div className="space-y-6 text-sm">
       <div>
-        <h2 className="text-lg font-semibold">Sign-in providers</h2>
+        <h2 className="text-lg font-semibold">{screenTitle('sign-in')}</h2>
         <p className="text-slate-500 text-xs mt-1">
           Who can sign in to this factory, and how. A new or changed provider goes live only after a test sign-in through it works. Whoever completes that sign-in needs a verified email the provider accepts (its allowed domains); it does not have to be yours.
         </p>

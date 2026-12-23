@@ -632,7 +632,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
                                 {isSubscriptionModel(m) && (
                                   <span className="inline-flex items-center gap-0.5 text-[9px] font-sans font-semibold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                                     <Sparkles className="w-2.5 h-2.5" />
-                                    {isPersonalByomModel(m) ? 'Personal BYOM ($0)' : 'Subscription'}
+                                    {isPersonalByomModel(m) ? 'Your own plan ($0)' : 'Subscription'}
                                   </span>
                                 )}
                               </div>

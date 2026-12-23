@@ -92,12 +92,12 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
     assert.match(html, /Next: Check the network/);
     assert.match(html, /Try again/);
   });
-  it('AC2/AC3: after the deploy, offers both builders, states the popup limit and links to Cartridge Studio', () => {
+  it('AC2/AC3: after the deploy, offers both builders, states the popup limit and links to Add an agent from code', () => {
     const html = draw({ admit: { phase: 'done' }, builders: builderOffers(['skill-builder']), builderLinks: { onOpenStudio: () => {}, onOpenAgent: () => {} } });
     assert.match(html, /data-builder="agent-builder" data-admitted="false"/);
     assert.match(html, /data-builder="skill-builder" data-admitted="true"/);
-    assert.match(html, /not built yet/);
-    assert.match(html, /Cartridge Studio/);
+    assert.match(html, /cannot yet hand your conversation/);
+    assert.match(html, /Add an agent from code/);
   });
   it('hands over to the Conversation tab with a suggested first question', () => {
     const html = draw({ admit: { phase: 'done' }, onOpenConversation: () => {} });

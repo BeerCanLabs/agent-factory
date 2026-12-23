@@ -43,7 +43,7 @@ export const ActionsTable: React.FC<{ actions?: SkillAction[]; loading?: boolean
           </tbody>
         </table>
       </div>
-      <p className="text-[10px] text-slate-500">A hold is the author’s declaration, reviewed at approval. It is recorded and shown, and enforced per action once grants carry actions (GAP-070).</p>
+      <p className="text-[10px] text-slate-500">A hold is the author’s declaration, reviewed at approval. It is recorded and shown here; the factory does not yet enforce it action by action.</p>
     </div>
   );
 };

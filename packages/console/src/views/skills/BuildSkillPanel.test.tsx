@@ -42,7 +42,7 @@ describe('#705 Skills build-a-skill entry', () => {
     assert.match(html, /Echo \(echo\)/);
     assert.match(html, /Turn JSON rows into CSV/);
     assert.match(html, /searching catalog/);
-    assert.match(html, /validating SK1\/smoke/);
+    assert.match(html, /checking it works/);
     assert.match(html, /Start skill-builder/);
     assert.doesNotMatch(html, /factory-dashboard/);
   });

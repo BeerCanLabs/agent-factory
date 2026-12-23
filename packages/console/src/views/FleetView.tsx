@@ -27,7 +27,7 @@ import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { memorySizeLabel } from '../components/agent-facts.js';
-import { FACTORY_SYSTEM_SERVICES, PLACEMENT_STATE_LABELS, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
+import { FACTORY_SYSTEM_SERVICES, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import {
   budgetFormFromPolicy,
@@ -37,6 +37,8 @@ import {
   modelDisplayLabel,
   type BudgetFormData,
 } from '../components/models-model.js';
+import { screenTitle } from '../copy/screen-names.js';
+import { plainState, agentDisplayName } from '../copy/plain-state.js';
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
 export const FLEET_STATE_FILTERS = ['ALL', 'RUNNING', 'SLEEPING', 'PAUSED', 'ISOLATED'] as const;
@@ -286,11 +288,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
       return (
         <span
           data-budget-badge={agent.id}
-          title={`${PLACEMENT_STATE_LABELS.out_of_budget}. Wakes are refused until the budget is raised. Stored state: ${agent.state}.`}
+          title="Out of budget. It cannot wake until its budget is raised."
           className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800"
         >
           <DollarSign className="w-3 h-3 mr-1 text-red-600 dark:text-red-400" />
-          OUT OF BUDGET
+          {plainState(agent.state, 'out_of_budget')}
         </span>
       );
     }
@@ -300,55 +302,55 @@ export const FleetView: React.FC<FleetViewProps> = ({
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-800">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-1.5" />
-            RUNNING
+            {plainState(state)}
           </span>
         );
       case 'SLEEPING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
             <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mr-1.5" />
-            SLEEPING ($0 Compute)
+            {plainState(state)} (costs nothing)
           </span>
         );
       case 'PENDING_DEPLOY':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
             <Clock className="w-3 h-3 mr-1 text-blue-600 dark:text-blue-400" />
-            PENDING DEPLOY
+            {plainState(state)}: waiting to deploy
           </span>
         );
       case 'DEPLOYING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-ping mr-1.5" />
-            DEPLOYING...
+            {plainState(state)}: deploying
           </span>
         );
       case 'PENDING_BUDGET':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
             <AlertCircle className="w-3 h-3 mr-1 text-amber-600 dark:text-amber-400" />
-            PENDING BUDGET
+            {plainState(state)}: needs a budget
           </span>
         );
       case 'PAUSED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-400 border border-amber-800">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5" />
-            PAUSED (Quarantine)
+            {plainState(state)}
           </span>
         );
       case 'RETIRED_PENDING_PURGE':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-950 text-red-400 border border-red-800">
             <AlertCircle className="w-3 h-3 mr-1" />
-            SCREAM TEST (Retiring)
+            {plainState(state)}
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700">
-            {state}
+            {plainState(state)}
           </span>
         );
     }
@@ -388,13 +390,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <Zap className="w-5 h-5 text-indigo-500" />
-            <span>
-              {filterCategory === 'USER'
-                ? 'Autonomous Agents'
-                : filterCategory === 'BUILTIN'
-                ? 'System'
-                : 'All Fleet Cartridges'}
-            </span>
+            <span>{screenTitle('fleet')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             {filterCategory === 'USER'
@@ -414,7 +410,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <span>User Agents</span>
+            <span>Your agents</span>
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] ${
                 filterCategory === 'USER'
@@ -468,7 +464,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{displayedAgents.length}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {filterCategory === 'USER' ? 'Staff Agent Personas' : filterCategory === 'BUILTIN' ? 'System Utilities' : 'Autonomous Cartridges'}
+            {filterCategory === 'USER' ? 'Your agents' : filterCategory === 'BUILTIN' ? 'Built-in services' : 'All agents'}
           </div>
         </div>
 
@@ -537,7 +533,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800'
               }`}
             >
-              {st}
+              {st === 'ALL' ? 'All' : st === 'ISOLATED' ? 'Paused and cut off' : plainState(st)}
             </button>
           ))}
         </div>
@@ -580,7 +576,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         onClick={() => onSelectAgent(agent.id)}
                         className="text-left font-bold text-slate-900 dark:text-slate-100 hover:text-emerald-600 dark:hover:text-emerald-400 transition flex items-center space-x-1.5"
                       >
-                        <span>{agent.name}</span>
+                        <span>{agentDisplayName(agent)}</span>
                         <ExternalLink className="w-3 h-3 text-slate-400" />
                       </button>
                       {agent.isBuiltin || agent.category === 'builtin' ? (
@@ -589,7 +585,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                       ) : (
                         <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                          User Agent
+                          Your agent
                         </span>
                       )}
                       {(() => {
@@ -679,7 +675,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                             {cat && isSubscriptionModel(cat) && (
                               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                                 <Sparkles className="w-2.5 h-2.5" />
-                                {isPersonalByomModel(cat) ? 'BYOM' : 'Sub'}
+                                {isPersonalByomModel(cat) ? 'Own plan' : 'Sub'}
                               </span>
                             )}
                           </div>

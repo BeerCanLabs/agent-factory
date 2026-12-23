@@ -21,7 +21,7 @@ const AGENT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const BUILD_PHASES = [
   { id: 'searching', label: 'searching catalog' },
   { id: 'authoring', label: 'authoring' },
-  { id: 'validating', label: 'validating SK1/smoke' },
+  { id: 'validating', label: 'checking it works' },
   { id: 'attached', label: 'registered & attached' },
   { id: 'proposal', label: 'optional system proposal pending' },
 ] as const;
@@ -69,7 +69,7 @@ export function skillBuilderTurn(input: { targetAgent: string; goal: string }): 
     'Outputs: the result of that capability',
     `Target agent: ${targetAgent}`,
     'Systems: none',
-    `Search the catalog before authoring. If nothing fits, author a spec 1 skill, validate SK1 and the dry-run smoke, register it, and attach it to ${targetAgent}.`,
+    `Search the catalog before authoring. If nothing fits, author a spec 1 skill, check its manifest and run the dry-run smoke test, register it, and attach it to ${targetAgent}.`,
   ].join('\n');
   return { content: message, message, targetAgent, goal, handoff: 'build-skill' };
 }

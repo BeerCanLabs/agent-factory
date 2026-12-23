@@ -74,7 +74,7 @@ describe('E5-S6 Setup sidebar entry', () => {
     const html = renderToStaticMarkup(
       <Sidebar currentScreen="fleet" onSelectScreen={() => {}} pendingApprovalsCount={0} activeAgentsCount={0} />,
     );
-    assert.match(html, />Setup</);
+    assert.match(html, />Setup checklist</);
   });
 
   it('AC 3: clicking the Setup entry selects the readiness screen', () => {
@@ -91,11 +91,11 @@ describe('E5-S6 Setup sidebar entry', () => {
       if (Array.isArray(n)) { for (const c of n) { const r = find(c); if (r) return r; } return null; }
       if (!n || typeof n !== 'object' || !('props' in n)) return null;
       const el = n as { type: unknown; props: { onClick?: () => void; children?: unknown } };
-      if (el.type === 'button' && el.props.onClick && text(el).trim() === 'Setup') return el;
+      if (el.type === 'button' && el.props.onClick && text(el).trim() === 'Setup checklist') return el;
       return find(el.props.children);
     };
     const btn = find(tree);
-    assert.ok(btn, 'Setup button found');
+    assert.ok(btn, 'Setup checklist button found');
     btn.props.onClick!();
     assert.deepEqual(picked, ['readiness']);
   });

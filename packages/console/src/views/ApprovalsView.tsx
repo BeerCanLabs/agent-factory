@@ -25,6 +25,7 @@ import {
   type DecisionCard,
   type StoryRow,
 } from './approvals-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 interface ApprovalsViewProps {
   approvals: ApprovalItem[];
@@ -247,7 +248,7 @@ const DecisionHoldBody: React.FC<{ card: DecisionCard }> = ({ card }) => {
       )}
       {card.finopsUrl && (
         <a href={card.finopsUrl} target="_blank" rel="noreferrer noopener" className="inline-block text-sky-700 dark:text-sky-400 font-semibold hover:underline">
-          FinOps estimate
+          Cost estimate
         </a>
       )}
       {card.epics.length > 0 && (
@@ -354,7 +355,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <CheckSquare className="w-5 h-5 text-amber-500 dark:text-amber-400" />
-            <span>Approvals</span>
+            <span>{screenTitle('approvals')}</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {selected && isDecisionHold(selected) ? DECISION_PAGE_INTRO : EGRESS_PAGE_INTRO}

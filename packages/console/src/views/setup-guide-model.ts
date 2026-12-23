@@ -183,7 +183,7 @@ const DEPLOY_NEXT: Record<string, string> = {
   smoke_failed: 'The new agent did not answer its first check. Look at its runtime log, fix the cause, then press Try again.',
   shared_runtime_not_configured: 'No shared runtime is set up for this factory. An operator must set it before any agent can deploy.',
   deploy_provider_not_configured: 'No deploy target is set up for this factory. An operator must set it before any agent can deploy.',
-  policy_required: 'The agent has no policy yet. Set its policy in the Agent Workbench, then press Try again.',
+  policy_required: 'The agent has no policy yet. Set its policy on the Talk to an agent page, then press Try again.',
 };
 
 /** A deploy the control plane answered with an error: its real text and a plain next step. */
@@ -268,7 +268,7 @@ export async function admitAndDeploy(api: AdmitDeployApi, report: (p: AdmitDeplo
     report({ phase: 'deploying', agentId, state, elapsedMs });
     if (isDeployedState(state)) return { kind: 'done', agentId };
     if (state === 'ERROR') {
-      return { kind: 'failed', agentId, message: 'The agent is in an error state after the deploy.', next: 'Open the agent in the Agent Workbench to see its runtime log, fix the cause, then press Try again.' };
+      return { kind: 'failed', agentId, message: 'The agent is in an error state after the deploy.', next: 'Open the agent on the Talk to an agent page to see its runtime log, fix the cause, then press Try again.' };
     }
     if (state === 'PENDING_DEPLOY' && settled) {
       // The deploy call ended and the agent is back where it began: it did not deploy.
@@ -293,7 +293,7 @@ export async function admitAndDeploy(api: AdmitDeployApi, report: (p: AdmitDeplo
 
 // ---- Handoff (E5-S10) ----
 
-export const HANDOFF_LIMIT = 'A chat popup that hands the conversation to a builder inside the same window is not built yet (#974). Until it is, you open each builder yourself.';
+export const HANDOFF_LIMIT = 'The console cannot yet hand your conversation to a builder in a popup in the same window. For now, open each builder yourself.';
 
 export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean; /** #1332: the fleet state when it needs attention (ERROR, PAUSED, ISOLATED). */ attentionState?: string };
 

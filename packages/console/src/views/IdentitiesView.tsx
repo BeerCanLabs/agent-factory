@@ -111,6 +111,7 @@ const ROLE_BADGE: Record<FactoryRole, string> = {
 
 import { ACTOR_RE } from '../components/OwnersEditor.js';
 import { displayPrincipal, normalizePrincipalInput, PRINCIPAL_HELP, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 // In lockstep with Bouncer & Control Plane validation rules (§6.12, packages/bouncer/src/identity.ts)
 const PRINCIPAL_ACTOR_REGEX = ACTOR_RE;
@@ -263,9 +264,9 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
               <Fingerprint className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-xl font-bold text-slate-900 dark:text-white">Identities & Access</h1>
+              <h1 className="text-xl font-bold text-slate-900 dark:text-white">{screenTitle('identities')}</h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Bouncer perimeter gate — map external IDs to people with authorized roles.
+                Link each person's chat accounts so agents know who is talking to them.
               </p>
             </div>
           </div>
@@ -288,15 +289,15 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
         <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
         <div className="space-y-1">
           <p className="font-semibold text-slate-200">
-            Perimeter Authorization & Clean Slate Identity Mapping
+            Agents only answer people they recognise
           </p>
           <p className="text-slate-400 leading-relaxed">
-            When an interaction arrives from an external surface (Discord, Slack, Teams, WebUI, CLI), the Bouncer
-            checks this registry to resolve who the caller is and verify their authorized roles. Unmapped callers or
-            callers without the required role (e.g.{' '}
+            When a message arrives from a chat app or another place (Discord, Slack, Teams, the web, the command line), the
+            factory checks this list to find out who sent it and what their role allows. Someone not on the list, or
+            without the role an action needs (for example{' '}
             <code className="text-emerald-300 font-mono bg-slate-800/80 px-1 py-0.5 rounded">operator</code> or{' '}
-            <code className="text-emerald-300 font-mono bg-slate-800/80 px-1 py-0.5 rounded">admin</code>) are refused
-            at the perimeter before any agent compute or tool execution is provisioned.
+            <code className="text-emerald-300 font-mono bg-slate-800/80 px-1 py-0.5 rounded">admin</code>), is turned
+            away before any agent starts work.
           </p>
         </div>
       </div>
@@ -596,8 +597,7 @@ export const IdentitiesViewBody: React.FC<IdentitiesViewProps> = ({ initialLinks
               <code className="text-emerald-400 font-mono">{displayPrincipal(unlinkTarget.actor)}</code>?
             </p>
             <p className="text-slate-400 text-[11px]">
-              This external caller will be immediately refused by the Bouncer perimeter gate for all agent
-              interactions until an administrator links them again.
+              Agents will stop answering this account until an admin links it again.
             </p>
           </div>
         </Dialog>
@@ -622,7 +622,7 @@ export class IdentitiesErrorBoundary extends React.Component<{ children: React.R
       return (
         <div className="p-12 text-center text-xs text-rose-400 space-y-3">
           <AlertCircle className="w-8 h-8 mx-auto text-rose-500" />
-          <p className="font-semibold text-rose-300">Identities & Access could not render</p>
+          <p className="font-semibold text-rose-300">{screenTitle('identities')} could not be shown</p>
           <ErrorBanner error={this.state.error} className="text-left" />
           <button
             type="button"
@@ -646,7 +646,7 @@ export const IdentitiesView: React.FC<IdentitiesViewProps> = ({ initialLinks }) 
       <div role="alert" className="p-12 text-center text-xs text-rose-400 space-y-2">
         <ShieldCheck className="w-8 h-8 mx-auto text-rose-500" />
         <p className="font-semibold text-rose-300">Access denied</p>
-        <p className="text-slate-400 text-[11px]">Identities & Access is limited to administrators.</p>
+        <p className="text-slate-400 text-[11px]">Only admins can open {screenTitle('identities')}.</p>
       </div>
     );
   }

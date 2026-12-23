@@ -5,6 +5,7 @@ import { decidableAgents, decideSummary, isFleetAdmin, roleSource } from '../aut
 import { firstRunOptional, firstRunTitle, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import { STAFF_NOTE_LEAD, type StaffHealthNote } from './setup-guide-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 export interface TourStop {
   /** Set when the screen alone is not unique (TOUR-2 steps that share a screen). */
@@ -73,18 +74,18 @@ export function tourStops(w: Whoami | null | undefined): TourStop[] {
   if (!hasAnyAccess(w)) return [];
   const admin = isFleetAdmin(w);
   const stops: TourStop[] = [
-    { screen: 'fleet', title: 'Fleet Command', text: 'See every agent, its state and what it costs.' },
-    { screen: 'workbench', title: 'Agent Workbench', text: 'Open an agent and talk to it in its Conversation tab.' },
-    { screen: 'approvals', title: 'Approvals', text: 'Decisions waiting on a person. You can decide the ones that name you or your agents.' },
-    { screen: 'skills', title: 'Skill Catalog', text: 'The skills agents can adopt.' },
-    { screen: 'profile', title: 'Profile', text: 'Link your chat and GitHub accounts so agents know who you are.' },
-    { screen: 'keys', title: 'Your API Keys', text: 'Keys that sign in as you from scripts and tools.' },
+    { screen: 'fleet', title: screenTitle('fleet'), text: 'See every agent, its state and what it costs.' },
+    { screen: 'workbench', title: screenTitle('workbench'), text: 'Open an agent and talk to it in its Conversation tab.' },
+    { screen: 'approvals', title: screenTitle('approvals'), text: 'Decisions waiting on a person. You can decide the ones that name you or your agents.' },
+    { screen: 'skills', title: screenTitle('skills'), text: 'The skills agents can adopt.' },
+    { screen: 'profile', title: screenTitle('profile'), text: 'Link your chat and GitHub accounts so agents know who you are.' },
+    { screen: 'keys', title: screenTitle('keys'), text: 'Keys that sign in as you from scripts and tools.' },
   ];
-  if (canAccessSubscriptions(w)) stops.push({ screen: 'subscriptions', title: 'Subscriptions', text: 'Connect a model plan you pay for.' });
-  if (canManagePeople(w)) stops.push({ screen: 'people', title: 'People & Access', text: 'Give people roles and see who has access.' });
+  if (canAccessSubscriptions(w)) stops.push({ screen: 'subscriptions', title: screenTitle('subscriptions'), text: 'Connect a model plan you pay for.' });
+  if (canManagePeople(w)) stops.push({ screen: 'people', title: screenTitle('people'), text: 'Give people roles and see who has access.' });
   if (admin) {
-    stops.push({ screen: 'models', title: 'Models & Providers', text: 'Choose which models the factory offers.' });
-    stops.push({ screen: 'studio', title: 'Cartridge Studio', text: 'Register a new agent by hand.' });
+    stops.push({ screen: 'models', title: screenTitle('models'), text: 'Choose which models the factory offers.' });
+    stops.push({ screen: 'studio', title: screenTitle('studio'), text: 'Register a new agent by hand.' });
   }
   return stops;
 }
@@ -101,10 +102,10 @@ export function nextSteps(w: Whoami | null | undefined): NextStep[] {
 
 /** X1204: the admin's tour after the last setup step. */
 export const SETUP_TOUR: TourStop[] = [
-  { screen: 'fleet', title: 'Fleet Command', text: 'Your agents, their state and their cost, including the Factory Manager you just admitted.' },
-  { screen: 'approvals', title: 'Approvals', text: 'Where decisions land when an agent needs a person.' },
-  { screen: 'people', title: 'People & Access', text: 'Add people and choose their roles.' },
-  { screen: 'models', title: 'Models & Providers', text: 'Change the default model or add another.' },
+  { screen: 'fleet', title: screenTitle('fleet'), text: 'Your agents, their state and their cost, including the Factory Manager you just admitted.' },
+  { screen: 'approvals', title: screenTitle('approvals'), text: 'Where decisions land when an agent needs a person.' },
+  { screen: 'people', title: screenTitle('people'), text: 'Add people and choose their roles.' },
+  { screen: 'models', title: screenTitle('models'), text: 'Change the default model or add another.' },
 ];
 
 /** ORDER (#1256): the admin's next steps after setup, in the shared first-run order (titles from the one list). */

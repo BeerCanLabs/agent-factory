@@ -231,7 +231,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
                       {cat && isSubscriptionModel(cat) && (
                         <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300">
                           <Sparkles className="w-2.5 h-2.5" />
-                          {isPersonalByomModel(cat) ? 'BYOM $0' : 'Subscription'}
+                          {isPersonalByomModel(cat) ? 'Own plan $0' : 'Subscription'}
                         </span>
                       )}
                       {isCurrent && tag('Current', 'ok')}
