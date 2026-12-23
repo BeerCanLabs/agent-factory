@@ -11,7 +11,7 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { bearerAuth } from '@beercanlabs/factory-auth';
 import { verifyConsentState } from './connections.js';
 import { createFactoryServer, type FactoryState } from './app.js';
-import { GITHUB_APP_EVENTS, githubAppSecretNames } from './github-app-setup.js';
+import { EXPLICIT_APP_PERMISSIONS, GITHUB_APP_EVENTS, buildManifest, githubAppSecretNames } from './github-app-setup.js';
 import { OWNER } from './github-app-owners.js';
 import { CONTROL_PLANE_ROUTES, getMcpSchemaCatalog, getOpenApiDocument } from './route-registry.js';
 
@@ -157,6 +157,7 @@ describe('GitHub App start drift guard (#593)', { concurrency: false }, () => {
       projects: true,
       workflows: true,
       ci: true,
+      permissions: { contents: 'write', pull_requests: 'write', issues: 'write', organization_projects: 'write', actions: 'write', checks: 'read', statuses: 'read' },
     };
     for (const field of declared) assert.ok(field in samples, `schema field ${field} has no value to send`);
     assert.equal(declared.has('notAStartField'), false);
@@ -203,6 +204,68 @@ describe('GitHub App start drift guard (#593)', { concurrency: false }, () => {
     assert.equal(orgOnly.status, 200, JSON.stringify(orgOnly.body));
     assert.ok(orgOnly.body.action.startsWith('https://github.example/organizations/acme-org/settings/apps/new?state='));
     assert.equal((await post({ org: 'no/slash' })).body.error, 'invalid_org');
+  });
+
+  // GAP-431: a product asks for an agent's minimum permissions.
+  it('declares the same permissions allowlist as the handler', () => {
+    const schema = startSchema().properties!.permissions;
+    assert.equal(schema.type, 'object');
+    assert.equal(schema.additionalProperties, false);
+    assert.equal(schema.maxProperties, 20);
+    assert.deepEqual(Object.keys(schema.properties!).sort(), [...EXPLICIT_APP_PERMISSIONS].sort());
+    for (const key of EXPLICIT_APP_PERMISSIONS) assert.deepEqual([...(schema.properties![key].enum ?? [])], ['read', 'write']);
+    for (const risky of ['administration', 'secrets', 'members', 'organization_administration', 'organization_secrets', 'environments', 'repository_hooks']) {
+      assert.equal((EXPLICIT_APP_PERMISSIONS as readonly string[]).includes(risky), false, risky);
+    }
+  });
+
+  it('an explicit permissions map replaces the derived permissions and always adds metadata read', async () => {
+    const sent = await post({ permissions: { contents: 'read', pull_requests: 'write' } });
+    assert.equal(sent.status, 200, JSON.stringify(sent.body));
+    assert.deepEqual(sent.body.manifest.default_permissions, { contents: 'read', pull_requests: 'write', metadata: 'read' });
+    assert.deepEqual(sent.body.manifest.default_events, []);
+    assert.equal('hook_attributes' in sent.body.manifest, false);
+
+    // metadata is always read, even when the caller asks for write.
+    const meta = await post({ permissions: { metadata: 'write', issues: 'read' } });
+    assert.equal(meta.status, 200, JSON.stringify(meta.body));
+    assert.deepEqual(meta.body.manifest.default_permissions, { issues: 'read', metadata: 'read' });
+
+    // Events and the webhook are still decided by the flags; checks and statuses are not forced in.
+    const events = await post({ events: true, permissions: { contents: 'write' } });
+    assert.equal(events.status, 200, JSON.stringify(events.body));
+    assert.deepEqual(events.body.manifest.default_permissions, { contents: 'write', metadata: 'read' });
+    assert.deepEqual(events.body.manifest.default_events, GITHUB_APP_EVENTS);
+    assert.equal(events.body.manifest.hook_attributes.url, 'https://factory.example.com/api/v1/hooks/archie');
+
+    assert.deepEqual(buildManifest('https://f.example', 'a', 'A', {}, undefined, { checks: 'read' }).default_permissions, { checks: 'read', metadata: 'read' });
+  });
+
+  it('refuses an unknown or high-risk permission, a bad level, a non-object, and too many entries with 400 invalid_permissions', async () => {
+    for (const permissions of [
+      { administration: 'write' },
+      { secrets: 'read' },
+      { not_a_permission: 'read' },
+      { contents: 'admin' },
+      { contents: true },
+      ['contents'],
+      'contents',
+      null,
+      Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`p${i}`, 'read'])),
+    ]) {
+      const res = await post({ permissions });
+      assert.equal(res.status, 400, JSON.stringify(permissions));
+      assert.equal(res.body.error, 'invalid_permissions');
+      assert.equal(typeof res.body.message, 'string');
+      assert.ok(res.body.message.length > 0);
+    }
+  });
+
+  it('without permissions the manifest is unchanged', async () => {
+    const res = await post({});
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.deepEqual(res.body.manifest.default_permissions, { contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read' });
+    assert.deepEqual(res.body.manifest.default_permissions, buildManifest('https://factory.example.com', 'archie', 'Archie').default_permissions);
   });
 
   it('lists the fields on generated OpenAPI and the start_github_app_flow MCP tool', async () => {
