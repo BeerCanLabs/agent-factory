@@ -38,9 +38,11 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   ['cloud claim', /AWS ECS Fargate|\bECS task\b|\bEventBridge\b|\bObject Lock\b|\bSecrets Manager\b|\bIAM Task Role\b|\bS3 WAL\b|S3 Remote Mind Vault|\bSQLite\b|PRAGMA WAL/],
   // Claims the console made without the factory reporting them (GAP-425).
   ['false claim', /\bRecently\b|BeerCanLabs Engine|\bv0\.1\.0\b|Cryptographically Sealed|Pre-Flight Passed/],
+  // Facts the Agents page and header printed that the factory never reports (GAP-436).
+  ['unreported fact', /Perimeter Isolation|No Public IPs|Active Containers|Cold \/ Sleeping|allocated budget|\bPersistence\b|\bDepartment\b|Pending Verify/],
   // Engineering words found on the d17 rehearsal (GAP-435): what a manager met on the header, Costs, Ledger, Agents,
   // Approvals and chat screens. Each was reworded; the entry keeps it from coming back.
-  ['jargon', /\bWORM\b|Cryptographic|Hash Chain|Send Turn|token burn|kill-switch|Circuit Breaker|Payment Required|Pricing Rate Engine|agent personas|Held by the gatekeeper-egress|Autonomous Fleet Operations/],
+  ['jargon', /\bWORM\b|Cryptographic|Hash Chain|Send Turn|token burn|kill-switch|Circuit Breaker|Payment Required|Pricing Rate Engine|agent personas|gatekeeper-egress|Autonomous Fleet Operations/],
   // Rule and issue codes (GAP-426): section signs, invariant ids such as E9, K4, SK2, M5, CL3, SV1, X1207, and
   // GAP-, TSK- and #1234 references.
   ['section sign', /§/],

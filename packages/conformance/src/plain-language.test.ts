@@ -19,6 +19,7 @@ describe('the console banned-terms list', () => {
       ['cloud claim', ['AWS ECS Fargate', 'EventBridge', 'Secrets Manager', 'SQLite']],
       ['false claim', ['Cryptographically Sealed', 'v0.1.0', 'Last saved: Recently']],
       ['jargon', ['Ledger WORM:', 'Send Turn', 'token burn attribution', '402 Payment Required', 'Held by the gatekeeper-egress']],
+      ['unreported fact', ['Perimeter Isolation', 'No Public IPs', 'Active Containers', 'Cold / Sleeping', 'allocated budget', 'Persistence', 'Department', 'Pending Verify']],
       ['section sign', ['(§6.9 M5)']],
       ['rule id', ['E9 Hold', 'SK2', 'CL3', 'SV1', 'X1207']],
       ['gap id', ['GAP-070']],

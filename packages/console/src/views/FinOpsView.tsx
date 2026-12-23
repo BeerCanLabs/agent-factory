@@ -206,7 +206,6 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <thead className="bg-slate-100 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Agent</th>
-                <th className="py-3 px-4">Department</th>
                 <th className="py-3 px-4">Active Model</th>
                 <th className="py-3 px-4">Current Spend</th>
                 <th className="py-3 px-4">Configured Budget</th>
@@ -236,9 +235,6 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                     <td className="py-3 px-4">
                       <div className="font-bold text-slate-900 dark:text-white">{agent.name}</div>
                       <div className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">{agent.id}</div>
-                    </td>
-                    <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
-                      {agent.domain || 'Autonomous Agent Operations'}
                     </td>
                     <td className="py-3 px-4">
                       {(() => {

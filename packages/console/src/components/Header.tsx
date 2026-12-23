@@ -204,7 +204,7 @@ export const Header: React.FC<HeaderProps> = ({
             disabled={verifyingWorm}
             className="ml-2 text-[10px] bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 transition"
           >
-            {verifyingWorm ? 'Checking…' : 'Check'}
+            {verifyingWorm ? 'Checking...' : 'Check'}
           </button>
         </div>
 
