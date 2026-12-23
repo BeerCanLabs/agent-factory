@@ -1,4 +1,7 @@
 import React, { useState, useEffect } from 'react';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
 import { DollarSign, AlertOctagon, TrendingUp, ShieldAlert, Cpu, CheckCircle, Sparkles } from 'lucide-react';
 import type { AgentRecord, StoredModel, SubscriptionSpendReport } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
@@ -15,6 +18,8 @@ interface FinOpsViewProps {
 export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => {
   const permissions = usePermissions();
   const [viewPeriod, setViewPeriod] = useState<'daily' | 'monthly'>('monthly');
+  // TSK-522 (d6): a failed pricing, budget or Quarantine action shows here, never only in the browser console.
+  const [actionError, setActionError] = useState<unknown>(null);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
   const [newBudgetLimit, setNewBudgetLimit] = useState<number>(100);
   const [editingPeriod, setEditingPeriod] = useState<'daily' | 'monthly'>('monthly');
@@ -36,7 +41,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
     if (catRes.status === 'fulfilled') {
       setModels(catRes.value.models);
     } else {
-      console.warn('Failed to load model pricing:', catRes.reason?.message);
+      setActionError(failed('load model prices', catRes.reason));
     }
     if (subSpendRes.status === 'fulfilled') {
       setSubscriptionSpend(subSpendRes.value);
@@ -58,7 +63,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
       void loadModels();
       setTimeout(() => setPricingSuccess(null), 4000);
     } catch (e: any) {
-      alert(`Pricing update failed: ${e.message}`);
+      setActionError(failed(`update the price of ${name}`, e));
     }
   };
 
@@ -84,10 +89,11 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
     setIsUpdating(true);
     try {
       await factoryApi.setAgentBudget(agentId, newBudgetLimit, editingPeriod);
+      setActionError(null);
       setEditingAgentId(null);
       onRefresh();
     } catch (err: any) {
-      console.error(`Budget update failed: ${err.message}`);
+      setActionError(failed(`update the budget of ${agents.find((a) => a.id === agentId)?.name ?? agentId}`, err));
     } finally {
       setIsUpdating(false);
     }
@@ -97,14 +103,16 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
     if (!confirm(`EMERGENCY ACTION: Sever all network egress for ${agent.name} immediately?`)) return;
     try {
       await factoryApi.isolateAgent(agent.id);
+      setActionError(null);
       onRefresh();
     } catch (err: any) {
-      console.error(`Isolation failed: ${err.message}`);
+      setActionError(failed(`quarantine ${agent.name}`, err));
     }
   };
 
   return (
     <div className="space-y-6">
+      <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
       {/* Header & Window Toggle */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
@@ -365,6 +373,13 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                   </tr>
                 );
               })}
+              {budgetedAgents.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="p-4">
+                    <EmptyState title="No agents with a budget yet." body="Agents you create show their spending and budget here." />
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

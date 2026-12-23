@@ -3,12 +3,15 @@ import { AlertOctagon, AlertTriangle, ShieldCheck, Flame, Bug, RefreshCw } from 
 import type { AgentRecord, TriageIncident } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { loadTriage, watchdogSummary } from './triage-model.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
 
 export const TriageView: React.FC = () => {
   const [incidents, setIncidents] = useState<TriageIncident[]>([]);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [loaded, setLoaded] = useState(false);
 
   const loadIncidents = async () => {
     setIsRefreshing(true);
@@ -19,6 +22,7 @@ export const TriageView: React.FC = () => {
       setIncidents(data.incidents);
       setAgents(data.agents);
       setLoadFailed(data.loadFailed);
+      setLoaded(true);
     } finally {
       setIsRefreshing(false);
     }
@@ -124,6 +128,8 @@ export const TriageView: React.FC = () => {
 
       </div>
 
+      {loadFailed ? <ErrorBanner error="Couldn't load the problem list. Refresh to try again." /> : null}
+
       {/* Incident List */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm transition-colors">
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 font-bold text-sm text-slate-900 dark:text-white flex items-center space-x-2">
@@ -131,6 +137,9 @@ export const TriageView: React.FC = () => {
           <span>Incident Stream</span>
         </div>
 
+        {loaded && !loadFailed && incidents.length === 0 ? (
+          <EmptyState title="No problems right now." body="Agents with a problem show up here." />
+        ) : null}
         <div className="divide-y divide-slate-200 dark:divide-slate-800/60">
           {incidents.map((inc) => (
             <div key={inc.id} className="p-4 hover:bg-slate-50 dark:hover:bg-slate-850 transition space-y-2">

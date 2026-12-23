@@ -2,19 +2,30 @@ import React, { useState, useEffect } from 'react';
 import { FileText, CheckCircle2, ShieldCheck, Download, Search, Hash, Clock, User, AlertTriangle } from 'lucide-react';
 import type { LedgerEvent } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
+import { failed, friendlyText } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
 
 export const LedgerView: React.FC = () => {
   const [events, setEvents] = useState<LedgerEvent[]>([]);
   const [selectedEvent, setSelectedEvent] = useState<LedgerEvent | null>(null);
   const [filterQuery, setFilterQuery] = useState('');
   const [isVerifying, setIsVerifying] = useState(false);
-  const [verifyResult, setVerifyResult] = useState<{ ok: boolean; checkpoints: number; reason?: string } | null>(null);
+  const [verifyResult, setVerifyResult] = useState<{ ok: boolean; checkpoints: number; reason?: string; requestFailed?: boolean } | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   useEffect(() => {
     async function load() {
-      const data = await factoryApi.getLedger(50);
-      setEvents(data);
-      if (data.length > 0) setSelectedEvent(data[0]);
+      try {
+        const data = await factoryApi.getLedger(50);
+        setEvents(data);
+        setLoadError(null);
+        setLoaded(true);
+        if (data.length > 0) setSelectedEvent(data[0]);
+      } catch (err) {
+        setLoadError(failed('load the activity log', err));
+      }
     }
     load();
   }, []);
@@ -25,7 +36,7 @@ export const LedgerView: React.FC = () => {
       const res = await factoryApi.verifyLedgerWorm();
       setVerifyResult({ ok: res.ok, checkpoints: res.checkpointsChecked, reason: res.reason });
     } catch (err: any) {
-      setVerifyResult({ ok: false, checkpoints: 0, reason: err?.message || 'Verification request failed' });
+      setVerifyResult({ ok: false, checkpoints: 0, reason: friendlyText(failed('check the activity log', err)), requestFailed: true });
     } finally {
       setIsVerifying(false);
     }
@@ -108,10 +119,19 @@ export const LedgerView: React.FC = () => {
             <div className="flex items-center space-x-2.5">
               <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
               <div>
-                <span className="font-bold">Cryptographic WORM Verification FAILED!</span>
-                <p className="text-rose-700 dark:text-rose-400/80 mt-0.5">
-                  Ledger verification detected tampered or unverified records: {verifyResult.reason || 'Hash chain mismatch or unreachable sink'}.
-                </p>
+                {verifyResult.requestFailed ? (
+                  <>
+                    <span className="font-bold">Couldn't check the ledger.</span>
+                    <p className="text-rose-700 dark:text-rose-400/80 mt-0.5">{verifyResult.reason}</p>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold">Cryptographic WORM Verification FAILED!</span>
+                    <p className="text-rose-700 dark:text-rose-400/80 mt-0.5">
+                      Ledger verification detected tampered or unverified records: {verifyResult.reason || 'Hash chain mismatch or unreachable sink'}.
+                    </p>
+                  </>
+                )}
               </div>
             </div>
             <button onClick={() => setVerifyResult(null)} className="text-rose-600 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-200 text-xs">
@@ -120,6 +140,8 @@ export const LedgerView: React.FC = () => {
           </div>
         )
       )}
+
+      {loadError ? <ErrorBanner error={loadError} /> : null}
 
       {/* Search Input */}
       <div className="relative">
@@ -136,6 +158,11 @@ export const LedgerView: React.FC = () => {
       {/* Split View: Event Table & Payload Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Event List */}
+        {loaded && events.length === 0 ? (
+          <div className="lg:col-span-2">
+            <EmptyState title="No activity recorded yet." />
+          </div>
+        ) : (
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm transition-colors">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -195,6 +222,7 @@ export const LedgerView: React.FC = () => {
             </table>
           </div>
         </div>
+        )}
 
         {/* Selected Event Payload Detail */}
         {selectedEvent && (

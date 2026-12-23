@@ -7,13 +7,15 @@ import { useAuth } from '../auth/CloudflareAuth.js';
 import { validActAs } from '../auth/access-gate.js';
 import { AGENT_ROLES, clearRetiredSubject, FLEET_ROLES, filterAccess, grantsToCreate, groupGrants, pickerPrincipals, retireConfirmCopy, retireErrorMessage, retiredSelf, retiredSelfMessage, visibleAccess, visiblePrincipals } from './people-model.js';
 import { sessionLifetimeCopy } from './keys-model.js';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 
 /** Admin list/revoke of one person's sessions and refresh families (D-4, #436). */
 function PersonSessions({ owner }: { owner: string }) {
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<AccountSession[]>([]);
   const [families, setFamilies] = useState<RefreshFamily[]>([]);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const load = async () => {
     const [s, f] = await Promise.all([factoryApi.listAccountSessions(owner), factoryApi.listRefreshFamilies(owner)]);
     setSessions(s.sessions);
@@ -21,27 +23,27 @@ function PersonSessions({ owner }: { owner: string }) {
   };
   const toggle = async () => {
     if (open) return setOpen(false);
-    setError('');
+    setError(null);
     try {
       await load();
       setOpen(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('load the sessions', e));
     }
   };
   const revoke = async (f: () => Promise<unknown>) => {
-    setError('');
+    setError(null);
     try {
       await f();
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('end the session', e));
     }
   };
   return (
     <div className="mt-1">
       <button className={btn} onClick={() => void toggle()}>{open ? 'Hide sessions' : 'Sessions'}</button>
-      {error && <p className="text-red-600">{error}</p>}
+      {error ? <ErrorBanner error={error} className="mt-1" /> : null}
       {open && (
         <div className="mt-1 space-y-1">
           <p className="text-slate-500">{sessionLifetimeCopy()}</p>
@@ -95,7 +97,7 @@ export const PeopleView: React.FC = () => {
   const { setActAs, whoami } = useAuth();
   const [principals, setPrincipals] = useState<PrincipalView[]>([]);
   const [grants, setGrants] = useState<GrantView[]>([]);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<unknown>(null);
   const [form, setForm] = useState<{ subject: string; role: string; scope: 'fleet' | 'agents'; agents: string[] }>({ subject: '', role: 'viewer', scope: 'fleet', agents: [] });
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [q, setQ] = useState('');
@@ -106,14 +108,14 @@ export const PeopleView: React.FC = () => {
   const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
 
   const load = async () => {
-    setError('');
+    setError(null);
     try {
       const [p, g, a] = await Promise.all([factoryApi.listPrincipals({ includeRetired: true }), factoryApi.listGrants(), factoryApi.listAgents().catch(() => [])]);
       setPrincipals(p.principals);
       setGrants(g.grants);
       setAgents(a.map((x) => ({ ...x, name: x.name || x.id })));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('load people and access', e));
     }
   };
   useEffect(() => void load(), []);
@@ -122,7 +124,7 @@ export const PeopleView: React.FC = () => {
       await f();
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('make the change', e));
     }
   };
   /** #1196: retire and restore show the server's reason in plain words (last admin, email taken). */
@@ -170,7 +172,7 @@ export const PeopleView: React.FC = () => {
           <p>{roleRemoval.who} loses {roleRemoval.what} now. Anything they could do only through it stops working. You can grant it again later.</p>
         </ConfirmDialog>
       )}
-      {error && <p className="text-red-600 text-xs">{error}</p>}
+      {error ? <ErrorBanner error={error} /> : null}
       {agents.some((a) => a.houseStaff) && (
         <section className={box} aria-label="House staff">
           <h2 className="font-semibold mb-2">House staff</h2>

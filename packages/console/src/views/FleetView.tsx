@@ -1,4 +1,7 @@
-import React, { useState } from 'react';
+import { failed } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
+import { EmptyState } from '../components/EmptyState.js';
+import React, { useEffect, useState } from 'react';
 import {
   Play,
   Square,
@@ -87,6 +90,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [wakePrompt, setWakePrompt] = useState('');
   const [isWaking, setIsWaking] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  // TSK-522 (d6): a failed action shows an inline banner, never a browser alert.
+  const [actionError, setActionError] = useState<unknown>(null);
+  useEffect(() => {
+    if (actionMessage) setActionError(null);
+  }, [actionMessage]);
   const [budgetModalAgent, setBudgetModalAgent] = useState<AgentRecord | null>(null);
   const [budgetForm, setBudgetForm] = useState<BudgetFormData>({
     monthlyUsd: '',
@@ -94,7 +102,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
     dailyUsd: '',
   });
   const [budgetPolicy, setBudgetPolicy] = useState<AgentPolicy | null>(null);
-  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetError, setBudgetError] = useState<unknown>(null);
   const [isSettingBudget, setIsSettingBudget] = useState(false);
 
   const userAgents = agents.filter((a) => !a.isBuiltin && a.category !== 'builtin');
@@ -163,7 +171,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setWakePrompt('');
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to wake agent: ${err.message}`);
+      setActionError(failed(`wake ${wakeModalAgent.name}`, err));
     } finally {
       setIsWaking(false);
     }
@@ -193,7 +201,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setBudgetModalAgent(null);
       onRefresh();
     } catch (err: any) {
-      setBudgetError(err.message || 'Failed to update budget');
+      setBudgetError(failed(`update ${budgetModalAgent.name}'s budget`, err));
     } finally {
       setIsSettingBudget(false);
     }
@@ -201,7 +209,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   const handleSleep = async (agent: AgentRecord) => {
     if (!agent.lastRunId) {
-      alert('Agent is already cold or has no active run.');
+      setActionMessage(`${agent.name} is already asleep; there is nothing to stop.`);
       return;
     }
     try {
@@ -209,7 +217,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Sleep command sent to ${agent.name}.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to sleep agent: ${err.message}`);
+      setActionError(failed(`sleep ${agent.name}`, err));
     }
   };
 
@@ -222,7 +230,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Agent ${agent.name} quarantined/paused.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to pause agent: ${err.message}`);
+      setActionError(failed(`pause ${agent.name}`, err));
     }
   };
 
@@ -234,7 +242,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Agent ${agent.name} reset. It is asleep and its budget and memory are unchanged.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to reset agent: ${err.message}`);
+      setActionError(failed(`reset ${agent.name}`, err));
     }
   };
 
@@ -244,7 +252,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Agent ${agent.name} resumed to active service.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to resume agent: ${err.message}`);
+      setActionError(failed(`resume ${agent.name}`, err));
     }
   };
 
@@ -254,7 +262,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage(`Deployment triggered for ${agent.name}. Compute identity and task definitions are provisioning.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to deploy agent: ${err.message}`);
+      setActionError(failed(`deploy ${agent.name}`, err));
     }
   };
 
@@ -266,7 +274,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionMessage('Checked GitHub for latest release.');
       onRefresh();
     } catch (err: any) {
-      alert(`Failed to check update: ${err.message}`);
+      setActionError(failed('check for an update', err));
     } finally {
       setCheckingUpdateId(null);
     }
@@ -362,6 +370,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
         </ConfirmDialog>
       )}
       {/* Action Notification */}
+      <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
       {actionMessage && (
         <div className="bg-emerald-950/80 border border-emerald-800 text-emerald-300 px-4 py-2.5 rounded-lg flex items-center justify-between text-xs animate-fade-in">
           <div className="flex items-center space-x-2">
@@ -740,6 +749,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         <button
                           onClick={() => {
                             setWakePrompt('');
+                            setActionError(null);
                             setWakeModalAgent(agent);
                           }}
                           disabled={!permissions.canWake}
@@ -814,6 +824,17 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   </td>
                 </tr>
               ))}
+              {filteredAgents.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="p-4">
+                    {agents.length === 0 ? (
+                      <EmptyState title="No agents yet." body="Create one from Setup or the agent builder, and it shows up here." />
+                    ) : (
+                      <EmptyState title="No agents match." body="Clear the search or pick another tab to see the rest." />
+                    )}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
@@ -878,11 +899,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               </div>
             </div>
 
-            {budgetError && (
-              <div className="text-xs text-red-600 dark:text-red-400">
-                {budgetError}
-              </div>
-            )}
+            <ErrorBanner error={budgetError} />
             
             <div className="flex items-center justify-end space-x-3 pt-2">
               <button
@@ -922,6 +939,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               Waking starts the agent with its saved memory. It goes back to sleep after it has been idle for a while.
             </p>
 
+            <ErrorBanner error={actionError} />
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Initial Turn Prompt / Input Payload</label>
               <textarea

@@ -379,6 +379,48 @@ describe('S12: login page, OAuth state/PKCE, sessions (#362)', { concurrency: fa
     assert.equal((await get('/api/v1/whoami', { authorization: `Bearer ${out.secret}` })).status, 401, 'the old cli secret stops working');
   });
 
+  it('TSK-522 (d8): a browser never gets JSON from a sign-in failure; an API caller still does', async () => {
+    const browser = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8', 'sec-fetch-mode': 'navigate' };
+    const noJson = (html: string) => assert.doesNotMatch(html, /"error"\s*:|FACTORY_PUBLIC_BASE_URL|idp_unreachable|unknown_idp/);
+
+    const unknown = await get('/api/v1/auth/google/start', browser);
+    assert.equal(unknown.status, 404);
+    assert.match(unknown.headers.get('content-type') ?? '', /^text\/html/);
+    const unknownHtml = await unknown.text();
+    noJson(unknownHtml);
+    assert.match(unknownHtml, /That sign-in option isn&#39;t available on this factory\./);
+    assert.match(unknownHtml, /Sign in with Single sign-on/, 'the configured provider is the way back');
+    assert.deepEqual(await (await get('/api/v1/auth/google/start')).json(), { error: 'unknown_idp' });
+
+    const base = state.publicBaseUrl;
+    (state as { publicBaseUrl?: string }).publicBaseUrl = undefined;
+    try {
+      const unconfigured = await get('/api/v1/auth/oidc/start', browser);
+      assert.equal(unconfigured.status, 503);
+      const html = await unconfigured.text();
+      noJson(html);
+      assert.match(html, /web address has not been set/);
+      assert.match(html, /href="\/login">Try again</);
+      assert.equal(((await (await get('/api/v1/auth/oidc/start')).json()) as { error: string }).error, 'login_unconfigured');
+    } finally {
+      (state as { publicBaseUrl?: string }).publicBaseUrl = base;
+    }
+
+    const fetcher = state.oauthFetch;
+    state.oauthFetch = (async () => { throw new TypeError('fetch failed'); }) as typeof fetch;
+    try {
+      const unreachable = await get('/api/v1/auth/oidc/start', browser);
+      assert.equal(unreachable.status, 502);
+      const html = await unreachable.text();
+      noJson(html);
+      assert.match(html, /couldn&#39;t reach Single sign-on/);
+      assert.match(html, /Try again below, or sign in with a different account\./);
+      assert.equal(((await (await get('/api/v1/auth/oidc/start')).json()) as { error: string }).error, 'idp_unreachable');
+    } finally {
+      state.oauthFetch = fetcher;
+    }
+  });
+
   it('S13: a malformed CLI request is ignored, and a stranger gets no key', async () => {
     const cb = await signIn({ email: 'stephanie@example.com', email_verified: true }, { cliQuery: '?cli_port=80&cli_state=x&cli_challenge=y' });
     assert.equal(cb.headers.get('location'), '/ui');

@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle,
   ChevronDown,
   ChevronRight,
@@ -17,6 +16,8 @@ import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { effectivePrincipalOf } from '../auth/access-gate.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
 import {
   providerGroupOf,
   groupModelsByProvider,
@@ -52,7 +53,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
   const effectivePrincipal = effectivePrincipalOf(whoami);
 
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
 
   // Data states
   const [owners, setOwners] = useState<string[]>([]);
@@ -75,7 +76,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
   });
   const [modelAccessExpanded, setModelAccessExpanded] = useState(false);
   const [savingModels, setSavingModels] = useState(false);
-  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [modelsError, setModelsError] = useState<unknown>(null);
   const [modelsSavedAt, setModelsSavedAt] = useState<string | null>(null);
 
   // Budget Form
@@ -91,7 +92,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     dailyUsd: '',
   });
   const [savingBudget, setSavingBudget] = useState(false);
-  const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetError, setBudgetError] = useState<unknown>(null);
   const [budgetSavedAt, setBudgetSavedAt] = useState<string | null>(null);
 
   // Permissions
@@ -128,7 +129,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
       setInitialDraft(initDraft);
       setDraft(initDraft);
     } else {
-      setLoadError(`Failed to load agent models: ${modelsRes.reason?.message ?? String(modelsRes.reason)}`);
+      setLoadError(failed('load the agent models', modelsRes.reason));
     }
 
     if (catalogRes.status === 'fulfilled') {
@@ -179,7 +180,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
       setModelsSavedAt(new Date().toLocaleTimeString());
       onRefresh?.();
     } catch (e: any) {
-      setModelsError(e?.message ?? String(e));
+      setModelsError(failed('save the models', e));
     } finally {
       setSavingModels(false);
     }
@@ -218,7 +219,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
       setBudgetSavedAt(new Date().toLocaleTimeString());
       onRefresh?.();
     } catch (e: any) {
-      setBudgetError(e?.message ?? String(e));
+      setBudgetError(failed('save the budget', e));
     } finally {
       setSavingBudget(false);
     }
@@ -270,12 +271,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
 
   return (
     <div className="space-y-6">
-      {loadError && (
-        <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 p-3 rounded-lg border border-red-200 dark:border-red-900">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{loadError}</span>
-        </div>
-      )}
+      {loadError ? <ErrorBanner error={loadError} /> : null}
 
       {/* ========================================================================= */}
       {/* 1. TOP: Budget Card                                                        */}
@@ -347,12 +343,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
               </div>
             </div>
 
-            {budgetError && (
-              <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{budgetError}</span>
-              </div>
-            )}
+            {budgetError ? <ErrorBanner error={budgetError} /> : null}
             {budgetSavedAt && !budgetError && (
               <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
                 <CheckCircle className="w-4 h-4 shrink-0" />
@@ -530,12 +521,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
           </div>
         )}
 
-        {modelsError && (
-          <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{modelsError}</span>
-          </div>
-        )}
+        {modelsError ? <ErrorBanner error={modelsError} /> : null}
         {modelsSavedAt && !modelsError && (
           <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
             <CheckCircle className="w-4 h-4 shrink-0" />
