@@ -1,3 +1,5 @@
+import { failed, friendlyText } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Server,
@@ -86,7 +88,7 @@ export async function submitAdd(
     await onSave(req);
     return { ok: true, form: afterSave(form) };
   } catch (err: any) {
-    return { ok: false, error: addErrorText(err?.message ?? '', form.value.trim()) };
+    return { ok: false, error: addErrorText(friendlyText(failed('add the system', err)), form.value.trim()) };
   }
 }
 
@@ -126,7 +128,7 @@ export const AddFromTemplateDialog: React.FC<{
       }
     >
       <form id="add-from-template-form" onSubmit={save} className="space-y-4">
-        {error && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{error}</div>}
+        <ErrorBanner error={error} />
         {offered.length === 0 && <div role="status" className="text-xs text-amber-700 dark:text-amber-300">{NO_TEMPLATES_TEXT}</div>}
         <div>
           <label htmlFor="template-pick" className="block text-xs font-medium mb-1">Template</label>
@@ -161,7 +163,7 @@ export const GrantConnectorDialog: React.FC<{
 }> = ({ pkg, routes, agents, onGrant, onClose }) => {
   const [agentId, setAgentId] = useState(agents[0]?.id ?? '');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!agentId || busy) return;
@@ -171,7 +173,7 @@ export const GrantConnectorDialog: React.FC<{
       await onGrant(agentId);
       onClose();
     } catch (err: any) {
-      setError(err?.message ?? 'Failed to grant connector');
+      setError(failed('give the agent this connection', err));
     } finally {
       setBusy(false);
     }
@@ -191,7 +193,7 @@ export const GrantConnectorDialog: React.FC<{
       }
     >
       <form id="grant-connector-form" onSubmit={save} className="space-y-4">
-        {error && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{error}</div>}
+        <ErrorBanner error={error} />
         <p className="text-xs text-slate-600 dark:text-slate-300">
           This grants {pkg.name} routes on the chosen agent. It does not store an API key or OAuth client. Those stay on Credentials after you add them yourself.
         </p>
@@ -294,14 +296,16 @@ export const SystemsView: React.FC = () => {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [isProposeOpen, setIsProposeOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  // TSK-522 (d6): approve and reject failures show on the page, never in a browser alert.
+  const [pageError, setPageError] = useState<unknown>(null);
   const [templates, setTemplates] = useState<SystemTemplateView[]>([]);
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [connectors, setConnectors] = useState<ConnectorPackageView[]>([]);
   const [agents, setAgents] = useState<AgentRecord[]>([]);
   const [connectorBusy, setConnectorBusy] = useState<string | null>(null);
   const [grantPkg, setGrantPkg] = useState<ConnectorPackageView | null>(null);
-  const [connectorError, setConnectorError] = useState<string | null>(null);
+  const [connectorError, setConnectorError] = useState<unknown>(null);
 
   // Proposal form state
   const [formId, setFormId] = useState('');
@@ -337,11 +341,12 @@ export const SystemsView: React.FC = () => {
       setLoading(true);
       const list = await factoryApi.listSystems();
       setSystems(list);
+      setPageError(null);
       setTemplates(await loadTemplatesFor(isAdmin, () => factoryApi.listSystemTemplates()));
       setConnectors(await factoryApi.listConnectors().catch(() => []));
       setAgents(isAdmin ? grantableAgents(await factoryApi.listAgents().catch(() => [])) : []);
     } catch (err) {
-      console.error('Failed to load systems:', err);
+      setPageError(failed('load the connected systems', err));
     } finally {
       setLoading(false);
     }
@@ -486,7 +491,8 @@ export const SystemsView: React.FC = () => {
     if (maxContent.trim()) {
       const n = Number(maxContent);
       if (!Number.isInteger(n) || n <= 0) {
-        alert('Maximum message length must be a positive whole number of characters (Discord: 2000), or empty for no limit.');
+        setActionError('Maximum message length must be a positive whole number of characters (Discord: 2000), or empty for no limit.');
+        setSubmitting(false);
         return;
       }
       payload.maxContentChars = n;
@@ -517,7 +523,7 @@ export const SystemsView: React.FC = () => {
       setIsProposeOpen(false);
       await loadData();
     } catch (err: any) {
-      setActionError(err.message || 'Failed to propose system');
+      setActionError(failed('propose the system', err));
     } finally {
       setSubmitting(false);
     }
@@ -528,7 +534,7 @@ export const SystemsView: React.FC = () => {
       await factoryApi.approveSystem(id, version);
       await loadData();
     } catch (err: any) {
-      alert(`Approval failed: ${err.message}`);
+      setPageError(failed('approve the system', err));
     }
   };
 
@@ -537,7 +543,7 @@ export const SystemsView: React.FC = () => {
       await factoryApi.rejectSystem(id, version, 'Rejected by admin');
       await loadData();
     } catch (err: any) {
-      alert(`Rejection failed: ${err.message}`);
+      setPageError(failed('reject the system', err));
     }
   };
 
@@ -554,7 +560,7 @@ export const SystemsView: React.FC = () => {
       await factoryApi.addConnector(id, addConnectorBody(id));
       await loadData();
     } catch (err: any) {
-      setConnectorError(err?.message ?? 'Failed to add connector package');
+      setConnectorError(failed('add the connector package', err));
     } finally {
       setConnectorBusy(null);
     }
@@ -618,7 +624,8 @@ export const SystemsView: React.FC = () => {
         </div>
       </div>
 
-      {connectorError && <div role="alert" className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">{connectorError}</div>}
+      <ErrorBanner error={pageError} onDismiss={() => setPageError(null)} />
+      <ErrorBanner error={connectorError} />
       <ConnectorPackagesPanel
         connectors={connectors}
         systems={systems}
@@ -839,11 +846,7 @@ export const SystemsView: React.FC = () => {
         >
           <form id="propose-system-form" onSubmit={handleProposeSubmit} className="space-y-4">
 
-            {actionError && (
-              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 rounded-lg text-xs text-rose-700 dark:text-rose-300">
-                {actionError}
-              </div>
-            )}
+            <ErrorBanner error={actionError} />
 
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -1202,7 +1205,7 @@ function ProviderClient({ systemId, kind, canEdit }: { systemId: string; kind: '
   const [clientId, setClientId] = useState('');
   const [secret, setSecret] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
 
   useEffect(() => {
     factoryApi.getProviderClient(systemId).then((r) => setPresent(r.present)).catch(() => setPresent(null));
@@ -1217,7 +1220,7 @@ function ProviderClient({ systemId, kind, canEdit }: { systemId: string; kind: '
       setPresent(true);
       setOpen(false);
     } catch (err: any) {
-      setError(err.message || 'Failed to save');
+      setError(failed('save', err));
     } finally {
       // The value leaves the page as soon as it is sent.
       setSecret('');
@@ -1257,7 +1260,7 @@ function ProviderClient({ systemId, kind, canEdit }: { systemId: string; kind: '
             onChange={(e) => setSecret(e.target.value)}
             className="w-full px-2 py-1 border border-slate-300 dark:border-slate-700 rounded font-mono"
           />
-          {error && <div className="text-red-600">{error}</div>}
+          <ErrorBanner error={error} />
           <div className="flex gap-2">
             <button type="submit" disabled={busy} className="px-2 py-0.5 rounded bg-indigo-600 text-white disabled:opacity-50">
               {busy ? 'Saving...' : 'Save'}

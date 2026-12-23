@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, ArrowRight, CheckCircle, ExternalLink, Shield, Sparkles } from 'lucide-react';
+import { ArrowRight, CheckCircle, ExternalLink, Shield, Sparkles } from 'lucide-react';
 import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from './models-model.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
 
 interface PolicyEditorProps {
   agent: AgentRecord;
@@ -23,7 +25,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   const [catalog, setCatalog] = useState<OfferedModel[]>([]);
   const [routes, setRoutes] = useState<string[]>([]);
   const [hosts, setHosts] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -44,7 +46,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
         setRoutes(p.routes ?? []);
         setHosts(p.hosts ?? []);
       } else {
-        setError(`Failed to load policy: ${pRes.reason?.message ?? String(pRes.reason)}`);
+        setError(failed('load the policy', pRes.reason));
       }
       if (mRes.status === 'fulfilled') {
         setModelsState(mRes.value);
@@ -84,7 +86,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
       setHosts(updated.hosts ?? []);
       setSaved(new Date().toLocaleTimeString());
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(failed('save the policy', e));
     } finally {
       setSaving(false);
     }
@@ -249,12 +251,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
         </div>
       </div>
 
-      {error && (
-        <div className="flex items-center space-x-2 text-xs text-red-600 dark:text-red-400">
-          <AlertTriangle className="w-4 h-4" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error ? <ErrorBanner error={error} /> : null}
       {saved && !error && (
         <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
           <CheckCircle className="w-4 h-4" />

@@ -3,7 +3,6 @@ import {
   Sparkles,
   KeyRound,
   CheckCircle,
-  AlertTriangle,
   ArrowRight,
   ArrowLeft,
   X,
@@ -28,6 +27,8 @@ import {
   isCloudModelSelectable,
   recommendedCloudProvider,
 } from './cloud-onboarding-model.js';
+import { failed } from './friendly-error.js';
+import { ErrorBanner } from './ErrorBanner.js';
 
 interface OnboardVendorModalProps {
   isOpen: boolean;
@@ -60,7 +61,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
   const [selectedRawIds, setSelectedRawIds] = useState<Set<string>>(new Set());
   const [admittingPrices, setAdmittingPrices] = useState<Record<string, { input: number; output: number }>>({});
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Epic #1002 item 17: Bedrock / Vertex AI with the factory's own cloud identity (no API key).
@@ -83,7 +84,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       }
       setAdmittingPrices(prices);
     } catch (e: any) {
-      setError(`Cloud model scan failed: ${e.message}`);
+      setError(failed('scan the cloud models', e));
     } finally {
       setIsScanning(false);
     }
@@ -170,7 +171,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         });
         await factoryApi.approveSystem(customId, proposed.system.version, 'Custom AI provider admitted via Console');
       } catch (e: any) {
-        setError(`Failed to register vendor: ${e.message}`);
+        setError(failed('register the provider', e));
         return;
       }
     }
@@ -186,7 +187,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
     try {
       await factoryApi.submitPlatformCredential(heldSecret, apiKey.trim());
     } catch (e: any) {
-      setError(`Failed to save credential in Keymaster: ${e.message}`);
+      setError(failed('save the key', e));
       return;
     }
     setStep(3);
@@ -215,7 +216,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       }
       setAdmittingPrices(prices);
     } catch (e: any) {
-      setError(`Discovery scan failed: ${e.message}`);
+      setError(failed('find the provider\'s models', e));
     } finally {
       setIsScanning(false);
     }
@@ -256,7 +257,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         onSuccess();
         onClose();
       } catch (e: any) {
-        setError(`Model admission failed: ${e.message}`);
+        setError(failed('admit the models', e));
       } finally {
         setIsSubmitting(false);
       }
@@ -296,7 +297,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       onSuccess();
       onClose();
     } catch (e: any) {
-      setError(`Model admission failed: ${e.message}`);
+      setError(failed('admit the models', e));
     } finally {
       setIsSubmitting(false);
     }
@@ -352,12 +353,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         </div>
 
         {/* Error Banner */}
-        {error && (
-          <div className="mx-6 mt-4 p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 rounded-lg flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300">
-            <AlertTriangle className="w-4 h-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
+        {error ? <ErrorBanner error={error} className="mx-6 mt-4" /> : null}
 
         {/* Modal Body */}
         <div className="p-6 flex-1 overflow-y-auto space-y-4">

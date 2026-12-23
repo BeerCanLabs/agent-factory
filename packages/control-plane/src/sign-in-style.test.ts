@@ -50,10 +50,10 @@ describe('factory sign-in look (TSK-519)', () => {
   });
 
   it('the consent page uses the same look and keeps its form', () => {
-    const html = consentPageHtml({ clientName: 'Made Up', origin: 'https://thisismadeup.ai', principalId: 'user:a', scopes: [{ id: 'mcp', label: 'Use MCP' }], consentNonce: 'n', csrfToken: 'c' });
+    const html = consentPageHtml({ clientName: 'Made Up', origin: 'https://thisismadeup.ai', signedInAs: 'a@example.com', scopes: [{ id: 'mcp', label: 'Use MCP' }], consentNonce: 'n', csrfToken: 'c' });
     assertSharedLook(html);
     assertSelfContained(html);
-    assert.match(html, /<h1>Authorize MCP Client<\/h1>/);
+    assert.match(html, /<h1>Allow Made Up to use your Agent Factory account\?<\/h1>/);
     assert.match(html, /<form method="POST" action="\/authorize">/);
     assert.match(html, /value="approve" class="primary">Approve<\/button>/);
     assert.match(html, /value="deny" class="secondary">Deny<\/button>/);

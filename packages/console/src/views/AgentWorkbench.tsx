@@ -1,3 +1,5 @@
+import { failed, friendlyText } from '../components/friendly-error.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
 import {
@@ -197,7 +199,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `[ERROR] Failed to deliver turn: ${err.message}`,
+        text: friendlyText(failed('send your message', err)),
         orderSeq: baselineSeq,
       });
     } finally {
@@ -222,7 +224,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `[ERROR] Could not ask ${agent.name} for conversations: ${err.message}`,
+        text: friendlyText(failed(`ask ${agent.name} for your conversations`, err)),
       });
     }
   };
@@ -237,7 +239,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `[ERROR] Could not resume: ${err.message}`,
+        text: friendlyText(failed('resume the conversation', err)),
       });
     }
   };
@@ -415,7 +417,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
-        text: `Could not return to ${targetName}: ${err.message}`,
+        text: friendlyText(failed(`return to ${targetName}`, err)),
       });
     } finally {
       setHandbackBusy(false);
@@ -424,25 +426,40 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
   // GAP-425: retiring and purging ask first in an in-page confirm; purge needs the agent's name typed.
   const [confirming, setConfirming] = useState<'retire' | 'purge' | null>(null);
+  // TSK-522 (d6): lifecycle results show inline, never in a browser alert.
+  const [lifecycleNotice, setLifecycleNotice] = useState<string | null>(null);
+  const [lifecycleError, setLifecycleError] = useState<unknown>(null);
+  const lifecycleOk = (text: string) => {
+    setLifecycleError(null);
+    setLifecycleNotice(text);
+  };
+  const lifecycleFailed = (action: string, err: unknown) => {
+    setLifecycleNotice(null);
+    setLifecycleError(failed(action, err));
+  };
+  useEffect(() => {
+    setLifecycleNotice(null);
+    setLifecycleError(null);
+  }, [agent.id]);
 
   const handleRetire = async () => {
     setConfirming(null);
     try {
       await factoryApi.retireAgent(agent.id);
-      alert(`${agent.name} has entered RETIRED_PENDING_PURGE (Scream Test).`);
+      lifecycleOk(`${agent.name} has entered RETIRED_PENDING_PURGE (Scream Test).`);
       onRefresh();
     } catch (err: any) {
-      alert(`Retirement failed: ${err.message}`);
+      lifecycleFailed(`retire ${agent.name}`, err);
     }
   };
 
   const handleReinstate = async () => {
     try {
       await factoryApi.reinstateAgent(agent.id);
-      alert(`${agent.name} reinstated to active service (SLEEPING).`);
+      lifecycleOk(`${agent.name} reinstated to active service (SLEEPING).`);
       onRefresh();
     } catch (err: any) {
-      alert(`Reinstatement failed: ${err.message}`);
+      lifecycleFailed(`bring ${agent.name} back`, err);
     }
   };
 
@@ -455,10 +472,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         at: now,
         text: `[${now}] Deploy started.`,
       });
-      alert(`Deployment initiated for ${agent.name}. It will transition to SLEEPING once compute registration finishes.`);
+      lifecycleOk(`Deployment initiated for ${agent.name}. It will transition to SLEEPING once compute registration finishes.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Deployment failed: ${err.message}`);
+      lifecycleFailed(`deploy ${agent.name}`, err);
     }
   };
 
@@ -466,15 +483,22 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     setConfirming(null);
     try {
       await factoryApi.purgeAgent(agent.id);
-      alert(`${agent.name} has been permanently purged.`);
+      lifecycleOk(`${agent.name} has been permanently purged.`);
       onRefresh();
     } catch (err: any) {
-      alert(`Purge failed: ${err.message}`);
+      lifecycleFailed(`purge ${agent.name}`, err);
     }
   };
 
   return (
     <div className="space-y-6">
+      <ErrorBanner error={lifecycleError} onDismiss={() => setLifecycleError(null)} />
+      {lifecycleNotice && (
+        <div role="status" className="flex items-center justify-between rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+          <span>{lifecycleNotice}</span>
+          <button type="button" onClick={() => setLifecycleNotice(null)} aria-label="Dismiss" className="ml-3">✕</button>
+        </div>
+      )}
       {/* Top Agent Selector Bar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm transition-colors">
         <div className="flex items-center space-x-3">

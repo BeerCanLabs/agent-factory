@@ -31,7 +31,8 @@ import {
   hostnameFromHostHeader,
   workloadGrantIsPublic,
 } from './workload-identity.js';
-import { SESSION_COOKIE, cookieValue, sameOrigin, sessionEmail, sessionIdp } from './login.js';
+import { SESSION_COOKIE, cookieValue, landingPath, sameOrigin, sessionEmail, sessionIdp } from './login.js';
+import { failOrJson, sendFailurePage, type WayBack } from './sign-in-failure.js';
 import { isSnapshotConflict } from './revocation-set.js';
 import { signInPage } from './sign-in-style.js';
 
@@ -1237,11 +1238,15 @@ function clientOriginOf(redirectUri: string): string {
   }
 }
 
-/** Third-party consent screen. Names the client's origin and lists each scope in plain language. */
+/**
+ * Third-party consent screen. Names the client's origin, who is signed in, each permission in plain words (the scope
+ * id stays only in a data attribute), and where to remove the app later (TSK-522, d8).
+ */
 export function consentPageHtml(input: {
   clientName: string;
   origin: string;
-  principalId: string;
+  /** The signed-in person as they know themselves: their email or name, never the internal principal id. */
+  signedInAs: string;
   scopes: { id: string; label: string }[];
   consentNonce: string;
   csrfToken: string;
@@ -1253,19 +1258,16 @@ export function consentPageHtml(input: {
       return input.origin;
     }
   })();
-  const items = input.scopes
-    .map((scope) => `<li data-scope="${esc(scope.id)}"><span class="scope-id">${esc(scope.id)}</span> ${esc(scope.label)}</li>`)
-    .join('');
+  const items = input.scopes.map((scope) => `<li data-scope="${esc(scope.id)}">${esc(scope.label)}</li>`).join('');
   const body = `<div class="card">
     <p class="origin-host"><strong>${esc(host)}</strong> wants to act as you.</p>
     <p>Origin: <code class="client-origin">${esc(input.origin)}</code></p>
-    <p class="note">This is a third-party application. Factory Console, Garrison, Web Chat, and Connect are first-party apps and are not shown this screen.</p>
     <div class="meta">
-      <div><strong>Application:</strong> ${esc(input.clientName)}</div>
-      <div><strong>User:</strong> ${esc(input.principalId)}</div>
-      <div><strong>Permissions:</strong></div>
+      <div><strong>Signed in as:</strong> ${esc(input.signedInAs)}</div>
+      <div><strong>It will be able to:</strong></div>
       <ul class="scope-list">${items}</ul>
     </div>
+    <p class="note">You can remove this any time in the console under Your API Keys &gt; Connected apps.</p>
     <form method="POST" action="/authorize">
       <input type="hidden" name="consent_nonce" value="${esc(input.consentNonce)}">
       <input type="hidden" name="csrf_token" value="${esc(input.csrfToken)}">
@@ -1275,7 +1277,7 @@ export function consentPageHtml(input: {
       </div>
     </form>
   </div>`;
-  return signInPage({ title: 'Connect MCP Application', heading: 'Authorize MCP Client', body, css: CONSENT_CSS });
+  return signInPage({ title: 'Agent Factory: connect an app', heading: `Allow ${input.clientName} to use your Agent Factory account?`, body, css: CONSENT_CSS });
 }
 
 /** Consent-page details on top of the shared sign-in look (TSK-519). */
@@ -1285,15 +1287,20 @@ const CONSENT_CSS = [
   '.meta{margin-top:1rem}',
   'ul.scope-list{padding-left:1.2rem;margin:.35rem 0 0}',
   'ul.scope-list li{margin:.35rem 0}',
-  '.scope-id{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem;color:#a9cbd6;margin-right:.35rem}',
   '.btn-row{display:flex;gap:1rem;margin-top:1.5rem}',
   '.btn-row button{flex:1}',
 ].join('');
 
-/** A short refusal page on the authorize path, in the shared sign-in look. */
-function authorizeRefusalPage(heading: string, message: string): string {
-  return signInPage({ title: heading, heading, body: `<div class="card"><p>${esc(message)}</p></div>` });
-}
+/** The factory could not read its sign-in records (a storage hiccup). */
+const unreadable = (req: http.IncomingMessage) => ({ heading: 'Please try again', message: "The factory couldn't read its sign-in records just now.", nextStep: 'Wait a minute and try again. If it keeps failing, tell your factory admin.', links: [retryLink(req)] });
+/** TSK-522 (d8): the console screen a refusal points back to, on the console the login host serves. */
+const consoleLink = (state: FactoryState, req: http.IncomingMessage, view?: string): string => {
+  const base = landingPath(state, req);
+  return view ? `${base}?view=${encodeURIComponent(view)}` : base;
+};
+/** Start this authorize request again (a same-site path). */
+const retryLink = (req: http.IncomingMessage): WayBack => ({ label: 'Try again', href: (req.url ?? '/authorize').startsWith('/') ? (req.url ?? '/authorize') : '/authorize' });
+const BAD_APP_LINK = { heading: "This app can't connect", nextStep: "Go back to the app and start connecting again. If it keeps happening, tell the app's maker or your factory admin." };
 
 function issueAuthorizationCode(
   state: FactoryState,
@@ -1366,8 +1373,9 @@ async function handleAuthorizeGet(
     }
   }
 
-  if (!clientId) return json(res, 400, { error: 'invalid_request', message: 'client_id is required' }), true;
-  if (!redirectUri) return json(res, 400, { error: 'invalid_request', message: 'redirect_uri is required' }), true;
+  const badLink = (message: string) => ({ ...BAD_APP_LINK, message, links: [{ label: 'Go to the console', href: consoleLink(state, req) }] });
+  if (!clientId) return failOrJson(req, res, 400, { error: 'invalid_request', message: 'client_id is required' }, badLink("The app's link is missing its app id."));
+  if (!redirectUri) return failOrJson(req, res, 400, { error: 'invalid_request', message: 'redirect_uri is required' }, badLink("The app's link is missing where to send you back."));
 
   // Resolve client (DCR or CIMD)
   let client = store.getClient(clientId);
@@ -1375,17 +1383,17 @@ async function handleAuthorizeGet(
     try {
       client = await store.fetchCimd(clientId, state.oauthFetch ?? fetch);
     } catch (err: any) {
-      return json(res, 400, { error: 'invalid_client', message: err.message || 'CIMD metadata fetch failed' }), true;
+      return failOrJson(req, res, 400, { error: 'invalid_client', message: err.message || 'CIMD metadata fetch failed' }, badLink("The factory couldn't read this app's details from its website."));
     }
   }
   if (!client) {
-    return json(res, 400, { error: 'invalid_client', message: 'Unknown client_id' }), true;
+    return failOrJson(req, res, 400, { error: 'invalid_client', message: 'Unknown client_id' }, badLink("The factory doesn't recognise this app."));
   }
 
   // Validate redirect_uri against client's registered redirect_uris
   const uriMatch = client.redirectUris.some((reg) => matchesRedirectUri(reg, redirectUri!));
   if (!uriMatch) {
-    return json(res, 400, { error: 'invalid_request', message: 'redirect_uri does not match registered URIs' }), true;
+    return failOrJson(req, res, 400, { error: 'invalid_request', message: 'redirect_uri does not match registered URIs' }, badLink("The app asked to send you back to an address it never registered, so the factory stopped here."));
   }
 
   // Validate response_type
@@ -1432,7 +1440,7 @@ async function handleAuthorizeGet(
   try {
     await store.reload();
   } catch {
-    return json(res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }), true;
+    return failOrJson(req, res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }, unreadable(req));
   }
   client = store.getClient(client.clientId) ?? client;
   if (client.blocked) {
@@ -1465,8 +1473,12 @@ async function handleAuthorizeGet(
   // User is signed in; resolve verified principal
   const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false);
   if (!who.actor.startsWith('user:')) {
-    res.writeHead(403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
-    res.end(authorizeRefusalPage('Access Denied', 'You are signed in, but this factory has not granted you access yet.'));
+    sendFailurePage(res, 403, {
+      heading: 'Access Denied',
+      message: `You are signed in as ${email}, but this factory has not granted you access yet.`,
+      nextStep: 'Ask your factory admin to give you a role, then try again, or sign in with a different account.',
+      links: [retryLink(req), { label: 'Use a different account', href: '/login' }],
+    });
     return true;
   }
   const principalId = who.actor;
@@ -1474,8 +1486,12 @@ async function handleAuthorizeGet(
   // Enforce connected apps limit: max 15 per principal
   const existingConsents = store.listConsents(principalId);
   if (existingConsents.length >= 15 && !existingConsents.some((c) => c.clientId === client!.clientId)) {
-    res.writeHead(400, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
-    res.end(authorizeRefusalPage('Limit Reached', 'Maximum connected MCP applications limit reached (15). Revoke an existing app before connecting a new one.'));
+    sendFailurePage(res, 400, {
+      heading: 'Limit Reached',
+      message: 'You already have 15 apps connected, the most one account can have.',
+      nextStep: 'Remove one you no longer use under Your API Keys > Connected apps in the console, then try again.',
+      links: [{ label: 'Open connected apps', href: consoleLink(state, req, 'keys') }, retryLink(req)],
+    });
     return true;
   }
 
@@ -1541,7 +1557,7 @@ async function handleAuthorizeGet(
   const html = consentPageHtml({
     clientName: client.clientName,
     origin: redirectOrigin,
-    principalId,
+    signedInAs: email,
     scopes: scopeViews(scope.split(/\s+/)),
     consentNonce,
     csrfToken,
@@ -1572,12 +1588,12 @@ async function handleAuthorizePost(
 
   const email = sessionEmail(state, req);
   if (!email) {
-    return json(res, 401, { error: 'unauthorized', message: 'Sign-in required' }), true;
+    return failOrJson(req, res, 401, { error: 'unauthorized', message: 'Sign-in required' }, { heading: 'Sign in again', message: 'Your sign-in ended before you answered.', nextStep: 'Go back to the app and connect it again.', links: [{ label: 'Sign in', href: '/login' }] });
   }
 
   const who = await resolveVerifiedPrincipal(state, { actor: `oidc:${email}`, roles: [], emailVerified: true }, false);
   if (!who.actor.startsWith('user:')) {
-    return json(res, 403, { error: 'forbidden', message: 'No factory grants' }), true;
+    return failOrJson(req, res, 403, { error: 'forbidden', message: 'No factory grants' }, { heading: 'Access Denied', message: `You are signed in as ${email}, but this factory has not granted you access yet.`, nextStep: 'Ask your factory admin to give you a role, then try again.', links: [{ label: 'Use a different account', href: '/login' }] });
   }
   const principalId = who.actor;
 
@@ -1588,7 +1604,7 @@ async function handleAuthorizePost(
 
   const pending = store.takePendingRequest(consentNonce);
   if (!pending) {
-    return json(res, 400, { error: 'invalid_request', message: 'Consent request expired or invalid' }), true;
+    return failOrJson(req, res, 400, { error: 'invalid_request', message: 'Consent request expired or invalid' }, { heading: 'This request expired', message: 'Too much time passed, or this page was already answered.', nextStep: 'Go back to the app and connect it again.', links: [{ label: 'Go to the console', href: consoleLink(state, req) }] });
   }
 
   // F1: Verify authenticated session principal matches consent request
@@ -1622,7 +1638,7 @@ async function handleAuthorizePost(
   try {
     await store.reload();
   } catch {
-    return json(res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }), true;
+    return failOrJson(req, res, 503, { error: 'server_error', message: 'Sign-in state could not be read' }, { ...unreadable(req), links: [{ label: 'Go to the console', href: consoleLink(state, req) }] });
   }
   const client = store.getClient(pending.clientId);
   if (client?.blocked) {

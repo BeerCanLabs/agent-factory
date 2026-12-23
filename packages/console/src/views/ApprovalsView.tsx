@@ -5,6 +5,7 @@ import { canDecideApproval, whoCanDecide } from '../auth/decide-model.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { Dialog } from '../components/Dialog.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import {
   DECISION_PAGE_INTRO,
   EGRESS_PAGE_INTRO,
@@ -276,7 +277,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
   const [showRaw, setShowRaw] = useState(false);
   const [pending, setPending] = useState<Decision | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
@@ -339,7 +340,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
       setNotes('');
       onRefresh();
     } catch (err: any) {
-      setError(err?.message ?? String(err));
+      setError(err);
     } finally {
       setBusy(false);
     }
@@ -574,7 +575,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
               : rejectConfirm(pending.approval, pending.notes)}
           </p>
           {pending.notes && <blockquote className="border-l-2 border-slate-300 dark:border-slate-700 pl-3 italic">{pending.notes}</blockquote>}
-          {error && <p className="text-rose-600 dark:text-rose-400 font-semibold">{error}</p>}
+          {error ? <ErrorBanner error={error} /> : null}
         </Dialog>
       )}
     </div>

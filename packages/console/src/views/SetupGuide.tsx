@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle, Lock, AlertTriangle, Play } from 'lucide-react';
 import { factoryApi } from '../api/client.js';
+import { ErrorBanner } from '../components/ErrorBanner.js';
 import { SetupTour, useTourFlags } from './FirstSignInTour.js';
 import { setupTourDue } from './tour-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
@@ -346,7 +347,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [probe, setProbe] = useState<GuideProbe | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [done, setDone] = useState<StepDone | undefined>(undefined);
   const [builderAdmit, setBuilderAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [skillAdmit, setSkillAdmit] = useState<AdmitView>({ phase: 'idle' });
@@ -358,7 +359,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
       setDefaultModel(r.model);
       setProbe(r.probe);
     } catch (e: any) {
-      setError(e.message);
+      setError(e);
     }
   }, []);
 
@@ -409,7 +410,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
     try {
       await factoryApi.probeModel(defaultModel);
     } catch (e: any) {
-      setError(e.message);
+      setError(e);
     } finally {
       await reload();
       setBusy(false);
@@ -438,7 +439,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
 
   return (
     <>
-      {error && <p className="text-xs text-red-600 mb-2">{error}</p>}
+      {error ? <ErrorBanner error={error} className="mb-2" /> : null}
       <GuideSteps
         state={modelStepState({ defaultModel, probe })}
         busy={busy}
