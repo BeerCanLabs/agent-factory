@@ -11,6 +11,7 @@ describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret',
     if (v.ok) {
       assert.equal(v.value.port, 8080);
       assert.deepEqual(v.value.egress, { routes: [] });
+      assert.equal(v.value.healthPath, '/healthz');
     }
   });
 
@@ -21,7 +22,7 @@ describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret',
   });
 
   it('reserved and malformed names are refused', () => {
-    for (const name of ['api', 'ui', 'login', 'mcp', 'Fleet', 'f', 'fleet-', '../x']) {
+    for (const name of ['api', 'ui', 'bff', 'lens', 'login', 'mcp', 'Fleet', 'f', 'fleet-', '../x']) {
       const v = validateAddon(name, { image });
       assert.equal(v.ok, false, name);
       if (!v.ok) assert.ok(v.errors.some((e) => e.field === 'name'), name);
@@ -32,11 +33,13 @@ describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret',
     const cases: Array<Record<string, string>> = [
       { GITHUB_TOKEN: 'x' },
       { API_KEY: 'x' },
-      { NOTE: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' },
+      { NOTE: 'ghp_abcdefghijklmnopqrstuvwxyz0123456789' }, // secret-scan:allow (test fixture)
       { NOTE: 'fk_live_123' },
-      { NOTE: '-----BEGIN RSA PRIVATE KEY-----\nabc' },
+      { NOTE: '-----BEGIN RSA PRIVATE KEY-----\nabc' }, // secret-scan:allow (test fixture)
       { FACTORY_URL: 'http://evil' },
       { HTTPS_PROXY: 'http://evil' },
+      { DATABASE_URL: 'postgres://u:pw@db:5432/x' },
+      { FLEET_KEY: 'opaque' },
       { no_proxy: '*' },
       { ALL_PROXY: 'http://evil' },
       { 'bad-name': 'x' },

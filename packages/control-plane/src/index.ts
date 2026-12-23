@@ -24,7 +24,7 @@ import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, dockerAddonHost, dockerApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -434,8 +434,27 @@ const state: FactoryState = {
     ? {
         addonHost: dockerAddonHost({
           api: dockerApi(process.env.DOCKER_HOST || 'unix:///var/run/docker.sock'),
-          network: process.env.FACTORY_DOCKER_NETWORK || 'factory-agents',
+          network: process.env.FACTORY_DOCKER_ADDON_NETWORK || process.env.FACTORY_DOCKER_NETWORK || 'factory-agents',
           memoryMb: parseInt(process.env.FACTORY_DOCKER_ADDON_MEMORY_MB || '512', 10),
+        }),
+      }
+    : {}),
+  // §6.20 (TSK-516): on AWS the landing zone names the place (FACTORY_ADDON_HOST=ecs and the FACTORY_ADDON_* settings).
+  ...(process.env.FACTORY_ADDONS !== 'off' && process.env.FACTORY_ADDON_HOST === 'ecs'
+    ? {
+        addonHost: ecsAddonHost({
+          api: awsAddonApi(process.env.AWS_REGION),
+          cluster: process.env.FACTORY_ECS_CLUSTER || '',
+          subnets: (process.env.FACTORY_ADDON_ECS_SUBNETS || '').split(',').filter(Boolean),
+          securityGroups: (process.env.FACTORY_ADDON_ECS_SECURITY_GROUPS || '').split(',').filter(Boolean),
+          fileSystemId: process.env.FACTORY_ADDON_EFS_ID || '',
+          namespaceId: process.env.FACTORY_ADDON_NAMESPACE_ID || '',
+          namespaceName: process.env.FACTORY_ADDON_NAMESPACE_NAME || '',
+          executionRoleArn: process.env.FACTORY_ADDON_EXECUTION_ROLE_ARN || '',
+          taskRoleArn: process.env.FACTORY_ADDON_TASK_ROLE_ARN || '',
+          logGroup: process.env.FACTORY_LOG_GROUP || '',
+          region: process.env.AWS_REGION || 'us-east-1',
+          family: process.env.FACTORY_ADDON_FAMILY || 'factory',
         }),
       }
     : {}),

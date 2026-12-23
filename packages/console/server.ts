@@ -100,6 +100,30 @@ export function stripFactoryCredentials(headers: http.OutgoingHttpHeaders): void
   else delete headers.cookie;
 }
 
+/**
+ * AS3: an add-on may set only its own cookies, scoped to its own path. A cookie named like a factory cookie, one with a
+ * Domain, or one whose Path is outside `/<name>` is dropped; one with no Path gets `Path=/<name>`.
+ */
+export function addonSetCookies(name: string, raw: string | string[] | undefined): string[] {
+  const base = `/${name}`;
+  const out: string[] = [];
+  for (const cookie of raw === undefined ? [] : Array.isArray(raw) ? raw : [raw]) {
+    const [pair, ...attrs] = cookie.split(';').map((p) => p.trim());
+    const cookieName = (pair ?? '').split('=')[0]?.trim() ?? '';
+    if (!cookieName || /^(factory_|cf_|__host-|__secure-factory)/i.test(cookieName)) continue;
+    if (attrs.some((a) => /^domain=/i.test(a))) continue;
+    const pathAttr = attrs.find((a) => /^path=/i.test(a));
+    if (pathAttr) {
+      const p = pathAttr.slice(5).trim();
+      if (p !== base && !p.startsWith(`${base}/`)) continue;
+      out.push(cookie);
+    } else {
+      out.push(`${cookie}; Path=${base}`);
+    }
+  }
+  return out;
+}
+
 /** The upstream URL for an add-on request; the path is passed unchanged so the add-on sees its own base path. */
 export function resolveAddonTarget(template: string, route: AddonRoute, pathname: string, search: string): URL | undefined {
   if (pathname.includes('\\') || pathname.startsWith('//')) return undefined;
@@ -342,13 +366,17 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     return addonInflight;
   }
 
-  function proxyAddon(req: http.IncomingMessage, res: http.ServerResponse, target: URL) {
+  function proxyAddon(req: http.IncomingMessage, res: http.ServerResponse, target: URL, name: string) {
     const headers = forwardHeaders(req, target);
     stripFactoryCredentials(headers);
     headers['x-forwarded-proto'] = req.headers['x-forwarded-proto'] ?? 'http';
     const proxyReq = transportOf(target).request(target, { method: req.method, headers }, (proxyRes) => {
       proxyRes.on('error', () => res.destroy());
-      res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
+      const outHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+      const cookies = addonSetCookies(name, proxyRes.headers['set-cookie']);
+      if (cookies.length) outHeaders['set-cookie'] = cookies;
+      else delete outHeaders['set-cookie'];
+      res.writeHead(proxyRes.statusCode || 502, outHeaders);
       proxyRes.pipe(res);
     });
     proxyReq.on('error', () => sendJsonError(res, 502, 'addon_unreachable', 'The add-on service is not answering'));
@@ -593,7 +621,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       const url = parseUrlSafe(req.url, CONSOLE_LOCAL);
       const target = url && resolveAddonTarget(addonUpstream, route, url.pathname, url.search);
       if (!target) return sendJsonError(res, 400, 'bad_request', 'Invalid add-on path');
-      proxyAddon(req, res, target);
+      proxyAddon(req, res, target, route.name);
     });
   });
 

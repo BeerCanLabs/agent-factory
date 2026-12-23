@@ -147,6 +147,23 @@ describe('add-on services through the factory API (§6.20 AS2, TSK-514)', { conc
     assert.equal(got.body.revision, 1);
   });
 
+  it('an add-on that cannot be brought back on start is marked failed and left out of the routing table', async () => {
+    const real = host.ensure;
+    host.ensure = async () => {
+      throw new Error('image pull 404');
+    };
+    try {
+      await reconcileAddons(state);
+      assert.equal(state.addons?.get('fleet')?.state, 'failed');
+      assert.match(state.addons?.get('fleet')?.health ?? '', /image pull 404/);
+      assert.deepEqual((await call('GET', '/api/v1/addons/routes', undefined, 'none')).body, { routes: [] });
+    } finally {
+      host.ensure = real;
+    }
+    await reconcileAddons(state);
+    assert.equal((await call('GET', '/api/v1/addons/fleet')).body.state, 'running', 'the next status read finds it running again');
+  });
+
   it('upgrades to a new digest, keeping who installed it', async () => {
     const up = await call('PUT', '/api/v1/addons/fleet', { image: DIGEST2 });
     assert.equal(up.status, 200);

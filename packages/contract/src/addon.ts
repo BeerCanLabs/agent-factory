@@ -10,7 +10,7 @@ export const ADDON_NAME = /^[a-z][a-z0-9-]{1,30}[a-z0-9]$/;
 
 /** Paths the factory already serves at the root of its host; an add-on may not take one. */
 export const RESERVED_ADDON_NAMES: ReadonlySet<string> = new Set([
-  'api', 'ui', 'login', 'logout', 'mcp', 'oauth', 'chat', 'garrison', 'connect', 'jwks', 'token', 'authorize', 'revoke',
+  'api', 'ui', 'bff', 'lens', 'models', 'ws', 'login', 'logout', 'mcp', 'oauth', 'chat', 'garrison', 'connect', 'jwks', 'token', 'authorize', 'revoke',
   'register', 'device', 'device-authorization', 'setup', 'health', 'healthz', 'well-known', 'static', 'assets', 'auth',
   'webhooks', 'hooks', 'admin', 'console', 'factory', 'favicon', 'robots', 'metrics', 'status', 'docs', 'addons', 'routes',
 ]);
@@ -27,7 +27,9 @@ export function isAddonFactoryEnv(key: string): boolean {
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|APIKEY|CREDENTIAL|ACCESS_KEY)/i;
+const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|API_KEY|APIKEY|CREDENTIAL|ACCESS_KEY|(?:^|_)KEY(?:$|_))/i;
+/** A URL with a user and password in it (`scheme://user:pass@host`). */
+const URL_USERINFO = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]*:[^/@\s]*@/i;
 const SECRET_VALUE = /^(fk_|fk1:|ghp_|gho_|ghs_|ghu_|github_pat_|sk-|xox[abpr]-|AKIA|ASIA)|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
 /** An image pinned by digest; a mutable tag is refused (the same rule as agent images, §6.8 L4). */
@@ -37,6 +39,8 @@ export const addonSpecSchema = z
   .object({
     image: z.string().regex(PINNED_IMAGE, 'image must be pinned by digest: <repository>@sha256:<64 hex>'),
     port: z.number().int().min(1).max(65535).default(8080),
+    /** Where the factory checks the add-on answers, under its base path (`/<name>/healthz` by default). */
+    healthPath: z.string().regex(/^\/[A-Za-z0-9._~\-/]*$/, 'healthPath is a path such as /healthz').max(128).default('/healthz'),
     settings: z.record(z.string()).default({}),
     egress: z.object({ routes: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*$/)).default([]) }).strict().default({ routes: [] }),
   })
@@ -78,7 +82,7 @@ export function validateAddon(name: string, input: unknown): AddonValidation {
   for (const [key, value] of Object.entries(parsed.data.settings)) {
     if (!ENV_NAME.test(key)) errors.push({ field: `settings.${key}`, message: 'a setting name is an environment variable name' });
     else if (isAddonFactoryEnv(key)) errors.push({ field: `settings.${key}`, message: `${key} is set by the factory` });
-    else if (SECRET_NAME.test(key) || SECRET_VALUE.test(value)) {
+    else if (SECRET_NAME.test(key) || SECRET_VALUE.test(value) || URL_USERINFO.test(value)) {
       errors.push({ field: `settings.${key}`, message: 'a setting may not hold a secret; keep credentials in the Keymaster' });
     }
   }

@@ -46,6 +46,15 @@ person's factory session (A2). The service signs people in itself, as an OAuth p
 (dynamic registration, PKCE, `resource=<issuer>/api`), and learns who they are from `GET /api/v1/whoami`. It
 keeps its own cookie, scoped to `Path=/<name>`.
 
+### The trust that a path on the factory host carries
+
+An add-on at `/<name>` shares the factory's origin. The console strips every factory credential from the requests it
+forwards and refuses any cookie the add-on sets outside `/<name>`, but a page the add-on serves runs scripts on the
+factory's origin, and the browser lets those scripts call the factory API with the session of the person viewing it.
+An add-on is therefore trusted like a console head: only an admin installs one, by digest. Serving each add-on from an
+origin of its own (`<name>.<factory host>`) removes that trust and is the next step for add-ons that are not the
+operator's own (GAP-423).
+
 ## Where it runs
 
 The Property Manager owns compute, so it owns the add-on host. There is one host per landing zone, next to the
@@ -53,12 +62,12 @@ agent runtimes:
 
 | Landing zone | Host | Storage |
 |---|---|---|
-| compose | One container on the internal agent network (Docker API) | A named volume per add-on |
-| AWS | An ECS service in the agent subnets (no internet route, E6), security group open only to the console | An EFS access point per add-on |
+| compose | One container on its own internal network, beside the control plane only (Docker API); the image is pulled by digest | A named volume per add-on |
+| AWS | An ECS service in the agent subnets (no internet route, E6) in the add-on security group, open only to the console and control plane, named `factory-addon-<name>.<namespace>` in Cloud Map. The image must be in a registry the agent subnets reach (the factory's ECR). Needs the agents and services in one VPC. | An EFS access point per add-on on the add-on file system; a purge deletes the access point and a reinstall starts in a fresh directory |
 | GCP | A Cloud Run service with internal ingress only | A Cloud Storage volume per add-on |
 
-The control plane reconciles: on start it brings every recorded add-on to its recorded image, and its health
-check marks a service `failed` when the container stops answering.
+The control plane reconciles: on start it brings every recorded add-on to its recorded image (marking it `failed`
+and unrouted when it cannot), and reads health at `/<name><healthPath>` (`/<name>/healthz` by default).
 
 ## Tasks
 

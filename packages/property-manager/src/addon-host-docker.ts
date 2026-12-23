@@ -1,7 +1,8 @@
 /**
- * §6.20 (TSK-514): the compose add-on host. Each add-on is one container on the internal agent network (no internet:
- * its only exits are the control plane and the gatekeeper-egress, E6), hardened like an agent container, with a named
- * volume of its own mounted at ADDON_DATA_DIR so its data survives restarts and upgrades.
+ * §6.20 (TSK-514): the compose add-on host. Each add-on is one container on the internal add-on network (no internet,
+ * and no agent containers: the control plane is its only neighbour, AS4), hardened like an agent container, with a
+ * named volume of its own mounted at ADDON_DATA_DIR so its data survives restarts and upgrades. The image is pulled by
+ * its digest when the host does not have it.
  */
 import { createHash } from 'node:crypto';
 import type { DockerApi } from './runtime-docker.js';
@@ -11,7 +12,7 @@ export const ADDON_DATA_MOUNT = '/data';
 
 export type DockerAddonHostOptions = {
   api: DockerApi;
-  /** The internal network add-ons join (the agent network). */
+  /** The internal network add-ons join: their own, which the control plane (and the console) also join. */
   network: string;
   memoryMb?: number;
   user?: string;
@@ -44,7 +45,15 @@ export function dockerAddonHost(opts: DockerAddonHostOptions): AddonHost {
   }
 
   async function removeContainer(name: string) {
-    await api('DELETE', `/containers/${addonContainerName(name)}?force=true`).catch(() => undefined);
+    const res = await api('DELETE', `/containers/${addonContainerName(name)}?force=true`);
+    if (res.status !== 204 && res.status !== 404) throw new Error(`container remove ${res.status}`);
+  }
+
+  /** Pulls `<repository>@sha256:<digest>`; the Engine answers 200 and streams progress, an error is a 4xx or 5xx. */
+  async function pull(image: string) {
+    const at = image.lastIndexOf('@');
+    const res = await api('POST', `/images/create?fromImage=${encodeURIComponent(image.slice(0, at))}&tag=${encodeURIComponent(image.slice(at + 1))}`);
+    if (res.status !== 200) throw new Error(`image pull ${res.status}: ${JSON.stringify(res.body)}`);
   }
 
   return {
@@ -79,8 +88,9 @@ export function dockerAddonHost(opts: DockerAddonHostOptions): AddonHost {
         NetworkingConfig: { EndpointsConfig: { [opts.network]: { Aliases: [addonContainerName(spec.name)] } } },
       };
       let create = await api('POST', `/containers/create?name=${addonContainerName(spec.name)}`, body);
-      if (create.status === 404 && /@sha256:[0-9a-f]{64}$/i.test(spec.image)) {
-        create = await api('POST', `/containers/create?name=${addonContainerName(spec.name)}`, { ...body, Image: `sha256:${spec.image.split('@sha256:')[1]}` });
+      if (create.status === 404) {
+        await pull(spec.image);
+        create = await api('POST', `/containers/create?name=${addonContainerName(spec.name)}`, body);
       }
       if (create.status !== 201) throw new Error(`container create ${create.status}: ${JSON.stringify(create.body)}`);
       const start = await api('POST', `/containers/${String(create.body.Id)}/start`);
@@ -95,7 +105,8 @@ export function dockerAddonHost(opts: DockerAddonHostOptions): AddonHost {
     },
     async purge(name) {
       await removeContainer(name);
-      await api('DELETE', `/volumes/${addonVolumeName(name)}`).catch(() => undefined);
+      const res = await api('DELETE', `/volumes/${addonVolumeName(name)}`);
+      if (res.status !== 204 && res.status !== 404) throw new Error(`volume remove ${res.status}`);
     },
     async status(name) {
       const c = await inspect(name);

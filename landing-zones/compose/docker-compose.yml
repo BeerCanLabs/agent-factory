@@ -22,8 +22,9 @@ services:
     environment:
       CONTAINERS: 1
       POST: 1
-      # §6.20 (TSK-514): each add-on service keeps its data on a named volume.
+      # §6.20 (TSK-514): each add-on service keeps its data on a named volume, and its image is pulled by digest.
       VOLUMES: 1
+      IMAGES: 1
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks: [control]
@@ -56,6 +57,8 @@ services:
       FACTORY_RUNTIME: docker
       DOCKER_HOST: tcp://docker-proxy:2375
       FACTORY_DOCKER_NETWORK: factory-agents
+      # §6.20 AS4: add-on services get a network of their own; only the control plane is beside them.
+      FACTORY_DOCKER_ADDON_NETWORK: factory-addons
       FACTORY_DOCKER_MIND_VOLUME: factory-mind
       FACTORY_DOCKER_IMAGES: echo-agent=factory-agent-echo:dev,llm-summarizer=factory-agent-llm-summarizer:dev
       # RT1, CF6: the pinned shared runtime. New agents are created from a configuration and run on this image.
@@ -72,7 +75,7 @@ services:
       - ../docker-secrets.env:/run/factory.secrets:ro
     ports:
       - "8088:8088"
-    networks: [agents, control, egress]
+    networks: [agents, addons, control, egress]
     depends_on: [docker-proxy]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8089/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
@@ -145,6 +148,9 @@ services:
 networks:
   agents:
     name: factory-agents
+    internal: true
+  addons:
+    name: factory-addons
     internal: true
   control:
     internal: true

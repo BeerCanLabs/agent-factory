@@ -7,11 +7,14 @@ function fakeDocker() {
   const calls: Array<{ method: string; path: string; body?: any }> = [];
   const containers = new Map<string, { id: string; running: boolean; labels: Record<string, string>; body: any }>();
   const volumes = new Set<string>();
+  const images = new Set<string>();
+  const fail = { pull: false, remove: false };
   let n = 0;
   const api: DockerApi = async (method, path, body) => {
     calls.push({ method, path, body });
     let m = /^\/containers\/create\?name=(.+)$/.exec(path);
     if (m && method === 'POST') {
+      if (!images.has((body as any).Image)) return { status: 404, body: { message: 'No such image' } };
       const id = `c${++n}`;
       containers.set(m[1], { id, running: false, labels: (body as any).Labels, body });
       return { status: 201, body: { Id: id } };
@@ -26,8 +29,16 @@ function fakeDocker() {
       const c = containers.get(m[1]);
       return c ? { status: 200, body: { Id: c.id, State: { Running: c.running }, Config: { Labels: c.labels } } } : { status: 404, body: {} };
     }
+    m = /^\/images\/create\?fromImage=([^&]+)&tag=(.+)$/.exec(path);
+    if (m && method === 'POST') {
+      if (fail.pull) return { status: 404, body: { message: 'manifest unknown' } };
+      images.add(`${decodeURIComponent(m[1])}@${decodeURIComponent(m[2])}`);
+      return { status: 200, body: {} };
+    }
     m = /^\/containers\/([^/?]+)\?force=true$/.exec(path);
     if (m && method === 'DELETE') {
+      if (fail.remove) return { status: 500, body: { message: 'busy' } };
+      if (!containers.has(m[1])) return { status: 404, body: {} };
       containers.delete(m[1]);
       return { status: 204, body: {} };
     }
@@ -42,7 +53,7 @@ function fakeDocker() {
     }
     return { status: 500, body: { message: `unexpected ${method} ${path}` } };
   };
-  return { api, calls, containers, volumes };
+  return { api, calls, containers, volumes, images, fail };
 }
 
 const image = `example/portal@sha256:${'b'.repeat(64)}`;
@@ -91,5 +102,26 @@ describe('§6.20 AS1, AS4 add-on host (Docker): its own hardened container and d
     assert.ok(d.volumes.has('factory-addon-fleet-data'));
     await host.purge('fleet');
     assert.ok(!d.volumes.has('factory-addon-fleet-data'));
+  });
+
+  it('pulls the image by its digest when the host does not have it, and fails when the pull does', async () => {
+    const d = fakeDocker();
+    const host = dockerAddonHost({ api: d.api, network: 'factory-addons' });
+    await host.ensure(spec);
+    const pull = d.calls.find((c) => c.path.startsWith('/images/create'));
+    assert.equal(pull?.path, `/images/create?fromImage=example%2Fportal&tag=${encodeURIComponent(`sha256:${'b'.repeat(64)}`)}`);
+    const again = fakeDocker();
+    again.fail.pull = true;
+    await assert.rejects(dockerAddonHost({ api: again.api, network: 'factory-addons' }).ensure(spec), /image pull 404/);
+  });
+
+  it('a container the Engine will not remove is an error, not a silent success', async () => {
+    const d = fakeDocker();
+    const host = dockerAddonHost({ api: d.api, network: 'factory-addons' });
+    await host.ensure(spec);
+    d.fail.remove = true;
+    await assert.rejects(host.remove('fleet'), /container remove 500/);
+    await assert.rejects(host.purge('fleet'), /container remove 500/);
+    assert.ok(d.volumes.has('factory-addon-fleet-data'), 'the data is kept when the container could not be removed');
   });
 });

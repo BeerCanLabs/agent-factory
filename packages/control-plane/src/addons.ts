@@ -27,7 +27,7 @@ export function addonsOf(state: FactoryState): Map<string, AddonRecord> {
     for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
       try {
         const r = JSON.parse(readFileSync(join(dir, f), 'utf8')) as AddonRecord;
-        const v = validateAddon(r.name, { image: r.image, port: r.port, settings: r.settings, egress: r.egress });
+        const v = validateAddon(r.name, { image: r.image, port: r.port, healthPath: r.healthPath, settings: r.settings, egress: r.egress });
         if (v.ok) map.set(r.name, r);
         else console.warn(`[control-plane] skipped invalid add-on record ${f}`);
       } catch (err) {
@@ -62,13 +62,13 @@ export function addonEnv(state: FactoryState, record: Pick<AddonRecord, 'name' |
   };
 }
 
-/** Running when the host says so and the service answers HTTP at its path (any status below 500). */
+/** Running when the host says so and the service answers HTTP at its health path (any status below 500). */
 async function probe(state: FactoryState, host: AddonHost, record: AddonRecord): Promise<Pick<AddonRecord, 'state' | 'health'>> {
   const st = await host.status(record.name).catch((err: unknown) => ({ running: false, detail: err instanceof Error ? err.message : 'status failed' }));
   if (!st.running || !('address' in st) || !st.address) return { state: 'failed', health: st.detail ?? 'not running' };
   const fetchImpl = state.addonFetch ?? fetch;
   try {
-    const res = await fetchImpl(`${st.address}${record.path}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+    const res = await fetchImpl(`${st.address}${record.path}${record.healthPath ?? '/healthz'}`, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
     return res.status < 500 ? { state: 'running', health: 'ok' } : { state: 'failed', health: `HTTP ${res.status}` };
   } catch {
     return { state: 'starting', health: 'not answering yet' };
@@ -96,7 +96,16 @@ export async function reconcileAddons(state: FactoryState): Promise<void> {
     try {
       await host.ensure({ name: record.name, image: record.image, port: record.port, env: addonEnv(state, record) });
     } catch (err) {
-      console.warn(`[control-plane] add-on ${record.name} could not be started:`, err instanceof Error ? err.message : err);
+      const detail = err instanceof Error ? err.message : String(err);
+      console.warn(`[control-plane] add-on ${record.name} could not be started:`, detail);
+      // Not routed while it is down (addonRoutes leaves out failed add-ons); the next status read probes it again.
+      const failed = { ...record, state: 'failed' as const, health: `not started: ${detail}`.slice(0, 200) };
+      addonsOf(state).set(record.name, failed);
+      try {
+        save(state, failed);
+      } catch {
+        /* kept in memory */
+      }
     }
   }
 }

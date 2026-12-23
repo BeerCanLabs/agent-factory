@@ -24,6 +24,7 @@ const {
   addonNameOf,
   resolveAddonTarget,
   stripFactoryCredentials,
+  addonSetCookies,
 } = await import('./server.js');
 
 async function listen(server: http.Server): Promise<number> {
@@ -818,7 +819,10 @@ describe('§6.20 AS3 add-on front door', () => {
   before(async () => {
     addon = http.createServer((req, res) => {
       addonSeen.push({ url: req.url, headers: req.headers });
-      res.writeHead(200, { 'Content-Type': 'text/plain', 'Set-Cookie': 'fleet_session=abc; Path=/fleet; HttpOnly' });
+      res.writeHead(200, {
+        'Content-Type': 'text/plain',
+        'Set-Cookie': ['fleet_session=abc; Path=/fleet; HttpOnly', 'factory_bff=stolen; Path=/', 'wide=1; Path=/'],
+      });
       res.end(`addon ${req.url}`);
     });
     const addonPort = await listen(addon);
@@ -851,7 +855,7 @@ describe('§6.20 AS3 add-on front door', () => {
     assert.equal(await root.text(), 'addon /fleet');
     const deep = await fetch(`http://127.0.0.1:${port}/fleet/auth/callback?code=x&state=y`);
     assert.equal(await deep.text(), 'addon /fleet/auth/callback?code=x&state=y');
-    assert.match(deep.headers.get('set-cookie') ?? '', /fleet_session=abc; Path=\/fleet/);
+    assert.deepEqual(deep.headers.getSetCookie(), ['fleet_session=abc; Path=/fleet; HttpOnly'], 'only its own cookie, on its own path');
   });
 
   it('never forwards a factory credential to the add-on, and keeps the add-on cookie', async () => {
@@ -882,6 +886,21 @@ describe('§6.20 AS3 add-on front door', () => {
     await fetch(`http://127.0.0.1:${port}/fleet`);
     await fetch(`http://127.0.0.1:${port}/fleet/x`);
     assert.equal(routesCalls, before);
+  });
+
+  it('an add-on cannot set a factory cookie, a cookie for another path or a domain cookie', () => {
+    assert.deepEqual(
+      addonSetCookies('fleet', [
+        'factory_bff=x; Path=/fleet',
+        'CF_Authorization=x; Path=/fleet',
+        'a=1; Path=/',
+        'b=1; Path=/fleetx',
+        'c=1; Path=/fleet; Domain=example.com',
+        'd=1; Path=/fleet/auth; HttpOnly',
+        'e=1; HttpOnly',
+      ]),
+      ['d=1; Path=/fleet/auth; HttpOnly', 'e=1; HttpOnly; Path=/fleet'],
+    );
   });
 
   it('helpers: name, target and credential stripping', () => {
