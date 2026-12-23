@@ -1,0 +1,71 @@
+# Add-on services
+
+Intent: DESIGN_AUTHORITY.md §6.20 (AS1 to AS4), Dale's decision on 2026-12-22. Gap: GAP-422. Tasks: TSK-513 to TSK-517.
+
+An add-on service is a web service that a product built for the factory needs, such as the BCL Fleet's Product
+Portal. The factory runs it, so the product brings no hosting or identity provider of its own.
+
+## What an admin installs
+
+`PUT /api/v1/addons/:name` with:
+
+| Field | Meaning |
+|---|---|
+| `name` (path) | A slug. It becomes the path `/<name>` on the factory host. Reserved names that the factory already serves (`api`, `ui`, `login`, `mcp`, `oauth`, `chat`, `garrison`, `connect`, `jwks`, `token`, `authorize`, `revoke`, `register`, `device`, `device_authorization`, `setup`, `health`, `.well-known` and the like) are refused. |
+| `image` | `<repository>@sha256:<digest>`. A mutable tag is refused (the same rule as agent images, L4). |
+| `port` | The port the container listens on. Default `8080`. |
+| `settings` | Plain environment values (strings). A value that looks like a secret is refused: a credential belongs in the Keymaster (AS4). |
+| `egress` | Optional: the routes the service asks for (for example `github`). A request only; an admin grants it (E7). |
+
+`GET /api/v1/addons` and `GET /api/v1/addons/:name` read the record: `name`, `path`, `image`, `state`
+(`starting`, `running`, `failed`), `health`, `installedBy`, `installedAt`, `revision`. `DELETE` removes it.
+A `PUT` with a new image is an upgrade. Each change writes a ledger row (`ADDON_INSTALLED`, `ADDON_UPGRADED`,
+`ADDON_REMOVED`), with no settings values.
+
+Privileges: `addons.read` and `addons.manage`, both admin roles in the Bouncer table.
+
+## What the service gets
+
+The factory sets these, in addition to `settings`:
+
+| Variable | Value |
+|---|---|
+| `ADDON_NAME` | The name |
+| `ADDON_BASE_PATH` | `/<name>`; the service serves every page under it |
+| `FACTORY_URL` | The factory's internal API address, for server-side calls |
+| `FACTORY_PUBLIC_URL` | The factory's public address; the OAuth issuer the service signs people in with |
+| `ADDON_DATA_DIR` | A directory that survives restarts and upgrades, kept for this service alone |
+| `HTTPS_PROXY`, `HTTP_PROXY` | The gatekeeper-egress, with the service's own token (TSK-514) |
+
+## How it is reached
+
+The console server is the front door's web entry. It proxies `/<name>` and `/<name>/*` for an installed
+add-on to that add-on's internal address, with the path unchanged. Before forwarding it removes the factory's
+own credentials (the `factory_session` cookie and any `Authorization` header), so the service never holds a
+person's factory session (A2). The service signs people in itself, as an OAuth public client of the factory
+(dynamic registration, PKCE, `resource=<issuer>/api`), and learns who they are from `GET /api/v1/whoami`. It
+keeps its own cookie, scoped to `Path=/<name>`.
+
+## Where it runs
+
+The Property Manager owns compute, so it owns the add-on host. There is one host per landing zone, next to the
+agent runtimes:
+
+| Landing zone | Host | Storage |
+|---|---|---|
+| compose | One container on the internal agent network (Docker API) | A named volume per add-on |
+| AWS | An ECS service in the agent subnets (no internet route, E6), security group open only to the console | An EFS access point per add-on |
+| GCP | A Cloud Run service with internal ingress only | A Cloud Storage volume per add-on |
+
+The control plane reconciles: on start it brings every recorded add-on to its recorded image, and its health
+check marks a service `failed` when the container stops answering.
+
+## Tasks
+
+- **TSK-513:** contract, control-plane API, Bouncer privileges, ledger rows, the Docker host and compose wiring,
+  and the console proxy. Demos 1 and 2 on compose.
+- **TSK-514:** egress. The service's traffic goes through the gatekeeper-egress under its own policy, with no
+  egress by default and every call ledgered (Demo 3).
+- **TSK-515:** AWS. The ECS host, EFS storage, IAM and landing-zone variables.
+- **TSK-516:** GCP. The Cloud Run host and storage.
+- **TSK-517:** the CLI: `factory addon install`, `list` and `remove`.
