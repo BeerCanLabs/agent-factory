@@ -16,6 +16,9 @@ COPY packages/console/src/lens/return-to.ts ./packages/console/src/lens/return-t
 COPY packages/console/src/bff.ts ./packages/console/src/bff.ts
 COPY packages/console/src/setup/setup-page.ts ./packages/console/src/setup/setup-page.ts
 COPY packages/console/src/setup/provider-guide.ts ./packages/console/src/setup/provider-guide.ts
+# TSK-523: the setup page imports the Portal tokens; the module has no imports, so its built file and manifest suffice.
+COPY --from=builder /app/packages/contract/package.json ./node_modules/@beercanlabs/factory-contract/package.json
+COPY --from=builder /app/packages/contract/dist/portal-style.js ./node_modules/@beercanlabs/factory-contract/dist/portal-style.js
 
 WORKDIR /app/packages/console
 ENV PORT=3000

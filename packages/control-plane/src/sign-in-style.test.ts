@@ -59,3 +59,12 @@ describe('factory sign-in look (TSK-519)', () => {
     assert.match(html, /value="deny" class="secondary">Deny<\/button>/);
   });
 });
+
+describe('Portal tokens are the one source of the sign-in look (TSK-523)', () => {
+  it('the sign-in stylesheet is the contract one, built from the Portal tokens', async () => {
+    const shared = await import('@beercanlabs/factory-contract/portal-style');
+    assert.equal(SIGN_IN_CSS, shared.SIGN_IN_CSS);
+    assert.ok(SIGN_IN_CSS.includes(`background-color:${shared.PORTAL_COLORS.navy}`));
+    assert.ok(SIGN_IN_CSS.includes(`font:16px/1.5 ${shared.PORTAL_FONTS.sans}`));
+  });
+});

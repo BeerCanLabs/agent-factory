@@ -6,18 +6,27 @@
  * first admin's email -> 3. a test sign-in as that admin (#942), which turns the provider on and locks setup.
  */
 
+import { PORTAL_COLORS as P, PORTAL_FONTS, SIGN_IN_CSS } from '@beercanlabs/factory-contract/portal-style';
 import { PROVIDER_GUIDES, NO_EXTRA_REQUIREMENTS, entraConsentRequest } from './provider-guide.js';
 
-const CSS = `
-:root{color-scheme:light dark;--b:#8884;--a:#2563eb}
-*{box-sizing:border-box}body{font:15px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}
-h1{font-size:1.6rem;margin:.2rem 0 1rem}h2{font-size:1.15rem;margin:0 0 .6rem}
-section{border:1px solid var(--b);border-radius:.6rem;padding:1.1rem 1.2rem;margin:1rem 0}
-label{display:block;margin:.7rem 0 .2rem;font-weight:600}input,select{width:100%;padding:.55rem .6rem;border:1px solid var(--b);border-radius:.4rem;font:inherit;background:transparent;color:inherit}
-button{margin-top:1rem;padding:.6rem 1.1rem;border:0;border-radius:.4rem;background:var(--a);color:#fff;font:inherit;cursor:pointer}button[disabled]{opacity:.5;cursor:default}
-button.l{background:transparent;color:var(--a);padding:.2rem .4rem;margin:0}
-code,.mono{font-family:ui-monospace,monospace;font-size:.9em}.mono{word-break:break-all;padding:.4rem .5rem;border:1px dashed var(--b);border-radius:.4rem;display:flex;gap:.5rem;align-items:center;justify-content:space-between}
-.e{color:#c0392b}.ok{color:#15803d}.muted{opacity:.75}.hide{display:none}.steps{display:flex;gap:.8rem;font-size:.85rem;opacity:.8}.steps b{opacity:1}
+// TSK-523 (GAP-428): the sign-in pages' stylesheet (the Product Portal look), then this page's own form rules from the same
+// tokens. Each section is a sign-in card.
+const CSS = `${SIGN_IN_CSS}
+:root{color-scheme:dark}
+.wrap{max-width:44rem}
+h1{font-size:34px}h2{font-size:1.2rem;margin:0 0 .6rem;color:${P.heading}}
+section{background:rgba(7,20,36,.86);border:1px solid rgba(56,189,248,.22);border-radius:18px;padding:22px 24px;margin:1rem 0}
+section p{margin:0 0 .75rem}
+label{display:block;margin:.8rem 0 .25rem;font-weight:600;color:${P.heading}}
+input,select{width:100%;padding:.6rem .7rem;border:1px solid rgba(56,189,248,.35);border-radius:10px;font:inherit;background:${P.navy};color:${P.text}}
+input:focus-visible,select:focus-visible{outline:2px solid ${P.teal};outline-offset:1px}
+input::placeholder{color:${P.muted};opacity:.7}
+button{margin-top:1rem}button[disabled]{opacity:.5;cursor:default}
+button.l{background:transparent;color:${P.link};padding:.2rem .5rem;margin:0;border:1px solid rgba(56,189,248,.35);border-radius:8px;font-weight:600;white-space:nowrap;flex:none}
+button.l:hover{background:rgba(56,189,248,.08)}
+code,.mono{font-family:${PORTAL_FONTS.mono};font-size:.9em}.mono{word-break:break-all;padding:.55rem .7rem;border:1px dashed rgba(56,189,248,.35);border-radius:10px;display:flex;gap:.5rem;align-items:center;justify-content:space-between;color:${P.code}}
+.e{color:${P.error}}.ok{color:${P.link}}.muted{color:${P.muted}}.hide{display:none}
+.steps{display:flex;flex-wrap:wrap;gap:.5rem 1.2rem;font-size:.9rem;color:${P.muted};margin:0 0 .5rem}
 `;
 
 const JS = `
@@ -73,7 +82,7 @@ const JS = `
     showRequirements(k);
     const bases = (session && session.callbackBases && session.callbackBases.length) ? session.callbackBases : (session && session.callbackBase ? [session.callbackBase] : []);
     const uris = bases.map((b) => b + k + '/callback');
-    $('redirect').textContent = uris.length ? uris.join('\\n') : '(set FACTORY_PUBLIC_BASE_URL)';
+    $('redirect').textContent = uris.length ? uris.join('\\n') : '(This factory does not know its web address yet. Ask whoever installed it to set the address, then reload this page.)';
     $('redirectHint').textContent = uris.length > 1 ? 'Register every callback below. Sign-in that starts on the factory host uses the factory-host callback; sign-in that starts on the auth host uses the auth-host callback.' : '';
   }
   function render(s) {
@@ -93,7 +102,9 @@ const JS = `
     kindChanged();
     step(2);
   }
-  function fillCmds(c) { if (c) for (const id of ['usedCmd', 'claimedCmd', 'lostCmd']) $(id).textContent = c; }
+  // The factory does not know its installation name, so a command names the part to fill in, and the page says where it is.
+  function plain(c) { return String(c).replace(/<id>/g, 'your-installation-name').replace(/<env>/g, 'your-environment').replace(/<region>/g, 'your-cloud-region'); }
+  function fillCmds(c) { if (c) for (const id of ['usedCmd', 'claimedCmd', 'lostCmd']) $(id).textContent = plain(c); }
   async function load() {
     // The console serves this page when the factory did not answer; if it is in fact set up, go to sign-in (once a minute
     // at most, so a console that still cannot see the state never loops).
@@ -162,23 +173,24 @@ const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 export function setupPageHtml(nonce: string): string {
   const n = esc(nonce);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Agent Factory: first-run setup</title><style nonce="${n}">${CSS}</style></head><body><main>
+<title>Agent Factory: first-run setup</title><style nonce="${n}">${CSS}</style></head><body><header class="top"><span class="wordmark">Agent Factory</span></header><main class="wrap">
 <h1>Welcome to your Agent Factory</h1>
-<p class="muted">Nobody can sign in yet. Set up one sign-in provider and the first admin; that admin then adds everyone else.</p>
+<p class="sub">Nobody can sign in yet. Set up one sign-in provider and the first admin; that admin then adds everyone else.</p>
 <div class="steps"><span id="s1">1. Setup code</span><span id="s2">2. Sign-in provider</span><span id="s3">3. Test sign-in</span></div>
 <p id="recovery" class="hide"><b>Recovery.</b> This adds a sign-in provider and admin. Existing admins and providers keep working.</p>
 <section id="code" class="hide"><h2>Prove you own this factory</h2>
 <p>The installer stored a one-time setup code in this factory's cloud secret store. Read it with the cloud credentials you installed with:</p>
-<p class="mono"><code>factory setup code --deployment &lt;id&gt;</code></p>
-<p class="muted">Lost or expired? <code id="lostCmd">factory setup reissue --deployment &lt;id&gt;</code> issues a new one (24 hours by default).</p>
+<p class="mono"><code>factory setup code --deployment your-installation-name</code></p>
+<p class="muted" id="deploymentHint">Your installation name is the name you gave when <code>factory install</code> asked for a "Name for this installation" (it suggests <code>prod</code>). Run the command on the computer you installed from.</p>
+<p class="muted">Lost or expired? <code id="lostCmd">factory setup reissue --deployment your-installation-name</code> issues a new one (24 hours by default).</p>
 <form id="codeForm" autocomplete="off"><label for="codeInput">Setup code</label>
 <input id="codeInput" name="code" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" autocapitalize="characters" spellcheck="false" required maxlength="64">
 <button id="codeBtn" type="submit">Continue</button> <span id="codeMsg"></span></form></section>
 <section id="claimed" class="hide"><h2>This setup was started in another session</h2>
 <p>Its code was already claimed and setup is not finished. Continue in the browser that started it, or replace it with a new code. A new code keeps the sign-in provider and first admin already saved:</p>
-<p class="mono"><code id="claimedCmd">factory setup reissue --deployment &lt;id&gt;</code></p></section>
+<p class="mono"><code id="claimedCmd">factory setup reissue --deployment your-installation-name</code></p></section>
 <section id="used" class="hide"><h2>Already set up</h2>
-<p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code id="usedCmd">factory setup reissue --deployment &lt;id&gt;</code>.</p></section>
+<p>This setup code was used and setup finished. <a href="/">Sign in</a>. To recover access, issue a new code with <code id="usedCmd">factory setup reissue --deployment your-installation-name</code>.</p></section>
 <section id="provider" class="hide"><h2>Choose how people sign in</h2>
 <form id="providerForm" autocomplete="off"><label for="kind">Provider</label>
 <select id="kind"><option value="google">Google</option><option value="entra">Microsoft Entra ID</option><option value="cloudflare">Cloudflare Access</option><option value="oidc">Other OpenID Connect</option></select>
