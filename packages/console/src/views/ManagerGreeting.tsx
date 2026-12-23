@@ -3,6 +3,7 @@ import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { isFleetAdmin } from '../auth/decide-model.js';
 import {
+  FLOW_GREETING_GRAPHIC,
   GREETING_HELLO,
   greetingOffer,
   greetingWalkSteps,
@@ -16,7 +17,7 @@ import { useReducedMotion } from './FirstSignInTour.js';
 import { staffHealthNote, type StaffAttention } from './setup-guide-model.js';
 
 /** The BCL Fleet product-portal onboarding graphic. The greeting uses this file itself. */
-export const FLOW_GREETING_GRAPHIC = '/flow-mascot-3d.png';
+export { FLOW_GREETING_GRAPHIC };
 
 export type GreetingPhase = 'hello' | 'walk';
 
@@ -33,7 +34,9 @@ export const ManagerGreeting: React.FC<{
   attention?: ReadonlyArray<StaffAttention>;
   /** #1332: the fleet could not be read, so staff health is unknown; the offer says so instead of "just getting started". */
   staffHealthUnknown?: boolean;
-}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false }) => {
+  /** #1346: required setup is already complete, so the greeting offers a tour rather than remaining setup. */
+  setupComplete?: boolean;
+}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false, setupComplete = false }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const welcome = welcomeFor(whoami);
@@ -41,13 +44,13 @@ export const ManagerGreeting: React.FC<{
   const [phase, setPhase] = useState<GreetingPhase>(initialPhase);
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
   const note = admin ? staffHealthNote(attention, staffHealthUnknown) : null;
-  const liveWalk = greetingWalkSteps(note);
+  const liveWalk = greetingWalkSteps(note, setupComplete);
   // #1332: the walk is fixed when it starts, so a fleet poll that changes staff health cannot shift the steps under walkIndex.
   const [frozenWalk, setFrozenWalk] = useState<GreetingWalkStep[] | null>(initialPhase === 'walk' ? liveWalk : null);
   const walkSteps = phase === 'walk' && frozenWalk ? frozenWalk : liveWalk;
   const step = walkSteps[walkIndex];
   const last = walkIndex >= walkSteps.length - 1;
-  const offer = admin ? greetingOffer(note) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
+  const offer = admin ? greetingOffer(note, setupComplete) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
   const spoken = phase === 'hello' ? offer : (step?.text ?? 'That is the remaining setup. You can reopen this from the user menu.');
   const [reveal, setReveal] = useState({ index: 0, chars: reduced ? spoken.length : 0 });
   const chars = charsForStep(reveal, phase === 'hello' ? 0 : walkIndex + 1);
@@ -110,7 +113,7 @@ export const ManagerGreeting: React.FC<{
                   </button>
                 )}
                 <button type="button" className="manager-greeting-primary" data-testid="greeting-walk" onClick={startWalk}>
-                  Walk me through setup
+                  {setupComplete && !note ? 'Show me around' : 'Walk me through setup'}
                 </button>
                 <button type="button" className="manager-greeting-secondary" data-testid="greeting-later" onClick={onSkip}>
                   Not now

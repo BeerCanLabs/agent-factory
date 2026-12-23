@@ -75,7 +75,7 @@ export function tourStops(w: Whoami | null | undefined): TourStop[] {
   const admin = isFleetAdmin(w);
   const stops: TourStop[] = [
     { screen: 'fleet', title: screenTitle('fleet'), text: 'See every agent, its state and what it costs.' },
-    { screen: 'workbench', title: screenTitle('workbench'), text: 'Open an agent and talk to it in its Conversation tab.' },
+    { screen: 'workbench', title: screenTitle('workbench'), text: 'Open an agent and talk to it in Chat.' },
     { screen: 'approvals', title: screenTitle('approvals'), text: 'Decisions waiting on a person. You can decide the ones that name you or your agents.' },
     { screen: 'skills', title: screenTitle('skills'), text: 'The skills agents can adopt.' },
     { screen: 'profile', title: screenTitle('profile'), text: 'Link your chat and GitHub accounts so agents know who you are.' },
@@ -148,6 +148,9 @@ export function screenForReopenedTour(screen: ScreenId): ScreenId {
   return screen;
 }
 
+/** The Factory Manager character graphic used by the greeting and the docked tour. */
+export const FLOW_GREETING_GRAPHIC = '/flow-mascot-3d.png';
+
 /** The first-login hello, spoken by the Factory Manager. */
 export const GREETING_HELLO = 'Hello. I\'m the Factory Manager.';
 
@@ -155,14 +158,21 @@ export const GREETING_HELLO = 'Hello. I\'m the Factory Manager.';
 export const GREETING_OFFER =
   'This factory is just getting started. I can walk you through the remaining setup: adding a model, building the rest of the house staff, and giving Chuck Finley the access his jobs need.';
 
+/** The offer when required setup is already complete. */
+export const GREETING_READY =
+  'Your factory is ready. I can give you a short tour of the console, or you can open Chat and ask me anything.';
+
 /**
  * #1332: the admin's offer, honest about house-staff health. With staff in ERROR or quarantined it names them and points
- * to Triage instead of saying the factory is just getting started.
+ * to Triage instead of saying the factory is just getting started. When required setup is already complete, the offer
+ * is the ready-state tour, unless staff health needs attention first.
  */
-export function greetingOffer(note?: StaffHealthNote | null): string {
-  if (!note) return GREETING_OFFER;
-  const lead = note.kind === 'unknown' ? 'I could not check the house staff just now.' : 'Some of the house staff need attention first.';
-  return `${lead} ${note.text} After that, I can walk you through the rest of setup.`;
+export function greetingOffer(note?: StaffHealthNote | null, setupComplete = false): string {
+  if (note) {
+    const lead = note.kind === 'unknown' ? 'I could not check the house staff just now.' : 'Some of the house staff need attention first.';
+    return `${lead} ${note.text} After that, I can walk you through the rest of setup.`;
+  }
+  return setupComplete ? GREETING_READY : GREETING_OFFER;
 }
 
 export interface GreetingWalkStep {
@@ -183,12 +193,22 @@ export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
   { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'guide' },
 ];
 
+/** After required setup is done, the greeting walk is a short tour of the console. */
+export const GREETING_READY_WALK: GreetingWalkStep[] = [
+  { id: 'fleet', title: screenTitle('fleet'), text: 'See every agent, its state, and what it costs.', screen: 'fleet' },
+  { id: 'approvals', title: screenTitle('approvals'), text: 'Decisions land here when an agent needs a person.', screen: 'approvals' },
+  { id: 'people', title: screenTitle('people'), text: 'Give people roles and see who has access.', screen: 'people' },
+  { id: 'models', title: screenTitle('models'), text: 'Change the default model or add another.', screen: 'models' },
+];
+
 /**
  * #1332: the walk the greeting offers, matched to house-staff health the same way greetingOffer is. With staff in ERROR
- * or quarantined, the first stop is Triage and names them; the setup stops follow unchanged.
+ * or quarantined, the first stop is Triage and names them; the setup stops follow unchanged. When required setup is
+ * already complete, the walk is the short console tour.
  */
-export function greetingWalkSteps(note?: StaffHealthNote | null): GreetingWalkStep[] {
-  if (!note) return GREETING_WALK_STEPS;
+export function greetingWalkSteps(note?: StaffHealthNote | null, setupComplete = false): GreetingWalkStep[] {
+  const steps = setupComplete && !note ? GREETING_READY_WALK : GREETING_WALK_STEPS;
+  if (!note) return steps;
   const then = note.kind === 'unknown' ? 'Check that first' : 'Fix that first';
   return [{ id: 'triage', title: 'Look at Triage first', text: `${note.text} ${then}, then come back to the rest of setup.`, screen: 'triage' }, ...GREETING_WALK_STEPS];
 }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ManagerGreeting } from './ManagerGreeting.js';
 import { firstScreen, isFreshInstall } from './setup-guide-model.js';
-import { GREETING_HELLO, GREETING_OFFER, GREETING_WALK_STEPS, greetingOffer, greetingWalkSteps, shouldShowTour, welcomeVisible } from './tour-model.js';
+import { GREETING_HELLO, GREETING_OFFER, GREETING_READY, GREETING_WALK_STEPS, greetingOffer, greetingWalkSteps, shouldShowTour, welcomeVisible } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
 
@@ -105,6 +105,16 @@ describe('#1332 greeting reflects house-staff health', () => {
     assert.match(html, /just getting started/);
     assert.doesNotMatch(html, /greeting-triage/);
     assert.equal(greetingOffer(null), GREETING_OFFER);
+  });
+  it('#1346: a factory whose required setup is done greets as ready, not just getting started', () => {
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} setupComplete />);
+    assert.doesNotMatch(html, /just getting started/);
+    assert.match(html, /Your factory is ready/);
+    assert.match(html, /Show me around/);
+    assert.equal(greetingOffer(null, true), GREETING_READY);
+    const walk = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion setupComplete initialPhase="walk" />);
+    assert.match(walk, /Agents/);
+    assert.doesNotMatch(walk, /Add a model/);
   });
 });
 

@@ -87,10 +87,24 @@ export function guideSummary(
   const doneCount = required.filter((s) => s.done).length;
   const nextId = firstRunNext(Object.fromEntries(steps.map((s) => [s.id, s.done])) as Partial<Record<FirstRunStepId, boolean>>);
   const next = nextId ? (steps.find((s) => s.id === nextId)?.title ?? null) : null;
-  const progress = next ? `${doneCount} of ${required.length} required done. Next: ${next}.` : `All ${required.length} required steps are done.`;
+  const progress = next
+    ? `Step ${Math.min(doneCount + 1, required.length)} of ${required.length}. Next: ${next}.`
+    : `${doneCount} of ${required.length} required steps complete.`;
   const note = staffHealthNote(attention, staffHealthUnknown);
   if (note) return { doneCount, total: required.length, next, attention: true, text: `${STAFF_NOTE_LEAD[note.kind]} ${note.text} ${next ? progress : `${doneCount} of ${required.length} required steps were completed.`}` };
   return { doneCount, total: required.length, next, attention: false, text: progress };
+}
+
+/** The required step the guide should elevate: the first unlocked required step that is not done. */
+export function guideActiveStepId(steps: ReadonlyArray<Pick<GuideStep, 'id' | 'done' | 'locked' | 'optional'>>): GuideStepId | null {
+  const open = steps.find((s) => !s.optional && !s.done && !s.locked);
+  return open?.id ?? null;
+}
+
+/** True when every required first-run step is reported done. Optional channel steps do not count. */
+export function requiredSetupComplete(done?: Partial<Record<string, boolean>> | null): boolean {
+  if (!done) return false;
+  return FIRST_RUN_ORDER.filter((s) => !firstRunOptional(s.id)).every((s) => done[s.id] === true);
 }
 
 // ---- House-staff health (#1332) ----
@@ -183,7 +197,7 @@ const DEPLOY_NEXT: Record<string, string> = {
   smoke_failed: 'The new agent did not answer its first check. Look at its runtime log, fix the cause, then press Try again.',
   shared_runtime_not_configured: 'No shared runtime is set up for this factory. An operator must set it before any agent can deploy.',
   deploy_provider_not_configured: 'No deploy target is set up for this factory. An operator must set it before any agent can deploy.',
-  policy_required: 'The agent has no policy yet. Set its policy on the Talk to an agent page, then press Try again.',
+  policy_required: 'The agent has no policy yet. Set its policy in the Agent Workbench, then press Try again.',
 };
 
 /** A deploy the control plane answered with an error: its real text and a plain next step. */
@@ -268,7 +282,7 @@ export async function admitAndDeploy(api: AdmitDeployApi, report: (p: AdmitDeplo
     report({ phase: 'deploying', agentId, state, elapsedMs });
     if (isDeployedState(state)) return { kind: 'done', agentId };
     if (state === 'ERROR') {
-      return { kind: 'failed', agentId, message: 'The agent is in an error state after the deploy.', next: 'Open the agent on the Talk to an agent page to see its runtime log, fix the cause, then press Try again.' };
+      return { kind: 'failed', agentId, message: 'The agent is in an error state after the deploy.', next: 'Open the agent in the Agent Workbench to see its runtime log, fix the cause, then press Try again.' };
     }
     if (state === 'PENDING_DEPLOY' && settled) {
       // The deploy call ended and the agent is back where it began: it did not deploy.
@@ -293,7 +307,7 @@ export async function admitAndDeploy(api: AdmitDeployApi, report: (p: AdmitDeplo
 
 // ---- Handoff (E5-S10) ----
 
-export const HANDOFF_LIMIT = 'The console cannot yet hand your conversation to a builder in a popup in the same window. For now, open each builder yourself.';
+export const HANDOFF_LIMIT = 'Open Chat with the Agent Builder when you are ready to build your first agent.';
 
 export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean; /** #1332: the fleet state when it needs attention (ERROR, PAUSED, ISOLATED). */ attentionState?: string };
 

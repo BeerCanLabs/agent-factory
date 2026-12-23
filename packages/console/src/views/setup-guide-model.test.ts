@@ -15,6 +15,8 @@ import {
   builderOffers,
   deployFailure,
   HANDOFF_LIMIT,
+  guideActiveStepId,
+  requiredSetupComplete,
   type AdmitDeployApi,
   type AdmitDeployProgress,
   modelStepState,
@@ -205,9 +207,9 @@ describe('E5-S10 AC2/AC3: the handoff offers both builders and states the popup 
     ]);
     assert.deepEqual(o.map((b) => [b.id, b.admitted]), [['agent-builder', false], ['skill-builder', true]]);
   });
-  it('the limit text names the missing popup', () => {
-    assert.match(HANDOFF_LIMIT, /popup/);
-    assert.match(HANDOFF_LIMIT, /cannot yet/);
+  it('the hand-off line tells the adopter to open Chat with the Agent Builder', () => {
+    assert.match(HANDOFF_LIMIT, /Chat with the Agent Builder/);
+    assert.doesNotMatch(HANDOFF_LIMIT, /#974|not built yet|popup/);
   });
 });
 
@@ -229,9 +231,12 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     assert.ok(none.every((x) => !x.done), 'nothing is claimed done when nothing is known');
     const some = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true } });
     assert.deepEqual(some.map((x) => x.done), [true, true, false, false, false, false]);
-    assert.equal(guideSummary(some).text, '2 of 4 required done. Next: Add the Agent Builder.');
+    assert.equal(guideSummary(some).text, 'Step 3 of 4. Next: Add the Agent Builder.');
+    assert.equal(guideActiveStepId(some), 'agent-builder');
     const all = guideSteps(passed, { admitted: true, done: Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])) });
-    assert.equal(guideSummary(all).text, 'All 4 required steps are done.');
+    assert.equal(guideSummary(all).text, '4 of 4 required steps complete.');
+    assert.equal(requiredSetupComplete(Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true]))), true);
+    assert.equal(requiredSetupComplete({ models: true, 'manager-model': true }), false);
   });
   it('GAP-408: opening setup finishes without the optional channel steps', () => {
     const steps = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true } });
@@ -239,7 +244,7 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     assert.equal(steps.find((s) => s.id === 'link-ids')?.optional, true);
     assert.equal(steps.find((s) => s.id === 'channels')?.done, false);
     assert.equal(guideSummary(steps).next, null);
-    assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
+    assert.equal(guideSummary(steps).text, '4 of 4 required steps complete.');
     const afterBuilder = guideSteps(passed, { admitted: true, done: { models: true, 'manager-model': true, 'agent-builder': true } });
     assert.equal(guideSummary(afterBuilder).next, 'Hand off to the Agent Builder');
   });
@@ -255,7 +260,7 @@ describe('#1332 house-staff health', () => {
     const s = guideSummary(steps, [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }]);
     assert.equal(s.attention, true);
     assert.equal(s.text, 'Setup needs attention. Agent Builder (ERROR) is not healthy. Open Triage to see why. 4 of 4 required steps were completed.');
-    assert.equal(guideSummary(steps).text, 'All 4 required steps are done.');
+    assert.equal(guideSummary(steps).text, '4 of 4 required steps complete.');
     const unknown = guideSummary(steps, [], true);
     assert.equal(unknown.attention, true, 'a failed fleet read never reads as done');
     assert.match(unknown.text, /^Staff health unknown\. The fleet could not be loaded/);
