@@ -90,7 +90,7 @@ describe('consent page', () => {
     // TSK-522 (d8): plain permissions only, no scope ids or product code names, and where to remove the app.
     assert.doesNotMatch(html.replace(/data-scope="[^"]*"/g, ''), /agents:read|>mcp</);
     assert.doesNotMatch(html, /Garrison|Connect\b|user:stephanie/);
-    assert.match(html, /You can remove this any time in the console under Your API Keys &gt; Connected apps\./);
+    assert.match(html, /You can remove this any time in the console under Security &gt; API keys, in Connected apps\./);
   });
 });
 

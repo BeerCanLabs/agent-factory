@@ -1267,7 +1267,7 @@ export function consentPageHtml(input: {
       <div><strong>It will be able to:</strong></div>
       <ul class="scope-list">${items}</ul>
     </div>
-    <p class="note">You can remove this any time in the console under Your API Keys &gt; Connected apps.</p>
+    <p class="note">You can remove this any time in the console under Security &gt; API keys, in Connected apps.</p>
     <form method="POST" action="/authorize">
       <input type="hidden" name="consent_nonce" value="${esc(input.consentNonce)}">
       <input type="hidden" name="csrf_token" value="${esc(input.csrfToken)}">
@@ -1294,9 +1294,10 @@ const CONSENT_CSS = [
 /** The factory could not read its sign-in records (a storage hiccup). */
 const unreadable = (req: http.IncomingMessage) => ({ heading: 'Please try again', message: "The factory couldn't read its sign-in records just now.", nextStep: 'Wait a minute and try again. If it keeps failing, tell your factory admin.', links: [retryLink(req)] });
 /** TSK-522 (d8): the console screen a refusal points back to, on the console the login host serves. */
-const consoleLink = (state: FactoryState, req: http.IncomingMessage, view?: string): string => {
+const consoleLink = (state: FactoryState, req: http.IncomingMessage, view?: string, tab?: string): string => {
   const base = landingPath(state, req);
-  return view ? `${base}?view=${encodeURIComponent(view)}` : base;
+  if (!view) return base;
+  return `${base}?view=${encodeURIComponent(view)}${tab ? `&tab=${encodeURIComponent(tab)}` : ''}`;
 };
 /** Start this authorize request again (a same-site path). */
 const retryLink = (req: http.IncomingMessage): WayBack => ({ label: 'Try again', href: (req.url ?? '/authorize').startsWith('/') ? (req.url ?? '/authorize') : '/authorize' });
@@ -1489,8 +1490,8 @@ async function handleAuthorizeGet(
     sendFailurePage(res, 400, {
       heading: 'Limit Reached',
       message: 'You already have 15 apps connected, the most one account can have.',
-      nextStep: 'Remove one you no longer use under Your API Keys > Connected apps in the console, then try again.',
-      links: [{ label: 'Open connected apps', href: consoleLink(state, req, 'keys') }, retryLink(req)],
+      nextStep: 'Remove one you no longer use under Security > API keys, in Connected apps, in the console, then try again.',
+      links: [{ label: 'Open connected apps', href: consoleLink(state, req, 'security', 'api-keys') }, retryLink(req)],
     });
     return true;
   }

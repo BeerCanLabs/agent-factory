@@ -48,7 +48,7 @@ const BANNED = [
   'Pre-Flight Passed',
 ];
 
-const tabs = ['runtime', 'memory', 'lifecycle'] as const;
+const tabs = ['status', 'retire'] as const;
 const screens: Record<string, string> = {
   ...Object.fromEntries(
     tabs.map((tab) => [
@@ -75,15 +75,18 @@ describe('GAP-425 d1: screens state only true facts', () => {
     });
   }
 
-  it('the agent status tab shows the values the factory returned, or "Not reported"', () => {
-    const runtime = screens['agent page (runtime)'];
-    assert.match(runtime, /data-runtime-facts="ada"/);
-    assert.match(runtime, />Asleep</);
-    assert.match(runtime, />test-model</);
-    // No warm-down was reported, so none is invented.
-    assert.match(runtime, /Warm-down time<\/span><span[^>]*>Not reported</);
-    const memory = screens['agent page (memory)'];
-    assert.match(memory, /Memory size[\s\S]*Not reported/);
+  it('the agent Status tab shows only the values the factory returned (slice 4: Runtime and Memory in one tab)', () => {
+    const status = screens['agent page (status)'];
+    assert.match(status, /data-status-facts="ada"/);
+    assert.match(status, />Asleep</);
+    assert.match(status, />test-model</);
+    // No warm-down and no memory size were reported, so neither row is shown, and nothing is invented.
+    assert.doesNotMatch(status, /Goes to sleep|Memory<\/dt>|Not reported/);
+    const reported = renderToStaticMarkup(
+      <AgentWorkbench agent={{ ...ada, warmDownSeconds: 300, sqliteSizeKb: 2355 }} agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="status" unreadCount={0} />,
+    );
+    assert.match(reported, /after 300 seconds with no work/);
+    assert.match(reported, />2\.3 MB saved</);
   });
 
   it('a reported memory size is shown; zero or missing reads "Not reported"', () => {

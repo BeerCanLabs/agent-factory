@@ -42,7 +42,12 @@ import { ErrorBanner } from '../components/ErrorBanner.js';
 import { NoAccess } from '../components/NoAccess.js';
 import { failed, friendlyError } from '../components/friendly-error.js';
 import { PLAIN_STATE_LABELS, agentDisplayName, plainState } from './plain-state.js';
-import { SCREEN_NAMES, SCREEN_SECTIONS } from './screen-names.js';
+import { MENU_SCREENS, SCREEN_NAMES, SCREEN_SECTIONS } from './screen-names.js';
+import { SCREEN_ALIASES } from './screen-routes.js';
+import { GetStartedPanel } from '../views/GetStartedView.js';
+import { getStartedRows } from '../views/get-started-model.js';
+import { PeopleScreen } from '../views/PeopleScreen.js';
+import { SecurityScreen } from '../views/SecurityScreen.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..');
 const noop = () => {};
@@ -59,7 +64,8 @@ const BANNED: ReadonlyArray<[string, RegExp]> = [
   ['issue number', /\(#\d+\)|#\d{3,}\b/],
   ['persona name', /Office of the|\bRegistrar\b|\bKeymaster\b|Executive Office|\bAccountant\b|\bBouncer\b|\bLocksmith\b|Property Manager|\bInspector\b|\bAuditor\b|\bBYOM\b/],
   ['raw agent state', new RegExp(`\\b(?:${ALL_STATES.join('|')})\\b`)],
-  ['old menu name', /Fleet Command|Agent Workbench|Immutable Ledger|FinOps|Systems & Egress|Cartridge Studio|Skill Catalog|Credentials & Vault|People & Access|Identities & Access|Models & Providers|Triage & |Your API Keys|Sign-in providers|\bopen Profile\b/],
+  // "Cloud FinOps" is Chuck Finley's job label (Dale, 2026-12-23); the old menu name "FinOps & Pricing" stays banned.
+  ['old menu name', /Fleet Command|Agent Workbench|Immutable Ledger|(?<!Cloud )FinOps|Systems & Egress|Cartridge Studio|Skill Catalog|Credentials & Vault|People & Access|Identities & Access|Models & Providers|Triage & |Your API Keys|Sign-in providers|\bopen Profile\b/],
 ];
 
 /** The words a person sees: text between tags plus the attributes a browser shows (tooltips, labels, placeholders). */
@@ -121,6 +127,8 @@ const ada = agentIn('SLEEPING', 0);
 
 /** Every screen rendered on its own, as App mounts it. Workbench and Saved logins get their heading from App. */
 const screens: Record<ScreenId, () => string> = {
+  'get-started': () => renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} onAct={noop} />),
+  security: () => asRole(adminWhoami, <SecurityScreen isAdmin readsLedger onSelectTab={noop} />),
   guide: () => renderToStaticMarkup(<SetupGuide agents={fleetInEveryState.map((a) => ({ id: a.id, state: a.state }))} />),
   readiness: () => renderToStaticMarkup(<ReadinessView />),
   fleet: () => renderToStaticMarkup(<FleetView agents={[...fleetInEveryState, finley]} onSelectAgent={noop} onRefresh={noop} />),
@@ -136,7 +144,7 @@ const screens: Record<ScreenId, () => string> = {
   ledger: () => renderToStaticMarkup(<LedgerView />),
   triage: () => renderToStaticMarkup(<TriageView />),
   studio: () => renderToStaticMarkup(<StudioView onRefresh={noop} />),
-  people: () => asRole(adminWhoami, <PeopleView />),
+  people: () => asRole(adminWhoami, <PeopleScreen isAdmin onSelectTab={noop} />),
   profile: () => renderToStaticMarkup(<ProfileView />),
   keys: () => renderToStaticMarkup(<KeysView />),
   'sign-in': () => renderToStaticMarkup(<SignInProvidersView />),
@@ -173,11 +181,15 @@ describe('d4: the menu is organised by task', () => {
 
   it('an admin sees every screen the menu offers under its new name; a member sees no admin-only item', () => {
     const admin = sidebar(adminWhoami);
-    for (const id of ['readiness', 'fleet', 'workbench', 'studio', 'models', 'subscriptions', 'systems', 'skills', 'credentials', 'channels', 'people', 'identities', 'profile', 'sign-in', 'keys', 'legacy-credentials', 'finops', 'approvals', 'triage', 'ledger'] as const) {
+    // Slice 4 (TSK-528): the menu is the 17 menu screens; the old ids are tabs or aliases, never items of their own.
+    for (const id of MENU_SCREENS) {
       assert.match(admin, new RegExp(`<span>${SCREEN_NAMES[id].label}</span>`), id);
     }
+    for (const id of Object.keys(SCREEN_ALIASES) as ScreenId[]) {
+      assert.doesNotMatch(admin, new RegExp(`<span>${SCREEN_NAMES[id].label}</span>`), `${id} has no menu item of its own`);
+    }
     const member = sidebar(memberWhoami);
-    for (const id of ['studio', 'identities', 'sign-in', 'channels', 'people'] as const) {
+    for (const id of ['get-started', 'studio', 'channels', 'people'] as const) {
       assert.doesNotMatch(member, new RegExp(`<span>${SCREEN_NAMES[id].label}</span>`), id);
     }
   });
@@ -198,9 +210,9 @@ describe('d4: the menu is organised by task', () => {
     }
   });
 
-  it('old ?view= deep links still open the same screens', () => {
+  it('old ?view= deep links still open a screen: their own, or the one they moved to (slice 4)', () => {
     for (const view of ['guide', 'readiness', 'credentials', 'identities', 'skills', 'systems', 'models', 'subscriptions', 'studio', 'keys', 'profile', 'sign-in', 'channels', 'legacy-credentials'] as const) {
-      assert.equal(screenFromSearch(`?view=${view}`).screen, view);
+      assert.equal(screenFromSearch(`?view=${view}`).screen, SCREEN_ALIASES[view]?.screen ?? view);
     }
     assert.deepEqual(screenFromSearch('?view=credentials&agent=ada'), { screen: 'credentials', agentId: 'ada' });
     assert.equal(screenFromSearch('?view=nonsense').screen, 'fleet');
@@ -225,7 +237,7 @@ describe('d5: no internal codes on screen', () => {
     const found: string[] = [];
     for (const [id, render] of Object.entries(screens)) found.push(...offences(id, render()));
     for (const a of [...fleetInEveryState, finley]) {
-      for (const tab of [undefined, 'runtime', 'terminal', 'memory', 'models', 'skills', 'policy', 'owners', 'lifecycle'] as const) {
+      for (const tab of [undefined, 'terminal', 'status', 'models', 'skills', 'policy', 'owners', 'retire'] as const) {
         const html = renderToStaticMarkup(
           <AgentWorkbench agent={a} agents={[a]} onSelectAgent={noop} onRefresh={noop} {...(tab ? { initialTab: tab, initialCause: 'no_agent_running' as const } : {})} />,
         );
@@ -272,10 +284,10 @@ describe('d5: no internal codes on screen', () => {
   });
 
   it('house-staff agents show their job beside their name', () => {
-    assert.equal(agentDisplayName(finley), 'Chuck Finley, cost assistant');
-    assert.match(renderToStaticMarkup(<FleetView agents={[finley]} onSelectAgent={noop} onRefresh={noop} />), /Chuck Finley, cost assistant/);
-    assert.match(renderToStaticMarkup(<HouseStaffPanel agent={finley} />), /Chuck Finley, cost assistant/);
-    assert.match(renderToStaticMarkup(<AgentWorkbench agent={finley} agents={[finley]} onSelectAgent={noop} onRefresh={noop} />), /Chuck Finley, cost assistant/);
+    assert.equal(agentDisplayName(finley), 'Chuck Finley, Cloud FinOps');
+    assert.match(renderToStaticMarkup(<FleetView agents={[finley]} onSelectAgent={noop} onRefresh={noop} />), /Chuck Finley, Cloud FinOps/);
+    assert.match(renderToStaticMarkup(<HouseStaffPanel agent={finley} />), /Chuck Finley, Cloud FinOps/);
+    assert.match(renderToStaticMarkup(<AgentWorkbench agent={finley} agents={[finley]} onSelectAgent={noop} onRefresh={noop} />), /Chuck Finley, Cloud FinOps/);
   });
 
   it('no screen source writes a section sign, a GAP/TSK/#nnn reference or a persona name outside comments', () => {

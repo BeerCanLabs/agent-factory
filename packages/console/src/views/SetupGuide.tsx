@@ -3,6 +3,7 @@ import { CheckCircle, Lock, AlertTriangle, Play, ChevronDown, ChevronRight } fro
 import { factoryApi, ADMITTED_AGENT_ID } from '../api/client.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { agentDisplayName } from '../copy/plain-state.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -143,7 +144,9 @@ export const GuideSteps: React.FC<{
   /** #1332: the fleet could not be read: staff health is shown as unknown, never as fine. */
   staffHealthUnknown?: boolean;
   onOpenTriage?: () => void;
-}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour, done, onAdmitBuilder, builderAdmit = { phase: 'idle' }, onAdmitSkillBuilder, skillAdmit = { phase: 'idle' }, onAdmitFinley, finleyAdmit = { phase: 'idle' }, finleyAdmitted = false, attention = [], staffHealthUnknown = false, onOpenTriage }) => {
+  /** Slice 4 (TSK-528): drawn inside Get started, which has the heading, the checklist and the tour button. */
+  embedded?: boolean;
+}> = ({ state, busy, onTest, children, admit = { phase: 'idle' }, onAdmit, chatBlockedCause, builders = builderOffers([]), builderLinks, onOpenConversation, tour, onReopenTour, done, onAdmitBuilder, builderAdmit = { phase: 'idle' }, onAdmitSkillBuilder, skillAdmit = { phase: 'idle' }, onAdmitFinley, finleyAdmit = { phase: 'idle' }, finleyAdmitted = false, attention = [], staffHealthUnknown = false, onOpenTriage, embedded = false }) => {
   const steps = guideSteps(state, { admitted: admit.phase === 'done' || done?.['manager-model'] === true, chatBlockedCause, done });
   const summary = guideSummary(steps, attention, staffHealthUnknown);
   const staffNote = staffHealthNote(attention, staffHealthUnknown);
@@ -218,7 +221,7 @@ export const GuideSteps: React.FC<{
       {step.id === 'channels' && !step.locked && (
         <div className="mt-2 text-xs" data-testid="channels-panel">
           <p>People can chat with agents in the console. Set up Slack, Discord or Buzz later if you want those channels.</p>
-          {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? 'Open Channels' : 'Set up a channel'}</button>}
+          {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? `Open ${screenTitle('channels')}` : 'Set up chat apps'}</button>}
         </div>
       )}
       {step.id === 'link-ids' && (
@@ -226,8 +229,8 @@ export const GuideSteps: React.FC<{
           {!step.locked && (
             <>
               <p>Link each person's id on those channels to their factory id, if you set up a channel.</p>
-              {builderLinks?.onOpenProfile && <button className="underline mr-3" onClick={builderLinks.onOpenProfile}>Your Profile</button>}
-              {builderLinks?.onOpenIdentities && <button className="underline" onClick={builderLinks.onOpenIdentities}>Identities page (admin)</button>}
+              {builderLinks?.onOpenProfile && <button className="underline mr-3" onClick={builderLinks.onOpenProfile}>{screenTitle('profile')}</button>}
+              {builderLinks?.onOpenIdentities && <button className="underline" onClick={builderLinks.onOpenIdentities}>{screenTitle('identities')} (admin)</button>}
             </>
           )}
         </div>
@@ -244,7 +247,7 @@ export const GuideSteps: React.FC<{
                 {b.attentionState ? (
                   <span className="text-amber-700 dark:text-amber-400" data-testid="builder-attention">
                     {b.attentionState === 'quarantined' ? 'Quarantined by the crash-loop watchdog' : `In ${b.attentionState}`}, so it cannot start.{' '}
-                    {onOpenTriage ? <button className="underline" onClick={onOpenTriage}>Open Triage to see why</button> : 'Open Triage to see why.'}
+                    {onOpenTriage ? <button className="underline" onClick={onOpenTriage}>Open {screenTitle('triage')} to see why</button> : `Open ${screenTitle('triage')} to see why.`}
                   </span>
                 ) : b.admitted && builderLinks?.onOpenAgent ? (
                   <button className="underline" onClick={() => builderLinks.onOpenAgent?.(b.id)}>Chat with {b.name}</button>
@@ -293,6 +296,7 @@ export const GuideSteps: React.FC<{
     return (
       <li
         key={step.id}
+        id={`guide-step-${step.id}`}
         className={frame}
         data-step={step.id}
         data-locked={step.locked}
@@ -324,6 +328,9 @@ export const GuideSteps: React.FC<{
 
   return (
     <div className="space-y-4" data-testid="setup-guide">
+      {embedded ? (
+        <h2 className="text-base font-semibold">Step by step</h2>
+      ) : (
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold">{screenTitle('guide')}</h1>
@@ -341,22 +348,23 @@ export const GuideSteps: React.FC<{
             data-testid="reopen-setup-tour"
             onClick={onReopenTour}
           >
-            Factory Manager tour
+            Show the tour again
           </button>
         )}
       </header>
+      )}
       {staffNote && (
         <div role="alert" className="text-xs rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300 p-2 flex items-center gap-2" data-testid="staff-attention" data-kind={staffNote.kind}>
           <AlertTriangle size={12} />
           <span>{staffNote.text}</span>
-          {onOpenTriage && <button className="underline" data-testid="open-triage" onClick={onOpenTriage}>Open Triage</button>}
+          {onOpenTriage && <button className="underline" data-testid="open-triage" onClick={onOpenTriage}>Open {screenTitle('triage')}</button>}
         </div>
       )}
       <ol className="space-y-3">
         {required.map((step, i) => renderStep(step, i + 1))}
       </ol>
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs" data-testid="finley-panel">
-        <p className="text-sm font-semibold">House staff: Chuck Finley</p>
+      <div id="guide-step-finley" className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs" data-testid="finley-panel">
+        <p className="text-sm font-semibold">House staff: {agentDisplayName({ id: 'finley', name: 'Chuck Finley' })}</p>
         <p className="mt-1">Chuck reads this factory's cloud bill and each agent's spend against its budget. Admit and deploy him when you want that help. This step does not need a model.</p>
         <StaffAdmitBlock
           admit={finleyAdmit}
@@ -412,9 +420,11 @@ interface SetupGuideProps {
   fleetLoadFailed?: boolean;
   /** #1346: reopen the docked Factory Manager tour from the guide header. */
   onReopenTour?: () => void;
+  /** Slice 4 (TSK-528): drawn inside Get started. */
+  embedded?: boolean;
 }
 
-export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false, fleetLoadFailed = false, onReopenTour }) => {
+export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false, fleetLoadFailed = false, onReopenTour, embedded = false }) => {
   const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
   const attention = staffAttention(fleet);
   const [admit, setAdmit] = useState<AdmitView>({ phase: 'idle' });
@@ -536,6 +546,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         staffHealthUnknown={fleetLoadFailed}
         onOpenTriage={onGo ? () => onGo('triage') : undefined}
         onReopenTour={onReopenTour}
+        embedded={embedded}
         onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
         <ExecutiveOfficeView

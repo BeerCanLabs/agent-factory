@@ -77,10 +77,10 @@ describe('CH-CONSOLE AC2: add, test, remove, and the guide step', () => {
     const passed = modelStepState({ defaultModel: 'm', probe: { model: 'm', code: 200, at: '2026-12-14T12:00:00.000Z', ok: true }, now: new Date('2026-12-14T13:00:00.000Z') });
     const links = { onOpenChannels: () => {} };
     const open = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} builderLinks={links} done={{ channels: false }} />);
-    assert.match(open, /Set up a channel/);
+    assert.match(open, /Set up chat apps/);
     assert.doesNotMatch(open, /separate story/);
     const done = renderToStaticMarkup(<GuideSteps state={passed} admit={{ phase: 'done' }} builderLinks={links} done={{ channels: true }} />);
-    assert.match(done, /Open Channels/);
+    assert.match(done, /Open Chat apps/);
   });
   it('the tour step for channels points at the Channels screen and is done by the same row', () => {
     const step = FIRST_RUN_STEPS.find((s) => s.id === 'channels');

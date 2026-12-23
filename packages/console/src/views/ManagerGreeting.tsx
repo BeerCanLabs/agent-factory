@@ -5,8 +5,8 @@ import { isFleetAdmin } from '../auth/decide-model.js';
 import {
   FLOW_GREETING_GRAPHIC,
   GREETING_HELLO,
-  greetingOffer,
-  greetingWalkSteps,
+  REOPEN_HINT,
+  greetingPlan,
   charsForStep,
   revealedText,
   startTypewriter,
@@ -14,7 +14,8 @@ import {
   type GreetingWalkStep,
 } from './tour-model.js';
 import { useReducedMotion } from './FirstSignInTour.js';
-import { staffHealthNote, type StaffAttention } from './setup-guide-model.js';
+import { staffHealthNote, type StaffAttention, type StaffPresence } from './setup-guide-model.js';
+import { screenTitle } from '../copy/screen-names.js';
 
 /** The BCL Fleet product-portal onboarding graphic. The greeting uses this file itself. */
 export { FLOW_GREETING_GRAPHIC };
@@ -36,7 +37,10 @@ export const ManagerGreeting: React.FC<{
   staffHealthUnknown?: boolean;
   /** #1346: required setup is already complete, so the greeting offers a tour rather than remaining setup. */
   setupComplete?: boolean;
-}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false, setupComplete = false }) => {
+  /** Slice 4 (TSK-528, d11): which first-run steps are done, and the fleet, so an admin's walk is the unfinished Get started rows. */
+  done?: Partial<Record<string, boolean>>;
+  staff?: ReadonlyArray<StaffPresence>;
+}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false, setupComplete = false, done, staff }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const welcome = welcomeFor(whoami);
@@ -44,14 +48,16 @@ export const ManagerGreeting: React.FC<{
   const [phase, setPhase] = useState<GreetingPhase>(initialPhase);
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
   const note = admin ? staffHealthNote(attention, staffHealthUnknown) : null;
-  const liveWalk = greetingWalkSteps(note, setupComplete);
+  // d11: the plan depends on role and on setup progress.
+  const plan = greetingPlan({ whoami, setupComplete, note, done, staff });
+  const liveWalk = plan.walk;
   // #1332: the walk is fixed when it starts, so a fleet poll that changes staff health cannot shift the steps under walkIndex.
   const [frozenWalk, setFrozenWalk] = useState<GreetingWalkStep[] | null>(initialPhase === 'walk' ? liveWalk : null);
   const walkSteps = phase === 'walk' && frozenWalk ? frozenWalk : liveWalk;
   const step = walkSteps[walkIndex];
   const last = walkIndex >= walkSteps.length - 1;
-  const offer = admin ? greetingOffer(note, setupComplete) : `You are ${welcome.role} for ${welcome.scope}. I can show you around.`;
-  const spoken = phase === 'hello' ? offer : (step?.text ?? 'That is the remaining setup. You can reopen this from the user menu.');
+  const offer = plan.offer;
+  const spoken = phase === 'hello' ? offer : (step?.text ?? REOPEN_HINT);
   const [reveal, setReveal] = useState({ index: 0, chars: reduced ? spoken.length : 0 });
   const chars = charsForStep(reveal, phase === 'hello' ? 0 : walkIndex + 1);
   const shown = revealedText(spoken, chars, reduced);
@@ -75,6 +81,7 @@ export const ManagerGreeting: React.FC<{
 
   return (
     <aside
+      data-greeting={plan.kind}
       className={`manager-greeting ${reduced ? '' : 'manager-greeting-in'}`}
       data-testid="manager-greeting"
       data-phase={phase}
@@ -104,16 +111,17 @@ export const ManagerGreeting: React.FC<{
             </>
           )}
           <p className="sr-only" role="status" aria-live="polite">{phase === 'hello' ? `${GREETING_HELLO} ${offer}` : `${step?.title ?? ''}. ${spoken}`}</p>
+          <p className="manager-greeting-hint" data-testid="greeting-reopen-hint">{REOPEN_HINT}</p>
           <div className="manager-greeting-actions">
             {phase === 'hello' && (
               <>
                 {note && (
                   <button type="button" className="manager-greeting-primary" data-testid="greeting-triage" onClick={() => onVisit?.('triage')}>
-                    Open Triage
+                    Open {screenTitle('triage')}
                   </button>
                 )}
                 <button type="button" className="manager-greeting-primary" data-testid="greeting-walk" onClick={startWalk}>
-                  {setupComplete && !note ? 'Show me around' : 'Walk me through setup'}
+                  {plan.primary}
                 </button>
                 <button type="button" className="manager-greeting-secondary" data-testid="greeting-later" onClick={onSkip}>
                   Not now

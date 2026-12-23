@@ -15,12 +15,12 @@ import { StudioView } from './views/StudioView.js';
 import { CredentialsView } from './views/CredentialsView.js';
 import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
-import { IdentitiesView } from './views/IdentitiesView.js';
 import { SetupTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
 import { ManagerGreeting } from './views/ManagerGreeting.js';
 import { noAccessMessage, screenForReopenedTour, setupTourDue, welcomeVisible } from './views/tour-model.js';
-import { ReadinessView } from './views/ReadinessView.js';
-import { SetupGuide } from './views/SetupGuide.js';
+import { GetStartedView } from './views/GetStartedView.js';
+import { PeopleScreen } from './views/PeopleScreen.js';
+import { SecurityScreen } from './views/SecurityScreen.js';
 import { firstScreen, requiredSetupComplete, staffAttention } from './views/setup-guide-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
@@ -31,10 +31,6 @@ import { ErrorBanner } from './components/ErrorBanner.js';
 import { EmptyState } from './components/EmptyState.js';
 import { NoAccess as NoPageAccess } from './components/NoAccess.js';
 import { channelsOffered } from './views/channels-model.js';
-import { PeopleView } from './views/PeopleView.js';
-import { KeysView } from './views/KeysView.js';
-import { SignInProvidersView } from './views/SignInProvidersView.js';
-import { LegacyCredentialsView } from './views/LegacyCredentialsView.js';
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, holds } from './auth/access-gate.js';
 import { DrainModal } from './components/DrainModal.js';
 import { UpdateDrawer } from './components/UpdateDrawer.js';
@@ -45,11 +41,19 @@ import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from '
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
 import { screenFromSearch } from './console-location.js';
-import { screenTitle } from './copy/screen-names.js';
+import { screenTitle, type MenuScreenId } from './copy/screen-names.js';
+import { resolveScreen, searchFor, type PeopleTab, type Route, type ScreenTab, type SecurityTab } from './copy/screen-routes.js';
 
-/** Deep link, e.g. from the OAuth consent page: `/?view=guide`, `/?view=credentials&agent=<id>`, or `/?view=identities`. */
-function initialLocation(): { screen: ScreenId; agentId?: string } {
+/** Deep link, e.g. from the OAuth consent page: `/?view=security&tab=api-keys`, `/?view=credentials&agent=<id>`. Old ids still work. */
+function initialLocation(): { screen: MenuScreenId; tab?: ScreenTab; agentId?: string } {
   return screenFromSearch(window.location.search);
+}
+
+/** Slice 4: keep the address bar on the new form (an old alias is rewritten once it has opened its new place). */
+function writeLocation(route: Route, agentId?: string): void {
+  if (typeof window === 'undefined' || !window.history?.replaceState) return;
+  const next = searchFor(route, agentId);
+  if (window.location.search !== next) window.history.replaceState(window.history.state, '', `${window.location.pathname}${next}${window.location.hash}`);
 }
 
 
@@ -80,7 +84,7 @@ const Banners: React.FC = () => {
         </div>
       )}
       {Boolean(whoami?.breakGlassAlert) && (
-        <div className="bg-red-100 text-red-900 text-xs px-4 py-2">Break-glass key was used. Rotate it in {screenTitle('keys')} or {screenTitle('people')}.</div>
+        <div className="bg-red-100 text-red-900 text-xs px-4 py-2">Break-glass key was used. Rotate it in {screenTitle('security')} or {screenTitle('people')}.</div>
       )}
     </>
   );
@@ -96,8 +100,12 @@ const Gate: React.FC = () => {
 const MainLayout: React.FC = () => {
   const { hasRole, whoami } = useAuth();
   const [initial] = useState(initialLocation);
-  const [currentScreen, setCurrentScreen] = useState<ScreenId>(initial.screen);
-  const [readinessReopened, setReadinessReopened] = useState(false);
+  // Slice 4 (TSK-528): the screen on show is always one of the 17 menu screens, with its tab. Any id, old or new, goes
+  // through resolveScreen, so an old id (guide, keys, identities...) opens its new place.
+  const [route, setRoute] = useState<Route>({ screen: initial.screen, ...(initial.tab ? { tab: initial.tab } : {}) });
+  const currentScreen = route.screen;
+  const setCurrentScreen = (id: ScreenId, tab?: ScreenTab) => setRoute(resolveScreen(id, tab));
+  const [sessionsOwner, setSessionsOwner] = useState<string | undefined>(undefined);
   const [allAgents, setAgents] = useState<AgentRecord[]>([]);
   // E5-S8: the first admin on a fresh install lands on the setup guide, once the fleet has loaded and is empty.
   const [fleetLoaded, setFleetLoaded] = useState(false);
@@ -127,7 +135,9 @@ const MainLayout: React.FC = () => {
   const [firstRunDone, setFirstRunDone] = useState<Record<string, boolean> | undefined>(undefined);
   const managerAdmitted = allAgents.some((a) => a.id === ADMITTED_AGENT_ID);
   const setupComplete = requiredSetupComplete(firstRunDone);
-  const showSetupTour = !showWelcome && setupTourDue({
+  const isAdmin = hasRole('admin');
+  // d11: the docked setup tour is the admin's; a member's way back in is the greeting with the member tour.
+  const showSetupTour = isAdmin && !showWelcome && setupTourDue({
     managerAdmitted,
     admitDone: false,
     seen: tourFlags ? tourFlags.setup : null,
@@ -236,6 +246,7 @@ const MainLayout: React.FC = () => {
   };
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
+  useEffect(() => writeLocation(route, selectedAgentId), [route, selectedAgentId]);
   const activeAgentsCount = agents.filter((a) => a.state === 'RUNNING').length;
 
   return (
@@ -247,7 +258,7 @@ const MainLayout: React.FC = () => {
         onOpenUpdates={() => setIsUpdateDrawerOpen(true)}
         onOpenTour={() => {
           setCurrentScreen(screenForReopenedTour(currentScreen));
-          if (managerAdmitted) reopenSetupTour();
+          if (isAdmin && managerAdmitted) reopenSetupTour();
           else setTourReopened(true);
         }}
       />
@@ -257,7 +268,7 @@ const MainLayout: React.FC = () => {
         <Sidebar
           currentScreen={currentScreen}
           onSelectScreen={(id) => {
-            setReadinessReopened(id === 'readiness');
+            setSessionsOwner(undefined);
             setCurrentScreen(id);
           }}
           pendingApprovalsCount={approvals.length}
@@ -272,21 +283,30 @@ const MainLayout: React.FC = () => {
 
         <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72' : ''}`}>
           {fleetLoadError ? <ErrorBanner className="mb-4" error={failed('load the agents', fleetLoadError)} /> : null}
-          {currentScreen === 'readiness' && <ReadinessView reopened={readinessReopened} onOpenGuide={() => setCurrentScreen('guide')} />}
-
-          {currentScreen === 'guide' && (
-            <SetupGuide
-              onModelsChanged={loadData}
-              agentIds={allAgents.map((a) => a.id)}
-              agents={allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy }))}
-              onOpenConversation={handleSelectAgentDm}
-              onOpenStudio={() => setCurrentScreen('studio')}
-              onAdmitted={loadData}
-              onGo={setCurrentScreen}
-              managerAdmitted={managerAdmitted}
-              fleetLoadFailed={fleetLoadFailed}
-              onReopenTour={reopenSetupTour}
-            />
+          {currentScreen === 'get-started' && !isAdmin && (
+            <NoPageAccess role="admin" what="Setting up the factory is an admin's job. Everything you can use is in the menu." />
+          )}
+          {currentScreen === 'get-started' && isAdmin && (
+              <GetStartedView
+                agents={allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy }))}
+                done={firstRunDone}
+                onReopenTour={reopenSetupTour}
+                onGo={(t) => (t.agentId ? handleSelectAgentDm(t.agentId) : setCurrentScreen(t.screen, t.tab))}
+                guide={{
+                  onModelsChanged: loadData,
+                  agentIds: allAgents.map((a) => a.id),
+                  agents: allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })),
+                  onOpenConversation: handleSelectAgentDm,
+                  onOpenStudio: () => setCurrentScreen('studio'),
+                  onAdmitted: () => {
+                    void loadData();
+                    void loadFirstRun();
+                  },
+                  onGo: (id) => setCurrentScreen(id),
+                  managerAdmitted,
+                  fleetLoadFailed,
+                }}
+              />
           )}
 
           {currentScreen === 'fleet' && (
@@ -324,7 +344,7 @@ const MainLayout: React.FC = () => {
 
           {/* TSK-522 (d7): with no agent to show, these screens say so instead of rendering nothing. */}
           {(currentScreen === 'workbench' || currentScreen === 'credentials') && !selectedAgent && fleetLoaded && (
-            <EmptyState title="No agents yet." body="Create one, and you can talk to it and manage its keys here." action={{ label: 'Create one', onClick: () => setCurrentScreen('guide') }} />
+            <EmptyState title="No agents yet." body="Create one, and you can talk to it and manage its keys here." action={{ label: 'Create one', onClick: () => setCurrentScreen(hasRole('admin') ? 'get-started' : 'fleet') }} />
           )}
 
           {currentScreen === 'credentials' && selectedAgent && (
@@ -336,20 +356,33 @@ const MainLayout: React.FC = () => {
             />
           )}
 
-          {currentScreen === 'identities' && (
-            hasRole('admin') ? (
-              <IdentitiesView />
+          {currentScreen === 'people' && (
+            canManagePeople(whoami) ? (
+              <PeopleScreen
+                tab={route.tab as PeopleTab | undefined}
+                isAdmin={isAdmin}
+                onSelectTab={(tab) => setCurrentScreen('people', tab)}
+                onSeeSessions={(owner) => {
+                  setSessionsOwner(owner);
+                  setCurrentScreen('security', 'sessions');
+                }}
+              />
             ) : (
-              <NoPageAccess role="admin" what={`Chat account links are managed by admins. To link your own, open ${screenTitle('profile')}.`} />
+              <NoPageAccess role="admin" />
             )
           )}
-
-          {currentScreen === 'people' && (canManagePeople(whoami) ? <PeopleView /> : <NoPageAccess role="admin" />)}
-          {currentScreen === 'keys' && <KeysView />}
-          {currentScreen === 'profile' && <ProfileView isAdmin={hasRole('admin')} onOpenChannelSetup={() => setCurrentScreen(channelsOffered(hasRole('admin')) ? 'channels' : 'guide')} onOpenChannels={channelsOffered(hasRole('admin')) ? () => setCurrentScreen('channels') : undefined} />}
+          {currentScreen === 'security' && (
+            <SecurityScreen
+              tab={route.tab as SecurityTab | undefined}
+              isAdmin={isAdmin}
+              readsLedger={holds(whoami, 'ledger.read')}
+              onSelectTab={(tab) => setCurrentScreen('security', tab)}
+              sessionsOwner={sessionsOwner}
+              onClearOwner={() => setSessionsOwner(undefined)}
+            />
+          )}
+          {currentScreen === 'profile' && <ProfileView isAdmin={hasRole('admin')} onOpenChannelSetup={() => setCurrentScreen(channelsOffered(hasRole('admin')) ? 'channels' : 'get-started')} onOpenChannels={channelsOffered(hasRole('admin')) ? () => setCurrentScreen('channels') : undefined} />}
           {currentScreen === 'channels' && (channelsOffered(hasRole('admin')) ? <ChannelsView /> : <NoPageAccess role="admin" />)}
-          {currentScreen === 'sign-in' && (hasRole('admin') ? <SignInProvidersView /> : <NoPageAccess role="admin" />)}
-          {currentScreen === 'legacy-credentials' && (holds(whoami, 'ledger.read') ? <LegacyCredentialsView /> : <NoPageAccess role="viewer" />)}
           {currentScreen === 'models' && (
             <ExecutiveOfficeView
               onOpenSubscriptions={canAccessSubscriptions(whoami) ? () => setCurrentScreen('subscriptions') : undefined}
@@ -421,6 +454,8 @@ const MainLayout: React.FC = () => {
           attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
           staffHealthUnknown={fleetLoadFailed}
           setupComplete={setupComplete}
+          done={firstRunDone}
+          staff={allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy }))}
           onVisit={(screen) => setCurrentScreen(screen)}
           onSkip={closeWelcome}
           onDone={closeWelcome}
@@ -432,8 +467,8 @@ const MainLayout: React.FC = () => {
           done={firstRunDone}
           attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
           staffHealthUnknown={fleetLoadFailed}
-          onGo={setCurrentScreen}
-          onVisit={setCurrentScreen}
+          onGo={(id) => setCurrentScreen(id)}
+          onVisit={(id) => setCurrentScreen(id)}
           onDone={closeSetupTour}
           onSkip={closeSetupTour}
         />

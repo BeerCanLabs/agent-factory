@@ -6,6 +6,8 @@ import { firstRunOptional, firstRunTitle, type FirstRunStepId } from '@beercanla
 import { STAFF_NOTE_LEAD, type StaffHealthNote } from './setup-guide-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { getStartedRows, type GetStartedTarget } from './get-started-model.js';
+import type { StaffPresence } from './setup-guide-model.js';
 
 export interface TourStop {
   /** Set when the screen alone is not unique (TOUR-2 steps that share a screen). */
@@ -79,7 +81,7 @@ export function tourStops(w: Whoami | null | undefined): TourStop[] {
     { screen: 'approvals', title: screenTitle('approvals'), text: 'Decisions waiting on a person. You can decide the ones that name you or your agents.' },
     { screen: 'skills', title: screenTitle('skills'), text: 'The skills agents can adopt.' },
     { screen: 'profile', title: screenTitle('profile'), text: 'Link your chat and GitHub accounts so agents know who you are.' },
-    { screen: 'keys', title: screenTitle('keys'), text: 'Keys that sign in as you from scripts and tools.' },
+    { screen: 'security', title: screenTitle('security'), text: 'Where you are signed in, and the keys that sign in as you from scripts and tools.' },
   ];
   if (canAccessSubscriptions(w)) stops.push({ screen: 'subscriptions', title: screenTitle('subscriptions'), text: 'Connect a model plan you pay for.' });
   if (canManagePeople(w)) stops.push({ screen: 'people', title: screenTitle('people'), text: 'Give people roles and see who has access.' });
@@ -111,10 +113,10 @@ export const SETUP_TOUR: TourStop[] = [
 /** ORDER (#1256): the admin's next steps after setup, in the shared first-run order (titles from the one list). */
 const orderText = (id: FirstRunStepId) => firstRunTitle(id);
 export const SETUP_NEXT_STEPS: NextStep[] = [
-  { id: 'models', text: orderText('models'), screen: 'guide' },
-  { id: 'manager-model', text: orderText('manager-model'), screen: 'guide' },
-  { id: 'agent-builder', text: orderText('agent-builder'), screen: 'guide' },
-  { id: 'channels', text: orderText('channels'), screen: 'guide', optional: true },
+  { id: 'models', text: orderText('models'), screen: 'get-started' },
+  { id: 'manager-model', text: orderText('manager-model'), screen: 'get-started' },
+  { id: 'agent-builder', text: orderText('agent-builder'), screen: 'get-started' },
+  { id: 'channels', text: orderText('channels'), screen: 'channels', optional: true },
   { id: 'link-ids', text: orderText('link-ids'), screen: 'profile', optional: true },
   { id: 'hand-off', text: orderText('hand-off'), screen: 'workbench' },
 ];
@@ -184,13 +186,13 @@ export interface GreetingWalkStep {
 
 /** Remaining setup the Manager offers to walk through on first login. */
 export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
-  { id: 'models', title: 'Add a model', text: 'Add a model for the factory, make it the default, and run a test call. This walkthrough itself does not need a model.', screen: 'guide' },
-  { id: 'manager-model', title: 'Give me a model', text: 'Admit me and connect that model, so I can answer later. I can walk you through setup before that.', screen: 'guide' },
-  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Add the Agent Builder, the Skill Builder, and Chuck Finley. With me, they are the house staff: I run the factory, the Agent Builder builds agents, the Skill Builder builds skills, and Chuck reads spend.', screen: 'guide' },
-  { id: 'chuck-access', title: 'Give Chuck Finley the access he needs', text: 'Admit Chuck as house staff. He can then read this factory\'s cloud bill, read each agent\'s spend and budget, and refresh model rates every week. After house staff is set up, he takes over the guide for budgets, budget approvers, and roles. He does not change a budget or a bill on his own authority.', screen: 'guide' },
+  { id: 'models', title: 'Add a model', text: 'Add a model for the factory, make it the default, and run a test call. This walkthrough itself does not need a model.', screen: 'get-started' },
+  { id: 'manager-model', title: 'Give me a model', text: 'Admit me and connect that model, so I can answer later. I can walk you through setup before that.', screen: 'get-started' },
+  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Add the Agent Builder, the Skill Builder, and Chuck Finley. With me, they are the house staff: I run the factory, the Agent Builder builds agents, the Skill Builder builds skills, and Chuck reads spend.', screen: 'get-started' },
+  { id: 'chuck-access', title: 'Give Chuck Finley the access he needs', text: 'Admit Chuck as house staff. He can then read this factory\'s cloud bill, read each agent\'s spend and budget, and refresh model rates every week. After house staff is set up, he takes over the guide for budgets, budget approvers, and roles. He does not change a budget or a bill on his own authority.', screen: 'get-started' },
   { id: 'channels', title: 'Set up channels', text: 'Optional. People can chat in the console web interface. Set up a channel later if you want Slack, Discord or Buzz.', screen: 'channels' },
   { id: 'link-ids', title: 'Link channel ids', text: 'Optional. Link each person\'s channel id to their factory id if you set up a channel.', screen: 'profile' },
-  { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'guide' },
+  { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'get-started' },
 ];
 
 /** After required setup is done, the greeting walk is a short tour of the console. */
@@ -307,4 +309,73 @@ export function keyAction(key: string, index: number, done: boolean): 'next' | '
   if (key === 'ArrowRight' && !done) return 'next';
   if (key === 'ArrowLeft' && index > 0) return 'back';
   return null;
+}
+
+// ---- Slice 4 (TSK-528, demo d11): the greeting fits the person ----
+
+/** The one way back into the greeting and the tours: the Tour button in the header. */
+export const REOPEN_HINT = 'You can open this again from the Tour button at the top.';
+
+/** What a member can do, said in the greeting. */
+export const MEMBER_CAN_DO = 'Here is what you can do: talk to your agents, check approvals, link your accounts.';
+
+/** The admin offer once required setup is done. */
+export const ADMIN_READY_OFFER = 'Your factory is set up. Want a quick look at where things are?';
+
+const article = (word: string): string => (/^[aeiou]/i.test(word) ? 'an' : 'a');
+
+export type GreetingKind = 'member' | 'admin-setup' | 'admin-ready' | 'admin-attention';
+
+export interface GreetingPlan {
+  kind: GreetingKind;
+  offer: string;
+  walk: GreetingWalkStep[];
+  primary: string;
+}
+
+/** The screen a Get started row opens, as a ScreenId (an old id carries the tab: identities opens People > Chat accounts). */
+function rowScreen(t: GetStartedTarget): ScreenId {
+  if (t.kind === 'step') return 'get-started';
+  if (t.screen === 'people' && t.tab === 'chat-accounts') return 'identities';
+  if (t.screen === 'security' && t.tab === 'sign-in') return 'sign-in';
+  return t.screen;
+}
+
+/** "turn on the Agent Builder" from "Turn on the Agent Builder". */
+const lowerFirst = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1);
+
+/**
+ * Demo d11: members get the member tour (what they can use); an admin gets setup help only while setup is unfinished, then
+ * the short after-setup tour; house staff that need attention come first for an admin, as before (#1332).
+ */
+export function greetingPlan(i: {
+  whoami: Whoami | null | undefined;
+  setupComplete: boolean;
+  note?: StaffHealthNote | null;
+  done?: Partial<Record<string, boolean>>;
+  staff?: ReadonlyArray<StaffPresence>;
+}): GreetingPlan {
+  if (!isFleetAdmin(i.whoami)) {
+    const w = welcomeFor(i.whoami);
+    const walk = tourStops(i.whoami).map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen }));
+    return { kind: 'member', offer: `You are ${article(w.role)} ${w.role} for ${w.scope}. ${MEMBER_CAN_DO}`, walk, primary: 'Show me around' };
+  }
+  if (i.note) return { kind: 'admin-attention', offer: greetingOffer(i.note, i.setupComplete), walk: greetingWalkSteps(i.note, i.setupComplete), primary: 'Walk me through setup' };
+  if (i.setupComplete) {
+    return { kind: 'admin-ready', offer: ADMIN_READY_OFFER, walk: SETUP_TOUR.map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen })), primary: 'Show me around' };
+  }
+  const left = getStartedRows(i.done, i.staff ?? []).filter((r) => !r.done);
+  const required = left.filter((r) => !r.optional);
+  const first = required[0] ?? left[0];
+  const count = required.length;
+  const offer = first
+    ? `${count === 1 ? 'One step is' : `${count || 'A few'} steps are`} left before your factory is ready${count ? `: ${lowerFirst(first.title)}` : ''}.`
+    : 'A few steps are left before your factory is ready.';
+  const walk = left.map((r) => ({
+    id: r.id,
+    title: r.title,
+    text: `${r.why ? `${r.why} ` : ''}${r.action.target.kind === 'step' ? `Get started has the button: ${r.action.label}.` : `${r.action.label} opens the screen that does it.`}`,
+    screen: rowScreen(r.action.target),
+  }));
+  return { kind: 'admin-setup', offer, walk: walk.length ? walk : [{ id: 'get-started', title: screenTitle('get-started'), text: 'Everything left to set up is on this page.', screen: 'get-started' }], primary: 'Finish setup' };
 }

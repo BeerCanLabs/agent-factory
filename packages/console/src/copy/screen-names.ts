@@ -28,6 +28,9 @@ export interface ScreenName {
 const name = (section: ScreenSection, label: string): ScreenName => ({ section, label, title: label });
 
 export const SCREEN_NAMES: Record<ScreenId, ScreenName> = {
+  'get-started': name('Get started', 'Get started'),
+  // Slice 4 (TSK-528): readiness and guide are old ids for Get started; identities, sign-in, keys and legacy-credentials are
+  // old ids for tabs of People and Security. Their names stay here as the tab names and for old links.
   readiness: name('Get started', 'Setup checklist'),
   guide: name('Get started', 'Setup guide'),
   fleet: name('Agents', 'Agents'),
@@ -42,6 +45,7 @@ export const SCREEN_NAMES: Record<ScreenId, ScreenName> = {
   people: name('People and access', 'People'),
   identities: name('People and access', 'Chat accounts'),
   profile: name('People and access', 'Your profile'),
+  security: name('People and access', 'Security'),
   'sign-in': name('People and access', 'Sign-in methods'),
   keys: name('People and access', 'Your API keys'),
   'legacy-credentials': name('People and access', 'Old sign-in methods'),
@@ -55,3 +59,29 @@ export const SCREEN_NAMES: Record<ScreenId, ScreenName> = {
 export function screenTitle(id: ScreenId): string {
   return SCREEN_NAMES[id].title;
 }
+
+/**
+ * Slice 4 (TSK-528, Dale's approved screen map, decision 1): the 17 menu items in menu order. Each has its own screen; the
+ * other ScreenIds are old ids that open one of these (see screen-routes.ts).
+ */
+export const MENU_SCREENS = [
+  'get-started',
+  'fleet',
+  'workbench',
+  'studio',
+  'models',
+  'subscriptions',
+  'systems',
+  'skills',
+  'credentials',
+  'channels',
+  'people',
+  'security',
+  'profile',
+  'finops',
+  'approvals',
+  'triage',
+  'ledger',
+] as const satisfies readonly ScreenId[];
+
+export type MenuScreenId = (typeof MENU_SCREENS)[number];

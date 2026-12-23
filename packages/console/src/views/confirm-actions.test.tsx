@@ -174,13 +174,13 @@ describe('GAP-425 d2: destructive actions ask first', () => {
 
   it('Delete permanently is offered only after Retire, and only with the agent name typed', async () => {
     const live: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
-    await mount(<AgentWorkbench agent={live} agents={[live]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="lifecycle" unreadCount={0} />, {});
-    assert.equal(button(byText('Execute Permanent Purge'), 'purge').disabled, true, 'not offered before the agent is retired');
+    await mount(<AgentWorkbench agent={live} agents={[live]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="retire" unreadCount={0} />, {});
+    assert.equal(button(byText('Delete permanently'), 'purge').disabled, true, 'not offered before the agent is retired');
     act(() => root!.unmount());
 
     const retired: AgentRecord = { ...live, state: 'RETIRED_PENDING_PURGE' };
-    await mount(<AgentWorkbench agent={retired} agents={[retired]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="lifecycle" unreadCount={0} />, {});
-    const purge = button(byText('Execute Permanent Purge'), 'purge');
+    await mount(<AgentWorkbench agent={retired} agents={[retired]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="retire" unreadCount={0} />, {});
+    const purge = button(byText('Delete permanently'), 'purge');
     assert.equal(purge.disabled, false);
     await click(purge);
     assert.match(dialog()!.textContent ?? '', /cannot be undone/);
@@ -192,7 +192,7 @@ describe('GAP-425 d2: destructive actions ask first', () => {
     await click(button(byText('Cancel'), 'Cancel', dialog()!));
     assert.deepEqual(writes, [], 'Cancel changes nothing');
 
-    await click(button(byText('Execute Permanent Purge'), 'purge'));
+    await click(button(byText('Delete permanently'), 'purge'));
     await type(dialog()!.querySelector('input[data-confirm-type]') as HTMLInputElement, 'Ada');
     assert.equal(confirmButton().disabled, false);
     // The success path still reports with the existing alert; the test only needs the call.
@@ -203,10 +203,10 @@ describe('GAP-425 d2: destructive actions ask first', () => {
     assert.deepEqual(writes, ['POST /registry/agents/ada/purge']);
   });
 
-  it('Retire asks first in the page and says the agent can be reinstated', async () => {
+  it('Retire asks first in the page and says the agent can be brought back', async () => {
     const live: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
-    await mount(<AgentWorkbench agent={live} agents={[live]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="lifecycle" unreadCount={0} />, {});
+    await mount(<AgentWorkbench agent={live} agents={[live]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="retire" unreadCount={0} />, {});
     (window as unknown as { alert: unknown }).alert = () => {};
-    await confirmFlow(() => button(byText('Trigger Soft-Retirement'), 'Retire'), /you can reinstate it/, 'Retire', 'POST /registry/agents/ada/retire');
+    await confirmFlow(() => button(byText('Retire Ada'), 'Retire'), /you can\s+bring it back/, 'Retire', 'POST /registry/agents/ada/retire');
   });
 });
