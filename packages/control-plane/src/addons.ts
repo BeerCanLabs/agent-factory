@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { addonNameIssue, addonOAuthClientId, validateAddon, type AddonRecord } from '@beercanlabs/factory-contract';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { json, readJson, requirePrivilege, type FactoryState } from './app.js';
-import { applyFamilyRevocation } from './mcp-oauth.js';
+import { applyFamilyRevocation, isValidRedirectUri } from './mcp-oauth.js';
 
 export type { AddonRecord };
 
@@ -56,7 +56,8 @@ function forget(state: FactoryState, name: string): void {
 function addonCallback(state: FactoryState, name: string): string | undefined {
   if (!state.consoleBaseUrl) return undefined;
   try {
-    return `${new URL(state.consoleBaseUrl).origin}/${name}/auth/callback`;
+    const uri = `${new URL(state.consoleBaseUrl).origin}/${name}/auth/callback`;
+    return isValidRedirectUri(uri) ? uri : undefined;
   } catch {
     return undefined;
   }
@@ -65,15 +66,24 @@ function addonCallback(state: FactoryState, name: string): string | undefined {
 /**
  * §6.20 AS5: the add-on's first-party OAuth client, `addon-<name>`, with exactly its callback. An admin installed the
  * add-on by digest, so a person signing in to it gets no third-party consent screen and the add-on acts with that
- * person's own grants. Returns the client id, or undefined when this factory has no OAuth store or public address.
+ * person's own grants. Returns whether the client was created by this call (so a failed install can take it back).
+ * A client with this id that is not first-party was not made by an install, and is never taken over.
  */
-async function ensureAddonClient(state: FactoryState, name: string): Promise<string | undefined> {
+async function ensureAddonClient(state: FactoryState, name: string): Promise<boolean> {
   const store = state.mcpOAuthStore;
   const redirect = addonCallback(state, name);
-  if (!store || !redirect) return undefined;
+  if (!store || !redirect) return false;
   const clientId = addonOAuthClientId(name);
+  const existing = store.getClient(clientId);
+  if (existing && existing.firstParty !== true) throw new AddonClientTaken(clientId);
   await store.upsertAdminClient({ clientId, clientName: `Add-on ${name}`, redirectUris: [redirect], firstParty: true });
-  return clientId;
+  return !existing;
+}
+
+class AddonClientTaken extends Error {
+  constructor(readonly clientId: string) {
+    super(`an OAuth client ${clientId} already exists and was not made by an add-on install`);
+  }
 }
 
 /** Removing an add-on deletes its client, its consents and its refresh families; outstanding tokens are revoked. */
@@ -203,10 +213,18 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
       installedAt: current?.installedAt ?? now,
       updatedAt: now,
     };
+    let createdClient = false;
     try {
-      await ensureAddonClient(state, name);
+      createdClient = await ensureAddonClient(state, name);
+    } catch (err) {
+      if (err instanceof AddonClientTaken) return json(res, 409, { error: 'addon_client_taken', message: err.message }), true;
+      json(res, 500, { error: 'addon_client_not_registered', message: err instanceof Error ? err.message : 'the sign-in client was not registered' });
+      return true;
+    }
+    try {
       await host.ensure({ name, image: base.image, port: base.port, env: addonEnv(state, base) });
     } catch (err) {
+      if (createdClient) await removeAddonClient(state, name).catch(() => undefined);
       json(res, 502, { error: 'addon_not_started', message: err instanceof Error ? err.message : 'the add-on host refused' });
       return true;
     }
@@ -237,16 +255,18 @@ export async function handleAddons(state: FactoryState, req: http.IncomingMessag
     const record = addonsOf(state).get(name);
     if (!record) return json(res, 404, { error: 'not_found' }), true;
     const purge = new URL(req.url ?? '/', 'http://x').searchParams.get('purge') === 'true';
-    try {
-      if (host) await (purge ? host.purge(name) : host.remove(name));
-    } catch (err) {
-      json(res, 502, { error: 'addon_not_removed', message: err instanceof Error ? err.message : 'the add-on host refused' });
-      return true;
-    }
+    // The client goes first: an add-on that cannot be removed from its host is then still installed, but no one can
+    // sign in to it, and DELETE can be retried.
     try {
       await removeAddonClient(state, name);
     } catch (err) {
       json(res, 500, { error: 'addon_client_not_removed', message: err instanceof Error ? err.message : 'the sign-in client was not removed' });
+      return true;
+    }
+    try {
+      if (host) await (purge ? host.purge(name) : host.remove(name));
+    } catch (err) {
+      json(res, 502, { error: 'addon_not_removed', message: err instanceof Error ? err.message : 'the add-on host refused' });
       return true;
     }
     forget(state, name);

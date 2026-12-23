@@ -281,6 +281,28 @@ describe('an add-on gets its own first-party sign-in client (§6.20 AS5, TSK-524
     assert.equal(store.getClient('addon-fleet'), undefined);
   });
 
+  it('a client of that id not made by an install is never taken over', async () => {
+    await store.upsertAdminClient({ clientId: 'addon-taken', clientName: 'by hand', redirectUris: ['https://elsewhere.example/cb'] });
+    const put = await call('PUT', '/api/v1/addons/taken', { image: DIGEST });
+    assert.equal(put.status, 409);
+    assert.equal(put.body.error, 'addon_client_taken');
+    const kept = store.getClient('addon-taken')!;
+    assert.notEqual(kept.firstParty, true);
+    assert.deepEqual(kept.redirectUris, ['https://elsewhere.example/cb']);
+    assert.equal(host.specs.has('taken'), false);
+  });
+
+  it('a new install whose host refuses takes its client back', async () => {
+    const ensure = host.ensure;
+    host.ensure = async () => { throw new Error('no capacity'); };
+    try {
+      assert.equal((await call('PUT', '/api/v1/addons/broken', { image: DIGEST })).status, 502);
+    } finally {
+      host.ensure = ensure;
+    }
+    assert.equal(store.getClient('addon-broken'), undefined);
+  });
+
   it('a factory with no public address sets no client and registers none', async () => {
     state.consoleBaseUrl = undefined;
     assert.equal((await call('PUT', '/api/v1/addons/other', { image: DIGEST })).status, 201);
