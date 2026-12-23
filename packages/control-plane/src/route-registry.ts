@@ -1406,6 +1406,32 @@ const GitHubAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
   },
 });
 
+// GAP-432: every field handleGitHubAppLink reads. github-app-link.e2e.test.ts fails when the handler reads a field
+// this schema does not declare.
+const GitHubAppLinkBodySchema: JsonSchemaObject = jsonSchema.object({
+  appId: {
+    ...jsonSchema.string({ description: 'The existing GitHub App id (digits). A JSON number is also accepted.', pattern: '^[0-9]{1,20}$' }),
+    type: ['string', 'integer'],
+  } as JsonSchemaObject,
+  privateKey: jsonSchema.string({ description: 'The app\'s RSA private key in PEM form, as GitHub downloads it. Write-only: never returned, logged or ledgered.' }),
+  slug: jsonSchema.string({ description: 'The app slug, if known. GitHub\'s answer is used; a different slug is refused.', pattern: '^[a-z0-9][a-z0-9-]{0,99}$' }),
+  owner: {
+    ...jsonSchema.string({
+      description: 'GitHub org or user login whose own app this is. The agent\'s other apps stay. Without it, this is the agent\'s original app.',
+      pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$',
+    }),
+    minLength: 1,
+    maxLength: 39,
+  },
+  ownerType: jsonSchema.string({ description: 'Whether owner is an organization or a personal account. Checked against GitHub.', enum: ['org', 'user'] }),
+  orgs: {
+    ...jsonSchema.array(jsonSchema.string({ pattern: '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$' }), { description: 'Orgs to add to the original app\'s chosen list, as the installations route does. Not with owner.' }),
+    minItems: 1,
+    maxItems: 50,
+  } as JsonSchemaObject,
+  replace: jsonSchema.boolean({ description: 'Replace an app already stored for this agent (and owner). Without it, an existing app is refused.' }),
+}, { required: ['appId', 'privateKey'] });
+
 const GitHubAppInstallationsBodySchema: JsonSchemaObject = jsonSchema.object({
   orgs: jsonSchema.array(jsonSchema.string(), { description: 'GitHub organization names' }),
   installationIds: jsonSchema.array(jsonSchema.number(), { description: 'GitHub App installation IDs' }),
@@ -5526,6 +5552,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "console-or-cli-only",
     privilege: "credentials.agent.set",
     requestBodySchema: GitHubAppConversionBodySchema,
+    responseSchema: GitHubAppConversionResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "link_github_app",
+    method: "POST",
+    pattern: "/api/v1/keymaster/agents/:id/github-app/link",
+    summary: "Link an agent to a GitHub App that already exists",
+    description: "Body { appId, privateKey, slug?, owner?, ownerType?, orgs?, replace? }. GitHub confirms the key (GET /app) before anything is stored; the app is stored as the manifest conversion stores it, with no webhook secret. Answers { appId, slug, installUrl } only; the key is never returned. Not an MCP tool: a private key is never an MCP argument (K5.7).",
+    staff: "keymaster",
+    mcpExposure: "console-or-cli-only",
+    privilege: "credentials.agent.set",
+    requestBodySchema: GitHubAppLinkBodySchema,
     responseSchema: GitHubAppConversionResponseSchema,
     statusCodes: [200],
   },
