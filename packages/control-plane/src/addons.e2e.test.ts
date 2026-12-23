@@ -11,11 +11,13 @@ import { MemoryLedger } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
-import { ApprovalStore } from '@beercanlabs/factory-bouncer';
+import { ApprovalStore, MemoryDocBackend } from '@beercanlabs/factory-bouncer';
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime, memoryAddonHost } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { reconcileAddons } from './addons.js';
+import { McpOAuthStore, type McpOAuthDoc } from './mcp-oauth.js';
+import { normalizeRequestedScopes } from './oauth-scopes.js';
 
 const ADMIN = 'admin-addons';
 const VIEWER = 'viewer-addons';
@@ -197,4 +199,114 @@ describe('add-on services through the factory API (§6.20 AS2, TSK-514)', { conc
   function put1InstalledBy(): string {
     return ledger.query().find((e) => e.action === 'ADDON_INSTALLED')!.actor as string;
   }
+});
+
+
+describe('an add-on gets its own first-party sign-in client (§6.20 AS5, TSK-524)', { concurrency: false }, () => {
+  let cp: http.Server;
+  let dir: string;
+  let state: FactoryState;
+  let store: McpOAuthStore;
+  let host: ReturnType<typeof memoryAddonHost>;
+  let port = 0;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${ADMIN}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+
+  before(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cp-addons-client-'));
+    host = memoryAddonHost();
+    store = await McpOAuthStore.open(new MemoryDocBackend<McpOAuthDoc>());
+    state = {
+      agents: new Map(),
+      addonsDir: join(dir, 'addons'),
+      ledger: new MemoryLedger(),
+      auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),
+      version: '0.1.0',
+      providers: [envProvider({})],
+      runtime: noopRuntime(),
+      runs: new MemoryRunStore(),
+      runTokens: new RunTokens('addons-run-token-key-0123456789abcd'),
+      approvals: new ApprovalStore(),
+      policies: new PolicyStore(),
+      spend: new SpendTracker(),
+      secretValues: new Set(),
+      idleMs: 0,
+      idleTimers: new Map(),
+      publicUrl: 'http://control-plane:8088',
+      consoleBaseUrl: 'https://factory.example',
+      addonHost: host,
+      mcpOAuthStore: store,
+      addonFetch: (async () => new Response('ok', { status: 200 })) as typeof fetch,
+    } as unknown as FactoryState;
+    cp = createFactoryServer(state);
+    await new Promise<void>((r) => cp.listen(0, '127.0.0.1', r));
+    port = (cp.address() as { port: number }).port;
+  });
+
+  after(() => {
+    cp?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('install registers addon-<name>, first-party, with exactly its callback, and tells the add-on its client id', async () => {
+    assert.equal((await call('PUT', '/api/v1/addons/fleet', { image: DIGEST })).status, 201);
+    assert.equal(host.specs.get('fleet')!.env.ADDON_OAUTH_CLIENT_ID, 'addon-fleet');
+    const client = store.getClient('addon-fleet')!;
+    assert.equal(client.firstParty, true);
+    assert.equal(client.blocked, false);
+    assert.deepEqual(client.redirectUris, ['https://factory.example/fleet/auth/callback']);
+    // A first-party client keeps `admin` (the person's own grants are then the ceiling, A2); a third-party one loses it.
+    assert.deepEqual(normalizeRequestedScopes('admin', client.firstParty === true), { ok: true, scope: 'admin', scopes: ['admin'] });
+    assert.equal(normalizeRequestedScopes('admin', false).ok, false);
+  });
+
+  it('an upgrade keeps one client, and a restart re-registers a client that went missing', async () => {
+    assert.equal((await call('PUT', '/api/v1/addons/fleet', { image: DIGEST2 })).status, 200);
+    assert.equal(store.listClients().filter((c) => c.clientId.startsWith('addon-')).length, 1);
+    await store.deleteClient('addon-fleet');
+    assert.equal(store.getClient('addon-fleet'), undefined);
+    await reconcileAddons(state);
+    assert.equal(store.getClient('addon-fleet')?.firstParty, true);
+  });
+
+  it('removing the add-on deletes its client', async () => {
+    assert.equal((await call('DELETE', '/api/v1/addons/fleet')).status, 200);
+    assert.equal(store.getClient('addon-fleet'), undefined);
+  });
+
+  it('a client of that id not made by an install is never taken over', async () => {
+    await store.upsertAdminClient({ clientId: 'addon-taken', clientName: 'by hand', redirectUris: ['https://elsewhere.example/cb'] });
+    const put = await call('PUT', '/api/v1/addons/taken', { image: DIGEST });
+    assert.equal(put.status, 409);
+    assert.equal(put.body.error, 'addon_client_taken');
+    const kept = store.getClient('addon-taken')!;
+    assert.notEqual(kept.firstParty, true);
+    assert.deepEqual(kept.redirectUris, ['https://elsewhere.example/cb']);
+    assert.equal(host.specs.has('taken'), false);
+  });
+
+  it('a new install whose host refuses takes its client back', async () => {
+    const ensure = host.ensure;
+    host.ensure = async () => { throw new Error('no capacity'); };
+    try {
+      assert.equal((await call('PUT', '/api/v1/addons/broken', { image: DIGEST })).status, 502);
+    } finally {
+      host.ensure = ensure;
+    }
+    assert.equal(store.getClient('addon-broken'), undefined);
+  });
+
+  it('a factory with no public address sets no client and registers none', async () => {
+    state.consoleBaseUrl = undefined;
+    assert.equal((await call('PUT', '/api/v1/addons/other', { image: DIGEST })).status, 201);
+    assert.equal(host.specs.get('other')!.env.ADDON_OAUTH_CLIENT_ID, undefined);
+    assert.equal(store.getClient('addon-other'), undefined);
+  });
 });

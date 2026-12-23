@@ -16,7 +16,12 @@ export const RESERVED_ADDON_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Environment names the factory sets for an add-on; settings may not set them. */
-export const ADDON_FACTORY_ENV: readonly string[] = ['ADDON_NAME', 'ADDON_BASE_PATH', 'ADDON_DATA_DIR', 'FACTORY_URL', 'FACTORY_PUBLIC_URL', 'PORT'];
+export const ADDON_FACTORY_ENV: readonly string[] = ['ADDON_NAME', 'ADDON_BASE_PATH', 'ADDON_DATA_DIR', 'ADDON_OAUTH_CLIENT_ID', 'FACTORY_URL', 'FACTORY_PUBLIC_URL', 'PORT'];
+
+/** §6.20 AS5: the first-party OAuth client the factory registers for an add-on. */
+export function addonOAuthClientId(name: string): string {
+  return `addon-${name}`;
+}
 
 /** E1: the proxy variables (any case) are the factory's alone; a setting can never point the add-on around the egress. */
 const PROXY_ENV = /^(?:https?|no|all)_proxy$/i;

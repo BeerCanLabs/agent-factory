@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateAddon } from './addon.js';
+import { addonOAuthClientId, validateAddon } from './addon.js';
 
 const image = `ghcr.io/example/portal@sha256:${'a'.repeat(64)}`;
 
@@ -37,6 +37,7 @@ describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret',
       { NOTE: 'fk_live_123' },
       { NOTE: '-----BEGIN RSA PRIVATE KEY-----\nabc' }, // secret-scan:allow (test fixture)
       { FACTORY_URL: 'http://evil' },
+      { ADDON_OAUTH_CLIENT_ID: 'mcp-claude' }, // AS5: the factory sets the add-on's client id
       { HTTPS_PROXY: 'http://evil' },
       { DATABASE_URL: 'postgres://u:pw@db:5432/x' },
       { FLEET_KEY: 'opaque' },
@@ -45,6 +46,11 @@ describe('§6.20 AS2, AS4 add-on spec: pinned image, plain settings, no secret',
       { 'bad-name': 'x' },
     ];
     for (const settings of cases) assert.equal(validateAddon('fleet', { image, settings }).ok, false, JSON.stringify(settings));
+  });
+
+  it('AS5: a setting cannot name the add-on\'s sign-in client, which the factory sets as addon-<name>', () => {
+    assert.equal(validateAddon('fleet', { image, settings: { ADDON_OAUTH_CLIENT_ID: 'mcp-claude' } }).ok, false);
+    assert.equal(addonOAuthClientId('fleet'), 'addon-fleet');
   });
 
   it('unknown fields are refused', () => {
