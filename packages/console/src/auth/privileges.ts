@@ -138,7 +138,8 @@ export type AgentTabId = 'terminal' | 'status' | 'models' | 'skills' | 'policy' 
 export function agentTabsFor(w: Whoami | null | undefined, agentId: string, runs: boolean = runsFactory(w)): AgentTabId[] {
   if (runs) return ['terminal', 'status', 'models', 'skills', 'policy', 'owners', 'retire'];
   const tabs: AgentTabId[] = ['terminal', 'status'];
-  if (holds(w, 'agents.models.set')) tabs.push('models');
+  // An owner picks which of the factory's models their agent may use and switches between them (Dale, 2026-12-24).
+  if (holdsOn(w, 'agents.models.set', agentId)) tabs.push('models');
   if (holds(w, 'skills.decide')) tabs.push('skills');
   if (holdsOn(w, 'policy.set', agentId)) tabs.push('policy');
   tabs.push('owners');

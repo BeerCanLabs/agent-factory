@@ -183,11 +183,13 @@ describe('GAP-445 d6: no admin controls for a member', () => {
     for (const shown of [/data-fleet-tab="BUILTIN"/, /Show test fixtures \(1\)/, /standard program/, /Logins ready/, /1 login missing/]) assert.match(admin, shown);
   });
 
-  it("Ada's page shows her owner Chat, Status and Owners, without Retire, Rules, Models or Skills", () => {
+  it("Ada's page shows her owner Chat, Status, Models and Owners, without Retire, Rules or Skills", () => {
     const tabs = (w: Whoami, agent: AgentRecord, initialTab?: 'retire') =>
       [...render(w, <AgentWorkbench agent={agent} agents={fleet} onSelectAgent={noop} onRefresh={noop} {...(initialTab ? { initialTab } : {})} />).matchAll(/role="tab"[^>]*data-tab="([a-z]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(tabs(sam, ada), ['terminal', 'status', 'owners']);
-    assert.deepEqual(agentTabsFor(sam, 'ada'), ['terminal', 'status', 'owners']);
+    assert.deepEqual(tabs(sam, ada), ['terminal', 'status', 'models', 'owners']);
+    assert.deepEqual(agentTabsFor(sam, 'ada'), ['terminal', 'status', 'models', 'owners']);
+    // Models is hers only on the agent she owns.
+    assert.ok(!agentTabsFor(sam, 'house-manager').includes('models'));
     assert.deepEqual(tabs(alex, ada), ['terminal', 'status', 'models', 'skills', 'policy', 'owners', 'retire']);
     // A link straight to Retire opens Chat for him instead.
     const page = render(sam, <AgentWorkbench agent={ada} agents={fleet} onSelectAgent={noop} onRefresh={noop} initialTab="retire" />);
@@ -252,6 +254,7 @@ async function loadConsole(w: Whoami, url: string): Promise<{ seen: Seen[]; html
     if (path === '/api/v1/registry/agents') return reply([manager, builder, ada]);
     if (path === '/api/v1/approvals') return reply({ approvals: [] });
     if (path === '/api/v1/models') return reply({ models: [], default: null });
+    if (/^\/api\/v1\/agents\/[^/]+\/models$/.test(path)) return reply({ agentId: path.split('/')[4], approvedModels: [], usesDefault: true, currentModel: null, primaryModel: null, defaultModel: null });
     if (path === '/api/v1/me/unread') return reply({ total: 0, byAgent: {} });
     if (path === '/api/v1/me/tour') return reply({ welcome: false, setup: false });
     if (path === '/api/v1/first-run/steps') return reply({ steps: {}, next: null, nextLabel: null });
@@ -283,6 +286,24 @@ describe('GAP-445 d6: the console makes no admin-only reads for a member', () =>
       // The setup tour does not open for a member, even on his first sign-in (welcome not seen yet).
       assert.doesNotMatch(html(), /Hello\. I&#x27;m the Factory Manager|Hello\. I'm the Factory Manager|Show me around/);
     }
+  });
+
+  it("Sam opens Ada's Models tab and can read and save her models: the factory refuses nothing", async () => {
+    const { seen, html } = await loadConsole(sam, 'http://console.test/?view=workbench&agent=ada');
+    const modelsTab = document.querySelector('[role="tab"][data-tab="models"]') as HTMLElement | null;
+    assert.ok(modelsTab, 'Ada\'s owner sees the Models tab');
+    await act(async () => modelsTab!.click());
+    const settle = Date.now();
+    while (Date.now() - settle < 400) {
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 25));
+      });
+    }
+    assert.ok(seen.some((s) => s.method === 'GET' && s.path === '/api/v1/agents/ada/models'), 'the tab read her models');
+    assert.deepEqual([...new Set(seen.filter((s) => s.status === 403).map((s) => `${s.method} ${s.path}`))], []);
+    assert.ok(allowed(sam, routeFor('PUT', '/api/v1/agents/ada/models')!, '/api/v1/agents/ada/models'), 'saving her models is allowed');
+    assert.ok(!allowed(sam, routeFor('PUT', '/api/v1/agents/house-manager/models')!, '/api/v1/agents/house-manager/models'), 'not on an agent she does not own');
+    assert.match(html(), /data-tab="models"/);
   });
 
   it('Alex, an admin, still reads the first-run steps and the missing logins (so the check above can see them)', async () => {
