@@ -336,11 +336,14 @@ export interface GreetingPlan {
 
 /** The screen a Get started row opens, as a ScreenId (an old id carries the tab: identities opens People > Chat accounts). */
 function rowScreen(t: GetStartedTarget): ScreenId {
-  if (t.kind === 'step') return 'get-started';
+  if (t.kind === 'do') return 'get-started';
   if (t.screen === 'people' && t.tab === 'chat-accounts') return 'identities';
   if (t.screen === 'security' && t.tab === 'sign-in') return 'sign-in';
   return t.screen;
 }
+
+/** "a, b and c". */
+const listWords = (w: string[]): string => (w.length <= 1 ? w.join('') : `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}`);
 
 /** "turn on the Agent Builder" from "Turn on the Agent Builder". */
 const lowerFirst = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1);
@@ -362,20 +365,21 @@ export function greetingPlan(i: {
     return { kind: 'member', offer: `You are ${article(w.role)} ${w.role} for ${w.scope}. ${MEMBER_CAN_DO}`, walk, primary: 'Show me around' };
   }
   if (i.note) return { kind: 'admin-attention', offer: greetingOffer(i.note, i.setupComplete), walk: greetingWalkSteps(i.note, i.setupComplete), primary: 'Walk me through setup' };
-  if (i.setupComplete) {
-    return { kind: 'admin-ready', offer: ADMIN_READY_OFFER, walk: SETUP_TOUR.map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen })), primary: 'Show me around' };
-  }
   const left = getStartedRows(i.done, i.staff ?? []).filter((r) => !r.done);
   const required = left.filter((r) => !r.optional);
-  const first = required[0] ?? left[0];
+  // GAP-440: "set up" only when the list itself has no required step open.
+  if (i.setupComplete && required.length === 0) {
+    return { kind: 'admin-ready', offer: ADMIN_READY_OFFER, walk: SETUP_TOUR.map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen })), primary: 'Show me around' };
+  }
+  // GAP-440: the count and the names are the open required steps on Get started, all of them.
   const count = required.length;
-  const offer = first
-    ? `${count === 1 ? 'One step is' : `${count || 'A few'} steps are`} left before your factory is ready${count ? `: ${lowerFirst(first.title)}` : ''}.`
-    : 'A few steps are left before your factory is ready.';
+  const offer = count
+    ? `${count === 1 ? 'One step is' : `${count} steps are`} left before your factory is ready: ${listWords(required.map((r) => lowerFirst(r.title)))}.`
+    : 'Only optional steps are left. Get started lists them.';
   const walk = left.map((r) => ({
     id: r.id,
     title: r.title,
-    text: `${r.why ? `${r.why} ` : ''}${r.action.target.kind === 'step' ? `Get started has the button: ${r.action.label}.` : `${r.action.label} opens the screen that does it.`}`,
+    text: `${r.why ? `${r.why} ` : ''}${r.action.target.kind === 'do' ? `Get started has the button: ${r.action.label}.` : `${r.action.label} opens the screen that does it.`}`,
     screen: rowScreen(r.action.target),
   }));
   return { kind: 'admin-setup', offer, walk: walk.length ? walk : [{ id: 'get-started', title: screenTitle('get-started'), text: 'Everything left to set up is on this page.', screen: 'get-started' }], primary: 'Finish setup' };

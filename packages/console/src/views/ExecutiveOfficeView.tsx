@@ -26,9 +26,11 @@ interface ExecutiveOfficeViewProps {
   onOpenSubscriptions?: () => void;
   /** E5-S8: called after the catalog (and so the default model) was loaded or changed; the setup guide re-reads the probe. */
   onCatalogChanged?: () => void;
+  /** GAP-440: Get started's "Connect a model" opens the add-a-model window here; each increase opens it once. */
+  openOnboardSignal?: number;
 }
 
-export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpenSubscriptions, onCatalogChanged }) => {
+export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpenSubscriptions, onCatalogChanged, openOnboardSignal = 0 }) => {
   const [catalog, setCatalog] = useState<ModelsCatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -58,6 +60,10 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   useEffect(() => {
     void loadCatalog();
   }, []);
+
+  useEffect(() => {
+    if (openOnboardSignal > 0) setIsOnboardModalOpen(true);
+  }, [openOnboardSignal]);
 
   const catalogEmpty = Boolean(catalog) && (catalog?.models ?? []).length === 0;
   // An empty catalog starts the add-a-model flow. No empty-state sentence about missing models.
