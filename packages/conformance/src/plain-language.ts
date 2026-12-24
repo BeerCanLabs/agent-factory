@@ -59,6 +59,13 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   // GAP-441: the lowercase forms of the words above, and raw permission ids (agents.read, spend.read) where a plain list
   // of what an agent may do belongs. On screen only: in source these name code and the factory's permission ids.
   ['engineering word', /\bcartridges?\b(?!\.yaml)|\badmit(?:s|ted|ting)?\b|\bquarantin(?:e|ed|ing)\b|\bheadroom\b|\b(?:agents|runs|spend|metrics|models|policy|config|registry|skills|content|mcp)(?:\.[a-z]+)*\.(?:read|use|set|register|deploy|converse|create|submit|append|add|run|reset|pause|resume|isolate|cancel|purge|retire|install|allocate|manage)\b/],
+  // GAP-448: the words left after the d17 round 2 rerun (issue 1398) on the Rules, Owners, Costs and Approvals screens.
+  // Phrase forms, so the entry can also scan source (failbackCandidates and the factory's own model policy are code in
+  // other packages, never in the console).
+  ['unclear phrase', /explicit model list|\bpolicy grants\b|\b[Ff]ailback\b|\bunprivileged\b|callers it recogni[sz]es|Factory helpers have no budget|Show exact request/],
+  // GAP-448: technical text a person cannot read: a model shown as "test-small · OpenAI API" and a raw HTTP request line
+  // ("POST /v1/messages"). On screen only: in source these are template strings and request data.
+  ['technical text', / · [A-Za-z][\w ()'-]{0,40} API\b|\b(?:GET|POST|PUT|PATCH|DELETE) \/[\w./{}:-]/],
   ['raw agent state', new RegExp(`\\b(?:${RAW_AGENT_STATES.join('|')})\\b`)],
   // Old menu names. "Cloud FinOps" is Chuck Finley's job label (Dale, 2026-12-23); the old "FinOps & Pricing" stays banned.
   ['old menu name', /Fleet Command|Agent Workbench|Immutable Ledger|(?<!Cloud )FinOps|Systems & Egress|Cartridge Studio|Skill Catalog|Credentials & Vault|People & Access|Identities & Access|Models & Providers|Triage & |Your API Keys|Sign-in providers|\bopen Profile\b/],
@@ -69,7 +76,7 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
  * False claims and jargon are here too, because a screen state a test does not render (a check that passed) still shows them.
  */
 export const BANNED_IN_SOURCE: readonly BannedTerm[] = BANNED_ON_SCREEN.filter(([what]) =>
-  ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
+  ['false claim', 'jargon', 'unclear phrase', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
 );
 
 /** Raw error rendering (GAP-427): a browser alert, or a caught error's own text on a screen instead of friendlyError. */
@@ -105,5 +112,27 @@ export function offences(where: string, html: string, list: readonly BannedTerm[
     const at = m.index ?? 0;
     const context = source.slice(Math.max(0, at - 40), at + 40).replace(/\s+/g, ' ');
     return [`${where}: ${what} "${m[0]}" in "…${context}…"`];
+  });
+}
+
+/** Source lines without comments (line numbers kept), so a comment that cites a rule or names a banned word does not count. */
+export function codeLines(source: string): string[] {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, (c) => '\n'.repeat(c.split('\n').length - 1))
+    .replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+    .split('\n');
+}
+
+/**
+ * GAP-448: every banned source term in one console file, as `<file>:<line>: <what> "<term>"`, so a failure names the
+ * file. SVG path data and colour literals are not words.
+ */
+export function sourceOffences(file: string, source: string, list: readonly BannedTerm[] = BANNED_IN_SOURCE): string[] {
+  return codeLines(source).flatMap((line, i) => {
+    const words = line.replace(/\sd="[^"]*"/g, '').replace(/#[0-9a-fA-F]{3,8}\b/g, '').replace(/url\(#[^)]*\)/g, '');
+    return list.flatMap(([what, re]) => {
+      const m = words.match(re);
+      return m ? [`${file}:${i + 1}: ${what} "${m[0]}"`] : [];
+    });
   });
 }

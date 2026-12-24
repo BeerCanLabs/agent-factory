@@ -42,6 +42,7 @@ export const GetStartedPanel: React.FC<{
                 {r.lead && <span className="text-xs text-slate-500">{r.lead} ·</span>}
                 <span>
                   {r.title}
+                  {r.about && <span className="block text-xs text-slate-500" data-row-about={r.id}>{r.about}</span>}
                   {!r.done && r.waitFor && <span className="block text-xs text-slate-500" data-row-wait={r.id}>{r.waitFor}</span>}
                   {r.note && <span className="block text-xs text-slate-600 dark:text-slate-300" role="status" data-row-note={r.id}>{r.note}</span>}
                 </span>

@@ -5,7 +5,8 @@ import type { AgentPolicy, AgentRecord, SystemSummary } from '../api/types.js';
 
 /** The route every agent's model calls go through. */
 export const MODELS_ROUTE = 'models';
-export const MODELS_LABEL = 'AI models';
+/** GAP-448: the one row that is how the agent thinks, named so it is not mistaken for a service called OpenAI or Anthropic. */
+export const MODELS_LABEL = 'AI model connection';
 
 export interface ConnectionRow {
   /** The route id the policy stores. */
@@ -14,6 +15,8 @@ export interface ConnectionRow {
   label: string;
   /** Why the switch is off and cannot be turned on, when it cannot. */
   locked?: string;
+  /** GAP-448: the AI model connection (how the agent thinks) or a connected service it may call. */
+  kind: 'model' | 'service';
 }
 
 const isConfigured = (agent: AgentRecord) => agent.createdFrom === 'configuration';
@@ -31,6 +34,7 @@ export function connectionRows(agent: AgentRecord, systems: readonly SystemSumma
   return ids.map((id) => ({
     id,
     label: names.get(id) ?? id,
+    kind: id === MODELS_ROUTE ? ('model' as const) : ('service' as const),
     ...(asked.includes(id) ? {} : { locked: `${agent.name} doesn't ask for this one` }),
   }));
 }
@@ -64,5 +68,5 @@ export const awaitsDeploy = (agent: AgentRecord): boolean => (NOT_YET_DEPLOYED a
 /** Why the agent cannot be deployed yet, naming the connection to allow, or null when it can. */
 export function deployProblem(agentName: string, savedRoutes: readonly string[]): string | null {
   if (savedRoutes.length > 0) return null;
-  return `${agentName} has no connection allowed yet. Switch on ${MODELS_LABEL} above so ${agentName} can use its AI model, then deploy.`;
+  return `${agentName} has no connection allowed yet. Switch on the ${MODELS_LABEL} above so ${agentName} can use its AI model, then deploy.`;
 }

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRight, CheckCircle, Shield, Sparkles, UploadCloud } from 'lucide-react';
 import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, SystemSummary } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
-import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from './models-model.js';
+import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from './models-model.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
 import { PLAIN_STATE_LABELS } from '../copy/plain-state.js';
@@ -203,7 +203,22 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
         {/* Routes & Hosts Column */}
         <div className={card}>
           <h4 className={heading}>Connections {agent.name} may use</h4>
-          {routeRows.map((r) =>
+          {/* GAP-448: the AI model connection first, said to be how the agent thinks, then the connected services. */}
+          {routeRows.filter((r) => r.kind === 'model').map((r) =>
+            row(
+              r.id,
+              r.label,
+              routes.includes(r.id),
+              () => toggle(routes, setRoutes, r.id),
+              <span className="text-[10px] text-slate-500 dark:text-slate-400" data-connection-about={r.id}>How {agent.name} thinks and replies. Needed.</span>,
+            ),
+          )}
+          {routeRows.some((r) => r.kind === 'service') && (
+            <p className={`${hint} pt-2`} data-services-intro>
+              Connected services: other systems {agent.name} may reach directly, such as an account at OpenAI or GitHub. {agent.name}'s AI model does not need these.
+            </p>
+          )}
+          {routeRows.filter((r) => r.kind === 'service').map((r) =>
             row(
               r.id,
               r.label,
@@ -258,14 +273,14 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
           </div>
 
           <p className={hint}>
-            Model permissions and failback slots are configured in the Models tab.
+            Which AI models {agent.name} may use, and which one it tries next when one fails, are set in the Models tab.
           </p>
 
           {usesDefault ? (
             <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800 text-xs space-y-1">
               <div className="font-semibold text-slate-800 dark:text-slate-200">Factory Default Model</div>
               <p className="text-slate-500 dark:text-slate-400">
-                The policy grants no explicit model list, so this agent uses the factory default:{' '}
+                No models are chosen for {agent.name}, so it uses the factory's default model:{' '}
                 <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
                   {modelsState?.defaultModel ?? 'none configured'}
                 </span>
@@ -293,9 +308,9 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
                       <CheckCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       <span className="min-w-0">
                         <span className="font-mono text-slate-800 dark:text-slate-200">{m}</span>
-                        {cat && modelDisplayLabel(cat) !== m && (
+                        {cat && (
                           <span className="block text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                            {modelDisplayLabel(cat)}
+                            {modelSourceLabel(cat)}
                           </span>
                         )}
                       </span>

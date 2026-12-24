@@ -9,8 +9,8 @@ if ! type -P terraform >/dev/null; then
   exit 1
 fi
 npx tsx --test packages/conformance/src/private-network.test.ts packages/conformance/src/egress.test.ts packages/conformance/src/console-words.test.ts packages/conformance/src/plain-language.test.ts
-# Plain-language guard (GAP-435): every console screen is rendered and checked against the banned-terms list.
-(cd packages/console && npx tsx --test src/copy/plain-language.test.tsx)
+# Plain-language guard (GAP-435, GAP-448): every console screen is rendered, the round 2 screens with factory data, and checked against the banned-terms list.
+(cd packages/console && npx tsx --test src/copy/plain-language.test.tsx src/copy/plain-language-r2.test.tsx)
 terraform -chdir=landing-zones/aws init -backend=false -input=false >/dev/null
 terraform -chdir=landing-zones/aws validate
 terraform -chdir=landing-zones/aws test

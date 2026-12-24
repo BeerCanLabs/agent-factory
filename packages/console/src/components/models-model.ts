@@ -71,21 +71,36 @@ export function isPersonalByomModel(model: Pick<OfferedModel, 'subscription' | '
 }
 
 /**
- * M5(1), (4): Consistent display label showing `<modelId> · <Connection Name>` for subscription entries
- * beside `<modelId> · <Provider API>` for API-key entries. Uses the control plane's live `displayLabel` when present.
+ * GAP-448: where a model comes from, in plain words: "from OpenAI" for a model paid through a provider account, "on
+ * Dale's Grok Subscription" for one served on a subscription. The control plane's `displayLabel` ("grok-4.6 · xAI API")
+ * names the source; the console says it in words instead of the dot-and-API form.
+ */
+export function modelSource(model: OfferedModel): string {
+  const fromLabel = typeof model.displayLabel === 'string' ? model.displayLabel.split(' · ').slice(1).join(' · ').trim() : '';
+  if (isSubscriptionModel(model)) {
+    const conn = model.connectionName?.trim() || fromLabel || (model.scope === 'personal' ? 'your own plan' : 'a subscription');
+    return `on ${conn}`;
+  }
+  if (fromLabel) return `from ${fromLabel.replace(/\s+API$/, '')}`;
+  const group = providerGroupOf(model);
+  return `from ${group === 'Bedrock' ? 'AWS Bedrock' : group === 'Other' ? model.provider || 'its provider' : group}`;
+}
+
+/** GAP-448: the source on its own line under a model's name: "From OpenAI". */
+export function modelSourceLabel(model: OfferedModel): string {
+  const s = modelSource(model);
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/**
+ * M5(1), (4): a model's name and where it comes from, "test-small, from OpenAI" or "grok-4.6, on Dale's Grok
+ * Subscription" (GAP-448: never the "test-small · OpenAI API" form). A control-plane label without a source is kept.
  */
 export function modelDisplayLabel(model: OfferedModel): string {
-  if (typeof model.displayLabel === 'string' && model.displayLabel.trim()) {
-    return model.displayLabel;
-  }
-  const rawId = model.id?.trim() || model.name;
-  if (isSubscriptionModel(model)) {
-    const conn = model.connectionName?.trim() || (model.scope === 'personal' ? 'Personal Subscription' : 'Subscription');
-    return `${rawId} · ${conn}`;
-  }
-  const group = providerGroupOf(model);
-  const apiLabel = group === 'Bedrock' ? 'AWS Bedrock' : group === 'Other' ? (model.provider || 'API') : `${group} API`;
-  return `${rawId} · ${apiLabel}`;
+  const label = typeof model.displayLabel === 'string' ? model.displayLabel.trim() : '';
+  if (label && !label.includes(' · ')) return label;
+  const rawId = (label ? label.split(' · ')[0].trim() : '') || model.id?.trim() || model.name;
+  return `${rawId}, ${modelSource(model)}`;
 }
 
 /**

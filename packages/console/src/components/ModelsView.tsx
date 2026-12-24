@@ -269,10 +269,10 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
           <Info className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p>
-              <strong className="text-slate-800 dark:text-slate-100">Current Model</strong> is served first and updates automatically upon persistent failover.
+              <strong className="text-slate-800 dark:text-slate-100">Current Model</strong> is the one the agent uses now. If it keeps failing, the agent moves to the next one and stays there.
             </p>
             <p>
-              <strong className="text-slate-800 dark:text-slate-100">Primary Model</strong> is the 1st failback target; <strong className="text-slate-800 dark:text-slate-100">Secondary Model</strong> is an optional 2nd failback target.
+              <strong className="text-slate-800 dark:text-slate-100">Primary Model</strong> is the first one it moves to; <strong className="text-slate-800 dark:text-slate-100">Secondary Model</strong> is an optional second one.
             </p>
           </div>
         </div>
@@ -316,7 +316,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
             <div className="space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                 <span>Primary Model</span>
-                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">1st failback</span>
+                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">Tried first if the current one fails</span>
               </label>
               <select
                 value={draft.primaryModel ?? ''}
@@ -344,7 +344,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
             <div className="space-y-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <label className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
                 <span>Secondary Model</span>
-                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">2nd failback</span>
+                <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">Tried second (optional)</span>
               </label>
               <select
                 value={draft.secondaryModel ?? ''}
@@ -352,7 +352,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
                 disabled={!canEditModels || savingModels}
                 className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg p-2 text-xs font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-emerald-500"
               >
-                <option value="">None (no secondary failback)</option>
+                <option value="">None (no second model to try)</option>
                 {approvedGroups.map((g) => (
                   <optgroup key={g.provider} label={g.provider}>
                     {g.models.map((m) => {

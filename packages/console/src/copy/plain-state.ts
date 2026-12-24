@@ -55,7 +55,12 @@ export const plainAgentState = agentState;
 /** What a house-staff agent does, shown beside its name when the name does not already say it. */
 const HOUSE_STAFF_JOBS: Record<string, string> = {
   finley: 'Cloud FinOps',
+  // GAP-448: Sam could not tell whether "Factory Manager" was a person, a boss agent or a system.
+  'factory-manager': 'built-in assistant',
 };
+
+/** GAP-448: one line saying what the Factory Manager is, wherever a person is introduced to it. */
+export const FACTORY_MANAGER_ABOUT = "The Factory Manager is the factory's built-in assistant: an AI helper that comes with the factory, not a person.";
 
 /** The job to show beside a house-staff agent's name, or undefined when its name is already its job. */
 export function houseStaffJob(agent: Pick<AgentRecord, 'id' | 'houseStaff'>): string | undefined {

@@ -25,7 +25,9 @@ import {
   isDecisionHold,
   pageIntro,
   rejectConfirm,
+  requestSummary,
   revisionLines,
+  type RequestSummary,
   type DecisionCard,
   type StoryRow,
 } from './approvals-model.js';
@@ -132,10 +134,29 @@ const LinkedInPostPreview: React.FC<{ approval: ApprovalItem; post: Record<strin
   );
 };
 
+/** GAP-448: a held request in plain words: what the agent asks to do, where, and the fields it sends. */
+const RequestSummaryView: React.FC<{ summary: RequestSummary }> = ({ summary }) => (
+  <div className="text-xs text-slate-700 dark:text-slate-300 space-y-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-4" data-request-summary>
+    <p className="font-semibold">{summary.sentence}</p>
+    {summary.fields.length > 0 && (
+      <dl className="space-y-1">
+        {summary.fields.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">{label}</dt>
+            <dd className="whitespace-pre-wrap break-words">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    )}
+    {summary.more && <p className="text-[11px] text-slate-500 dark:text-slate-400">{summary.more}</p>}
+  </div>
+);
+
+/** The exact request, shown only when a person opens Technical details. */
 const RawRequest: React.FC<{ request: HeldRequestCopy }> = ({ request }) => {
   const parsed = bodyJson(request);
   return (
-    <pre className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300 overflow-x-auto max-h-80">
+    <pre data-raw-request aria-label="The exact request, for an engineer" className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 text-xs font-mono text-emerald-700 dark:text-emerald-300 overflow-x-auto max-h-80">
       {`${request.method} ${request.path}\n`}
       {Object.entries(request.headers).map(([k, v]) => `${k}: ${v}\n`).join('')}
       {'\n'}
@@ -355,7 +376,7 @@ const DecidedList: React.FC<{ decided: ApprovalItem[] | null; error: unknown; na
 };
 
 export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
-  approvals,
+  approvals: given,
   onRefresh,
   canDecide,
   canDecideFor,
@@ -367,6 +388,10 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
   loadAll = factoryApi.listAllApprovals,
 }) => {
   const nameOf = (agentId: string) => approvalAgentName(agentId, agents);
+  // GAP-448: an item decided here leaves Waiting at once, so the heading never says "nothing here has been sent" over
+  // something just approved while the list is read again.
+  const [doneIds, setDoneIds] = useState<string[]>([]);
+  const approvals = given.filter((a) => !doneIds.includes(a.approvalId));
   const [tab, setTab] = useState<ApprovalsTab>(initialTab);
   const [decidedRead, setDecidedRead] = useState<ApprovalItem[] | null>(null);
   const [decidedError, setDecidedError] = useState<unknown>(null);
@@ -453,6 +478,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
               ? `Sent back to ${who} with your notes`
               : 'Rejected. Nothing was sent';
       setNotice(heard ? `${what}; ${heard}.` : `${what}.`);
+      setDoneIds((ids) => [...ids, pending.approval.approvalId]);
       setPending(null);
       setNotes('');
       setDecidedVersion((v) => v + 1);
@@ -552,10 +578,10 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                   </p>
                 )}
               </div>
-              {selected.request && (
-                <button onClick={() => setShowRaw((v) => !v)} className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1 hover:underline">
+              {(selected.request || (!card && !change)) && (
+                <button onClick={() => setShowRaw((v) => !v)} data-technical-toggle aria-expanded={showRaw} className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1 hover:underline">
                   {showRaw ? <Eye className="w-3.5 h-3.5" /> : <FileCode className="w-3.5 h-3.5" />}
-                  {showRaw ? 'Show preview' : 'Show exact request'}
+                  {showRaw ? 'Hide technical details' : 'Technical details'}
                 </button>
               )}
             </div>
@@ -571,13 +597,19 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
                 </div>
               </div>
             ) : selected.request ? (
-              post && !showRaw ? <LinkedInPostPreview approval={selected} post={post} who={nameOf(selected.agentId)} /> : <RawRequest request={selected.request} />
+              // GAP-448: the default view is the post preview or a plain summary; the exact request is behind Technical details.
+              <div className="space-y-3">
+                {post ? <LinkedInPostPreview approval={selected} post={post} who={nameOf(selected.agentId)} /> : <RequestSummaryView summary={requestSummary(nameOf(selected.agentId), selected.route, selected.request.method, bodyText(selected.request))} />}
+                {showRaw && <RawRequest request={selected.request} />}
+              </div>
             ) : (
               <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1">
                 <div>
-                  Tool call <code className="font-mono">{selected.tool}</code>. Its run is paused until you decide.
+                  {selected.kind === 'held'
+                    ? `${nameOf(selected.agentId)} asks to send something through ${connectionName(selected.route)}. Nothing is sent until you decide.`
+                    : `${nameOf(selected.agentId)} wants to use one of its tools. Its run is paused until you decide.`}
                 </div>
-                <div className="font-mono text-[10px] text-slate-400">arguments sha256 {selected.argsSha256}</div>
+                {showRaw && <div className="font-mono text-[10px] text-slate-400" data-raw-request>{selected.tool} · {selected.argsSha256}</div>}
               </div>
             )}
 

@@ -32,7 +32,7 @@ describe('first login of a fresh factory', () => {
     assert.match(html, /data-testid="manager-greeting"/);
     assert.match(html, /data-phase="hello"/);
     assert.match(html, /data-testid="greeting-hello"/);
-    assert.match(html, /Hello\. I(?:'|&#x27;)m the Factory Manager\./);
+    assert.match(html, /Hello\. I(?:'|&#x27;)m the Factory Manager, the factory(?:'|&#x27;)s built-in assistant\. I(?:'|&#x27;)m an AI helper, not a person\./);
     assert.match(html, /data-testid="greeting-offer"/);
     // Slice 4 (d11): an admin on an unfinished factory is told what is left, from the Get started rows.
     // GAP-440: the count and every open required step, by name.

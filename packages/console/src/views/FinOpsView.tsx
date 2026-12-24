@@ -9,7 +9,7 @@ import { useAuth } from '../auth/CloudflareAuth.js';
 import { canManageCatalogModels } from '../auth/access-gate.js';
 import { mayOnAgent } from '../auth/privileges.js';
 import { factoryApi } from '../api/client.js';
-import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
+import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../components/models-model.js';
 import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
 import { screenTitle } from '../copy/screen-names.js';
@@ -90,6 +90,9 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   const spent = totalSpend(agents);
   const houseSpent = totalSpend(agents.filter((a) => isBuiltinAgent(a)));
   const factoryBudgets = factoryBudgetLines(budgetedAgents);
+  // GAP-448: a column is shown only when this person has something to do in it, so a member never sees an empty Actions.
+  const showAgentActions = budgetedAgents.some((a) => mayQuarantine(a.id));
+  const showPriceActions = managesPrices || models.some((m) => isPersonalByomModel(m));
 
   const handleIsolate = async (agent: AgentRecord) => {
     if (!confirm(`Stop ${agent.name}'s spending now? This pauses ${agent.name} and blocks all its outside connections, including its AI model, until someone resumes it.`)) return;
@@ -140,7 +143,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Spent this month</span>
           <div className="text-3xl font-bold text-slate-900 dark:text-white" data-testid="costs-month-total">{formatSpend(spent.month)}</div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400" data-testid="costs-day-total">
-            {formatSpend(spent.day)} in the past 24 hours{houseSpent.month > 0 ? `. Factory helpers: ${formatSpend(houseSpent.month)} this month, no budget applies.` : ''}
+            {formatSpend(spent.day)} in the past 24 hours{houseSpent.month > 0 ? `. The factory's built-in helpers, such as the Factory Manager: ${formatSpend(houseSpent.month)} this month, with no budget.` : ''}
           </p>
           <div className="space-y-1.5" data-testid="costs-budget">
             {factoryBudgets.length === 0 ? (
@@ -176,7 +179,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">When a budget runs out</span>
           <div className="text-lg font-bold text-slate-900 dark:text-white">The agent stops</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            When an agent has spent its whole budget, the factory refuses its next AI call until the budget is raised. Factory helpers have no budget.
+            When an agent has spent its whole budget, the factory refuses its next AI call until the budget is raised. The factory's built-in helpers, such as the Factory Manager, have no budget, so they are never stopped this way.
           </p>
         </div>
       </div>
@@ -202,7 +205,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                 <th className="py-3 px-4">Spent</th>
                 <th className="py-3 px-4">Budget</th>
                 <th className="py-3 px-4">Left</th>
-                <th className="py-3 px-4 text-right">Actions</th>
+                {showAgentActions && <th className="py-3 px-4 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
@@ -231,9 +234,9 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                                 </span>
                               )}
                             </div>
-                            {cat && modelDisplayLabel(cat) !== agent.model && (
+                            {cat && (
                               <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                {modelDisplayLabel(cat)}
+                                {modelSourceLabel(cat)}
                               </div>
                             )}
                             {typeof agentSubTokens === 'number' && agentSubTokens > 0 && (
@@ -283,6 +286,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         })
                       )}
                     </td>
+                    {showAgentActions && (
                     <td className="py-3 px-4 text-right">
                       {mayQuarantine(agent.id) && (
                       <button
@@ -295,6 +299,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                       </button>
                       )}
                     </td>
+                    )}
                   </tr>
                 );
               })}
@@ -410,7 +415,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                 <th className="py-2.5 px-3">Vendor</th>
                 <th className="py-2.5 px-3 text-right">Text in, per million tokens</th>
                 <th className="py-2.5 px-3 text-right">Text out, per million tokens</th>
-                <th className="py-2.5 px-3 text-right">Actions</th>
+                {showPriceActions && <th className="py-2.5 px-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -428,7 +433,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400">{modelDisplayLabel(m)}</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">{modelSourceLabel(m)}</div>
                     </td>
                     <td className="py-2.5 px-3">
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
@@ -461,6 +466,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         <span>${m.price?.outputPerMTok.toFixed(2) ?? '—'}</span>
                       )}
                     </td>
+                    {showPriceActions && (
                     <td className="py-2.5 px-3 text-right">
                       {isPersonalByomModel(m) ? (
                         <span className="text-[10px] font-semibold text-slate-400">Fixed $0.00 (your own plan)</span>
@@ -492,6 +498,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         </button>
                       )}
                     </td>
+                    )}
                   </tr>
                 );
               })}

@@ -32,7 +32,7 @@ import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { FACTORY_SYSTEM_SERVICES, isOutOfBudget, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
-import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
+import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../components/models-model.js';
 import { BudgetEditor } from '../components/BudgetEditor.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
@@ -708,9 +708,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
                               </span>
                             )}
                           </div>
-                          {cat && modelDisplayLabel(cat) !== agent.model && (
+                          {cat && (
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                              {modelDisplayLabel(cat)}
+                              {modelSourceLabel(cat)}
                             </div>
                           )}
                         </div>
