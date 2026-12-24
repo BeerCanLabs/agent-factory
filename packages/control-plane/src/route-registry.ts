@@ -1394,12 +1394,12 @@ const GitHubAppStartBodySchema: JsonSchemaObject = jsonSchema.object({
   permissions: {
     ...jsonSchema.object(
       Object.fromEntries(
-        ['actions', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages', 'pull_requests', 'repository_projects', 'statuses', 'workflows', 'organization_projects']
+        ['actions', 'administration', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages', 'pull_requests', 'repository_projects', 'statuses', 'workflows', 'organization_projects']
           .map((key) => [key, jsonSchema.string({ description: `GitHub App ${key} permission`, enum: ['read', 'write'] })]),
       ),
       {
         additionalProperties: false,
-        description: 'The app\'s exact permissions: GitHub App permission name to read or write, at most 20. Replaces the permissions derived from the agent\'s skills; metadata (read) is always added. Events and the webhook are still decided by the agent\'s skills and the flags above.',
+        description: 'The app\'s exact permissions: GitHub App permission name to read or write, at most 20. Replaces the permissions derived from the agent\'s skills; metadata (read) is always added. administration lets the app create, delete and change the settings of repos it is installed on, and create org repos; it is granted only when listed here. Events and the webhook are still decided by the agent\'s skills and the flags above.',
       },
     ),
     maxProperties: 20,
