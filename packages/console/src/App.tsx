@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { CloudflareAuthProvider, useAuth } from './auth/CloudflareAuth.js';
 import { ThemeProvider } from './context/ThemeContext.js';
 import { Header } from './components/Header.js';
@@ -31,7 +31,8 @@ import { ErrorBanner } from './components/ErrorBanner.js';
 import { EmptyState } from './components/EmptyState.js';
 import { NoAccess as NoPageAccess } from './components/NoAccess.js';
 import { channelsOffered } from './views/channels-model.js';
-import { canAccessSubscriptions, canManagePeople, hasAnyAccess, holds } from './auth/access-gate.js';
+import { canAccessSubscriptions, canManagePeople, canOwnSubscriptions, hasAnyAccess, holds } from './auth/access-gate.js';
+import { agentToTalkTo, menuAllows } from './auth/privileges.js';
 import { DrainModal } from './components/DrainModal.js';
 import { UpdateDrawer } from './components/UpdateDrawer.js';
 import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
@@ -117,7 +118,10 @@ const MainLayout: React.FC = () => {
   const agents = visibleAgents(allAgents, showFixtures);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [catalogModels, setCatalogModels] = useState<OfferedModel[]>([]);
-  const [selectedAgentId, setSelectedAgentId] = useState<string>(initial.agentId ?? 'higgins');
+  // GAP-438 (d5): with no agent in the address, Talk to an agent opens the first agent this person may chat with.
+  const [selectedAgentId, setSelectedAgentId] = useState<string>(initial.agentId ?? '');
+  const whoamiRef = useRef(whoami);
+  whoamiRef.current = whoami;
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [outstanding, setOutstanding] = useState<Record<string, number>>({});
   const [unread, setUnread] = useState<UnreadDmsSummary>({ total: 0, byAgent: {} });
@@ -201,7 +205,7 @@ const MainLayout: React.FC = () => {
       setCatalogModels(catRes.models ?? []);
       void loadFirstRun();
       // The fleet poll holds a stale closure: decide from the current selection, not the captured one.
-      setSelectedAgentId((prev) => keepSelectedAgent(prev, agentList));
+      setSelectedAgentId((prev) => keepSelectedAgent(prev, agentList, agentToTalkTo(whoamiRef.current, visibleAgents(agentList, false))));
     } catch (err) {
       console.error('Failed to load fleet data:', err);
       // TSK-522 (d6): the person is told, not only the browser console.
@@ -245,7 +249,8 @@ const MainLayout: React.FC = () => {
     setCurrentScreen('workbench');
   };
 
-  const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents[0];
+  const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents.find((a) => a.id === agentToTalkTo(whoami, agents)) || agents[0];
+  const agentNames = Object.fromEntries(allAgents.map((a) => [a.id, a.name]));
   useEffect(() => writeLocation(route, selectedAgentId), [route, selectedAgentId]);
   const activeAgentsCount = agents.filter((a) => a.state === 'RUNNING').length;
 
@@ -254,6 +259,7 @@ const MainLayout: React.FC = () => {
       <Header
         onRefresh={loadData}
         isRefreshing={isRefreshing}
+        agentNames={agentNames}
         updateCount={updatesAvailableCount}
         onOpenUpdates={() => setIsUpdateDrawerOpen(true)}
         onOpenTour={() => {
@@ -269,6 +275,8 @@ const MainLayout: React.FC = () => {
           currentScreen={currentScreen}
           onSelectScreen={(id) => {
             setSessionsOwner(undefined);
+            // GAP-438 (d5): the menu's Talk to an agent opens an agent this person may chat with.
+            if (id === 'workbench') setSelectedAgentId((prev) => agentToTalkTo(whoami, agents, prev) ?? prev);
             setCurrentScreen(id);
           }}
           pendingApprovalsCount={approvals.length}
@@ -381,7 +389,15 @@ const MainLayout: React.FC = () => {
               onClearOwner={() => setSessionsOwner(undefined)}
             />
           )}
-          {currentScreen === 'profile' && <ProfileView isAdmin={hasRole('admin')} onOpenChannelSetup={() => setCurrentScreen(channelsOffered(hasRole('admin')) ? 'channels' : 'get-started')} onOpenChannels={channelsOffered(hasRole('admin')) ? () => setCurrentScreen('channels') : undefined} />}
+          {currentScreen === 'profile' && (
+            <ProfileView
+              isAdmin={hasRole('admin')}
+              onOpenChannelSetup={() => setCurrentScreen(channelsOffered(hasRole('admin')) ? 'channels' : 'get-started')}
+              onOpenChannels={channelsOffered(hasRole('admin')) ? () => setCurrentScreen('channels') : undefined}
+              onOpenKeys={menuAllows(whoami, 'security') ? undefined : () => setCurrentScreen('security', 'api-keys')}
+              onOpenOwnPlan={!menuAllows(whoami, 'subscriptions') && canOwnSubscriptions(whoami) ? () => setCurrentScreen('subscriptions') : undefined}
+            />
+          )}
           {currentScreen === 'channels' && (channelsOffered(hasRole('admin')) ? <ChannelsView /> : <NoPageAccess role="admin" />)}
           {currentScreen === 'models' && (
             <ExecutiveOfficeView
@@ -451,6 +467,7 @@ const MainLayout: React.FC = () => {
       {welcomeVisible(showWelcome, currentScreen) && (
         <ManagerGreeting
           whoami={whoami}
+          names={agentNames}
           attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
           staffHealthUnknown={fleetLoadFailed}
           setupComplete={setupComplete}

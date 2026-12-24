@@ -27,7 +27,15 @@ export const NoChannelsNotice: React.FC<{ channels: ReadonlyArray<string> | null
 };
 
 /** E6-S4: the signed-in person's own linked channels. */
-export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () => void; onOpenChannels?: () => void }> = ({ isAdmin = false, onOpenChannelSetup, onOpenChannels }) => {
+export const ProfileView: React.FC<{
+  isAdmin?: boolean;
+  onOpenChannelSetup?: () => void;
+  onOpenChannels?: () => void;
+  /** GAP-438: a person's own API keys and sessions, for someone whose menu has no Security item. */
+  onOpenKeys?: () => void;
+  /** GAP-438: a person's own AI plan, for someone whose menu has no AI subscriptions item. */
+  onOpenOwnPlan?: () => void;
+}> = ({ isAdmin = false, onOpenChannelSetup, onOpenChannels, onOpenKeys, onOpenOwnPlan }) => {
   const [links, setLinks] = useState<ProfileLink[]>([]);
   const [channels, setChannels] = useState<string[] | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -114,6 +122,21 @@ export const ProfileView: React.FC<{ isAdmin?: boolean; onOpenChannelSetup?: () 
         </button>
       </form>
       {notice && <p role="status" className="text-amber-600">{notice}</p>}
+      {(onOpenKeys || onOpenOwnPlan) && (
+        <section aria-label="Your sign-in and AI plan" data-testid="profile-own-tools" className="space-y-1">
+          <h3 className="font-medium">Your sign-in and AI plan</h3>
+          {onOpenKeys && (
+            <p>
+              <button className="underline" onClick={onOpenKeys}>Your API keys and sessions</button>: keys that sign in as you from scripts and tools, and where you are signed in.
+            </p>
+          )}
+          {onOpenOwnPlan && (
+            <p>
+              <button className="underline" onClick={onOpenOwnPlan}>Connect your own AI plan</button>: use a model plan you pay for with your agents.
+            </p>
+          )}
+        </section>
+      )}
     </div>
   );
 };

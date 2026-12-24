@@ -21,6 +21,8 @@ import { OnboardVendorModal } from '../components/OnboardVendorModal.js';
 import { HelperModelsPanel } from '../components/HelperModelsPanel.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
+import { canManageCatalogModels, canOwnSubscriptions } from '../auth/access-gate.js';
 
 interface ExecutiveOfficeViewProps {
   onOpenSubscriptions?: () => void;
@@ -40,6 +42,11 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   const [search, setSearch] = useState('');
   const [retiringModel, setRetiringModel] = useState<string | null>(null);
   const [settingDefault, setSettingDefault] = useState<string | null>(null);
+  // GAP-438 (d3): changing the factory's models is an admin's (models.manage). Others see the list without those buttons;
+  // a person may still retire a model from their own AI plan. The control plane refuses the rest either way.
+  const { whoami } = useAuth();
+  const manages = canManageCatalogModels(whoami);
+  const ownsPlans = canOwnSubscriptions(whoami);
 
   const loadCatalog = async () => {
     setLoading(true);
@@ -170,12 +177,14 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
               <Sparkles className="w-4 h-4 text-purple-500" /> {screenTitle('subscriptions')}
             </button>
           )}
-          <button
-            onClick={() => setIsOnboardModalOpen(true)}
-            className="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm transition-colors"
-          >
-            <Plus className="w-4 h-4" /> Onboard AI Provider
-          </button>
+          {manages && (
+            <button
+              onClick={() => setIsOnboardModalOpen(true)}
+              className="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm transition-colors"
+            >
+              <Plus className="w-4 h-4" /> Onboard AI Provider
+            </button>
+          )}
         </div>
       </div>
 
@@ -225,8 +234,8 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
           <div className="p-12 text-center text-xs text-slate-400">Loading factory catalog...</div>
         ) : (catalog?.models ?? []).length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 border border-dashed rounded-xl space-y-3" data-testid="catalog-empty">
-            <p>Connect an AI provider to discover its models and choose which ones this factory offers.</p>
-            {recommendedCloud && (
+            <p>{manages ? 'Connect an AI provider to discover its models and choose which ones this factory offers.' : 'No AI models yet. An admin connects an AI provider and chooses the models.'}</p>
+            {manages && recommendedCloud && (
               <div className="space-y-1" data-testid="catalog-empty-cloud">
                 <button
                   onClick={() => {
@@ -240,6 +249,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                 <p className="text-[11px]">One click, no API key: the factory uses its own {recommendedCloud.cloud === 'aws' ? 'AWS role' : 'Google Cloud service account'}.</p>
               </div>
             )}
+            {manages && (
             <button
               onClick={() => {
                 setOnboardCloud(undefined);
@@ -251,6 +261,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             >
               <Plus className="w-4 h-4" /> {recommendedCloud ? 'Other providers (API key)' : 'Onboard AI Provider'}
             </button>
+            )}
           </div>
         ) : filteredOffered.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 border border-dashed rounded-xl">
@@ -312,7 +323,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                       )}
                     </td>
                     <td className="p-3 text-right space-x-2">
-                      {model.name !== catalog?.default && !isPersonalByomModel(model) && (
+                      {manages && model.name !== catalog?.default && !isPersonalByomModel(model) && (
                         <button
                           onClick={() => void handleSetDefault(model.name)}
                           disabled={settingDefault === model.name}
@@ -321,13 +332,15 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                           {settingDefault === model.name ? 'Setting...' : 'Set as Default'}
                         </button>
                       )}
-                      <button
-                        onClick={() => void handleRetire(model)}
-                        disabled={retiringModel === model.name}
-                        className="px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition-colors"
-                      >
-                        {retiringModel === model.name ? 'Retiring...' : 'Retire'}
-                      </button>
+                      {(manages || (ownsPlans && isPersonalByomModel(model))) && (
+                        <button
+                          onClick={() => void handleRetire(model)}
+                          disabled={retiringModel === model.name}
+                          className="px-2.5 py-1 text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition-colors"
+                        >
+                          {retiringModel === model.name ? 'Retiring...' : 'Retire'}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -338,7 +351,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       </div>
 
       {/* Staged / Discovered Models Section */}
-      {catalog && catalog.staged && catalog.staged.length > 0 && (
+      {manages && catalog && catalog.staged && catalog.staged.length > 0 && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -390,7 +403,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
         </div>
       )}
 
-      <HelperModelsPanel />
+      {manages && <HelperModelsPanel />}
 
       {/* Onboard Vendor Modal */}
       <OnboardVendorModal

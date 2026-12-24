@@ -17,8 +17,7 @@ import {
   Plug,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { usePermissions } from '../auth/usePermissions.js';
-import { decideSummary } from '../auth/decide-model.js';
+import { decideSummary, type AgentNames } from '../auth/decide-model.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
 import {
@@ -45,6 +44,8 @@ interface HeaderProps {
   heads?: readonly FactoryHeadItem[];
   /** Overrides the environment badge from `/console-config.json`. Null hides it. */
   environmentLabel?: string | null;
+  /** GAP-438: agent id to name, so the role line names the person's agents ("Owner of Ada"). */
+  agentNames?: AgentNames;
 }
 
 /** Reads what this deployment installed (heads, environment badge) once per page load. */
@@ -63,6 +64,16 @@ function useConsoleConfig(): ConsoleConfig {
     };
   }, []);
   return config;
+}
+
+/** "an API key", "Google": how the chip says the person signed in. */
+function plainProvider(label: string): string {
+  const lower = label.toLowerCase();
+  if (lower === 'api key') return 'an API key';
+  if (lower === 'static token') return 'a factory token';
+  if (lower === 'factory access token') return 'a factory access token';
+  if (lower === 'oidc token') return 'a sign-in token';
+  return label;
 }
 
 function headIcon(id: FactoryHeadId): React.ReactNode {
@@ -89,9 +100,10 @@ export const Header: React.FC<HeaderProps> = ({
   activeHead,
   heads: headsOverride,
   environmentLabel: labelOverride,
+  agentNames,
 }) => {
   const { user, whoami } = useAuth();
-  const { realRole } = usePermissions();
+  const roleText = decideSummary(whoami, agentNames);
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
   const [wormStatus, setWormStatus] = useState<'verified' | 'unverified' | null>(null);
@@ -250,12 +262,11 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Identity chip (whoami signedInWith) and the read-only role line */}
       <div className="flex items-center space-x-3">
-        {/* X1203: read-only line: what this person can decide, and where the role came from. No role drop-down. */}
-        {decideSummary(whoami) && (
+        {/* X1203, GAP-438: one read-only line: who this person is here and what they may do. No role drop-down. */}
+        {roleText && (
         <div data-testid="decide-summary" className="flex items-center bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
           <ShieldCheck className="w-3.5 h-3.5 text-blue-500 mr-1.5" />
-          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{decideSummary(whoami)}</span>
-          <span className="ml-2 text-slate-500 dark:text-slate-400" data-testid="real-role">Real role: <span className="font-semibold text-slate-800 dark:text-slate-200">{realRole ?? 'none'}</span></span>
+          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{roleText}</span>
         </div>
         )}
 
@@ -263,11 +274,11 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-1.5 text-xs">
           <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           <UserCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-          <span className="font-semibold text-slate-800 dark:text-slate-200 hidden sm:inline">{user.name || user.email}</span>
-          <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 hidden lg:inline">{user.actor ?? user.email}</span>
-          <span className="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider hidden lg:inline">
-            ({user.provider})
-          </span>
+          <span className="font-semibold text-slate-800 dark:text-slate-200 hidden sm:inline" data-testid="signed-in-name">{user.name || user.email}</span>
+          {/* GAP-438 (#1378): how they signed in, in words; never the raw principal id or key type in capitals. */}
+          {user.provider && user.provider !== 'none' && (
+            <span className="text-[10px] text-slate-500 dark:text-slate-400 hidden lg:inline" data-testid="signed-in-with">signed in with {plainProvider(user.provider)}</span>
+          )}
         </div>
         {onOpenTour && (
           <button

@@ -14,6 +14,7 @@ import type { AgentRecord } from '../api/types.js';
 import type { ReadinessRead } from '../api/client.js';
 import { AuthContext } from '../auth/CloudflareAuth.js';
 import type { Whoami } from '../auth/access-gate.js';
+import { decideSummary } from '../auth/decide-model.js';
 import { Sidebar, type ScreenId } from '../components/Sidebar.js';
 import { screenFromSearch } from '../console-location.js';
 import { MENU_SCREENS, SCREEN_NAMES, SCREEN_SECTIONS } from '../copy/screen-names.js';
@@ -302,7 +303,9 @@ describe('d11: the greeting fits the person', () => {
   it('a member gets the member tour: what they can do, never the admin setup walk', () => {
     const plan = greetingPlan({ whoami: operatorWhoami, setupComplete: false });
     assert.equal(plan.kind, 'member');
-    assert.equal(plan.offer, `You are an Operator for the whole factory. ${MEMBER_CAN_DO}`);
+    // GAP-438 (d4): the welcome says what the header's role line says.
+    assert.equal(plan.offer, `${decideSummary(operatorWhoami)}. ${MEMBER_CAN_DO}`);
+    assert.equal(plan.offer, `Operator: can run every agent and approve holds that name you. ${MEMBER_CAN_DO}`);
     assert.match(plan.offer, /Here is what you can do: talk to your agents, check approvals, link your accounts\./);
     assert.deepEqual(plan.walk.map((s) => s.screen), tourStops(operatorWhoami).map((s) => s.screen));
     assert.deepEqual(plan.walk.slice(0, 6).map((s) => s.title), ['Agents', 'Talk to an agent', 'Approvals', 'Skills', 'Your profile', 'Security']);

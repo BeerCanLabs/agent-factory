@@ -19,9 +19,9 @@ import {
   MessageSquare,
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { canAccessSubscriptions, canManagePeople } from '../auth/access-gate.js';
+import { menuAllows } from '../auth/privileges.js';
+import { roleLine } from '../auth/decide-model.js';
 import type { AgentRecord } from '../api/types.js';
-import { channelsOffered } from '../views/channels-model.js';
 import { SCREEN_NAMES, SCREEN_SECTIONS } from '../copy/screen-names.js';
 import { resolveScreen } from '../copy/screen-routes.js';
 import { buildUnreadAgentEntries, resolveUnreadTotal, unreadDmAriaLabel } from './unread-dm-model.js';
@@ -90,10 +90,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const totalUnread = resolveUnreadTotal(unreadDmsTotal, unreadByAgent);
   const unreadAgents = buildUnreadAgentEntries(agents, unreadByAgent);
-  const { activeRole, hasRole, whoami } = useAuth();
-  const isAdmin = hasRole('admin');
-  const managesPeople = canManagePeople(whoami);
-  const seesSubscriptions = canAccessSubscriptions(whoami);
+  const { whoami, user } = useAuth();
+  // Before whoami has answered (and in previews), the roles from sign-in decide; whoami's privileges decide once it has.
+  const who = whoami ?? { roles: user.roles };
+  const names = Object.fromEntries(agents.map((a) => [a.id, a.name]));
+  const role = roleLine(whoami, names);
 
   type NavItem = NavSection['items'][number];
   const item = (id: ScreenId, icon: React.ReactNode, extra: Partial<NavItem> = {}): NavItem => ({
@@ -104,9 +105,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   });
 
   // Menu order inside each section; the section each item sits under comes from the names map.
-  // Slice 4 (TSK-528): the 17 menu items. Get started is admin-only; every other item keeps who could see it before.
-  const items: NavItem[] = [
-    ...(isAdmin ? [item('get-started', <ListChecks className="w-4 h-4" />)] : []),
+  // Slice 4 (TSK-528): the 17 menu items. GAP-438: each is listed only for a person who can use it (menuAllows, from
+  // whoami); a viewer who owns one agent sees Agents, Talk to an agent, Approvals, Costs and Your profile.
+  const all: NavItem[] = [
+    item('get-started', <ListChecks className="w-4 h-4" />),
     item('fleet', <Users className="w-4 h-4" />, {
       badge: activeAgentsCount > 0 ? activeAgentsCount : undefined,
       badgeColor: 'bg-emerald-950 text-emerald-400 border border-emerald-800/80',
@@ -116,17 +118,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badgeAriaLabel: totalUnread > 0 ? unreadDmAriaLabel(totalUnread) : undefined,
       badgeColor: 'bg-indigo-600 text-white border border-indigo-400/60',
     }),
-    ...(isAdmin ? [item('studio', <Cpu className="w-4 h-4" />)] : []),
+    item('studio', <Cpu className="w-4 h-4" />),
     item('models', <Cpu className="w-4 h-4" />),
-    ...(seesSubscriptions ? [item('subscriptions', <Sparkles className="w-4 h-4" />)] : []),
+    item('subscriptions', <Sparkles className="w-4 h-4" />),
     item('systems', <Server className="w-4 h-4" />),
     item('skills', <Puzzle className="w-4 h-4" />),
     item('credentials', <KeyRound className="w-4 h-4" />, {
       badge: outstandingCredentialsCount > 0 ? outstandingCredentialsCount : undefined,
       badgeColor: 'bg-amber-950 text-amber-400 border border-amber-800/80',
     }),
-    ...(channelsOffered(isAdmin) ? [item('channels', <MessageSquare className="w-4 h-4" />)] : []),
-    ...(managesPeople ? [item('people', <Users className="w-4 h-4" />)] : []),
+    item('channels', <MessageSquare className="w-4 h-4" />),
+    item('people', <Users className="w-4 h-4" />),
     item('security', <Fingerprint className="w-4 h-4" />),
     item('profile', <UserCircle className="w-4 h-4" />),
     item('finops', <DollarSign className="w-4 h-4" />),
@@ -137,6 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     item('triage', <AlertOctagon className="w-4 h-4" />),
     item('ledger', <FileText className="w-4 h-4" />),
   ];
+  const items = all.filter((i) => menuAllows(who, i.id));
 
   const navSections: NavSection[] = SCREEN_SECTIONS.map((section) => ({
     section,
@@ -223,16 +226,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
         <div className="bg-white dark:bg-slate-950 p-3 rounded-lg border border-slate-200 dark:border-slate-800/80 shadow-sm">
           <div className="text-[10px] uppercase font-bold text-slate-500">Your role</div>
-          <div className="text-xs font-semibold text-slate-800 dark:text-slate-300 mt-0.5 flex items-center justify-between">
-            <span className="capitalize">{activeRole}</span>
-            <span className="text-[10px] text-emerald-700 dark:text-emerald-400 bg-emerald-100 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-800">
-              Active
-            </span>
-          </div>
-          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-            {activeRole === 'admin' && 'Can change everything: setup, budgets, people and deleting agents.'}
-            {activeRole === 'operator' && 'Can run agents: wake, pause, send work and change models.'}
-            {activeRole === 'viewer' && 'Can look at agents, costs and the activity log, but not change them.'}
+          {/* GAP-438: the same role line as the header, so the two never disagree. */}
+          <div className="text-xs font-semibold text-slate-800 dark:text-slate-300 mt-0.5" data-testid="side-role-title">{role?.title ?? 'No role'}</div>
+          <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-relaxed" data-testid="side-role-detail">
+            {role ? role.detail.charAt(0).toUpperCase() + role.detail.slice(1) + '.' : 'Ask a factory admin to give you a role.'}
           </p>
         </div>
 

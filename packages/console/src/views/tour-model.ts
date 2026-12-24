@@ -1,7 +1,8 @@
 // X1204: the first-sign-in welcome, the tour and the next steps. No React, so every rule is testable.
 // No identity-provider group, hostname or account id appears in any text here: the role line carries only the kind of source.
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, type Whoami } from '../auth/access-gate.js';
-import { decidableAgents, decideSummary, isFleetAdmin, roleSource } from '../auth/decide-model.js';
+import { decidableAgents, decideSummary, isFleetAdmin, roleSource, type AgentNames } from '../auth/decide-model.js';
+import { menuAllows } from '../auth/privileges.js';
 import { firstRunOptional, firstRunTitle, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import { STAFF_NOTE_LEAD, type StaffHealthNote } from './setup-guide-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
@@ -24,23 +25,24 @@ export interface NextStep {
   optional?: boolean;
 }
 
-/** The role's name for the welcome. */
+/** The role's name for the welcome. GAP-438: an owner is the owner of their agents, not an agent owner fleet-wide. */
 export function roleName(w: Whoami | null | undefined): string {
   if (!w) return 'No role';
   if (isFleetAdmin(w)) return 'Admin';
   if (w.roles?.includes('operator')) return 'Operator';
-  if (Object.values(w.privileges?.agents ?? {}).some((p) => p.includes('agents.wake'))) return 'Agent owner';
+  if (decidableAgents(w).length) return 'Owner';
   if (w.roles?.includes('viewer')) return 'Viewer';
-  if (Object.values(w.privileges?.agents ?? {}).some((p) => p.length > 0)) return 'Agent approver';
+  if (Object.values(w.privileges?.agents ?? {}).some((p) => p.length > 0)) return 'Member';
   return 'No role';
 }
 
-/** Where the role applies: the whole factory, or the agents the person owns. */
-export function roleScope(w: Whoami | null | undefined): string {
+/** Where the role applies: the whole factory for a fleet role, or the agents a person owns or may use. */
+export function roleScope(w: Whoami | null | undefined, names: AgentNames = {}): string {
   if (!w) return 'nothing';
-  if (w.roles?.length) return 'the whole factory';
-  const owned = Object.entries(w.privileges?.agents ?? {}).filter(([, p]) => p.length > 0).map(([id]) => id).sort();
-  return owned.length ? `the agents ${owned.join(', ')}` : 'nothing yet';
+  const name = roleName(w);
+  if (name === 'Admin' || name === 'Operator' || name === 'Viewer') return 'the whole factory';
+  const ids = name === 'Owner' ? decidableAgents(w) : Object.entries(w.privileges?.agents ?? {}).filter(([, p]) => p.length > 0).map(([id]) => id).sort();
+  return ids.length ? ids.map((id) => names[id] || id).join(', ') : 'nothing yet';
 }
 
 export interface Welcome {
@@ -53,16 +55,16 @@ export interface Welcome {
   source: string;
 }
 
-export function welcomeFor(w: Whoami | null | undefined): Welcome {
+export function welcomeFor(w: Whoami | null | undefined, names: AgentNames = {}): Welcome {
   const hasRole = hasAnyAccess(w);
   if (!hasRole) return { hasRole, heading: 'You are signed in, but have no access yet', summary: noAccessMessage(w?.actor), role: 'No role', scope: 'nothing', source: '' };
   return {
     hasRole,
     heading: 'Welcome to the factory',
     // The header line drops where the role came from (GAP-436); the welcome still names it.
-    summary: `${decideSummary(w)} (${{ 'direct grant': 'given to you directly', 'identity-provider group': 'from your identity-provider group', 'email domain grant': 'from your email domain' }[roleSource(w)] ?? roleSource(w)})`,
+    summary: `${decideSummary(w, names)} (${{ 'direct grant': 'given to you directly', 'identity-provider group': 'from your identity-provider group', 'email domain grant': 'from your email domain' }[roleSource(w)] ?? roleSource(w)})`,
     role: roleName(w),
-    scope: roleScope(w),
+    scope: roleScope(w, names),
     source: roleSource(w),
   };
 }
@@ -90,7 +92,8 @@ export function tourStops(w: Whoami | null | undefined): TourStop[] {
     stops.push({ screen: 'models', title: screenTitle('models'), text: 'Choose which models the factory offers.' });
     stops.push({ screen: 'studio', title: screenTitle('studio'), text: 'Register a new agent by hand.' });
   }
-  return stops;
+  // GAP-438: the tour shows the same screens as the menu, never one the person's menu hides.
+  return stops.filter((s) => menuAllows(w, s.screen));
 }
 
 /** What to do next, for this role. */
@@ -323,8 +326,6 @@ export const MEMBER_CAN_DO = 'Here is what you can do: talk to your agents, chec
 /** The admin offer once required setup is done. */
 export const ADMIN_READY_OFFER = 'Your factory is set up. Want a quick look at where things are?';
 
-const article = (word: string): string => (/^[aeiou]/i.test(word) ? 'an' : 'a');
-
 export type GreetingKind = 'member' | 'admin-setup' | 'admin-ready' | 'admin-attention';
 
 export interface GreetingPlan {
@@ -355,11 +356,13 @@ export function greetingPlan(i: {
   note?: StaffHealthNote | null;
   done?: Partial<Record<string, boolean>>;
   staff?: ReadonlyArray<StaffPresence>;
+  /** Agent id to name, so the role line names the person's agents as they know them. */
+  names?: AgentNames;
 }): GreetingPlan {
   if (!isFleetAdmin(i.whoami)) {
-    const w = welcomeFor(i.whoami);
     const walk = tourStops(i.whoami).map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen }));
-    return { kind: 'member', offer: `You are ${article(w.role)} ${w.role} for ${w.scope}. ${MEMBER_CAN_DO}`, walk, primary: 'Show me around' };
+    // GAP-438 (d4): the welcome says exactly what the header's role line says.
+    return { kind: 'member', offer: `${decideSummary(i.whoami, i.names)}. ${MEMBER_CAN_DO}`, walk, primary: 'Show me around' };
   }
   if (i.note) return { kind: 'admin-attention', offer: greetingOffer(i.note, i.setupComplete), walk: greetingWalkSteps(i.note, i.setupComplete), primary: 'Walk me through setup' };
   if (i.setupComplete) {

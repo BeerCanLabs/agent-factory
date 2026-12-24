@@ -35,6 +35,7 @@ import {
   visibleChatEntries,
 } from '../components/chat-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { cannotReason } from '../auth/privileges.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -167,6 +168,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // GAP-435 rehearsal (d17): an agent's owner chats with it on a per-agent grant (agents.converse), as the server allows,
   // without holding the fleet-wide operator role.
   const canChat = permissions.canDispatchPrompt || Boolean(whoami?.privileges?.agents?.[agent.id]?.includes('agents.converse'));
+  // GAP-438 (d5): a greyed-out control says why, in one line beside it.
+  const chatReason = canChat ? '' : cannotReason('chat', agent);
   const normalizedUnread = normalizeUnreadCount(unreadCount);
   const [activeTab, setActiveTab] = useState<WorkbenchTab>(
     // Decision 5 / demo d12: the agent page opens on Chat.
@@ -625,11 +628,14 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               onClick={handleDeploy}
               disabled={!permissions.canDeploy}
               className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-lg font-semibold text-xs flex items-center space-x-1.5 shadow-sm transition"
-              title="Deploy Agent: Provision Cloud Compute & IAM"
+              title={permissions.canDeploy ? 'Deploy Agent: Provision Cloud Compute & IAM' : cannotReason('deploy', agent)}
             >
               <UploadCloud className="w-3.5 h-3.5" />
               <span>Deploy to Cloud</span>
             </button>
+          )}
+          {agent.state === 'PENDING_DEPLOY' && !permissions.canDeploy && (
+            <span data-disabled-reason="deploy" className="text-[11px] text-slate-500 dark:text-slate-400">{cannotReason('deploy', agent)}</span>
           )}
 
           {agent.state === 'DEPLOYING' && (
@@ -838,6 +844,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <button
               onClick={() => askConversations({ op: 'list' })}
               disabled={!canChat}
+              title={chatReason || undefined}
               className="px-3 py-1.5 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-300 hover:border-emerald-500 disabled:opacity-40"
             >
               My conversations
@@ -887,12 +894,19 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <button
               onClick={handleSendPrompt}
               disabled={isSendingConvo || !canChat}
+              title={chatReason || undefined}
+              aria-describedby={chatReason ? 'chat-reason' : undefined}
               className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded-lg text-xs font-semibold flex items-center space-x-1.5 transition shadow"
             >
               <Send className="w-3.5 h-3.5" />
               <span>Send</span>
             </button>
           </div>
+          {chatReason && (
+            <p id="chat-reason" data-disabled-reason="chat" className="text-[11px] text-slate-500 dark:text-slate-400">
+              {chatReason}
+            </p>
+          )}
         </div>
       )}
 
@@ -920,6 +934,9 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           <div className="space-y-3">
             <h4 className="text-sm font-bold text-slate-900 dark:text-white">{agent.state === 'RETIRED_PENDING_PURGE' ? `${agent.name} is retired` : 'Retire this agent'}</h4>
             <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed" data-testid="retire-consequence">{retireConsequence(agent)}</p>
+            {!permissions.canRetire && (
+              <p data-disabled-reason="retire" className="text-[11px] text-slate-500 dark:text-slate-400">{cannotReason('retire', agent)}</p>
+            )}
             {agent.state === 'RETIRED_PENDING_PURGE' ? (
               <button
                 onClick={handleReinstate}
@@ -948,12 +965,15 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <button
               onClick={() => setConfirming('purge')}
               disabled={!permissions.canPurge || agent.state !== 'RETIRED_PENDING_PURGE'}
-              title={agent.state !== 'RETIRED_PENDING_PURGE' ? 'Retire the agent first' : undefined}
+              title={!permissions.canPurge ? cannotReason('delete', agent) : agent.state !== 'RETIRED_PENDING_PURGE' ? 'Retire the agent first' : undefined}
               className="px-4 py-2 bg-red-700 hover:bg-red-600 disabled:opacity-40 text-white text-xs font-semibold rounded-lg inline-flex items-center space-x-1.5 transition"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Delete permanently</span>
             </button>
+            {!permissions.canPurge && (
+              <p data-disabled-reason="delete" className="text-[11px] text-slate-500 dark:text-slate-400">{cannotReason('delete', agent)}</p>
+            )}
           </div>
           {confirming === 'retire' && (
             <ConfirmDialog title={`Retire ${agent.name}?`} confirmLabel="Retire" onConfirm={handleRetire} onCancel={() => setConfirming(null)}>

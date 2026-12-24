@@ -23,12 +23,15 @@ describe('X1204 welcome', () => {
     assert.match(html, /You are Operator for the whole factory/);
     assert.match(html, /identity-provider group/);
     assert.equal(roleName(admin), 'Admin');
-    assert.equal(roleScope({ actor: 'u', roles: [], privileges: { agents: { castle: ['agents.wake'] } } }), 'the agents castle');
+    // GAP-438: an agent's owner or member is named for that agent, never for the whole factory.
+    assert.equal(roleScope({ actor: 'u', roles: [], privileges: { agents: { castle: ['agents.wake'] } } }), 'castle');
+    assert.equal(roleScope({ actor: 'u', roles: ['viewer'], privileges: { agents: { castle: ['approvals.decide', 'agents.wake'] } } }, { castle: 'Castle' }), 'Castle');
   });
   it('names a person who can only decide approvals on an agent, never "No role"', () => {
     const approver: Whoami = { actor: 'u', roles: [], privileges: { agents: { castle: ['approvals.decide'] } } };
-    assert.equal(roleName(approver), 'Agent approver');
-    assert.equal(welcomeFor(approver).role, 'Agent approver');
+    // GAP-438: deciding approvals for an agent is what its owner does, so the welcome names them its owner.
+    assert.equal(roleName(approver), 'Owner');
+    assert.equal(welcomeFor(approver).role, 'Owner');
     assert.equal(roleName({ actor: 'u', roles: [], privileges: {} }), 'No role');
   });
   it('lists only the parts this role can use', () => {

@@ -42,7 +42,8 @@ describe('d4: the menu is organised by task', () => {
       const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((m) => m[1]);
       const labels = buttons.map((b) => b.match(/<span>([^<]+)<\/span>/)?.[1]).filter((l): l is string => Boolean(l));
       const known = new Set(Object.values(SCREEN_NAMES).map((n) => n.label));
-      assert.ok(labels.length >= 10, `${whoami.actor}: found ${labels.length} items`);
+      // GAP-438: a viewer's menu is the five screens they use; an admin's has every item.
+      assert.ok(labels.length >= (whoami === adminWhoami ? 10 : 5), `${whoami.actor}: found ${labels.length} items`);
       for (const l of labels) assert.ok(known.has(l.replace(/&amp;/g, '&')), `${whoami.actor}: "${l}" is not in the names map`);
       const sections = [...html.matchAll(/uppercase tracking-wider[^>]*>([^<]+)</g)].map((m) => m[1]);
       assert.deepEqual(sections, SCREEN_SECTIONS.filter((s) => sections.includes(s)), `${whoami.actor}: sections out of order`);
