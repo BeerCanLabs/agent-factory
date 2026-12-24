@@ -200,6 +200,10 @@ describe('GAP-438 d5: Talk to an agent opens my agent; greyed buttons say why', 
     assert.match(text(html), /Only an admin or an operator can wake or pause Factory Manager\./);
     // Admin-only buttons are hidden, not greyed out.
     assert.doesNotMatch(html, /Configure Budget Limits/);
+    // Slice 1's Add an agent reads the same helper (agents.create): hidden for Sam, shown for an admin who holds it.
+    assert.doesNotMatch(html, /data-add-agent/);
+    const adminHtml = render({ ...admin, privileges: { fleet: [...(admin.privileges?.fleet ?? []), 'agents.create'] } }, <FleetView agents={fleet} onSelectAgent={noop} onRefresh={noop} />);
+    assert.match(adminHtml, /data-add-agent/);
   });
 
   it('a reason names who may: an owner for an agent that has one, only the fleet roles for house staff', () => {

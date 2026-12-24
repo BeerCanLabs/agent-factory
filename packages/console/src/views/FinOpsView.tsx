@@ -13,6 +13,7 @@ import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../
 import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { NO_BUDGET, budgetLines, factoryBudgetLines, formatSpend, shareText, totalSpend } from '../components/spend-model.js';
 
 interface FinOpsViewProps {
   agents: AgentRecord[];
@@ -25,7 +26,6 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   const { whoami } = useAuth();
   const managesPrices = canManageCatalogModels(whoami);
   const mayQuarantine = (agentId: string) => permissions.canQuarantine || mayOnAgent(whoami, 'quarantine', agentId);
-  const [viewPeriod, setViewPeriod] = useState<'daily' | 'monthly'>('monthly');
   // TSK-522 (d6): a failed pricing, budget or Quarantine action shows here, never only in the browser console.
   const [actionError, setActionError] = useState<unknown>(null);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
@@ -83,15 +83,12 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   // Built-in actors are infrastructure and excluded from FinOps.
   const budgetedAgents = agents.filter((a) => !isBuiltinAgent(a));
 
-  // Compute spend and budget totals strictly for autonomous agents
-  const totalDailySpend = budgetedAgents.reduce((sum, a) => sum + (a.currentSpendUsd || 0), 0);
-  const totalMonthlySpend = budgetedAgents.reduce((sum, a) => sum + (a.currentSpendMonthlyUsd || a.currentSpendUsd || 0), 0);
-  const totalDailyBudget = budgetedAgents.reduce((sum, a) => sum + (a.spendLimitUsd || 0), 0);
-  const totalMonthlyBudget = budgetedAgents.reduce((sum, a) => sum + (a.spendLimitMonthlyUsd || 0), 0);
-
-  const activeSpend = viewPeriod === 'monthly' ? totalMonthlySpend : totalDailySpend;
-  const activeBudget = viewPeriod === 'monthly' ? totalMonthlyBudget : totalDailyBudget;
-  const spendPercent = activeBudget > 0 ? (activeSpend / activeBudget) * 100 : 0;
+  // GAP-440: one total for every agent, house staff included (their AI calls cost money too), with the same helper the
+  // Agents page uses, so the two pages agree to the cent. Budgets are summed only over agents that have one, and each
+  // is compared with spend in its own window.
+  const spent = totalSpend(agents);
+  const houseSpent = totalSpend(agents.filter((a) => isBuiltinAgent(a)));
+  const factoryBudgets = factoryBudgetLines(budgetedAgents);
 
   const handleUpdateBudget = async (agentId: string) => {
     setIsUpdating(true);
@@ -121,7 +118,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   return (
     <div className="space-y-6">
       <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
-      {/* Header & Window Toggle */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center space-x-2">
@@ -132,50 +129,35 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             What each agent has spent, its budget, and what happens when a budget runs out.
           </p>
         </div>
-
-        {/* Global Window View Toggle */}
-        <div className="flex items-center space-x-1.5 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-          <button
-            onClick={() => setViewPeriod('monthly')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              viewPeriod === 'monthly'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Monthly Budget
-          </button>
-          <button
-            onClick={() => setViewPeriod('daily')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-              viewPeriod === 'daily'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            Daily Budget
-          </button>
-        </div>
       </div>
 
       {/* Overview Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-2 shadow-sm transition-colors">
-          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-            Global {viewPeriod === 'monthly' ? '30-Day Monthly' : '24h Daily'} Spend
-          </span>
-          <div className="text-3xl font-bold text-slate-900 dark:text-white">${activeSpend.toFixed(2)}</div>
-          <div className="w-full bg-slate-100 dark:bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-200 dark:border-slate-800">
-            <div
-              className={`h-full transition-all duration-500 ${
-                spendPercent > 85 ? 'bg-red-500' : spendPercent > 60 ? 'bg-amber-500' : 'bg-emerald-500'
-              }`}
-              style={{ width: `${Math.min(100, spendPercent)}%` }}
-            />
-          </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 flex justify-between">
-            <span>{spendPercent.toFixed(1)}% of limit</span>
-            <span>Limit: ${activeBudget.toFixed(2)}/{viewPeriod === 'monthly' ? 'mo' : 'day'}</span>
+          <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Spent this month</span>
+          <div className="text-3xl font-bold text-slate-900 dark:text-white" data-testid="costs-month-total">{formatSpend(spent.month)}</div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400" data-testid="costs-day-total">
+            {formatSpend(spent.day)} in the past 24 hours{houseSpent.month > 0 ? `. House staff: ${formatSpend(houseSpent.month)} this month, no budget applies.` : ''}
+          </p>
+          <div className="space-y-1.5" data-testid="costs-budget">
+            {factoryBudgets.length === 0 ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">{NO_BUDGET}</p>
+            ) : (
+              factoryBudgets.map((b) => {
+                const pct = b.limitUsd > 0 ? (b.spentUsd / b.limitUsd) * 100 : 0;
+                return (
+                  <div key={b.window} data-budget-window={b.window}>
+                    <div className="w-full bg-slate-100 dark:bg-slate-950 rounded-full h-2 overflow-hidden border border-slate-200 dark:border-slate-800">
+                      <div className={`h-full transition-all duration-500 ${pct > 85 ? 'bg-red-500' : pct > 60 ? 'bg-amber-500' : 'bg-emerald-500'}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 flex justify-between gap-2">
+                      <span>{formatSpend(b.spentUsd)} {b.spentWhen}, {shareText(b.spentUsd, b.limitUsd)}</span>
+                      <span>Budgets: {b.limitText}</span>
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
 
@@ -201,10 +183,10 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            <span>Agent Spend Attribution & Budget Allocation</span>
+            <span>Each agent's spend and budget</span>
           </h3>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            {viewPeriod === 'monthly' ? 'Monthly Allocation Window' : 'Daily Rolling Window'}
+            Each budget is compared with spend in its own window: a daily budget with the past 24 hours, a monthly one with this month.
           </span>
         </div>
 
@@ -214,28 +196,18 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
               <tr>
                 <th className="py-3 px-4">Agent</th>
                 <th className="py-3 px-4">Active Model</th>
-                <th className="py-3 px-4">Current Spend</th>
-                <th className="py-3 px-4">Configured Budget</th>
-                <th className="py-3 px-4">Headroom</th>
+                <th className="py-3 px-4">Spent</th>
+                <th className="py-3 px-4">Budget</th>
+                <th className="py-3 px-4">Left</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
               {budgetedAgents.map((agent) => {
-                const currentSpend = viewPeriod === 'monthly'
-                  ? (agent.currentSpendMonthlyUsd ?? agent.currentSpendUsd ?? 0)
-                  : (agent.currentSpendUsd ?? 0);
-
-                const currentLimit = viewPeriod === 'monthly'
-                  ? (agent.spendLimitMonthlyUsd || 0)
-                  : (agent.spendLimitUsd || 0);
-
-                const headroom = Math.max(0, currentLimit - currentSpend);
-                const exhausted = headroomExhausted(agent, currentLimit, currentSpend);
+                const lines = budgetLines(agent);
+                const exhaustedOf = (b: (typeof lines)[number]) => headroomExhausted(agent, b.limitUsd, b.spentUsd);
                 const isEditing = editingAgentId === agent.id;
 
-                const hasMonthly = Boolean(agent.spendLimitMonthlyUsd && agent.spendLimitMonthlyUsd > 0);
-                const hasDaily = Boolean(agent.spendLimitUsd && agent.spendLimitUsd > 0);
 
                 return (
                   <tr key={agent.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
@@ -247,9 +219,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                       {(() => {
                         const cat = models.find((x) => x.name === agent.model);
                         const agentSubTokens =
-                          viewPeriod === 'monthly'
-                            ? subscriptionSpend?.agents[agent.id]?.month.totalTokens
-                            : subscriptionSpend?.agents[agent.id]?.day.totalTokens;
+                          subscriptionSpend?.agents[agent.id]?.month.totalTokens;
                         return (
                           <div className="space-y-0.5">
                             <div className="font-mono text-[11px] text-slate-700 dark:text-slate-300 flex items-center gap-1.5 flex-wrap">
@@ -268,18 +238,17 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                             )}
                             {typeof agentSubTokens === 'number' && agentSubTokens > 0 && (
                               <div className="text-[10px] text-purple-600 dark:text-purple-400 font-mono">
-                                {agentSubTokens.toLocaleString()} sub tok ({viewPeriod === 'monthly' ? 'mo' : 'today'})
+                                {agentSubTokens.toLocaleString()} plan tokens this month
                               </div>
                             )}
                           </div>
                         );
                       })()}
                     </td>
-                    <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200">
-                      ${currentSpend.toFixed(2)}
-                      <div className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">
-                        {viewPeriod === 'monthly' ? 'month-to-date' : 'past 24h'}
-                      </div>
+                    <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200" data-spent={agent.id}>
+                      {formatSpend(agent.currentSpendMonthlyUsd ?? agent.currentSpendUsd)}
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">this month</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">{formatSpend(agent.currentSpendUsd)} in the past 24 hours</div>
                     </td>
                     <td className="py-3 px-4">
                       {isEditing ? (
@@ -321,22 +290,16 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                       ) : (
                         <div className="space-y-0.5">
                           <div className="flex items-center space-x-2">
-                            {hasMonthly ? (
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                ${agent.spendLimitMonthlyUsd?.toFixed(2)}/mo
-                              </span>
-                            ) : hasDaily ? (
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                ${agent.spendLimitUsd?.toFixed(2)}/day
-                              </span>
+                            {lines.length === 0 ? (
+                              <span className="text-slate-400 italic">{NO_BUDGET}</span>
                             ) : (
-                              <span className="text-slate-400 italic">No budget set</span>
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">{lines.map((b) => b.limitText).join(' and ')}</span>
                             )}
                             {permissions.canSetBudget && (
                               <button
                                 onClick={() => {
                                   setEditingAgentId(agent.id);
-                                  setEditingPeriod(hasMonthly ? 'monthly' : 'daily');
+                                  setEditingPeriod(lines.some((b) => b.window === 'month') || lines.length === 0 ? 'monthly' : 'daily');
                                   setNewBudgetLimit(agent.spendLimitMonthlyUsd || agent.spendLimitUsd || 100);
                                 }}
                                 className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
@@ -345,21 +308,25 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                               </button>
                             )}
                           </div>
-                          {hasMonthly && hasDaily && (
-                            <div className="text-[10px] text-slate-400 dark:text-slate-500">
-                              also: ${agent.spendLimitUsd?.toFixed(2)}/day cap
-                            </div>
-                          )}
                         </div>
                       )}
                     </td>
                     <td className="py-3 px-4" data-headroom={agent.id}>
-                      <span className={`font-mono font-semibold ${exhausted ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                        ${headroom.toFixed(2)}
-                      </span>
-                      <div className={`text-[10px] ${exhausted ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400 dark:text-slate-500'}`}>
-                        {exhausted ? EXHAUSTED_HEADROOM_LABEL : 'remaining'}
-                      </div>
+                      {lines.length === 0 ? (
+                        <span className="text-slate-400 dark:text-slate-500">No limit</span>
+                      ) : (
+                        lines.map((b) => {
+                          const exhausted = exhaustedOf(b);
+                          return (
+                            <div key={b.window} data-left-window={b.window}>
+                              <span className={`font-mono font-semibold ${exhausted ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{b.leftText}</span>
+                              <div className={`text-[10px] ${exhausted ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400 dark:text-slate-500'}`}>
+                                {exhausted ? EXHAUSTED_HEADROOM_LABEL : `${formatSpend(b.spentUsd)} ${b.spentWhen} of ${b.limitText}`}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right">
                       {mayQuarantine(agent.id) && (
@@ -404,9 +371,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <span className="text-xs font-mono text-purple-600 dark:text-purple-400">
               {(() => {
                 const subTotals = subscriptionSpendTotals(subscriptionSpend);
-                return viewPeriod === 'monthly'
-                  ? `${subTotals.monthTokens.toLocaleString()} tokens (${subscriptionSpend.month})`
-                  : `${subTotals.dayTokens.toLocaleString()} tokens (${subscriptionSpend.day})`;
+                return `${subTotals.monthTokens.toLocaleString()} tokens (${subscriptionSpend.month})`;
               })()}
             </span>
           </div>

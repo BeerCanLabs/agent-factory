@@ -22,7 +22,15 @@ import { resolveScreen, SCREEN_ALIASES, searchFor } from '../copy/screen-routes.
 import { agentDisplayName } from '../copy/plain-state.js';
 import { AgentWorkbench, WORKBENCH_TABS, retireConsequence, statusRows } from './AgentWorkbench.js';
 import { GetStartedPanel } from './GetStartedView.js';
-import { ALL_SET, factoryChecks, getStartedProgress, getStartedRows } from './get-started-model.js';
+import { ALL_SET, builtAgentExists, factoryChecks, getStartedProgress, getStartedRows, setupDone } from './get-started-model.js';
+import { doStep, rowsWorking } from './GetStartedView.js';
+import { GuideSteps } from './SetupGuide.js';
+import { guideSteps, modelStepState, requiredSetupComplete } from './setup-guide-model.js';
+import { SetupTour } from './FirstSignInTour.js';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
+
+// GAP-440: rows tick from the factory's read and the fleet: the staff deployed and an agent built.
+const ON = [{ id: ADMITTED_AGENT_ID, state: 'SLEEPING' }, { id: 'agent-builder', state: 'SLEEPING' }, { id: 'ada', state: 'SLEEPING' }];
 import { ManagerGreeting } from './ManagerGreeting.js';
 import { PeopleScreen, peopleTabsFor } from './PeopleScreen.js';
 import { SecurityScreen, defaultSecurityTab, securityTabsFor } from './SecurityScreen.js';
@@ -68,7 +76,7 @@ describe('decision 1: the menu has 7 sections and 17 items', () => {
     assert.deepEqual(menuSections(html), [...SCREEN_SECTIONS]);
     assert.deepEqual(
       menuLabels(html),
-      ['Get started', 'Agents', 'Talk to an agent', 'Add an agent from code', 'AI models', 'AI subscriptions', 'Connected services', 'Skills', 'Saved logins', 'Chat apps', 'People', 'Security', 'Your profile', 'Costs and budgets', 'Approvals', 'Problems', 'Activity log'],
+      ['Get started', 'Agents', 'Talk to an agent', 'Advanced: register from code', 'AI models', 'AI subscriptions', 'Connected services', 'Skills', 'Saved logins', 'Chat apps', 'People', 'Security', 'Your profile', 'Costs and budgets', 'Approvals', 'Problems', 'Activity log'],
     );
   });
 
@@ -80,7 +88,7 @@ describe('decision 1: the menu has 7 sections and 17 items', () => {
   it('a member sees Security and Your profile, but not Get started, Add an agent, Chat apps or People', () => {
     const labels = menuLabels(sidebar(operatorWhoami));
     for (const shown of ['Agents', 'Talk to an agent', 'Security', 'Your profile', 'Approvals']) assert.ok(labels.includes(shown), shown);
-    for (const hidden of ['Get started', 'Add an agent from code', 'Chat apps', 'People']) assert.ok(!labels.includes(hidden), hidden);
+    for (const hidden of ['Get started', 'Advanced: register from code', 'Chat apps', 'People']) assert.ok(!labels.includes(hidden), hidden);
     // Your profile is its own item under People and access (decision 4).
     assert.equal(SCREEN_NAMES.profile.section, 'People and access');
   });
@@ -222,7 +230,7 @@ describe('decision 3 / d10: one Get started page', () => {
     ]);
     assert.deepEqual(fresh.find((r) => r.id === 'channels')!.action.target, { kind: 'screen', screen: 'channels' });
     assert.deepEqual(fresh.find((r) => r.id === 'link-ids')!.action.target, { kind: 'screen', screen: 'people', tab: 'chat-accounts' });
-    assert.deepEqual(fresh.find((r) => r.id === 'manager-model')!.action.target, { kind: 'step', step: 'manager-model' });
+    assert.deepEqual(fresh.find((r) => r.id === 'manager-model')!.action.target, { kind: 'do', step: 'admit-manager' });
   });
 
   it('shows no API path, issue number or office name, even when the factory check text has them', () => {
@@ -238,9 +246,9 @@ describe('decision 3 / d10: one Get started page', () => {
 
   it('says "All set. Your factory is ready." once every required step passes', () => {
     const all = { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true };
-    assert.equal(getStartedProgress(getStartedRows(all)).text, ALL_SET);
+    assert.equal(getStartedProgress(getStartedRows(all, ON)).text, ALL_SET);
     assert.equal(ALL_SET, 'All set. Your factory is ready.');
-    const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows(all)} onAct={noop} onReopenTour={noop} />);
+    const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows(all, ON)} onAct={noop} onReopenTour={noop} />);
     assert.match(html, /All set\. Your factory is ready\./);
     assert.match(html, /Show the tour again/);
     assert.equal(getStartedProgress(getStartedRows({ models: true })).text, '1 of 4 required steps done');
@@ -317,7 +325,7 @@ describe('d11: the greeting fits the person', () => {
   });
 
   it('an admin on an unfinished factory gets the unfinished Get started rows', () => {
-    const plan = greetingPlan({ whoami: adminWhoami, setupComplete: false, done: { models: true, 'manager-model': true, 'hand-off': true } });
+    const plan = greetingPlan({ whoami: adminWhoami, setupComplete: false, done: { models: true, 'manager-model': true, 'hand-off': true }, staff: [ON[0], ON[2]] });
     assert.equal(plan.kind, 'admin-setup');
     assert.equal(plan.offer, 'One step is left before your factory is ready: turn on the Agent Builder.');
     assert.equal(plan.primary, 'Finish setup');
@@ -326,11 +334,12 @@ describe('d11: the greeting fits the person', () => {
   });
 
   it('an admin on a finished factory gets no setup walk', () => {
-    const plan = greetingPlan({ whoami: adminWhoami, setupComplete: true });
+    const allDone = { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true };
+    const plan = greetingPlan({ whoami: adminWhoami, setupComplete: true, done: allDone, staff: ON });
     assert.equal(plan.kind, 'admin-ready');
     assert.equal(plan.offer, ADMIN_READY_OFFER);
     assert.deepEqual(plan.walk.map((s) => s.screen), SETUP_TOUR.map((s) => s.screen));
-    const html = renderToStaticMarkup(<ManagerGreeting whoami={adminWhoami} reducedMotion setupComplete />);
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={adminWhoami} reducedMotion setupComplete done={allDone} staff={ON} />);
     assert.doesNotMatch(html, /just getting started|Walk me through setup|Finish setup/);
   });
 
@@ -360,5 +369,111 @@ describe('decisions 6 and 7: names on screen', () => {
     const self = fileURLToPath(import.meta.url);
     const hits = walk(SRC).filter((f) => f !== self && /cost assistant/i.test(readFileSync(f, 'utf8'))).map((f) => relative(SRC, f));
     assert.deepEqual(hits, []);
+  });
+});
+
+// GAP-440 (TSK-535, d17 demo d8): Get started ticks only real progress, and each button does its step here.
+describe('d8: Get started ticks only real progress', () => {
+  const FIXTURES = [{ id: 'echo-agent', state: 'SLEEPING', fixture: true }, { id: 'llm-summarizer', state: 'SLEEPING', fixture: true }];
+  const STAFF = [{ id: ADMITTED_AGENT_ID, state: 'SLEEPING' }, { id: 'agent-builder', state: 'SLEEPING' }, { id: 'skill-builder', state: 'SLEEPING' }, { id: 'finley', state: 'SLEEPING' }];
+  const passed = { models: true, 'manager-model': true, 'agent-builder': true };
+
+  it('"Build your first agent" stays open until an agent other than house staff exists, whatever the read says', () => {
+    // The d17 rehearsal: the read said hand-off was done because the two test fixtures counted as built agents.
+    const rows = getStartedRows({ ...passed, 'hand-off': true }, [...STAFF, ...FIXTURES], 'has_default');
+    const last = rows.find((r) => r.id === 'hand-off')!;
+    assert.equal(last.done, false);
+    assert.equal(last.action.label, 'Start', 'not "Build another" while none was built');
+    assert.notEqual(getStartedProgress(rows).text, ALL_SET);
+    assert.equal(builtAgentExists([...STAFF, ...FIXTURES, { id: 'old', state: 'RETIRED' }]), false);
+    assert.equal(builtAgentExists([...STAFF, { id: 'ada', state: 'SLEEPING' }]), true);
+    const built = getStartedRows({ ...passed, 'hand-off': true }, [...STAFF, { id: 'ada', state: 'SLEEPING' }]);
+    assert.equal(built.find((r) => r.id === 'hand-off')!.done, true);
+    assert.equal(getStartedProgress(built).text, ALL_SET);
+  });
+
+  it('a step is ticked only from factory state: a model test passed, the staff deployed', () => {
+    assert.equal(getStartedRows({}, STAFF).find((r) => r.id === 'models')!.done, false);
+    // Admitted but not deployed is not on.
+    const pending = setupDone(passed, [{ id: ADMITTED_AGENT_ID, state: 'PENDING_DEPLOY' }, { id: 'agent-builder', state: 'PENDING_DEPLOY' }])!;
+    assert.equal(pending['manager-model'], false);
+    assert.equal(pending['agent-builder'], false);
+    const on = setupDone(passed, STAFF)!;
+    assert.equal(on['manager-model'], true);
+    assert.equal(on['agent-builder'], true);
+    assert.equal(setupDone(undefined, STAFF), undefined, 'an unknown read claims nothing');
+    assert.equal(requiredSetupComplete(setupDone({ ...passed, 'hand-off': true }, [...STAFF, ...FIXTURES])), false);
+  });
+
+  it('no step shows Locked and Done at once', () => {
+    // A failed model test locks the later steps, but a step the factory reports done is shown done, not locked.
+    const model = modelStepState({ defaultModel: 'm', probe: null });
+    for (const step of guideSteps(model, { done: { 'hand-off': true } })) assert.ok(!(step.locked && step.done), step.id);
+    const html = renderToStaticMarkup(<GuideSteps state={model} done={{ 'hand-off': true }} />);
+    const handOff = html.match(/<li[^>]*data-step="hand-off"[\s\S]*?<\/li>/)?.[0] ?? '';
+    assert.match(handOff, /Done/);
+    assert.doesNotMatch(handOff, /Locked/);
+  });
+
+  it('each checklist button does its step in place, and the row reads On or Done after', () => {
+    const fresh = getStartedRows({}, []);
+    assert.deepEqual(fresh.find((r) => r.id === 'models')!.action, { label: 'Connect a model', target: { kind: 'do', step: 'connect-model' } });
+    assert.deepEqual(getStartedRows({}, [], 'has_default').find((r) => r.id === 'models')!.action, { label: 'Run a test call', target: { kind: 'do', step: 'test-model' } });
+    assert.deepEqual(fresh.find((r) => r.id === 'agent-builder')!.action.target, { kind: 'do', step: 'admit-builder' });
+    assert.deepEqual(fresh.find((r) => r.id === 'finley')!.action.target, { kind: 'do', step: 'admit-finley' });
+    // Each one calls the action, not a scroll.
+    const calls: string[] = [];
+    const c = { openOnboard: () => calls.push('onboard'), test: async () => void calls.push('test'), runAdmit: async () => void calls.push('admit-manager'), runAdmitBuilder: async () => void calls.push('admit-builder'), runAdmitFinley: async () => void calls.push('admit-finley') };
+    for (const step of ['connect-model', 'test-model', 'admit-manager', 'admit-builder', 'admit-finley'] as const) doStep(step, c);
+    assert.deepEqual(calls, ['onboard', 'test', 'admit-manager', 'admit-builder', 'admit-finley']);
+    const view = readFileSync(join(SRC, 'views/GetStartedView.tsx'), 'utf8');
+    assert.doesNotMatch(view, /scrollIntoView/);
+    // While it runs the button says so; afterwards the row reads On.
+    const busy = rowsWorking({ busy: false, admit: { phase: 'deploying', elapsedMs: 0 }, builderAdmit: { phase: 'idle' }, finleyAdmit: { phase: 'idle' } });
+    assert.equal(busy['manager-model'], 'Turning on...');
+    const during = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({ models: true }, [])} onAct={noop} working={busy} />);
+    assert.match(during.match(/data-row-action="manager-model"[^>]*>[^<]*/)?.[0] ?? '', /disabled="".*Turning on\.\.\./);
+    const after = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({ models: true, 'manager-model': true }, STAFF)} onAct={noop} />);
+    assert.match(after, /data-row-status="manager-model">On</);
+    assert.match(after, /data-row-status="models">Done</);
+  });
+
+  it('a step that cannot start yet says why and its button is off', () => {
+    const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({}, [])} onAct={noop} />);
+    assert.match(html, /data-row-wait="manager-model">Needs a passing model test first\./);
+    assert.match(html, /data-row-wait="agent-builder">Turn on the Factory Manager first\./);
+    assert.match(html, /data-row-wait="hand-off">Turn on the Agent Builder first\./);
+    assert.match(html.match(/<button[^>]*data-row-action="manager-model"[^>]*>/)?.[0] ?? '', /disabled/);
+    assert.doesNotMatch(html.match(/<button[^>]*data-row-action="models"[^>]*>/)?.[0] ?? '', /disabled/);
+  });
+
+  it('the pop-up counts and names exactly the open required steps', () => {
+    for (const [done, staff] of [[{}, []], [{ models: true }, []], [{ models: true, 'manager-model': true }, STAFF.slice(0, 1)], [passed, STAFF]] as const) {
+      const rows = getStartedRows(done, staff);
+      const open = rows.filter((r) => !r.done && !r.optional).map((r) => r.title.charAt(0).toLowerCase() + r.title.slice(1));
+      const plan = greetingPlan({ whoami: adminWhoami, setupComplete: false, done, staff });
+      const lead = open.length === 1 ? 'One step is' : `${open.length} steps are`;
+      const names = open.length === 1 ? open[0] : `${open.slice(0, -1).join(', ')} and ${open[open.length - 1]}`;
+      assert.equal(plan.offer, `${lead} left before your factory is ready: ${names}.`);
+    }
+    // "set up" is never said while a required step is open, even if the shell thinks setup is complete.
+    assert.equal(greetingPlan({ whoami: adminWhoami, setupComplete: true, done: passed, staff: STAFF }).kind, 'admin-setup');
+  });
+
+  it('the docked tour does not say "Your factory is set up" while a required step is open', () => {
+    const open = renderToStaticMarkup(<SetupTour reducedMotion done={setupDone(passed, STAFF)} />);
+    assert.doesNotMatch(open, /Your factory is set up/);
+    assert.match(open, /Setup is not finished yet/);
+    assert.match(open, /Left: Hand off to the Agent Builder\./);
+    const finished = renderToStaticMarkup(<SetupTour reducedMotion done={setupDone({ ...passed, 'hand-off': true }, [...STAFF, { id: 'ada', state: 'SLEEPING' }])} />);
+    assert.match(finished, /Your factory is set up/);
+  });
+
+  it('the pop-up does not cover the list: the page leaves room beside it on wide screens', () => {
+    const app = readFileSync(join(SRC, 'App.tsx'), 'utf8');
+    assert.match(app, /welcomeVisible\(showWelcome, currentScreen\) \|\| showSetupTour \? 'pb-72 lg:pr-80' : ''/);
+    // The pop-up is 17.5rem wide plus its margin; the room left is 20rem.
+    const css = readFileSync(join(SRC, 'index.css'), 'utf8');
+    assert.match(css, /\.manager-greeting \{[\s\S]*?width: min\(17\.5rem/);
   });
 });

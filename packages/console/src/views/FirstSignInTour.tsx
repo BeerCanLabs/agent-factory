@@ -4,7 +4,7 @@ import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { askAgent, type AskOutcome } from './tour-ask.js';
-import { staffHealthNote, type StaffAttention, type StaffHealthNote } from './setup-guide-model.js';
+import { requiredSetupComplete, staffHealthNote, type StaffAttention, type StaffHealthNote } from './setup-guide-model.js';
 import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, startReadinessPoll, submitAsk, type ChecklistMark } from './tour-progress.js';
 import { charsForStep, FLOW_GREETING_GRAPHIC, REOPEN_HINT, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
@@ -326,11 +326,14 @@ export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onVisit?: (s: S
   // #1332: with house staff in ERROR or quarantined, or their health unknown, the tour does not announce a finished factory.
   const note = staffHealthNote(attention ?? [], staffHealthUnknown);
   const warn = note?.text;
+  // GAP-440: "set up" only once every required step is done; until then the tour names what is left.
+  const finished = requiredSetupComplete(done);
+  const left = finished ? '' : `${tourProgress(SETUP_NEXT_STEPS, done).text} Get started has a button for each. `;
   return (
     <TourPanel
       testId="setup-tour"
-      heading={note ? (note.kind === 'unknown' ? 'Your factory may need attention' : 'Your factory needs attention') : 'Your factory is set up'}
-      intro={warn ? `${warn} Then a short tour of the console, and what to do next.` : 'A short tour of the console, then what to do next.'}
+      heading={note ? (note.kind === 'unknown' ? 'Your factory may need attention' : 'Your factory needs attention') : finished ? 'Your factory is set up' : 'Setup is not finished yet'}
+      intro={warn ? `${warn} Then a short tour of the console, and what to do next.` : `${left}A short tour of the console, then what to do next.`}
       stops={SETUP_TOUR}
       steps={SETUP_NEXT_STEPS}
       stepsDone={done}

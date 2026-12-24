@@ -15,6 +15,9 @@ export function holdsOn(w: Whoami | null | undefined, privilege: string, agentId
 /** Runs the fleet: may wake every agent (an operator or an admin). A viewer who owns one agent does not. */
 export const runsFleet = (w: Whoami | null | undefined): boolean => holds(w, 'agents.wake');
 
+/** May add an agent (agents.create: an operator or an admin). Slice 1's Add an agent button reads this. */
+export const mayCreateAgents = (w: Whoami | null | undefined): boolean => holds(w, 'agents.create');
+
 /** May chat with this agent. */
 export const canChatWith = (w: Whoami | null | undefined, agentId: string): boolean => holdsOn(w, 'agents.converse', agentId);
 

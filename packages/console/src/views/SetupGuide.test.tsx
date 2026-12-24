@@ -93,12 +93,14 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
     assert.match(html, /Try again/);
   });
   it('AC2/AC3: after the deploy, offers both builders and a Chat action, with no developer issue copy', () => {
-    const html = draw({ admit: { phase: 'done' }, builders: builderOffers(['skill-builder']), builderLinks: { onOpenStudio: () => {}, onOpenAgent: () => {} } });
+    const html = draw({ admit: { phase: 'done' }, builders: builderOffers(['skill-builder']), builderLinks: { onOpenAgents: () => {}, onOpenAgent: () => {} } });
     assert.match(html, /data-builder="agent-builder" data-admitted="false"/);
     assert.match(html, /data-builder="skill-builder" data-admitted="true"/);
     assert.match(html, /Chat with Skill Builder/);
     assert.doesNotMatch(html, /#974|not built yet|What exists today|asleep until someone talks|Conversation tab/);
-    assert.match(html, /Add an agent from code/);
+    // GAP-437: the guide points to Add an agent on the Agents page, never the code screen.
+    assert.match(html, /Add an agent<\/button> on the Agents page/);
+    assert.doesNotMatch(html, /register from code/);
   });
   it('hands over to Chat with a suggested first question', () => {
     const html = draw({ admit: { phase: 'done' }, onOpenConversation: () => {} });

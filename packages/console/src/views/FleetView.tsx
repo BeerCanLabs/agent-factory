@@ -20,11 +20,13 @@ import {
   KeyRound,
   ArrowUpCircle,
   Sparkles,
+  Plus,
 } from 'lucide-react';
 import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { cannotReasons, mayOnAgent, ownsAgent, type AgentAction } from '../auth/privileges.js';
+import { cannotReasons, mayCreateAgents, mayOnAgent, ownsAgent, type AgentAction } from '../auth/privileges.js';
+import { AddAgentDialog } from '../components/AddAgentDialog.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
@@ -39,7 +41,8 @@ import {
   type BudgetFormData,
 } from '../components/models-model.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { plainState, agentDisplayName } from '../copy/plain-state.js';
+import { agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
+import { formatSpend, totalSpend } from '../components/spend-model.js';
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
 export const FLEET_STATE_FILTERS = ['ALL', 'RUNNING', 'SLEEPING', 'PAUSED', 'ISOLATED'] as const;
@@ -102,6 +105,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
     quarantine: permissions.canQuarantine,
   };
   const may = (action: AgentAction, agent: AgentRecord) => ROLE_ALLOWS[action] || mayOnAgent(whoami, action, agent.id);
+  // GAP-437 (d17 d1): Add an agent shows for whoever whoami says may create agents (GAP-438 helper).
+  const canAddAgent = mayCreateAgents(whoami);
+  const [adding, setAdding] = useState(false);
   const agents = visibleAgents(allAgents, showFixtures);
   const fixtureCount = allAgents.length - visibleAgents(allAgents, false).length;
   const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null);
@@ -148,12 +154,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
     filterCategory === 'USER' ? userAgents : filterCategory === 'BUILTIN' ? builtinAgents : agents;
   const runningCount = displayedAgents.filter((a) => a.state === 'RUNNING').length;
   const sleepingCount = displayedAgents.filter((a) => a.state === 'SLEEPING').length;
-  const totalMonthlyCost = displayedAgents.reduce(
-    (sum, a) => sum + (Number.isFinite(a.currentSpendMonthlyUsd) && (a.currentSpendMonthlyUsd ?? 0) > 0
-      ? (a.currentSpendMonthlyUsd ?? 0)
-      : (Number.isFinite(a.currentSpendUsd) ? (a.currentSpendUsd ?? 0) : 0)),
-    0
-  );
+  // GAP-440: the same total and rounding as Costs, so the two pages agree to the cent.
+  const totalMonthlyCost = totalSpend(displayedAgents).month;
   const totalMonthlyBudget = displayedAgents
     .filter((a) => !a.isBuiltin && a.category !== 'builtin' && !a.budgetExempt)
     .reduce((sum, a) => {
@@ -303,8 +305,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
   };
 
   const getStateBadge = (agent: AgentRecord) => {
-    // Out of budget outranks every stored state, ERROR included: the factory refuses its wakes until the budget is raised.
-    if (isOutOfBudget(agent)) {
+    // GAP-439: the label is agentState, the same one the agent page and the chat header read. Out of budget outranks every
+    // stored state, ERROR included: the factory refuses its wakes until the budget is raised.
+    const label = agentState(agent);
+    if (label === 'Out of budget') {
       return (
         <span
           data-budget-badge={agent.id}
@@ -312,7 +316,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800"
         >
           <DollarSign className="w-3 h-3 mr-1 text-red-600 dark:text-red-400" />
-          {plainState(agent.state, 'out_of_budget')}
+          {label}
         </span>
       );
     }
@@ -322,55 +326,55 @@ export const FleetView: React.FC<FleetViewProps> = ({
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-800">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-1.5" />
-            {plainState(state)}
+            {label}
           </span>
         );
       case 'SLEEPING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
             <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mr-1.5" />
-            {plainState(state)} (costs nothing)
+            {label} (costs nothing)
           </span>
         );
       case 'PENDING_DEPLOY':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
             <Clock className="w-3 h-3 mr-1 text-blue-600 dark:text-blue-400" />
-            {plainState(state)}: waiting to deploy
+            {label}
           </span>
         );
       case 'DEPLOYING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-ping mr-1.5" />
-            {plainState(state)}: deploying
+            {label}: deploying
           </span>
         );
       case 'PENDING_BUDGET':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
             <AlertCircle className="w-3 h-3 mr-1 text-amber-600 dark:text-amber-400" />
-            {plainState(state)}: needs a budget
+            {label}: needs a budget
           </span>
         );
       case 'PAUSED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-400 border border-amber-800">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5" />
-            {plainState(state)}
+            {label}
           </span>
         );
       case 'RETIRED_PENDING_PURGE':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-950 text-red-400 border border-red-800">
             <AlertCircle className="w-3 h-3 mr-1" />
-            {plainState(state)}
+            {label}
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700">
-            {plainState(state)}
+            {label}
           </span>
         );
     }
@@ -390,6 +394,18 @@ export const FleetView: React.FC<FleetViewProps> = ({
             then.
           </p>
         </ConfirmDialog>
+      )}
+      {adding && (
+        <AddAgentDialog
+          takenIds={allAgents.map((a) => a.id)}
+          onClose={() => setAdding(false)}
+          onAdded={(a) => {
+            setAdding(false);
+            // GAP-439: the state named here is agentState, the same label the list shows.
+            setActionMessage(`${a.name} added (${agentState(a)}). Open ${a.name} and go to the Rules tab to allow a connection, then deploy.`);
+            onRefresh();
+          }}
+        />
       )}
       {/* Action Notification */}
       <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
@@ -420,6 +436,18 @@ export const FleetView: React.FC<FleetViewProps> = ({
               : 'Complete unified view of all factory agents and system actors.'}
           </p>
         </div>
+
+        {canAddAgent && (
+          <button
+            type="button"
+            data-add-agent
+            onClick={() => setAdding(true)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 flex items-center space-x-1.5 shadow-sm"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add an agent</span>
+          </button>
+        )}
 
         <div className="flex items-center space-x-1.5 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
           <button
@@ -502,7 +530,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <span>Spent this month</span>
             <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">${totalMonthlyCost.toFixed(2)}</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{formatSpend(totalMonthlyCost)}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {totalMonthlyBudget > 0 ? `of $${totalMonthlyBudget.toFixed(2)} monthly budget` : 'No monthly budget set'}
           </div>
@@ -687,7 +715,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       )}
                     </div>
                   </td>
-                  <td className="py-3 px-4">{getStateBadge(agent)}</td>
+                  <td className="py-3 px-4" data-agent-state={agent.id}>{getStateBadge(agent)}</td>
                   <td className="py-3 px-4">
                     {(() => {
                       const cat = catalogModels.find((m) => m.name === agent.model);
@@ -865,7 +893,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 <tr>
                   <td colSpan={5} className="p-4">
                     {agents.length === 0 ? (
-                      <EmptyState title="No agents yet." body="Add one with the Agent Builder or Add an agent, and it shows up here." />
+                      <EmptyState title="No agents yet." body={canAddAgent ? 'Add one with Add an agent, and it shows up here.' : 'When someone adds an agent, it shows up here.'} />
                     ) : (
                       <EmptyState title="No agents match." body="Clear the search or pick another tab to see the rest." />
                     )}

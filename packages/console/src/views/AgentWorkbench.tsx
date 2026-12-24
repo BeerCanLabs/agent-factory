@@ -29,13 +29,17 @@ import {
   activeHandoff,
   displayChatText,
   formatChatTimestamp,
+  NO_REPLY_AFTER_MS,
+  nextPollDelay,
+  noReplyReason,
+  POLL_MIN_MS,
   resolveAgentName,
   speakerLabel,
   stampOperatorTurnId,
   visibleChatEntries,
 } from '../components/chat-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
-import { cannotReason } from '../auth/privileges.js';
+import { cannotReason, holdsOn, mayOnAgent } from '../auth/privileges.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -48,6 +52,7 @@ import { OwnersEditor, ACTOR_RE } from '../components/OwnersEditor.js';
 export { ACTOR_RE };
 import { AgentSkillsTab } from './skills/AgentSkillsTab.js';
 import {
+  chatHeaderLine,
   initialInfoEntry,
   isDmReplyItem,
   mergeConversationReplies,
@@ -56,7 +61,7 @@ import {
   type ConversationEntry,
   type LocalConversationEntry,
 } from '../components/unread-dm-model.js';
-import { agentDisplayName, houseStaffJob, plainAgentState, plainState } from '../copy/plain-state.js';
+import { agentDisplayName, agentState, houseStaffJob } from '../copy/plain-state.js';
 import { screenTitle } from '../copy/screen-names.js';
 
 /** Slice 4 (TSK-528, decision 5): Chat (id `terminal`, the default), Status, Models, Skills, Rules (id `policy`), Owners, Retire. */
@@ -83,9 +88,9 @@ const TAB_ICONS: Record<WorkbenchTab, React.ReactNode> = {
 };
 
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
-const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, state: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
+const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, shownState: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
   no_agent_running: {
-    sentence: (name, state) => `No agent is running: ${name} is not running right now (${plainState(state)}), so it cannot answer.`,
+    sentence: (name, shownState) => `No agent is running: ${name} is not running right now (${shownState}), so it cannot answer.`,
     action: (state) =>
       state === 'PENDING_BUDGET'
         ? { text: `See the budget notice on this agent: raise its budget on ${screenTitle('fleet')} or ${screenTitle('finops')}` }
@@ -96,7 +101,7 @@ const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, 
     action: () => ({ text: 'Open Models to choose a model', tab: 'models' }),
   },
   agent_unreachable: {
-    sentence: (name) => `No reply from ${name} within a minute, so it may be unreachable.`,
+    sentence: (name) => `No reply from ${name} after a minute. It may not be able to reach its AI model.`,
     action: () => ({ text: 'Open Status to check it, then send again', tab: 'status' }),
   },
 };
@@ -123,7 +128,7 @@ export function statusRows(agent: AgentRecord): Array<{ label: string; value: st
   const when = (iso?: string) => (iso ? formatChatTimestamp(iso) || iso : '');
   const rows: Array<{ label: string; value: string }> = [];
   const since = when(agent.lastStateChange);
-  rows.push({ label: 'State', value: since ? `${plainAgentState(agent)} since ${since}` : plainAgentState(agent) });
+  rows.push({ label: 'State', value: since ? `${agentState(agent)} since ${since}` : agentState(agent) });
   if (agent.model) rows.push({ label: 'Model', value: agent.model });
   if (typeof agent.warmDownSeconds === 'number') rows.push({ label: 'Goes to sleep', value: `after ${agent.warmDownSeconds} seconds with no work` });
   if (agent.pausedBy) rows.push({ label: 'Stopped by', value: `${agent.pausedBy === 'watchdog' ? 'The factory (it kept failing)' : 'A person'}${agent.pausedAt ? `, ${when(agent.pausedAt)}` : ''}` });
@@ -193,7 +198,21 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const [awaitingByAgent, setAwaitingByAgent] = useState<Record<string, boolean>>({});
   const [handbackBusy, setHandbackBusy] = useState(false);
   const latestSeqByAgent = useRef(new Map<string, number>());
+  // GAP-439: the "Waking…" lines on screen, per agent; they go as soon as the agent replies or the chat stops waiting.
+  const wakingIds = useRef(new Map<string, Set<string>>());
+  const clearWaking = (agentId: string) => {
+    const ids = wakingIds.current.get(agentId);
+    if (!ids?.size) return;
+    wakingIds.current.delete(agentId);
+    setEntriesByAgent((prev) => ({ ...prev, [agentId]: (prev[agentId] ?? []).filter((e) => !ids.has(e.id)) }));
+  };
+  // GAP-439: the poll loop's "look again soon" hook, so a send does not wait out an idle back-off.
+  const pollSoon = useRef<() => void>(() => {});
+  const causeRef = useRef(causeByAgent);
+  causeRef.current = causeByAgent;
   const onDmsReadRef = useRef(onDmsRead);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
   const unreadCountRef = useRef(normalizedUnread);
   onDmsReadRef.current = onDmsRead;
   unreadCountRef.current = normalizedUnread;
@@ -238,12 +257,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     try {
       const out = await factoryApi.converse(agentId, text);
       if (out.woke) {
-        appendLocalEntry(agentId, agent.name, agent.state, {
+        const wakingId = appendLocalEntry(agentId, agent.name, agent.state, {
           kind: 'system',
           at: new Date().toISOString(),
           text: `Waking ${agent.name}…`,
           orderSeq: baselineSeq,
         });
+        wakingIds.current.set(agentId, new Set([...(wakingIds.current.get(agentId) ?? []), wakingId]));
       }
       onRefresh();
       if (out.cause) setCause(agentId, out.cause);
@@ -253,9 +273,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           ...prev,
           [agentId]: stampOperatorTurnId(prev[agentId] ?? [], turnId, operatorEntryId),
         }));
-        pendingTurns.current.set(turnId, { agentId, since: Date.now(), kind: 'turn' });
+        pendingTurns.current.set(turnId, { agentId, since: Date.now(), kind: 'turn', ...(out.runId ? { runId: out.runId } : {}) });
         setAwaitingByAgent((prev) => ({ ...prev, [agentId]: true }));
       }
+      pollSoon.current();
     } catch (err: any) {
       if (err?.body?.cause) setCause(agentId, err.body.cause);
       setConvoPrompt((current) => (current === '' ? text : current));
@@ -271,10 +292,15 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   };
 
   // AM2: turns awaiting the agent's answer, per agent, and how far this console has read each agent's replies.
-  type Pending = { agentId: string; since: number; kind: 'turn' | 'list' | 'turns' };
+  type Pending = { agentId: string; since: number; kind: 'turn' | 'list' | 'turns'; runId?: string };
   const pendingTurns = useRef(new Map<string, Pending>());
   const replyCursor = useRef(new Map<string, number>());
-  const awaitReply = (turnId: string, kind: Pending['kind'] = 'turn') => pendingTurns.current.set(turnId, { agentId: agent.id, since: Date.now(), kind });
+  const awaitReply = (turnId: string, kind: Pending['kind'] = 'turn') => {
+    pendingTurns.current.set(turnId, { agentId: agent.id, since: Date.now(), kind });
+    pollSoon.current();
+  };
+  // GAP-439: when the last replies poll started, shared by every run of the poll effect, so no re-render can poll faster.
+  const lastPollAt = useRef(0);
   // AM5: the person's conversations with this agent, as the agent listed them.
   const [conversations, setConversations] = useState<Array<{ id: string; name: string; is_active?: boolean; turn_count?: number }> | null>(null);
   useEffect(() => setConversations(null), [agent.id]);
@@ -353,23 +379,52 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   };
 
   // Fetch replies & console DMs immediately upon opening the conversation tab, and keep polling while visible.
+  // GAP-439: one timer that backs off (1 s up to 8 s while a reply is awaited, up to 30 s when idle) instead of a fixed
+  // loop, never more often than once a second however often this effect re-runs, and reading on from the last reply seen.
   useEffect(() => {
     const agentId = agent.id;
     const name = agent.name;
     const agentState = agent.state;
     let busy = false;
     let stopped = false;
+    let delay = POLL_MIN_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const syncReplies = async () => {
-      if (busy || stopped) return;
+    const giveUp = async (agentIdToCheck: string, turnId: string, t: Pending) => {
+      pendingTurns.current.delete(turnId);
+      clearWaking(agentIdToCheck);
+      if (t.kind !== 'turn') return;
+      let run: { state?: string; error?: string } | null = null;
+      if (t.runId) {
+        try {
+          run = await factoryApi.getRun(t.runId);
+        } catch {
+          run = null;
+        }
+      }
+      if (stopped) return;
+      // A cause from the factory already says why, with its next step; do not say it twice.
+      if (causeRef.current[agentIdToCheck]) return;
+      appendLocalEntry(agentIdToCheck, name, agentState, {
+        kind: 'error',
+        at: new Date().toISOString(),
+        text: noReplyReason(name, run),
+      });
+    };
+
+    const syncReplies = async (): Promise<boolean> => {
+      if (busy || stopped) return false;
       const waiting = [...pendingTurns.current].filter(([, t]) => t.agentId === agentId);
-      if (activeTab !== 'terminal' && !waiting.length) return;
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !waiting.length) return;
+      if (activeTab !== 'terminal' && !waiting.length) return false;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden' && !waiting.length) return false;
+      if (Date.now() - lastPollAt.current < POLL_MIN_MS) return false;
 
       busy = true;
+      lastPollAt.current = Date.now();
+      let gotNew = false;
       try {
         const { replies, cause, handoff } = await factoryApi.replies(agentId, replyCursor.current.get(agentId) ?? 0);
-        if (stopped) return; // the agent on screen changed while this was in flight
+        if (stopped) return false; // the agent on screen changed while this was in flight
         if (handoff !== undefined) {
           setHandoffByAgent((prev) => ({ ...prev, [agentId]: handoff ?? null }));
         }
@@ -387,9 +442,12 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           }
           transcriptItems.push(r);
         }
+        gotNew = replies.length > 0;
         if (maxSeq > (latestSeqByAgent.current.get(agentId) ?? 0)) {
           latestSeqByAgent.current.set(agentId, maxSeq);
         }
+        const answered = transcriptItems.some((r) => !isDmReplyItem(r));
+        if (answered) clearWaking(agentId);
         if (transcriptItems.length > 0) {
           setEntriesByAgent((prev) => ({
             ...prev,
@@ -400,37 +458,55 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             ),
           }));
         }
+        // The agent's state changed with its answer: read it again so Agents, this page and the chat header move together.
+        if (answered) onRefreshRef.current();
         if (unreadCountRef.current > 0 || replies.some((r) => isDmReplyItem(r))) {
           onDmsReadRef.current?.();
         }
-        const stillWaiting = [...pendingTurns.current.values()].some((t) => t.agentId === agentId);
-        setAwaitingByAgent((prev) => (prev[agentId] === stillWaiting ? prev : { ...prev, [agentId]: stillWaiting }));
+        // The factory named why no reply can come: stop waiting for this agent's chat turns.
+        if (cause) {
+          for (const [turnId, t] of waiting) if (t.kind === 'turn' && pendingTurns.current.has(turnId)) {
+            pendingTurns.current.delete(turnId);
+            clearWaking(agentId);
+          }
+        }
       } catch {
         // keep waiting; a transient error is not the agent's answer
       } finally {
         busy = false;
       }
       for (const [turnId, t] of waiting) {
-        if (pendingTurns.current.has(turnId) && Date.now() - t.since > 180_000) {
-          pendingTurns.current.delete(turnId);
-          appendLocalEntry(agentId, name, agentState, {
-            kind: 'system',
-            at: new Date().toISOString(),
-            text: `No reply from ${name} yet (it may answer on another channel, or not support console replies).`,
-          });
+        if (pendingTurns.current.has(turnId) && Date.now() - t.since >= NO_REPLY_AFTER_MS) {
+          await giveUp(agentId, turnId, t);
+          if (!stopped) onRefreshRef.current();
         }
       }
       const stillWaiting = [...pendingTurns.current.values()].some((t) => t.agentId === agentId);
       setAwaitingByAgent((prev) => (prev[agentId] === stillWaiting ? prev : { ...prev, [agentId]: stillWaiting }));
+      return gotNew;
+    };
+
+    const schedule = (ms: number) => {
+      if (stopped) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const gotNew = await syncReplies();
+        const awaiting = [...pendingTurns.current.values()].some((t) => t.agentId === agentId);
+        delay = nextPollDelay(delay, { gotNew, awaiting });
+        schedule(delay);
+      }, ms);
+    };
+    pollSoon.current = () => {
+      delay = POLL_MIN_MS;
+      schedule(POLL_MIN_MS);
     };
 
     if (activeTab === 'terminal') void syncReplies();
-    const timer = setInterval(() => {
-      void syncReplies();
-    }, 2_000);
+    schedule(delay);
     return () => {
       stopped = true;
-      clearInterval(timer);
+      if (timer) clearTimeout(timer);
+      pollSoon.current = () => {};
     };
   }, [agent.id, agent.name, agent.state, activeTab]);
 
@@ -647,7 +723,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
           <div className="text-right">
             <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">State</div>
-            <div className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{plainAgentState(agent)}</div>
+            <div data-agent-state={agent.id} className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{agentState(agent)}</div>
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
           <div className="text-right">
@@ -760,7 +836,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 data-reply-cause={causeByAgent[agent.id]}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
               >
-                <span>{notice.sentence(agent.name, agent.state)}</span>
+                <span>{notice.sentence(agent.name, agentState(agent))}</span>
                 {action.tab ? (
                   <button type="button" onClick={() => setActiveTab(action.tab!)} className="font-semibold underline hover:no-underline">
                     {action.text}
@@ -821,6 +897,14 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                         <ChatMarkdown text={displayChatText(entry.text, entry.footnote)} />
                       </div>
                     </div>
+                  </div>
+                );
+              }
+              if (entry.kind === 'info') {
+                // GAP-439: the header reads the live agent record (agentState), not the state when the chat opened.
+                return (
+                  <div key={entry.id} data-entry-kind="info" data-agent-state={agent.id} className="text-xs text-slate-500 dark:text-slate-400 text-center">
+                    {chatHeaderLine(agent)}
                   </div>
                 );
               }
@@ -917,16 +1001,23 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       {activeTab === 'skills' && <AgentSkillsTab key={agent.id} agent={agent} onRefresh={onRefresh} />}
 
       {/* Tab 5: Policy */}
+      {/* GAP-437 (d17 d2): connections, budget per day, owner and Deploy in one place. */}
       {activeTab === 'policy' && (
-        <PolicyEditor
-          agent={agent}
-          canEdit={permissions.canSetPolicy}
-          onOpenModels={() => setActiveTab('models')}
-        />
+        <div className="space-y-6">
+          <PolicyEditor
+            agent={agent}
+            // GAP-438: the Rules tab's edit and Deploy read the same whoami helper as every other control.
+            canEdit={permissions.canSetPolicy || holdsOn(whoami, 'policy.set', agent.id)}
+            canDeploy={permissions.canDeploy || mayOnAgent(whoami, 'deploy', agent.id)}
+            onRefresh={onRefresh}
+            onOpenModels={() => setActiveTab('models')}
+          />
+          <OwnersEditor agent={agent} canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)} />
+        </div>
       )}
 
       {/* Tab 6: Owners */}
-      {activeTab === 'owners' && <OwnersEditor agent={agent} canEdit={permissions.canSetOwners} />}
+      {activeTab === 'owners' && <OwnersEditor agent={agent} canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)} />}
 
       {/* Retire (decision 5): worded by what happens. The factory deletes nothing on its own: a retired agent stays until someone deletes it. */}
       {activeTab === 'retire' && (
