@@ -35,7 +35,8 @@ export const SCREEN_NAMES: Record<ScreenId, ScreenName> = {
   guide: name('Get started', 'Setup guide'),
   fleet: name('Agents', 'Agents'),
   workbench: name('Agents', 'Talk to an agent'),
-  studio: name('Agents', 'Add an agent from code'),
+  // GAP-437: new agents are added with Add an agent on the Agents page; this screen only re-registers a repository agent.
+  studio: name('Agents', 'Advanced: register from code'),
   models: name('Tools and connections', 'AI models'),
   subscriptions: name('Tools and connections', 'AI subscriptions'),
   systems: name('Tools and connections', 'Connected services'),
