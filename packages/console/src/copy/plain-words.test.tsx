@@ -22,7 +22,7 @@ import { MENU_SCREENS, SCREEN_NAMES, SCREEN_SECTIONS } from './screen-names.js';
 import { SCREEN_ALIASES } from './screen-routes.js';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..');
-const PLAIN = ['Working', 'Asleep', 'Paused', 'Out of budget', 'Needs attention', 'Setting up', 'Retiring'];
+const PLAIN = ['Working', 'Asleep', 'Paused', 'Out of budget', 'Needs attention', 'Not deployed', 'Setting up', 'Retiring'];
 
 const headings = (html: string): string[] =>
   [...html.matchAll(/<h([12])\b[^>]*>([\s\S]*?)<\/h\1>/g)].map((m) => visibleText(m[2]).replace(/\s+/g, ' ').trim());
