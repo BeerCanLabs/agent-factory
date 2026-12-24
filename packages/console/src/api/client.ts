@@ -582,6 +582,16 @@ export const factoryApi = {
   },
 
   /**
+   * GAP-446: every approval this person may list, decided ones included. Same read and same filter as the pending list,
+   * so who may see a decision is who may see the pending item. Unlike `listApprovals`, a failed read throws.
+   */
+  async listAllApprovals(): Promise<ApprovalItem[]> {
+    const res = await request<ApprovalItem[] | { approvals: ApprovalItem[] }>('/approvals');
+    if (Array.isArray(res)) return res;
+    return res.approvals || [];
+  },
+
+  /**
    * E9 / GAP-259: `delivered` says how the agent heard (its live run's mailbox, or a new run).
    * `capUsd` is sent only when approving. A decision hold opened with `requiresCap` is refused
    * by the server (400 `cap_required`) unless this amount is present.
