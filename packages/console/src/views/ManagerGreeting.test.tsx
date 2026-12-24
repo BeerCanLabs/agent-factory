@@ -36,7 +36,7 @@ describe('first login of a fresh factory', () => {
     assert.match(html, /data-testid="greeting-offer"/);
     // Slice 4 (d11): an admin on an unfinished factory is told what is left, from the Get started rows.
     // GAP-440: the count and every open required step, by name.
-    assert.match(html, /4 steps are left before your factory is ready: connect an AI model, turn on the Factory Manager, turn on the Agent Builder and build your first agent with the Agent Builder\./);
+    assert.match(html, /4 steps are left before your factory is ready: connect an AI model, turn on the Factory Manager, turn on the Agent Builder and add your first agent\./);
     assert.doesNotMatch(html, /so I can help with the rest of setup/);
     assert.match(html, /Finish setup/);
     assert.match(html, /You can open this again from the Tour button at the top\./);

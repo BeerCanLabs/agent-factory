@@ -25,6 +25,7 @@ const PLAIN_ROWS: Record<string, { label: string; fix?: string }> = {
   default_model: { label: 'Default model set', fix: 'Add a model on AI models and make it the default.' },
   model_route: { label: 'The default model answers a test call', fix: 'Run the test call for the default model in the setup guide.' },
   factory_manager: { label: 'Factory Manager turned on', fix: 'Turn it on with the one-click step in the setup guide.' },
+  first_admin: { label: 'The factory has an admin' },
   identity_linked: { label: 'Chat accounts linked', fix: 'Optional for opening setup. Set up a chat channel first, then each person links their chat account on their profile page, or an admin links it for them.' },
   ledger_store: { label: 'Activity log can be read', fix: 'An operator checks the activity log storage and its access.' },
 };
@@ -32,6 +33,14 @@ const PLAIN_NOT_DELIVERED: Record<string, string> = {
   egress_hosts: 'Allowed outside websites',
   front_door: 'Secure web address and allowed networks',
 };
+/**
+ * GAP-444: the plain label of a check, by id, for every screen that lists checks (this page and Get started's Factory
+ * checks). A check the console does not know keeps the factory's label.
+ */
+export function plainCheckLabel(id: string, factoryLabel: string): string {
+  return PLAIN_ROWS[id]?.label ?? PLAIN_NOT_DELIVERED[id] ?? factoryLabel;
+}
+
 /** The factory's cause text, with its operator words (probe, admitted, channel id) in plain words. */
 export function plainCause(detail: string): string {
   return detail
@@ -47,7 +56,7 @@ export function readinessPage(read: ReadinessRead): ReadinessPage {
     .filter((r) => r.status !== 'green')
     .map((r): ReadinessLine => ({
       id: r.id,
-      label: PLAIN_ROWS[r.id]?.label ?? r.label,
+      label: plainCheckLabel(r.id, r.label),
       status: r.status as 'red' | 'amber',
       cause: plainCause(r.detail),
       fix: PLAIN_ROWS[r.id]?.fix ?? r.fix,
@@ -55,7 +64,7 @@ export function readinessPage(read: ReadinessRead): ReadinessPage {
   return {
     collapsed: unmet.length === 0,
     unmet,
-    notDelivered: read.notDelivered.map((n) => ({ id: n.id, label: PLAIN_NOT_DELIVERED[n.id] ?? n.label, text: 'Not delivered yet' })),
+    notDelivered: read.notDelivered.map((n) => ({ id: n.id, label: plainCheckLabel(n.id, n.label), text: 'Not delivered yet' })),
   };
 }
 

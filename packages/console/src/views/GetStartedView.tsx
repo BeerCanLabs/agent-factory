@@ -4,7 +4,7 @@ import { factoryApi, type ReadinessRead } from '../api/client.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { SetupGuide, useSetupGuide, type AdmitView, type SetupGuideController } from './SetupGuide.js';
 import type { StaffPresence } from './setup-guide-model.js';
-import { factoryChecks, getStartedProgress, getStartedRows, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
+import { defaultCandidate, factoryChecks, getStartedProgress, getStartedRows, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
 
 const btn = 'px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800';
 const primary = 'px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold';
@@ -43,6 +43,7 @@ export const GetStartedPanel: React.FC<{
                 <span>
                   {r.title}
                   {!r.done && r.waitFor && <span className="block text-xs text-slate-500" data-row-wait={r.id}>{r.waitFor}</span>}
+                  {r.note && <span className="block text-xs text-slate-600 dark:text-slate-300" role="status" data-row-note={r.id}>{r.note}</span>}
                 </span>
               </span>
               <span className="flex items-center gap-2">
@@ -92,11 +93,14 @@ export function rowsWorking(c: Pick<SetupGuideController, 'busy' | 'admit' | 'bu
   };
 }
 
-/** GAP-440: run a row's step in place. The add-a-model window opens in step 1, which is scrolled into view with it. */
-export function doStep(step: GetStartedDo, c: Pick<SetupGuideController, 'openOnboard' | 'test' | 'runAdmit' | 'runAdmitBuilder' | 'runAdmitFinley'>): void {
+/** GAP-440: run a row's step in place. GAP-444: the add-a-model window opens only for `connect-model` (no model yet). */
+export function doStep(step: GetStartedDo, c: Pick<SetupGuideController, 'openOnboard' | 'setDefaultAndTest' | 'test' | 'runAdmit' | 'runAdmitBuilder' | 'runAdmitFinley'>): void {
   switch (step) {
     case 'connect-model':
       c.openOnboard();
+      return;
+    case 'default-and-test':
+      void c.setDefaultAndTest();
       return;
     case 'test-model':
       void c.test();
@@ -136,7 +140,7 @@ export const GetStartedView: React.FC<{
     if (t.kind === 'screen') return onGo(t);
     doStep(t.step, c);
   };
-  const rows = getStartedRows(stepsDone, agents, c.defaultModel ? 'has_default' : 'no_default');
+  const rows = getStartedRows(stepsDone, agents, modelKind(c.defaultModel, c.models), { candidate: defaultCandidate(c.models), state: c.modelState });
   return (
     <GetStartedPanel rows={rows} readiness={readiness} onAct={act} onReopenTour={onReopenTour} working={rowsWorking(c)}>
       <SetupGuide {...guide} embedded controller={c} />

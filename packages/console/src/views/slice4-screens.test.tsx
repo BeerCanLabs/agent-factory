@@ -226,7 +226,7 @@ describe('decision 3 / d10: one Get started page', () => {
       'Turn on Chuck Finley, Cloud FinOps',
       'Connect Slack, Discord or Buzz',
       "Link people's chat accounts",
-      'Build your first agent with the Agent Builder',
+      'Add your first agent',
     ]);
     assert.deepEqual(fresh.find((r) => r.id === 'channels')!.action.target, { kind: 'screen', screen: 'channels' });
     assert.deepEqual(fresh.find((r) => r.id === 'link-ids')!.action.target, { kind: 'screen', screen: 'people', tab: 'chat-accounts' });
@@ -236,7 +236,8 @@ describe('decision 3 / d10: one Get started page', () => {
   it('shows no API path, issue number or office name, even when the factory check text has them', () => {
     const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} readiness={readiness} onAct={noop} />);
     assert.doesNotMatch(html, /\/api\/|POST |GET |#\d+|Keymaster|Registrar|Executive Office/);
-    assert.match(html, /A sign-in method is set up/);
+    // GAP-444: titles are the readiness screen's plain words.
+    assert.match(html, /Sign-in provider configured and tested/);
     assert.match(html, /data-check-action="sign_in_provider"/);
     assert.match(html, /Backups: the factory does not check this yet\./);
     // Readiness rows that are already steps are not listed twice.
@@ -325,11 +326,11 @@ describe('d11: the greeting fits the person', () => {
   });
 
   it('an admin on an unfinished factory gets the unfinished Get started rows', () => {
-    const plan = greetingPlan({ whoami: adminWhoami, setupComplete: false, done: { models: true, 'manager-model': true, 'hand-off': true }, staff: [ON[0], ON[2]] });
+    const plan = greetingPlan({ whoami: adminWhoami, setupComplete: false, done: { models: true, 'manager-model': true }, staff: [ON[0]] });
     assert.equal(plan.kind, 'admin-setup');
-    assert.equal(plan.offer, 'One step is left before your factory is ready: turn on the Agent Builder.');
+    assert.equal(plan.offer, '2 steps are left before your factory is ready: turn on the Agent Builder and add your first agent.');
     assert.equal(plan.primary, 'Finish setup');
-    assert.deepEqual(plan.walk.map((s) => s.id), ['agent-builder', 'finley', 'channels', 'link-ids']);
+    assert.deepEqual(plan.walk.map((s) => s.id), ['agent-builder', 'finley', 'channels', 'link-ids', 'hand-off']);
     assert.equal(plan.walk.find((s) => s.id === 'link-ids')!.screen, 'identities');
   });
 
@@ -423,9 +424,9 @@ describe('d8: Get started ticks only real progress', () => {
     assert.deepEqual(fresh.find((r) => r.id === 'finley')!.action.target, { kind: 'do', step: 'admit-finley' });
     // Each one calls the action, not a scroll.
     const calls: string[] = [];
-    const c = { openOnboard: () => calls.push('onboard'), test: async () => void calls.push('test'), runAdmit: async () => void calls.push('admit-manager'), runAdmitBuilder: async () => void calls.push('admit-builder'), runAdmitFinley: async () => void calls.push('admit-finley') };
-    for (const step of ['connect-model', 'test-model', 'admit-manager', 'admit-builder', 'admit-finley'] as const) doStep(step, c);
-    assert.deepEqual(calls, ['onboard', 'test', 'admit-manager', 'admit-builder', 'admit-finley']);
+    const c = { openOnboard: () => calls.push('onboard'), setDefaultAndTest: async () => void calls.push('default-and-test'), test: async () => void calls.push('test'), runAdmit: async () => void calls.push('admit-manager'), runAdmitBuilder: async () => void calls.push('admit-builder'), runAdmitFinley: async () => void calls.push('admit-finley') };
+    for (const step of ['connect-model', 'default-and-test', 'test-model', 'admit-manager', 'admit-builder', 'admit-finley'] as const) doStep(step, c);
+    assert.deepEqual(calls, ['onboard', 'default-and-test', 'test', 'admit-manager', 'admit-builder', 'admit-finley']);
     const view = readFileSync(join(SRC, 'views/GetStartedView.tsx'), 'utf8');
     assert.doesNotMatch(view, /scrollIntoView/);
     // While it runs the button says so; afterwards the row reads On.
@@ -442,7 +443,8 @@ describe('d8: Get started ticks only real progress', () => {
     const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({}, [])} onAct={noop} />);
     assert.match(html, /data-row-wait="manager-model">Needs a passing model test first\./);
     assert.match(html, /data-row-wait="agent-builder">Turn on the Factory Manager first\./);
-    assert.match(html, /data-row-wait="hand-off">Turn on the Agent Builder first\./);
+    // GAP-444: the first agent needs nothing turned on: Add an agent on the Agents page works without the Agent Builder.
+    assert.doesNotMatch(html, /data-row-wait="hand-off"/);
     assert.match(html.match(/<button[^>]*data-row-action="manager-model"[^>]*>/)?.[0] ?? '', /disabled/);
     assert.doesNotMatch(html.match(/<button[^>]*data-row-action="models"[^>]*>/)?.[0] ?? '', /disabled/);
   });
