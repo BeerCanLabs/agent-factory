@@ -67,7 +67,7 @@ describe('decision 1: the menu has 7 sections and 17 items', () => {
     assert.deepEqual(menuSections(html), [...SCREEN_SECTIONS]);
     assert.deepEqual(
       menuLabels(html),
-      ['Get started', 'Agents', 'Talk to an agent', 'Add an agent from code', 'AI models', 'AI subscriptions', 'Connected services', 'Skills', 'Saved logins', 'Chat apps', 'People', 'Security', 'Your profile', 'Costs and budgets', 'Approvals', 'Problems', 'Activity log'],
+      ['Get started', 'Agents', 'Talk to an agent', 'Advanced: register from code', 'AI models', 'AI subscriptions', 'Connected services', 'Skills', 'Saved logins', 'Chat apps', 'People', 'Security', 'Your profile', 'Costs and budgets', 'Approvals', 'Problems', 'Activity log'],
     );
   });
 
@@ -79,7 +79,7 @@ describe('decision 1: the menu has 7 sections and 17 items', () => {
   it('a member sees Security and Your profile, but not Get started, Add an agent, Chat apps or People', () => {
     const labels = menuLabels(sidebar(operatorWhoami));
     for (const shown of ['Agents', 'Talk to an agent', 'Security', 'Your profile', 'Approvals']) assert.ok(labels.includes(shown), shown);
-    for (const hidden of ['Get started', 'Add an agent from code', 'Chat apps', 'People']) assert.ok(!labels.includes(hidden), hidden);
+    for (const hidden of ['Get started', 'Advanced: register from code', 'Chat apps', 'People']) assert.ok(!labels.includes(hidden), hidden);
     // Your profile is its own item under People and access (decision 4).
     assert.equal(SCREEN_NAMES.profile.section, 'People and access');
   });

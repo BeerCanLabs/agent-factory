@@ -790,6 +790,21 @@ export const factoryApi = {
     });
   },
 
+  /**
+   * GAP-437: add an agent from a configuration (CF6), as the Agents page's Add an agent form does. The factory answers
+   * with the recorded agent; a new agent is never registered from a repository.
+   */
+  async createAgent(body: {
+    id: string;
+    name: string;
+    soul: string;
+    model?: string;
+    memory: { archetype: 'purpose-built' | 'personal-assistant' | 'team-member' };
+    roles: Array<{ name: string; skills: Record<string, { allow: string[] }> }>;
+  }): Promise<AgentRecord> {
+    return request<AgentRecord>('/agents', { method: 'POST', body: JSON.stringify(body) });
+  },
+
   // Register New Cartridge
   // GAP-425: the API reads the cartridge object (and `repo`), and answers with the recorded agent.
   async registerCartridge(payload: { cartridge: Record<string, unknown>; repo?: string }): Promise<AgentRecord & { warnings?: string[] }> {

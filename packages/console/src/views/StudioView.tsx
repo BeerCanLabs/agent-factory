@@ -62,7 +62,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
           <span>{screenTitle('studio')}</span>
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-          Add an agent from its manifest (and its repository, if it has one), then deploy it.
+          For agents that run from their own code repository. To add a new agent, use Add an agent on the Agents page.
         </p>
       </div>
 

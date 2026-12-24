@@ -88,7 +88,7 @@ export function tourStops(w: Whoami | null | undefined): TourStop[] {
   if (canManagePeople(w)) stops.push({ screen: 'people', title: screenTitle('people'), text: 'Give people roles and see who has access.' });
   if (admin) {
     stops.push({ screen: 'models', title: screenTitle('models'), text: 'Choose which models the factory offers.' });
-    stops.push({ screen: 'studio', title: screenTitle('studio'), text: 'Register a new agent by hand.' });
+    stops.push({ screen: 'studio', title: screenTitle('studio'), text: 'For agents that run from their own code. New agents are added on the Agents page.' });
   }
   return stops;
 }

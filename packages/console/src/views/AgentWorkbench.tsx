@@ -987,12 +987,18 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       {activeTab === 'skills' && <AgentSkillsTab key={agent.id} agent={agent} onRefresh={onRefresh} />}
 
       {/* Tab 5: Policy */}
+      {/* GAP-437 (d17 d2): connections, budget per day, owner and Deploy in one place. */}
       {activeTab === 'policy' && (
-        <PolicyEditor
-          agent={agent}
-          canEdit={permissions.canSetPolicy}
-          onOpenModels={() => setActiveTab('models')}
-        />
+        <div className="space-y-6">
+          <PolicyEditor
+            agent={agent}
+            canEdit={permissions.canSetPolicy}
+            canDeploy={permissions.canDeploy}
+            onRefresh={onRefresh}
+            onOpenModels={() => setActiveTab('models')}
+          />
+          <OwnersEditor agent={agent} canEdit={permissions.canSetOwners} />
+        </div>
       )}
 
       {/* Tab 6: Owners */}

@@ -1,25 +1,33 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, CheckCircle, ExternalLink, Shield, Sparkles } from 'lucide-react';
-import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState } from '../api/types.js';
+import { ArrowRight, CheckCircle, Shield, Sparkles, UploadCloud } from 'lucide-react';
+import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, SystemSummary } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from './models-model.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
+import { PLAIN_STATE_LABELS } from '../copy/plain-state.js';
+import { awaitsDeploy, connectionRows, dailyBudgetProblem, dailyBudgetText, deployProblem, policyForSave } from './rules-model.js';
 
 interface PolicyEditorProps {
   agent: AgentRecord;
   canEdit: boolean;
   onOpenModels?: () => void;
+  /** GAP-437: whether this person may deploy the agent (the Deploy button on this tab). */
+  canDeploy?: boolean;
+  /** Called after a deploy starts, so the agent's state is read again. */
+  onRefresh?: () => void;
 }
 
 /**
- * The company's policy for one agent (E7, L4).
- * Routes and hosts can be granted only from the agent repository's declarations.
+ * The company's policy for one agent (E7, L4): the Rules tab.
+ * GAP-437 (d17 d2): it lists the factory's connections (routes) with an Allow switch each, the budget per day, and a
+ * Deploy button that names the connection to allow when none is. A repository agent's hosts and routes can be granted
+ * only from its declarations (E8).
  * Models and budget are managed in the Models tab (GAP-062, TSK-169).
  * When saving Routes & Hosts, existing budgetUsd, models, currentModel, primaryModel, and secondaryModel
  * are strictly preserved.
  */
-export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels }) => {
+export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels, canDeploy = false, onRefresh }) => {
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
   const [modelsState, setModelsState] = useState<AgentModelsState | null>(null);
   const [catalog, setCatalog] = useState<OfferedModel[]>([]);
@@ -28,23 +36,33 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [systems, setSystems] = useState<SystemSummary[]>([]);
+  const [daily, setDaily] = useState('');
+  const [deployNote, setDeployNote] = useState<string | null>(null);
+  const [deployed, setDeployed] = useState<string | null>(null);
+  const [deploying, setDeploying] = useState(false);
 
-  const declaredRoutes = agent.egress?.routes ?? [];
   const declaredHosts = agent.egress?.hosts ?? [];
+  const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt);
 
   useEffect(() => {
     setError(null);
     setSaved(null);
+    setDeployNote(null);
+    setDeployed(null);
     Promise.allSettled([
       factoryApi.getPolicy(agent.id),
       factoryApi.getAgentModels(agent.id),
       factoryApi.modelCatalog(),
-    ]).then(([pRes, mRes, cRes]) => {
+      factoryApi.listSystems(),
+    ]).then(([pRes, mRes, cRes, sRes]) => {
+      if (sRes.status === 'fulfilled') setSystems(sRes.value ?? []);
       if (pRes.status === 'fulfilled') {
         const p = pRes.value;
         setPolicy(p);
         setRoutes(p.routes ?? []);
         setHosts(p.hosts ?? []);
+        setDaily(dailyBudgetText(p));
       } else {
         setError(failed('load the policy', pRes.reason));
       }
@@ -57,10 +75,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
     });
   }, [agent.id]);
 
-  const routeRows = useMemo(
-    () => [...new Set([...declaredRoutes, ...(policy?.routes ?? [])])].filter((r) => r !== 'models'),
-    [declaredRoutes, policy],
-  );
+  const routeRows = useMemo(() => connectionRows(agent, systems, policy?.routes ?? []), [agent, systems, policy]);
   const hostRows = useMemo(
     () => [...new Set([...declaredHosts, ...(policy?.hosts ?? [])])],
     [declaredHosts, policy],
@@ -69,14 +84,22 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   const toggle = (list: string[], set: (v: string[]) => void, item: string) =>
     set(list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
-  const save = async () => {
-    if (!policy) return;
-    // Strictly preserve policy.budgetUsd, models, currentModel, primaryModel, secondaryModel
-    const next: AgentPolicy = {
-      ...policy,
-      routes,
-      hosts,
-    };
+  const budgetProblem = isBuiltin ? null : dailyBudgetProblem(daily);
+  const dirty =
+    policy !== null &&
+    (JSON.stringify([...routes].sort()) !== JSON.stringify([...(policy.routes ?? [])].sort()) ||
+      JSON.stringify([...hosts].sort()) !== JSON.stringify([...(policy.hosts ?? [])].sort()) ||
+      (!isBuiltin && daily.trim() !== dailyBudgetText(policy)));
+
+  /** Saves the rules and answers the stored policy, or null when the save failed. */
+  const save = async (): Promise<AgentPolicy | null> => {
+    if (!policy) return null;
+    if (budgetProblem) {
+      setError(budgetProblem);
+      return null;
+    }
+    // Every field but the connections and the daily budget (models, the monthly budget, env) stays as stored.
+    const next = policyForSave(policy, routes, hosts, isBuiltin ? null : daily);
     setSaving(true);
     setError(null);
     try {
@@ -84,21 +107,59 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
       setPolicy(updated);
       setRoutes(updated.routes ?? []);
       setHosts(updated.hosts ?? []);
+      setDaily(dailyBudgetText(updated));
       setSaved(new Date().toLocaleTimeString());
+      // The budget shows in the agent's header, which reads the agent record again.
+      onRefresh?.();
+      return updated;
     } catch (e) {
-      setError(failed('save the policy', e));
+      setError(failed(`save ${agent.name}'s rules`, e));
+      return null;
     } finally {
       setSaving(false);
     }
   };
 
-  const row = (label: string, checked: boolean, onChange: () => void, note?: React.ReactNode, disabled = false) => (
-    <label key={label} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80 text-xs">
+  const deploy = async () => {
+    setDeployNote(null);
+    setDeployed(null);
+    const current = dirty ? await save() : policy;
+    if (!current) return;
+    const problem = deployProblem(agent.name, current.routes ?? []);
+    if (problem) {
+      setDeployNote(problem);
+      return;
+    }
+    setDeploying(true);
+    setError(null);
+    try {
+      await factoryApi.deployAgent(agent.id);
+      // GAP-439: the ready state is named with the one agent-state vocabulary.
+      setDeployed(`${agent.name} is being deployed. It is ready when its state shows ${PLAIN_STATE_LABELS.SLEEPING}.`);
+      onRefresh?.();
+    } catch (e) {
+      setError(failed(`deploy ${agent.name}`, e));
+    } finally {
+      setDeploying(false);
+    }
+  };
+
+  const row = (key: string, label: string, checked: boolean, onChange: () => void, note?: React.ReactNode, disabled = false) => (
+    <label key={key} data-connection={key} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80 text-xs">
+      <span className="text-slate-800 dark:text-slate-200">{label}</span>
       <span className="flex items-center space-x-2">
-        <input type="checkbox" checked={checked} onChange={onChange} disabled={!canEdit || disabled} className="rounded text-emerald-600 focus:ring-emerald-500" />
-        <span className="font-mono text-slate-800 dark:text-slate-200">{label}</span>
+        {note}
+        <span className="text-slate-500 dark:text-slate-400">Allow</span>
+        <input
+          type="checkbox"
+          role="switch"
+          aria-label={`Allow ${label}`}
+          checked={checked}
+          onChange={onChange}
+          disabled={!canEdit || disabled}
+          className="rounded text-emerald-600 focus:ring-emerald-500"
+        />
       </span>
-      {note}
     </label>
   );
 
@@ -120,7 +181,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   const heading = 'text-sm font-bold text-slate-900 dark:text-white';
   const hint = 'text-xs text-slate-500 dark:text-slate-400';
 
-  if (!policy && !error) return <div className={hint}>Loading policy…</div>;
+  if (!policy && !error) return <div className={hint}>Loading rules…</div>;
 
   const catalogMap = new Map<string, OfferedModel>();
   for (const m of catalog) catalogMap.set(m.name, m);
@@ -135,43 +196,62 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
       <div className="flex items-start space-x-2 text-xs text-slate-600 dark:text-slate-300">
         <Shield className="w-4 h-4 text-emerald-500 shrink-0" />
         <p>
-          This is what the company grants {agent.name}. The agent's repo only asks: it declares the egress it needs and the
-          model it was built for. Routes and hosts can be granted only from that declaration.
-          {!canEdit && ' Only an admin can change it.'}
+          What {agent.name} is allowed to use, and how much it may spend each day. It can reach only the connections allowed
+          here.
+          {!canEdit && ' Only an admin can change these rules.'}
         </p>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {/* Routes & Hosts Column */}
         <div className={card}>
-          <h4 className={heading}>Routes</h4>
-          {routeRows.length === 0 && <p className={hint}>The agent declares no routes.</p>}
+          <h4 className={heading}>Connections {agent.name} may use</h4>
           {routeRows.map((r) =>
             row(
-              r,
-              routes.includes(r),
-              () => toggle(routes, setRoutes, r),
-              declaredRoutes.includes(r) ? undefined : tag('not declared', 'warn'),
-              !declaredRoutes.includes(r) && !routes.includes(r),
+              r.id,
+              r.label,
+              routes.includes(r.id),
+              () => toggle(routes, setRoutes, r.id),
+              r.locked ? tag(r.locked, 'warn') : undefined,
+              Boolean(r.locked) && !routes.includes(r.id),
             ),
           )}
 
-          {hostRows.length > 0 && <h4 className={`${heading} pt-3`}>Hosts</h4>}
+          {hostRows.length > 0 && <h4 className={`${heading} pt-3`}>Web addresses</h4>}
           {hostRows.map((h) =>
             row(
+              `host:${h}`,
               h,
               hosts.includes(h),
               () => toggle(hosts, setHosts, h),
-              declaredHosts.includes(h) ? undefined : tag('not declared', 'warn'),
+              declaredHosts.includes(h) ? undefined : tag(`${agent.name} doesn't ask for this one`, 'warn'),
               !declaredHosts.includes(h) && !hosts.includes(h),
             ),
+          )}
+
+          {!isBuiltin && (
+            <div className="pt-3 space-y-1">
+              <label htmlFor={`daily-budget-${agent.id}`} className={heading}>
+                Budget per day (USD)
+              </label>
+              <input
+                id={`daily-budget-${agent.id}`}
+                inputMode="decimal"
+                value={daily}
+                onChange={(e) => setDaily(e.target.value)}
+                disabled={!canEdit}
+                placeholder="No daily limit"
+                className="w-32 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-white"
+              />
+              {budgetProblem && <p className="text-xs text-amber-700 dark:text-amber-400">{budgetProblem}</p>}
+            </div>
           )}
         </div>
 
         {/* Granted Models Column (Read-Only Summary) */}
         <div className={card}>
           <div className="flex items-center justify-between pb-1 border-b border-slate-100 dark:border-slate-800">
-            <h4 className={heading}>Granted Models</h4>
+            <h4 className={heading}>AI models</h4>
             {onOpenModels && (
               <button
                 type="button"
@@ -255,18 +335,41 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
       {saved && !error && (
         <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
           <CheckCircle className="w-4 h-4" />
-          <span>Saved at {saved}. The change is in the ledger.</span>
+          <span>Saved at {saved}. The change is in the activity log.</span>
         </div>
       )}
-      {canEdit && (
-        <button
-          onClick={save}
-          disabled={saving || !policy}
-          className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
-        >
-          {saving ? 'Saving…' : 'Save policy'}
-        </button>
+      {deployNote && (
+        <p role="alert" data-deploy-note className="text-xs text-amber-700 dark:text-amber-400">
+          {deployNote}
+        </p>
       )}
+      {deployed && !error && (
+        <p role="status" data-deploy-started className="text-xs text-emerald-600 dark:text-emerald-400">
+          {deployed}
+        </p>
+      )}
+      <div className="flex items-center gap-2">
+        {canEdit && (
+          <button
+            onClick={() => void save()}
+            disabled={saving || deploying || !policy}
+            className="px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {saving ? 'Saving…' : 'Save rules'}
+          </button>
+        )}
+        {canDeploy && awaitsDeploy(agent) && (
+          <button
+            data-rules-deploy
+            onClick={() => void deploy()}
+            disabled={saving || deploying || !policy}
+            className="px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-50 flex items-center space-x-1.5"
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>{deploying ? 'Deploying…' : `Deploy ${agent.name}`}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 };
