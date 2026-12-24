@@ -64,10 +64,11 @@ export function guideSteps(model: ModelStepState, progress: GuideProgress = {}):
     if (id === 'manager-model') return model.locked;
     return afterAdmit;
   };
+  // GAP-440: a step that is done is never also shown locked.
   return FIRST_RUN_ORDER.map((s) => ({
     id: s.id,
     title: s.title,
-    locked: lockedFor(s.id),
+    locked: done[s.id] !== true && lockedFor(s.id),
     done: done[s.id] === true,
     ...(firstRunOptional(s.id) ? { optional: true } : {}),
     ...(s.id === 'hand-off' && blockedCause ? { blocked: true, blockedCause } : {}),
@@ -312,7 +313,7 @@ export const HANDOFF_LIMIT = 'Open Chat with the Agent Builder when you are read
 export type BuilderOffer = { id: 'agent-builder' | 'skill-builder'; name: string; purpose: string; admitted: boolean; /** #1332: the fleet state when it needs attention (ERROR, PAUSED, ISOLATED). */ attentionState?: string };
 
 /** A fleet row the guide uses to tell whether house staff can start. An id alone is not enough: PENDING_DEPLOY cannot wake. */
-export type StaffPresence = string | { id: string; state?: string; /** #1332: who stopped a PAUSED or ISOLATED agent. */ pausedBy?: 'watchdog' | 'operator' };
+export type StaffPresence = string | { id: string; state?: string; /** #1332: who stopped a PAUSED or ISOLATED agent. */ pausedBy?: 'watchdog' | 'operator'; /** GAP-440: one of the factory's own test fixtures, never a built agent. */ fixture?: boolean };
 
 /** True when this house-staff agent is deployed and can be woken. Admit alone leaves PENDING_DEPLOY. */
 export function staffCanStart(agents: ReadonlyArray<StaffPresence>, id: string): boolean {

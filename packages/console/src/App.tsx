@@ -22,6 +22,7 @@ import { GetStartedView } from './views/GetStartedView.js';
 import { PeopleScreen } from './views/PeopleScreen.js';
 import { SecurityScreen } from './views/SecurityScreen.js';
 import { firstScreen, requiredSetupComplete, staffAttention } from './views/setup-guide-model.js';
+import { setupDone } from './views/get-started-model.js';
 import { ExecutiveOfficeView } from './views/ExecutiveOfficeView.js';
 import { SubscriptionsView } from './views/SubscriptionsView.js';
 import { ProfileView } from './views/ProfileView.js';
@@ -134,7 +135,10 @@ const MainLayout: React.FC = () => {
   const [setupTourClosed, setSetupTourClosed] = useState(false);
   const [firstRunDone, setFirstRunDone] = useState<Record<string, boolean> | undefined>(undefined);
   const managerAdmitted = allAgents.some((a) => a.id === ADMITTED_AGENT_ID);
-  const setupComplete = requiredSetupComplete(firstRunDone);
+  // GAP-440: one done map for Get started, the pop-up and the docked tour, read from the factory and the fleet.
+  const staffRows = allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy, fixture: a.fixture }));
+  const setupStepsDone = setupDone(firstRunDone, staffRows);
+  const setupComplete = requiredSetupComplete(setupStepsDone);
   const isAdmin = hasRole('admin');
   // d11: the docked setup tour is the admin's; a member's way back in is the greeting with the member tour.
   const showSetupTour = isAdmin && !showWelcome && setupTourDue({
@@ -281,14 +285,14 @@ const MainLayout: React.FC = () => {
           onSelectAgentDm={handleSelectAgentDm}
         />
 
-        <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72' : ''}`}>
+        <main className={`flex-1 overflow-y-auto p-6 lg:p-8 max-w-7xl mx-auto w-full ${welcomeVisible(showWelcome, currentScreen) || showSetupTour ? 'pb-72 lg:pr-80' : ''}`}>
           {fleetLoadError ? <ErrorBanner className="mb-4" error={failed('load the agents', fleetLoadError)} /> : null}
           {currentScreen === 'get-started' && !isAdmin && (
             <NoPageAccess role="admin" what="Setting up the factory is an admin's job. Everything you can use is in the menu." />
           )}
           {currentScreen === 'get-started' && isAdmin && (
               <GetStartedView
-                agents={allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy }))}
+                agents={staffRows}
                 done={firstRunDone}
                 onReopenTour={reopenSetupTour}
                 onGo={(t) => (t.agentId ? handleSelectAgentDm(t.agentId) : setCurrentScreen(t.screen, t.tab))}
@@ -455,7 +459,7 @@ const MainLayout: React.FC = () => {
           staffHealthUnknown={fleetLoadFailed}
           setupComplete={setupComplete}
           done={firstRunDone}
-          staff={allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy }))}
+          staff={staffRows}
           onVisit={(screen) => setCurrentScreen(screen)}
           onSkip={closeWelcome}
           onDone={closeWelcome}
@@ -464,7 +468,7 @@ const MainLayout: React.FC = () => {
 
       {showSetupTour && (
         <SetupTour
-          done={firstRunDone}
+          done={setupStepsDone}
           attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
           staffHealthUnknown={fleetLoadFailed}
           onGo={(id) => setCurrentScreen(id)}

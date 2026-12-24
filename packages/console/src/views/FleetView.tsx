@@ -42,6 +42,7 @@ import {
 } from '../components/models-model.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
+import { formatSpend, totalSpend } from '../components/spend-model.js';
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
 export const FLEET_STATE_FILTERS = ['ALL', 'RUNNING', 'SLEEPING', 'PAUSED', 'ISOLATED'] as const;
@@ -135,12 +136,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
     filterCategory === 'USER' ? userAgents : filterCategory === 'BUILTIN' ? builtinAgents : agents;
   const runningCount = displayedAgents.filter((a) => a.state === 'RUNNING').length;
   const sleepingCount = displayedAgents.filter((a) => a.state === 'SLEEPING').length;
-  const totalMonthlyCost = displayedAgents.reduce(
-    (sum, a) => sum + (Number.isFinite(a.currentSpendMonthlyUsd) && (a.currentSpendMonthlyUsd ?? 0) > 0
-      ? (a.currentSpendMonthlyUsd ?? 0)
-      : (Number.isFinite(a.currentSpendUsd) ? (a.currentSpendUsd ?? 0) : 0)),
-    0
-  );
+  // GAP-440: the same total and rounding as Costs, so the two pages agree to the cent.
+  const totalMonthlyCost = totalSpend(displayedAgents).month;
   const totalMonthlyBudget = displayedAgents
     .filter((a) => !a.isBuiltin && a.category !== 'builtin' && !a.budgetExempt)
     .reduce((sum, a) => {
@@ -515,7 +512,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <span>Spent this month</span>
             <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">${totalMonthlyCost.toFixed(2)}</div>
+          <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{formatSpend(totalMonthlyCost)}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {totalMonthlyBudget > 0 ? `of $${totalMonthlyBudget.toFixed(2)} monthly budget` : 'No monthly budget set'}
           </div>

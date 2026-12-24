@@ -7,6 +7,11 @@ import { firstScreen, isFreshInstall } from './setup-guide-model.js';
 import { GREETING_HELLO, GREETING_OFFER, GREETING_READY, GREETING_WALK_STEPS, greetingOffer, greetingWalkSteps, shouldShowTour, welcomeVisible } from './tour-model.js';
 import { Header } from '../components/Header.js';
 import type { Whoami } from '../auth/access-gate.js';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
+
+// GAP-440: a finished factory, as the factory and the fleet report it.
+const ALL_DONE = { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true };
+const ALL_STAFF = [{ id: ADMITTED_AGENT_ID, state: 'SLEEPING' }, { id: 'agent-builder', state: 'SLEEPING' }, { id: 'ada', state: 'SLEEPING' }];
 
 const admin: Whoami = { actor: 'user:ad', roles: ['admin'], grants: [{ role: 'admin', scope: { kind: 'fleet' } }], privileges: { fleet: ['approvals.decide', 'grants.manage'] } };
 const nobody: Whoami = { actor: 'user:nobody', roles: [], grants: [], privileges: {} };
@@ -30,7 +35,8 @@ describe('first login of a fresh factory', () => {
     assert.match(html, /Hello\. I(?:'|&#x27;)m the Factory Manager\./);
     assert.match(html, /data-testid="greeting-offer"/);
     // Slice 4 (d11): an admin on an unfinished factory is told what is left, from the Get started rows.
-    assert.match(html, /steps are left before your factory is ready: connect an AI model\./);
+    // GAP-440: the count and every open required step, by name.
+    assert.match(html, /4 steps are left before your factory is ready: connect an AI model, turn on the Factory Manager, turn on the Agent Builder and build your first agent with the Agent Builder\./);
     assert.doesNotMatch(html, /so I can help with the rest of setup/);
     assert.match(html, /Finish setup/);
     assert.match(html, /You can open this again from the Tour button at the top\./);
@@ -104,12 +110,12 @@ describe('#1332 greeting reflects house-staff health', () => {
     assert.equal(greetingOffer(null), GREETING_OFFER);
   });
   it('#1346: a factory whose required setup is done greets as ready, not just getting started', () => {
-    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} setupComplete />);
+    const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} setupComplete done={ALL_DONE} staff={ALL_STAFF} />);
     assert.doesNotMatch(html, /just getting started/);
     assert.match(html, /Your factory is set up\. Want a quick look at where things are\?/);
     assert.match(html, /Show me around/);
     assert.equal(greetingOffer(null, true), GREETING_READY);
-    const walk = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion setupComplete initialPhase="walk" />);
+    const walk = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion setupComplete done={ALL_DONE} staff={ALL_STAFF} initialPhase="walk" />);
     assert.match(walk, /Agents/);
     assert.doesNotMatch(walk, /Add a model/);
   });

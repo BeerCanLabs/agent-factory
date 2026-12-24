@@ -134,6 +134,12 @@ describe('E7-S3 (#1214): first-run steps', { concurrency: false }, () => {
     assert.equal(steps(s).steps['hand-off'], false);
     s.agents.set('helper-one', { id: 'helper-one', state: 'SLEEPING', isBuiltin: true, category: 'builtin' } as never);
     assert.equal(steps(s).steps['hand-off'], false, 'staff and the Manager do not count');
+    // GAP-440: the d17 rehearsal ticked this step with no agent built: the test fixtures and the other house staff counted.
+    s.agents.set('echo-agent', { id: 'echo-agent', state: 'SLEEPING', category: 'user', fixture: true } as never);
+    s.agents.set('llm-summarizer', { id: 'llm-summarizer', state: 'SLEEPING', category: 'user', fixture: true } as never);
+    for (const staff of ['skill-builder', 'finley', 'personal-trainer']) s.agents.set(staff, { id: staff, state: 'SLEEPING', category: 'user' } as never);
+    s.agents.set('gone', { id: 'gone', state: 'RETIRED', category: 'user' } as never);
+    assert.equal(steps(s).steps['hand-off'], false, 'test fixtures, house staff and a retired agent are not a built agent');
     s.agents.set('mine', { id: 'mine', state: 'SLEEPING', category: 'user' } as never);
     assert.equal(steps(s).steps['hand-off'], true);
   });

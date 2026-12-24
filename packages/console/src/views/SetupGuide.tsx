@@ -28,6 +28,7 @@ import {
   type StaffAttention,
   type StaffPresence,
 } from './setup-guide-model.js';
+import { setupDone } from './get-started-model.js';
 
 export type AdmitView =
   | { phase: 'idle' }
@@ -424,9 +425,31 @@ interface SetupGuideProps {
   embedded?: boolean;
 }
 
-export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onAdmitted, onGo, managerAdmitted = false, fleetLoadFailed = false, onReopenTour, embedded = false }) => {
-  const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
-  const attention = staffAttention(fleet);
+/** GAP-440: the guide's state and actions, so Get started's checklist buttons can do a step in place. */
+export interface SetupGuideController {
+  defaultModel: string | null;
+  modelState: ModelStepState;
+  busy: boolean;
+  error: unknown;
+  done: StepDone | undefined;
+  managerId: string | null;
+  admit: AdmitView;
+  builderAdmit: AdmitView;
+  skillAdmit: AdmitView;
+  finleyAdmit: AdmitView;
+  test: () => Promise<void>;
+  runAdmit: () => Promise<void>;
+  runAdmitBuilder: () => Promise<void>;
+  runAdmitSkillBuilder: () => Promise<void>;
+  runAdmitFinley: () => Promise<void>;
+  reload: () => Promise<void>;
+  /** Opens the add-a-model window in step 1. */
+  openOnboard: () => void;
+  openOnboardSignal: number;
+}
+
+export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuideController {
+  const { onAdmitted } = opts;
   const [admit, setAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [managerId, setManagerId] = useState<string | null>(null);
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
@@ -437,6 +460,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   const [builderAdmit, setBuilderAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [skillAdmit, setSkillAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [finleyAdmit, setFinleyAdmit] = useState<AdmitView>({ phase: 'idle' });
+  const [openOnboardSignal, setOpenOnboardSignal] = useState(0);
 
   const reload = useCallback(async () => {
     try {
@@ -463,13 +487,13 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
   }, [reload, reloadDone]);
 
   const runStaffAdmit = async (
-    admit: () => Promise<{ agentId: string; state: string }>,
+    admitCall: () => Promise<{ agentId: string; state: string }>,
     setView: (v: AdmitView) => void,
   ) => {
     setView({ phase: 'admitting' });
     const out = await admitAndDeploy(
       {
-        admit,
+        admit: admitCall,
         deploy: (id) => factoryApi.deployAgent(id),
         getState: async (id) => (await factoryApi.getAgent(id)).state,
       },
@@ -484,10 +508,6 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
     }
   };
 
-  const runAdmitBuilder = () => runStaffAdmit(() => factoryApi.admitAgentBuilder(), setBuilderAdmit);
-  const runAdmitSkillBuilder = () => runStaffAdmit(() => factoryApi.admitSkillBuilder(), setSkillAdmit);
-  const runAdmitFinley = () => runStaffAdmit(() => factoryApi.admitFinley(), setFinleyAdmit);
-
   const test = async () => {
     if (!defaultModel) return;
     setBusy(true);
@@ -498,6 +518,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
       setError(e);
     } finally {
       await reload();
+      void reloadDone();
       setBusy(false);
     }
   };
@@ -522,25 +543,61 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
     }
   };
 
+  return {
+    defaultModel,
+    modelState: modelStepState({ defaultModel, probe }),
+    busy,
+    error,
+    done,
+    managerId,
+    admit,
+    builderAdmit,
+    skillAdmit,
+    finleyAdmit,
+    test,
+    runAdmit,
+    runAdmitBuilder: () => runStaffAdmit(() => factoryApi.admitAgentBuilder(), setBuilderAdmit),
+    runAdmitSkillBuilder: () => runStaffAdmit(() => factoryApi.admitSkillBuilder(), setSkillAdmit),
+    runAdmitFinley: () => runStaffAdmit(() => factoryApi.admitFinley(), setFinleyAdmit),
+    reload,
+    openOnboard: () => setOpenOnboardSignal((n) => n + 1),
+    openOnboardSignal,
+  };
+}
+
+/** The guide on its own (old Setup Guide screen and tests): it keeps its own state. */
+const OwnSetupGuide: React.FC<SetupGuideProps> = (props) => {
+  const c = useSetupGuide({ onAdmitted: props.onAdmitted });
+  return <SetupGuideBody {...props} c={c} />;
+};
+
+/** GAP-440: Get started passes its controller, so its checklist and these steps share one state. */
+export const SetupGuide: React.FC<SetupGuideProps & { controller?: SetupGuideController }> = ({ controller, ...props }) =>
+  controller ? <SetupGuideBody {...props} c={controller} /> : <OwnSetupGuide {...props} />;
+
+const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = ({ c, onModelsChanged, agentIds = [], agents, onOpenConversation, onOpenStudio, chatBlockedCause, onGo, managerAdmitted = false, fleetLoadFailed = false, onReopenTour, embedded = false }) => {
+  const fleet: ReadonlyArray<StaffPresence> = agents ?? agentIds;
+  const attention = staffAttention(fleet);
+  const managerId = c.managerId;
   return (
     <>
-      {error ? <ErrorBanner error={error} className="mb-2" /> : null}
+      {c.error ? <ErrorBanner error={c.error} className="mb-2" /> : null}
       <GuideSteps
-        state={modelStepState({ defaultModel, probe })}
-        busy={busy}
-        onTest={test}
-        admit={admit}
-        onAdmit={runAdmit}
+        state={c.modelState}
+        busy={c.busy}
+        onTest={c.test}
+        admit={c.admit}
+        onAdmit={c.runAdmit}
         chatBlockedCause={chatBlockedCause}
         builders={builderOffers(fleet)}
         builderLinks={{ onOpenStudio, onOpenAgents: onGo ? () => onGo('fleet') : undefined, onOpenAgent: onOpenConversation, onOpenProfile: onGo ? () => onGo('profile') : undefined, onOpenIdentities: onGo ? () => onGo('identities') : undefined, onOpenChannels: onGo ? () => onGo('channels') : undefined }}
-        done={done}
-        onAdmitBuilder={runAdmitBuilder}
-        builderAdmit={builderAdmit}
-        onAdmitSkillBuilder={runAdmitSkillBuilder}
-        skillAdmit={skillAdmit}
-        onAdmitFinley={runAdmitFinley}
-        finleyAdmit={finleyAdmit}
+        done={setupDone(c.done, fleet)}
+        onAdmitBuilder={c.runAdmitBuilder}
+        builderAdmit={c.builderAdmit}
+        onAdmitSkillBuilder={c.runAdmitSkillBuilder}
+        skillAdmit={c.skillAdmit}
+        onAdmitFinley={c.runAdmitFinley}
+        finleyAdmit={c.finleyAdmit}
         finleyAdmitted={staffCanStart(fleet, 'finley')}
         attention={attention}
         staffHealthUnknown={fleetLoadFailed}
@@ -550,8 +607,9 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
         <ExecutiveOfficeView
+          openOnboardSignal={c.openOnboardSignal}
           onCatalogChanged={() => {
-            void reload();
+            void c.reload();
             onModelsChanged?.();
           }}
         />
