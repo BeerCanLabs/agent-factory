@@ -80,7 +80,7 @@ const alex: Whoami = {
   privileges: { fleet: rolePrivileges('admin') },
 };
 
-const manager: AgentRecord = { id: 'factory-manager', name: 'Factory Manager', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, budgetExempt: true, createdFrom: 'configuration' } as AgentRecord;
+const manager: AgentRecord = { id: 'house-manager', name: 'Factory Manager', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, budgetExempt: true, createdFrom: 'configuration' } as AgentRecord;
 const builder: AgentRecord = { id: 'agent-builder', name: 'Agent Builder', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, budgetExempt: true };
 const ada: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-small', kind: 'personal', activeOwnerPrincipalId: 'user:sam@example.com', createdFrom: 'configuration' } as AgentRecord;
 const bob: AgentRecord = { id: 'bob', name: 'Bob', version: '1.0.0', state: 'SLEEPING', model: 'test-small', kind: 'personal', activeOwnerPrincipalId: 'user:ana.lopez@example.com' };
@@ -123,18 +123,18 @@ describe('GAP-445 d5: Your agents means yours', () => {
     assert.deepEqual(rowIds(html), ['ada'], 'the page opens on Your agents and lists Ada alone');
     assert.match(text(html), /Agents 1 Your agents/, 'the count card agrees with the tab');
     assert.equal(counts.HELPERS, 2);
-    assert.deepEqual(rowIds(agentsView(sam, 'HELPERS')), ['factory-manager', 'agent-builder']);
+    assert.deepEqual(rowIds(agentsView(sam, 'HELPERS')), ['house-manager', 'agent-builder']);
   });
 
   it('a factory helper is never "Your agent": it reads Factory helper, on the list and on its page', () => {
     const all = agentsView(sam, 'ALL');
     assert.equal([...all.matchAll(/>Your agent</g)].length, 1, 'only Ada');
-    assert.match(all, /data-owner-label="factory-manager"[^>]*>Factory helper</);
+    assert.match(all, /data-owner-label="house-manager"[^>]*>Factory helper</);
     assert.match(all, /data-owner-label="agent-builder"[^>]*>Factory helper</);
     for (const w of [sam, alex]) {
       assert.equal(ownsAgent(w, manager), false);
       const page = render(w, <AgentWorkbench agent={manager} agents={fleet} onSelectAgent={noop} onRefresh={noop} />);
-      assert.match(page, /data-owner-label="factory-manager"[^>]*>Factory helper</);
+      assert.match(page, /data-owner-label="house-manager"[^>]*>Factory helper</);
       assert.doesNotMatch(page, />Your agent</);
     }
   });
@@ -159,7 +159,7 @@ describe('GAP-445 d5: Your agents means yours', () => {
     // Alex owns none, so the page opens on All, and each agent sits in exactly one group.
     const admin = agentsView(alex);
     assert.deepEqual(tabCounts(admin), { USER: 0, HELPERS: 2, OTHERS: 2, BUILTIN: 1, ALL: 5 });
-    assert.deepEqual(rowIds(admin).sort(), ['ada', 'agent-builder', 'bob', 'factory-manager', 'gatekeeper-ingress']);
+    assert.deepEqual(rowIds(admin).sort(), ['ada', 'agent-builder', 'bob', 'gatekeeper-ingress', 'house-manager']);
     assert.deepEqual(fleet.map((a) => agentGroup(sam, a)), ['helpers', 'helpers', 'mine', 'others', 'builtin', 'others']);
   });
 });
@@ -173,13 +173,13 @@ describe('GAP-445 d6: no admin controls for a member', () => {
   });
 
   it('Agents shows Sam no System tab, test fixtures toggle, program or saved-login chips', () => {
-    const html = agentsView(sam, 'ALL', { outstandingCredentials: { ada: 0, 'factory-manager': 1 } });
+    const html = agentsView(sam, 'ALL', { outstandingCredentials: { ada: 0, 'house-manager': 1 } });
     assert.doesNotMatch(html, /data-fleet-tab="BUILTIN"|>System</);
     assert.doesNotMatch(html, /Show test fixtures/);
     assert.doesNotMatch(html, /standard program|Logins ready|login missing/);
     assert.doesNotMatch(html, /Echo Agent|Front door/, 'no fixture or built-in part is listed for him');
     assert.doesNotMatch(html, /Search fleet/);
-    const admin = agentsView(alex, 'ALL', { outstandingCredentials: { ada: 0, 'factory-manager': 1 } });
+    const admin = agentsView(alex, 'ALL', { outstandingCredentials: { ada: 0, 'house-manager': 1 } });
     for (const shown of [/data-fleet-tab="BUILTIN"/, /Show test fixtures \(1\)/, /standard program/, /Logins ready/, /1 login missing/]) assert.match(admin, shown);
   });
 
