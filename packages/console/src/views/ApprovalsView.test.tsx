@@ -1,10 +1,10 @@
 // #520: the Approvals page renders a decision hold (with and without a budget) and leaves egress cards alone.
-import { it } from 'node:test';
+import { afterEach, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ApprovalItem, HeldRequestCopy } from '../api/types.js';
-import { DECISION_PAGE_INTRO, EGRESS_PAGE_INTRO, STORIES_NOT_FILED } from './approvals-model.js';
+import { DECIDED_PAGE_INTRO, DECISION_PAGE_INTRO, EGRESS_PAGE_INTRO, NOTHING_WAITING_INTRO, STORIES_NOT_FILED } from './approvals-model.js';
 import { ApprovalsPanel, ApprovalsView } from './ApprovalsView.js';
 
 const requestedAt = '2026-11-19T08:46:57.000Z';
@@ -254,11 +254,15 @@ it('#520: the signed-out Approvals view still shows the decision and keeps Appro
   assert.equal(isDisabled(buttonLabeled(markup, 'Approve')), true);
 });
 
-it('#520: an empty queue keeps the egress empty state', () => {
+it('#520, d7 (GAP-446): an empty queue says nothing is waiting, never "nothing here has been sent"', () => {
   const markup = html(<ApprovalsPanel approvals={[]} onRefresh={() => {}} canDecide />);
   assert.match(markup, /Nothing waiting for you/);
   assert.match(markup, /Posts and other actions an agent takes in your name/);
-  assert.match(markup, new RegExp(EGRESS_PAGE_INTRO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(markup, new RegExp(`<p[^>]*>${NOTHING_WAITING_INTRO.replace('.', '\\.')}</p>`));
+  assert.equal(markup.includes(EGRESS_PAGE_INTRO), false);
+  assert.equal(markup.includes('nothing here has been sent'), false);
+  assert.match(markup, /Waiting \(0\)/);
+  assert.match(markup, />Decided</);
 });
 
 it('#784: renders privacy change requests in ApprovalsView without claiming tool call pause', () => {
@@ -280,4 +284,110 @@ it('#784: renders privacy change requests in ApprovalsView without claiming tool
   assert.match(markup, /gmail:church@example\.org/);
   assert.match(markup, /Does not pause the run/i);
   assert.equal(markup.includes('Tool call'), false);
+});
+
+// d7 (GAP-446, #1383): Approvals keep a record of what was decided.
+const adaPost: ApprovalItem = {
+  ...linkedin,
+  approvalId: 'held-ada',
+  agentId: 'ada',
+  request: { ...heldRequest, body: JSON.stringify({ commentary: 'Ask her anything about the project.', visibility: 'PUBLIC', lifecycleState: 'PUBLISHED' }) },
+};
+const ada = [{ id: 'ada', name: 'Ada' }];
+const sam = { actor: 'user:sam@example.com', name: 'Sam' };
+
+it('d7: the Decided tab lists what was held with its preview, the agent by name, who decided, when and the result', () => {
+  const decidedAt = '2026-12-24T09:15:00.000Z';
+  const sent: ApprovalItem = { ...adaPost, state: 'consumed', decidedBy: sam.actor, decidedAt };
+  const rejected: ApprovalItem = { ...toolCall, approvalId: 'tool-r', state: 'rejected', decidedBy: 'user:alex@example.com', decidedAt: '2026-12-23T09:00:00.000Z' };
+  const markup = html(<ApprovalsPanel approvals={[]} onRefresh={() => {}} canDecide agents={ada} me={sam} initialTab="decided" decided={[sent, rejected]} />);
+  assert.match(markup, new RegExp(DECIDED_PAGE_INTRO));
+  assert.equal(markup.includes(NOTHING_WAITING_INTRO), false);
+  assert.match(markup, /aria-selected="true"[^>]*>Decided</);
+  const entries = markup.split('data-testid="decided-entry"').slice(1);
+  assert.equal(entries.length, 2);
+  assert.match(entries[0], /LinkedIn post/);
+  assert.match(entries[0], /Ask her anything about the project\./, 'a LinkedIn post shows its text');
+  assert.match(entries[0], /From <strong[^>]*>Ada<\/strong>/);
+  assert.match(entries[0], /Approved by <strong[^>]*>Sam \(you\)<\/strong>/);
+  assert.ok(entries[0].includes(new Date(decidedAt).toLocaleString()), 'when it was decided');
+  assert.match(entries[0], />Sent</);
+  assert.equal(entries[0].includes('Publishes when approved'), false);
+  assert.match(entries[1], /Rejected by <strong[^>]*>alex@example\.com<\/strong>/);
+  assert.match(entries[1], />Rejected</);
+  assert.doesNotMatch(markup, />ada</);
+});
+
+it('d7: the Decided tab says so when nothing was decided yet', () => {
+  const markup = html(<ApprovalsPanel approvals={[]} onRefresh={() => {}} canDecide initialTab="decided" decided={[]} />);
+  assert.match(markup, /No decisions yet/);
+});
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+it('d7: Sam approves Ada\'s post; the confirm names Ada, the heading says nothing is waiting, and Decided shows it sent', async () => {
+  const { JSDOM } = await import('jsdom');
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://console.test/' });
+  for (const key of ['window', 'document', 'HTMLElement', 'Node', 'Event', 'KeyboardEvent', 'MutationObserver'] as const) {
+    Object.defineProperty(globalThis, key, { value: dom.window[key], configurable: true, writable: true });
+  }
+  Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true });
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const React = await import('react');
+  const { act } = React;
+  const { createRoot } = await import('react-dom/client');
+
+  const decidedAt = '2026-12-24T09:15:00.000Z';
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input).replace(/^.*\/api\/v1/, '');
+    const method = init?.method ?? 'GET';
+    calls.push(`${method} ${url}`);
+    const body =
+      method === 'POST'
+        ? { ...adaPost, state: 'approved', decidedBy: sam.actor, decidedAt, delivered: 'run' }
+        : [{ ...adaPost, state: 'consumed', decidedBy: sam.actor, decidedAt }, { ...toolCall, approvalId: 'still-pending' }];
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }) as typeof fetch;
+
+  const root = createRoot(document.getElementById('root')!);
+  const render = (approvals: ApprovalItem[]) =>
+    act(async () => {
+      root.render(<ApprovalsPanel approvals={approvals} onRefresh={() => {}} canDecide agents={ada} me={sam} />);
+    });
+  const buttonNamed = (text: string) => [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === text) as HTMLButtonElement;
+  const click = (el: HTMLElement) => act(async () => el.click());
+  const settle = () => act(async () => new Promise((r) => setTimeout(r, 20)));
+
+  await render([adaPost]);
+  await click(buttonNamed('Approve and post'));
+  const dialog = document.querySelector('[role="dialog"]')!;
+  assert.match(dialog.textContent ?? '', /Ada will send exactly what you reviewed, once/);
+  assert.doesNotMatch(dialog.textContent ?? '', /\bada will send/);
+  await click([...dialog.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Approve and post') as HTMLButtonElement);
+  await settle();
+  assert.deepEqual(calls, ['POST /approvals/held-ada']);
+
+  // The app reloads the waiting list; it is empty now.
+  await render([]);
+  const text = () => document.body.textContent ?? '';
+  assert.match(text(), /Nothing waiting for you\./);
+  assert.doesNotMatch(text(), /nothing here has been sent/);
+
+  await click(buttonNamed('Decided'));
+  await settle();
+  assert.equal(calls[1], 'GET /approvals', 'Decided reads the same list without the pending filter');
+  const entries = [...document.querySelectorAll('[data-testid="decided-entry"]')];
+  assert.equal(entries.length, 1, 'only decided approvals are listed');
+  const entry = entries[0].textContent ?? '';
+  assert.match(entry, /LinkedIn post/);
+  assert.match(entry, /Ask her anything about the project\./);
+  assert.match(entry, /From Ada/);
+  assert.match(entry, /Approved by Sam \(you\)/);
+  assert.ok(entry.includes(new Date(decidedAt).toLocaleString()));
+  assert.match(entry, /Sent/);
+  await act(async () => root.unmount());
 });

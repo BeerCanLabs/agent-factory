@@ -7,12 +7,20 @@ import {
   approvalLabel,
   approveBlocked,
   approveConfirm,
+  NOTHING_WAITING_INTRO,
+  EGRESS_PAGE_INTRO,
+  DECISION_PAGE_INTRO,
+  DECIDED_PAGE_INTRO,
   capInputFromNumber,
+  decidedApprovals,
+  deciderName,
   decisionCard,
+  decisionResult,
   decisionSubmit,
   defaultCapText,
   formatUsd,
   isDecisionHold,
+  pageIntro,
   parseCapUsd,
   rejectConfirm,
   revisionLines,
@@ -261,4 +269,44 @@ it('#784: renders clear labels and confirmation copy for privacy-unprotect and p
     change: { type: 'privacy-share', role: 'Family', categories: ['calendar', 'contacts'] },
   } as ApprovalItem;
   assert.equal(approvalLabel(share), 'Share calendar, contacts with Family');
+});
+
+it('d7 (GAP-446): the confirm and reject boxes name the agent by its display name', () => {
+  const held: ApprovalItem = { ...decision(), kind: 'held', hold: undefined, agentId: 'ada', route: 'linkedin' };
+  assert.match(approveConfirm(held, { linkedIn: true, agentName: 'Ada' }), /^Ada will send exactly what you reviewed, once, and it goes live/);
+  assert.match(rejectConfirm(held, '', 'Ada'), /Ada is told it was rejected/);
+  assert.match(rejectConfirm(held, 'shorter', 'Ada'), /Ada gets your notes/);
+  assert.match(approveConfirm(held), /^ada will send/, 'without a name it falls back to the id');
+});
+
+it('d7 (GAP-446): the heading follows what is waiting', () => {
+  const held: ApprovalItem = { ...decision(), kind: 'held', hold: undefined };
+  assert.equal(pageIntro('waiting', 0, null), NOTHING_WAITING_INTRO);
+  assert.equal(pageIntro('waiting', 1, held), EGRESS_PAGE_INTRO);
+  assert.equal(pageIntro('waiting', 1, decision()), DECISION_PAGE_INTRO);
+  assert.equal(pageIntro('decided', 0, null), DECIDED_PAGE_INTRO);
+});
+
+it('d7 (GAP-446): Decided keeps only decided approvals, newest first, and says what happened', () => {
+  const base = decision();
+  const held = { ...base, kind: 'held' as const, hold: undefined };
+  const list: ApprovalItem[] = [
+    { ...held, approvalId: 'p', state: 'pending' },
+    { ...held, approvalId: 'x', state: 'expired' },
+    { ...held, approvalId: 'old', state: 'approved', decidedAt: '2026-12-01T00:00:00Z', decidedBy: 'user:sam' },
+    { ...held, approvalId: 'new', state: 'consumed', decidedAt: '2026-12-24T00:00:00Z', decidedBy: 'user:sam' },
+    { ...held, approvalId: 'mid', state: 'rejected', decidedAt: '2026-12-10T00:00:00Z', decidedBy: 'user:sam', notes: 'shorter' },
+  ];
+  assert.deepEqual(decidedApprovals(list).map((a) => a.approvalId), ['new', 'mid', 'old']);
+  assert.equal(decidedApprovals(list, 1).length, 1);
+  assert.equal(decisionResult(list[3]).label, 'Sent');
+  assert.equal(decisionResult(list[2]).label, 'Approved, not sent yet');
+  assert.equal(decisionResult(list[4]).label, 'Sent back with notes');
+  assert.equal(decisionResult({ ...base, state: 'rejected' }).label, 'Rejected');
+  assert.equal(decisionResult({ ...base, state: 'approved', capUsd: 16.63 }).label, 'Approved with a cap of $16.63');
+  assert.equal(decisionResult({ ...base, kind: undefined, hold: undefined, state: 'consumed' }).label, 'Done');
+  assert.equal(deciderName('user:sam@example.com', { actor: 'user:sam@example.com', name: 'Sam' }), 'Sam (you)');
+  assert.equal(deciderName('user:sam@example.com', { actor: 'user:sam@example.com' }), 'You');
+  assert.equal(deciderName('user:alex@example.com', { actor: 'user:sam@example.com', name: 'Sam' }), 'alex@example.com');
+  assert.equal(deciderName(undefined), 'someone');
 });
