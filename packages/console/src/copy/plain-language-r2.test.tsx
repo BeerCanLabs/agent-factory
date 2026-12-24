@@ -11,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { offences } from '@beercanlabs/factory-conformance/plain-language';
 import type { AgentRecord, ApprovalItem } from '../api/types.js';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { AuthContext } from '../auth/CloudflareAuth.js';
 import type { Whoami } from '../auth/access-gate.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -76,7 +77,7 @@ const ada: AgentRecord = {
   budgetUsd: { perDay: 5, perMonth: 150 }, spendLimitUsd: 5, spendLimitMonthlyUsd: 150, currentSpendUsd: 0.004, currentSpendMonthlyUsd: 0.004,
   budget: { standing: 'ok', window: null, spentUsd: 0.004, limitUsd: 150 },
 } as AgentRecord;
-const manager: AgentRecord = { id: 'factory-manager', name: 'Factory Manager', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, budgetExempt: true, currentSpendUsd: 0.01, currentSpendMonthlyUsd: 0.02 } as AgentRecord;
+const manager: AgentRecord = { id: ADMITTED_AGENT_ID, name: 'Factory Manager', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, budgetExempt: true, currentSpendUsd: 0.01, currentSpendMonthlyUsd: 0.02 } as AgentRecord;
 const catalog = {
   models: [
     { name: 'test-small', id: 'test-small', provider: 'openai', vendorId: 'openai', credentialMode: 'api-key', displayLabel: 'test-small · OpenAI API', price: { inputPerMTok: 1, outputPerMTok: 5 } },
