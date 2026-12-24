@@ -6,6 +6,11 @@ import {
   displayChatText,
   formatChatTimestamp,
   isHiddenChatStatus,
+  nextPollDelay,
+  noReplyReason,
+  POLL_AWAITING_MAX_MS,
+  POLL_IDLE_MAX_MS,
+  POLL_MIN_MS,
   speakerLabel,
   stampOperatorTurnId,
 } from './chat-model.js';
@@ -107,5 +112,23 @@ describe('#1329 chat model', () => {
     assert.equal(activeHandoff({ holder: 'factory-manager', frontDoor: 'factory-manager' }, 'factory-manager'), null);
     assert.equal(activeHandoff(null, 'factory-manager'), null);
     assert.equal(activeHandoff(undefined, 'factory-manager'), null);
+  });
+});
+
+describe('GAP-439 chat polling and the no-reply reason', () => {
+  it('backs off: doubles with nothing new, capped short while awaiting and long when idle, and resets on news', () => {
+    assert.equal(nextPollDelay(POLL_MIN_MS, { gotNew: false, awaiting: true }), 2 * POLL_MIN_MS);
+    assert.equal(nextPollDelay(POLL_AWAITING_MAX_MS, { gotNew: false, awaiting: true }), POLL_AWAITING_MAX_MS);
+    assert.equal(nextPollDelay(POLL_AWAITING_MAX_MS, { gotNew: false, awaiting: false }), 2 * POLL_AWAITING_MAX_MS);
+    assert.equal(nextPollDelay(POLL_IDLE_MAX_MS, { gotNew: false, awaiting: false }), POLL_IDLE_MAX_MS);
+    assert.equal(nextPollDelay(POLL_IDLE_MAX_MS, { gotNew: true, awaiting: false }), POLL_MIN_MS);
+    assert.equal(nextPollDelay(0, { gotNew: false, awaiting: true }), POLL_MIN_MS);
+  });
+
+  it('names the reason in plain words', () => {
+    assert.match(noReplyReason('Ada', { state: 'FAILED', error: 'upstream model 502' }), /^Ada could not answer: its AI model could not be reached\./);
+    assert.match(noReplyReason('Ada', { state: 'FAILED', error: 'boom in a tool' }), /^Ada could not answer: its work stopped with an error\./);
+    assert.match(noReplyReason('Ada', { state: 'DONE' }), /^Ada finished without replying here\./);
+    assert.match(noReplyReason('Ada', null), /^No reply from Ada after a minute\. It may not be able to reach its AI model\./);
   });
 });
