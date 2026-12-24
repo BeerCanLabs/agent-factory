@@ -1,6 +1,6 @@
 import type { AgentRecord, ConsoleReplyItem, UnreadDmsSummary } from '../api/types.js';
 import { associateRepliesWithTurns, displayChatText } from './chat-model.js';
-import { plainState } from '../copy/plain-state.js';
+import { agentState, plainState } from '../copy/plain-state.js';
 
 export interface UnreadAgentEntry {
   agentId: string;
@@ -68,13 +68,20 @@ export function resolveUnreadTotal(
   return sum;
 }
 
-export function initialInfoEntry(agentId: string, agentName: string, agentState: string): ConversationEntry {
+const CHAT_HEADER_TAIL = 'Messages you send here go to the agent; its replies and private messages appear below.';
+
+export function initialInfoEntry(agentId: string, agentName: string, state: string): ConversationEntry {
   return {
     id: `info-${agentId}`,
     kind: 'info',
     at: new Date().toISOString(),
-    text: `${agentName}: ${plainState(agentState)}. Messages you send here go to the agent; its replies and private messages appear below.`,
+    text: `${agentName}: ${plainState(state)}. ${CHAT_HEADER_TAIL}`,
   };
+}
+
+/** GAP-439: the chat header, from the live agent record (agentState), so it moves with Agents and the agent page. */
+export function chatHeaderLine(agent: Pick<AgentRecord, 'name' | 'state' | 'placement' | 'budget'>): string {
+  return `${agent.name}: ${agentState(agent)}. ${CHAT_HEADER_TAIL}`;
 }
 
 export function isDmReplyItem(item: Pick<ConsoleReplyItem, 'kind' | 'unprompted'>): boolean {

@@ -127,3 +127,39 @@ export function visibleChatEntries(entries: ReadonlyArray<ConversationEntry>): C
 export function replyItemAgentId(item: Pick<ConsoleReplyItem, 'agentId'>): string | undefined {
   return typeof item.agentId === 'string' && item.agentId ? item.agentId : undefined;
 }
+
+/** GAP-439: how long the chat waits for a reply before it stops waiting and says why. */
+export const NO_REPLY_AFTER_MS = 60_000;
+
+/** GAP-439: reply polling. Fast while a reply is awaited, slower when idle, and never more often than every second. */
+export const POLL_MIN_MS = 1_000;
+export const POLL_AWAITING_MAX_MS = 8_000;
+export const POLL_IDLE_MAX_MS = 30_000;
+
+/**
+ * The wait before the next replies poll: back to the minimum when something arrived, otherwise doubled up to a cap that
+ * is short while a reply is awaited and long when the chat is idle.
+ */
+export function nextPollDelay(previousMs: number, opts: { gotNew: boolean; awaiting: boolean }): number {
+  if (opts.gotNew) return POLL_MIN_MS;
+  const cap = opts.awaiting ? POLL_AWAITING_MAX_MS : POLL_IDLE_MAX_MS;
+  return Math.min(cap, Math.max(POLL_MIN_MS, previousMs * 2));
+}
+
+const MODEL_TROUBLE = /model|provider|egress|route|upstream|ECONNREFUSED|ENOTFOUND|timed? ?out|\b50[234]\b|unreachable|connect/i;
+
+/**
+ * GAP-439: the plain sentence when no reply came within a minute. A run the factory reports as failed with a model or
+ * connection error says the AI model could not be reached; a run that finished without a reply says so; with nothing
+ * known it says no reply came and the likely reason.
+ */
+export function noReplyReason(name: string, run?: { state?: string; error?: string } | null): string {
+  const state = run?.state ?? '';
+  const error = run?.error ?? '';
+  if (/FAILED|TIMED_OUT|CANCELLED|PRE_FLIGHT_MISSING_SECRET/.test(state) || error) {
+    if (!error || MODEL_TROUBLE.test(error)) return `${name} could not answer: its AI model could not be reached. Open Status to check it, then send again.`;
+    return `${name} could not answer: its work stopped with an error. Open Status to check it, then send again.`;
+  }
+  if (state === 'DONE') return `${name} finished without replying here. It may have answered on another channel.`;
+  return `No reply from ${name} after a minute. It may not be able to reach its AI model. Open Status to check it, then send again.`;
+}

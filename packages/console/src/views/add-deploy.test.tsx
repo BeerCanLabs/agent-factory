@@ -144,6 +144,7 @@ describe('d1: Alex adds Ada from a form on the Agents page', () => {
     });
     await act(async () => (document.querySelector('[data-add-agent-submit]') as HTMLButtonElement).click());
     await waitFor(() => /Ada added/.test(document.body.textContent ?? ''), 'the added message');
+    assert.match(document.body.textContent ?? '', /Ada added \(Setting up\)/, 'the state is agentState\'s label');
 
     const created = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/agents'));
     assert.ok(created, 'POST /api/v1/agents was called');
@@ -233,7 +234,7 @@ describe('d2: Alex allows a connection on Ada\'s Rules tab and deploys her', () 
     assert.deepEqual(put.body.models, ['test-small'], 'the models stay as stored');
     const order = calls.map((c) => `${c.method} ${c.url}`);
     assert.ok(order.indexOf(`PUT ${put.url}`) < order.findIndex((c) => c.endsWith('/registry/agents/ada/deploy')), 'save, then deploy');
-    assert.match(document.querySelector('[data-deploy-started]')!.textContent ?? '', /Ada is being deployed/);
+    assert.match(document.querySelector('[data-deploy-started]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Asleep\./);
     assert.ok(refreshed >= 2, 'Ada\'s page reads the agent again after the save and the deploy');
   });
 

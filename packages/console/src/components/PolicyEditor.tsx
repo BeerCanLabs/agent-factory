@@ -5,6 +5,7 @@ import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from './models-model.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
+import { PLAIN_STATE_LABELS } from '../copy/plain-state.js';
 import { awaitsDeploy, connectionRows, dailyBudgetProblem, dailyBudgetText, deployProblem, policyForSave } from './rules-model.js';
 
 interface PolicyEditorProps {
@@ -133,7 +134,8 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
     setError(null);
     try {
       await factoryApi.deployAgent(agent.id);
-      setDeployed(`${agent.name} is being deployed. It is ready when its state shows as asleep.`);
+      // GAP-439: the ready state is named with the one agent-state vocabulary.
+      setDeployed(`${agent.name} is being deployed. It is ready when its state shows ${PLAIN_STATE_LABELS.SLEEPING}.`);
       onRefresh?.();
     } catch (e) {
       setError(failed(`deploy ${agent.name}`, e));

@@ -203,3 +203,131 @@ describe('GAP-435 (d17 rehearsal): an agent owner chats on a per-agent grant', (
     assert.match(sendButton(page(memberWhoami)), /\sdisabled=""/);
   });
 });
+
+describe('GAP-439 (d6, d7): one agent state, and a chat that replies or says why', () => {
+  let root: Root | undefined;
+  let originalFetch: typeof fetch | undefined;
+  const realNow = Date.now;
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount();
+    });
+    root = undefined;
+    if (originalFetch) globalThis.fetch = originalFetch;
+    Date.now = realNow;
+  });
+
+  const ada: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
+
+  function render(agent: AgentRecord, onRefresh: () => void = () => {}) {
+    act(() => {
+      root!.render(
+        <AuthContext.Provider value={operatorAuth}>
+          <AgentWorkbench agent={agent} agents={[agent]} onSelectAgent={() => {}} onRefresh={onRefresh} initialTab="terminal" />
+        </AuthContext.Provider>,
+      );
+    });
+  }
+
+  function mountAda(handler: Handler, agent: AgentRecord = ada, onRefresh: () => void = () => {}) {
+    installDom();
+    originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => handler(String(input), init)) as typeof fetch;
+    root = createRoot(document.getElementById('root')!);
+    render(agent, onRefresh);
+  }
+
+  const shownStates = () => [...document.querySelectorAll('[data-agent-state="ada"]')].map((el) => el.textContent ?? '');
+  const headerState = () => (document.querySelector('[data-entry-kind="info"]')?.textContent ?? '').split('.')[0];
+  const waking = () => bubbles('system').filter((t) => t.startsWith('Waking'));
+
+  it('the chat header, the agent page and Agents read one agent state, and move together', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { FleetView } = await import('./FleetView.js');
+    const { agentState } = await import('../copy/plain-state.js');
+    const fleetState = (a: AgentRecord) => {
+      const html = renderToStaticMarkup(<FleetView agents={[a]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+      const cell = html.match(/data-agent-state="ada"[^>]*>([\s\S]*?)<\/td>/)?.[1] ?? '';
+      return cell.replace(/<[^>]+>/g, '').trim();
+    };
+    mountAda(() => jsonResponse({ replies: [] }));
+    const records: Array<[AgentRecord, string]> = [
+      [ada, 'Asleep'],
+      [{ ...ada, state: 'RUNNING' }, 'Working'],
+      [{ ...ada, state: 'SLEEPING' }, 'Asleep'],
+      [{ ...ada, state: 'PENDING_DEPLOY' }, 'Not deployed'],
+      [{ ...ada, state: 'PENDING_BUDGET', budget: { standing: 'exhausted', window: 'perDay', spentUsd: 5, limitUsd: 5 } }, 'Out of budget'],
+      [{ ...ada, state: 'RUNNING', placement: { state: 'out_of_budget', building: 'b', presence: 'p' } }, 'Out of budget'],
+    ];
+    for (const [record, expected] of records) {
+      render(record);
+      assert.equal(agentState(record), expected);
+      assert.equal(headerState(), `Ada: ${expected}`, 'chat header');
+      assert.deepEqual(shownStates().filter((t) => !t.startsWith('Ada:')), [expected], 'agent page state');
+      assert.ok(fleetState(record).startsWith(expected), `Agents shows "${fleetState(record)}" for ${expected}`);
+    }
+  });
+
+  it('clears Waking on the first reply, shows the reply as a reply, reads on from it, and refreshes the agent state', async () => {
+    const afters: string[] = [];
+    let answered = false;
+    let refreshes = 0;
+    mountAda(
+      (url, init) => {
+        if (url.includes('/conversation') && init?.method === 'POST') return jsonResponse({ ok: true, woke: true, turnId: 't1', runId: 'r1' });
+        if (url.includes('/replies')) {
+          afters.push(new URL(url, 'http://console.test').searchParams.get('after') ?? '');
+          return jsonResponse({ replies: answered ? [{ seq: 7, turnId: 't1', runId: 'r1', content: 'Tokens are counted.', at: new Date().toISOString() }].filter((r) => r.seq > Number(afters.at(-1))) : [] });
+        }
+        return jsonResponse({});
+      },
+      ada,
+      () => {
+        refreshes += 1;
+      },
+    );
+    await typeAndEnter('Hello Ada');
+    await waitFor(() => waking().length === 1, 'the Waking line');
+    const refreshesAfterSend = refreshes;
+    answered = true;
+    await waitFor(() => bubbles('reply').length === 1, 'the reply', 5000);
+    assert.deepEqual(waking(), [], 'Waking goes as soon as the reply arrives');
+    assert.match(bubbles('reply')[0], /Ada.*Tokens are counted\./, 'the reply is a reply bubble with the speaker');
+    assert.ok(!bubbles('system').some((t) => t.includes('Tokens are counted')), 'never shown as status text');
+    assert.equal(document.querySelector('[data-chat-waiting="ada"]'), null, 'no longer typing');
+    assert.ok(refreshes > refreshesAfterSend, 'the agent state is read again when the reply lands');
+    await waitFor(() => afters.includes('7'), 'the next poll reads on from the reply', 5000);
+  });
+
+  it('says plainly why when no reply comes within 60 seconds, and stops waiting', async () => {
+    let offset = 0;
+    Date.now = () => realNow() + offset;
+    mountAda((url, init) => {
+      if (url.includes('/conversation') && init?.method === 'POST') return jsonResponse({ ok: true, woke: true, turnId: 't1', runId: 'r1' });
+      if (url.includes('/runs/r1')) return jsonResponse({ runId: 'r1', state: 'FAILED', error: 'model provider unreachable (502)' });
+      if (url.includes('/replies')) return jsonResponse({ replies: [] });
+      return jsonResponse({});
+    });
+    await typeAndEnter('Hello Ada');
+    await waitFor(() => document.querySelector('[data-chat-waiting="ada"]') !== null, 'the typing indicator');
+    offset = 61_000;
+    await waitFor(() => bubbles('error').length === 1, 'the plain reason', 6000);
+    assert.equal(bubbles('error')[0], 'Ada could not answer: its AI model could not be reached. Open Status to check it, then send again.');
+    assert.deepEqual(waking(), [], 'no Waking line left');
+    assert.equal(document.querySelector('[data-chat-waiting="ada"]'), null, 'no longer typing');
+  });
+
+  it('never polls in a tight loop, however often the page re-renders', async () => {
+    let calls = 0;
+    mountAda((url) => {
+      if (url.includes('/replies')) calls += 1;
+      return jsonResponse({ replies: [] });
+    });
+    for (let i = 0; i < 40; i++) render({ ...ada, state: i % 2 ? 'RUNNING' : 'SLEEPING' });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    assert.ok(calls <= 1, `40 re-renders in 300 ms made ${calls} replies calls`);
+  });
+});
