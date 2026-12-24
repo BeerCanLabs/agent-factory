@@ -369,14 +369,47 @@ function parseToolCalls(v: unknown): ToolCall[] | null | undefined {
   return out;
 }
 
+/** True for a JSON object Bedrock Converse, Anthropic, and Gemini accept as tool input. */
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Tool input as a plain JSON object (`Record<string, unknown>`). Bedrock Converse `ToolUseBlock.input`
+ * rejects a string, `null`, an array, or a primitive (#1403). Empty, missing, invalid, `"null"`, and
+ * non-object values become `{}`. A double-encoded object string (`"\"{}\""`) is unwrapped once.
+ */
+function asToolInputObject(raw: unknown): Record<string, unknown> {
+  let v: unknown = raw;
+  if (typeof v === 'string' || v == null) {
+    const s = typeof v === 'string' ? v.trim() : '';
+    if (!s) return {};
+    try {
+      v = JSON.parse(s) as unknown;
+    } catch {
+      return {};
+    }
+  }
+  if (typeof v === 'string') {
+    const inner = v.trim();
+    if (!inner) return {};
+    try {
+      v = JSON.parse(inner) as unknown;
+    } catch {
+      return {};
+    }
+  }
+  return isPlainObject(v) ? v : {};
+}
+
+/** OpenAI `function.arguments` for a provider tool input: always a JSON object string. */
+function toolArgumentsJson(raw: unknown): string {
+  return JSON.stringify(asToolInputObject(raw));
+}
+
 /** A tool call's arguments as the object providers with structured tool input expect. */
 function toolArgs(tc: ToolCall): Record<string, unknown> {
-  try {
-    const v = JSON.parse(tc.function.arguments || '{}') as unknown;
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : { value: v };
-  } catch {
-    return {};
-  }
+  return asToolInputObject(tc.function.arguments);
 }
 
 /**
@@ -616,7 +649,7 @@ export function fromConverse(body: unknown): ChatResult {
         type: 'function',
         function: {
           name: tu.name ?? '',
-          arguments: typeof tu.input === 'string' ? tu.input : JSON.stringify(tu.input ?? {}),
+          arguments: toolArgumentsJson(tu.input),
         },
       });
     }
@@ -951,7 +984,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
             type: 'function',
             function: {
               name: p.functionCall.name,
-              arguments: typeof p.functionCall.args === 'string' ? p.functionCall.args : JSON.stringify(p.functionCall.args ?? {}),
+              arguments: toolArgumentsJson(p.functionCall.args),
             },
             ...withThoughtSignature(sig),
           });
@@ -1104,7 +1137,7 @@ export function fromAnthropicMessages(body: unknown): ChatResult {
         type: 'function',
         function: {
           name: c.name,
-          arguments: typeof c.input === 'string' ? c.input : JSON.stringify(c.input ?? {}),
+          arguments: toolArgumentsJson(c.input),
         },
       });
     }
