@@ -105,12 +105,13 @@ describe('GitHub App start drift guard (#593)', { concurrency: false }, () => {
   let port = 0;
   const stored = new Map<string, string>();
   const dir = mkdtempSync(join(tmpdir(), 'gh-app-schema-'));
+  const ledger = new MemoryLedger();
 
   before(async () => {
     const state = {
       registryDir: dir,
       agents: new Map([['archie', { id: 'archie', name: 'Archie', state: 'IDLE', roles: [], requires: [], skillIds: [] } as any]]),
-      ledger: new MemoryLedger(),
+      ledger,
       auth: bearerAuth([{ name: 'admin', token: ADMIN, roles: ['admin'] }]),
       version: '0.1.0',
       providers: [{ name: 'mem', async get(n: string) { return stored.get(n); }, async put(n: string, v: string) { stored.set(n, v); } }],
@@ -214,7 +215,9 @@ describe('GitHub App start drift guard (#593)', { concurrency: false }, () => {
     assert.equal(schema.maxProperties, 20);
     assert.deepEqual(Object.keys(schema.properties!).sort(), [...EXPLICIT_APP_PERMISSIONS].sort());
     for (const key of EXPLICIT_APP_PERMISSIONS) assert.deepEqual([...(schema.properties![key].enum ?? [])], ['read', 'write']);
-    for (const risky of ['administration', 'secrets', 'members', 'organization_administration', 'organization_secrets', 'environments', 'repository_hooks']) {
+    // GAP-442: repository administration may be granted explicitly; organization administration and the rest may not.
+    assert.equal((EXPLICIT_APP_PERMISSIONS as readonly string[]).includes('administration'), true);
+    for (const risky of ['secrets', 'members', 'organization_administration', 'organization_secrets', 'environments', 'repository_hooks', 'organization_hooks', 'security_events']) {
       assert.equal((EXPLICIT_APP_PERMISSIONS as readonly string[]).includes(risky), false, risky);
     }
   });
@@ -243,8 +246,17 @@ describe('GitHub App start drift guard (#593)', { concurrency: false }, () => {
 
   it('refuses an unknown or high-risk permission, a bad level, a non-object, and too many entries with 400 invalid_permissions', async () => {
     for (const permissions of [
-      { administration: 'write' },
+      { organization_administration: 'write' },
+      { organization_administration: 'read' },
       { secrets: 'read' },
+      { environments: 'write' },
+      { members: 'read' },
+      { organization_secrets: 'read' },
+      { repository_hooks: 'write' },
+      { organization_hooks: 'write' },
+      { security_events: 'read' },
+      { administration: 'admin' },
+      { administration: 'write', secrets: 'write' },
       { not_a_permission: 'read' },
       { contents: 'admin' },
       { contents: true },
@@ -258,6 +270,37 @@ describe('GitHub App start drift guard (#593)', { concurrency: false }, () => {
       assert.equal(res.body.error, 'invalid_permissions');
       assert.equal(typeof res.body.message, 'string');
       assert.ok(res.body.message.length > 0);
+    }
+  });
+
+  // GAP-442 (Dale, 2026-12-24): an admin may grant administration to an agent's own app, only by naming it.
+  it('grants administration read or write only when listed, and notes the grant on the start ledger entry', async () => {
+    const started = () => ledger.query({}).filter((e) => (e as any).action === 'GITHUB_APP_SETUP_STARTED').at(-1) as any;
+
+    const write = await post({ permissions: { administration: 'write', contents: 'write', issues: 'write', organization_projects: 'write' } });
+    assert.equal(write.status, 200, JSON.stringify(write.body));
+    assert.deepEqual(write.body.manifest.default_permissions, { administration: 'write', contents: 'write', issues: 'write', organization_projects: 'write', metadata: 'read' });
+    assert.equal(started().permissions, 'explicit');
+    assert.equal(started().administration, true);
+    assert.equal(JSON.stringify(started()).includes('"write"'), false, 'the ledger notes the grant, not the values');
+
+    const read = await post({ permissions: { administration: 'read' } });
+    assert.equal(read.status, 200, JSON.stringify(read.body));
+    assert.deepEqual(read.body.manifest.default_permissions, { administration: 'read', metadata: 'read' });
+    assert.equal(started().administration, true);
+
+    const without = await post({ permissions: { contents: 'read' } });
+    assert.equal(without.status, 200, JSON.stringify(without.body));
+    assert.equal(started().permissions, 'explicit');
+    assert.equal('administration' in started(), false);
+
+    // Never from skills or flags.
+    const flags = await post({ events: true, projects: true, workflows: true, ci: true });
+    assert.equal(flags.status, 200, JSON.stringify(flags.body));
+    assert.equal('administration' in flags.body.manifest.default_permissions, false);
+    assert.equal('administration' in started(), false);
+    for (const needs of [{}, { events: true, projects: true, workflows: true, ci: true }]) {
+      assert.equal('administration' in buildManifest('https://f.example', 'a', 'A', needs).default_permissions, false);
     }
   });
 
