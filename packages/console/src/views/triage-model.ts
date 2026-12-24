@@ -63,9 +63,9 @@ export function watchdogSummary(
     ...(s.operatorPaused.length ? [`${s.operatorPaused.length} paused by an operator`] : []),
   ];
   if (s.quarantined.length + s.crashLooping.length + s.inError.length === 0) {
-    return { tone: 'normal', ...s, label: `Normal (${['0 quarantined', ...extra].join(', ')})` };
+    return { tone: 'normal', ...s, label: `Normal (${['0 stopped for crashing', ...extra].join(', ')})` };
   }
-  const parts = [`${s.quarantined.length} quarantined`];
+  const parts = [`${s.quarantined.length} stopped for crashing`];
   if (s.crashLooping.length) parts.push(`${s.crashLooping.length} crash-looping`);
   if (s.inError.length) parts.push(`${s.inError.length} in error`);
   parts.push(...extra);

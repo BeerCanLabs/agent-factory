@@ -35,14 +35,14 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
 
   it('AC1: the admit step offers one button, and locked steps after it stay locked until the deploy is done', () => {
     const html = draw({});
-    assert.match(html, /Admit and deploy the Factory Manager/);
+    assert.match(html, /Turn on the Factory Manager/);
     assert.match(html, /data-step="agent-builder" data-locked="true"/);
     assert.match(html, /data-step="hand-off" data-locked="true"/);
   });
   it('offers Chuck Finley admission even before a model test passes', () => {
     const html = renderToStaticMarkup(<GuideSteps state={modelStepState({ defaultModel: null, probe: null, now: NOW })} onAdmitFinley={() => {}} />);
     assert.match(html, /data-testid="finley-panel"/);
-    assert.match(html, /Admit and deploy Chuck Finley/);
+    assert.match(html, /Turn on Chuck Finley/);
     assert.match(html, /does not need a model/);
     assert.doesNotMatch(html, /No models are set up yet/);
     assert.doesNotMatch(html, /data-testid="chuck-handoff-panel"/);
@@ -66,8 +66,8 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
       onAdmitSkillBuilder: () => {},
       builders: builderOffers([{ id: 'agent-builder', state: 'PENDING_DEPLOY' }]),
     });
-    assert.match(html, /Admit and deploy the Agent Builder/);
-    assert.match(html, /Admit and deploy the Skill Builder/);
+    assert.match(html, /Turn on the Agent Builder/);
+    assert.match(html, /Turn on the Skill Builder/);
     assert.match(html, /data-builder="agent-builder" data-admitted="false"/);
     assert.match(html, /Not ready to start yet/);
     const deploying = draw({
@@ -76,15 +76,15 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
       onAdmitBuilder: () => {},
     });
     assert.match(deploying, /data-testid="agent-builder-admit-deploy-progress"/);
-    assert.match(deploying, /DEPLOYING/);
-    assert.doesNotMatch(deploying, /Admit and deploy the Agent Builder/);
+    assert.match(deploying, /State: setting up/);
+    assert.doesNotMatch(deploying, /Turn on the Agent Builder/);
   });
   it('shows progress while deploying, not a bare spinner', () => {
     const html = draw({ admit: { phase: 'deploying', state: 'DEPLOYING', elapsedMs: 42000 } });
     assert.match(html, /a few minutes/);
-    assert.match(html, /DEPLOYING/);
+    assert.match(html, /State: setting up/);
     assert.match(html, /42s/);
-    assert.doesNotMatch(html, /Admit and deploy the Factory Manager/);
+    assert.doesNotMatch(html, /Turn on the Factory Manager/);
   });
   it('shows the real deploy error, a next step and a retry button', () => {
     const html = draw({ admit: { phase: 'failed', message: 'connect ETIMEDOUT: the iam service at example.com is unreachable (deploy_failed)', next: 'Check the network, then press Try again.' } });
@@ -135,7 +135,7 @@ describe('ORDER: the guide lists the steps in the shared order and shows done an
     assert.match(html, /data-step="manager-model"[^>]*data-collapsed="true"/);
     assert.match(html, /data-step="agent-builder"[^>]*data-active="true"/);
     assert.match(html, /data-testid="step-details"/);
-    assert.doesNotMatch(html, /Admit and deploy the Factory Manager/);
+    assert.doesNotMatch(html, /Turn on the Factory Manager/);
   });
   it('R1-F3: linking is not gated on a channel, and the channel step links to the Channels screen', () => {
     const html = renderToStaticMarkup(<GuideSteps state={passedState} admit={{ phase: 'done' }} builderLinks={{ onOpenChannels: () => {} }} />);
@@ -174,10 +174,10 @@ describe('#1332 SetupGuide shows house-staff health', () => {
     assert.match(html, /Setup needs attention/);
     assert.match(html, /data-attention="true"/);
     assert.match(html, /data-testid="staff-attention"/);
-    assert.match(html, /Factory Manager \(quarantined\), Agent Builder \(ERROR\) and Skill Builder \(ERROR\) are not healthy/);
+    assert.match(html, /Factory Manager \(stopped for crashing\), Agent Builder \(needs attention\) and Skill Builder \(needs attention\) are not healthy/);
     assert.match(html, /data-testid="open-triage"/);
     assert.equal((html.match(/data-testid="builder-attention"/g) ?? []).length, 2, 'step 6 says why each builder cannot start');
-    assert.match(html, /In ERROR, so it cannot start/);
+    assert.match(html, /Needs attention, so it cannot start/);
     assert.doesNotMatch(html, /Not ready to start yet/);
   });
   it('a pause an operator chose is not attention-worthy', () => {
@@ -236,11 +236,11 @@ describe('#1346 completed steps expand from Details', () => {
       await act(async () => root.render(<GuideSteps state={passedState} done={{ models: true, 'manager-model': true }} onAdmit={() => {}} />));
       const manager = () => dom.window.document.querySelector('[data-step="manager-model"]');
       assert.equal(manager()?.getAttribute('data-collapsed'), 'true');
-      assert.equal(dom.window.document.body.textContent?.includes('Admit and deploy the Factory Manager'), false);
+      assert.equal(dom.window.document.body.textContent?.includes('Turn on the Factory Manager'), false);
       const details = manager()?.querySelector('[data-testid="step-details"]') as HTMLButtonElement;
       await act(async () => details.click());
       assert.equal(manager()?.getAttribute('data-collapsed'), null);
-      assert.equal(dom.window.document.body.textContent?.includes('Admit and deploy the Factory Manager'), true);
+      assert.equal(dom.window.document.body.textContent?.includes('Turn on the Factory Manager'), true);
       await act(async () => root.unmount());
     } finally {
       g.window = saved.window;

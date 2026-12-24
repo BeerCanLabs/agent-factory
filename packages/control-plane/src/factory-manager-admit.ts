@@ -54,7 +54,7 @@ const ORDER_SOUL_LINES = [
   '2. Give the Factory Manager a model: The admin admits the Factory Manager once the default model has passed its probe, so it can answer.',
   '3. Add the Agent Builder: Admit the Agent Builder so people have somewhere to be handed when they want a new agent.',
   '4. Set up channels: Set up at least one channel such as Slack or Discord to engage agents through; a new factory has none, and nobody can link an account until one exists.',
-  '5. Link channel ids to factory ids: Link each person\'s id in those channels to their factory id so agents know who is talking.',
+  '5. Link chat accounts: Link each person\'s id in those channels to their factory id so agents know who is talking.',
   '6. Hand off to the Agent Builder: Last, hand the admin to the Agent Builder to build the first agent.',
   'Channels come before linking on purpose: a person cannot link their id on Slack or Discord until an admin has set up at least one channel, and a new factory has none. If an admin asks you to link accounts and no channel is set up, send them to channel setup first and do not try to link.',
   'Approving comes only from owning an agent or being named as an approver; a role alone does not approve.',

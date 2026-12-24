@@ -162,7 +162,7 @@ export const GREETING_HELLO = 'Hello. I\'m the Factory Manager.';
 
 /** The offer that follows the hello on a first admin login. */
 export const GREETING_OFFER =
-  'This factory is just getting started. I can walk you through the remaining setup: adding a model, building the rest of the house staff, and giving Chuck Finley the access his jobs need.';
+  'This factory is just getting started. I can walk you through the remaining setup: adding a model, turning on the other factory helpers, and giving Chuck Finley the access his jobs need.';
 
 /** The offer when required setup is already complete. */
 export const GREETING_READY =
@@ -175,7 +175,7 @@ export const GREETING_READY =
  */
 export function greetingOffer(note?: StaffHealthNote | null, setupComplete = false): string {
   if (note) {
-    const lead = note.kind === 'unknown' ? 'I could not check the house staff just now.' : 'Some of the house staff need attention first.';
+    const lead = note.kind === 'unknown' ? 'I could not check the factory helpers just now.' : 'Some of the factory helpers need attention first.';
     return `${lead} ${note.text} After that, I can walk you through the rest of setup.`;
   }
   return setupComplete ? GREETING_READY : GREETING_OFFER;
@@ -191,11 +191,11 @@ export interface GreetingWalkStep {
 /** Remaining setup the Manager offers to walk through on first login. */
 export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
   { id: 'models', title: 'Add a model', text: 'Add a model for the factory, make it the default, and run a test call. This walkthrough itself does not need a model.', screen: 'get-started' },
-  { id: 'manager-model', title: 'Give me a model', text: 'Admit me and connect that model, so I can answer later. I can walk you through setup before that.', screen: 'get-started' },
-  { id: 'house-staff', title: 'Build the rest of the house staff', text: 'Add the Agent Builder, the Skill Builder, and Chuck Finley. With me, they are the house staff: I run the factory, the Agent Builder builds agents, the Skill Builder builds skills, and Chuck reads spend.', screen: 'get-started' },
-  { id: 'chuck-access', title: 'Give Chuck Finley the access he needs', text: 'Admit Chuck as house staff. He can then read this factory\'s cloud bill, read each agent\'s spend and budget, and refresh model rates every week. After house staff is set up, he takes over the guide for budgets, budget approvers, and roles. He does not change a budget or a bill on his own authority.', screen: 'get-started' },
+  { id: 'manager-model', title: 'Give me a model', text: 'Turn me on and connect that model, so I can answer later. I can walk you through setup before that.', screen: 'get-started' },
+  { id: 'house-staff', title: 'Turn on the other factory helpers', text: 'Add the Agent Builder, the Skill Builder, and Chuck Finley. With me, they are the factory helpers: I run the factory, the Agent Builder builds agents, the Skill Builder builds skills, and Chuck reads spend.', screen: 'get-started' },
+  { id: 'chuck-access', title: 'Give Chuck Finley the access he needs', text: 'Turn Chuck on as a factory helper. He can then read this factory\'s cloud bill, read each agent\'s spend and budget, and refresh model rates every week. After the factory helpers are set up, he takes over the guide for budgets, budget approvers, and roles. He does not change a budget or a bill on his own authority.', screen: 'get-started' },
   { id: 'channels', title: 'Set up channels', text: 'Optional. People can chat in the console web interface. Set up a channel later if you want Slack, Discord or Buzz.', screen: 'channels' },
-  { id: 'link-ids', title: 'Link channel ids', text: 'Optional. Link each person\'s channel id to their factory id if you set up a channel.', screen: 'profile' },
+  { id: 'link-ids', title: 'Link chat accounts', text: 'Optional. If you set up a chat channel such as Slack, link each person\'s chat account to their sign-in here.', screen: 'profile' },
   { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'get-started' },
 ];
 

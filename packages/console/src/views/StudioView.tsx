@@ -5,6 +5,7 @@ import { STUDIO_EXAMPLE_MANIFEST, parseStudioManifest, studioFailure, studioRegi
 import { usePermissions } from '../auth/usePermissions.js';
 import { factoryApi } from '../api/client.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { plainState } from '../copy/plain-state.js';
 
 interface StudioViewProps {
   onRefresh: () => void;
@@ -71,11 +72,11 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm transition-colors">
           <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
             <GitBranch className="w-4 h-4 text-blue-500" />
-            <span>Register Standalone Agent Repository</span>
+            <span>Add an agent from its code repository</span>
           </h3>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Git Source Repository URL</label>
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Code repository address</label>
             <input
               type="text"
               placeholder="https://github.com/your-org/your-agent.git (optional)"
@@ -86,7 +87,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Cartridge Manifest Specification (cartridge.yaml)</label>
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Agent settings file (cartridge.yaml)</label>
             <textarea
               rows={12}
               value={cartridgeYaml}
@@ -100,7 +101,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
             disabled={isRegistering || !permissions.canDeploy}
             className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold rounded-lg flex items-center justify-center space-x-2 shadow-lg transition"
           >
-            <span>{isRegistering ? 'Validating Pre-Flight...' : 'Validate & Register Cartridge'}</span>
+            <span>{isRegistering ? 'Checking...' : 'Check and add the agent'}</span>
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
@@ -117,7 +118,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
               <div className="flex items-start space-x-2.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold text-slate-900 dark:text-white">Zero Plaintext Secret Exposure</div>
+                  <div className="font-semibold text-slate-900 dark:text-white">The agent never sees its keys</div>
                   <p className="text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
                     Declare the names of the keys the agent needs. The factory keeps the values and adds them to its calls; the agent never sees them.
                   </p>
@@ -127,9 +128,9 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
               <div className="flex items-start space-x-2.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                 <div>
-                  <div className="font-semibold text-slate-900 dark:text-white">Dynamic Egress Policy Synthesis</div>
+                  <div className="font-semibold text-slate-900 dark:text-white">Outside access is asked for, not given</div>
                   <p className="text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
-                    Outbound routes and external hosts declared in <code className="text-emerald-600 dark:text-emerald-400">cartridge.yaml</code> are requests: an admin grants them in the agent's rules, never beyond what is declared.
+                    The services and websites listed in <code className="text-emerald-600 dark:text-emerald-400">cartridge.yaml</code> are requests: an admin allows them in the agent's rules, and never more than the file lists.
                   </p>
                 </div>
               </div>
@@ -158,7 +159,7 @@ export const StudioView: React.FC<StudioViewProps> = ({ onRefresh }) => {
                 <span>Added {registered.name}.</span>
               </div>
               <p className="text-emerald-700 dark:text-emerald-400/80">
-                The factory recorded <span className="font-mono">{registered.id}</span> in state {registered.state}.
+                The factory saved <span className="font-mono">{registered.id}</span>. It is {plainState(registered.state).toLowerCase()}.
               </p>
               {registered.warnings && registered.warnings.length > 0 && (
                 <ul className="list-disc pl-5 text-amber-700 dark:text-amber-400 space-y-1">

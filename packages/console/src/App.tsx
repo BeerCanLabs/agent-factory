@@ -425,7 +425,7 @@ const MainLayout: React.FC = () => {
 
           {currentScreen === 'approvals' && (
 
-            <ApprovalsView approvals={approvals} onRefresh={loadData} />
+            <ApprovalsView approvals={approvals} onRefresh={loadData} agents={allAgents} />
           )}
 
           {currentScreen === 'finops' && (

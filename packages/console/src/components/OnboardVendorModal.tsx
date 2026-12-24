@@ -150,11 +150,11 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       try {
         const u = new URL(customUpstream.trim());
         if (u.protocol !== 'https:') {
-          setError('Upstream base URL must start with https://');
+          setError('The provider\'s web address must start with https://');
           return;
         }
       } catch {
-        setError('Upstream base URL must be a valid URL (e.g. https://api.deepseek.com)');
+        setError('The provider\'s web address must be a full address, such as https://api.deepseek.com');
         return;
       }
       try {
@@ -234,7 +234,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
   const handleStep3Next = () => {
     if (selectedRawIds.size === 0) {
-      setError('Please select at least one model to admit to the factory');
+      setError('Select at least one model to add to the factory');
       return;
     }
     setError(null);
@@ -257,7 +257,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         onSuccess();
         onClose();
       } catch (e: any) {
-        setError(failed('admit the models', e));
+        setError(failed('add the models', e));
       } finally {
         setIsSubmitting(false);
       }
@@ -297,7 +297,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       onSuccess();
       onClose();
     } catch (e: any) {
-      setError(failed('admit the models', e));
+      setError(failed('add the models', e));
     } finally {
       setIsSubmitting(false);
     }
@@ -445,7 +445,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                     />
                   </div>
                   <div>
-                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Upstream Base URL</label>
+                    <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Provider's web address</label>
                     <input
                       type="text"
                       value={customUpstream}
@@ -804,11 +804,11 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
               >
                 {isSubmitting ? (
                   <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Admitting Models...
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Adding models...
                   </>
                 ) : (
                   <>
-                    <CheckCircle className="w-3.5 h-3.5" /> Admit {selectedRawIds.size} Models
+                    <CheckCircle className="w-3.5 h-3.5" /> Add {selectedRawIds.size} models
                   </>
                 )}
               </button>

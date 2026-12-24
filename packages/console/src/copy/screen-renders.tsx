@@ -3,7 +3,7 @@
 // a new screen is added once. Only tests import this module; the app bundle never does.
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { AgentRecord, AgentState } from '../api/types.js';
+import type { AgentRecord, AgentState, ApprovalItem } from '../api/types.js';
 import { AuthContext } from '../auth/CloudflareAuth.js';
 import type { Whoami } from '../auth/access-gate.js';
 import { Sidebar, type ScreenId } from '../components/Sidebar.js';
@@ -19,7 +19,9 @@ import { KeysView } from '../views/KeysView.js';
 import { LedgerView } from '../views/LedgerView.js';
 import { LegacyCredentialsView } from '../views/LegacyCredentialsView.js';
 import { ProfileView } from '../views/ProfileView.js';
-import { ReadinessView } from '../views/ReadinessView.js';
+import { ReadinessPanel, ReadinessView } from '../views/ReadinessView.js';
+import { readinessPage } from '../views/readiness-model.js';
+import type { ReadinessRead } from '../api/client.js';
 import { SetupGuide } from '../views/SetupGuide.js';
 import { SignInProvidersView } from '../views/SignInProvidersView.js';
 import { SkillsView } from '../views/SkillsView.js';
@@ -91,17 +93,49 @@ export const finley: AgentRecord = {
   state: 'SLEEPING',
   model: 'test-model',
   houseStaff: true,
-  houseStaffPrivileges: ['spend.read'],
+  houseStaffPrivileges: ['agents.read', 'spend.read', 'policy.budget.read', 'models.read', 'mcp.use'],
 };
 export const ada = agentIn('SLEEPING', 0);
 const everyone = [...fleetInEveryState, finley];
+
+/** GAP-441: a held request as the d17 walkthrough met it, from ada through the models route. */
+const heldFromAda: ApprovalItem = {
+  approvalId: 'held-ada',
+  agentId: ada.id,
+  runId: 'run-ada',
+  route: 'models',
+  tool: 'POST /v1/messages',
+  argsSha256: 'abc',
+  state: 'pending',
+  requestedAt: '2026-12-23T16:44:40.000Z',
+  kind: 'held',
+};
+
+/** GAP-441: every readiness row unmet, with the labels, causes and fixes the factory's readiness route sends. */
+const readinessFromFactory: ReadinessRead = {
+  ready: false,
+  rows: [
+    { id: 'sign_in_provider', label: 'Sign-in provider configured and tested', status: 'red', detail: 'no sign-in provider is live (a provider goes live only after its test sign-in)', fix: 'Add a sign-in provider and complete its test sign-in (POST /api/v1/setup/idp/test).' },
+    { id: 'default_model', label: 'Default model set', status: 'red', detail: 'no default model is set', fix: 'Admit a model and set it as the default.' },
+    { id: 'model_route', label: 'Model route healthy', status: 'amber', detail: 'stale: the last successful probe is older than seven days', fix: 'Run the model probe for the default model (POST /api/v1/models/probe).' },
+    { id: 'factory_manager', label: 'Factory Manager admitted', status: 'red', detail: 'the Factory Manager is not admitted', fix: 'Admit it, with the one-action admit in the console setup guide.' },
+    { id: 'identity_linked', label: 'Identity linked', status: 'red', detail: 'no person has linked a channel id to their factory id', fix: 'Optional for opening setup. Set up a channel first, then link channel ids on the Identities page (admin) or ask each person to link theirs on the Profile page.' },
+    { id: 'ledger_store', label: 'Ledger store reachable', status: 'red', detail: 'the ledger store cannot be read', fix: 'Check the ledger store and its credentials.' },
+  ],
+  unmet: [],
+  notDelivered: [
+    { id: 'egress_hosts', label: 'Egress hosts allowed', status: 'not delivered', waitsFor: '#1124' },
+    { id: 'front_door', label: 'Front-door certificate and source ranges', status: 'not delivered', waitsFor: '#1060' },
+    { id: 'backups', label: 'Backups', status: 'not delivered', waitsFor: '#861' },
+  ],
+};
 
 /** Every ScreenId, rendered on its own as App mounts it. Workbench and Saved logins get their heading from App. */
 export const screens: Record<ScreenId, () => string> = {
   'get-started': () => renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} onAct={noop} />),
   security: () => asRole(adminWhoami, <SecurityScreen isAdmin readsLedger onSelectTab={noop} />),
   guide: () => renderToStaticMarkup(<SetupGuide agents={fleetInEveryState.map((a) => ({ id: a.id, state: a.state }))} />),
-  readiness: () => renderToStaticMarkup(<ReadinessView />),
+  readiness: () => renderToStaticMarkup(<ReadinessView />) + renderToStaticMarkup(<ReadinessPanel page={readinessPage(readinessFromFactory)} reopened />),
   fleet: () => renderToStaticMarkup(<FleetView agents={everyone} onSelectAgent={noop} onRefresh={noop} />),
   workbench: () => renderToStaticMarkup(<AgentWorkbench agent={ada} agents={everyone} onSelectAgent={noop} onRefresh={noop} />),
   credentials: () => renderToStaticMarkup(<CredentialsView agents={[ada]} agentId={ada.id} onSelectAgent={noop} onChanged={noop} />),
@@ -110,7 +144,7 @@ export const screens: Record<ScreenId, () => string> = {
   systems: () => renderToStaticMarkup(<SystemsView />),
   models: () => renderToStaticMarkup(<ExecutiveOfficeView />),
   subscriptions: () => asRole(adminWhoami, <SubscriptionsView />),
-  approvals: () => renderToStaticMarkup(<ApprovalsView approvals={[]} onRefresh={noop} />),
+  approvals: () => renderToStaticMarkup(<ApprovalsView approvals={[]} onRefresh={noop} />) + renderToStaticMarkup(<ApprovalsView approvals={[heldFromAda]} onRefresh={noop} agents={everyone} />),
   finops: () => renderToStaticMarkup(<FinOpsView agents={everyone} onRefresh={noop} />),
   ledger: () => renderToStaticMarkup(<LedgerView />),
   triage: () => renderToStaticMarkup(<TriageView />),

@@ -54,7 +54,7 @@ describe('first login of a fresh factory', () => {
 
   it('the setup offer names the remaining walkthrough, including a model and house staff', () => {
     assert.match(GREETING_OFFER, /model/);
-    assert.match(GREETING_OFFER, /house staff/);
+    assert.match(GREETING_OFFER, /factory helpers/);
     assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'manager-model'));
     assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'house-staff'));
     // Slice 4 (d11): the admin's walk is the unfinished Get started rows.
@@ -89,7 +89,7 @@ describe('#1332 greeting reflects house-staff health', () => {
     const attention = [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }];
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={attention} />);
     assert.doesNotMatch(html, /just getting started/);
-    assert.match(html, /Some of the house staff need attention first\. Agent Builder \(ERROR\) is not healthy\. Open Triage to see why\./);
+    assert.match(html, /Some of the factory helpers need attention first\. Agent Builder \(needs attention\) is not healthy\. Open Triage to see why\./);
     assert.match(html, /data-testid="greeting-triage"/);
   });
   it('the walk starts at Triage and names the staff, the same way the offer does', () => {
@@ -100,7 +100,7 @@ describe('#1332 greeting reflects house-staff health', () => {
     assert.equal(greetingWalkSteps(null), GREETING_WALK_STEPS);
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={attention} initialPhase="walk" />);
     assert.match(html, /Look at Triage first/);
-    assert.match(html, /Agent Builder \(ERROR\) is not healthy/);
+    assert.match(html, /Agent Builder \(needs attention\) is not healthy/);
     assert.match(html, new RegExp(`Step 1 of ${GREETING_WALK_STEPS.length + 1}`));
   });
   it('a healthy factory keeps the usual offer and no Triage button', () => {
@@ -125,7 +125,7 @@ describe('#1332 greeting when staff health is unknown, and a frozen walk', () =>
   it('a failed fleet read is not a healthy factory: the offer says health was not checked and offers Triage', () => {
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion attention={[]} staffHealthUnknown />);
     assert.doesNotMatch(html, /just getting started/);
-    assert.match(html, /I could not check the house staff just now\. The fleet could not be loaded/);
+    assert.match(html, /I could not check the factory helpers just now\. The fleet could not be loaded/);
     assert.match(html, /data-testid="greeting-triage"/);
     const walk = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion staffHealthUnknown initialPhase="walk" />);
     assert.match(walk, /Look at Triage first/);

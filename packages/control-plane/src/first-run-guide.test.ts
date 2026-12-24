@@ -33,7 +33,7 @@ describe('first-run guide', () => {
     const soul = admit.DEFAULT_SOUL as string;
     assert.match(soul, /cannot link their id on Slack or Discord until an admin has set up at least one channel/);
     assert.match(soul, /no channel is set up, send them to channel setup first and do not try to link/);
-    assert.ok(soul.indexOf('Set up channels') < soul.indexOf('Link channel ids'));
+    assert.ok(soul.indexOf('Set up channels') < soul.indexOf('Link chat accounts'));
   });
   it('GAP-408: the soul and the guide treat channel steps as optional, and opening setup can finish without them', () => {
     const soul = admit.DEFAULT_SOUL as string;

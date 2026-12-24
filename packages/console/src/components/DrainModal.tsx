@@ -50,7 +50,7 @@ export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, 
             <span className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-500 font-bold">🚀</span>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">Install Agent Update</h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Cartridge: {agent.name} ({agent.id})</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Agent: {agent.name}</p>
             </div>
           </div>
           <button

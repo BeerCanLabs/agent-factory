@@ -3,7 +3,7 @@ import { CheckCircle, Lock, AlertTriangle, Play, ChevronDown, ChevronRight } fro
 import { factoryApi, ADMITTED_AGENT_ID } from '../api/client.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { agentDisplayName } from '../copy/plain-state.js';
+import { agentDisplayName, plainState } from '../copy/plain-state.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -63,10 +63,10 @@ const StaffAdmitBlock: React.FC<{
   return (
     <div data-testid={testId}>
       {admit.phase === 'idle' && !finished && <p>{idle}</p>}
-      {admit.phase === 'admitting' && <p role="status">Admitting...</p>}
+      {admit.phase === 'admitting' && <p role="status">Adding to the factory...</p>}
       {admit.phase === 'deploying' && (
         <p role="status" data-testid={`${testId}-deploy-progress`}>
-          Deploying. This can take a few minutes; you can leave this page open. State: {admit.state ?? 'checking'}, {Math.round(admit.elapsedMs / 1000)}s so far.
+          Deploying. This can take a few minutes; you can leave this page open. State: {admit.state ? plainState(admit.state).toLowerCase() : 'checking'}, {Math.round(admit.elapsedMs / 1000)}s so far.
         </p>
       )}
       {finished && admit.phase !== 'failed' && <p role="status">{done}</p>}
@@ -173,11 +173,11 @@ export const GuideSteps: React.FC<{
       )}
       {step.id === 'manager-model' && !step.locked && (
         <div className="mt-2 text-xs" data-testid="admit-panel">
-          {admit.phase === 'idle' && <p>Admit the Factory Manager and connect the default model so it can answer in Chat.</p>}
-          {admit.phase === 'admitting' && <p role="status">Admitting the Factory Manager...</p>}
+          {admit.phase === 'idle' && <p>Turn on the Factory Manager and connect the default model so it can answer in Chat.</p>}
+          {admit.phase === 'admitting' && <p role="status">Adding the Factory Manager to the factory...</p>}
           {admit.phase === 'deploying' && (
             <p role="status" data-testid="deploy-progress">
-              Deploying. This can take a few minutes; you can leave this page open. State: {admit.state ?? 'checking'}, {Math.round(admit.elapsedMs / 1000)}s so far.
+              Deploying. This can take a few minutes; you can leave this page open. State: {admit.state ? plainState(admit.state).toLowerCase() : 'checking'}, {Math.round(admit.elapsedMs / 1000)}s so far.
             </p>
           )}
           {admit.phase === 'done' && <p role="status">The Factory Manager is deployed. Open Chat when you want to talk to it.</p>}
@@ -189,31 +189,31 @@ export const GuideSteps: React.FC<{
           )}
           {(admit.phase === 'idle' || admit.phase === 'failed') && onAdmit && (
             <button className={step.id === activeId ? primaryBtn : quietBtn} disabled={working} onClick={onAdmit}>
-              {admit.phase === 'failed' ? 'Try again' : 'Admit and deploy the Factory Manager'}
+              {admit.phase === 'failed' ? 'Try again' : 'Turn on the Factory Manager'}
             </button>
           )}
         </div>
       )}
       {step.id === 'agent-builder' && !step.locked && (
         <div className="mt-2 text-xs space-y-3" data-testid="agent-builder-panel">
-          <p>The Agent Builder interviews you and publishes a new agent. Admit and deploy it so there is someone to hand off to.</p>
+          <p>The Agent Builder interviews you and publishes a new agent. Turn it on so there is someone to hand off to.</p>
           <StaffAdmitBlock
             admit={builderAdmit}
             onAdmit={onAdmitBuilder}
             ready={builders.find((b) => b.id === 'agent-builder')?.admitted === true}
-            idle="One action admits the Agent Builder and deploys it."
-            button="Admit and deploy the Agent Builder"
+            idle="One click adds the Agent Builder to the factory and deploys it."
+            button="Turn on the Agent Builder"
             done="The Agent Builder is deployed. Open Chat with Agent Builder when you want to talk to it."
             testId="agent-builder-admit"
             primary={step.id === activeId}
           />
-          <p>The Skill Builder turns a described task into a skill an agent can adopt. Admit and deploy it the same way.</p>
+          <p>The Skill Builder turns a described task into a skill an agent can adopt. Turn it on the same way.</p>
           <StaffAdmitBlock
             admit={skillAdmit}
             onAdmit={onAdmitSkillBuilder}
             ready={builders.find((b) => b.id === 'skill-builder')?.admitted === true}
-            idle="One action admits the Skill Builder and deploys it."
-            button="Admit and deploy the Skill Builder"
+            idle="One click adds the Skill Builder to the factory and deploys it."
+            button="Turn on the Skill Builder"
             done="The Skill Builder is deployed. Open Chat with Skill Builder when you want to talk to it."
             testId="skill-builder-admit"
           />
@@ -247,7 +247,7 @@ export const GuideSteps: React.FC<{
                 <strong>{b.name}</strong>: {b.purpose}{' '}
                 {b.attentionState ? (
                   <span className="text-amber-700 dark:text-amber-400" data-testid="builder-attention">
-                    {b.attentionState === 'quarantined' ? 'Quarantined by the crash-loop watchdog' : `In ${b.attentionState}`}, so it cannot start.{' '}
+                    {b.attentionState === 'quarantined' ? 'Stopped by the factory because it kept crashing' : plainState(b.attentionState)}, so it cannot start.{' '}
                     {onOpenTriage ? <button className="underline" onClick={onOpenTriage}>Open {screenTitle('triage')} to see why</button> : `Open ${screenTitle('triage')} to see why.`}
                   </span>
                 ) : b.admitted && builderLinks?.onOpenAgent ? (
@@ -365,14 +365,14 @@ export const GuideSteps: React.FC<{
         {required.map((step, i) => renderStep(step, i + 1))}
       </ol>
       <div id="guide-step-finley" className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs" data-testid="finley-panel">
-        <p className="text-sm font-semibold">House staff: {agentDisplayName({ id: 'finley', name: 'Chuck Finley' })}</p>
-        <p className="mt-1">Chuck reads this factory's cloud bill and each agent's spend against its budget. Admit and deploy him when you want that help. This step does not need a model.</p>
+        <p className="text-sm font-semibold">Factory helper: {agentDisplayName({ id: 'finley', name: 'Chuck Finley' })}</p>
+        <p className="mt-1">Chuck reads this factory's cloud bill and each agent's spend against its budget. Turn him on when you want that help. This step does not need a model.</p>
         <StaffAdmitBlock
           admit={finleyAdmit}
           onAdmit={onAdmitFinley}
           ready={finleyAdmitted}
-          idle="One action admits Chuck Finley and deploys him."
-          button="Admit and deploy Chuck Finley"
+          idle="One click adds Chuck Finley to the factory and deploys him."
+          button="Turn on Chuck Finley"
           done="Chuck Finley is deployed. Open Chat when you want to talk to him."
           testId="finley-admit"
         />

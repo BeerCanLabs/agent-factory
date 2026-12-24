@@ -20,7 +20,7 @@ describe('E5-S6 AC1: unmet rows show in fix order with cause text', () => {
   });
   it('shows not-delivered rows as such', () => {
     const p = readinessPage(read([row('a', 'red')]));
-    assert.match(p.notDelivered[0].text, /Not delivered yet \(waits for #861\)/);
+    assert.equal(p.notDelivered[0].text, 'Not delivered yet');
   });
 });
 
@@ -78,6 +78,7 @@ describe('X1207: Setup does not show a red Default budget set for house staff wi
     assert.match(html, /data-row="channels_configured"/);
     assert.match(html, /data-row="identity_linked"/);
     assert.match(html, /Channels configured/);
-    assert.match(html, /Identity linked/);
+    assert.match(html, /Chat accounts linked/);
+    assert.doesNotMatch(html, /Identity linked|channel id/);
   });
 });

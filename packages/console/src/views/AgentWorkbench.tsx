@@ -97,7 +97,7 @@ const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, 
         : { text: 'Open Status to see why it is not running', tab: 'status' },
   },
   no_model_route: {
-    sentence: (name) => `There is no model route for ${name}, so it has nothing to think with.`,
+    sentence: (name) => `${name} has no AI model to use, so it has nothing to think with.`,
     action: () => ({ text: 'Open Models to choose a model', tab: 'models' }),
   },
   agent_unreachable: {
@@ -704,10 +704,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               onClick={handleDeploy}
               disabled={!permissions.canDeploy}
               className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-lg font-semibold text-xs flex items-center space-x-1.5 shadow-sm transition"
-              title={permissions.canDeploy ? 'Deploy Agent: Provision Cloud Compute & IAM' : cannotReason('deploy', agent)}
+              title={permissions.canDeploy ? 'Deploy: start this agent so it can work' : cannotReason('deploy', agent)}
             >
               <UploadCloud className="w-3.5 h-3.5" />
-              <span>Deploy to Cloud</span>
+              <span>Deploy</span>
             </button>
           )}
           {agent.state === 'PENDING_DEPLOY' && !permissions.canDeploy && (
