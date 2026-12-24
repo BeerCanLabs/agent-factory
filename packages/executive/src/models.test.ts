@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ModelUpstreamError, bedrockConverse, formatModelDisplayLabel, fromConverse, parseModelCatalog, toConverse, type CatalogEntry, type ChatRequest } from './models.js';
+import { ModelUpstreamError, bedrockConverse, formatModelDisplayLabel, fromConverse, parseChatRequest, parseModelCatalog, toConverse, type CatalogEntry, type ChatRequest } from './models.js';
 import { signV4 } from './sigv4.js';
 
 describe('model catalog and translation', () => {
@@ -123,6 +123,124 @@ describe('Converse response mapping', () => {
     assert.equal(fromConverse({ usage: { inputTokens: '1', outputTokens: 2 } }).usage, null);
     assert.deepEqual(fromConverse(undefined), { content: '', finishReason: 'stop', usage: null });
     assert.deepEqual(fromConverse('nope'), { content: '', finishReason: 'stop', usage: null });
+  });
+
+  it('normalizes toolUse.input to a JSON object string for every Bedrock shape (#1403)', () => {
+    const argsOf = (input: unknown) =>
+      fromConverse({
+        output: { message: { content: [{ toolUse: { toolUseId: 'call_1', name: 'read_document', input } }] } },
+        stopReason: 'tool_use',
+      }).toolCalls?.[0].function.arguments;
+    assert.equal(argsOf({}), '{}');
+    assert.equal(argsOf({ a: 1 }), '{"a":1}');
+    assert.equal(argsOf('{}'), '{}');
+    assert.equal(argsOf('{"a":1}'), '{"a":1}');
+    assert.equal(argsOf(''), '{}');
+    assert.equal(argsOf('null'), '{}');
+    assert.equal(argsOf(null), '{}');
+    assert.equal(argsOf(undefined), '{}');
+    assert.equal(argsOf('""'), '{}');
+    assert.equal(argsOf('"{\\"a\\":1}"'), '{"a":1}');
+    assert.equal(argsOf([1, 2]), '{}');
+    assert.equal(argsOf(3), '{}');
+    assert.equal(argsOf(true), '{}');
+    assert.equal(argsOf('{"a":'), '{}');
+    assert.equal(argsOf('not-json'), '{}');
+  });
+});
+
+describe('Bedrock Converse toolUse.input is always a JSON object (#1403)', () => {
+  const TOOLS = [{ type: 'function', function: { name: 'read_document', description: 'Returns the document to summarize.', parameters: { type: 'object', properties: {} } } }];
+
+  function converseInput(args: unknown) {
+    const parsed = parseChatRequest({
+      messages: [
+        { role: 'system', content: 'You summarize documents.' },
+        { role: 'user', content: 'Summarize the document.' },
+        { role: 'assistant', content: null, tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_document', arguments: args } }] },
+        { role: 'tool', tool_call_id: 'call_1', content: 'doc' },
+      ],
+      tools: TOOLS,
+    });
+    assert.equal(parsed.ok, true, JSON.stringify(parsed));
+    const body = toConverse((parsed as { ok: true; req: ChatRequest }).req, 'openai.gpt-oss-20b-1:0');
+    const block = body.messages[1].content[0] as { toolUse?: { input?: unknown } };
+    return { body, input: block.toolUse?.input };
+  }
+
+  function assertPlainObject(input: unknown, expected: Record<string, unknown>) {
+    assert.equal(input !== null && typeof input === 'object' && !Array.isArray(input), true, JSON.stringify(input));
+    assert.deepEqual(input, expected);
+    const wire = JSON.parse(JSON.stringify({ input })) as { input: unknown };
+    assert.equal(wire.input !== null && typeof wire.input === 'object' && !Array.isArray(wire.input), true);
+  }
+
+  it('maps every echoed argument shape to a plain object on the follow-up Converse request', () => {
+    const cases: Array<[unknown, Record<string, unknown>]> = [
+      ['', {}],
+      ['null', {}],
+      [undefined, {}],
+      [null, {}],
+      ['{}', {}],
+      ['{"a":1}', { a: 1 }],
+      ['"{\\"a\\":1}"', { a: 1 }],
+      [{ a: 1 }, { a: 1 }],
+      [[1, 2], {}],
+      [3, {}],
+      ['[]', {}],
+      ['{"a":', {}],
+      ['not-json', {}],
+      ['""', {}],
+    ];
+    for (const [args, expected] of cases) {
+      const { input } = converseInput(args);
+      assertPlainObject(input, expected);
+    }
+  });
+
+  it('round-trips llm-summarizer turn 2 through bedrock-converse with a plain toolUse.input', async () => {
+    const sent: unknown[] = [];
+    const adapter = bedrockConverse({
+      credentials: async () => ({ accessKeyId: 'AKID', secretAccessKey: 'secret' }),
+      endpoint: (region) => `https://bedrock.test/${region}/`,
+      fetch: (async (_url: URL, init: RequestInit) => {
+        sent.push(JSON.parse(String(init.body)));
+        if (sent.length === 1) {
+          return new Response(JSON.stringify({
+            output: { message: { content: [{ toolUse: { toolUseId: 'call_1', name: 'read_document', input: '' } }] } },
+            stopReason: 'tool_use',
+            usage: { inputTokens: 8, outputTokens: 4 },
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          output: { message: { content: [{ text: 'A short summary.' }] } },
+          stopReason: 'end_turn',
+          usage: { inputTokens: 12, outputTokens: 4 },
+        }), { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    const entry: CatalogEntry = { provider: 'bedrock-converse', id: 'openai.gpt-oss-20b-1:0', region: 'us-east-1' };
+
+    // Same message shapes as agents/examples/llm-summarizer/worker.mjs.
+    const messages: Array<Record<string, unknown>> = [
+      { role: 'system', content: 'You summarize documents. Always call read_document to get the document; never invent its content.' },
+      { role: 'user', content: 'Summarize the document.' },
+    ];
+    const turn1 = parseChatRequest({ model: 'gpt-oss-20b', max_tokens: 300, messages, tools: TOOLS });
+    assert.equal(turn1.ok, true);
+    const first = await adapter.complete(entry, (turn1 as { ok: true; req: ChatRequest }).req);
+    assert.equal(first.finishReason, 'tool_calls');
+    messages.push({ role: 'assistant', content: first.content || null, tool_calls: first.toolCalls });
+    messages.push({ role: 'tool', tool_call_id: first.toolCalls![0].id, content: 'Reference code ABC.' });
+
+    const turn2 = parseChatRequest({ model: 'gpt-oss-20b', max_tokens: 300, messages, tools: TOOLS });
+    assert.equal(turn2.ok, true, JSON.stringify(turn2));
+    const second = await adapter.complete(entry, (turn2 as { ok: true; req: ChatRequest }).req);
+    assert.equal(second.content, 'A short summary.');
+
+    const followUp = sent[1] as { messages: Array<{ role: string; content: Array<{ toolUse?: { input?: unknown } }> }> };
+    const input = followUp.messages[1].content[0].toolUse?.input;
+    assertPlainObject(input, {});
   });
 });
 
