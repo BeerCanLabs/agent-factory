@@ -20,9 +20,13 @@ import {
   KeyRound,
   ArrowUpCircle,
   Sparkles,
+  Plus,
 } from 'lucide-react';
 import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
+import { holds } from '../auth/access-gate.js';
+import { AddAgentDialog } from '../components/AddAgentDialog.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
@@ -81,6 +85,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onCheckUpdate,
 }) => {
   const permissions = usePermissions();
+  // GAP-437 (d17 d1): Add an agent shows for whoever whoami says may create agents.
+  const { whoami } = useAuth();
+  const canAddAgent = holds(whoami, 'agents.create');
+  const [adding, setAdding] = useState(false);
   const agents = visibleAgents(allAgents, showFixtures);
   const fixtureCount = allAgents.length - visibleAgents(allAgents, false).length;
   const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null);
@@ -370,6 +378,17 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </p>
         </ConfirmDialog>
       )}
+      {adding && (
+        <AddAgentDialog
+          takenIds={allAgents.map((a) => a.id)}
+          onClose={() => setAdding(false)}
+          onAdded={(a) => {
+            setAdding(false);
+            setActionMessage(`${a.name} added. Open ${a.name} and go to the Rules tab to allow a connection, then deploy.`);
+            onRefresh();
+          }}
+        />
+      )}
       {/* Action Notification */}
       <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
       {actionMessage && (
@@ -399,6 +418,18 @@ export const FleetView: React.FC<FleetViewProps> = ({
               : 'Complete unified view of all factory agents and system actors.'}
           </p>
         </div>
+
+        {canAddAgent && (
+          <button
+            type="button"
+            data-add-agent
+            onClick={() => setAdding(true)}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 flex items-center space-x-1.5 shadow-sm"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add an agent</span>
+          </button>
+        )}
 
         <div className="flex items-center space-x-1.5 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
           <button
@@ -811,7 +842,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 <tr>
                   <td colSpan={5} className="p-4">
                     {agents.length === 0 ? (
-                      <EmptyState title="No agents yet." body="Add one with the Agent Builder or Add an agent, and it shows up here." />
+                      <EmptyState title="No agents yet." body={canAddAgent ? 'Add one with Add an agent, and it shows up here.' : 'When someone adds an agent, it shows up here.'} />
                     ) : (
                       <EmptyState title="No agents match." body="Clear the search or pick another tab to see the rest." />
                     )}

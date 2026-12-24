@@ -36,7 +36,7 @@ export type AdmitView =
   | { phase: 'failed'; message: string; next: string }
   | { phase: 'done' };
 
-export type BuilderLinks = { onOpenStudio?: () => void; onOpenAgent?: (id: string) => void; onOpenProfile?: () => void; onOpenIdentities?: () => void; onOpenChannels?: () => void };
+export type BuilderLinks = { onOpenStudio?: () => void; onOpenAgents?: () => void; onOpenAgent?: (id: string) => void; onOpenProfile?: () => void; onOpenIdentities?: () => void; onOpenChannels?: () => void };
 
 export type StepDone = Partial<Record<GuideStepId, boolean>>;
 
@@ -257,8 +257,8 @@ export const GuideSteps: React.FC<{
               </li>
             ))}
           </ul>
-          {builderLinks?.onOpenStudio && (
-            <p>You can also <button className="underline" onClick={builderLinks.onOpenStudio}>{screenTitle('studio')}</button> to register an agent by hand.</p>
+          {builderLinks?.onOpenAgents && (
+            <p>You can also add one yourself: <button className="underline" onClick={builderLinks.onOpenAgents}>Add an agent</button> on the Agents page.</p>
           )}
         </div>
         <div className="mt-2 text-xs" data-testid="first-question-panel">
@@ -533,7 +533,7 @@ export const SetupGuide: React.FC<SetupGuideProps> = ({ onModelsChanged, agentId
         onAdmit={runAdmit}
         chatBlockedCause={chatBlockedCause}
         builders={builderOffers(fleet)}
-        builderLinks={{ onOpenStudio, onOpenAgent: onOpenConversation, onOpenProfile: onGo ? () => onGo('profile') : undefined, onOpenIdentities: onGo ? () => onGo('identities') : undefined, onOpenChannels: onGo ? () => onGo('channels') : undefined }}
+        builderLinks={{ onOpenStudio, onOpenAgents: onGo ? () => onGo('fleet') : undefined, onOpenAgent: onOpenConversation, onOpenProfile: onGo ? () => onGo('profile') : undefined, onOpenIdentities: onGo ? () => onGo('identities') : undefined, onOpenChannels: onGo ? () => onGo('channels') : undefined }}
         done={done}
         onAdmitBuilder={runAdmitBuilder}
         builderAdmit={builderAdmit}
