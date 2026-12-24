@@ -206,7 +206,7 @@ export const TourPanel: React.FC<{
             <p aria-hidden="true" data-testid="tour-speech-visible">{shown}</p>
             {firstRun && <p className="text-slate-500" data-testid="tour-where">Where: {firstRun.where}</p>}
             {answer?.kind === 'not-set-up' && (
-              <button type="button" className="underline" data-testid="tour-ask-admit" onClick={() => onVisit?.('guide')}>Go to the admit step</button>
+              <button type="button" className="underline" data-testid="tour-ask-admit" onClick={() => onVisit?.('guide')}>Go to the step that turns me on</button>
             )}
           </div>
           {ask && (

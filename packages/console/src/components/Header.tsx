@@ -225,7 +225,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={onOpenUpdates}
             className="relative p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 transition"
-            title="Cartridge Updates"
+            title="Agent updates"
           >
             <Bell className="w-4 h-4" />
             {updateCount !== undefined && updateCount > 0 && (

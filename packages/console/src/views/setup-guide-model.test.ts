@@ -114,7 +114,7 @@ describe('E5-S10 AC1: after a passing model test one action admits the manager, 
     assert.deepEqual(out, { kind: 'done', agentId: 'a1' });
   });
   it('a refused admission (409 model_route_not_ready) names the cause and sends the person back to step 1', () => {
-    for (const [cause, re] of [['no_default_model', /add a model/], ['model_not_probed', /test call/], ['model_probe_failed', /fix the model route/]] as const) {
+    for (const [cause, re] of [['no_default_model', /add a model/], ['model_not_probed', /test call/], ['model_probe_failed', /check the model(&#x27;|')?s provider connection/]] as const) {
       const f = admitFailure(err(409, { error: 'model_route_not_ready', cause, message: `cause ${cause}` }));
       assert.match(f.message, new RegExp(cause));
       assert.match(f.next, re);
@@ -259,7 +259,7 @@ describe('#1332 house-staff health', () => {
     const steps = ['models', 'manager-model', 'agent-builder', 'hand-off'].map((id) => ({ id: id as never, title: id, done: true }));
     const s = guideSummary(steps, [{ id: 'agent-builder', name: 'Agent Builder', state: 'ERROR' }]);
     assert.equal(s.attention, true);
-    assert.equal(s.text, 'Setup needs attention. Agent Builder (ERROR) is not healthy. Open Triage to see why. 4 of 4 required steps were completed.');
+    assert.equal(s.text, 'Setup needs attention. Agent Builder (needs attention) is not healthy. Open Triage to see why. 4 of 4 required steps were completed.');
     assert.equal(guideSummary(steps).text, '4 of 4 required steps complete.');
     const unknown = guideSummary(steps, [], true);
     assert.equal(unknown.attention, true, 'a failed fleet read never reads as done');

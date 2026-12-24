@@ -220,6 +220,16 @@ it('#520: a held LinkedIn post still renders the egress card', () => {
   assert.equal(markup.includes('paused until you decide'), false);
 });
 
+it('d10 (GAP-441): an approval names its agent by display name and its connection by plain name, not "via route"', () => {
+  const agents = [{ id: 'castle', name: 'Castle Keeper' }];
+  const markup = html(<ApprovalsPanel approvals={[{ ...linkedin, request: undefined, approvalId: 'held-2' }]} onRefresh={() => {}} canDecide agents={agents} />);
+  assert.match(markup, /From <strong[^>]*>Castle Keeper<\/strong>/);
+  assert.match(markup, /From Castle Keeper, through LinkedIn/);
+  assert.match(markup, /Request to LinkedIn/);
+  assert.match(markup, /Notes for Castle Keeper/);
+  assert.doesNotMatch(markup, /via route|>castle</);
+});
+
 it('#520: a tool-call approval still says the run is paused and shows the arguments hash', () => {
   const markup = html(<ApprovalsPanel approvals={[toolCall]} onRefresh={() => {}} canDecide />);
   assert.match(markup, new RegExp(EGRESS_PAGE_INTRO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
@@ -227,7 +237,8 @@ it('#520: a tool-call approval still says the run is paused and shows the argume
   assert.match(markup, /shell\.exec/);
   assert.match(markup, /Its run is paused until you decide/);
   assert.match(markup, /arguments sha256 abc123/);
-  assert.match(markup, /echo via route/);
+  assert.match(markup, /From echo, through the factory(&#x27;|')s tools/);
+  assert.doesNotMatch(markup, /via route/);
   assert.match(markup, /run-tool/);
   assert.equal(capValue(markup), undefined);
   assert.equal(markup.includes(STORIES_NOT_FILED), false);

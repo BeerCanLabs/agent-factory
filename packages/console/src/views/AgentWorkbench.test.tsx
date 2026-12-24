@@ -130,7 +130,7 @@ describe('E5-S2 conversation tab names why no reply can arrive', () => {
   it('AC b: no model route shows that sentence and a next action', () => {
     const html = render('no_model_route');
     assert.match(html, /data-reply-cause="no_model_route"/);
-    assert.match(html, /no model route/i);
+    assert.match(html, /has no AI model to use/i);
     assert.match(html, /Models/);
   });
 
@@ -160,9 +160,11 @@ describe('X1207 (#1207) house staff detail', () => {
     const staff: AgentRecord = { ...donna, id: 'agent-builder', name: 'Agent Builder', budgetExempt: true, houseStaff: true, houseStaffPrivileges: ['agents.create', 'agents.settings.set'], houseStaffNote: 'House staff do only their own job. No role, group or skill widens them.' };
     const html = renderToStaticMarkup(<AgentWorkbench agent={staff} agents={[staff]} onSelectAgent={() => {}} onRefresh={() => {}} />);
     assert.match(html, /data-house-staff="agent-builder"/);
-    assert.match(html, /agents\.create/);
+    assert.match(html, /create agents/);
+    assert.match(html, /change agents(&#x27;|')? settings/);
+    assert.doesNotMatch(html, /agents\.create|agents\.settings\.set/);
     assert.match(html, /No budget applies/);
-    assert.match(html, /No role, group or skill widens them/);
+    assert.match(html, /no role, group, skill or setting adds to it/);
   });
 });
 

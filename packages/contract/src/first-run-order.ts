@@ -24,7 +24,7 @@ export const FIRST_RUN_ORDER = [
   { id: 'manager-model', title: 'Give the Factory Manager a model', why: 'The admin admits the Factory Manager once the default model has passed its probe, so it can answer.' },
   { id: 'agent-builder', title: 'Add the Agent Builder', why: 'Admit the Agent Builder so people have somewhere to be handed when they want a new agent.' },
   { id: 'channels', title: 'Set up channels', why: 'Optional. People can chat with agents in the console web interface. Set up Slack, Discord or Buzz later if you want those channels.', optional: true },
-  { id: 'link-ids', title: 'Link channel ids to factory ids', why: 'Optional. Needed only after a channel is set up, so agents know who is talking there.', optional: true },
+  { id: 'link-ids', title: 'Link chat accounts', why: 'Optional. Needed only after a channel is set up, so agents know who is talking there.', optional: true },
   { id: 'hand-off', title: 'Hand off to the Agent Builder', why: 'Last, hand the admin to the Agent Builder to build the first agent.' },
 ] as const satisfies readonly FirstRunStepDef[];
 

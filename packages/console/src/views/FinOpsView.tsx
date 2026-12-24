@@ -105,13 +105,13 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   };
 
   const handleIsolate = async (agent: AgentRecord) => {
-    if (!confirm(`EMERGENCY ACTION: Sever all network egress for ${agent.name} immediately?`)) return;
+    if (!confirm(`Stop ${agent.name}'s spending now? This pauses ${agent.name} and blocks all its outside connections, including its AI model, until someone resumes it.`)) return;
     try {
       await factoryApi.isolateAgent(agent.id);
       setActionError(null);
       onRefresh();
     } catch (err: any) {
-      setActionError(failed(`quarantine ${agent.name}`, err));
+      setActionError(failed(`stop ${agent.name}'s spending`, err));
     }
   };
 
@@ -137,7 +137,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Spent this month</span>
           <div className="text-3xl font-bold text-slate-900 dark:text-white" data-testid="costs-month-total">{formatSpend(spent.month)}</div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400" data-testid="costs-day-total">
-            {formatSpend(spent.day)} in the past 24 hours{houseSpent.month > 0 ? `. House staff: ${formatSpend(houseSpent.month)} this month, no budget applies.` : ''}
+            {formatSpend(spent.day)} in the past 24 hours{houseSpent.month > 0 ? `. Factory helpers: ${formatSpend(houseSpent.month)} this month, no budget applies.` : ''}
           </p>
           <div className="space-y-1.5" data-testid="costs-budget">
             {factoryBudgets.length === 0 ? (
@@ -173,7 +173,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">When a budget runs out</span>
           <div className="text-lg font-bold text-slate-900 dark:text-white">The agent stops</div>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            When an agent has spent its whole budget, the factory refuses its next AI call until the budget is raised. House staff have no budget.
+            When an agent has spent its whole budget, the factory refuses its next AI call until the budget is raised. Factory helpers have no budget.
           </p>
         </div>
       </div>
@@ -333,10 +333,10 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                       <button
                         onClick={() => handleIsolate(agent)}
                         className="px-2.5 py-1 bg-red-100 hover:bg-red-200 dark:bg-red-950/80 dark:hover:bg-red-900 disabled:opacity-40 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-800/80 rounded font-semibold text-[10px] flex items-center space-x-1 inline-flex transition"
-                        title="Emergency Quarantine: Cut all outbound egress"
+                        title="Pause this agent and block all its outside connections, so it spends nothing more"
                       >
                         <ShieldAlert className="w-3 h-3 text-red-500 dark:text-red-400" />
-                        <span>Quarantine</span>
+                        <span>Stop this agent's spending</span>
                       </button>
                       )}
                     </td>
@@ -437,7 +437,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
               <span>Model prices</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              What each AI model costs, per million tokens. The factory uses these prices to count spending; an admin can change them at any time.
+              What each AI model costs, per million tokens (a token is about three quarters of a word). The factory uses these prices to count spending; an admin can change them at any time.
             </p>
           </div>
           {pricingSuccess && (
@@ -451,10 +451,10 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 font-semibold text-[11px]">
-                <th className="py-2.5 px-3">Model Name</th>
+                <th className="py-2.5 px-3">Model name</th>
                 <th className="py-2.5 px-3">Vendor</th>
-                <th className="py-2.5 px-3 text-right">Input ($/MTok)</th>
-                <th className="py-2.5 px-3 text-right">Output ($/MTok)</th>
+                <th className="py-2.5 px-3 text-right">Text in, per million tokens</th>
+                <th className="py-2.5 px-3 text-right">Text out, per million tokens</th>
                 <th className="py-2.5 px-3 text-right">Actions</th>
               </tr>
             </thead>

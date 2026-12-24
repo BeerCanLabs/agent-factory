@@ -97,30 +97,30 @@ describe('GAP-438 d3: a viewer sees only their screens', () => {
     assert.match(html, /Connect your own AI plan/);
   });
 
-  it('Costs shows Sam no Edit Pricing and no Quarantine; an admin sees both', async () => {
+  it('Costs shows Sam no Edit Pricing and no Stop spending; an admin sees both', async () => {
     const dom = installDom();
     const restore = stubCatalog();
     try {
       const samHtml = await mount(as(sam, <FinOpsView agents={[ada]} onRefresh={noop} />), () => /test-small/.test(document.body.innerHTML));
       assert.doesNotMatch(samHtml, /Edit Pricing/);
-      assert.doesNotMatch(samHtml, />Quarantine</);
+      assert.doesNotMatch(samHtml, />Stop this agent(&#x27;|')s spending</);
       const adminHtml = await mount(as(admin, <FinOpsView agents={[ada]} onRefresh={noop} />), () => /Edit Pricing/.test(document.body.innerHTML));
       assert.match(adminHtml, /Edit Pricing/);
-      assert.match(adminHtml, />Quarantine</);
+      assert.match(adminHtml, />Stop this agent(&#x27;|')s spending</);
     } finally {
       restore();
       void dom;
     }
   });
 
-  it('AI models shows Sam no Onboard AI Provider, Set as Default or Retire, even from a link; an admin sees them', async () => {
+  it('AI models shows Sam no Add an AI provider, Set as Default or Retire, even from a link; an admin sees them', async () => {
     const dom = installDom();
     const restore = stubCatalog();
     try {
       const samHtml = await mount(as(sam, <ExecutiveOfficeView />), () => /test-big/.test(document.body.innerHTML));
-      for (const b of ['Onboard AI Provider', 'Set as Default', '>Retire<']) assert.ok(!samHtml.includes(b), b);
+      for (const b of ['Add an AI provider', 'Set as Default', '>Retire<']) assert.ok(!samHtml.includes(b), b);
       const adminHtml = await mount(as(admin, <ExecutiveOfficeView />), () => /Set as Default/.test(document.body.innerHTML));
-      for (const b of ['Onboard AI Provider', 'Set as Default', '>Retire<']) assert.ok(adminHtml.includes(b), b);
+      for (const b of ['Add an AI provider', 'Set as Default', '>Retire<']) assert.ok(adminHtml.includes(b), b);
     } finally {
       restore();
       void dom;

@@ -2,7 +2,8 @@
 // conductor already sends (a budget object, or a bare number). Richer fields (stories, DoR, rates, a
 // FinOps link) are rendered when they are present. Fields the conductor does not send stay on
 // BeerCanLabs/agentic-sdlc#136; this module does not invent them.
-import type { ApprovalItem } from '../api/types.js';
+import type { AgentRecord, ApprovalItem } from '../api/types.js';
+import { agentDisplayName } from '../copy/plain-state.js';
 
 /** The page subtitle for an egress hold or a tool call. Kept identical to the pre-#520 copy. */
 export const EGRESS_PAGE_INTRO =
@@ -425,10 +426,34 @@ function emptyBudget(over: Omit<BudgetView, 'byAgent' | 'byStage' | 'byStory' | 
   };
 }
 
+/** GAP-441: plain names for the connections an agent sends through, instead of the factory's route id. */
+const CONNECTION_NAMES: Record<string, string> = {
+  models: 'the AI model connection',
+  mcp: "the factory's tools",
+  linkedin: 'LinkedIn',
+  github: 'GitHub',
+  slack: 'Slack',
+  discord: 'Discord',
+  gmail: 'Gmail',
+  google: 'Google',
+};
+
+/** The plain name of the connection a request goes through. An unknown one reads as its name in words. */
+export function connectionName(route: string | undefined): string {
+  if (!route) return 'a connection';
+  return CONNECTION_NAMES[route.toLowerCase()] ?? route.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+}
+
+/** The name a person reads for the agent behind an approval: its display name when the fleet has it, else its id. */
+export function approvalAgentName(agentId: string, agents: ReadonlyArray<Pick<AgentRecord, 'id' | 'name' | 'houseStaff'>> = []): string {
+  const agent = agents.find((a) => a.id === agentId);
+  return agent ? agentDisplayName(agent) : agentId;
+}
+
 /** The list label. LinkedIn posts and held requests keep the wording they had before decision holds. */
 export function approvalLabel(a: ApprovalItem): string {
   if (a.request?.preview === 'linkedin-post') return 'LinkedIn post';
-  if (a.kind === 'held') return `${a.request?.method ?? ''} ${a.route}`;
+  if (a.kind === 'held') return `Request to ${connectionName(a.route)}`;
   if (a.kind === 'decision') return a.hold?.title?.trim() || a.tool;
   if (a.kind === 'change') {
     const summary = changeSummary(a);

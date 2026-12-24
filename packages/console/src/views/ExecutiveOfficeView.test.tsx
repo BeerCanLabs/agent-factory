@@ -10,6 +10,6 @@ describe('empty model catalog', () => {
   it('does not say that no models are set up, and starts the add-a-model flow', () => {
     assert.doesNotMatch(src, /No models are set up yet/);
     assert.match(src, /setIsOnboardModalOpen\(true\)/);
-    assert.match(src, /Onboard AI Provider/);
+    assert.match(src, /Add an AI provider/);
   });
 });

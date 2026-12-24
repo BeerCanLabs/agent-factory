@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckSquare, Check, X, Clock, FileCode, MessageSquare, Globe, Lock, Send, Eye } from 'lucide-react';
-import type { ApprovalItem, HeldRequestCopy } from '../api/types.js';
+import type { AgentRecord, ApprovalItem, HeldRequestCopy } from '../api/types.js';
 import { canDecideApproval, whoCanDecide } from '../auth/decide-model.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
@@ -10,10 +10,12 @@ import {
   DECISION_PAGE_INTRO,
   EGRESS_PAGE_INTRO,
   STORIES_NOT_FILED,
+  approvalAgentName,
   approvalLabel,
   approveBlocked,
   approveConfirm,
   changeSummary,
+  connectionName,
   decisionCard,
   decisionSubmit,
   defaultCapText,
@@ -30,6 +32,8 @@ import { screenTitle } from '../copy/screen-names.js';
 interface ApprovalsViewProps {
   approvals: ApprovalItem[];
   onRefresh: () => void;
+  /** The fleet, so each approval names its agent by display name rather than id. */
+  agents?: ReadonlyArray<Pick<AgentRecord, 'id' | 'name' | 'houseStaff'>>;
 }
 
 interface ApprovalsPanelProps extends ApprovalsViewProps {
@@ -69,7 +73,7 @@ const unescapeLittleText = (s: string) =>
     .replace(/\\([\\|{}@[\]()<>#*_~])/g, '$1');
 
 /** E9: the held post as it will appear on LinkedIn: text, link card, audience. */
-const LinkedInPostPreview: React.FC<{ approval: ApprovalItem; post: Record<string, any> }> = ({ approval, post }) => {
+const LinkedInPostPreview: React.FC<{ approval: ApprovalItem; post: Record<string, any>; who: string }> = ({ approval, post, who }) => {
   const text = unescapeLittleText(typeof post.commentary === 'string' ? post.commentary : '');
   const article = post.content?.article as { source?: string; title?: string; description?: string } | undefined;
   const media = post.content?.media || post.content?.multiImage;
@@ -82,7 +86,7 @@ const LinkedInPostPreview: React.FC<{ approval: ApprovalItem; post: Record<strin
         <div className="min-w-0">
           <div className="text-sm font-semibold text-slate-900 dark:text-white">Your LinkedIn profile</div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-            Drafted by <strong className="text-slate-700 dark:text-slate-300">{approval.agentId}</strong> · Now ·
+            Drafted by <strong className="text-slate-700 dark:text-slate-300">{who}</strong> · Now ·
             {isPublic ? <Globe className="w-3 h-3" aria-label="Anyone" /> : <Lock className="w-3 h-3" aria-label="Connections only" />}
             <span>{isPublic ? 'Anyone' : 'Connections only'}</span>
           </div>
@@ -272,7 +276,8 @@ const DecisionHoldBody: React.FC<{ card: DecisionCard }> = ({ card }) => {
   );
 };
 
-export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRefresh, canDecide, canDecideFor, initialCap }) => {
+export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRefresh, canDecide, canDecideFor, initialCap, agents = [] }) => {
+  const nameOf = (agentId: string) => approvalAgentName(agentId, agents);
   const [selectedId, setSelectedId] = useState<string | null>(approvals[0]?.approvalId ?? null);
   const [notes, setNotes] = useState('');
   const [showRaw, setShowRaw] = useState(false);
@@ -307,7 +312,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
     setError(null);
     try {
       const out = await factoryApi.decideApproval(pending.approval.approvalId, pending.decision, pending.notes || undefined, pending.capUsd);
-      const who = pending.approval.agentId;
+      const who = nameOf(pending.approval.agentId);
       const decisionHold = isDecisionHold(pending.approval);
       const heard = decisionHold
         ? out.delivered === 'mailbox'
@@ -390,7 +395,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
               >
                 <div className="text-xs font-bold text-slate-900 dark:text-white mb-1 truncate">{approvalLabel(a)}</div>
                 <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>From <strong className="text-slate-700 dark:text-slate-200">{a.agentId}</strong></span>
+                  <span>From <strong className="text-slate-700 dark:text-slate-200">{nameOf(a.agentId)}</strong></span>
                   <span className="flex items-center space-x-1">
                     <Clock className="w-3 h-3" />
                     <span>{new Date(a.requestedAt).toLocaleString()}</span>
@@ -406,15 +411,15 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">{approvalLabel(selected)}</h3>
                 {isDecisionHold(selected) ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    <strong className="text-slate-700 dark:text-slate-200">{selected.agentId}</strong> asked in run <code className="font-mono">{selected.runId}</code>. The run is not paused.
+                    <strong className="text-slate-700 dark:text-slate-200">{nameOf(selected.agentId)}</strong> asked in run <code className="font-mono">{selected.runId}</code>. The run is not paused.
                   </p>
                 ) : change ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    <strong className="text-slate-700 dark:text-slate-200">{selected.agentId}</strong> configuration change · Does not pause the run.
+                    <strong className="text-slate-700 dark:text-slate-200">{nameOf(selected.agentId)}</strong> configuration change · Does not pause the run.
                   </p>
                 ) : (
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    {selected.agentId} via route <code className="font-mono">{selected.route}</code>
+                    From {nameOf(selected.agentId)}, through {connectionName(selected.route)}
                     {selected.kind === 'held' ? '' : ` · run ${selected.runId}`}
                   </p>
                 )}
@@ -438,7 +443,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                 </div>
               </div>
             ) : selected.request ? (
-              post && !showRaw ? <LinkedInPostPreview approval={selected} post={post} /> : <RawRequest request={selected.request} />
+              post && !showRaw ? <LinkedInPostPreview approval={selected} post={post} who={nameOf(selected.agentId)} /> : <RawRequest request={selected.request} />
             ) : (
               <div className="text-xs text-slate-600 dark:text-slate-400 space-y-1">
                 <div>
@@ -470,7 +475,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
                 </div>
               )}
               <label htmlFor="approval-notes" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <MessageSquare className="w-3.5 h-3.5" /> Notes for {selected.agentId}
+                <MessageSquare className="w-3.5 h-3.5" /> Notes for {nameOf(selected.agentId)}
               </label>
               <textarea
                 id="approval-notes"
@@ -583,9 +588,9 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ approvals, onRef
   );
 };
 
-export const ApprovalsView: React.FC<ApprovalsViewProps> = ({ approvals, onRefresh }) => {
+export const ApprovalsView: React.FC<ApprovalsViewProps> = ({ approvals, onRefresh, agents }) => {
   const { whoami } = useAuth();
   // X1203: no fleet-wide approver role. An admin, the agent's owner, or a person named on a decision hold decides.
   const canDecideFor = (a: ApprovalItem): boolean => canDecideApproval(whoami, a);
-  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={false} canDecideFor={canDecideFor} />;
+  return <ApprovalsPanel approvals={approvals} onRefresh={onRefresh} canDecide={false} canDecideFor={canDecideFor} agents={agents} />;
 };
