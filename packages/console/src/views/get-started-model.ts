@@ -8,7 +8,8 @@ import { FIRST_RUN_ORDER, firstRunOptional, type FirstRunStepId } from '@beercan
 import type { ReadinessRead } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import type { ScreenTab } from '../copy/screen-routes.js';
-import { agentDisplayName } from '../copy/plain-state.js';
+import { agentDisplayName, agentState } from '../copy/plain-state.js';
+import type { AgentState } from '../api/types.js';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { isDeployedState, type StaffPresence } from './setup-guide-model.js';
 
@@ -50,12 +51,14 @@ const HOUSE_STAFF_IDS: ReadonlySet<string> = new Set([ADMITTED_AGENT_ID, 'agent-
 
 /**
  * GAP-440: an agent someone built exists: not house staff, not one of the factory's own test fixtures, not retired.
- * The one place Get started asks "is there an agent"; swap it for the shared agent-state helper when that lands.
+ * The one place Get started asks "is there an agent"; its state comes from the shared `agentState` (GAP-439).
  */
 export function builtAgentExists(staff: ReadonlyArray<StaffPresence>): boolean {
   return staff.some((a) => {
     if (typeof a === 'string') return !HOUSE_STAFF_IDS.has(a);
-    return !HOUSE_STAFF_IDS.has(a.id) && a.fixture !== true && !String(a.state ?? '').startsWith('RETIRED');
+    if (HOUSE_STAFF_IDS.has(a.id) || a.fixture === true) return false;
+    // GAP-439's one agent state says whether it is retiring; a stored RETIRED the console has no label for is retired too.
+    return a.state === undefined || (agentState({ state: a.state as AgentState }) !== 'Retiring' && !a.state.startsWith('RETIRED'));
   });
 }
 

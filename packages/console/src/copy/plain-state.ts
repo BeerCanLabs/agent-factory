@@ -2,13 +2,13 @@
 // the stored constant (RUNNING, PENDING_DEPLOY, RETIRED_PENDING_PURGE...).
 import type { AgentRecord, AgentState, PlacementState } from '../api/types.js';
 
-export type PlainState = 'Working' | 'Asleep' | 'Paused' | 'Out of budget' | 'Needs attention' | 'Setting up' | 'Retiring';
+export type PlainState = 'Working' | 'Asleep' | 'Paused' | 'Out of budget' | 'Needs attention' | 'Not deployed' | 'Setting up' | 'Retiring';
 
 /** Every stored state, with its plain label. A Record, so a new state fails to compile until it has a label. */
 export const PLAIN_STATE_LABELS: Record<AgentState, PlainState> = {
-  DRAFT: 'Setting up',
+  DRAFT: 'Not deployed',
   PENDING_BUDGET: 'Setting up',
-  PENDING_DEPLOY: 'Setting up',
+  PENDING_DEPLOY: 'Not deployed',
   DEPLOYING: 'Setting up',
   SLEEPING: 'Asleep',
   RUNNING: 'Working',
@@ -33,11 +33,18 @@ export function plainState(state: AgentState | string, placement?: PlacementStat
   return PLAIN_STATE_LABELS[state as AgentState] ?? 'Needs attention';
 }
 
-/** plainState for an agent record, using its placement and budget standing. */
-export function plainAgentState(agent: Pick<AgentRecord, 'state' | 'placement' | 'budget'>): PlainState {
+/**
+ * The agent state (GAP-439, the shared contract "agent state"): the one place an agent record becomes the state a person
+ * reads. Agents, the agent page and the chat header all call it with the same record from the one fleet read, so they
+ * cannot disagree. Out of budget (by budget standing or placement) outranks every stored state.
+ */
+export function agentState(agent: Pick<AgentRecord, 'state' | 'placement' | 'budget'>): PlainState {
   if (agent.budget?.standing === 'exhausted') return 'Out of budget';
   return plainState(agent.state, agent.placement?.state);
 }
+
+/** Older name for agentState, kept for existing callers. */
+export const plainAgentState = agentState;
 
 /** What a house-staff agent does, shown beside its name when the name does not already say it. */
 const HOUSE_STAFF_JOBS: Record<string, string> = {

@@ -37,7 +37,7 @@ import {
   type BudgetFormData,
 } from '../components/models-model.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { plainState, agentDisplayName } from '../copy/plain-state.js';
+import { agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
 import { formatSpend, totalSpend } from '../components/spend-model.js';
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
@@ -279,8 +279,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
   };
 
   const getStateBadge = (agent: AgentRecord) => {
-    // Out of budget outranks every stored state, ERROR included: the factory refuses its wakes until the budget is raised.
-    if (isOutOfBudget(agent)) {
+    // GAP-439: the label is agentState, the same one the agent page and the chat header read. Out of budget outranks every
+    // stored state, ERROR included: the factory refuses its wakes until the budget is raised.
+    const label = agentState(agent);
+    if (label === 'Out of budget') {
       return (
         <span
           data-budget-badge={agent.id}
@@ -288,7 +290,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border border-red-300 dark:border-red-800"
         >
           <DollarSign className="w-3 h-3 mr-1 text-red-600 dark:text-red-400" />
-          {plainState(agent.state, 'out_of_budget')}
+          {label}
         </span>
       );
     }
@@ -298,55 +300,55 @@ export const FleetView: React.FC<FleetViewProps> = ({
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-800">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-1.5" />
-            {plainState(state)}
+            {label}
           </span>
         );
       case 'SLEEPING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
             <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mr-1.5" />
-            {plainState(state)} (costs nothing)
+            {label} (costs nothing)
           </span>
         );
       case 'PENDING_DEPLOY':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300 border border-blue-300 dark:border-blue-800">
             <Clock className="w-3 h-3 mr-1 text-blue-600 dark:text-blue-400" />
-            {plainState(state)}: waiting to deploy
+            {label}
           </span>
         );
       case 'DEPLOYING':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-ping mr-1.5" />
-            {plainState(state)}: deploying
+            {label}: deploying
           </span>
         );
       case 'PENDING_BUDGET':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
             <AlertCircle className="w-3 h-3 mr-1 text-amber-600 dark:text-amber-400" />
-            {plainState(state)}: needs a budget
+            {label}: needs a budget
           </span>
         );
       case 'PAUSED':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-950 text-amber-400 border border-amber-800">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mr-1.5" />
-            {plainState(state)}
+            {label}
           </span>
         );
       case 'RETIRED_PENDING_PURGE':
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-red-950 text-red-400 border border-red-800">
             <AlertCircle className="w-3 h-3 mr-1" />
-            {plainState(state)}
+            {label}
           </span>
         );
       default:
         return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-400 border border-slate-700">
-            {plainState(state)}
+            {label}
           </span>
         );
     }
@@ -647,7 +649,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       )}
                     </div>
                   </td>
-                  <td className="py-3 px-4">{getStateBadge(agent)}</td>
+                  <td className="py-3 px-4" data-agent-state={agent.id}>{getStateBadge(agent)}</td>
                   <td className="py-3 px-4">
                     {(() => {
                       const cat = catalogModels.find((m) => m.name === agent.model);
