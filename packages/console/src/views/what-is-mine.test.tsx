@@ -43,11 +43,11 @@ const admin: Whoami = {
   privileges: { fleet: ['agents.wake', 'agents.converse', 'approvals.decide', 'grants.manage', 'models.manage', 'registry.deploy', 'runs.cancel', 'agents.reset', 'agents.pause', 'agents.resume', 'agents.isolate'] },
 };
 
-const manager: AgentRecord = { id: 'factory-manager', name: 'Factory Manager', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, owners: [] };
+const manager: AgentRecord = { id: 'house-manager', name: 'Factory Manager', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, owners: [] };
 const builder: AgentRecord = { id: 'agent-builder', name: 'Agent Builder', version: '1.0.0', state: 'SLEEPING', model: 'test-small', houseStaff: true, owners: [] };
 const ada: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-small', owners: ['user:sam'], kind: 'personal' };
 const fleet = [manager, builder, ada];
-const names = { 'factory-manager': 'Factory Manager', 'agent-builder': 'Agent Builder', ada: 'Ada' };
+const names = { 'house-manager': 'Factory Manager', 'agent-builder': 'Agent Builder', ada: 'Ada' };
 
 const as = (w: Whoami, node: React.ReactNode) => {
   const role = w.roles?.includes('admin') ? 'admin' : 'viewer';
@@ -167,9 +167,9 @@ describe('GAP-438 d5: Talk to an agent opens my agent; greyed buttons say why', 
   it('Talk to an agent opens the first agent the person may chat with', () => {
     assert.deepEqual(chatAgents(sam, fleet).map((a) => a.id), ['ada']);
     assert.equal(agentToTalkTo(sam, fleet), 'ada');
-    assert.equal(agentToTalkTo(sam, fleet, 'factory-manager'), 'ada');
-    assert.equal(agentToTalkTo(admin, fleet, 'factory-manager'), 'factory-manager');
-    assert.equal(agentToTalkTo(admin, fleet), 'factory-manager');
+    assert.equal(agentToTalkTo(sam, fleet, 'house-manager'), 'ada');
+    assert.equal(agentToTalkTo(admin, fleet, 'house-manager'), 'house-manager');
+    assert.equal(agentToTalkTo(admin, fleet), 'house-manager');
   });
 
   it("Ada's chat has Send on for Sam; the Factory Manager's says why it is off", () => {
