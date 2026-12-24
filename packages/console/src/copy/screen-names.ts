@@ -5,7 +5,8 @@ import type { ScreenId } from '../components/Sidebar.js';
 
 /** The menu's task sections, in menu order. */
 export const SCREEN_SECTIONS = [
-  'Get started',
+  // GAP-444: the heading is not "Get started", so it and the item under it never read the same.
+  'Setup',
   'Agents',
   'Tools and connections',
   'People and access',
@@ -28,11 +29,11 @@ export interface ScreenName {
 const name = (section: ScreenSection, label: string): ScreenName => ({ section, label, title: label });
 
 export const SCREEN_NAMES: Record<ScreenId, ScreenName> = {
-  'get-started': name('Get started', 'Get started'),
+  'get-started': name('Setup', 'Get started'),
   // Slice 4 (TSK-528): readiness and guide are old ids for Get started; identities, sign-in, keys and legacy-credentials are
   // old ids for tabs of People and Security. Their names stay here as the tab names and for old links.
-  readiness: name('Get started', 'Setup checklist'),
-  guide: name('Get started', 'Setup guide'),
+  readiness: name('Setup', 'Setup checklist'),
+  guide: name('Setup', 'Setup guide'),
   fleet: name('Agents', 'Agents'),
   workbench: name('Agents', 'Talk to an agent'),
   // GAP-437: new agents are added with Add an agent on the Agents page; this screen only re-registers a repository agent.

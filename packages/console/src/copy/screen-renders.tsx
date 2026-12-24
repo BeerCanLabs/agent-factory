@@ -132,7 +132,17 @@ const readinessFromFactory: ReadinessRead = {
 
 /** Every ScreenId, rendered on its own as App mounts it. Workbench and Saved logins get their heading from App. */
 export const screens: Record<ScreenId, () => string> = {
-  'get-started': () => renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} onAct={noop} />),
+  // GAP-444: with the factory's real check rows (every one failing, and the not-checked ones), and with a model that
+  // passed its test and an agent added by hand, so the guard reads every check title and row note Get started shows.
+  'get-started': () =>
+    renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} readiness={readinessFromFactory} onAct={noop} />) +
+    renderToStaticMarkup(
+      <GetStartedPanel
+        rows={getStartedRows({ models: true }, [{ id: ada.id, state: 'SLEEPING' }], 'has_default', { state: { status: 'passed', locked: false, message: '', probe: { model: 'test-small', at: '2026-12-24T00:00:00.000Z', ok: true, code: 200 } } })}
+        readiness={{ ...readinessFromFactory, rows: readinessFromFactory.rows.map((r) => ({ ...r, status: 'green' as const })) }}
+        onAct={noop}
+      />,
+    ),
   security: () => asRole(adminWhoami, <SecurityScreen isAdmin readsLedger onSelectTab={noop} />),
   guide: () => renderToStaticMarkup(<SetupGuide agents={fleetInEveryState.map((a) => ({ id: a.id, state: a.state }))} />),
   readiness: () => renderToStaticMarkup(<ReadinessView />) + renderToStaticMarkup(<ReadinessPanel page={readinessPage(readinessFromFactory)} reopened />),

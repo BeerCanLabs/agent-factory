@@ -11,15 +11,20 @@ import type { ScreenTab } from '../copy/screen-routes.js';
 import { agentDisplayName, agentState } from '../copy/plain-state.js';
 import type { AgentState } from '../api/types.js';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
-import { isDeployedState, type StaffPresence } from './setup-guide-model.js';
+import { isDeployedState, type ModelStepState, type StaffPresence } from './setup-guide-model.js';
+import { plainCheckLabel } from './readiness-model.js';
 
 /** Where a row's button goes: another screen (and tab or agent), or a step this page does in place. */
 export type GetStartedTarget =
   | { kind: 'screen'; screen: ScreenId; tab?: ScreenTab; agentId?: string }
   | { kind: 'do'; step: GetStartedDo };
 
-/** GAP-440: what a row's button does on this page, without scrolling away: open the add-a-model window, run the test call, turn staff on. */
-export type GetStartedDo = 'connect-model' | 'test-model' | 'admit-manager' | 'admit-builder' | 'admit-finley';
+/**
+ * GAP-440: what a row's button does on this page, without scrolling away: open the add-a-model window, run the test call,
+ * turn staff on. GAP-444: `default-and-test` makes a listed model the default and runs its test call, for a factory that
+ * has models but no default.
+ */
+export type GetStartedDo = 'connect-model' | 'default-and-test' | 'test-model' | 'admit-manager' | 'admit-builder' | 'admit-finley';
 
 export interface GetStartedRow {
   id: string;
@@ -32,6 +37,8 @@ export interface GetStartedRow {
   doneLabel?: 'On' | 'Done';
   /** GAP-440: why the button cannot do its step yet (it is disabled). */
   waitFor?: string;
+  /** GAP-444: one sentence of what the step's last try found ("Passed: test-small answered."), shown in the row. */
+  note?: string;
   action: { label: string; target: GetStartedTarget };
   /** One sentence of why, for the greeting's walk. */
   why?: string;
@@ -73,18 +80,58 @@ export function setupDone(done: Partial<Record<string, boolean>> | undefined | n
   for (const [k, v] of Object.entries(done)) out[k] = v === true;
   out['manager-model'] = done['manager-model'] === true && deployed(staff, ADMITTED_AGENT_ID);
   out['agent-builder'] = done['agent-builder'] === true && deployed(staff, 'agent-builder');
-  out['hand-off'] = done['hand-off'] === true && builtAgentExists(staff);
+  // GAP-444: any agent someone built completes the first-agent step, whether the Agent Builder made it or a person added it.
+  out['hand-off'] = builtAgentExists(staff);
   return out;
 }
 
 const FINLEY = agentDisplayName({ id: 'finley', name: 'Chuck Finley' });
 
-/** Model state the first row needs to pick its button: add a model first, or run the test call. */
-export type GetStartedModel = 'no_default' | 'has_default';
+/**
+ * Model state the first row needs to pick its button (GAP-444): no model yet (open the add-a-model window), models but no
+ * default (make one the default and test it, here), or a default (run the test call).
+ */
+export type GetStartedModel = 'no_model' | 'no_default' | 'has_default';
+
+/** GAP-444: what the first row knows about models: the listed model it offers as the default, and the last test call. */
+export interface GetStartedModelInfo {
+  /** The model the row offers to make the default when there is none. */
+  candidate?: string | null;
+  /** The setup guide's model step state; its last test call becomes the row's note. */
+  state?: ModelStepState;
+}
+
+/** GAP-444: the factory's models, by name, that the row may offer as the default: the factory's own, not a person's plan. */
+export function defaultCandidate(models: ReadonlyArray<{ name: string; scope?: string }> | null | undefined): string | null {
+  return (models ?? []).find((m) => m.scope !== 'personal')?.name ?? null;
+}
+
+/** GAP-444: the model state the row reads, from the default and the listed models. Unknown models count as none. */
+export function modelKind(defaultModel: string | null | undefined, models: ReadonlyArray<unknown> | null | undefined): GetStartedModel {
+  if (defaultModel) return 'has_default';
+  return (models ?? []).length > 0 ? 'no_default' : 'no_model';
+}
+
+/** GAP-444: the row's sentence about the last test call of the default model, in plain words. */
+export function modelNote(state: ModelStepState | undefined): string | undefined {
+  if (!state) return undefined;
+  const name = state.probe?.model;
+  switch (state.status) {
+    case 'passed':
+      return `Passed: ${name} answered.`;
+    case 'stale':
+      return `Last passed more than 7 days ago: test ${name} again.`;
+    case 'failed':
+      return state.probe && Number.isFinite(state.probe.code) ? `Failed: ${name} did not answer (HTTP ${state.probe.code}). Check its provider on AI models, then test again.` : `Failed: the last test of ${name} cannot be read. Test again.`;
+    default:
+      return undefined;
+  }
+}
 
 /** The setup steps, in the shared first-run order, with Chuck Finley after the Agent Builder. */
-export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undefined, staff: ReadonlyArray<StaffPresence> = [], model: GetStartedModel = 'no_default'): GetStartedRow[] {
+export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undefined, staff: ReadonlyArray<StaffPresence> = [], model: GetStartedModel = 'no_model', info: GetStartedModelInfo = {}): GetStartedRow[] {
   const d = setupDone(rawDone, staff) ?? {};
+  const anAgentExists = builtAgentExists(staff);
   const rows: GetStartedRow[] = [];
   for (const s of FIRST_RUN_ORDER) {
     const id = s.id as FirstRunStepId;
@@ -92,15 +139,24 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
     const optional = firstRunOptional(id);
     const base = { id, done: isDone, optional, ...(optional ? { lead: 'Optional' as const } : {}), ...(isDone ? { doneLabel: 'Done' as const } : {}) };
     switch (id) {
-      case 'models':
+      case 'models': {
+        // GAP-444: the button does the part that is missing. The add-a-model window opens only when no model exists.
+        const note = modelNote(info.state);
+        const setDefault = info.candidate ? `Make ${info.candidate} the default and test it` : 'Set a default and test it';
         rows.push({
           ...base,
+          ...(note ? { note } : {}),
           title: 'Connect an AI model',
           action: isDone
             ? { label: 'Change', target: { kind: 'screen', screen: 'models' } }
-            : model === 'has_default' ? { label: 'Run a test call', target: run('test-model') } : { label: 'Connect a model', target: run('connect-model') },
+            : model === 'has_default'
+              ? { label: 'Run a test call', target: run('test-model') }
+              : model === 'no_default'
+                ? { label: setDefault, target: run('default-and-test') }
+                : { label: 'Connect a model', target: run('connect-model') },
         });
         break;
+      }
       case 'manager-model':
         rows.push({
           ...base,
@@ -110,8 +166,12 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         });
         break;
       case 'agent-builder': {
+        // GAP-444: once an agent exists, the Agent Builder is a helper for the next one, not a step setup waits on.
+        const builderOptional = optional || anAgentExists;
         rows.push({
           ...base,
+          optional: builderOptional,
+          ...(builderOptional ? { lead: 'Optional' as const } : {}),
           ...(isDone ? { doneLabel: 'On' as const } : d['manager-model'] === true ? {} : { waitFor: 'Turn on the Factory Manager first.' }),
           title: 'Turn on the Agent Builder',
           action: isDone ? { label: 'Chat', target: chat('agent-builder') } : { label: 'Turn it on', target: run('admit-builder') },
@@ -127,13 +187,15 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         rows.push({ ...base, title: "Link people's chat accounts", action: { label: 'Open Chat accounts', target: { kind: 'screen', screen: 'people', tab: 'chat-accounts' } } });
         break;
       case 'hand-off': {
+        // GAP-444: any built agent counts, so the step is "Add your first agent". The Agent Builder is one way to do it;
+        // the Agents page's Add an agent is the other, and it needs nothing turned on.
         const builderOn = deployed(staff, 'agent-builder');
+        const agents: GetStartedTarget = { kind: 'screen', screen: 'fleet' };
         rows.push({
           ...base,
           lead: 'Last',
-          ...(isDone || builderOn ? {} : { waitFor: 'Turn on the Agent Builder first.' }),
-          title: 'Build your first agent with the Agent Builder',
-          action: { label: isDone ? 'Build another' : 'Start', target: chat('agent-builder') },
+          title: 'Add your first agent',
+          action: isDone ? { label: 'Open Agents', target: agents } : builderOn ? { label: 'Start', target: chat('agent-builder') } : { label: 'Add an agent', target: agents },
         });
         break;
       }
@@ -162,28 +224,27 @@ export interface FactoryCheck {
 /** Readiness rows that are already Get started steps, so they are not listed twice. */
 const COVERED_BY_STEPS = new Set(['default_model', 'factory_manager', 'channels_configured', 'identity_linked']);
 
-const CHECKS: Record<string, { title: string; text: string; action: { label: string; target: GetStartedTarget } }> = {
+/** What each known check says when it fails, and where it is fixed. Its title is the readiness screen's (GAP-444). */
+const CHECKS: Record<string, { text: string; action: { label: string; target: GetStartedTarget } }> = {
   sign_in_provider: {
-    title: 'A sign-in method is set up',
     text: 'No sign-in method is live yet. One goes live after its test sign-in.',
     action: { label: 'Set up sign-in', target: { kind: 'screen', screen: 'security', tab: 'sign-in' } },
   },
   first_admin: {
-    title: 'The factory has an admin',
     text: 'No active admin was found.',
     action: { label: 'Open People', target: { kind: 'screen', screen: 'people', tab: 'roles' } },
   },
   ledger_store: {
-    title: 'The activity log can be read',
     text: 'The factory cannot read its activity log store.',
     action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } },
   },
 };
 
 /**
- * The factory checks under the fold: every readiness row that is not a step, worded here, never the server's fix text
- * (it names API paths). A row the console does not know keeps the server's label and points to Problems. Rows the
- * factory does not check yet are listed as such, without the issue that will add them.
+ * The factory checks under the fold: every readiness row that is not a step, never the server's fix text (it names API
+ * paths). GAP-444: each title comes from the readiness screen's plain words (`plainCheckLabel`), so both screens say the
+ * same thing and neither shows the factory's operator labels. A row the console does not know points to Problems. Rows
+ * the factory does not check yet are listed as such, without the issue that will add them.
  */
 export function factoryChecks(read: ReadinessRead | null | undefined): { checks: FactoryCheck[]; notChecked: string[] } {
   if (!read) return { checks: [], notChecked: [] };
@@ -192,8 +253,9 @@ export function factoryChecks(read: ReadinessRead | null | undefined): { checks:
     .map((r): FactoryCheck => {
       const known = CHECKS[r.id];
       const ok = r.status === 'green';
-      if (known) return { id: r.id, title: known.title, ok, ...(ok ? {} : { text: known.text, action: known.action }) };
-      return { id: r.id, title: r.label, ok, ...(ok ? {} : { text: 'This check does not pass yet.', action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } } }) };
+      const title = plainCheckLabel(r.id, r.label);
+      if (known) return { id: r.id, title, ok, ...(ok ? {} : { text: known.text, action: known.action }) };
+      return { id: r.id, title, ok, ...(ok ? {} : { text: 'This check does not pass yet.', action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } } }) };
     });
-  return { checks, notChecked: read.notDelivered.map((n) => n.label) };
+  return { checks, notChecked: read.notDelivered.map((n) => plainCheckLabel(n.id, n.label)) };
 }
