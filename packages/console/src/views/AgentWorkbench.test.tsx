@@ -123,7 +123,7 @@ describe('E5-S2 conversation tab names why no reply can arrive', () => {
     const html = renderToStaticMarkup(
       <AgentWorkbench agent={budget} agents={[budget]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="terminal" initialCause="no_agent_running" />,
     );
-    assert.match(html, /raise its budget on Agents or Costs and budgets/);
+    assert.match(html, /an admin uses Set budget at the top of this page/);
     assert.doesNotMatch(html, /Open Status/);
   });
 

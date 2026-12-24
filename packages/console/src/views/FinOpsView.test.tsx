@@ -62,11 +62,11 @@ describe('d9: Costs tells the truth', () => {
     const html = render([ada({ spendLimitUsd: 5, spendLimitMonthlyUsd: 0, currentSpendUsd: 0, currentSpendMonthlyUsd: 0 })]);
     const cell = headroomCell(html, 'ada');
     assert.match(cell, /\$5\.00 left today/);
-    assert.match(cell, /\$0\.00 spent in the past 24 hours of \$5\.00\/day/);
+    assert.match(cell, /\$0\.00 spent today of \$5\.00 a day/);
     assert.doesNotMatch(cell, /\$0\.00 left|remaining|month/);
     const budget = html.slice(html.indexOf('data-testid="costs-budget"'), html.indexOf('How spending is counted'));
-    assert.match(budget, /\$0\.00 spent in the past 24 hours, 0% used/);
-    assert.match(budget, /Budgets: \$5\.00\/day/);
+    assert.match(budget, /\$0\.00 spent today, 0% used/);
+    assert.match(budget, /Budgets: \$5\.00 a day/);
   });
 
   it('a monthly budget is compared with this month, and an agent with both shows each against its own window', () => {

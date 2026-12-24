@@ -39,7 +39,7 @@ import {
   visibleChatEntries,
 } from '../components/chat-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
-import { cannotReason, holdsOn, mayOnAgent } from '../auth/privileges.js';
+import { agentGroup, agentTabsFor, cannotReason, holdsOn, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentGroup } from '../auth/privileges.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -48,6 +48,8 @@ import { memorySizeLabel } from '../components/agent-facts.js';
 import { ModelsView } from '../components/ModelsView.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
 import { outOfBudgetDetail, rowSpend } from '../components/fleet-model.js';
+import { budgetLine, needsFirstBudget, noBudgetYetText } from '../components/spend-model.js';
+import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
 import { OwnersEditor, ACTOR_RE } from '../components/OwnersEditor.js';
 export { ACTOR_RE };
 import { AgentSkillsTab } from './skills/AgentSkillsTab.js';
@@ -62,7 +64,6 @@ import {
   type LocalConversationEntry,
 } from '../components/unread-dm-model.js';
 import { agentDisplayName, agentState, houseStaffJob } from '../copy/plain-state.js';
-import { screenTitle } from '../copy/screen-names.js';
 
 /** Slice 4 (TSK-528, decision 5): Chat (id `terminal`, the default), Status, Models, Skills, Rules (id `policy`), Owners, Retire. */
 export type WorkbenchTab = 'terminal' | 'status' | 'models' | 'skills' | 'policy' | 'owners' | 'retire';
@@ -87,13 +88,21 @@ const TAB_ICONS: Record<WorkbenchTab, React.ReactNode> = {
   retire: <AlertTriangle className="w-3.5 h-3.5" />,
 };
 
+/** GAP-445: the agent picker's groups, in the Agents tabs' order. */
+const PICKER_GROUPS: ReadonlyArray<{ group: AgentGroup; label: string }> = [
+  { group: 'mine', label: 'Your agents' },
+  { group: 'helpers', label: 'Factory helpers' },
+  { group: 'others', label: 'Other agents' },
+  { group: 'builtin', label: 'Built-in' },
+];
+
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
 const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, shownState: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
   no_agent_running: {
     sentence: (name, shownState) => `No agent is running: ${name} is not running right now (${shownState}), so it cannot answer.`,
     action: (state) =>
       state === 'PENDING_BUDGET'
-        ? { text: `See the budget notice on this agent: raise its budget on ${screenTitle('fleet')} or ${screenTitle('finops')}` }
+        ? { text: 'It needs a budget: an admin uses Set budget at the top of this page' }
         : { text: 'Open Status to see why it is not running', tab: 'status' },
   },
   no_model_route: {
@@ -136,7 +145,7 @@ export function statusRows(agent: AgentRecord): Array<{ label: string; value: st
   if (memory !== 'Not reported') rows.push({ label: 'Memory', value: `${memory} saved` });
   const spend = rowSpend(agent);
   const reported = spend.period === 'month to date' ? agent.currentSpendMonthlyUsd : agent.currentSpendUsd;
-  if (typeof reported === 'number' && Number.isFinite(reported)) rows.push({ label: `Spent (${spend.period})`, value: `$${spend.usd.toFixed(2)}` });
+  if (typeof reported === 'number' && Number.isFinite(reported)) rows.push({ label: 'Spent', value: budgetLine(agent).spent });
   if (agent.retiredAt) rows.push({ label: 'Retired', value: when(agent.retiredAt) });
   return rows;
 }
@@ -176,10 +185,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // GAP-438 (d5): a greyed-out control says why, in one line beside it.
   const chatReason = canChat ? '' : cannotReason('chat', agent);
   const normalizedUnread = normalizeUnreadCount(unreadCount);
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+  // GAP-445 (d6): the tabs this person may use on this agent; an owner sees Chat, Status and Owners, not the admin tabs.
+  const visibleTabs = agentTabsFor(whoami, agent.id, showsFactoryInternals(whoami, permissions.canWake));
+  const [chosenTab, setActiveTab] = useState<WorkbenchTab>(
     // Decision 5 / demo d12: the agent page opens on Chat.
     initialTab ?? 'terminal',
   );
+  const activeTab: WorkbenchTab = visibleTabs.includes(chosenTab) ? chosenTab : 'terminal';
   const [convoPrompt, setConvoPrompt] = useState('');
   const [isSendingConvo, setIsSendingConvo] = useState(false);
   const [entriesByAgent, setEntriesByAgent] = useState<Record<string, ConversationEntry[]>>(() => ({
@@ -565,6 +577,11 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
   // GAP-425: retiring and purging ask first in an in-page confirm; purge needs the agent's name typed.
   const [confirming, setConfirming] = useState<'retire' | 'purge' | null>(null);
+  // GAP-443 (d1): the one budget editor, opened from the header, the banner and the Rules tab.
+  const [editingBudget, setEditingBudget] = useState(false);
+  const [budgetNotice, setBudgetNotice] = useState<string | null>(null);
+  const maySetBudget = useMaySetBudget();
+  const canSetThisBudget = maySetBudget(agent);
   // TSK-522 (d6): lifecycle results show inline, never in a browser alert.
   const [lifecycleNotice, setLifecycleNotice] = useState<string | null>(null);
   const [lifecycleError, setLifecycleError] = useState<unknown>(null);
@@ -651,30 +668,37 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 onChange={(e) => onSelectAgent(e.target.value)}
                 className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-bold text-base rounded px-2 py-1 border border-slate-300 dark:border-slate-800 cursor-pointer focus:outline-none focus:border-emerald-500"
               >
-                <optgroup label="Your agents">
-                  {agents.filter((a) => !a.isBuiltin && a.category !== 'builtin').map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {agentDisplayName(a)} ({a.id})
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Built-in">
-                  {agents.filter((a) => a.isBuiltin || a.category === 'builtin').map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {agentDisplayName(a)} ({a.id})
-                    </option>
-                  ))}
-                </optgroup>
+                {/* GAP-445: the same groups as the Agents tabs; an empty group is left out. */}
+                {PICKER_GROUPS.map(({ group, label }) => {
+                  const inGroup = agents.filter((a) => agentGroup(whoami, a) === group);
+                  if (!inGroup.length) return null;
+                  return (
+                    <optgroup key={group} label={label}>
+                      {inGroup.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {agentDisplayName(a)} ({a.id})
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
               </select>
-              {agent.isBuiltin || agent.category === 'builtin' ? (
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
-                  Built-in
-                </span>
-              ) : (
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                  Your agent
-                </span>
-              )}
+              {(() => {
+                // GAP-445 (d5): "Your agent" only for its owner; anyone else reads who owns it ("Owned by Sam").
+                const owner = ownerLabel(whoami, agent);
+                return (
+                  <span
+                    data-owner-label={agent.id}
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                      owner.kind === 'yours'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    {owner.text}
+                  </span>
+                );
+              })()}
               <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                 v{agent.version}
               </span>
@@ -726,29 +750,46 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             <div data-agent-state={agent.id} className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{agentState(agent)}</div>
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
-          <div className="text-right">
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend ({rowSpend(agent).period})</div>
-            <div className="font-bold text-slate-900 dark:text-white">${rowSpend(agent).usd.toFixed(2)}</div>
-          </div>
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
-          <div className="text-right">
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend Cap</div>
-            <div className="font-bold text-slate-700 dark:text-slate-300">
-              {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
-                ? 'No budget applies'
-                : agent.spendLimitMonthlyUsd && agent.spendLimitUsd
-                ? `$${agent.spendLimitMonthlyUsd}/mo ($${agent.spendLimitUsd}/day)`
-                : agent.spendLimitMonthlyUsd
-                ? `$${agent.spendLimitMonthlyUsd}/mo`
-                : agent.spendLimitUsd
-                ? `$${agent.spendLimitUsd}/day`
-                : 'Not set'}
+          {/* GAP-443 (d1): the one budget line, the same words as Agents and Costs, and Set budget for whoever may. */}
+          <div className="text-right" data-agent-budget={agent.id}>
+            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend and budget</div>
+            <div className="font-bold text-slate-900 dark:text-white">{budgetLine(agent).spent}</div>
+            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+              {budgetLine(agent).budget}
+              {canSetThisBudget && (
+                <button
+                  type="button"
+                  data-set-budget={agent.id}
+                  onClick={() => setEditingBudget(true)}
+                  className="ml-2 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                >
+                  {budgetLine(agent).budget.startsWith('Budget ') ? 'Change' : 'Set budget'}
+                </button>
+              )}
             </div>
           </div>
         </div>
       </div>
 
       <HouseStaffPanel agent={agent} />
+
+      {/* GAP-443 (d2): never had a budget, so the factory refuses its wakes: say so and offer Set budget. */}
+      {needsFirstBudget(agent) && (
+        <div
+          role="alert"
+          data-no-budget-banner={agent.id}
+          className="flex flex-wrap items-center gap-2 bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 rounded-xl px-4 py-3 text-xs"
+        >
+          <span className="font-bold">{noBudgetYetText(agent.name)}.</span>
+          {canSetThisBudget ? (
+            <button type="button" onClick={() => setEditingBudget(true)} className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+              Set budget
+            </button>
+          ) : (
+            <span>Ask an admin to set one.</span>
+          )}
+        </div>
+      )}
 
       {/* Out-of-budget banner: the factory's computed standing (it outranks the stored state). */}
       {(() => {
@@ -758,17 +799,40 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           <div
             role="alert"
             data-budget-banner={agent.id}
-            className="flex items-start space-x-2 bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-300 rounded-xl px-4 py-3 text-xs"
+            className="flex flex-wrap items-center gap-2 bg-red-50 dark:bg-red-950/60 border border-red-300 dark:border-red-800 text-red-800 dark:text-red-300 rounded-xl px-4 py-3 text-xs"
           >
             <span className="font-bold whitespace-nowrap">{agent.name} is out of budget.</span>
-            <span>{detail} Raise it with the budget control on {screenTitle('fleet')} or {screenTitle('finops')}.</span>
+            <span>{detail}</span>
+            {canSetThisBudget ? (
+              <button type="button" onClick={() => setEditingBudget(true)} className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+                Change budget
+              </button>
+            ) : (
+              <span>Ask an admin to raise it.</span>
+            )}
           </div>
         );
       })()}
+      {budgetNotice && (
+        <p role="status" data-budget-saved className="text-xs text-emerald-700 dark:text-emerald-400">
+          {budgetNotice}
+        </p>
+      )}
+      {editingBudget && (
+        <BudgetEditor
+          agent={agent}
+          onClose={() => setEditingBudget(false)}
+          onSaved={(message) => {
+            setEditingBudget(false);
+            setBudgetNotice(message);
+            onRefresh();
+          }}
+        />
+      )}
 
       {/* Tabs Header */}
       <div className="border-b border-slate-200 dark:border-slate-800 flex space-x-2 text-xs font-semibold">
-        {WORKBENCH_TABS.map((t) => ({ ...t, icon: TAB_ICONS[t.id] })).map((tab) => (
+        {WORKBENCH_TABS.filter((t) => visibleTabs.includes(t.id)).map((t) => ({ ...t, icon: TAB_ICONS[t.id] })).map((tab) => (
           <button
             key={tab.id}
             role="tab"
@@ -837,7 +901,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
               >
                 <span>{notice.sentence(agent.name, agentState(agent))}</span>
-                {action.tab ? (
+                {action.tab && visibleTabs.includes(action.tab) ? (
                   <button type="button" onClick={() => setActiveTab(action.tab!)} className="font-semibold underline hover:no-underline">
                     {action.text}
                   </button>
@@ -995,13 +1059,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       )}
 
       {/* Tab 4: Models */}
-      {activeTab === 'models' && <ModelsView agent={agent} onRefresh={onRefresh} />}
+      {activeTab === 'models' && <ModelsView agent={agent} onRefresh={onRefresh} onSetBudget={canSetThisBudget ? () => setEditingBudget(true) : undefined} />}
 
       {/* Skills (SK3 to SK6, TSK-161): what the agent runs and may be given; changes are configuration, never a pull request */}
       {activeTab === 'skills' && <AgentSkillsTab key={agent.id} agent={agent} onRefresh={onRefresh} />}
 
       {/* Tab 5: Policy */}
-      {/* GAP-437 (d17 d2): connections, budget per day, owner and Deploy in one place. */}
+      {/* GAP-437 (d17 d2): connections, the budget (GAP-443: the one budget editor), owner and Deploy in one place. */}
       {activeTab === 'policy' && (
         <div className="space-y-6">
           <PolicyEditor
@@ -1011,6 +1075,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             canDeploy={permissions.canDeploy || mayOnAgent(whoami, 'deploy', agent.id)}
             onRefresh={onRefresh}
             onOpenModels={() => setActiveTab('models')}
+            onSetBudget={canSetThisBudget ? () => setEditingBudget(true) : undefined}
           />
           <OwnersEditor agent={agent} canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)} />
         </div>

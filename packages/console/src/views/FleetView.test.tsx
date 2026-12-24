@@ -133,7 +133,7 @@ describe('out of budget on the Fleet view', () => {
   it('the spend column shows month-to-date spend against a monthly cap', () => {
     const html = view([flow]);
     assert.match(html, /\$30\.41/);
-    assert.match(html, /month to date/);
+    assert.match(html, /\$30\.41 spent this month/);
   });
   it('an agent in good standing keeps its state badge', () => {
     const html = view([{ ...agent('ERROR', 'geordi'), budget: { standing: 'ok', window: null, spentUsd: 1, limitUsd: 30 } }]);

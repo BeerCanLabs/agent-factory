@@ -28,7 +28,7 @@ import {
   type StaffAttention,
   type StaffPresence,
 } from './setup-guide-model.js';
-import { setupDone } from './get-started-model.js';
+import { defaultCandidate, setupDone } from './get-started-model.js';
 
 export type AdmitView =
   | { phase: 'idle' }
@@ -443,9 +443,16 @@ export interface SetupGuideController {
   runAdmitSkillBuilder: () => Promise<void>;
   runAdmitFinley: () => Promise<void>;
   reload: () => Promise<void>;
+  /** GAP-444: the factory's listed models (null until read), so Get started knows whether a model exists. */
+  models: ReadonlyArray<{ name: string; scope?: string }> | null;
+  /** GAP-444: make the offered listed model the default, then run its test call, here. */
+  setDefaultAndTest: () => Promise<void>;
   /** Opens the add-a-model window in step 1. */
   openOnboard: () => void;
-  openOnboardSignal: number;
+  /** GAP-444: true from a click on "Connect a model" until the window has opened once; a later mount never reopens it. */
+  onboardRequested: boolean;
+  /** GAP-444: the window opened for the request, so it is spent. */
+  onboardOpened: () => void;
 }
 
 export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuideController {
@@ -460,7 +467,8 @@ export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuid
   const [builderAdmit, setBuilderAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [skillAdmit, setSkillAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [finleyAdmit, setFinleyAdmit] = useState<AdmitView>({ phase: 'idle' });
-  const [openOnboardSignal, setOpenOnboardSignal] = useState(0);
+  const [onboardRequested, setOnboardRequested] = useState(false);
+  const [models, setModels] = useState<ReadonlyArray<{ name: string; scope?: string }> | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -469,6 +477,12 @@ export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuid
       setProbe(r.probe);
     } catch (e: any) {
       setError(e);
+    }
+    // GAP-444: whether any model is listed picks the model row's button; an unreadable list counts as unknown.
+    try {
+      setModels((await factoryApi.getDynamicModelCatalog()).models ?? []);
+    } catch {
+      setModels(null);
     }
   }, []);
 
@@ -523,6 +537,24 @@ export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuid
     }
   };
 
+  // GAP-444: models are listed but none is the default: make the offered one the default, then run its test call.
+  const setDefaultAndTest = async () => {
+    const name = defaultCandidate(models);
+    if (!name) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await factoryApi.setDefaultModel(name);
+      await factoryApi.probeModel(name);
+    } catch (e: any) {
+      setError(e);
+    } finally {
+      await reload();
+      void reloadDone();
+      setBusy(false);
+    }
+  };
+
   const runAdmit = async () => {
     setAdmit({ phase: 'admitting' });
     const out = await admitAndDeploy(
@@ -560,8 +592,11 @@ export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuid
     runAdmitSkillBuilder: () => runStaffAdmit(() => factoryApi.admitSkillBuilder(), setSkillAdmit),
     runAdmitFinley: () => runStaffAdmit(() => factoryApi.admitFinley(), setFinleyAdmit),
     reload,
-    openOnboard: () => setOpenOnboardSignal((n) => n + 1),
-    openOnboardSignal,
+    models,
+    setDefaultAndTest,
+    openOnboard: () => setOnboardRequested(true),
+    onboardRequested,
+    onboardOpened: () => setOnboardRequested(false),
   };
 }
 
@@ -607,7 +642,9 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
         onOpenConversation={onOpenConversation && (managerId || managerAdmitted) ? () => onOpenConversation(managerId ?? ADMITTED_AGENT_ID) : undefined}
       >
         <ExecutiveOfficeView
-          openOnboardSignal={c.openOnboardSignal}
+          openOnboard={c.onboardRequested}
+          onOnboardOpened={c.onboardOpened}
+          openWhenEmpty={false}
           onCatalogChanged={() => {
             void c.reload();
             onModelsChanged?.();

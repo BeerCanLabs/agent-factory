@@ -3,6 +3,7 @@
 // refuses every call the person may not make (§6.12 A2), so this never widens access. No React, so it is testable alone.
 import { canManagePeople, canManageCatalogModels, canManageFactorySubscriptions, canReadAllSubscriptions, hasAnyAccess, holds, type Whoami } from './access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
+import { canonicalPrincipal } from '../api/principal.js';
 
 /** An admin of the whole factory. */
 export const isAdmin = (w: Whoami | null | undefined): boolean => Boolean(w?.roles?.includes('admin'));
@@ -35,12 +36,115 @@ export function agentToTalkTo(w: Whoami | null | undefined, agents: ReadonlyArra
   return chatAgents(w, agents)[0]?.id ?? (current && agents.some((a) => a.id === current) ? current : agents[0]?.id);
 }
 
-/** Whether this person owns the agent: they are on its owner list, or hold an owner grant on it. Admins are not owners. */
-export function ownsAgent(w: Whoami | null | undefined, agent: { id: string; owners?: readonly string[] }): boolean {
-  const me = [w?.onBehalfOf, w?.principal, w?.actor].filter((x): x is string => typeof x === 'string').map((x) => x.toLowerCase());
-  if (me.length && (agent.owners ?? []).some((o) => me.includes(String(o).toLowerCase()))) return true;
+/** The fields the ownership helpers read from an agent record. */
+type OwnedAgent = {
+  id: string;
+  name?: string;
+  owners?: readonly string[];
+  activeOwnerPrincipalId?: string | null;
+  accountableLead?: string;
+  houseStaff?: boolean;
+  isBuiltin?: boolean;
+  category?: string;
+};
+
+/** Part of the factory itself (gatekeeper-ingress, keymaster): an operator's System tab lists it. */
+export const isBuiltinAgent = (agent: Pick<OwnedAgent, 'isBuiltin' | 'category'>): boolean => Boolean(agent.isBuiltin || agent.category === 'builtin');
+
+/**
+ * GAP-445: a factory helper (house staff: the Factory Manager, the Agent Builder and the rest). It works for the whole
+ * factory, has no owner, and is listed under Factory helpers, never as anyone's agent.
+ */
+export const isFactoryHelper = (agent: Pick<OwnedAgent, 'houseStaff' | 'isBuiltin' | 'category'>): boolean => Boolean(agent.houseStaff) && !isBuiltinAgent(agent);
+
+/** Who the factory says owns the agent: the personal agent's active owner, its stored owners, or a team agent's lead. */
+export function agentOwners(agent: OwnedAgent): string[] {
+  const all = [agent.activeOwnerPrincipalId, ...(agent.owners ?? []), agent.accountableLead].filter((x): x is string => typeof x === 'string' && x.trim() !== '');
+  return [...new Set(all.map((x) => canonicalPrincipal(x)))];
+}
+
+/**
+ * Whether this person owns the agent: they are its owner (active owner, owner list or team lead), or hold an owner grant
+ * on it. Admins are not owners, and a factory helper has no owner.
+ */
+export function ownsAgent(w: Whoami | null | undefined, agent: OwnedAgent): boolean {
+  if (isFactoryHelper(agent) || isBuiltinAgent(agent)) return false;
+  const me = [w?.onBehalfOf, w?.principal, w?.actor].filter((x): x is string => typeof x === 'string' && x !== '').map((x) => canonicalPrincipal(x));
+  if (me.length && agentOwners(agent).some((o) => me.includes(o))) return true;
   const grants = Array.isArray(w?.grants) ? (w!.grants as Array<{ role?: string; scope?: { kind?: string; id?: string } }>) : [];
   return grants.some((g) => g.scope?.kind === 'agent' && g.scope.id === agent.id && /owner|lead/.test(g.role ?? ''));
+}
+
+/** A person's name from their principal: `user:sam@example.com` reads "Sam", `user:ana.lopez` reads "Ana Lopez". */
+export function personName(principal: string): string {
+  const id = canonicalPrincipal(principal);
+  const bare = id.includes(':') ? id.slice(id.indexOf(':') + 1) : id;
+  const local = bare.includes('@') ? bare.slice(0, bare.indexOf('@')) : bare;
+  const words = local.split(/[._\-\s]+/).filter(Boolean);
+  return words.length ? words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') : bare;
+}
+
+/**
+ * GAP-445: the one owner label for an agent, on the Agents list and the agent page. "Your agent" only for its owner;
+ * otherwise the real owner ("Owned by Sam"), "Factory helper" for house staff, "Built-in" for the factory's own parts.
+ */
+export function ownerLabel(w: Whoami | null | undefined, agent: OwnedAgent): { kind: 'builtin' | 'helper' | 'yours' | 'owned' | 'none'; text: string } {
+  if (isBuiltinAgent(agent)) return { kind: 'builtin', text: 'Built-in' };
+  if (isFactoryHelper(agent)) return { kind: 'helper', text: 'Factory helper' };
+  if (ownsAgent(w, agent)) return { kind: 'yours', text: 'Your agent' };
+  const names = [...new Set(agentOwners(agent).map(personName))];
+  if (!names.length) return { kind: 'none', text: 'No owner yet' };
+  const shown = names.length <= 2 ? names.join(' and ') : `${names[0]} and ${names.length - 1} others`;
+  return { kind: 'owned', text: `Owned by ${shown}` };
+}
+
+/** The groups the Agents list and the agent picker use. Each agent is in exactly one, so the counts add up. */
+export type AgentGroup = 'mine' | 'helpers' | 'others' | 'builtin';
+
+export function agentGroup(w: Whoami | null | undefined, agent: OwnedAgent): AgentGroup {
+  if (isBuiltinAgent(agent)) return 'builtin';
+  if (isFactoryHelper(agent)) return 'helpers';
+  return ownsAgent(w, agent) ? 'mine' : 'others';
+}
+
+/**
+ * GAP-445: sees how the factory itself runs (an admin or an operator): the System tab, test fixtures, the agent program
+ * and saved-login chips, the activity-log check and the setup tour. A member who owns an agent does not.
+ */
+export const runsFactory = (w: Whoami | null | undefined): boolean => isAdmin(w) || runsFleet(w) || Boolean(w?.roles?.includes('operator'));
+
+/**
+ * What a screen passes for "runs the factory": whoami says so, or the signed-in fleet role is operator or above. A screen
+ * rendered with no whoami at all (on its own, in a test) shows as before: the console renders no screen until whoami
+ * has answered (App's Gate), so a real member always has one.
+ */
+export const showsFactoryInternals = (w: Whoami | null | undefined, operatorRole = false): boolean => !w || runsFactory(w) || operatorRole;
+
+/** GAP-445: may read the first-run steps (`policy.budget.read`, an admin's). The console asks only when this holds. */
+export const readsFirstRunSteps = (w: Whoami | null | undefined): boolean => isAdmin(w) || holds(w, 'policy.budget.read');
+
+/** GAP-445: may read the missing-logins counts (`credentials.outstanding.read`, an admin's). */
+export const readsOutstandingLogins = (w: Whoami | null | undefined): boolean => isAdmin(w) || holds(w, 'credentials.outstanding.read');
+
+/** The agent page's tabs, by id (the Chat tab's id is `terminal`). */
+export type AgentTabId = 'terminal' | 'status' | 'models' | 'skills' | 'policy' | 'owners' | 'retire';
+
+/**
+ * GAP-445 (d6): the agent page tabs this person sees. People who run the factory see every tab. Anyone else sees Chat,
+ * Status and Owners, plus Rules or Retire only where they hold that change on this agent, and Models or Skills only
+ * where they hold that change fleet-wide (the approved d17 map: an owner's page is Chat and what they may use). `runs`
+ * lets a screen pass its signed-in fleet role as well, for a console whose whoami carries no privileges yet.
+ */
+export function agentTabsFor(w: Whoami | null | undefined, agentId: string, runs: boolean = runsFactory(w)): AgentTabId[] {
+  if (runs) return ['terminal', 'status', 'models', 'skills', 'policy', 'owners', 'retire'];
+  const tabs: AgentTabId[] = ['terminal', 'status'];
+  // An owner picks which of the factory's models their agent may use and switches between them (Dale, 2026-12-24).
+  if (holdsOn(w, 'agents.models.set', agentId)) tabs.push('models');
+  if (holds(w, 'skills.decide')) tabs.push('skills');
+  if (holdsOn(w, 'policy.set', agentId)) tabs.push('policy');
+  tabs.push('owners');
+  if (holdsOn(w, 'registry.retire', agentId)) tabs.push('retire');
+  return tabs;
 }
 
 /**

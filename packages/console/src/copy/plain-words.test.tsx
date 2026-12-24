@@ -33,7 +33,7 @@ describe('d4: the menu is organised by task', () => {
       assert.ok((SCREEN_SECTIONS as readonly string[]).includes(n.section), `${id}: ${n.section}`);
       assert.equal(n.title, n.label, id);
     }
-    assert.deepEqual([...SCREEN_SECTIONS], ['Get started', 'Agents', 'Tools and connections', 'People and access', 'Costs', 'Approvals and problems', 'Activity log']);
+    assert.deepEqual([...SCREEN_SECTIONS], ['Setup', 'Agents', 'Tools and connections', 'People and access', 'Costs', 'Approvals and problems', 'Activity log']);
   });
 
   it('the sidebar shows only the task sections, in order, and every item label comes from the names map', () => {

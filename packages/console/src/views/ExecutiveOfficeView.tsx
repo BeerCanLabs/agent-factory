@@ -28,11 +28,17 @@ interface ExecutiveOfficeViewProps {
   onOpenSubscriptions?: () => void;
   /** E5-S8: called after the catalog (and so the default model) was loaded or changed; the setup guide re-reads the probe. */
   onCatalogChanged?: () => void;
-  /** GAP-440: Get started's "Connect a model" opens the add-a-model window here; each increase opens it once. */
-  openOnboardSignal?: number;
+  /**
+   * GAP-440, GAP-444: Get started's "Connect a model" asks for the add-a-model window here. It opens once per request and
+   * `onOnboardOpened` spends the request, so showing this view again (Details) never reopens it.
+   */
+  openOnboard?: boolean;
+  onOnboardOpened?: () => void;
+  /** GAP-444: open the window by itself when no model is listed. Get started opens it only from its own button. */
+  openWhenEmpty?: boolean;
 }
 
-export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpenSubscriptions, onCatalogChanged, openOnboardSignal = 0 }) => {
+export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpenSubscriptions, onCatalogChanged, openOnboard = false, onOnboardOpened, openWhenEmpty = true }) => {
   const [catalog, setCatalog] = useState<ModelsCatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -69,14 +75,16 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   }, []);
 
   useEffect(() => {
-    if (openOnboardSignal > 0) setIsOnboardModalOpen(true);
-  }, [openOnboardSignal]);
+    if (!openOnboard) return;
+    setIsOnboardModalOpen(true);
+    onOnboardOpened?.();
+  }, [openOnboard]);
 
   const catalogEmpty = Boolean(catalog) && (catalog?.models ?? []).length === 0;
   // An empty catalog starts the add-a-model flow. No empty-state sentence about missing models.
   useEffect(() => {
-    if (catalogEmpty) setIsOnboardModalOpen(true);
-  }, [catalogEmpty]);
+    if (catalogEmpty && openWhenEmpty) setIsOnboardModalOpen(true);
+  }, [catalogEmpty, openWhenEmpty]);
   useEffect(() => {
     if (!catalogEmpty) return;
     factoryApi

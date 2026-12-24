@@ -1,8 +1,9 @@
 // Agent states in plain words (shared contract, GAP-426). Every screen shows an agent's state through plainState, never
 // the stored constant (RUNNING, PENDING_DEPLOY, RETIRED_PENDING_PURGE...).
 import type { AgentRecord, AgentState, PlacementState } from '../api/types.js';
+import { needsFirstBudget } from '../components/spend-model.js';
 
-export type PlainState = 'Working' | 'Asleep' | 'Paused' | 'Out of budget' | 'Needs attention' | 'Not deployed' | 'Setting up' | 'Retiring';
+export type PlainState = 'Working' | 'Asleep' | 'Paused' | 'Out of budget' | 'No budget yet' | 'Needs attention' | 'Not deployed' | 'Setting up' | 'Retiring';
 
 /** Every stored state, with its plain label. A Record, so a new state fails to compile until it has a label. */
 export const PLAIN_STATE_LABELS: Record<AgentState, PlainState> = {
@@ -36,9 +37,14 @@ export function plainState(state: AgentState | string, placement?: PlacementStat
 /**
  * The agent state (GAP-439, the shared contract "agent state"): the one place an agent record becomes the state a person
  * reads. Agents, the agent page and the chat header all call it with the same record from the one fleet read, so they
- * cannot disagree. Out of budget (by budget standing or placement) outranks every stored state.
+ * cannot disagree. Out of budget (by budget standing or placement) outranks every stored state. GAP-443: an agent the
+ * factory refuses because it has never had a budget reads "No budget yet", never "Out of budget".
  */
-export function agentState(agent: Pick<AgentRecord, 'state' | 'placement' | 'budget'>): PlainState {
+export function agentState(
+  agent: Pick<AgentRecord, 'state' | 'placement' | 'budget'> &
+    Partial<Pick<AgentRecord, 'budgetUsd' | 'spendLimitUsd' | 'spendLimitMonthlyUsd' | 'budgetExempt' | 'isBuiltin' | 'category'>>,
+): PlainState {
+  if (needsFirstBudget(agent)) return 'No budget yet';
   if (agent.budget?.standing === 'exhausted') return 'Out of budget';
   return plainState(agent.state, agent.placement?.state);
 }

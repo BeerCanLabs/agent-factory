@@ -6,7 +6,8 @@ import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from './m
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
 import { PLAIN_STATE_LABELS } from '../copy/plain-state.js';
-import { awaitsDeploy, connectionRows, dailyBudgetProblem, dailyBudgetText, deployProblem, policyForSave } from './rules-model.js';
+import { awaitsDeploy, connectionRows, deployProblem, policyForSave } from './rules-model.js';
+import { budgetLine } from './spend-model.js';
 
 interface PolicyEditorProps {
   agent: AgentRecord;
@@ -16,18 +17,21 @@ interface PolicyEditorProps {
   canDeploy?: boolean;
   /** Called after a deploy starts, so the agent's state is read again. */
   onRefresh?: () => void;
+  /** GAP-443: opens the one budget editor; absent when this person may not set budgets. */
+  onSetBudget?: () => void;
 }
 
 /**
  * The company's policy for one agent (E7, L4): the Rules tab.
- * GAP-437 (d17 d2): it lists the factory's connections (routes) with an Allow switch each, the budget per day, and a
+ * GAP-437 (d17 d2): it lists the factory's connections (routes) with an Allow switch each, the budget (GAP-443: shown
+ * here and set with the one budget editor, never saved by this tab), and a
  * Deploy button that names the connection to allow when none is. A repository agent's hosts and routes can be granted
  * only from its declarations (E8).
  * Models and budget are managed in the Models tab (GAP-062, TSK-169).
  * When saving Routes & Hosts, existing budgetUsd, models, currentModel, primaryModel, and secondaryModel
  * are strictly preserved.
  */
-export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels, canDeploy = false, onRefresh }) => {
+export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels, canDeploy = false, onRefresh, onSetBudget }) => {
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
   const [modelsState, setModelsState] = useState<AgentModelsState | null>(null);
   const [catalog, setCatalog] = useState<OfferedModel[]>([]);
@@ -37,7 +41,6 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   const [saved, setSaved] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [systems, setSystems] = useState<SystemSummary[]>([]);
-  const [daily, setDaily] = useState('');
   const [deployNote, setDeployNote] = useState<string | null>(null);
   const [deployed, setDeployed] = useState<string | null>(null);
   const [deploying, setDeploying] = useState(false);
@@ -62,7 +65,6 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
         setPolicy(p);
         setRoutes(p.routes ?? []);
         setHosts(p.hosts ?? []);
-        setDaily(dailyBudgetText(p));
       } else {
         setError(failed('load the policy', pRes.reason));
       }
@@ -84,30 +86,25 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   const toggle = (list: string[], set: (v: string[]) => void, item: string) =>
     set(list.includes(item) ? list.filter((x) => x !== item) : [...list, item]);
 
-  const budgetProblem = isBuiltin ? null : dailyBudgetProblem(daily);
   const dirty =
     policy !== null &&
     (JSON.stringify([...routes].sort()) !== JSON.stringify([...(policy.routes ?? [])].sort()) ||
-      JSON.stringify([...hosts].sort()) !== JSON.stringify([...(policy.hosts ?? [])].sort()) ||
-      (!isBuiltin && daily.trim() !== dailyBudgetText(policy)));
+      JSON.stringify([...hosts].sort()) !== JSON.stringify([...(policy.hosts ?? [])].sort()));
 
   /** Saves the rules and answers the stored policy, or null when the save failed. */
   const save = async (): Promise<AgentPolicy | null> => {
     if (!policy) return null;
-    if (budgetProblem) {
-      setError(budgetProblem);
-      return null;
-    }
-    // Every field but the connections and the daily budget (models, the monthly budget, env) stays as stored.
-    const next = policyForSave(policy, routes, hosts, isBuiltin ? null : daily);
     setSaving(true);
     setError(null);
     try {
+      // Every field but the connections (models, the budget, env) stays as stored. GAP-443: read again first, so a budget
+      // the budget editor saved since this tab opened is kept, never put back to what it was.
+      const current = await factoryApi.getPolicy(agent.id).catch(() => policy);
+      const next = policyForSave(current, routes, hosts, null);
       const updated = await factoryApi.setPolicy(agent.id, next);
       setPolicy(updated);
       setRoutes(updated.routes ?? []);
       setHosts(updated.hosts ?? []);
-      setDaily(dailyBudgetText(updated));
       setSaved(new Date().toLocaleTimeString());
       // The budget shows in the agent's header, which reads the agent record again.
       onRefresh?.();
@@ -230,20 +227,16 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
           )}
 
           {!isBuiltin && (
-            <div className="pt-3 space-y-1">
-              <label htmlFor={`daily-budget-${agent.id}`} className={heading}>
-                Budget per day (USD)
-              </label>
-              <input
-                id={`daily-budget-${agent.id}`}
-                inputMode="decimal"
-                value={daily}
-                onChange={(e) => setDaily(e.target.value)}
-                disabled={!canEdit}
-                placeholder="No daily limit"
-                className="w-32 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-white"
-              />
-              {budgetProblem && <p className="text-xs text-amber-700 dark:text-amber-400">{budgetProblem}</p>}
+            <div className="pt-3 space-y-1" data-rules-budget={agent.id}>
+              <div className={heading}>Budget</div>
+              <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                <span>{budgetLine(agent).budget}</span>
+                {onSetBudget && (
+                  <button type="button" onClick={onSetBudget} className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline">
+                    {budgetLine(agent).budget.startsWith('Budget ') ? 'Change' : 'Set budget'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>

@@ -1,12 +1,16 @@
 // GAP-437 (d17 demo d1): the Agents page's Add an agent form. A person types a name, what the agent does and a model;
 // the console turns that into the configuration the factory creates an agent from (CF6, POST /api/v1/agents). Kept
-// free of React so it is testable on its own.
+// free of React so it is testable on its own. GAP-443 (round 2 d17 d2): the form also takes an optional budget.
+import { budgetAmountProblem, type BudgetChange, type BudgetPeriod } from './budget-model.js';
 
 export interface AddAgentForm {
   name: string;
   purpose: string;
   /** A model the factory offers; empty means the factory default. */
   model: string;
+  /** GAP-443: the budget amount in USD; empty means no budget yet. */
+  budget?: string;
+  budgetPeriod?: BudgetPeriod;
 }
 
 /** The id the factory stores for a name: lower case, letters and digits, words joined by dashes. */
@@ -27,7 +31,14 @@ export function addAgentProblem(form: AddAgentForm, takenIds: readonly string[] 
   if (!id) return 'Use at least one letter or digit in the name.';
   if (takenIds.includes(id)) return `There is already an agent called ${form.name.trim()}. Pick another name.`;
   if (!form.purpose.trim()) return 'Say in a sentence what the agent does.';
+  if (form.budget?.trim()) return budgetAmountProblem(form.budget);
   return null;
+}
+
+/** The budget to save once the agent exists, or null when none was typed (it then reads "No budget yet"). */
+export function addAgentBudget(form: AddAgentForm): BudgetChange {
+  if (!form.budget?.trim()) return null;
+  return { amountUsd: Number(form.budget), period: form.budgetPeriod ?? 'day' };
 }
 
 /**
