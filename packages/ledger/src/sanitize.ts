@@ -102,10 +102,15 @@ export type LedgerEvent = {
   templateId?: string;
   /** S1 / TSK-338: MCP client channel attribution (e.g. `mcp:direct`, `mcp:<client_id>`). */
   via?: string;
+  /** GAP-431 / GAP-442: a GitHub App start that named its permissions explicitly, and whether it granted `administration`. Flags only, never the permission map. */
+  permissions?: 'explicit';
+  administration?: boolean;
 };
 
 const ALLOWED = new Set<keyof LedgerEvent>([
   'via',
+  'permissions',
+  'administration',
   'dailyTokenCap',
   'tokensUsed',
   'utcDay',
@@ -377,6 +382,8 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (raw.footnote === '[no tools called]' || raw.footnote === '[no model or tools used]') event.footnote = raw.footnote;
   if (typeof raw.retryRequestId === 'string' && /^[0-9a-f-]{36}$/.test(raw.retryRequestId)) event.retryRequestId = raw.retryRequestId;
   if (typeof raw.toolCalled === 'boolean') event.toolCalled = raw.toolCalled;
+  if (raw.permissions === 'explicit') event.permissions = 'explicit';
+  if (typeof raw.administration === 'boolean') event.administration = raw.administration;
   if (typeof raw.privilege === 'string' && /^[a-z][a-z0-9-]*(?:\.[a-z0-9-]+){0,4}$/.test(raw.privilege) && raw.privilege.length <= 96) event.privilege = raw.privilege;
   if (typeof raw.onBehalfOf === 'string' && AUDIT_ID_FIELD.test(raw.onBehalfOf)) event.onBehalfOf = raw.onBehalfOf;
   if (raw.scope === 'factory' || raw.scope === 'personal') {

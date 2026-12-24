@@ -77,6 +77,15 @@ describe('toLedgerEvent', () => {
     assert.equal(toLedgerEvent({ agentId: 'donna', type: 'action', tightening: 'yes' }).tightening, undefined);
   });
 
+  it('keeps the GitHub App start permission flags and never a permission map (GAP-431, GAP-442)', () => {
+    const ok = toLedgerEvent({ agentId: 'a', type: 'action', action: 'GITHUB_APP_SETUP_STARTED', permissions: 'explicit', administration: true });
+    assert.equal(ok.permissions, 'explicit');
+    assert.equal(ok.administration, true);
+    const bad = toLedgerEvent({ agentId: 'a', type: 'action', permissions: { administration: 'write' }, administration: 'write' });
+    assert.equal(bad.permissions, undefined);
+    assert.equal(bad.administration, undefined);
+  });
+
   it('drops prompt/content and stores a payload hash', () => {
     const event = toLedgerEvent({
       agentId: 'echo',
