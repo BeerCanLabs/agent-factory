@@ -182,7 +182,8 @@ describe('GAP-438 d5: Talk to an agent opens my agent; greyed buttons say why', 
   });
 
   it("on Agents, Ada's Wake is on for her owner and every greyed-out control has a one-line reason", () => {
-    const html = render(sam, <FleetView agents={fleet} onSelectAgent={noop} onRefresh={noop} />);
+    // GAP-445: the Factory Manager and Agent Builder sit under Factory helpers, so the reasons are read on All.
+    const html = render(sam, <FleetView agents={fleet} onSelectAgent={noop} onRefresh={noop} initialCategory="ALL" />);
     const adaRow = html.split('<tr').find((r) => r.includes('<span>Ada</span>')) ?? '';
     assert.ok(adaRow, 'Ada row');
     const wake = adaRow.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Wake<\/span>/)?.[0] ?? '';

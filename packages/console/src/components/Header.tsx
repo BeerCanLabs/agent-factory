@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { decideSummary, type AgentNames } from '../auth/decide-model.js';
+import { showsFactoryInternals } from '../auth/privileges.js';
 import { useTheme } from '../context/ThemeContext.js';
 import { factoryApi, signOut } from '../api/client.js';
 import {
@@ -102,7 +103,9 @@ export const Header: React.FC<HeaderProps> = ({
   environmentLabel: labelOverride,
   agentNames,
 }) => {
-  const { user, whoami } = useAuth();
+  const { user, whoami, hasRole } = useAuth();
+  // GAP-445 (d6): the activity-log check is for people who run the factory (it reads the whole log's checkpoints).
+  const checksActivityLog = showsFactoryInternals(whoami, hasRole('operator'));
   const roleText = decideSummary(whoami, agentNames);
   const { theme, toggleTheme } = useTheme();
   const [verifyingWorm, setVerifyingWorm] = useState(false);
@@ -194,7 +197,8 @@ export const Header: React.FC<HeaderProps> = ({
       {/* Global Status Telemetry */}
       <div className="hidden md:flex items-center space-x-6 text-xs">
         {/* WORM Status */}
-        <div className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800">
+        {checksActivityLog && (
+        <div data-activity-log-check className="flex items-center space-x-2 bg-slate-100 dark:bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800">
           <Database className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
           <span className="text-slate-600 dark:text-slate-400 font-medium">Activity log:</span>
           {wormStatus === 'verified' ? (
@@ -219,6 +223,7 @@ export const Header: React.FC<HeaderProps> = ({
             {verifyingWorm ? 'Checking...' : 'Check'}
           </button>
         </div>
+        )}
 
         {/* Update Notifications Bell */}
         {onOpenUpdates && (

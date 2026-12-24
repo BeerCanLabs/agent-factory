@@ -39,7 +39,7 @@ import {
   visibleChatEntries,
 } from '../components/chat-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
-import { cannotReason, holdsOn, mayOnAgent } from '../auth/privileges.js';
+import { agentGroup, agentTabsFor, cannotReason, holdsOn, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentGroup } from '../auth/privileges.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
@@ -86,6 +86,14 @@ const TAB_ICONS: Record<WorkbenchTab, React.ReactNode> = {
   owners: <Users className="w-3.5 h-3.5" />,
   retire: <AlertTriangle className="w-3.5 h-3.5" />,
 };
+
+/** GAP-445: the agent picker's groups, in the Agents tabs' order. */
+const PICKER_GROUPS: ReadonlyArray<{ group: AgentGroup; label: string }> = [
+  { group: 'mine', label: 'Your agents' },
+  { group: 'helpers', label: 'Factory helpers' },
+  { group: 'others', label: 'Other agents' },
+  { group: 'builtin', label: 'Built-in' },
+];
 
 /** E5-S2 (#1161): the sentence and the next action shown for each cause the control plane names. */
 const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, shownState: string) => string; action: (state: string) => { text: string; tab?: WorkbenchTab } }> = {
@@ -176,10 +184,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // GAP-438 (d5): a greyed-out control says why, in one line beside it.
   const chatReason = canChat ? '' : cannotReason('chat', agent);
   const normalizedUnread = normalizeUnreadCount(unreadCount);
-  const [activeTab, setActiveTab] = useState<WorkbenchTab>(
+  // GAP-445 (d6): the tabs this person may use on this agent; an owner sees Chat, Status and Owners, not the admin tabs.
+  const visibleTabs = agentTabsFor(whoami, agent.id, showsFactoryInternals(whoami, permissions.canWake));
+  const [chosenTab, setActiveTab] = useState<WorkbenchTab>(
     // Decision 5 / demo d12: the agent page opens on Chat.
     initialTab ?? 'terminal',
   );
+  const activeTab: WorkbenchTab = visibleTabs.includes(chosenTab) ? chosenTab : 'terminal';
   const [convoPrompt, setConvoPrompt] = useState('');
   const [isSendingConvo, setIsSendingConvo] = useState(false);
   const [entriesByAgent, setEntriesByAgent] = useState<Record<string, ConversationEntry[]>>(() => ({
@@ -651,30 +662,37 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 onChange={(e) => onSelectAgent(e.target.value)}
                 className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-bold text-base rounded px-2 py-1 border border-slate-300 dark:border-slate-800 cursor-pointer focus:outline-none focus:border-emerald-500"
               >
-                <optgroup label="Your agents">
-                  {agents.filter((a) => !a.isBuiltin && a.category !== 'builtin').map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {agentDisplayName(a)} ({a.id})
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Built-in">
-                  {agents.filter((a) => a.isBuiltin || a.category === 'builtin').map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {agentDisplayName(a)} ({a.id})
-                    </option>
-                  ))}
-                </optgroup>
+                {/* GAP-445: the same groups as the Agents tabs; an empty group is left out. */}
+                {PICKER_GROUPS.map(({ group, label }) => {
+                  const inGroup = agents.filter((a) => agentGroup(whoami, a) === group);
+                  if (!inGroup.length) return null;
+                  return (
+                    <optgroup key={group} label={label}>
+                      {inGroup.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {agentDisplayName(a)} ({a.id})
+                        </option>
+                      ))}
+                    </optgroup>
+                  );
+                })}
               </select>
-              {agent.isBuiltin || agent.category === 'builtin' ? (
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
-                  Built-in
-                </span>
-              ) : (
-                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                  Your agent
-                </span>
-              )}
+              {(() => {
+                // GAP-445 (d5): "Your agent" only for its owner; anyone else reads who owns it ("Owned by Sam").
+                const owner = ownerLabel(whoami, agent);
+                return (
+                  <span
+                    data-owner-label={agent.id}
+                    className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                      owner.kind === 'yours'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    {owner.text}
+                  </span>
+                );
+              })()}
               <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                 v{agent.version}
               </span>
@@ -768,7 +786,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
       {/* Tabs Header */}
       <div className="border-b border-slate-200 dark:border-slate-800 flex space-x-2 text-xs font-semibold">
-        {WORKBENCH_TABS.map((t) => ({ ...t, icon: TAB_ICONS[t.id] })).map((tab) => (
+        {WORKBENCH_TABS.filter((t) => visibleTabs.includes(t.id)).map((t) => ({ ...t, icon: TAB_ICONS[t.id] })).map((tab) => (
           <button
             key={tab.id}
             role="tab"
@@ -837,7 +855,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
               >
                 <span>{notice.sentence(agent.name, agentState(agent))}</span>
-                {action.tab ? (
+                {action.tab && visibleTabs.includes(action.tab) ? (
                   <button type="button" onClick={() => setActiveTab(action.tab!)} className="font-semibold underline hover:no-underline">
                     {action.text}
                   </button>

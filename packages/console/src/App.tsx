@@ -33,7 +33,7 @@ import { EmptyState } from './components/EmptyState.js';
 import { NoAccess as NoPageAccess } from './components/NoAccess.js';
 import { channelsOffered } from './views/channels-model.js';
 import { canAccessSubscriptions, canManagePeople, canOwnSubscriptions, hasAnyAccess, holds } from './auth/access-gate.js';
-import { agentToTalkTo, menuAllows } from './auth/privileges.js';
+import { agentToTalkTo, menuAllows, readsFirstRunSteps, readsOutstandingLogins, runsFactory } from './auth/privileges.js';
 import { DrainModal } from './components/DrainModal.js';
 import { UpdateDrawer } from './components/UpdateDrawer.js';
 import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
@@ -130,7 +130,9 @@ const MainLayout: React.FC = () => {
   // X1204: the welcome and tour show once per person (kept on the factory), and reopen from the user menu.
   const { flags: tourFlags, mark: markTour } = useTourFlags();
   const [tourReopened, setTourReopened] = useState(false);
-  const showWelcome = shouldShowTour(tourFlags ? tourFlags.welcome : null, tourReopened);
+  // GAP-445 (d6): the greeting opens by itself only for people who run the factory; a member opens it from Tour.
+  const runsTheFactory = runsFactory(whoami) || hasRole('operator');
+  const showWelcome = shouldShowTour(runsTheFactory && tourFlags ? tourFlags.welcome : null, tourReopened);
   const closeWelcome = () => {
     setTourReopened(false);
     void markTour({ welcome: true });
@@ -171,7 +173,10 @@ const MainLayout: React.FC = () => {
     await loadData();
   };
 
+  // GAP-445 (d6): the first-run steps and the missing-logins counts are an admin's reads; nobody else asks for them,
+  // so a member's page makes no request the factory would refuse (its 403 stays the backstop).
   const loadFirstRun = async () => {
+    if (!readsFirstRunSteps(whoamiRef.current)) return setFirstRunDone(undefined);
     try {
       setFirstRunDone((await factoryApi.getFirstRunSteps()).steps);
     } catch {
@@ -181,6 +186,7 @@ const MainLayout: React.FC = () => {
 
   // Outstanding credentials per agent (§6.11 K5). Admin-only on the API; others simply see no counts.
   const loadOutstanding = async () => {
+    if (!readsOutstandingLogins(whoamiRef.current)) return setOutstanding({});
     try {
       const res = await factoryApi.getOutstandingCredentials();
       setOutstanding(Object.fromEntries(res.agents.map((a) => [a.agentId, a.outstanding])));

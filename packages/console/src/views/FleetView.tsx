@@ -25,7 +25,7 @@ import {
 import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { cannotReasons, mayCreateAgents, mayOnAgent, ownsAgent, type AgentAction } from '../auth/privileges.js';
+import { agentGroup, cannotReasons, mayCreateAgents, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentAction, type AgentGroup } from '../auth/privileges.js';
 import { AddAgentDialog } from '../components/AddAgentDialog.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
@@ -43,6 +43,17 @@ import {
 import { screenTitle } from '../copy/screen-names.js';
 import { agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
 import { formatSpend, totalSpend } from '../components/spend-model.js';
+
+/** GAP-445: the Agents tabs. Each agent is in one of them (All is their sum). */
+export type FleetCategory = 'USER' | 'HELPERS' | 'OTHERS' | 'BUILTIN' | 'ALL';
+
+const FLEET_CATEGORY_WORDS: Record<FleetCategory, string> = {
+  USER: 'Your agents',
+  HELPERS: 'Factory helpers',
+  OTHERS: 'Other agents',
+  BUILTIN: 'Built-in services',
+  ALL: 'All agents',
+};
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
 export const FLEET_STATE_FILTERS = ['ALL', 'RUNNING', 'SLEEPING', 'PAUSED', 'ISOLATED'] as const;
@@ -70,6 +81,8 @@ interface FleetViewProps {
   onOpenCredentials?: (agentId: string) => void;
   onOpenUpdateModal?: (agent: AgentRecord) => void;
   onCheckUpdate?: (agentId: string) => Promise<void>;
+  /** The tab it opens on (tests); otherwise Your agents, or All for someone who owns none. */
+  initialCategory?: FleetCategory;
 }
 
 export const FleetView: React.FC<FleetViewProps> = ({
@@ -84,6 +97,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onOpenCredentials,
   onOpenUpdateModal,
   onCheckUpdate,
+  initialCategory,
 }) => {
   const permissions = usePermissions();
   const { whoami } = useAuth();
@@ -108,10 +122,22 @@ export const FleetView: React.FC<FleetViewProps> = ({
   // GAP-437 (d17 d1): Add an agent shows for whoever whoami says may create agents (GAP-438 helper).
   const canAddAgent = mayCreateAgents(whoami);
   const [adding, setAdding] = useState(false);
-  const agents = visibleAgents(allAgents, showFixtures);
+  // GAP-445 (d6): the factory's own workings (System, test fixtures, program and login chips) are for people who run it.
+  const internals = showsFactoryInternals(whoami, permissions.canWake);
+  const shownAgents = visibleAgents(allAgents, internals && showFixtures);
   const fixtureCount = allAgents.length - visibleAgents(allAgents, false).length;
+  // GAP-445 (d5): every agent is in one group, so the tab counts add up to All. A member never sees built-in parts.
+  const groupOf = (a: AgentRecord): AgentGroup => agentGroup(whoami, a);
+  const agents = internals ? shownAgents : shownAgents.filter((a) => groupOf(a) !== 'builtin');
+  const byGroup = (g: AgentGroup) => agents.filter((a) => groupOf(a) === g);
+  const myAgents = byGroup('mine');
+  const helperAgents = byGroup('helpers');
+  const otherAgents = byGroup('others');
+  const builtinAgents = byGroup('builtin');
   const [checkingUpdateId, setCheckingUpdateId] = useState<string | null>(null);
-  const [filterCategory, setFilterCategory] = useState<'USER' | 'BUILTIN' | 'ALL'>('USER');
+  // Opens on Your agents, or on All for someone who owns none (an admin who added agents for others).
+  const [chosenCategory, setFilterCategory] = useState<FleetCategory | null>(initialCategory ?? null);
+  const filterCategory: FleetCategory = chosenCategory && (chosenCategory !== 'BUILTIN' || internals) ? chosenCategory : myAgents.length ? 'USER' : 'ALL';
   const [filterState, setFilterState] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [wakeModalAgent, setWakeModalAgent] = useState<AgentRecord | null>(null);
@@ -133,25 +159,18 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const [budgetError, setBudgetError] = useState<unknown>(null);
   const [isSettingBudget, setIsSettingBudget] = useState(false);
 
-  const userAgents = agents.filter((a) => !a.isBuiltin && a.category !== 'builtin');
-  const builtinAgents = agents.filter((a) => Boolean(a.isBuiltin || a.category === 'builtin'));
+  const displayedAgents =
+    filterCategory === 'USER' ? myAgents : filterCategory === 'HELPERS' ? helperAgents : filterCategory === 'OTHERS' ? otherAgents : filterCategory === 'BUILTIN' ? builtinAgents : agents;
 
-  const filteredAgents = agents.filter((a) => {
-    const isBuiltin = Boolean(a.isBuiltin || a.category === 'builtin');
-    const matchesCategory =
-      filterCategory === 'ALL' ||
-      (filterCategory === 'USER' && !isBuiltin) ||
-      (filterCategory === 'BUILTIN' && isBuiltin);
+  const filteredAgents = displayedAgents.filter((a) => {
     const matchesState = filterState === 'ALL' || a.state === filterState;
     const matchesSearch =
       a.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       a.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
       (a.role && a.role.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesCategory && matchesState && matchesSearch;
+    return matchesState && matchesSearch;
   });
 
-  const displayedAgents =
-    filterCategory === 'USER' ? userAgents : filterCategory === 'BUILTIN' ? builtinAgents : agents;
   const runningCount = displayedAgents.filter((a) => a.state === 'RUNNING').length;
   const sleepingCount = displayedAgents.filter((a) => a.state === 'SLEEPING').length;
   // GAP-440: the same total and rounding as Costs, so the two pages agree to the cent.
@@ -450,56 +469,34 @@ export const FleetView: React.FC<FleetViewProps> = ({
         )}
 
         <div className="flex items-center space-x-1.5 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
-          <button
-            onClick={() => setFilterCategory('USER')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-2 ${
-              filterCategory === 'USER'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <span>Your agents</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                filterCategory === 'USER'
-                  ? 'bg-indigo-700 text-white'
-                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+          {([
+            { id: 'USER', label: 'Your agents', count: myAgents.length, show: true },
+            { id: 'HELPERS', label: 'Factory helpers', count: helperAgents.length, show: helperAgents.length > 0 },
+            { id: 'OTHERS', label: 'Other agents', count: otherAgents.length, show: otherAgents.length > 0 },
+            { id: 'BUILTIN', label: 'System', count: builtinAgents.length, show: internals },
+            { id: 'ALL', label: 'All', count: agents.length, show: true },
+          ] as const).filter((t) => t.show).map((t) => (
+            <button
+              key={t.id}
+              data-fleet-tab={t.id}
+              onClick={() => setFilterCategory(t.id)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-2 ${
+                filterCategory === t.id
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              {userAgents.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setFilterCategory('BUILTIN')}
-            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition flex items-center space-x-2 ${
-              filterCategory === 'BUILTIN'
-                ? 'bg-slate-800 dark:bg-slate-700 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <span>System</span>
-            <span
-              className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-                filterCategory === 'BUILTIN'
-                  ? 'bg-slate-900 text-slate-300'
-                  : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-              }`}
-            >
-              {builtinAgents.length + FACTORY_SYSTEM_SERVICES.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setFilterCategory('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-              filterCategory === 'ALL'
-                ? 'bg-emerald-600 text-white shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            All ({agents.length})
-          </button>
+              <span>{t.label}</span>
+              <span
+                data-fleet-tab-count={t.id}
+                className={`px-1.5 py-0.2 rounded-full text-[10px] ${
+                  filterCategory === t.id ? 'bg-indigo-700 text-white' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {t.count}
+              </span>
+            </button>
+          ))}
         </div>
       </div>
 
@@ -512,7 +509,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{displayedAgents.length}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {filterCategory === 'USER' ? 'Your agents' : filterCategory === 'BUILTIN' ? 'Built-in services' : 'All agents'}
+            {FLEET_CATEGORY_WORDS[filterCategory]}
           </div>
         </div>
 
@@ -545,7 +542,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
             <input
               type="text"
-              placeholder="Search fleet by name, role, ID..."
+              placeholder="Search agents by name, role or ID"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-emerald-500"
@@ -553,14 +550,16 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
         </div>
 
-        <label className="flex items-center space-x-1.5 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
-          <input
-            type="checkbox"
-            checked={showFixtures}
-            onChange={(e) => onShowFixturesChange?.(e.target.checked)}
-          />
-          <span>Show test fixtures ({fixtureCount})</span>
-        </label>
+        {internals && (
+          <label className="flex items-center space-x-1.5 text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={showFixtures}
+              onChange={(e) => onShowFixturesChange?.(e.target.checked)}
+            />
+            <span>Show test fixtures ({fixtureCount})</span>
+          </label>
+        )}
 
         <div className="flex items-center space-x-1.5 self-start sm:self-auto overflow-x-auto w-full sm:w-auto">
           {FLEET_STATE_FILTERS.map((st) => (
@@ -632,16 +631,22 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         <span>{agentDisplayName(agent)}</span>
                         <ExternalLink className="w-3 h-3 text-slate-400" />
                       </button>
-                      {agent.isBuiltin || agent.category === 'builtin' ? (
-                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
-                          Built-in
-                        </span>
-                      ) : ownsAgent(whoami, agent) ? (
-                        // GAP-438 (#1378): "Your agent" only on an agent this person owns.
-                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
-                          Your agent
-                        </span>
-                      ) : null}
+                      {(() => {
+                        // GAP-438 / GAP-445: "Your agent" only on an agent this person owns; otherwise who owns it.
+                        const owner = ownerLabel(whoami, agent);
+                        return (
+                          <span
+                            data-owner-label={agent.id}
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              owner.kind === 'yours'
+                                ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {owner.text}
+                          </span>
+                        );
+                      })()}
                       {(() => {
                         const dmCount = normalizeUnreadCount(unreadDms?.[agent.id]);
                         if (dmCount === 0) return null;
@@ -663,7 +668,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     </div>
                     <div className="flex items-center space-x-2">
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{agent.id}</p>
-                      {isConfigurationHostedAgent(agent) ? (
+                      {!internals ? null : isConfigurationHostedAgent(agent) ? (
                         <span
                           className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800"
                           title="Runs the factory's standard agent program. A release in a code repository does not change it."
@@ -699,7 +704,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                           )}
                         </>
                       )}
-                      {outstandingCredentials && agent.id in outstandingCredentials && (
+                      {internals && outstandingCredentials && agent.id in outstandingCredentials && (
                         <button
                           onClick={() => onOpenCredentials?.(agent.id)}
                           title="Open saved logins"
