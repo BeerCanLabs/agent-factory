@@ -284,7 +284,7 @@ describe('decision 5 / d12: the agent page', () => {
   it('Status shows only values the factory reported', () => {
     assert.deepEqual(statusRows(ada).map((r) => r.label), ['State', 'Model']);
     assert.ok(!statusRows(ada).some((r) => /Memory|Goes to sleep|Stopped by|Retired|Spent/.test(r.label)));
-    assert.ok(statusRows({ ...ada, currentSpendUsd: 1.94 }).some((r) => r.label === 'Spent (past 24h)' && r.value === '$1.94'));
+    assert.ok(statusRows({ ...ada, currentSpendUsd: 1.94 }).some((r) => r.label === 'Spent' && r.value === '$1.94 spent this month'));
     assert.match(statusRows(ada)[0].value, /^Asleep since /);
     const full = statusRows({ ...ada, sqliteSizeKb: 2355, warmDownSeconds: 120, pausedBy: 'watchdog' });
     assert.ok(full.some((r) => r.label === 'Memory' && r.value === '2.3 MB saved'));

@@ -12,6 +12,60 @@ export const EGRESS_PAGE_INTRO =
 /** The page subtitle while a decision hold is selected. The run is not paused, and approving sends nothing. */
 export const DECISION_PAGE_INTRO = 'A decision the agent asked for. The run is not paused, and approving sends nothing.';
 
+/** GAP-446: the page subtitle when nothing is waiting, so it never says "nothing here has been sent" over an empty list. */
+export const NOTHING_WAITING_INTRO = 'Nothing waiting for you.';
+
+/** GAP-446: the page subtitle on the Decided tab. */
+export const DECIDED_PAGE_INTRO = 'What was decided here, by whom and when, newest first.';
+
+/** GAP-446: the subtitle under the heading follows what is waiting (and what is selected). */
+export function pageIntro(tab: 'waiting' | 'decided', waiting: number, selected: ApprovalItem | null | undefined): string {
+  if (tab === 'decided') return DECIDED_PAGE_INTRO;
+  if (waiting === 0 || !selected) return NOTHING_WAITING_INTRO;
+  return isDecisionHold(selected) ? DECISION_PAGE_INTRO : EGRESS_PAGE_INTRO;
+}
+
+/** GAP-446: how many recent decisions the Decided tab lists. */
+export const DECIDED_LIMIT = 50;
+
+/** GAP-446: the approvals a person decided (approved, rejected, or approved and then used), newest decision first. */
+export function decidedApprovals(all: ReadonlyArray<ApprovalItem>, limit = DECIDED_LIMIT): ApprovalItem[] {
+  return all
+    .filter((a) => (a.state === 'approved' || a.state === 'rejected' || a.state === 'consumed') && Boolean(a.decidedAt))
+    .sort((x, y) => (y.decidedAt ?? '').localeCompare(x.decidedAt ?? ''))
+    .slice(0, limit);
+}
+
+export type DecisionResultTone = 'approved' | 'rejected' | 'sent';
+
+/**
+ * GAP-446: the result of a decision, in words. `consumed` means the factory used the approval: a held request was sent,
+ * a tool call was made, a change was applied. An approved held request not used yet reads "Approved, not sent yet".
+ */
+export function decisionResult(a: ApprovalItem): { label: string; tone: DecisionResultTone } {
+  if (a.state === 'rejected') {
+    if (a.kind === 'held' && a.notes) return { label: 'Sent back with notes', tone: 'rejected' };
+    return { label: 'Rejected', tone: 'rejected' };
+  }
+  if (a.state === 'consumed') {
+    if (a.kind === 'held') return { label: 'Sent', tone: 'sent' };
+    if (a.kind === 'change') return { label: 'Applied', tone: 'sent' };
+    return { label: 'Done', tone: 'sent' };
+  }
+  if (a.kind === 'held') return { label: 'Approved, not sent yet', tone: 'approved' };
+  const cap = a.kind === 'decision' && typeof a.capUsd === 'number' ? ` with a cap of ${formatUsd(a.capUsd)}` : '';
+  return { label: `Approved${cap}`, tone: 'approved' };
+}
+
+/** GAP-446: who decided, in words. The signed-in person reads as their name and "(you)"; anyone else by their sign-in. */
+export function deciderName(decidedBy: string | undefined, me: { actor?: string; name?: string } = {}): string {
+  if (!decidedBy) return 'someone';
+  if (me.actor && decidedBy === me.actor) return me.name?.trim() ? `${me.name.trim()} (you)` : 'You';
+  const i = decidedBy.indexOf(':');
+  const rest = i >= 0 ? decidedBy.slice(i + 1) : decidedBy;
+  return rest.trim() || decidedBy;
+}
+
 /** Shown when the payload has no story list. Exact copy from the #520 plan. */
 export const STORIES_NOT_FILED = 'stories not filed yet';
 
@@ -185,27 +239,29 @@ export function revisionLines(budget: BudgetView): string[] {
 }
 
 /** Confirm-dialog body. Decision holds never say the run is paused or that an egress request will be sent. */
-export function approveConfirm(a: ApprovalItem, opts: { capUsd?: number; linkedIn?: boolean } = {}): string {
+export function approveConfirm(a: ApprovalItem, opts: { capUsd?: number; linkedIn?: boolean; agentName?: string } = {}): string {
+  const who = opts.agentName || a.agentId;
   if (isChangeApproval(a)) {
-    return `This does not pause the run. Approving applies this change to ${a.agentId}.`;
+    return `This does not pause the run. Approving applies this change to ${who}.`;
   }
   if (isDecisionHold(a)) {
     const cap = opts.capUsd !== undefined ? ` with a cap of ${formatUsd(opts.capUsd)}` : '';
     return `The run is not paused. Approving records this decision${cap}. Nothing is sent.`;
   }
   if (a.kind === 'held') {
-    return `${a.agentId} will send exactly what you reviewed, once${opts.linkedIn ? ', and it goes live on your LinkedIn profile' : ''}. Any change would need your approval again.`;
+    return `${who} will send exactly what you reviewed, once${opts.linkedIn ? ', and it goes live on your LinkedIn profile' : ''}. Any change would need your approval again.`;
   }
   return 'The run continues and makes this tool call once.';
 }
 
-export function rejectConfirm(a: ApprovalItem, notes: string): string {
+export function rejectConfirm(a: ApprovalItem, notes: string, agentName?: string): string {
+  const who = agentName || a.agentId;
   if (isChangeApproval(a)) {
-    return `Rejecting changes nothing on ${a.agentId}.${notes.trim() ? ' Your notes are saved with the decision.' : ''}`;
+    return `Rejecting changes nothing on ${who}.${notes.trim() ? ' Your notes are saved with the decision.' : ''}`;
   }
-  if (isDecisionHold(a)) return `Nothing is sent. ${a.agentId} is told it was rejected${notes.trim() ? ', with your notes' : ''}.`;
-  if (notes.trim()) return `Nothing is sent. ${a.agentId} gets your notes and can submit a revised version for you to review.`;
-  return `Nothing is sent, and ${a.agentId} is told it was rejected.`;
+  if (isDecisionHold(a)) return `Nothing is sent. ${who} is told it was rejected${notes.trim() ? ', with your notes' : ''}.`;
+  if (notes.trim()) return `Nothing is sent. ${who} gets your notes and can submit a revised version for you to review.`;
+  return `Nothing is sent, and ${who} is told it was rejected.`;
 }
 
 const DOR_KEYS = ['dor', 'dor_status', 'dorStatus', 'definition_of_ready', 'ready'];

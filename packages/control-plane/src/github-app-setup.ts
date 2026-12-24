@@ -80,13 +80,17 @@ export function appNeeds(agent: { skillIds?: string[]; skillRoutes?: Record<stri
 /**
  * GAP-431: the GitHub App permissions a caller may name explicitly in `permissions` on start, so a product creates each
  * agent's app with only what that agent needs. Repository and organization permissions an agent's work uses. Left out on
- * purpose, because they hand an app control over the account or its secrets rather than over the work: `administration`,
- * `secrets`, `environments` (also manages environment secrets), `repository_hooks` and `organization_hooks` (can redirect
- * events elsewhere), `members`, `organization_administration`, `organization_secrets`, `security_events`, and every
- * account (user) permission. `metadata` is always read (GitHub requires it).
+ * purpose, because they hand an app control over the account or its secrets rather than over the work: `secrets`,
+ * `environments` (also manages environment secrets), `repository_hooks` and `organization_hooks` (can redirect events
+ * elsewhere), `members`, `organization_administration`, `organization_secrets`, `security_events`, and every account
+ * (user) permission. `metadata` is always read (GitHub requires it).
+ * GAP-442 (Dale, 2026-12-24): repository `administration` (create, delete and change the settings of repos the app is
+ * installed on, and create org repos) may be granted, so an agent that onboards a new product can create its repo.
+ * GitHub will not widen an app's permissions later without an org owner, so it must be in the manifest at creation.
+ * It is only ever granted when the caller names it here; the skill-derived set never includes it.
  */
 export const EXPLICIT_APP_PERMISSIONS = [
-  'actions', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages',
+  'actions', 'administration', 'checks', 'contents', 'deployments', 'discussions', 'issues', 'metadata', 'packages', 'pages',
   'pull_requests', 'repository_projects', 'statuses', 'workflows', 'organization_projects',
 ] as const;
 export const MAX_EXPLICIT_PERMISSIONS = 20;
@@ -224,7 +228,7 @@ export async function handleGitHubAppSetup(state: FactoryState, req: http.Incomi
     // A user-owned app is created under the signed-in GitHub user's own settings (that user must be the owner).
     const where = org ? `/organizations/${encodeURIComponent(org)}/settings/apps/new` : '/settings/apps/new';
     const action = `${webBase(state)}${where}?state=${encodeURIComponent(signed)}`;
-    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_APP_SETUP_STARTED', actor: principal.actor, ...(org ? { org } : {}), ...(owner ? { owner, ownerType } : {}), ...(permissions ? { permissions: 'explicit' } : {}) });
+    state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'GITHUB_APP_SETUP_STARTED', actor: principal.actor, ...(org ? { org } : {}), ...(owner ? { owner, ownerType } : {}), ...(permissions ? { permissions: 'explicit' } : {}), ...(permissions?.administration ? { administration: true } : {}) });
     json(res, 200, { action, manifest: buildManifest(pub, agentId, agent.name ?? agentId, appNeeds(agent, body), name, permissions), state: signed, ...(owner ? { owner, ownerType } : {}) });
     return true;
   }

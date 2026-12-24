@@ -13,7 +13,8 @@ import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../
 import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { NO_BUDGET, budgetLines, factoryBudgetLines, formatSpend, shareText, totalSpend } from '../components/spend-model.js';
+import { NO_BUDGET, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, shareText, totalSpend } from '../components/spend-model.js';
+import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
 
 interface FinOpsViewProps {
   agents: AgentRecord[];
@@ -28,10 +29,10 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   const mayQuarantine = (agentId: string) => permissions.canQuarantine || mayOnAgent(whoami, 'quarantine', agentId);
   // TSK-522 (d6): a failed pricing, budget or Quarantine action shows here, never only in the browser console.
   const [actionError, setActionError] = useState<unknown>(null);
-  const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
-  const [newBudgetLimit, setNewBudgetLimit] = useState<number>(100);
-  const [editingPeriod, setEditingPeriod] = useState<'daily' | 'monthly'>('monthly');
-  const [isUpdating, setIsUpdating] = useState(false);
+  // GAP-443 (d1): the agent whose budget the one budget editor is open for.
+  const [budgetAgent, setBudgetAgent] = useState<AgentRecord | null>(null);
+  const [budgetSaved, setBudgetSaved] = useState<string | null>(null);
+  const maySetBudget = useMaySetBudget();
 
   // Model token pricing state (Accountant §6.4, GAP-162) & Subscription Token Spend (§6.9 M5(8))
   const [models, setModels] = useState<StoredModel[]>([]);
@@ -90,20 +91,6 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   const houseSpent = totalSpend(agents.filter((a) => isBuiltinAgent(a)));
   const factoryBudgets = factoryBudgetLines(budgetedAgents);
 
-  const handleUpdateBudget = async (agentId: string) => {
-    setIsUpdating(true);
-    try {
-      await factoryApi.setAgentBudget(agentId, newBudgetLimit, editingPeriod);
-      setActionError(null);
-      setEditingAgentId(null);
-      onRefresh();
-    } catch (err: any) {
-      setActionError(failed(`update the budget of ${agents.find((a) => a.id === agentId)?.name ?? agentId}`, err));
-    } finally {
-      setIsUpdating(false);
-    }
-  };
-
   const handleIsolate = async (agent: AgentRecord) => {
     if (!confirm(`Stop ${agent.name}'s spending now? This pauses ${agent.name} and blocks all its outside connections, including its AI model, until someone resumes it.`)) return;
     try {
@@ -118,6 +105,22 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
   return (
     <div className="space-y-6">
       <ErrorBanner error={actionError} onDismiss={() => setActionError(null)} />
+      {budgetSaved && (
+        <p role="status" data-budget-saved className="text-xs text-emerald-700 dark:text-emerald-400">
+          {budgetSaved}
+        </p>
+      )}
+      {budgetAgent && (
+        <BudgetEditor
+          agent={budgetAgent}
+          onClose={() => setBudgetAgent(null)}
+          onSaved={(message) => {
+            setBudgetAgent(null);
+            setBudgetSaved(message);
+            onRefresh();
+          }}
+        />
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
@@ -206,9 +209,6 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
               {budgetedAgents.map((agent) => {
                 const lines = budgetLines(agent);
                 const exhaustedOf = (b: (typeof lines)[number]) => headroomExhausted(agent, b.limitUsd, b.spentUsd);
-                const isEditing = editingAgentId === agent.id;
-
-
                 return (
                   <tr key={agent.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
                     <td className="py-3 px-4">
@@ -251,69 +251,24 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">{formatSpend(agent.currentSpendUsd)} in the past 24 hours</div>
                     </td>
                     <td className="py-3 px-4">
-                      {isEditing ? (
-                        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-1.5">
-                          <div className="flex items-center space-x-1">
-                            <span className="text-slate-400">$</span>
-                            <input
-                              type="number"
-                              min="1"
-                              value={newBudgetLimit}
-                              onChange={(e) => setNewBudgetLimit(Number(e.target.value))}
-                              className="w-16 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-2 py-0.5 text-xs text-slate-900 dark:text-white"
-                            />
-                            <select
-                              value={editingPeriod}
-                              onChange={(e) => setEditingPeriod(e.target.value as 'daily' | 'monthly')}
-                              className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-900 dark:text-white cursor-pointer"
-                            >
-                              <option value="monthly">/ month</option>
-                              <option value="daily">/ day</option>
-                            </select>
-                          </div>
-                          <div className="flex items-center space-x-1">
-                            <button
-                              onClick={() => handleUpdateBudget(agent.id)}
-                              disabled={isUpdating}
-                              className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[10px] font-semibold transition"
-                            >
-                              Save
-                            </button>
-                            <button
-                              onClick={() => setEditingAgentId(null)}
-                              className="px-1 text-slate-400 hover:text-slate-700 dark:hover:text-white text-[10px]"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-0.5">
-                          <div className="flex items-center space-x-2">
-                            {lines.length === 0 ? (
-                              <span className="text-slate-400 italic">{NO_BUDGET}</span>
-                            ) : (
-                              <span className="font-semibold text-slate-900 dark:text-slate-100">{lines.map((b) => b.limitText).join(' and ')}</span>
-                            )}
-                            {permissions.canSetBudget && (
-                              <button
-                                onClick={() => {
-                                  setEditingAgentId(agent.id);
-                                  setEditingPeriod(lines.some((b) => b.window === 'month') || lines.length === 0 ? 'monthly' : 'daily');
-                                  setNewBudgetLimit(agent.spendLimitMonthlyUsd || agent.spendLimitUsd || 100);
-                                }}
-                                className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
-                              >
-                                Edit
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      )}
+                      {/* GAP-443 (d1): the budget line, and Set budget or Change opening the one budget editor. */}
+                      <div className="flex items-center space-x-2" data-budget-cell={agent.id}>
+                        <span className={lines.length ? 'font-semibold text-slate-900 dark:text-slate-100' : 'text-slate-400 italic'}>{budgetLine(agent).budget}</span>
+                        {maySetBudget(agent) && (
+                          <button
+                            type="button"
+                            data-set-budget={agent.id}
+                            onClick={() => setBudgetAgent(agent)}
+                            className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline font-semibold"
+                          >
+                            {lines.length ? 'Change' : 'Set budget'}
+                          </button>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3 px-4" data-headroom={agent.id}>
                       {lines.length === 0 ? (
-                        <span className="text-slate-400 dark:text-slate-500">No limit</span>
+                        <span className="text-slate-400 dark:text-slate-500">{needsFirstBudget(agent) ? noBudgetYetText(agent.name) : 'No limit'}</span>
                       ) : (
                         lines.map((b) => {
                           const exhausted = exhaustedOf(b);

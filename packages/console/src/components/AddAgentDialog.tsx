@@ -5,18 +5,23 @@ import { Dialog } from './Dialog.js';
 import { ErrorBanner } from './ErrorBanner.js';
 import { failed } from './friendly-error.js';
 import { modelDisplayLabel } from './models-model.js';
-import { addAgentBody, addAgentProblem, type AddAgentForm } from './add-agent-model.js';
+import { addAgentBody, addAgentBudget, addAgentProblem, type AddAgentForm } from './add-agent-model.js';
+import { BUDGET_PERIODS, saveBudget, type BudgetPeriod } from './budget-model.js';
+import { useMaySetBudget } from './BudgetEditor.js';
 
 /**
  * GAP-437 (d17 demo d1): add an agent from a short form. It creates the agent from a configuration (CF6); no manifest,
- * no repository. The model starts on the factory default.
+ * no repository. The model starts on the factory default. GAP-443: an optional budget is saved right after, with the
+ * same rules as the budget editor; without one the agent reads "No budget yet".
  */
 export const AddAgentDialog: React.FC<{
   takenIds: readonly string[];
   onClose: () => void;
-  onAdded: (agent: AgentRecord) => void;
+  /** `budgetProblem`: the agent was added but its budget was not saved, in a sentence. */
+  onAdded: (agent: AgentRecord, budgetProblem?: string) => void;
 }> = ({ takenIds, onClose, onAdded }) => {
-  const [form, setForm] = useState<AddAgentForm>({ name: '', purpose: '', model: '' });
+  const [form, setForm] = useState<AddAgentForm>({ name: '', purpose: '', model: '', budget: '', budgetPeriod: 'day' });
+  const asksBudget = useMaySetBudget()({ id: '' });
   const [models, setModels] = useState<OfferedModel[]>([]);
   const [defaultModel, setDefaultModel] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -47,7 +52,14 @@ export const AddAgentDialog: React.FC<{
     setBusy(true);
     setError(null);
     try {
-      onAdded(await factoryApi.createAgent(addAgentBody(form)));
+      const created = await factoryApi.createAgent(addAgentBody(form));
+      const budget = asksBudget ? addAgentBudget(form) : null;
+      if (!budget) return onAdded(created);
+      try {
+        onAdded(await saveBudget(factoryApi, created.id, budget));
+      } catch {
+        onAdded(created, `Its budget was not saved: set it with Set budget.`);
+      }
     } catch (e) {
       setError(failed(`add ${name}`, e));
     } finally {
@@ -111,6 +123,42 @@ export const AddAgentDialog: React.FC<{
           </select>
         )}
       </div>
+      {asksBudget && (
+        <div className="flex items-end gap-2" data-add-agent-budget>
+          <div>
+            <label className={label} htmlFor="add-agent-budget">Budget (USD, optional)</label>
+            <input
+              id="add-agent-budget"
+              type="number"
+              min="0"
+              step="any"
+              inputMode="decimal"
+              className={`${input} w-28`}
+              value={form.budget ?? ''}
+              onChange={set('budget')}
+              placeholder="5"
+            />
+          </div>
+          <div>
+            <label className={label} htmlFor="add-agent-budget-period">Period</label>
+            <select
+              id="add-agent-budget-period"
+              className={input}
+              value={form.budgetPeriod ?? 'day'}
+              onChange={(e) => setForm({ ...form, budgetPeriod: e.target.value as BudgetPeriod })}
+            >
+              {BUDGET_PERIODS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+      {asksBudget && !form.budget?.trim() && (
+        <p className="text-slate-500 dark:text-slate-400">With no budget, {name} can't work until someone sets one.</p>
+      )}
       <p className="text-slate-500 dark:text-slate-400">
         You become its owner. It can't do anything until you allow it a connection and deploy it on its Rules tab.
       </p>

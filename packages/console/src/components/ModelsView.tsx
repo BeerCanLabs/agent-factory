@@ -33,22 +33,21 @@ import {
   toggleApprovedModel,
   toSetAgentModelsPayload,
   isBudgetExemptAgent,
-  budgetFormFromPolicy,
-  applyBudgetFormToPolicy,
   initialDraftFromState,
   isDraftDirty,
-  isBudgetDirty,
   isOwnerOf,
   type ModelSelectionDraft,
-  type BudgetFormData,
 } from './models-model.js';
+import { budgetLine } from './spend-model.js';
 
 interface ModelsViewProps {
   agent: AgentRecord;
   onRefresh?: () => void;
+  /** GAP-443: opens the one budget editor; absent when this person may not set budgets. */
+  onSetBudget?: () => void;
 }
 
-export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
+export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetBudget }) => {
   const { user, whoami } = useAuth();
   const permissions = usePermissions();
   const effectivePrincipal = effectivePrincipalOf(whoami);
@@ -80,24 +79,10 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
   const [modelsError, setModelsError] = useState<unknown>(null);
   const [modelsSavedAt, setModelsSavedAt] = useState<string | null>(null);
 
-  // Budget Form
+  // GAP-443: the budget is shown here and set with the one budget editor.
   const isExempt = isBudgetExemptAgent(agent);
-  const [initialBudgetForm, setInitialBudgetForm] = useState<BudgetFormData>({
-    monthlyUsd: '',
-    hasDailyLimit: false,
-    dailyUsd: '',
-  });
-  const [budgetForm, setBudgetForm] = useState<BudgetFormData>({
-    monthlyUsd: '',
-    hasDailyLimit: false,
-    dailyUsd: '',
-  });
-  const [savingBudget, setSavingBudget] = useState(false);
-  const [budgetError, setBudgetError] = useState<unknown>(null);
-  const [budgetSavedAt, setBudgetSavedAt] = useState<string | null>(null);
 
   // Permissions
-  const canEditBudget = Boolean(permissions.canSetBudget);
   const isPersonal = (agent.kind ?? 'personal') === 'personal';
   const ownerCanEdit =
     isPersonal && agent.activeOwnerPrincipalId !== undefined
@@ -113,7 +98,6 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     setLoading(true);
     setLoadError(null);
     setModelsError(null);
-    setBudgetError(null);
 
     const [modelsRes, catalogRes, ownersRes, policyRes] = await Promise.allSettled([
       factoryApi.getAgentModels(agent.id),
@@ -150,10 +134,6 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     } else {
       setPolicy(null);
     }
-
-    const initBudget = budgetFormFromPolicy(loadedPolicy, agent);
-    setInitialBudgetForm(initBudget);
-    setBudgetForm(initBudget);
 
     setLoading(false);
   };
@@ -192,47 +172,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
     setModelsError(null);
   };
 
-  // Budget Handlers
-  const handleSaveBudget = async () => {
-    if (!canEditBudget || isExempt) return;
-    setSavingBudget(true);
-    setBudgetError(null);
-    try {
-      let basePolicy = policy;
-      try {
-        basePolicy = await factoryApi.getPolicy(agent.id);
-      } catch {
-        basePolicy = policy ?? { routes: [] };
-      }
-
-      const applied = applyBudgetFormToPolicy(basePolicy ?? { routes: [] }, budgetForm);
-      if (!applied.ok) {
-        setBudgetError(applied.error);
-        setSavingBudget(false);
-        return;
-      }
-
-      await factoryApi.saveAgentBudgetPolicy(agent.id, applied.policy, 'budget updated in console');
-      setPolicy(applied.policy);
-      const nextForm = budgetFormFromPolicy(applied.policy, agent);
-      setInitialBudgetForm(nextForm);
-      setBudgetForm(nextForm);
-      setBudgetSavedAt(new Date().toLocaleTimeString());
-      onRefresh?.();
-    } catch (e: any) {
-      setBudgetError(failed('save the budget', e));
-    } finally {
-      setSavingBudget(false);
-    }
-  };
-
-  const handleDiscardBudget = () => {
-    setBudgetForm({ ...initialBudgetForm });
-    setBudgetError(null);
-  };
-
   const modelsDirty = isDraftDirty(initialDraft, draft);
-  const budgetDirty = isBudgetDirty(initialBudgetForm, budgetForm);
 
   // Merge enriched model entries from modelsState.models into catalog lookup
   const mergedCatalog = React.useMemo(() => {
@@ -294,102 +234,17 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
           <p className={hintStyle}>
             Built-in system agents are critical infrastructure and are exempt from spend limits. Budgets cannot be assigned.
           </p>
-        ) : canEditBudget ? (
-          <div className="space-y-4">
-            <p className={hintStyle}>
-              Set monthly LLM egress spend limit and optional daily limit for this agent in USD. Unchecking daily limit removes it cleanly.
-            </p>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Monthly budget ($)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={budgetForm.monthlyUsd}
-                  onChange={(e) => setBudgetForm({ ...budgetForm, monthlyUsd: e.target.value })}
-                  placeholder="no monthly limit"
-                  disabled={savingBudget}
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={budgetForm.hasDailyLimit}
-                    onChange={(e) => setBudgetForm({ ...budgetForm, hasDailyLimit: e.target.checked })}
-                    disabled={savingBudget}
-                    className="rounded text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>Set a daily limit</span>
-                </label>
-
-                {budgetForm.hasDailyLimit && (
-                  <div className="space-y-1">
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={budgetForm.dailyUsd}
-                      onChange={(e) => setBudgetForm({ ...budgetForm, dailyUsd: e.target.value })}
-                      placeholder="daily limit in USD"
-                      disabled={savingBudget}
-                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {budgetError ? <ErrorBanner error={budgetError} /> : null}
-            {budgetSavedAt && !budgetError && (
-              <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
-                <CheckCircle className="w-4 h-4 shrink-0" />
-                <span>Budget saved at {budgetSavedAt}.</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end space-x-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={handleDiscardBudget}
-                disabled={savingBudget || !budgetDirty}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 flex items-center space-x-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Discard changes</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveBudget}
-                disabled={savingBudget || !budgetDirty}
-                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-40 flex items-center space-x-1.5"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{savingBudget ? 'Saving…' : 'Save budget'}</span>
-              </button>
-            </div>
-          </div>
         ) : (
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-4 text-xs">
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-lg border border-slate-100 dark:border-slate-800">
-                <div className="text-slate-400 uppercase text-[10px] font-semibold">Monthly Limit</div>
-                <div className="font-bold text-slate-800 dark:text-slate-200 text-sm mt-0.5">
-                  {budgetForm.monthlyUsd ? `$${budgetForm.monthlyUsd}/mo` : 'Not set'}
-                </div>
-              </div>
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-lg border border-slate-100 dark:border-slate-800">
-                <div className="text-slate-400 uppercase text-[10px] font-semibold">Daily Limit</div>
-                <div className="font-bold text-slate-800 dark:text-slate-200 text-sm mt-0.5">
-                  {budgetForm.hasDailyLimit && budgetForm.dailyUsd ? `$${budgetForm.dailyUsd}/day` : 'Not set'}
-                </div>
-              </div>
-            </div>
-            <p className="text-[11px] text-slate-400">Only a Factory Admin can modify spend limits.</p>
+          <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300" data-models-budget={agent.id}>
+            <span className="font-semibold">{budgetLine(agent).budget}</span>
+            <span className="text-slate-500 dark:text-slate-400">{budgetLine(agent).spent}</span>
+            {onSetBudget ? (
+              <button type="button" onClick={onSetBudget} className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:underline">
+                {budgetLine(agent).budget.startsWith('Budget ') ? 'Change' : 'Set budget'}
+              </button>
+            ) : (
+              <span className="text-[11px] text-slate-400">Only an admin can change it.</span>
+            )}
           </div>
         )}
       </div>
