@@ -19,7 +19,7 @@ describe('watchdogSummary (#1332)', () => {
   it('reads Normal only when nothing is quarantined, crash-looping or in error', () => {
     const s = watchdogSummary([agent('a', 'SLEEPING'), agent('b', 'RUNNING')], [], at);
     assert.equal(s.tone, 'normal');
-    assert.equal(s.label, 'Normal (0 quarantined)');
+    assert.equal(s.label, 'Normal (0 stopped for crashing)');
   });
 
   it('counts a watchdog-paused agent and ERROR agents with recent CRASH_LOOP incidents', () => {
@@ -30,7 +30,7 @@ describe('watchdogSummary (#1332)', () => {
     assert.deepEqual(s.quarantined, ['manager']);
     assert.deepEqual(s.crashLooping, ['builder-a'], 'three failures in the window make a loop');
     assert.deepEqual(s.inError, ['builder-b'], 'two failures do not, but the agent is still in ERROR');
-    assert.equal(s.label, '1 quarantined, 1 crash-looping, 1 in error');
+    assert.equal(s.label, '1 stopped for crashing, 1 crash-looping, 1 in error');
   });
 
   it('an operator pause is not a quarantine: it is shown apart and does not raise the card', () => {
@@ -39,14 +39,14 @@ describe('watchdogSummary (#1332)', () => {
     assert.deepEqual(s.operatorPaused, ['held', 'old'], 'an older factory that does not say who paused is not counted as the watchdog');
     assert.deepEqual(s.crashLooping, []);
     assert.equal(s.tone, 'normal');
-    assert.equal(s.label, 'Normal (0 quarantined, 2 paused by an operator)');
+    assert.equal(s.label, 'Normal (0 stopped for crashing, 2 paused by an operator)');
   });
 
   it('counts ISOLATED by the watchdog as quarantined, once', () => {
     const s = watchdogSummary([agent('x', 'ISOLATED', { pausedBy: 'watchdog' })], [crash('x', 1)], at);
     assert.deepEqual(s.quarantined, ['x']);
     assert.deepEqual(s.crashLooping, []);
-    assert.equal(s.label, '1 quarantined');
+    assert.equal(s.label, '1 stopped for crashing');
   });
 
   it('only CRASH_LOOP incidents inside the 10-minute window count; an ERROR agent without a loop is "in error"', () => {
@@ -55,7 +55,7 @@ describe('watchdogSummary (#1332)', () => {
     assert.deepEqual(s.crashLooping, []);
     assert.deepEqual(s.recentFailures, []);
     assert.deepEqual(s.inError, ['e']);
-    assert.equal(s.label, '0 quarantined, 1 in error');
+    assert.equal(s.label, '0 stopped for crashing, 1 in error');
     const fresh = watchdogSummary([agent('y', 'SLEEPING')], [1, 2, 3].map((n) => crash('y', n, 5_000)).concat([{ ...crash('z', 1), category: 'OOM' }]), at);
     assert.deepEqual(fresh.crashLooping, ['y']);
   });
@@ -66,7 +66,7 @@ describe('watchdogSummary (#1332)', () => {
     assert.deepEqual(s.crashLooping, []);
     assert.deepEqual(s.recentFailures, ['one', 'two']);
     assert.equal(s.tone, 'normal');
-    assert.equal(s.label, 'Normal (0 quarantined, 2 with recent failures)');
+    assert.equal(s.label, 'Normal (0 stopped for crashing, 2 with recent failures)');
     const err = watchdogSummary([agent('e', 'ERROR')], [crash('e', 1)], at);
     assert.deepEqual(err.inError, ['e'], 'an ERROR agent with one failure is in error, not counted twice');
     assert.deepEqual(err.recentFailures, []);

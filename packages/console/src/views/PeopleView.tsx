@@ -155,8 +155,8 @@ export const PeopleView: React.FC<{ section?: 'people' | 'roles'; onSeeSessions?
       )}
       {error ? <ErrorBanner error={error} /> : null}
       {showPeople && agents.some((a) => a.houseStaff) && (
-        <section className={box} aria-label="House staff">
-          <h2 className="font-semibold mb-2">House staff</h2>
+        <section className={box} aria-label="Factory helpers">
+          <h2 className="font-semibold mb-2">Factory helpers</h2>
           {agents.filter((a) => a.houseStaff).map((a) => <HouseStaffPanel key={a.id} agent={a} />)}
         </section>
       )}

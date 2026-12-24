@@ -542,7 +542,7 @@ describe('E7-S1 (#1212): the Manager soul leads with the first-run path', { conc
       assert.equal((await fmCall(g.port)).status, 200);
       const soul = soulOf(g.state)!;
       assert.equal(soul, DEFAULT_SOUL);
-      const steps = ['Add models', 'Give the Factory Manager a model', 'Add the Agent Builder', 'Set up channels', 'Link channel ids to factory ids', 'Hand off to the Agent Builder'];
+      const steps = ['Add models', 'Give the Factory Manager a model', 'Add the Agent Builder', 'Set up channels', 'Link chat accounts', 'Hand off to the Agent Builder'];
       const at = steps.map((s) => soul.indexOf(s));
       assert.ok(at.every((i) => i >= 0), `every step is named: ${at}`);
       assert.deepEqual([...at].sort((a, b) => a - b), at, 'the steps appear in order');

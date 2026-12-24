@@ -44,7 +44,7 @@ export const UpdateDrawer: React.FC<UpdateDrawerProps> = ({
                 <ArrowUpCircle className="w-5 h-5" />
               </span>
               <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">Cartridge Updates</h2>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">Agent updates</h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {updatesAvailable.length} update{updatesAvailable.length === 1 ? '' : 's'} available across fleet
                 </p>
@@ -113,10 +113,10 @@ export const UpdateDrawer: React.FC<UpdateDrawerProps> = ({
             {configurationHosted.length > 0 && (
               <div className="space-y-3">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Shared runtime ({configurationHosted.length})
+                  Standard program ({configurationHosted.length})
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  These agents run the pinned shared runtime. A cartridge repository release, including an archived repo, is not their version.
+                  These agents run the factory's standard agent program, which an operator sets. A release in a code repository, even an archived one, is not their version.
                 </p>
                 <div className="space-y-2">
                   {configurationHosted.map((agent) => (

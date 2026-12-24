@@ -34,7 +34,7 @@ flowchart LR
 3. A few ready models with a known reference price are pre-selected. The admin changes the selection, sets prices
    (per million tokens), and admits them. They are written to the catalog by `provider` and `region`, with no vendor key.
 
-The **Onboard AI Provider** dialog shows the same cloud options at the top ("Your cloud's AI service (no API key
+The **Add an AI provider** dialog shows the same cloud options at the top ("Your cloud's AI service (no API key
 needed)"), with the native one marked **Recommended**. The other cloud's provider is listed but disabled, with the
 reason (for example "This factory has no AWS identity").
 

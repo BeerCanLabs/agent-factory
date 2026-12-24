@@ -7,6 +7,7 @@
  */
 import { FIRST_RUN_ORDER, firstRunNext, firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
+import { plainState } from '../copy/plain-state.js';
 
 export const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -24,7 +25,7 @@ export function modelStepState(input: { defaultModel: string | null; probe: Guid
     return { status: 'not_probed', locked: true, message: `The default model "${defaultModel}" has not had a test call yet. Run one.` };
   }
   if (!probe.ok) {
-    return { status: 'failed', locked: true, probe, message: `The last test call of "${defaultModel}" failed (HTTP ${probe.code}). Fix the model route and test again.` };
+    return { status: 'failed', locked: true, probe, message: `The last test call of "${defaultModel}" failed (HTTP ${probe.code}). Check the model's provider connection on AI models and test again.` };
   }
   const at = Date.parse(probe.at);
   // A record whose time cannot be read proves nothing: fail closed.
@@ -155,7 +156,7 @@ export function staffHealthNote(attention: ReadonlyArray<StaffAttention>, unknow
 /** One plain sentence naming the house staff that need attention and where to look, or null when none do. */
 export function staffAttentionText(attention: ReadonlyArray<StaffAttention>): string | null {
   if (attention.length === 0) return null;
-  const names = attention.map((a) => `${a.name} (${a.state})`);
+  const names = attention.map((a) => `${a.name} (${a.state === 'quarantined' ? 'stopped for crashing' : plainState(a.state).toLowerCase()})`);
   const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
   return `${list} ${attention.length === 1 ? 'is' : 'are'} not healthy. Open Triage to see why.`;
 }
@@ -179,24 +180,24 @@ export type Failure = { message: string; next: string };
 const ADMIT_CAUSE_NEXT: Record<string, string> = {
   no_default_model: 'Go back to step 1, add a model and make it the default.',
   model_not_probed: 'Go back to step 1 and run a test call of the default model.',
-  model_probe_failed: 'Go back to step 1, fix the model route and run the test call again.',
+  model_probe_failed: 'Go back to step 1, check the model\'s provider connection and run the test call again.',
 };
 
 /** Why admission was refused, in plain words, with the next step. */
 export function admitFailure(e: CallError): Failure {
   const cause = typeof e.body?.cause === 'string' ? e.body.cause : undefined;
-  const message = (typeof e.body?.message === 'string' && e.body.message) || e.message || 'The admission failed.';
+  const message = (typeof e.body?.message === 'string' && e.body.message) || e.message || 'Turning it on failed.';
   if (e.status === 409 && e.body?.error === 'model_route_not_ready') {
     return { message, next: (cause && ADMIT_CAUSE_NEXT[cause]) || 'Go back to step 1 and make the model test pass.' };
   }
-  if (e.status === 403) return { message, next: 'Ask an admin to admit it: this needs the right to register agents.' };
+  if (e.status === 403) return { message, next: 'Ask an admin to turn it on: this needs the right to add agents.' };
   return { message, next: 'Press Try again. If it keeps failing, the control plane log and the ledger show why.' };
 }
 
 const DEPLOY_NEXT: Record<string, string> = {
   deploy_failed: 'The control plane could not finish the deploy. If the text names a cloud service or a network error, check that the control plane can reach it, fix that, then press Try again.',
   smoke_failed: 'The new agent did not answer its first check. Look at its runtime log, fix the cause, then press Try again.',
-  shared_runtime_not_configured: 'No shared runtime is set up for this factory. An operator must set it before any agent can deploy.',
+  shared_runtime_not_configured: 'This factory has no standard agent program set up. An operator must set it before any agent can deploy.',
   deploy_provider_not_configured: 'No deploy target is set up for this factory. An operator must set it before any agent can deploy.',
   policy_required: 'The agent has no policy yet. Set its policy in the Agent Workbench, then press Try again.',
 };

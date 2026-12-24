@@ -270,7 +270,7 @@ export const BuildSkillSession: React.FC<{ onClose: () => void }> = ({ onClose }
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) {
-        setRunError('skill-builder is not admitted. An operator admits the house-staff cartridge before this button can wake it.');
+        setRunError('The Skill Builder is not turned on yet. An admin turns it on in the setup guide before this button can wake it.');
       } else {
         setRunError(errorText(err));
       }
@@ -312,7 +312,7 @@ export const BuildSkillSession: React.FC<{ onClose: () => void }> = ({ onClose }
           : 'Personal Trainer accepted the handoff.',
       );
     }).catch((err) => {
-      if (err instanceof ApiError && err.status === 404) setBenchmarkNote('personal-trainer is not admitted yet.');
+      if (err instanceof ApiError && err.status === 404) setBenchmarkNote('The personal trainer is not turned on yet.');
       else setBenchmarkNote(errorText(err));
     }).finally(() => setBusy(false));
   };

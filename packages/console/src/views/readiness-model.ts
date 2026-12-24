@@ -15,14 +15,47 @@ export type ReadinessPage = {
   notDelivered: NotDeliveredLine[];
 };
 
+/**
+ * GAP-441: the plain words for each check the factory reports. The route's own labels and fixes are written for
+ * operators (model route, egress hosts, front-door certificate, API paths); a person reads these instead. A check the
+ * console does not know keeps the factory's text.
+ */
+const PLAIN_ROWS: Record<string, { label: string; fix?: string }> = {
+  sign_in_provider: { label: 'Sign-in provider configured and tested', fix: 'Add a sign-in provider and finish its test sign-in.' },
+  default_model: { label: 'Default model set', fix: 'Add a model on AI models and make it the default.' },
+  model_route: { label: 'The default model answers a test call', fix: 'Run the test call for the default model in the setup guide.' },
+  factory_manager: { label: 'Factory Manager turned on', fix: 'Turn it on with the one-click step in the setup guide.' },
+  identity_linked: { label: 'Chat accounts linked', fix: 'Optional for opening setup. Set up a chat channel first, then each person links their chat account on their profile page, or an admin links it for them.' },
+  ledger_store: { label: 'Activity log can be read', fix: 'An operator checks the activity log storage and its access.' },
+};
+const PLAIN_NOT_DELIVERED: Record<string, string> = {
+  egress_hosts: 'Allowed outside websites',
+  front_door: 'Secure web address and allowed networks',
+};
+/** The factory's cause text, with its operator words (probe, admitted, channel id) in plain words. */
+export function plainCause(detail: string): string {
+  return detail
+    .replace(/\bprobe\b/g, 'test call')
+    .replace(/\bnot admitted\b/g, 'not turned on')
+    .replace(/linked a channel id to their factory id/g, 'linked their chat account to their sign-in')
+    .replace(/link a channel id/g, 'link a chat account')
+    .replace(/the ledger store/g, 'the activity log');
+}
+
 export function readinessPage(read: ReadinessRead): ReadinessPage {
   const unmet = read.rows
     .filter((r) => r.status !== 'green')
-    .map((r): ReadinessLine => ({ id: r.id, label: r.label, status: r.status as 'red' | 'amber', cause: r.detail, fix: r.fix }));
+    .map((r): ReadinessLine => ({
+      id: r.id,
+      label: PLAIN_ROWS[r.id]?.label ?? r.label,
+      status: r.status as 'red' | 'amber',
+      cause: plainCause(r.detail),
+      fix: PLAIN_ROWS[r.id]?.fix ?? r.fix,
+    }));
   return {
     collapsed: unmet.length === 0,
     unmet,
-    notDelivered: read.notDelivered.map((n) => ({ id: n.id, label: n.label, text: `Not delivered yet (waits for ${n.waitsFor})` })),
+    notDelivered: read.notDelivered.map((n) => ({ id: n.id, label: PLAIN_NOT_DELIVERED[n.id] ?? n.label, text: 'Not delivered yet' })),
   };
 }
 

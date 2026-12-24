@@ -91,12 +91,12 @@ describe('GAP-399: first-run setup deploys house staff after admit', () => {
     await act(async () => {
       root!.render(<SetupGuide agents={[{ id: ADMITTED_AGENT_ID, state: 'SLEEPING' }]} managerAdmitted />);
     });
-    await waitFor(() => Boolean([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Admit and deploy the Agent Builder'))), 'the Agent Builder admit-and-deploy button');
+    await waitFor(() => Boolean([...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Turn on the Agent Builder'))), 'the Agent Builder admit-and-deploy button');
 
     for (const [label, id] of [
-      ['Admit and deploy the Agent Builder', 'agent-builder'],
-      ['Admit and deploy the Skill Builder', 'skill-builder'],
-      ['Admit and deploy Chuck Finley', 'finley'],
+      ['Turn on the Agent Builder', 'agent-builder'],
+      ['Turn on the Skill Builder', 'skill-builder'],
+      ['Turn on Chuck Finley', 'finley'],
     ] as const) {
       await act(async () => {
         buttonNamed(label).click();

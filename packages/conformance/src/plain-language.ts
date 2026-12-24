@@ -41,8 +41,12 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   // Facts the Agents page and header printed that the factory never reports (GAP-436).
   ['unreported fact', /Perimeter Isolation|No Public IPs|Active Containers|Cold \/ Sleeping|allocated budget|\bPersistence\b|\bDepartment\b|Pending Verify/],
   // Engineering words found on the d17 rehearsal (GAP-435): what a manager met on the header, Costs, Ledger, Agents,
-  // Approvals and chat screens. Each was reworded; the entry keeps it from coming back.
-  ['jargon', /\bWORM\b|Cryptographic|Hash Chain|Send Turn|token burn|kill-switch|Circuit Breaker|Payment Required|Pricing Rate Engine|agent personas|gatekeeper-egress|Autonomous Fleet Operations/],
+  // Approvals and chat screens. Then the words from the d17 walkthrough (GAP-441): what an admin and a member could not
+  // decode on the Studio, AI models, Costs, Approvals, Agents, People, setup guide and readiness screens (Cartridge,
+  // Admit, Quarantine, Headroom, MTok, via route, Initial Turn Prompt, House staff and the rest). Each was reworded; the
+  // entry keeps it from coming back. Capitalized and phrase forms only, so the entry can also scan source
+  // (registerCartridge, canQuarantine and inputPerMTok are code); 'engineering word' below has the lowercase forms.
+  ['jargon', /\bWORM\b|Cryptographic|Hash Chain|Send Turn|token burn|kill-switch|Circuit Breaker|Payment Required|Pricing Rate Engine|agent personas|gatekeeper-egress|Autonomous Fleet Operations|\bCartridges?\b|Manifest Specification|Standalone Agent Repository|Plaintext Secret|Dynamic Egress|Policy Synthesis|\bAdmit(?:s|ted|ting)?\b|\bAdmission\b|Onboard AI Provider|Model Catalog|available for grant|Factory Model API|Upstream Model|\bQuarantined?\b|\bHeadroom\b|\bMTok\b|Spend Attribution|Budget Allocation|Allocation Window|\bvia route\b|Initial Turn Prompt|Input Payload|\b[Hh]ouse staff\b|Egress hosts|Model route healthy|Front-door certificate|source ranges|Link channel ids|channel ids to factory ids|Deploy to Cloud|Provision Cloud|Compute & IAM|\b[Ss]hared runtime\b|credentials ok|Paused and cut off/],
   // Rule and issue codes (GAP-426): section signs, invariant ids such as E9, K4, SK2, M5, CL3, SV1, X1207, and
   // GAP-, TSK- and #1234 references.
   ['section sign', /§/],
@@ -52,6 +56,9 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   ['issue number', /\(#\d+\)|#\d{3,}\b/],
   // Persona and office names Dale dropped from the console (GAP-426, GAP-433).
   ['persona name', /Office of the|\bRegistrar\b|\bKeymaster\b|Executive Office|\bAccountant\b|\bBouncer\b|\bLocksmith\b|Property Manager|\bInspector\b|\bAuditor\b|\bTreasurer\b|\bTimekeeper\b|\bLandlord\b|\bBYOM\b/],
+  // GAP-441: the lowercase forms of the words above, and raw permission ids (agents.read, spend.read) where a plain list
+  // of what an agent may do belongs. On screen only: in source these name code and the factory's permission ids.
+  ['engineering word', /\bcartridges?\b(?!\.yaml)|\badmit(?:s|ted|ting)?\b|\bquarantin(?:e|ed|ing)\b|\bheadroom\b|\b(?:agents|runs|spend|metrics|models|policy|config|registry|skills|content|mcp)(?:\.[a-z]+)*\.(?:read|use|set|register|deploy|converse|create|submit|append|add|run|reset|pause|resume|isolate|cancel|purge|retire|install|allocate|manage)\b/],
   ['raw agent state', new RegExp(`\\b(?:${RAW_AGENT_STATES.join('|')})\\b`)],
   // Old menu names. "Cloud FinOps" is Chuck Finley's job label (Dale, 2026-12-23); the old "FinOps & Pricing" stays banned.
   ['old menu name', /Fleet Command|Agent Workbench|Immutable Ledger|(?<!Cloud )FinOps|Systems & Egress|Cartridge Studio|Skill Catalog|Credentials & Vault|People & Access|Identities & Access|Models & Providers|Triage & |Your API Keys|Sign-in providers|\bopen Profile\b/],

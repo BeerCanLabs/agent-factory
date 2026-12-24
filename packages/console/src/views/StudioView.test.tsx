@@ -55,7 +55,7 @@ async function waitFor(check: () => boolean, what: string, ms = 3000) {
 }
 
 const registerButton = () =>
-  [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Register Cartridge')) as HTMLButtonElement;
+  [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Check and add the agent')) as HTMLButtonElement;
 const success = () => document.querySelector('[data-studio-success]');
 const failure = () => document.querySelector('[data-studio-failure]');
 
@@ -120,7 +120,8 @@ describe('GAP-425 d3: Studio reports real results', () => {
     });
     await waitFor(() => success() !== null, 'the success panel');
     assert.match(success()!.textContent ?? '', /Added My Agent\./);
-    assert.match(success()!.textContent ?? '', /PENDING_DEPLOY/);
+    assert.match(success()!.textContent ?? '', /It is not deployed\./);
+    assert.doesNotMatch(success()!.textContent ?? '', /PENDING_DEPLOY/);
     assert.match(success()!.textContent ?? '', /deprecated/);
     assert.match(success()!.textContent ?? '', /Deploy it now/);
   });

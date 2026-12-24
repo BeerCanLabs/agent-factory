@@ -46,25 +46,25 @@ describe('#492 fleet quarantine control', () => {
     const html = view([agent('ISOLATED')]);
     assert.match(html, /title="Resume Agent"/);
     assert.match(html, />\s*Resume\s*</);
-    assert.doesNotMatch(html, /Quarantine \/ Pause Agent/);
+    assert.doesNotMatch(html, /title="Pause agent"/);
   });
 
   it('a PAUSED row still shows Resume', () => {
     const html = view([agent('PAUSED')]);
     assert.match(html, /title="Resume Agent"/);
-    assert.doesNotMatch(html, /Quarantine \/ Pause Agent/);
+    assert.doesNotMatch(html, /title="Pause agent"/);
   });
 
   it('a RUNNING row still shows Pause', () => {
     const html = view([agent('RUNNING')]);
-    assert.match(html, /title="Quarantine \/ Pause Agent"/);
+    assert.match(html, /title="Pause agent"/);
     assert.doesNotMatch(html, /title="Resume Agent"/);
   });
 
   it('the state filter lists ISOLATED beside the states it already offered', () => {
     const html = view([]);
     assert.equal(FLEET_STATE_FILTERS.length, 5);
-    for (const chip of ['All', 'Working', 'Asleep', 'Paused', 'Paused and cut off']) {
+    for (const chip of ['All', 'Working', 'Asleep', 'Paused', 'Paused, no outside access']) {
       assert.match(html, new RegExp(`>\\s*${chip}\\s*<`), chip);
     }
   });

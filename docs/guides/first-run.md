@@ -19,13 +19,13 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 ## Step 2: Give the Factory Manager a model
 
 - Do: an admin admits and deploys the Factory Manager. It needs the default model from step 1 to have passed its probe, so it can answer. Admit alone leaves it waiting for a deploy, and it cannot start until that deploy finishes.
-- Where: the console setup guide, **Admit and deploy the Factory Manager**, or the admit action in the CLI (`docs/CREATING_AGENTS.md`) followed by deploy.
+- Where: the console setup guide, **Turn on the Factory Manager**, or the admit action in the CLI (`docs/CREATING_AGENTS.md`) followed by deploy.
 - Done when: the Factory Manager shows in the agent list, is deployed, is not held for budget, and answers a message. Admitting twice changes nothing.
 
 ## Step 3: Add the Agent Builder
 
 - Do: an admin admits and deploys the Agent Builder, so people have somewhere to be handed when they want a new agent. The same first-run action also admits and deploys the Skill Builder. Chuck Finley is admitted and deployed from the setup guide as well. Admit alone leaves house staff in `PENDING_DEPLOY`, and they cannot start until deploy creates their compute. After house staff is set up, the Factory Manager hands budgets, budget approvers, and roles to Chuck.
-- Where: the console setup guide, **Admit and deploy the Agent Builder**, which calls `POST /api/v1/agent-builder/admit` and then `POST /api/v1/registry/agents/agent-builder/deploy`. The Skill Builder and Chuck Finley buttons do the same for those agents. Once Chuck is deployed, the setup guide offers the handoff to him.
+- Where: the console setup guide, **Turn on the Agent Builder**, which calls `POST /api/v1/agent-builder/admit` and then `POST /api/v1/registry/agents/agent-builder/deploy`. The Skill Builder and Chuck Finley buttons do the same for those agents. Once Chuck is deployed, the setup guide offers the handoff to him.
 - Done when: the Agent Builder shows in the agent list, is deployed, and is not retired.
 
 ## Step 4: Set up channels
@@ -34,7 +34,7 @@ Examples use `example.com` and account `123456789012` only. Replace them with yo
 - Where: the console Channels screen. The setup guide still offers this step and can open that screen.
 - Done when: the readiness page shows `channels configured` green (informational: it does not hold overall readiness back, so `ready` can be true while this row is listed in `unmet`; read `ready`, not `unmet.length`). Until the channel registry ships this row is inferred: it also reads green once any person has linked an id on a channel, even if no admin configured one. Until then the Profile page says no channels are set up and who to ask.
 
-## Step 5: Link channel ids to factory ids
+## Step 5: Link chat accounts
 
 - Do: optional. Needed only after a channel is set up. Each person links their id on those channels to their factory id (their own Profile page), or an admin links it for them on the Identities page. Opening setup can finish without this step.
 - Where: the console Profile and Identities pages.

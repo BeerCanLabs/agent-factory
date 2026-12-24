@@ -130,10 +130,10 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
         vendorId: staged.vendorId,
         price: staged.suggestedPrice ?? { inputPerMTok: 2.0, outputPerMTok: 10.0 },
       });
-      setSuccessMsg(`Admitted ${staged.suggestedFriendlyName} to factory model catalog!`);
+      setSuccessMsg(`Added ${staged.suggestedFriendlyName} to the models agents can use.`);
       void loadCatalog();
     } catch (e: any) {
-      setError(failed('admit the model', e));
+      setError(failed('add the model', e));
     }
   };
 
@@ -171,7 +171,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             onClick={() => void loadCatalog()}
             disabled={loading}
             className="p-2.5 text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-800/80 rounded-xl hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
-            title="Refresh Catalog"
+            title="Refresh models"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -188,7 +188,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
               onClick={() => setIsOnboardModalOpen(true)}
               className="px-4 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-semibold flex items-center gap-2 shadow-sm transition-colors"
             >
-              <Plus className="w-4 h-4" /> Onboard AI Provider
+              <Plus className="w-4 h-4" /> Add an AI provider
             </button>
           )}
         </div>
@@ -214,12 +214,12 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Layers className="w-4 h-4 text-purple-600" />
-              Admitted Model Catalog ({filteredOffered.length})
+              Models agents can use ({filteredOffered.length})
             </h2>
             <p className="text-xs text-slate-500">
-              Models currently available for grant in agent policies via the Factory Model API. Default:{' '}
+              An admin lets an agent use any of these models in its rules. Default:{' '}
               <code className="font-mono text-purple-600 dark:text-purple-400 font-semibold">
-                {catalog?.default ?? 'none configured'}
+                {catalog?.default ?? 'none set'}
               </code>
             </p>
           </div>
@@ -228,7 +228,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
-              placeholder="Search offered models..."
+              placeholder="Search models..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="pl-8 pr-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-white w-64"
@@ -237,7 +237,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
         </div>
 
         {loading && !catalog ? (
-          <div className="p-12 text-center text-xs text-slate-400">Loading factory catalog...</div>
+          <div className="p-12 text-center text-xs text-slate-400">Loading models...</div>
         ) : (catalog?.models ?? []).length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500 border border-dashed rounded-xl space-y-3" data-testid="catalog-empty">
             <p>{manages ? 'Connect an AI provider to discover its models and choose which ones this factory offers.' : 'No AI models yet. An admin connects an AI provider and chooses the models.'}</p>
@@ -265,7 +265,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                 recommendedCloud ? 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100' : 'bg-purple-600 hover:bg-purple-700 text-white'
               }`}
             >
-              <Plus className="w-4 h-4" /> {recommendedCloud ? 'Other providers (API key)' : 'Onboard AI Provider'}
+              <Plus className="w-4 h-4" /> {recommendedCloud ? 'Other providers (API key)' : 'Add an AI provider'}
             </button>
             )}
           </div>
@@ -278,10 +278,10 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500">
                 <tr>
-                  <th className="p-3">Model Name</th>
-                  <th className="p-3">Vendor / Provider</th>
-                  <th className="p-3">Upstream Model ID</th>
-                  <th className="p-3 text-right">Pricing (per MTok)</th>
+                  <th className="p-3">Model name</th>
+                  <th className="p-3">Provider</th>
+                  <th className="p-3">Provider's model name</th>
+                  <th className="p-3 text-right">Price per million tokens</th>
                   <th className="p-3 text-right">Actions</th>
                 </tr>
               </thead>
@@ -308,7 +308,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {modelDisplayLabel(model)}
                       </div>
-                      <div className="text-[10px] text-slate-400">Admitted {model.admittedAt ? new Date(model.admittedAt).toLocaleDateString() : 'bootstrap'}</div>
+                      <div className="text-[10px] text-slate-400">Added {model.admittedAt ? new Date(model.admittedAt).toLocaleDateString() : 'when the factory was set up'}</div>
                     </td>
                     <td className="p-3">
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
@@ -363,10 +363,10 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
             <div>
               <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-500" />
-                Discovered Models Pending Admission ({catalog.staged.length})
+                Models found, not added yet ({catalog.staged.length})
               </h2>
               <p className="text-xs text-slate-500">
-                Models fetched from vendor endpoints awaiting formal admission and pricing before agents can request them.
+                Models your providers offer. Add one, with its price, before an agent can use it.
               </p>
             </div>
           </div>
@@ -400,7 +400,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                     onClick={() => void handleQuickAdmit(staged)}
                     className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded font-medium flex items-center gap-1 shadow-sm transition-colors"
                   >
-                    <Plus className="w-3 h-3" /> Admit
+                    <Plus className="w-3 h-3" /> Add
                   </button>
                 </div>
               </div>

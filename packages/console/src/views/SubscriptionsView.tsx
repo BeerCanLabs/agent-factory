@@ -148,7 +148,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           setNotice(
             res.reconnect
               ? `Reconnected "${res.connection.name}" (${res.connection.scope}).`
-              : `Connected "${res.connection.name}" (${res.connection.scope}). Select models below to admit them to the catalog.`,
+              : `Connected "${res.connection.name}" (${res.connection.scope}). Select models below to add them to the factory.`,
           );
           await loadAll();
         }
@@ -260,7 +260,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
               onClick={onNavigateModels}
               className="px-3 py-2 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 transition"
             >
-              Model Catalog
+              {screenTitle('models')}
             </button>
           )}
           <button
@@ -684,7 +684,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
             <p className="text-xs text-slate-500 max-w-lg mx-auto">
               {activeTab === 'personal'
                 ? 'Connect your own ChatGPT Plus/Pro or xAI Grok subscription above to add $0 models for your personal agents.'
-                : 'Connect a permitted vendor subscription above, then select discovered models to admit into the catalog.'}
+                : 'Connect an allowed AI subscription above, then select the models to add to the factory.'}
             </p>
           </div>
         ) : (
@@ -967,7 +967,7 @@ const ConnectionCard: React.FC<{
         modelId: check.modelId,
         ...(conn.scope === 'factory' ? { price: check.price } : {}),
       });
-      onNotice(`Admitted "${check.name}" (${check.modelId} · ${conn.name}) to catalog.`);
+      onNotice(`Added "${check.name}" (${check.modelId} · ${conn.name}) to the factory's models.`);
       setCatalogNameInput('');
       if (manualModelAllowed) setModelIdInput('');
       await onReload();
@@ -1315,7 +1315,7 @@ const ConnectionCard: React.FC<{
       {/* Admitted Catalog Entries on This Connection */}
       <div className="space-y-2">
         <div className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center justify-between">
-          <span>Catalog Models Admitted on This Connection ({catalogModels.length})</span>
+          <span>Models added from this subscription ({catalogModels.length})</span>
           {conn.scope === 'personal' && (
             <span className="text-[11px] font-normal text-indigo-600 dark:text-indigo-400">
               Models from your own plan cost $0 and only your personal agents see them
@@ -1416,7 +1416,7 @@ const ConnectionCard: React.FC<{
             <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
               {conn.scope === 'personal'
                 ? 'Add a $0 model from your own plan'
-                : 'Admit Factory Subscription Model Entry'}
+                : 'Add this subscription model to the factory'}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1525,7 +1525,7 @@ const ConnectionCard: React.FC<{
                 className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5"
               >
                 {addingModel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                <span>{conn.scope === 'personal' ? 'Add $0 model' : 'Admit Subscription Model'}</span>
+                <span>{conn.scope === 'personal' ? 'Add $0 model' : 'Add subscription model'}</span>
               </button>
             </div>
           </form>

@@ -18,7 +18,16 @@ describe('the console banned-terms list', () => {
       ['cloud account id', ['Account 123456789012']],
       ['cloud claim', ['AWS ECS Fargate', 'EventBridge', 'Secrets Manager', 'SQLite']],
       ['false claim', ['Cryptographically Sealed', 'v0.1.0', 'Last saved: Recently']],
-      ['jargon', ['Ledger WORM:', 'Send Turn', 'token burn attribution', '402 Payment Required', 'Held by the gatekeeper-egress']],
+      ['jargon', ['Ledger WORM:', 'Send Turn', 'token burn attribution', '402 Payment Required', 'Held by the gatekeeper-egress',
+        // GAP-441: the d17 walkthrough words.
+        'Cartridge', 'Cartridge Manifest Specification', 'Validate & Register Cartridge', 'Register Standalone Agent Repository',
+        'Zero Plaintext Secret Exposure', 'Dynamic Egress Policy Synthesis', 'Admit and deploy', 'Admit', 'Onboard AI Provider',
+        'Admitted Model Catalog', 'available for grant in agent policies via the Factory Model API', 'Upstream Model ID',
+        'Quarantine', 'Headroom', 'Input ($/MTok)', 'Agent Spend Attribution & Budget Allocation', 'Monthly Allocation Window',
+        'ada via route models', 'Initial Turn Prompt / Input Payload', 'House staff', 'Egress hosts allowed', 'Model route healthy',
+        'Front-door certificate and source ranges', 'Link channel ids to factory ids', 'Deploy to Cloud',
+        'Provision Cloud Compute & IAM', 'shared runtime', 'credentials ok', 'Paused and cut off']],
+      ['engineering word', ['the house-staff cartridge', 'not admitted', 'quarantined', 'headroom', 'agents.read runs.read', 'spend.read', 'registry.budget.set']],
       ['unreported fact', ['Perimeter Isolation', 'No Public IPs', 'Active Containers', 'Cold / Sleeping', 'allocated budget', 'Persistence', 'Department', 'Pending Verify']],
       ['section sign', ['(§6.9 M5)']],
       ['rule id', ['E9 Hold', 'SK2', 'CL3', 'SV1', 'X1207']],
@@ -38,7 +47,7 @@ describe('the console banned-terms list', () => {
   });
 
   it('passes plain words, Chuck Finley\'s job and ordinary numbers', () => {
-    assert.deepEqual(offences('fixture', '<p title="Working">Asleep · Agents · S3 · 12 KB · Chuck Finley, Cloud FinOps · 2026-12-23 · $1,234,567,890.12</p>'), []);
+    assert.deepEqual(offences('fixture', '<p title="Working">Asleep · Agents · S3 · 12 KB · Chuck Finley, Cloud FinOps · 2026-12-23 · $1,234,567,890.12 · Agent settings file (cartridge.yaml) · Turn on · Stop this agent\'s spending · per million tokens · Factory helpers · From Ada, through LinkedIn</p>'), []);
   });
 
   it('finds a cloud literal in an attribute a person does not read, and names the screen', () => {
