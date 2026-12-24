@@ -215,22 +215,27 @@ describe('d2: Alex allows a connection on Ada\'s Rules tab and deploys her', () 
     assert.ok(!calls.some((c) => c.url.endsWith('/deploy')));
   });
 
-  it('allowing AI models with $5 a day saves the policy and Deploy succeeds', async () => {
+  it('allowing AI models saves the policy, keeps the budget, and Deploy succeeds', async () => {
     let refreshed = 0;
+    let setBudget = 0;
     const calls = await mount(
-      <PolicyEditor agent={ada} canEdit canDeploy onRefresh={() => (refreshed += 1)} />,
+      <PolicyEditor agent={{ ...ada, budgetUsd: { perMonth: 50 }, spendLimitMonthlyUsd: 50 }} canEdit canDeploy onRefresh={() => (refreshed += 1)} onSetBudget={() => (setBudget += 1)} />,
       rulesAnswer({ routes: [], budgetUsd: { perMonth: 50 }, models: ['test-small'] }),
     );
     await waitFor(() => document.querySelector('[data-connection="models"] input') !== null, 'the AI models switch');
+    // GAP-443: the Rules tab shows the budget line and opens the one budget editor; it has no budget field of its own.
+    assert.match(document.querySelector('[data-rules-budget="ada"]')!.textContent ?? '', /Budget \$50\.00 a month/);
+    assert.equal(document.querySelector('#daily-budget-ada'), null);
+    await act(async () => button('Change')!.click());
+    assert.equal(setBudget, 1);
     await act(async () => (document.querySelector('[data-connection="models"] input') as HTMLInputElement).click());
-    await act(async () => type(document.querySelector('#daily-budget-ada') as HTMLInputElement, '5'));
     await act(async () => button('Deploy Ada')!.click());
     await waitFor(() => document.querySelector('[data-deploy-started]') !== null, 'the deploy result');
 
     const put = calls.find((c) => c.method === 'PUT' && c.url.endsWith('/agents/ada/policy'));
     assert.ok(put, 'the policy is saved before the deploy');
     assert.deepEqual(put.body.routes, ['models']);
-    assert.deepEqual(put.body.budgetUsd, { perMonth: 50, perDay: 5 }, 'the monthly budget is kept');
+    assert.deepEqual(put.body.budgetUsd, { perMonth: 50 }, 'the budget is kept as stored');
     assert.deepEqual(put.body.models, ['test-small'], 'the models stay as stored');
     const order = calls.map((c) => `${c.method} ${c.url}`);
     assert.ok(order.indexOf(`PUT ${put.url}`) < order.findIndex((c) => c.endsWith('/registry/agents/ada/deploy')), 'save, then deploy');

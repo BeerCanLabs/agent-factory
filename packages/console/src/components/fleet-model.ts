@@ -1,5 +1,6 @@
 // Which agents the console lists. Pure so a test can pin it.
 import type { AgentRecord, PlacementState } from '../api/types.js';
+import { formatSpend, needsFirstBudget } from './spend-model.js';
 
 /**
  * The factory's own services that used to be registered as agents (#GAP-114). They are not agents: there is no
@@ -52,13 +53,16 @@ export function rowSpend(agent: SpendView): { usd: number; period: 'month to dat
 
 const WINDOW_WORDS: Record<string, string> = { perMonth: 'monthly', perDay: 'daily', perRun: 'per-run' };
 
-/** The detail an out-of-budget agent's banner shows; undefined when the agent is not out of budget. */
-export function outOfBudgetDetail(agent: BudgetView): string | undefined {
-  if (!isOutOfBudget(agent)) return undefined;
+/**
+ * The detail an out-of-budget agent's banner shows; undefined when the agent is not out of budget, or (GAP-443) has never
+ * had a budget, which reads "No budget yet" instead.
+ */
+export function outOfBudgetDetail(agent: BudgetView & Parameters<typeof needsFirstBudget>[0]): string | undefined {
+  if (!isOutOfBudget(agent) || needsFirstBudget(agent)) return undefined;
   const b = agent.budget;
   const used =
     b && b.limitUsd !== null && b.window && b.window !== 'blocked'
-      ? `It has spent $${b.spentUsd.toFixed(2)} of its $${b.limitUsd.toFixed(2)} ${WINDOW_WORDS[b.window]} budget. `
+      ? `It has spent ${formatSpend(b.spentUsd)} of its ${formatSpend(b.limitUsd)} ${WINDOW_WORDS[b.window]} budget. `
       : b?.window === 'blocked'
         ? 'Its current run was stopped for budget. '
         : '';

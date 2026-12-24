@@ -96,7 +96,7 @@ describe('GAP-436: the Agents page and header in plain, true words', () => {
     assert.match(none, /No monthly budget set/);
     const set = renderToStaticMarkup(<FleetView agents={[{ ...ada, spendLimitMonthlyUsd: 20 }]} onSelectAgent={() => {}} onRefresh={() => {}} />);
     assert.match(set, /of \$20\.00 monthly budget/);
-    assert.match(set, /Limit \$20\/month/);
+    assert.match(set, /Budget \$20\.00 a month/);
   });
 
   it('the spend line says "No budget set" for an agent with no limit, and counts working and asleep agents', () => {

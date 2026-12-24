@@ -22,7 +22,7 @@ import {
   Sparkles,
   Plus,
 } from 'lucide-react';
-import type { AgentPolicy, AgentRecord, AgentState, OfferedModel } from '../api/types.js';
+import type { AgentRecord, AgentState, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { cannotReasons, mayCreateAgents, mayOnAgent, ownsAgent, type AgentAction } from '../auth/privileges.js';
@@ -30,19 +30,13 @@ import { AddAgentDialog } from '../components/AddAgentDialog.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
-import { FACTORY_SYSTEM_SERVICES, isOutOfBudget, rowSpend, visibleAgents } from '../components/fleet-model.js';
+import { FACTORY_SYSTEM_SERVICES, isOutOfBudget, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
-import {
-  budgetFormFromPolicy,
-  applyBudgetFormToPolicy,
-  isPersonalByomModel,
-  isSubscriptionModel,
-  modelDisplayLabel,
-  type BudgetFormData,
-} from '../components/models-model.js';
+import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
+import { BudgetEditor } from '../components/BudgetEditor.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
-import { formatSpend, totalSpend } from '../components/spend-model.js';
+import { budgetLine, formatSpend, hasBudget, noBudgetYetText, totalSpend } from '../components/spend-model.js';
 
 /** Fleet state chips. ISOLATED is a stopped state the operator can resume (#492). */
 export const FLEET_STATE_FILTERS = ['ALL', 'RUNNING', 'SLEEPING', 'PAUSED', 'ISOLATED'] as const;
@@ -123,15 +117,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
   useEffect(() => {
     if (actionMessage) setActionError(null);
   }, [actionMessage]);
+  // GAP-443 (d1): the agent whose budget the one budget editor is open for.
   const [budgetModalAgent, setBudgetModalAgent] = useState<AgentRecord | null>(null);
-  const [budgetForm, setBudgetForm] = useState<BudgetFormData>({
-    monthlyUsd: '',
-    hasDailyLimit: false,
-    dailyUsd: '',
-  });
-  const [budgetPolicy, setBudgetPolicy] = useState<AgentPolicy | null>(null);
-  const [budgetError, setBudgetError] = useState<unknown>(null);
-  const [isSettingBudget, setIsSettingBudget] = useState(false);
 
   const userAgents = agents.filter((a) => !a.isBuiltin && a.category !== 'builtin');
   const builtinAgents = agents.filter((a) => Boolean(a.isBuiltin || a.category === 'builtin'));
@@ -165,19 +152,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
       return sum + monthly;
     }, 0);
 
-  const openBudgetModal = async (agent: AgentRecord) => {
-    setBudgetModalAgent(agent);
-    setBudgetError(null);
-    const initialForm = budgetFormFromPolicy(null, agent);
-    setBudgetForm(initialForm);
-    try {
-      const pol = await factoryApi.getPolicy(agent.id);
-      setBudgetPolicy(pol);
-      setBudgetForm(budgetFormFromPolicy(pol, agent));
-    } catch {
-      setBudgetPolicy(null);
-    }
-  };
+  const openBudgetModal = (agent: AgentRecord) => setBudgetModalAgent(agent);
 
   const handleWake = async () => {
     if (!wakeModalAgent) return;
@@ -198,36 +173,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
       setActionError(failed(`wake ${wakeModalAgent.name}`, err));
     } finally {
       setIsWaking(false);
-    }
-  };
-
-  const handleBudgetSubmit = async () => {
-    if (!budgetModalAgent) return;
-    setIsSettingBudget(true);
-    setBudgetError(null);
-    try {
-      let basePolicy = budgetPolicy;
-      if (!basePolicy) {
-        try {
-          basePolicy = await factoryApi.getPolicy(budgetModalAgent.id);
-        } catch {
-          basePolicy = { routes: [] };
-        }
-      }
-      const applied = applyBudgetFormToPolicy(basePolicy, budgetForm);
-      if (!applied.ok) {
-        setBudgetError(applied.error);
-        setIsSettingBudget(false);
-        return;
-      }
-      await factoryApi.saveAgentBudgetPolicy(budgetModalAgent.id, applied.policy, 'budget updated in console');
-      setActionMessage(`Budget updated for ${budgetModalAgent.name}.`);
-      setBudgetModalAgent(null);
-      onRefresh();
-    } catch (err: any) {
-      setBudgetError(failed(`update ${budgetModalAgent.name}'s budget`, err));
-    } finally {
-      setIsSettingBudget(false);
     }
   };
 
@@ -308,6 +253,28 @@ export const FleetView: React.FC<FleetViewProps> = ({
     // GAP-439: the label is agentState, the same one the agent page and the chat header read. Out of budget outranks every
     // stored state, ERROR included: the factory refuses its wakes until the budget is raised.
     const label = agentState(agent);
+    // GAP-443 (d2): an agent that has never had a budget says so and offers Set budget; it is not "Out of budget".
+    if (label === 'No budget yet') {
+      return (
+        <div data-no-budget={agent.id} className="space-y-1">
+          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+            <DollarSign className="w-3 h-3 mr-1 text-amber-600 dark:text-amber-400" />
+            {label}
+          </span>
+          <div className="text-[10px] text-slate-500 dark:text-slate-400">{noBudgetYetText(agent.name)}.</div>
+          {may('budget', agent) && (
+            <button
+              type="button"
+              data-set-budget={agent.id}
+              onClick={() => openBudgetModal(agent)}
+              className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white"
+            >
+              Set budget
+            </button>
+          )}
+        </div>
+      );
+    }
     if (label === 'Out of budget') {
       return (
         <span
@@ -399,10 +366,14 @@ export const FleetView: React.FC<FleetViewProps> = ({
         <AddAgentDialog
           takenIds={allAgents.map((a) => a.id)}
           onClose={() => setAdding(false)}
-          onAdded={(a) => {
+          onAdded={(a, budgetProblem) => {
             setAdding(false);
-            // GAP-439: the state named here is agentState, the same label the list shows.
-            setActionMessage(`${a.name} added (${agentState(a)}). Open ${a.name} and go to the Rules tab to allow a connection, then deploy.`);
+            // GAP-439: the state named here is agentState, the same label the list shows. GAP-443: and its budget line.
+            setActionMessage(
+              (hasBudget(a) ? `${a.name} added (${agentState(a)}, ${budgetLine(a).budget.toLowerCase()}). ` : `${a.name} added (${agentState(a)}). ${noBudgetYetText(a.name)}. `) +
+                (budgetProblem ? `${budgetProblem} ` : '') +
+                `Open ${a.name} and go to the Rules tab to allow a connection, then deploy.`,
+            );
             onRefresh();
           }}
         />
@@ -532,7 +503,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{formatSpend(totalMonthlyCost)}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {totalMonthlyBudget > 0 ? `of $${totalMonthlyBudget.toFixed(2)} monthly budget` : 'No monthly budget set'}
+            {totalMonthlyBudget > 0 ? `of ${formatSpend(totalMonthlyBudget)} monthly budget` : 'No monthly budget set'}
           </div>
         </div>
 
@@ -742,22 +713,12 @@ export const FleetView: React.FC<FleetViewProps> = ({
                     })()}
                   </td>
                   <td className="py-3 px-4">
-                    {(() => {
-                      const spend = rowSpend(agent);
-                      return (
-                        <div className={`font-semibold ${isOutOfBudget(agent) ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-slate-200'}`}>
-                          ${spend.usd.toFixed(2)} <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">{spend.period}</span>
-                        </div>
-                      );
-                    })()}
-                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                      {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt
-                        ? 'No limit'
-                        : agent.spendLimitMonthlyUsd
-                        ? `Limit $${agent.spendLimitMonthlyUsd}/month`
-                        : agent.spendLimitUsd
-                        ? `Limit $${agent.spendLimitUsd}/day`
-                        : 'No budget set'}
+                    {/* GAP-443 (d1): the one budget line, the same words as the agent page and Costs. */}
+                    <div data-spend-line={agent.id} className={`font-semibold ${isOutOfBudget(agent) ? 'text-red-600 dark:text-red-400' : 'text-slate-800 dark:text-slate-200'}`}>
+                      {budgetLine(agent).spent}
+                    </div>
+                    <div data-budget-line={agent.id} className="text-[10px] text-slate-500 dark:text-slate-400">
+                      {agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt ? 'No budget applies' : budgetLine(agent).budget}
                     </div>
                   </td>
                   <td className="py-3 px-4 text-right">
@@ -866,7 +827,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         <button
                           onClick={() => openBudgetModal(agent)}
                           className="p-1 text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-40 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
-                          title="Configure Budget Limits"
+                          data-set-budget={agent.id}
+                          title="Set budget"
+                          aria-label={`Set budget for ${agent.name}`}
                         >
                           <DollarSign className="w-3.5 h-3.5" />
                         </button>
@@ -905,85 +868,17 @@ export const FleetView: React.FC<FleetViewProps> = ({
         </div>
       </div>
 
-      {/* Budget Configuration Modal */}
+      {/* GAP-443 (d1): the one budget editor. */}
       {budgetModalAgent && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-sm w-full p-6 space-y-4 shadow-2xl transition-colors">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <div className="flex items-center space-x-2">
-                <div className="w-3 h-3 rounded-full bg-emerald-500" />
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Budget: {budgetModalAgent.name}</h3>
-              </div>
-              <button onClick={() => setBudgetModalAgent(null)} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
-                ✕
-              </button>
-            </div>
-            
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Set the monthly LLM egress spend limit and optional daily limit for this agent in USD.
-            </p>
-            
-            <div className="space-y-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Monthly Limit ($)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1"
-                  value={budgetForm.monthlyUsd}
-                  onChange={(e) => setBudgetForm({ ...budgetForm, monthlyUsd: e.target.value })}
-                  placeholder="no monthly limit"
-                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={budgetForm.hasDailyLimit}
-                    onChange={(e) => setBudgetForm({ ...budgetForm, hasDailyLimit: e.target.checked })}
-                    className="rounded text-emerald-600 focus:ring-emerald-500"
-                  />
-                  <span>Set a daily limit</span>
-                </label>
-
-                {budgetForm.hasDailyLimit && (
-                  <div className="space-y-1">
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={budgetForm.dailyUsd}
-                      onChange={(e) => setBudgetForm({ ...budgetForm, dailyUsd: e.target.value })}
-                      placeholder="daily limit in USD"
-                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-2.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <ErrorBanner error={budgetError} />
-            
-            <div className="flex items-center justify-end space-x-3 pt-2">
-              <button
-                onClick={() => setBudgetModalAgent(null)}
-                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold transition"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleBudgetSubmit}
-                disabled={isSettingBudget}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-lg transition"
-              >
-                <DollarSign className="w-3.5 h-3.5" />
-                <span>{isSettingBudget ? 'Saving...' : 'Save Budget'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+        <BudgetEditor
+          agent={budgetModalAgent}
+          onClose={() => setBudgetModalAgent(null)}
+          onSaved={(message) => {
+            setBudgetModalAgent(null);
+            setActionMessage(message);
+            onRefresh();
+          }}
+        />
       )}
 
       {/* Wake Dispatch Modal */}
