@@ -3,7 +3,7 @@ import { CheckCircle, UserPlus, Users, X } from 'lucide-react';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { canonicalPrincipal, displayPrincipal, PRINCIPAL_PLACEHOLDER } from '../api/principal.js';
+import { canonicalPrincipal, displayPrincipal } from '../api/principal.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
 
@@ -26,15 +26,24 @@ export const ownersForSave = (owners: readonly string[], stored: readonly string
   return [...new Set(owners.map((o) => asStored.get(displayPrincipal(o)) ?? displayPrincipal(o)))].sort();
 };
 
+/** GAP-438 (#1378): how an owner is shown: the person's email or user name, without the `user:` id prefix. */
+export const ownerLabel = (stored: string): string => displayPrincipal(stored).replace(/^user:/, '');
+
+/** What a typed owner becomes: an email or a bare user name is a person (`user:`); anything with a prefix stays as typed. */
+export const ownerFromInput = (typed: string): string => {
+  const t = typed.trim();
+  return canonicalPrincipal(t && !t.includes(':') && !t.includes('@') ? `user:${t}` : t);
+};
+
 /** The owner rows. Every owner goes through displayPrincipal; nothing stored is rendered raw. */
 export const OwnersList: React.FC<{ owners: readonly string[]; canEdit: boolean; busy?: boolean; onRemove?: (o: string) => void }> = ({ owners, canEdit, busy, onRemove }) => (
   <>
     {owners.length === 0 && <p className="text-xs text-slate-500">No owners.</p>}
     {owners.map((stored) => {
-      const o = displayPrincipal(stored);
+      const o = ownerLabel(stored);
       return (
         <div key={stored} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80 text-xs">
-          <span className="font-mono text-slate-800 dark:text-slate-200">{o}</span>
+          <span className="text-slate-800 dark:text-slate-200">{o}</span>
           {canEdit && (
             <button
               onClick={() => onRemove?.(stored)}
@@ -84,10 +93,10 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   const myActor = canonicalPrincipal(user.actor);
 
   const add = (raw: string) => {
-    const actor = canonicalPrincipal(raw);
+    const actor = ownerFromInput(raw);
     if (!actor) return;
     if (!ACTOR_RE.test(actor)) {
-      setError('An owner is a principal actor such as user:alice@example.com (a bare e-mail works too), service:ci or token:...');
+      setError("Type the owner's email or user name, such as alice@example.com.");
       return;
     }
     if (owners.length >= MAX_OWNERS) {
@@ -127,6 +136,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
           Owners get full access to {agent.name}: the factory marks them as the agent's owner on every message they send, and the
           agent answers only callers it recognises. An agent with no owners treats everyone as unprivileged.
           {!canEdit && ' Only an admin can change owners.'}
+          {(agent.kind ?? 'personal') === 'personal' && ' A personal agent has one owner; to hand it to someone else, replace its owner.'}
         </p>
       </div>
 
@@ -140,9 +150,9 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && add(draft)}
-              placeholder={PRINCIPAL_PLACEHOLDER}
-              aria-label="Owner principal actor"
-              className="flex-1 min-w-[16rem] rounded border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1 font-mono"
+              placeholder="alice@example.com"
+              aria-label="Owner's email or user name"
+              className="flex-1 min-w-[16rem] rounded border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1"
             />
             <button onClick={() => add(draft)} disabled={busy || !draft.trim()} className="px-3 py-1 rounded border border-slate-300 dark:border-slate-700 font-semibold disabled:opacity-50">
               Add
@@ -150,7 +160,7 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
             {myActor && !owners.includes(myActor) && (
               <button onClick={() => add(myActor)} disabled={busy} className="flex items-center space-x-1 px-3 py-1 rounded border border-emerald-500 text-emerald-600 dark:text-emerald-400 font-semibold disabled:opacity-50">
                 <UserPlus className="w-3.5 h-3.5" />
-                <span>Add me ({myActor})</span>
+                <span>Add me</span>
               </button>
             )}
           </div>

@@ -5,6 +5,9 @@ import { EmptyState } from '../components/EmptyState.js';
 import { DollarSign, AlertOctagon, TrendingUp, ShieldAlert, Cpu, CheckCircle, Sparkles } from 'lucide-react';
 import type { AgentRecord, StoredModel, SubscriptionSpendReport } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { useAuth } from '../auth/CloudflareAuth.js';
+import { canManageCatalogModels } from '../auth/access-gate.js';
+import { mayOnAgent } from '../auth/privileges.js';
 import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelDisplayLabel } from '../components/models-model.js';
 import { subscriptionSpendTotals } from './subscriptions-model.js';
@@ -19,6 +22,10 @@ interface FinOpsViewProps {
 
 export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => {
   const permissions = usePermissions();
+  // GAP-438 (d3): prices are an admin's (models.manage) and cutting an agent off is an operator's; others never see those buttons.
+  const { whoami } = useAuth();
+  const managesPrices = canManageCatalogModels(whoami);
+  const mayQuarantine = (agentId: string) => permissions.canQuarantine || mayOnAgent(whoami, 'quarantine', agentId);
   // TSK-522 (d6): a failed pricing, budget or Quarantine action shows here, never only in the browser console.
   const [actionError, setActionError] = useState<unknown>(null);
   const [editingAgentId, setEditingAgentId] = useState<string | null>(null);
@@ -322,15 +329,16 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                       )}
                     </td>
                     <td className="py-3 px-4 text-right">
+                      {mayQuarantine(agent.id) && (
                       <button
                         onClick={() => handleIsolate(agent)}
-                        disabled={!permissions.canQuarantine}
                         className="px-2.5 py-1 bg-red-100 hover:bg-red-200 dark:bg-red-950/80 dark:hover:bg-red-900 disabled:opacity-40 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-800/80 rounded font-semibold text-[10px] flex items-center space-x-1 inline-flex transition"
                         title="Emergency Quarantine: Cut all outbound egress"
                       >
                         <ShieldAlert className="w-3 h-3 text-red-500 dark:text-red-400" />
                         <span>Quarantine</span>
                       </button>
+                      )}
                     </td>
                   </tr>
                 );
@@ -501,7 +509,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                     <td className="py-2.5 px-3 text-right">
                       {isPersonalByomModel(m) ? (
                         <span className="text-[10px] font-semibold text-slate-400">Fixed $0.00 (your own plan)</span>
-                      ) : isEditing ? (
+                      ) : !managesPrices ? null : isEditing ? (
                         <div className="flex items-center justify-end gap-1.5">
                           <button
                             onClick={() => void handleUpdatePrice(m.name)}

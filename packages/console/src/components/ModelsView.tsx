@@ -16,6 +16,7 @@ import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { effectivePrincipalOf } from '../auth/access-gate.js';
 import { usePermissions } from '../auth/usePermissions.js';
+import { cannotReason } from '../auth/privileges.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
 import {
@@ -527,6 +528,11 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh }) => {
             <CheckCircle className="w-4 h-4 shrink-0" />
             <span>Models saved at {modelsSavedAt}. Change is in the ledger.</span>
           </div>
+        )}
+
+        {!canEditModels && (
+          // GAP-438 (d5): the greyed-out model choices say why.
+          <p data-disabled-reason="models" className="text-[11px] text-slate-500 dark:text-slate-400">{cannotReason('models', agent)}</p>
         )}
 
         {canEditModels && (

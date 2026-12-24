@@ -118,9 +118,11 @@ describe('console sign-in uses the factory role', () => {
 
   it('signs in as admin, shows admin permissions, and enables Send', async () => {
     await signIn(['admin']);
-    await waitFor(() => (document.querySelector('[data-testid="real-role"]')?.textContent ?? '').includes('admin'), 'real role admin');
+    await waitFor(() => (document.querySelector('[data-testid="decide-summary"]')?.textContent ?? '').includes('Admin'), 'role line admin');
 
-    assert.match(document.querySelector('[data-testid="real-role"]')!.textContent ?? '', /Real role:\s*admin/);
+    // GAP-438: one role line, no second "Real role" line.
+    assert.match(document.querySelector('[data-testid="decide-summary"]')!.textContent ?? '', /^Admin: can change everything/);
+    assert.equal(document.querySelector('[data-testid="real-role"]'), null);
     assert.match(document.body.textContent ?? '', /Your role/);
     assert.match(document.body.textContent ?? '', /Admin/);
     assert.match(document.body.textContent ?? '', /Can change everything/);
@@ -132,7 +134,8 @@ describe('console sign-in uses the factory role', () => {
 
   it('signs in as viewer and keeps Send disabled', async () => {
     await signIn(['viewer']);
-    await waitFor(() => (document.querySelector('[data-testid="real-role"]')?.textContent ?? '').includes('viewer'), 'real role viewer');
+    await waitFor(() => (document.querySelector('[data-testid="decide-summary"]')?.textContent ?? '').includes('Viewer'), 'role line viewer');
+    assert.equal(document.querySelector('[data-testid="real-role"]'), null);
 
     assert.match(document.body.textContent ?? '', /Can look at agents/);
     assert.equal(buttonNamed('Send').disabled, true);

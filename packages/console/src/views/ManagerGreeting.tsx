@@ -40,7 +40,9 @@ export const ManagerGreeting: React.FC<{
   /** Slice 4 (TSK-528, d11): which first-run steps are done, and the fleet, so an admin's walk is the unfinished Get started rows. */
   done?: Partial<Record<string, boolean>>;
   staff?: ReadonlyArray<StaffPresence>;
-}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false, setupComplete = false, done, staff }) => {
+  /** GAP-438: agent id to name, so a member's role line names their agents as the header does. */
+  names?: Readonly<Record<string, string>>;
+}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false, setupComplete = false, done, staff, names }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const welcome = welcomeFor(whoami);
@@ -49,7 +51,7 @@ export const ManagerGreeting: React.FC<{
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
   const note = admin ? staffHealthNote(attention, staffHealthUnknown) : null;
   // d11: the plan depends on role and on setup progress.
-  const plan = greetingPlan({ whoami, setupComplete, note, done, staff });
+  const plan = greetingPlan({ whoami, setupComplete, note, done, staff, names });
   const liveWalk = plan.walk;
   // #1332: the walk is fixed when it starts, so a fleet poll that changes staff health cannot shift the steps under walkIndex.
   const [frozenWalk, setFrozenWalk] = useState<GreetingWalkStep[] | null>(initialPhase === 'walk' ? liveWalk : null);

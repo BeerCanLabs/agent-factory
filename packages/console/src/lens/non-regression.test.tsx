@@ -90,7 +90,8 @@ describe('#625 Console views, Garrison 3D head, and shared Lens session', () => 
     const sidebar = renderToStaticMarkup(
       <Sidebar currentScreen="fleet" onSelectScreen={noop} pendingApprovalsCount={1} activeAgentsCount={1} />,
     );
-    for (const label of ['Agents', 'Talk to an agent', 'Approvals', 'Activity log']) {
+    // GAP-438: a signed-out sidebar lists only everyone's screens; the Activity log is for people who run the factory.
+    for (const label of ['Agents', 'Talk to an agent', 'Approvals', 'Costs and budgets']) {
       assert.match(sidebar, new RegExp(label));
     }
     for (const [id, view] of Object.entries(consoleViews)) {
