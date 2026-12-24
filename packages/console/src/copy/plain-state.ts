@@ -2,6 +2,7 @@
 // the stored constant (RUNNING, PENDING_DEPLOY, RETIRED_PENDING_PURGE...).
 import type { AgentRecord, AgentState, PlacementState } from '../api/types.js';
 import { needsFirstBudget } from '../components/spend-model.js';
+import { ADMITTED_AGENT_ID } from '../api/client.js';
 
 export type PlainState = 'Working' | 'Asleep' | 'Paused' | 'Out of budget' | 'No budget yet' | 'Needs attention' | 'Not deployed' | 'Setting up' | 'Retiring';
 
@@ -55,7 +56,12 @@ export const plainAgentState = agentState;
 /** What a house-staff agent does, shown beside its name when the name does not already say it. */
 const HOUSE_STAFF_JOBS: Record<string, string> = {
   finley: 'Cloud FinOps',
+  // GAP-448: Sam could not tell whether "Factory Manager" was a person, a boss agent or a system.
+  [ADMITTED_AGENT_ID]: 'built-in assistant',
 };
+
+/** GAP-448: one line saying what the Factory Manager is, wherever a person is introduced to it. */
+export const FACTORY_MANAGER_ABOUT = "The Factory Manager is the factory's built-in assistant: an AI helper that comes with the factory, not a person.";
 
 /** The job to show beside a house-staff agent's name, or undefined when its name is already its job. */
 export function houseStaffJob(agent: Pick<AgentRecord, 'id' | 'houseStaff'>): string | undefined {

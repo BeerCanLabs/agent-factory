@@ -198,11 +198,14 @@ describe('d2: Alex allows a connection on Ada\'s Rules tab and deploys her', () 
     await mount(<PolicyEditor agent={ada} canEdit canDeploy />, rulesAnswer({ routes: [] }));
     await waitFor(() => document.querySelector('[data-connection="github"]') !== null, 'the connections');
     const rows = [...document.querySelectorAll('[data-connection]')].map((r) => r.textContent ?? '');
-    assert.equal(rows.length, 2, 'AI models and the one approved service; a proposed one is not offered');
-    assert.match(rows[0], /AI models/);
+    assert.equal(rows.length, 2, 'the AI model connection and the one approved service; a proposed one is not offered');
+    // GAP-448: the model row says it is how the agent thinks, apart from the connected services.
+    assert.match(rows[0], /AI model connection/);
+    assert.match(rows[0], /How Ada thinks and replies/);
+    assert.match(document.querySelector('[data-services-intro]')?.textContent ?? '', /Connected services/);
     assert.match(rows[1], /GitHub/);
     const switches = [...document.querySelectorAll('input[role="switch"]')] as HTMLInputElement[];
-    assert.deepEqual(switches.map((s) => s.getAttribute('aria-label')), ['Allow AI models', 'Allow GitHub']);
+    assert.deepEqual(switches.map((s) => s.getAttribute('aria-label')), ['Allow AI model connection', 'Allow GitHub']);
     assert.ok(switches.every((s) => !s.disabled && !s.checked));
   });
 
@@ -211,7 +214,7 @@ describe('d2: Alex allows a connection on Ada\'s Rules tab and deploys her', () 
     await waitFor(() => button('Deploy Ada') !== undefined, 'the Deploy button');
     await act(async () => button('Deploy Ada')!.click());
     await waitFor(() => document.querySelector('[data-deploy-note]') !== null, 'the note');
-    assert.match(document.querySelector('[data-deploy-note]')!.textContent ?? '', /Switch on AI models/);
+    assert.match(document.querySelector('[data-deploy-note]')!.textContent ?? '', /Switch on the AI model connection/);
     assert.ok(!calls.some((c) => c.url.endsWith('/deploy')));
   });
 

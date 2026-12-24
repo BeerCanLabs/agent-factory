@@ -158,7 +158,7 @@ export function screenForReopenedTour(screen: ScreenId): ScreenId {
 export const FLOW_GREETING_GRAPHIC = '/flow-mascot-3d.png';
 
 /** The first-login hello, spoken by the Factory Manager. */
-export const GREETING_HELLO = 'Hello. I\'m the Factory Manager.';
+export const GREETING_HELLO = "Hello. I'm the Factory Manager, the factory's built-in assistant. I'm an AI helper, not a person.";
 
 /** The offer that follows the hello on a first admin login. */
 export const GREETING_OFFER =

@@ -133,8 +133,9 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
       <div className="flex items-start space-x-2 text-xs text-slate-600 dark:text-slate-300">
         <Users className="w-4 h-4 text-emerald-500 shrink-0" />
         <p>
-          Owners get full access to {agent.name}: the factory marks them as the agent's owner on every message they send, and the
-          agent answers only callers it recognises. An agent with no owners treats everyone as unprivileged.
+          Owners get full access to {agent.name}: on every message an owner sends, the factory tells {agent.name} it comes from
+          its owner. Anyone else who talks to {agent.name} gets only what it offers everyone. With no owners, nobody gets owner
+          access.
           {!canEdit && ' Only an admin can change owners.'}
           {(agent.kind ?? 'personal') === 'personal' && ' A personal agent has one owner; to hand it to someone else, replace its owner.'}
         </p>

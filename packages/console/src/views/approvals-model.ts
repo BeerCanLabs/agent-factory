@@ -500,6 +500,43 @@ export function connectionName(route: string | undefined): string {
   return CONNECTION_NAMES[route.toLowerCase()] ?? route.replace(/[-_]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
 }
 
+/** GAP-448: a held request in plain words, for the Approvals default view (the exact request is behind Technical details). */
+export interface RequestSummary {
+  sentence: string;
+  /** The simple fields the request sends, by a readable name. */
+  fields: Array<[string, string]>;
+  /** The other parts it sends, named, when there are any. */
+  more?: string;
+}
+
+const VERBS: Record<string, string> = { GET: 'read something', POST: 'send something', PUT: 'change something', PATCH: 'change something', DELETE: 'delete something' };
+const readable = (key: string) => {
+  const words = key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
+const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+export function requestSummary(who: string, route: string | undefined, method: string, body: string): RequestSummary {
+  const verb = VERBS[method.toUpperCase()] ?? 'send something';
+  const sentence = `${who} asks to ${verb} through ${connectionName(route)}. Nothing is sent until you approve.`;
+  let parsed: unknown;
+  try {
+    parsed = body.trim() ? JSON.parse(body) : undefined;
+  } catch {
+    parsed = undefined;
+  }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const fields: Array<[string, string]> = [];
+    const other: string[] = [];
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') fields.push([readable(k), clip(String(v), 500)]);
+      else if (v !== null && v !== undefined) other.push(readable(k).toLowerCase());
+    }
+    return { sentence, fields, ...(other.length ? { more: `It also sends: ${other.join(', ')}.` } : {}) };
+  }
+  return { sentence, fields: body.trim() ? [['Message', clip(body.trim(), 1000)]] : [] };
+}
+
 /** The name a person reads for the agent behind an approval: its display name when the fleet has it, else its id. */
 export function approvalAgentName(agentId: string, agents: ReadonlyArray<Pick<AgentRecord, 'id' | 'name' | 'houseStaff'>> = []): string {
   const agent = agents.find((a) => a.id === agentId);

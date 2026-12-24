@@ -8,7 +8,7 @@ import { FIRST_RUN_ORDER, firstRunOptional, type FirstRunStepId } from '@beercan
 import type { ReadinessRead } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import type { ScreenTab } from '../copy/screen-routes.js';
-import { agentDisplayName, agentState } from '../copy/plain-state.js';
+import { FACTORY_MANAGER_ABOUT, agentDisplayName, agentState } from '../copy/plain-state.js';
 import type { AgentState } from '../api/types.js';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { isDeployedState, type ModelStepState, type StaffPresence } from './setup-guide-model.js';
@@ -42,6 +42,8 @@ export interface GetStartedRow {
   action: { label: string; target: GetStartedTarget };
   /** One sentence of why, for the greeting's walk. */
   why?: string;
+  /** GAP-448: one line under the title saying what the step's subject is (the Factory Manager is an AI helper, not a person). */
+  about?: string;
 }
 
 export const ALL_SET = 'All set. Your factory is ready.';
@@ -162,6 +164,7 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
           ...base,
           ...(isDone ? { doneLabel: 'On' as const } : d.models === true ? {} : { waitFor: 'Needs a passing model test first.' }),
           title: 'Turn on the Factory Manager',
+          about: FACTORY_MANAGER_ABOUT,
           action: isDone ? { label: 'Chat', target: chat(ADMITTED_AGENT_ID) } : { label: 'Turn it on', target: run('admit-manager') },
         });
         break;

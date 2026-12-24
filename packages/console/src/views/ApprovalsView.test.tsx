@@ -212,7 +212,8 @@ it('#520: a held LinkedIn post still renders the egress card', () => {
   assert.match(markup, /Publishes when approved/);
   assert.equal(buttonLabeled(markup, 'Approve and post').includes('Approve and post'), true);
   assert.match(markup, /Send back with notes/);
-  assert.match(markup, /Show exact request/);
+  assert.match(markup, /Technical details/);
+  assert.doesNotMatch(markup, /data-raw-request/, "the exact request stays behind Technical details");
   assert.equal(markup.includes(STORIES_NOT_FILED), false);
   assert.equal(markup.includes('Spending cap'), false);
   assert.equal(markup.includes('The run is not paused'), false);
@@ -233,10 +234,12 @@ it('d10 (GAP-441): an approval names its agent by display name and its connectio
 it('#520: a tool-call approval still says the run is paused and shows the arguments hash', () => {
   const markup = html(<ApprovalsPanel approvals={[toolCall]} onRefresh={() => {}} canDecide />);
   assert.match(markup, new RegExp(EGRESS_PAGE_INTRO.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(markup, /Tool call/);
+  // GAP-448: plain words by default; the tool's code name and arguments hash sit behind Technical details.
+  assert.match(markup, /echo wants to use one of its tools/);
   assert.match(markup, /shell\.exec/);
   assert.match(markup, /Its run is paused until you decide/);
-  assert.match(markup, /arguments sha256 abc123/);
+  assert.match(markup, /Technical details/);
+  assert.doesNotMatch(markup, /abc123/);
   assert.match(markup, /From echo, through the factory(&#x27;|')s tools/);
   assert.doesNotMatch(markup, /via route/);
   assert.match(markup, /run-tool/);

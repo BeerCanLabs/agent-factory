@@ -9,10 +9,11 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
-  BANNED_IN_SOURCE,
   RAW_AGENT_STATES,
   RAW_ERROR_RENDERING,
+  codeLines,
   offences,
+  sourceOffences,
 } from '@beercanlabs/factory-conformance/plain-language';
 import type { ScreenId } from '../components/Sidebar.js';
 import { Header } from '../components/Header.js';
@@ -78,11 +79,12 @@ function sources(dir = SRC): string[] {
   });
 }
 /** Source lines without comments (line numbers kept), so a comment that cites a rule or alert() does not count. */
-const lines = (p: string) =>
-  readFileSync(p, 'utf8')
-    .replace(/\/\*[\s\S]*?\*\//g, (c) => '\n'.repeat(c.split('\n').length - 1))
-    .replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
-    .split('\n');
+const lines = (p: string) => codeLines(readFileSync(p, 'utf8'));
+/** The guard's source scan over views, components, copy, auth and App.tsx; `read` lets a test plant a word in one file. */
+function scanSources(read: (file: string) => string = (f) => readFileSync(f, 'utf8')): string[] {
+  const files = [...['views', 'components', 'copy', 'auth'].flatMap((d) => sources(join(SRC, d))), join(SRC, 'App.tsx')];
+  return files.flatMap((f) => sourceOffences(relative(SRC, f), read(f)));
+}
 const sourceHits = (re: RegExp, files: string[], what: string) =>
   files.flatMap((p) => lines(p).flatMap((line, i) => (re.test(line) ? [`${relative(SRC, p)}:${i + 1}: ${what}`] : [])));
 
@@ -114,17 +116,22 @@ describe('d16: the plain-language guard', () => {
     assert.deepEqual(found, []);
   });
 
-  it('no console source writes a section sign, a GAP/TSK/#nnn reference or a persona name outside comments', () => {
-    const files = [...['views', 'components', 'copy', 'auth'].flatMap((d) => sources(join(SRC, d))), join(SRC, 'App.tsx')];
-    const hits: string[] = [];
-    for (const f of files) {
-      lines(f).forEach((line, i) => {
-        // SVG path data and colour literals are not words.
-        const words = line.replace(/\sd="[^"]*"/g, '').replace(/#[0-9a-fA-F]{3,8}\b/g, '').replace(/url\(#[^)]*\)/g, '');
-        for (const [what, re] of BANNED_IN_SOURCE) if (re.test(words)) hits.push(`${relative(SRC, f)}:${i + 1}: ${what}`);
-      });
-    }
-    assert.deepEqual(hits, []);
+  it('no console source writes a section sign, a GAP/TSK/#nnn reference, a persona name or an unclear phrase outside comments', () => {
+    assert.deepEqual(scanSources(), []);
+  });
+
+  it('GAP-448: planting "failback" back in a view fails the guard, naming that file and line', () => {
+    const view = join(SRC, 'views/FinOpsView.tsx');
+    const original = readFileSync(view, 'utf8');
+    assert.ok(original.includes('Every AI call is counted'), 'the plant site exists');
+    const planted = original.replace('Every AI call is counted', 'Every failback call is counted');
+    const line = planted.split('\n').findIndex((l) => l.includes('Every failback call')) + 1;
+    assert.deepEqual(scanSources((f) => (f === view ? planted : readFileSync(f, 'utf8'))), [`views/FinOpsView.tsx:${line}: unclear phrase "failback"`]);
+    // And on screen: the rendered Costs page with the planted word fails naming the screen.
+    assert.deepEqual(
+      offences('screen finops', `<div>${'Every failback call is counted'}</div>`).map((f) => f.split(' in "')[0]),
+      ['screen finops: unclear phrase "failback"'],
+    );
   });
 
   it('no console screen calls alert() or shows a caught error message as is (it goes through friendlyError)', () => {

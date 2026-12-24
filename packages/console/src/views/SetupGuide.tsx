@@ -3,7 +3,7 @@ import { CheckCircle, Lock, AlertTriangle, Play, ChevronDown, ChevronRight } fro
 import { factoryApi, ADMITTED_AGENT_ID } from '../api/client.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { agentDisplayName, plainState } from '../copy/plain-state.js';
+import { FACTORY_MANAGER_ABOUT, agentDisplayName, plainState } from '../copy/plain-state.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -173,7 +173,7 @@ export const GuideSteps: React.FC<{
       )}
       {step.id === 'manager-model' && !step.locked && (
         <div className="mt-2 text-xs" data-testid="admit-panel">
-          {admit.phase === 'idle' && <p>Turn on the Factory Manager and connect the default model so it can answer in Chat.</p>}
+          {admit.phase === 'idle' && <p>{FACTORY_MANAGER_ABOUT} Turn it on and connect the default model so it can answer in Chat.</p>}
           {admit.phase === 'admitting' && <p role="status">Adding the Factory Manager to the factory...</p>}
           {admit.phase === 'deploying' && (
             <p role="status" data-testid="deploy-progress">
