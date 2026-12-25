@@ -58,7 +58,8 @@ export interface BudgetLine {
 }
 
 const WHEN: Record<BudgetWindow, { per: string; left: string; spent: string }> = {
-  day: { per: 'day', left: 'today', spent: 'spent today' },
+  // GAP-452: one period word for a daily budget, the same one Costs uses everywhere: the past 24 hours.
+  day: { per: 'day', left: 'in the past 24 hours', spent: 'spent in the past 24 hours' },
   month: { per: 'month', left: 'this month', spent: 'spent this month' },
 };
 

@@ -421,7 +421,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  {cloudProviders.length > 0 ? 'Or connect a provider with an API key' : 'Provider Vendor'}
+                  {cloudProviders.length > 0 ? 'Or connect a provider with an API key' : 'Provider'}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   {Object.entries(templates).map(([key, t]) => (
@@ -484,7 +484,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
 
               <div className="space-y-2">
                 <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Vendor API Key / Bearer Token
+                  Provider API key or token
                 </label>
                 <input
                   type="password"

@@ -176,11 +176,11 @@ describe('GAP-445 d6: no admin controls for a member', () => {
     const html = agentsView(sam, 'ALL', { outstandingCredentials: { ada: 0, 'house-manager': 1 } });
     assert.doesNotMatch(html, /data-fleet-tab="BUILTIN"|>System</);
     assert.doesNotMatch(html, /Show test fixtures/);
-    assert.doesNotMatch(html, /standard program|Logins ready|login missing/);
+    assert.doesNotMatch(html, /made in the console|Logins ready|login missing/);
     assert.doesNotMatch(html, /Echo Agent|Front door/, 'no fixture or built-in part is listed for him');
     assert.doesNotMatch(html, /Search fleet/);
     const admin = agentsView(alex, 'ALL', { outstandingCredentials: { ada: 0, 'house-manager': 1 } });
-    for (const shown of [/data-fleet-tab="BUILTIN"/, /Show test fixtures \(1\)/, /standard program/, /Logins ready/, /1 login missing/]) assert.match(admin, shown);
+    for (const shown of [/data-fleet-tab="BUILTIN"/, /Show test fixtures \(1\)/, /made in the console/, /Logins ready/, /1 login missing/]) assert.match(admin, shown);
   });
 
   it("Ada's page shows her owner Chat, Status, Models and Owners, without Retire, Rules or Skills", () => {

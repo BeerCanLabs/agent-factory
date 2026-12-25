@@ -39,6 +39,13 @@ describe('the console banned-terms list', () => {
       ['unclear phrase', ['The policy grants no explicit model list', 'failback slots', '1st failback', 'treats everyone as unprivileged',
         'the agent answers only callers it recognises', 'Factory helpers have no budget.', 'Show exact request']],
       ['technical text', ['test-small · OpenAI API', 'grok-4.6 · xAI API', 'POST /v1/messages', 'GET /gmail/v1/users/me']],
+      // GAP-452: the d17 round 3 walkthrough words (issue 1408).
+      ['unclear words', ['Complete unified view of all factory agents and system actors.', 'standard program', 'Advanced: register from code',
+        'Saved at 12:00. Recorded as a new configuration version.', 'can change everything, and approve anything except a hold that names other people',
+        'signed in with an API key', 'Paused, no outside access', 'Edit Pricing', 'Factory Default Model', 'No monthly budget set',
+        '$0.00 spent today', '$5.00 left today', 'Vendor']],
+      ['old state word', ['Asleep', 'Asleep (costs nothing)', '1 asleep (costs nothing)', 'It is ready when its state shows Asleep.']],
+      ['version label', ['Ada v1.0.0']],
       ['raw agent state', ['RUNNING', 'SLEEPING', 'PENDING_DEPLOY']],
       ['old menu name', ['FinOps & Pricing', 'Fleet Command']],
     ];
@@ -51,7 +58,7 @@ describe('the console banned-terms list', () => {
   });
 
   it('passes plain words, Chuck Finley\'s job and ordinary numbers', () => {
-    assert.deepEqual(offences('fixture', '<p title="Working">Asleep · Agents · S3 · 12 KB · Chuck Finley, Cloud FinOps · 2026-12-23 · $1,234,567,890.12 · Agent settings file (cartridge.yaml) · Turn on · Stop this agent\'s spending · per million tokens · Factory helpers · From Ada, through LinkedIn · test-small, from OpenAI · Drafted by Ada · Now · Technical details · Post this · Get it</p>'), []);
+    assert.deepEqual(offences('fixture', '<p title="Working">Ready, idle · Ready, idle (costs nothing) · Provider · $0.00 spent in the past 24 hours · Agents · S3 · 12 KB · Chuck Finley, Cloud FinOps · 2026-12-23 · $1,234,567,890.12 · Agent settings file (cartridge.yaml) · Turn on · Stop this agent\'s spending · per million tokens · Factory helpers · From Ada, through LinkedIn · test-small, from OpenAI · Drafted by Ada · Now · Technical details · Post this · Get it</p>'), []);
   });
 
   it('finds a cloud literal in an attribute a person does not read, and names the screen', () => {
@@ -63,7 +70,7 @@ describe('the console banned-terms list', () => {
   });
 
   it('the source list is the subset that is never code, and the raw-error patterns catch alert and err.message', () => {
-    assert.deepEqual(BANNED_IN_SOURCE.map(([w]) => w), ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name', 'unclear phrase']);
+    assert.deepEqual(BANNED_IN_SOURCE.map(([w]) => w), ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name', 'unclear phrase', 'unclear words', 'old state word']);
     assert.ok(RAW_ERROR_RENDERING.alert.test('alert("done")') && RAW_ERROR_RENDERING.alert.test('window.alert(x)'));
     assert.ok(!RAW_ERROR_RENDERING.alert.test('showAlert(x)') && !RAW_ERROR_RENDERING.alert.test('role.alert(x)'));
     assert.ok(RAW_ERROR_RENDERING.message.test('setError(`Failed: ${err.message}`)') && RAW_ERROR_RENDERING.message.test('{this.state.error.message}'));
@@ -73,5 +80,10 @@ describe('the console banned-terms list', () => {
   it('GAP-448: a banned phrase in a console source line is reported with its file and line; a comment is not', () => {
     const src = "// failback is a comment\nconst a = 1;\n<p>Model permissions and failback slots</p>\n/* treats everyone as unprivileged */";
     assert.deepEqual(sourceOffences('components/X.tsx', src), ['components/X.tsx:3: unclear phrase "failback"']);
+  });
+
+  it('GAP-452: "Asleep" as a state in a console source line is reported with its file and line', () => {
+    const src = "// Asleep in a comment is fine\nexport const LABEL = { SLEEPING: 'Asleep' };";
+    assert.deepEqual(sourceOffences('copy/plain-state.ts', src), ['copy/plain-state.ts:2: old state word "Asleep"']);
   });
 });

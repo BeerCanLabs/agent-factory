@@ -66,6 +66,14 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   // GAP-448: technical text a person cannot read: a model shown as "test-small · OpenAI API" and a raw HTTP request line
   // ("POST /v1/messages"). On screen only: in source these are template strings and request data.
   ['technical text', / · [A-Za-z][\w ()'-]{0,40} API\b|\b(?:GET|POST|PUT|PATCH|DELETE) \/[\w./{}:-]/],
+  // GAP-452: the words left after the d17 round 3 walkthrough (issue 1408) on Agents, the menu, Owners, the header, the
+  // chat header and Costs. Phrase forms, so the entry can also scan source. "Vendor" is "Provider" everywhere, and a daily
+  // budget's period is "the past 24 hours", never "today".
+  ['unclear words', /Complete unified view|\bsystem actors\b|\bstandard program\b|register from code|Recorded as a new configuration version|approve anything except a hold|signed in with an API key|no outside access|Edit Pricing|Factory Default Model|No monthly budget set|\b(?:spent|left) today\b|\bVendors?\b/],
+  // GAP-452: people read "Asleep" as switched off. A deployed agent that is ready and costs nothing reads "Ready, idle".
+  ['old state word', /\b[Aa]sleep\b/],
+  // GAP-452: a version number in the chat header ("v1.0.0") tells a person nothing. On screen only.
+  ['version label', /\bv1\.0\.0\b/],
   ['raw agent state', new RegExp(`\\b(?:${RAW_AGENT_STATES.join('|')})\\b`)],
   // Old menu names. "Cloud FinOps" is Chuck Finley's job label (Dale, 2026-12-23); the old "FinOps & Pricing" stays banned.
   ['old menu name', /Fleet Command|Agent Workbench|Immutable Ledger|(?<!Cloud )FinOps|Systems & Egress|Cartridge Studio|Skill Catalog|Credentials & Vault|People & Access|Identities & Access|Models & Providers|Triage & |Your API Keys|Sign-in providers|\bopen Profile\b/],
@@ -76,7 +84,7 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
  * False claims and jargon are here too, because a screen state a test does not render (a check that passed) still shows them.
  */
 export const BANNED_IN_SOURCE: readonly BannedTerm[] = BANNED_ON_SCREEN.filter(([what]) =>
-  ['false claim', 'jargon', 'unclear phrase', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
+  ['false claim', 'jargon', 'unclear phrase', 'unclear words', 'old state word', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
 );
 
 /** Raw error rendering (GAP-427): a browser alert, or a caught error's own text on a screen instead of friendlyError. */

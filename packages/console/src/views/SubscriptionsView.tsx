@@ -373,7 +373,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                 <Loader2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 animate-spin" />
                 <h3 className="text-sm font-bold text-indigo-950 dark:text-indigo-200">
                   {activeSignIn.reconnect
-                    ? 'Complete Vendor Re-Consent in Your Browser'
+                    ? 'Approve again on the provider\'s page in your browser'
                     : activeSignIn.scope === 'personal'
                       ? 'Complete Personal Subscription Sign-In'
                       : 'Complete Factory Subscription Sign-In'}
@@ -423,7 +423,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
 
             <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 rounded-lg p-3.5 flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Vendor Verification URL</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Provider sign-in page</div>
                 <div className="font-mono text-xs text-indigo-700 dark:text-indigo-300 truncate mt-1">
                   {activeSignIn.verificationUrl}
                 </div>
@@ -434,7 +434,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                 rel="noopener noreferrer"
                 className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0"
               >
-                <span>Open Vendor Page</span>
+                <span>Open the provider's page</span>
                 <ExternalLink className="w-3.5 h-3.5" />
               </a>
             </div>
@@ -484,7 +484,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor="sub-template-select" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Permitted Vendor Subscription Template
+                Subscription the provider allows
               </label>
               <select
                 id="sub-template-select"
@@ -537,7 +537,7 @@ export const SubscriptionsView: React.FC<SubscriptionsViewProps> = ({ onNavigate
                       rel="noopener noreferrer"
                       className="text-indigo-600 dark:text-indigo-400 underline inline-flex items-center gap-1"
                     >
-                      <span>Vendor Terms {tmpl.permission.statementUrls.length > 1 ? `#${idx + 1}` : ''}</span>
+                      <span>Provider terms {tmpl.permission.statementUrls.length > 1 ? `#${idx + 1}` : ''}</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   ))}
@@ -1422,7 +1422,7 @@ const ConnectionCard: React.FC<{
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                  Vendor Model ID {manualModelAllowed ? '(manual entry allowed)' : '(from discovered list)'}
+                  Provider's model name {manualModelAllowed ? '(manual entry allowed)' : '(from discovered list)'}
                 </label>
                 {!manualModelAllowed && conn.discoveredModels ? (
                   <select
@@ -1450,7 +1450,7 @@ const ConnectionCard: React.FC<{
                       }
                     }}
                     placeholder="e.g. grok-4.6 or gpt-5-codex"
-                    aria-label="Vendor model ID"
+                    aria-label="Provider's model name"
                     className="w-full bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white"
                   />
                 )}

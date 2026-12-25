@@ -412,7 +412,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 font-semibold text-[11px]">
                 <th className="py-2.5 px-3">Model name</th>
-                <th className="py-2.5 px-3">Vendor</th>
+                <th className="py-2.5 px-3">Provider</th>
                 <th className="py-2.5 px-3 text-right">Text in, per million tokens</th>
                 <th className="py-2.5 px-3 text-right">Text out, per million tokens</th>
                 {showPriceActions && <th className="py-2.5 px-3 text-right">Actions</th>}
@@ -494,7 +494,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                           }}
                           className="px-2 py-0.5 text-emerald-600 hover:underline font-medium text-[11px]"
                         >
-                          Edit Pricing
+                          Edit price
                         </button>
                       )}
                     </td>

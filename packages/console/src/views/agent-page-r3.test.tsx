@@ -201,7 +201,7 @@ describe('d4: the agent page shows what is true now', () => {
     await waitFor(() => q('[data-deploy-started]') !== null, 'the deploy message');
     assert.equal(q('[data-rules-saved]'), null, 'the rules saved message is gone');
     assert.equal(q('[data-budget-saved]'), null);
-    assert.match(q('[data-deploy-started]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Asleep\./);
+    assert.match(q('[data-deploy-started]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Ready, idle\./);
 
     // Still setting up: the progress message stays. Asleep: it goes.
     await rerender(page({ ...ada, state: 'DEPLOYING' }));
@@ -220,21 +220,21 @@ describe('d4: the agent page shows what is true now', () => {
     await act(async () => type(q('[aria-label="Owner\'s email or user name"]') as HTMLInputElement, 'sam@example.com'));
     await act(async () => button(/^Add$/)!.click());
     await act(async () => button('Save owners')!.click());
-    await waitFor(() => /Recorded as a new configuration version/.test(text()), 'the owners saved message');
+    await waitFor(() => q('[data-owners-saved]') !== null, 'the owners saved message');
     assert.equal(q('[data-rules-saved]'), null, 'the rules message is gone');
 
     await act(async () => (q('[data-set-budget="ada"]') as HTMLButtonElement).click());
     await act(async () => type(q('#budget-amount-ada') as HTMLInputElement, '7'));
     await act(async () => (q('[data-budget-save]') as HTMLButtonElement).click());
     await waitFor(() => q('[data-budget-saved]') !== null, 'the budget message');
-    assert.doesNotMatch(text(), /Recorded as a new configuration version/, 'the owners message is gone');
+    assert.equal(q('[data-owners-saved]'), null, 'the owners message is gone');
   });
 
   it('the header Deploy says so in plain words and the message goes once Ada is Asleep', async () => {
     await mount(page(ada, 'status'), factory({ routes: ['models'] }));
     await act(async () => button(/^Deploy$/)!.click());
     await waitFor(() => q('[data-lifecycle-notice]') !== null, 'the deploy message');
-    assert.match(q('[data-lifecycle-notice]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Asleep\./);
+    assert.match(q('[data-lifecycle-notice]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Ready, idle\./);
     assert.doesNotMatch(text(), /SLEEPING|compute registration|Deployment initiated/);
     await rerender(page({ ...ada, state: 'SLEEPING' }, 'status'));
     await waitFor(() => q('[data-lifecycle-notice]') === null, 'the message to go');

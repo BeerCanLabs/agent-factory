@@ -58,7 +58,7 @@ describe('GAP-425 d1: screens state only true facts', () => {
   it('the agent Status tab shows only the values the factory returned (slice 4: Runtime and Memory in one tab)', () => {
     const status = screens['agent page (status)'];
     assert.match(status, /data-status-facts="ada"/);
-    assert.match(status, />Asleep</);
+    assert.match(status, />Ready, idle</);
     assert.match(status, />test-model</);
     // No warm-down and no memory size were reported, so neither row is shown, and nothing is invented.
     assert.doesNotMatch(status, /Goes to sleep|Memory<\/dt>|Not reported/);
@@ -93,7 +93,12 @@ describe('GAP-436: the Agents page and header in plain, true words', () => {
   it('the cost card names a monthly budget only when one is set', () => {
     const none = renderToStaticMarkup(<FleetView agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} />);
     assert.match(none, /Spent this month/);
-    assert.match(none, /No monthly budget set/);
+    assert.match(none, /No budget set/);
+    assert.doesNotMatch(none, /No monthly budget set/);
+    // GAP-452: daily budgets are named, never "No monthly budget set".
+    const daily = renderToStaticMarkup(<FleetView agents={[{ ...ada, spendLimitUsd: 5, budgetUsd: { perDay: 5 } }]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.match(daily, /Daily budgets: \$5\.00 a day/);
+    assert.doesNotMatch(daily, /No monthly budget set|No budget set/);
     const set = renderToStaticMarkup(<FleetView agents={[{ ...ada, spendLimitMonthlyUsd: 20 }]} onSelectAgent={() => {}} onRefresh={() => {}} />);
     assert.match(set, /of \$20\.00 monthly budget/);
     assert.match(set, /Budget \$20\.00 a month/);
@@ -103,7 +108,7 @@ describe('GAP-436: the Agents page and header in plain, true words', () => {
     const html = screens['agent list'];
     assert.match(html, /No budget set/);
     assert.match(html, /Working now/);
-    assert.match(html, /1 asleep \(costs nothing\)/);
+    assert.match(html, /Ready, idle: 1 \(costs nothing\)/);
   });
 
   it('the header says "Activity log" with a Check button', () => {

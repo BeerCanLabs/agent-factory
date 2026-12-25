@@ -496,7 +496,15 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{pageIntro(tab, approvals.length, selected)}</p>
         </div>
-        <div className="text-xs font-semibold px-3 py-1.5 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400 border border-amber-300 dark:border-amber-800">
+        {/* GAP-452: nothing waiting is not an alert; the badge is neutral then. */}
+        <div
+          data-waiting-badge={approvals.length > 0 ? 'alert' : 'neutral'}
+          className={`text-xs font-semibold px-3 py-1.5 rounded-lg border ${
+            approvals.length > 0
+              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400 border-amber-300 dark:border-amber-800'
+              : 'bg-slate-100 text-slate-600 dark:bg-slate-900 dark:text-slate-400 border-slate-200 dark:border-slate-800'
+          }`}
+        >
           {approvals.length} waiting
         </div>
       </div>

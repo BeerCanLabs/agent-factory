@@ -97,15 +97,15 @@ describe('GAP-438 d3: a viewer sees only their screens', () => {
     assert.match(html, /Connect your own AI plan/);
   });
 
-  it('Costs shows Sam no Edit Pricing and no Stop spending; an admin sees both', async () => {
+  it('Costs shows Sam no Edit price and no Stop spending; an admin sees both', async () => {
     const dom = installDom();
     const restore = stubCatalog();
     try {
       const samHtml = await mount(as(sam, <FinOpsView agents={[ada]} onRefresh={noop} />), () => /test-small/.test(document.body.innerHTML));
-      assert.doesNotMatch(samHtml, /Edit Pricing/);
+      assert.doesNotMatch(samHtml, /Edit price/);
       assert.doesNotMatch(samHtml, />Stop this agent(&#x27;|')s spending</);
-      const adminHtml = await mount(as(admin, <FinOpsView agents={[ada]} onRefresh={noop} />), () => /Edit Pricing/.test(document.body.innerHTML));
-      assert.match(adminHtml, /Edit Pricing/);
+      const adminHtml = await mount(as(admin, <FinOpsView agents={[ada]} onRefresh={noop} />), () => /Edit price/.test(document.body.innerHTML));
+      assert.match(adminHtml, /Edit price/);
       assert.match(adminHtml, />Stop this agent(&#x27;|')s spending</);
     } finally {
       restore();
@@ -139,7 +139,7 @@ describe('GAP-438 d4: one plain role line', () => {
 
   it('the header names how Sam signed in in words, never the raw id or the key type in capitals', () => {
     const html = render(sam, <Header onRefresh={noop} isRefreshing={false} agentNames={names} heads={[]} environmentLabel={null} />);
-    assert.match(html, /signed in with an API key/);
+    assert.match(html, /signed in with a sign-in key/);
     assert.doesNotMatch(html, /user:sam|\(API KEY\)|uppercase tracking-wider hidden lg:inline/);
   });
 

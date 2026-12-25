@@ -779,9 +779,6 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                   </span>
                 );
               })()}
-              <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                v{agent.version}
-              </span>
               {(() => {
                 const cat = catalogModels.find((m) => m.name === agent.model);
                 return (
@@ -827,7 +824,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
 
           <div className="text-right">
             <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">State</div>
-            <div data-agent-state={agent.id} className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{agentState(agent)}</div>
+            <div data-agent-state={agent.id} data-state-tone={agent.state === 'SLEEPING' ? 'calm' : undefined} className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : agent.state === 'SLEEPING' ? 'text-sky-700 dark:text-sky-300' : 'text-emerald-600 dark:text-emerald-400'}`}>{agentState(agent)}</div>
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
           {/* GAP-443 (d1): the one budget line, the same words as Agents and Costs, and Set budget for whoever may. */}
