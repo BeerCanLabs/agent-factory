@@ -76,13 +76,13 @@ describe('E5-S10 SetupGuide steps 2 and 3', () => {
       onAdmitBuilder: () => {},
     });
     assert.match(deploying, /data-testid="agent-builder-admit-deploy-progress"/);
-    assert.match(deploying, /State: setting up/);
+    assert.match(deploying, /State: being deployed/);
     assert.doesNotMatch(deploying, /Turn on the Agent Builder/);
   });
   it('shows progress while deploying, not a bare spinner', () => {
     const html = draw({ admit: { phase: 'deploying', state: 'DEPLOYING', elapsedMs: 42000 } });
     assert.match(html, /a few minutes/);
-    assert.match(html, /State: setting up/);
+    assert.match(html, /State: being deployed/);
     assert.match(html, /42s/);
     assert.doesNotMatch(html, /Turn on the Factory Manager/);
   });

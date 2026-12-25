@@ -153,6 +153,6 @@ describe('#1329 fleet wake prompt', () => {
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'FleetView.tsx'), 'utf8');
     assert.doesNotMatch(src, /Process incoming operational turn/);
     assert.match(src, /useState\(''\)/);
-    assert.match(src, /Optional: type a message to send when the agent wakes/);
+    assert.match(src, /Optional: a message for it to start with/);
   });
 });

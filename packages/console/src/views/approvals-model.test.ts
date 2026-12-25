@@ -300,7 +300,7 @@ it('d7 (GAP-446): Decided keeps only decided approvals, newest first, and says w
   assert.deepEqual(decidedApprovals(list).map((a) => a.approvalId), ['new', 'mid', 'old']);
   assert.equal(decidedApprovals(list, 1).length, 1);
   assert.equal(decisionResult(list[3]).label, 'Sent');
-  assert.equal(decisionResult(list[2]).label, 'Approved, not sent yet');
+  assert.equal(decisionResult(list[2]).label, 'Approved, waiting to send');
   assert.equal(decisionResult(list[4]).label, 'Sent back with notes');
   assert.equal(decisionResult({ ...base, state: 'rejected' }).label, 'Rejected');
   assert.equal(decisionResult({ ...base, state: 'approved', capUsd: 16.63 }).label, 'Approved with a cap of $16.63');

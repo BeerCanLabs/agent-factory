@@ -225,14 +225,14 @@ describe('d1: one budget editor, everywhere', () => {
 
   it('Agents, the agent page and Costs print the budget and the spend in the same words', () => {
     const daily: AgentRecord = { ...ada, budgetUsd: { perDay: 5 }, spendLimitUsd: 5, spendLimitMonthlyUsd: 0, currentSpendUsd: 0.004, currentSpendMonthlyUsd: 0.004 };
-    assert.deepEqual(budgetLine(daily), { budget: 'Budget $5.00 a day', spent: 'under $0.01 spent in the past 24 hours' });
+    assert.deepEqual(budgetLine(daily), { budget: 'Budget $5.00 a day', spent: 'under $0.01 spent today' });
     const fleet = renderToStaticMarkup(asAdmin(<FleetView agents={[daily]} onSelectAgent={() => {}} onRefresh={() => {}} />));
     const page = renderToStaticMarkup(asAdmin(<AgentWorkbench agent={daily} agents={[daily]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="status" unreadCount={0} />));
     const costs = renderToStaticMarkup(asAdmin(<FinOpsView agents={[daily]} onRefresh={() => {}} />));
     for (const html of [fleet, page, costs]) assert.match(html, /Budget \$5\.00 a day/);
-    for (const html of [fleet, page]) assert.match(html, /under \$0\.01 spent in the past 24 hours/);
+    for (const html of [fleet, page]) assert.match(html, /under \$0\.01 spent today/);
     assert.match(costs, /under \$0\.01/);
-    for (const html of [fleet, page, costs]) assert.doesNotMatch(html, /\/mo\b|\/day|Limit \$|Spend Cap|\$0\.00 spent in the past 24 hours|spent today|left today/);
+    for (const html of [fleet, page, costs]) assert.doesNotMatch(html, /\/mo\b|\/day|Limit \$|Spend Cap|\$0\.00 spent today|past 24 hours/);
   });
 });
 
@@ -259,7 +259,7 @@ describe('d2: a new agent asks for a budget', () => {
       if (budget) type(document.querySelector('#add-agent-budget') as HTMLInputElement, budget);
     });
     await act(async () => (document.querySelector('[data-add-agent-submit]') as HTMLButtonElement).click());
-    await waitFor(() => new RegExp(`${name} added`).test(document.body.textContent ?? ''), 'the added message');
+    await waitFor(() => new RegExp(`${name} is added`).test(document.body.textContent ?? ''), 'the added message');
   };
 
   it('the add form has a budget field; Ada added with $5 a day gets exactly that budget', async () => {
@@ -269,14 +269,14 @@ describe('d2: a new agent asks for a budget', () => {
     assert.ok(put, 'the budget is saved after the agent is created');
     assert.deepEqual(put.body.budgetUsd, { perDay: 5 });
     assert.ok(calls.findIndex((c) => c.method === 'POST') < calls.indexOf(put), 'create, then budget');
-    assert.match(document.body.textContent ?? '', /Ada added \(Not deployed, budget \$5\.00 a day\)/);
+    assert.match(document.body.textContent ?? '', /Ada is added with a budget of \$5\.00 a day\. It is not deployed yet\./);
   });
 
   it('Bo added with no budget saves none and says No budget yet', async () => {
     const calls = await mount(asAdmin(<FleetView agents={[]} onSelectAgent={() => {}} onRefresh={() => {}} />), addAnswer);
     await fill('Bo', '');
     assert.equal(budgetPut(calls).length, 0);
-    assert.match(document.body.textContent ?? '', /Bo added \(Not deployed\)\. No budget yet: set one so Bo can work\./);
+    assert.match(document.body.textContent ?? '', /Bo is added\. No budget yet: set one so Bo can work\./);
     assert.equal(addAgentBudget({ name: 'Bo', purpose: 'x', model: '', budget: ' ' }), null);
     assert.deepEqual(addAgentBudget({ name: 'Ada', purpose: 'x', model: '', budget: '20', budgetPeriod: 'month' }), { amountUsd: 20, period: 'month' });
     assert.match(addAgentProblem({ name: 'Ada', purpose: 'x', model: '', budget: '-1' }) ?? '', /more than \$0/);

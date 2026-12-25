@@ -29,6 +29,7 @@ import {
 } from './cloud-onboarding-model.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
+import { TOKENS_EXPLAINED } from './spend-model.js';
 
 interface OnboardVendorModalProps {
   isOpen: boolean;
@@ -688,7 +689,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                   Check prices
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  Check the price per million tokens for each model you picked. The factory uses these prices to track what agents spend.
+                  Check the price per million tokens for each model you picked. {TOKENS_EXPLAINED} The factory uses these prices to track what agents spend.
                 </p>
               </div>
 

@@ -178,16 +178,16 @@ describe('GAP-438 d5: Talk to an agent opens my agent; greyed buttons say why', 
     const sendOn = mine.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*<span>Send<\/span>/)?.[0] ?? '';
     assert.doesNotMatch(sendOn, /disabled=""/);
     const theirs = text(render(sam, <AgentWorkbench agent={manager} agents={fleet} onSelectAgent={noop} onRefresh={noop} initialTab="terminal" />));
-    assert.match(theirs, /Only an admin or an operator can chat with Factory Manager\./);
+    assert.match(theirs, /Only an admin or someone who runs every agent can chat with Factory Manager\./);
   });
 
-  it("on Agents, Ada's Wake is on for her owner and every greyed-out control has a one-line reason", () => {
+  it("on Agents, Ada's Start now is on for her owner and every greyed-out control has a one-line reason", () => {
     // GAP-445: the Factory Manager and Agent Builder sit under Factory helpers, so the reasons are read on All.
     const html = render(sam, <FleetView agents={fleet} onSelectAgent={noop} onRefresh={noop} initialCategory="ALL" />);
     const adaRow = html.split('<tr').find((r) => r.includes('<span>Ada</span>')) ?? '';
     assert.ok(adaRow, 'Ada row');
-    const wake = adaRow.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Wake<\/span>/)?.[0] ?? '';
-    assert.ok(wake, 'Ada has a Wake button');
+    const wake = adaRow.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Start now<\/span>/)?.[0] ?? '';
+    assert.ok(wake, 'Ada has a Start now button');
     assert.doesNotMatch(wake, /disabled=""/);
     assert.doesNotMatch(adaRow, /data-disabled-reason="ada"/);
     // Every disabled control on the page is described by a reason line in its row.
@@ -198,7 +198,7 @@ describe('GAP-438 d5: Talk to an agent opens my agent; greyed buttons say why', 
       assert.ok(id, `a disabled button with no reason: ${b}`);
       assert.match(html, new RegExp(`id="${id}"[^>]*>[^<]*Only an admin`));
     }
-    assert.match(text(html), /Only an admin or an operator can wake or pause Factory Manager\./);
+    assert.match(text(html), /Only an admin or someone who runs every agent can start or pause Factory Manager\./);
     // Admin-only buttons are hidden, not greyed out.
     assert.doesNotMatch(html, /Configure Budget Limits/);
     // Slice 1's Add an agent reads the same helper (agents.create): hidden for Sam, shown for an admin who holds it.
@@ -208,10 +208,10 @@ describe('GAP-438 d5: Talk to an agent opens my agent; greyed buttons say why', 
   });
 
   it('a reason names who may: an owner for an agent that has one, only the fleet roles for house staff', () => {
-    assert.equal(cannotReason('wake', ada), "Only an admin, an operator or Ada's owner can wake Ada.");
-    assert.equal(cannotReason('wake', manager), 'Only an admin or an operator can wake Factory Manager.');
+    assert.equal(cannotReason('wake', ada), "Only an admin, someone who runs every agent, or Ada's owner can start Ada.");
+    assert.equal(cannotReason('wake', manager), 'Only an admin or someone who runs every agent can start Factory Manager.');
     assert.equal(cannotReason('deploy', ada), 'Only an admin can turn on Ada.');
-    assert.equal(cannotReasons(['wake', 'reset', 'deploy'], manager), 'Only an admin or an operator can wake or reset Factory Manager. Only an admin can turn on Factory Manager.');
+    assert.equal(cannotReasons(['wake', 'reset', 'deploy'], manager), 'Only an admin or someone who runs every agent can start or reset Factory Manager. Only an admin can turn on Factory Manager.');
   });
 });
 

@@ -1,7 +1,7 @@
 // GAP-451 (TSK-546), d17 round 3 demos d5 and d6. d5: a member's own sent messages stay on screen after leaving the
 // chat and coming back, in order with the agent's replies, and My conversations always shows a list or a plain
 // sentence. d6: after approving a held post, the message and the Decided badge agree, "Approved. Ada will send it" and
-// "Approved, not sent yet", and both become Sent only once the factory records the send.
+// "Approved, waiting to send", and both become Sent only once the factory records the send.
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -248,14 +248,14 @@ describe('GAP-451 (d6): an approved post says what happened', () => {
       assert.doesNotMatch(line, /sends it now|was sent|has been sent|\bSent\b/);
       assert.ok(line.includes(decisionResult({ ...heldPost, state: 'approved' }).label), 'the message names the badge');
     }
-    assert.equal(decisionResult({ ...heldPost, state: 'approved' }).label, 'Approved, not sent yet');
+    assert.equal(decisionResult({ ...heldPost, state: 'approved' }).label, 'Approved, waiting to send');
     assert.equal(decisionResult({ ...heldPost, state: 'consumed' }).label, 'Sent');
     assert.equal(awaitingSend({ ...heldPost, state: 'approved' }), true);
     assert.equal(awaitingSend({ ...heldPost, state: 'consumed' }), false);
     assert.equal(decisionNotice({ decision: 'reject', approval: heldPost, decisionHold: false, who: 'Ada' }), 'Rejected. Nothing was sent.');
   });
 
-  it('Sam approves: "Approved. Ada will send it" and "Approved, not sent yet", then both say Sent once the send is recorded', async () => {
+  it('Sam approves: "Approved. Ada will send it" and "Approved, waiting to send", then both say Sent once the send is recorded', async () => {
     let sendRecorded = false;
     let reads = 0;
     setFetch((url, init) => {
@@ -267,7 +267,7 @@ describe('GAP-451 (d6): an approved post says what happened', () => {
       return [{ ...heldPost, state: sendRecorded ? ('consumed' as const) : ('approved' as const), decidedBy: sam.actor, decidedAt: '2026-12-24T12:10:00.000Z' }];
     };
     const notice = () => document.querySelector('[data-decision-notice]')?.textContent ?? '';
-    const badge = () => [...document.querySelectorAll('[data-testid="decided-entry"] span')].map((s) => s.textContent ?? '').find((t) => /^(Approved, not sent yet|Sent)$/.test(t)) ?? '';
+    const badge = () => [...document.querySelectorAll('[data-testid="decided-entry"] span')].map((s) => s.textContent ?? '').find((t) => /^(Approved, waiting to send|Sent)$/.test(t)) ?? '';
     await render(as(sam, <ApprovalsPanel approvals={[heldPost]} onRefresh={() => {}} canDecide agents={[ada]} me={{ actor: sam.actor, name: 'Sam' }} loadAll={loadAll} recheckMs={40} />));
 
     await act(async () => button('Approve and post')!.click());
@@ -277,12 +277,12 @@ describe('GAP-451 (d6): an approved post says what happened', () => {
     assert.doesNotMatch(words(), /sends it now/);
 
     await act(async () => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === 'Decided')!.dispatchEvent(new window.Event('click', { bubbles: true })));
-    await waitFor(() => badge() === 'Approved, not sent yet', 'the not-sent badge');
+    await waitFor(() => badge() === 'Approved, waiting to send', 'the not-sent badge');
     assert.match(notice(), /Approved\. Ada will send it/);
     assert.ok(notice().includes(badge()), 'the message and the badge use the same words');
     const before = reads;
     await waitFor(() => reads > before + 1, 'the page reading the decided list again');
-    assert.equal(badge(), 'Approved, not sent yet', 'no screen says Sent before the factory records it');
+    assert.equal(badge(), 'Approved, waiting to send', 'no screen says Sent before the factory records it');
 
     sendRecorded = true;
     await waitFor(() => badge() === 'Sent', 'the Sent badge');
