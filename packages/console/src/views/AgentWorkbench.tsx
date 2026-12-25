@@ -27,6 +27,8 @@ import type { AgentRecord, ConsoleHandoff, ConsoleReplyCause, ConsoleReplyItem, 
 import { ChatMarkdown } from '../components/ChatMarkdown.js';
 import {
   activeHandoff,
+  conversationsAnswerFrom,
+  conversationsLine,
   displayChatText,
   formatChatTimestamp,
   NO_REPLY_AFTER_MS,
@@ -37,12 +39,14 @@ import {
   speakerLabel,
   stampOperatorTurnId,
   visibleChatEntries,
+  type ConversationsAnswer,
 } from '../components/chat-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { agentGroup, agentTabsFor, cannotReason, holdsOn, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentGroup } from '../auth/privileges.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
+import { deployStillInProgress } from '../components/rules-model.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { memorySizeLabel } from '../components/agent-facts.js';
 import { ModelsView } from '../components/ModelsView.js';
@@ -64,6 +68,7 @@ import {
   type LocalConversationEntry,
 } from '../components/unread-dm-model.js';
 import { agentDisplayName, agentState, houseStaffJob } from '../copy/plain-state.js';
+import { forgetOwnTurn, loadOwnTurns, rememberOwnTurn, withOwnTurns } from '../components/own-turns.js';
 
 /** Slice 4 (TSK-528, decision 5): Chat (id `terminal`, the default), Status, Models, Skills, Rules (id `policy`), Owners, Retire. */
 export type WorkbenchTab = 'terminal' | 'status' | 'models' | 'skills' | 'policy' | 'owners' | 'retire';
@@ -194,9 +199,15 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const activeTab: WorkbenchTab = visibleTabs.includes(chosenTab) ? chosenTab : 'terminal';
   const [convoPrompt, setConvoPrompt] = useState('');
   const [isSendingConvo, setIsSendingConvo] = useState(false);
+  // GAP-451 (d5): the person's own sent messages come back from this tab's store, so leaving and returning keeps both sides.
+  const actor = whoami?.actor;
+  const startEntries = (agentId: string, agentName: string, agentState: string): ConversationEntry[] => [
+    initialInfoEntry(agentId, agentName, agentState),
+    ...loadOwnTurns(actor, agentId),
+  ];
   const [entriesByAgent, setEntriesByAgent] = useState<Record<string, ConversationEntry[]>>(() => ({
     [agent.id]: mergeConversationReplies(
-      [initialInfoEntry(agent.id, agent.name, agent.state)],
+      startEntries(agent.id, agent.name, agent.state),
       initialReplies,
       agent.name,
     ),
@@ -233,6 +244,17 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     if (openConversationSignal > 0) setActiveTab('terminal');
   }, [openConversationSignal]);
 
+  // GAP-451 (d5): another agent opened on this page, or the sign-in arrived after it opened: bring back its sent messages.
+  useEffect(() => {
+    const kept = loadOwnTurns(actor, agent.id);
+    setEntriesByAgent((prev) => {
+      const current = prev[agent.id];
+      if (!current) return { ...prev, [agent.id]: startEntries(agent.id, agent.name, agent.state) };
+      const next = withOwnTurns(current, kept);
+      return next.length === current.length ? prev : { ...prev, [agent.id]: next };
+    });
+  }, [agent.id, actor]);
+
   const appendLocalEntry = (
     agentId: string,
     agentName: string,
@@ -244,7 +266,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     const nextEntry: LocalConversationEntry = { ...entry, id, orderSeq };
     setEntriesByAgent((prev) => ({
       ...prev,
-      [agentId]: [...(prev[agentId] ?? [initialInfoEntry(agentId, agentName, agentState)]), nextEntry],
+      [agentId]: [...(prev[agentId] ?? startEntries(agentId, agentName, agentState)).filter((e) => e.id !== id), nextEntry],
     }));
     return id;
   };
@@ -266,8 +288,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       text,
       orderSeq: baselineSeq,
     });
+    rememberOwnTurn(actor, agentId, { id: operatorEntryId, text, at: now, orderSeq: baselineSeq });
     try {
       const out = await factoryApi.converse(agentId, text);
+      if (out.turnId) rememberOwnTurn(actor, agentId, { id: operatorEntryId, text, at: now, orderSeq: baselineSeq, turnId: out.turnId });
       if (out.woke) {
         const wakingId = appendLocalEntry(agentId, agent.name, agent.state, {
           kind: 'system',
@@ -291,6 +315,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       pollSoon.current();
     } catch (err: any) {
       if (err?.body?.cause) setCause(agentId, err.body.cause);
+      // Not delivered: it is not kept, so it never comes back without the error that explains it.
+      forgetOwnTurn(actor, agentId, operatorEntryId);
       setConvoPrompt((current) => (current === '' ? text : current));
       appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
@@ -314,14 +340,24 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // GAP-439: when the last replies poll started, shared by every run of the poll effect, so no re-render can poll faster.
   const lastPollAt = useRef(0);
   // AM5: the person's conversations with this agent, as the agent listed them.
-  const [conversations, setConversations] = useState<Array<{ id: string; name: string; is_active?: boolean; turn_count?: number }> | null>(null);
-  useEffect(() => setConversations(null), [agent.id]);
+  // GAP-451 (d5): the answer is kept with the agent it is for, and always reads as a list or a plain sentence.
+  const [conversationsAnswer, setConversationsAnswer] = useState<{ agentId: string; answer: ConversationsAnswer } | null>(null);
+  const conversationsFor = (agentId: string, answer: ConversationsAnswer) => setConversationsAnswer({ agentId, answer });
+  const shownConversations = conversationsAnswer?.agentId === agent.id ? conversationsAnswer.answer : null;
+  const conversations = shownConversations?.status === 'listed' ? shownConversations.items : null;
 
   const askConversations = async (body: { op: 'list' | 'turns'; conversation?: string; limit?: number }) => {
+    const agentId = agent.id;
+    if (body.op === 'list') conversationsFor(agentId, { status: 'asking' });
     try {
-      const out = await factoryApi.requestConversations(agent.id, body);
+      const out = await factoryApi.requestConversations(agentId, body);
       if (out.turnId) awaitReply(out.turnId, body.op);
+      else if (body.op === 'list') conversationsFor(agentId, { status: 'unanswered' });
     } catch (err: any) {
+      if (body.op === 'list') {
+        conversationsFor(agentId, { status: 'unanswered' });
+        return;
+      }
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
@@ -357,16 +393,20 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     try {
       answer = JSON.parse(r.content);
     } catch {
+      if (kind === 'list') {
+        conversationsFor(agentId, { status: 'unanswered' });
+        return;
+      }
       appendLocalEntry(agentId, name, agentState, {
         kind: 'error',
         at: r.at,
-        text: `[ERROR] ${name} answered the conversation request with something other than JSON.`,
+        text: `${name} sent back something this page cannot read as your conversation.`,
         orderSeq: r.seq,
       });
       return;
     }
     if (kind === 'list') {
-      setConversations(Array.isArray(answer.conversations) ? answer.conversations : []);
+      conversationsFor(agentId, conversationsAnswerFrom(answer));
       return;
     }
     const title = answer.conversation?.name ?? 'conversation';
@@ -378,7 +418,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     setEntriesByAgent((prev) => ({
       ...prev,
       [agentId]: [
-        ...(prev[agentId] ?? [initialInfoEntry(agentId, name, agentState)]),
+        ...(prev[agentId] ?? startEntries(agentId, name, agentState)),
         ...lines.map((text, idx) => ({
           id: `turns-${r.seq}-${idx}`,
           kind: 'system' as const,
@@ -405,6 +445,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     const giveUp = async (agentIdToCheck: string, turnId: string, t: Pending) => {
       pendingTurns.current.delete(turnId);
       clearWaking(agentIdToCheck);
+      // GAP-451 (d5): no list came within a minute: say so beside My conversations instead of showing nothing.
+      if (t.kind === 'list') conversationsFor(agentIdToCheck, { status: 'unanswered' });
       if (t.kind !== 'turn') return;
       let run: { state?: string; error?: string } | null = null;
       if (t.runId) {
@@ -464,7 +506,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           setEntriesByAgent((prev) => ({
             ...prev,
             [agentId]: mergeConversationReplies(
-              prev[agentId] ?? [initialInfoEntry(agentId, name, agentState)],
+              prev[agentId] ?? startEntries(agentId, name, agentState),
               transcriptItems,
               name,
             ),
@@ -480,6 +522,9 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           for (const [turnId, t] of waiting) if (t.kind === 'turn' && pendingTurns.current.has(turnId)) {
             pendingTurns.current.delete(turnId);
             clearWaking(agentId);
+          } else if (t.kind === 'list' && pendingTurns.current.has(turnId)) {
+            pendingTurns.current.delete(turnId);
+            conversationsFor(agentId, { status: 'unanswered' });
           }
         }
       } catch {
@@ -522,7 +567,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     };
   }, [agent.id, agent.name, agent.state, activeTab]);
 
-  const currentEntries = visibleChatEntries(entriesByAgent[agent.id] ?? [initialInfoEntry(agent.id, agent.name, agent.state)]);
+  const currentEntries = visibleChatEntries(entriesByAgent[agent.id] ?? startEntries(agent.id, agent.name, agent.state));
   const currentHandoff = activeHandoff(handoffByAgent[agent.id], agent.id);
   const holderName = currentHandoff ? resolveAgentName(currentHandoff.holder, agents, currentHandoff.holder) : '';
   // #1330 contract: the feed's `handoff.frontDoor` is the agent the conversation returns to, and
@@ -552,7 +597,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         setEntriesByAgent((prev) => ({
           ...prev,
           [agentId]: mergeConversationReplies(
-            prev[agentId] ?? [initialInfoEntry(agentId, agent.name, agent.state)],
+            prev[agentId] ?? startEntries(agentId, agent.name, agent.state),
             feed.replies,
             agent.name,
           ),
@@ -585,18 +630,52 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // TSK-522 (d6): lifecycle results show inline, never in a browser alert.
   const [lifecycleNotice, setLifecycleNotice] = useState<string | null>(null);
   const [lifecycleError, setLifecycleError] = useState<unknown>(null);
-  const lifecycleOk = (text: string) => {
+  // GAP-450 (d4): one message at a time. Each part of the page that acts (the budget, the Rules tab, the owners, the
+  // lifecycle buttons) says so here; the others' messages go, so an old message never sits beside a new one.
+  const [lastAction, setLastAction] = useState<{ by: string; n: number }>({ by: '', n: 0 });
+  const acted = (by: 'budget' | 'rules' | 'owners' | 'lifecycle') => {
+    if (by !== 'budget') setBudgetNotice(null);
+    if (by !== 'lifecycle') {
+      setLifecycleNotice(null);
+      setLifecycleProgress(false);
+    }
+    setLastAction((prev) => ({ by, n: prev.n + 1 }));
+  };
+  /** Whether the lifecycle message is a deploy's progress, which goes once the state moves on. */
+  const [lifecycleProgress, setLifecycleProgress] = useState(false);
+  const lifecycleOk = (text: string, progress = false) => {
+    acted('lifecycle');
     setLifecycleError(null);
     setLifecycleNotice(text);
+    setLifecycleProgress(progress);
   };
   const lifecycleFailed = (action: string, err: unknown) => {
+    acted('lifecycle');
     setLifecycleNotice(null);
+    setLifecycleProgress(false);
     setLifecycleError(failed(action, err));
   };
   useEffect(() => {
     setLifecycleNotice(null);
+    setLifecycleProgress(false);
     setLifecycleError(null);
+    setBudgetNotice(null);
   }, [agent.id]);
+  useEffect(() => {
+    if (lifecycleProgress && !deployStillInProgress(agent)) {
+      setLifecycleNotice(null);
+      setLifecycleProgress(false);
+    }
+  }, [agent.state, lifecycleProgress]);
+  // GAP-450 (d4): the owners just saved, so the badge reads them before the agent record is read again.
+  const [savedOwners, setSavedOwners] = useState<{ id: string; owners: string[] } | null>(null);
+  const ownersKey = JSON.stringify(agent.owners ?? null);
+  useEffect(() => setSavedOwners(null), [agent.id, ownersKey]);
+  const ownersSaved = (owners: string[]) => {
+    setSavedOwners({ id: agent.id, owners });
+    onRefresh();
+  };
+  const badgeAgent = savedOwners && savedOwners.id === agent.id ? { ...agent, owners: savedOwners.owners } : agent;
 
   const handleRetire = async () => {
     setConfirming(null);
@@ -628,7 +707,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         at: now,
         text: `[${now}] Deploy started.`,
       });
-      lifecycleOk(`Deployment initiated for ${agent.name}. It will transition to SLEEPING once compute registration finishes.`);
+      // GAP-450: a progress message in plain words; it goes once the state moves on.
+      lifecycleOk(`${agent.name} is being deployed. It is ready when its state shows ${agentState({ state: 'SLEEPING' })}.`, true);
       onRefresh();
     } catch (err: any) {
       lifecycleFailed(`deploy ${agent.name}`, err);
@@ -650,7 +730,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     <div className="space-y-6">
       <ErrorBanner error={lifecycleError} onDismiss={() => setLifecycleError(null)} />
       {lifecycleNotice && (
-        <div role="status" className="flex items-center justify-between rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+        <div role="status" data-lifecycle-notice className="flex items-center justify-between rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
           <span>{lifecycleNotice}</span>
           <button type="button" onClick={() => setLifecycleNotice(null)} aria-label="Dismiss" className="ml-3">✕</button>
         </div>
@@ -685,7 +765,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               </select>
               {(() => {
                 // GAP-445 (d5): "Your agent" only for its owner; anyone else reads who owns it ("Owned by Sam").
-                const owner = ownerLabel(whoami, agent);
+                const owner = ownerLabel(whoami, badgeAgent);
                 return (
                   <span
                     data-owner-label={agent.id}
@@ -824,6 +904,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           onClose={() => setEditingBudget(false)}
           onSaved={(message) => {
             setEditingBudget(false);
+            acted('budget');
             setBudgetNotice(message);
             onRefresh();
           }}
@@ -997,7 +1078,11 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             >
               My conversations
             </button>
-            {conversations?.length === 0 && <span className="text-slate-400">No conversations with {agent.name} yet.</span>}
+            {shownConversations && conversationsLine(agent.name, shownConversations) && (
+              <span data-conversations-line={shownConversations.status} className="text-slate-500 dark:text-slate-400">
+                {conversationsLine(agent.name, shownConversations)}
+              </span>
+            )}
             {conversations?.map((c) => (
               <button
                 key={c.id}
@@ -1076,13 +1161,29 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             onRefresh={onRefresh}
             onOpenModels={() => setActiveTab('models')}
             onSetBudget={canSetThisBudget ? () => setEditingBudget(true) : undefined}
+            lastAction={lastAction}
+            onAction={() => acted('rules')}
           />
-          <OwnersEditor agent={agent} canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)} />
+          <OwnersEditor
+            agent={agent}
+            canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)}
+            onSaved={ownersSaved}
+            lastAction={lastAction}
+            onAction={() => acted('owners')}
+          />
         </div>
       )}
 
       {/* Tab 6: Owners */}
-      {activeTab === 'owners' && <OwnersEditor agent={agent} canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)} />}
+      {activeTab === 'owners' && (
+        <OwnersEditor
+          agent={agent}
+          canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)}
+          onSaved={ownersSaved}
+          lastAction={lastAction}
+          onAction={() => acted('owners')}
+        />
+      )}
 
       {/* Retire (decision 5): worded by what happens. The factory deletes nothing on its own: a retired agent stays until someone deletes it. */}
       {activeTab === 'retire' && (

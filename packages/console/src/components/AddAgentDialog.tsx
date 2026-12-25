@@ -11,7 +11,7 @@ import { useMaySetBudget } from './BudgetEditor.js';
 
 /**
  * GAP-437 (d17 demo d1): add an agent from a short form. It creates the agent from a configuration (CF6); no manifest,
- * no repository. The model starts on the factory default. GAP-443: an optional budget is saved right after, with the
+ * no repository. The model starts on the factory default. GAP-443: a budget (GAP-450: said to be needed for the agent to work) is saved right after, with the
  * same rules as the budget editor; without one the agent reads "No budget yet".
  */
 export const AddAgentDialog: React.FC<{
@@ -95,7 +95,7 @@ export const AddAgentDialog: React.FC<{
     >
       <div>
         <label className={label} htmlFor="add-agent-name">Name</label>
-        <input id="add-agent-name" className={input} value={form.name} onChange={set('name')} placeholder="Ada" maxLength={120} />
+        <input id="add-agent-name" className={input} value={form.name} onChange={set('name')} placeholder="e.g. Ada" maxLength={120} />
       </div>
       <div>
         <label className={label} htmlFor="add-agent-purpose">What it does</label>
@@ -104,7 +104,7 @@ export const AddAgentDialog: React.FC<{
           className={`${input} min-h-[72px]`}
           value={form.purpose}
           onChange={set('purpose')}
-          placeholder="A friendly helper for the team"
+          placeholder="e.g. A friendly helper for the team"
           maxLength={4000}
         />
       </div>
@@ -126,7 +126,7 @@ export const AddAgentDialog: React.FC<{
       {asksBudget && (
         <div className="flex items-end gap-2" data-add-agent-budget>
           <div>
-            <label className={label} htmlFor="add-agent-budget">Budget (USD, optional)</label>
+            <label className={label} htmlFor="add-agent-budget">Budget (USD), needed to work</label>
             <input
               id="add-agent-budget"
               type="number"
@@ -136,7 +136,7 @@ export const AddAgentDialog: React.FC<{
               className={`${input} w-28`}
               value={form.budget ?? ''}
               onChange={set('budget')}
-              placeholder="5"
+              placeholder="e.g. 5"
             />
           </div>
           <div>
@@ -157,7 +157,7 @@ export const AddAgentDialog: React.FC<{
         </div>
       )}
       {asksBudget && !form.budget?.trim() && (
-        <p className="text-slate-500 dark:text-slate-400">With no budget, {name} can't work until someone sets one.</p>
+        <p data-add-agent-budget-needed className="text-slate-500 dark:text-slate-400">{name.charAt(0).toUpperCase() + name.slice(1)} needs a budget to work. With none, it can't do anything until someone sets one.</p>
       )}
       <p className="text-slate-500 dark:text-slate-400">
         You become its owner. It can't do anything until you allow it a connection and deploy it on its Rules tab.

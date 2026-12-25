@@ -57,6 +57,64 @@ export function decisionResult(a: ApprovalItem): { label: string; tone: Decision
   return { label: `Approved${cap}`, tone: 'approved' };
 }
 
+/** GAP-451 (d6): how often the page reads the decided list again while an approved held request is not sent yet. */
+export const SEND_RECHECK_MS = 10_000;
+
+/** GAP-451 (d6): true while a decided held request is approved but the factory has not recorded its send. */
+export function awaitingSend(a: Pick<ApprovalItem, 'kind' | 'state'>): boolean {
+  return a.kind === 'held' && a.state === 'approved';
+}
+
+/**
+ * GAP-451 (d6): the line shown after a decision. It never claims a send: an approved held request "will" be sent, and
+ * the line names the same words as the Decided badge ("Approved, not sent yet", then "Sent" once the factory used it).
+ */
+export function decisionNotice(opts: {
+  decision: 'approve' | 'reject';
+  approval: Pick<ApprovalItem, 'kind' | 'state'> & { hold?: unknown };
+  decisionHold: boolean;
+  who: string;
+  notes?: string;
+  delivered?: string;
+}): string {
+  const { decision, approval, decisionHold, who, notes, delivered } = opts;
+  const heard = decisionHold
+    ? delivered === 'mailbox'
+      ? `${who} has the decision`
+      : delivered === 'run'
+        ? `${who} was woken with the decision`
+        : delivered === 'not_delivered'
+          ? `${who} could not be told (see the ledger)`
+          : undefined
+    : delivered === 'mailbox'
+      ? `${who} has it now`
+      : delivered === 'run'
+        ? `${who} was woken with it`
+        : delivered === 'not_delivered'
+          ? `${who} could not be told (see the ledger)`
+          : undefined;
+  if (decision === 'approve' && approval.kind === 'held' && !decisionHold) {
+    const result = decisionResult({ ...(approval as ApprovalItem), state: 'approved' }).label;
+    return `Approved. ${who} will send it${heard ? `; ${heard}` : ''}. Decided shows it as ${result} until it is sent.`;
+  }
+  const what =
+    decision === 'approve'
+      ? decisionHold
+        ? 'Approved. The run was not paused, and nothing was sent'
+        : 'Approved'
+      : decisionHold
+        ? 'Rejected. Nothing was sent'
+        : notes
+          ? `Sent back to ${who} with your notes`
+          : 'Rejected. Nothing was sent';
+  return heard ? `${what}; ${heard}.` : `${what}.`;
+}
+
+/** GAP-451 (d6): the line once the factory has recorded the send of the held request just approved. */
+export function sentNotice(who: string): string {
+  return `Sent. ${who} sent it, exactly as you approved it.`;
+}
+
 /** GAP-446: who decided, in words. The signed-in person reads as their name and "(you)"; anyone else by their sign-in. */
 export function deciderName(decidedBy: string | undefined, me: { actor?: string; name?: string } = {}): string {
   if (!decidedBy) return 'someone';

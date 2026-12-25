@@ -1,12 +1,12 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { ArrowRight, CheckCircle, Shield, Sparkles, UploadCloud } from 'lucide-react';
 import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, SystemSummary } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from './models-model.js';
 import { failed } from './friendly-error.js';
 import { ErrorBanner } from './ErrorBanner.js';
-import { PLAIN_STATE_LABELS } from '../copy/plain-state.js';
-import { awaitsDeploy, connectionRows, deployProblem, policyForSave } from './rules-model.js';
+import { agentState } from '../copy/plain-state.js';
+import { awaitsDeploy, connectionRows, deployProblem, deployStillInProgress, MODELS_LABEL, MODELS_ROUTE, noModelConnectionText, policyForSave } from './rules-model.js';
 import { budgetLine } from './spend-model.js';
 
 interface PolicyEditorProps {
@@ -19,6 +19,13 @@ interface PolicyEditorProps {
   onRefresh?: () => void;
   /** GAP-443: opens the one budget editor; absent when this person may not set budgets. */
   onSetBudget?: () => void;
+  /**
+   * GAP-450 (d4): the agent page's latest action. When another part of the page acts (a budget, owners, retire), this
+   * tab's own message is no longer the latest and goes, so only one action's message shows at a time.
+   */
+  lastAction?: { by: string; n: number };
+  /** Called as this tab saves or deploys, so the page clears the other parts' messages. */
+  onAction?: () => void;
 }
 
 /**
@@ -31,7 +38,8 @@ interface PolicyEditorProps {
  * When saving Routes & Hosts, existing budgetUsd, models, currentModel, primaryModel, and secondaryModel
  * are strictly preserved.
  */
-export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels, canDeploy = false, onRefresh, onSetBudget }) => {
+export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels, canDeploy = false, onRefresh, onSetBudget, lastAction, onAction }) => {
+  const idBase = useId();
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
   const [modelsState, setModelsState] = useState<AgentModelsState | null>(null);
   const [catalog, setCatalog] = useState<OfferedModel[]>([]);
@@ -44,6 +52,23 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   const [deployNote, setDeployNote] = useState<string | null>(null);
   const [deployed, setDeployed] = useState<string | null>(null);
   const [deploying, setDeploying] = useState(false);
+  /** GAP-450: the warning shown after a save that left the AI model connection off. */
+  const [savedWithoutModels, setSavedWithoutModels] = useState(false);
+
+  const clearMessages = () => {
+    setSaved(null);
+    setDeployNote(null);
+    setDeployed(null);
+    setSavedWithoutModels(false);
+  };
+  // GAP-450 (d4): another part of the page acted, so this tab's message is no longer the latest.
+  useEffect(() => {
+    if (lastAction && lastAction.by !== 'rules') clearMessages();
+  }, [lastAction?.n]);
+  // GAP-450 (d4): "being deployed" goes once the state has moved on (Asleep, Working or Needs attention).
+  useEffect(() => {
+    if (deployed && !deployStillInProgress(agent)) setDeployed(null);
+  }, [agent.state, deployed]);
 
   const declaredHosts = agent.egress?.hosts ?? [];
   const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt);
@@ -94,6 +119,8 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   /** Saves the rules and answers the stored policy, or null when the save failed. */
   const save = async (): Promise<AgentPolicy | null> => {
     if (!policy) return null;
+    onAction?.();
+    clearMessages();
     setSaving(true);
     setError(null);
     try {
@@ -106,6 +133,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
       setRoutes(updated.routes ?? []);
       setHosts(updated.hosts ?? []);
       setSaved(new Date().toLocaleTimeString());
+      setSavedWithoutModels(!(updated.routes ?? []).includes(MODELS_ROUTE));
       // The budget shows in the agent's header, which reads the agent record again.
       onRefresh?.();
       return updated;
@@ -118,8 +146,8 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
   };
 
   const deploy = async () => {
-    setDeployNote(null);
-    setDeployed(null);
+    onAction?.();
+    clearMessages();
     const current = dirty ? await save() : policy;
     if (!current) return;
     const problem = deployProblem(agent.name, current.routes ?? []);
@@ -131,8 +159,11 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
     setError(null);
     try {
       await factoryApi.deployAgent(agent.id);
-      // GAP-439: the ready state is named with the one agent-state vocabulary.
-      setDeployed(`${agent.name} is being deployed. It is ready when its state shows ${PLAIN_STATE_LABELS.SLEEPING}.`);
+      // GAP-439: the ready state is named with the one agent-state vocabulary. GAP-450: the deploy's message replaces
+      // the save's.
+      setSaved(null);
+      setSavedWithoutModels(false);
+      setDeployed(`${agent.name} is being deployed. It is ready when its state shows ${agentState({ state: 'SLEEPING' })}.`);
       onRefresh?.();
     } catch (e) {
       setError(failed(`deploy ${agent.name}`, e));
@@ -141,13 +172,17 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
     }
   };
 
-  const row = (key: string, label: string, checked: boolean, onChange: () => void, note?: React.ReactNode, disabled = false) => (
-    <label key={key} data-connection={key} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80 text-xs">
-      <span className="text-slate-800 dark:text-slate-200">{label}</span>
+  // GAP-450 (d3): the name and the word Allow are real labels for the box (htmlFor), so clicking either ticks it.
+  const row = (key: string, label: string, checked: boolean, onChange: () => void, note?: React.ReactNode, disabled = false) => {
+    const inputId = `${idBase}-allow-${key.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+    return (
+    <div key={key} data-connection={key} className="flex items-center justify-between py-1.5 border-b border-slate-100 dark:border-slate-800/80 text-xs">
+      <label htmlFor={inputId} className="text-slate-800 dark:text-slate-200">{label}</label>
       <span className="flex items-center space-x-2">
         {note}
-        <span className="text-slate-500 dark:text-slate-400">Allow</span>
+        <label htmlFor={inputId} data-allow-label={key} className="text-slate-500 dark:text-slate-400 cursor-pointer">Allow</label>
         <input
+          id={inputId}
           type="checkbox"
           role="switch"
           aria-label={`Allow ${label}`}
@@ -157,8 +192,9 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
           className="rounded text-emerald-600 focus:ring-emerald-500"
         />
       </span>
-    </label>
-  );
+    </div>
+    );
+  };
 
   const tag = (text: string, tone: 'ok' | 'warn' | 'muted') => (
     <span
@@ -212,6 +248,12 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
               () => toggle(routes, setRoutes, r.id),
               <span className="text-[10px] text-slate-500 dark:text-slate-400" data-connection-about={r.id}>How {agent.name} thinks and replies. Needed.</span>,
             ),
+          )}
+          {/* GAP-450 (d3): with the AI model connection off, say what that means before anyone saves or deploys. */}
+          {policy && !isBuiltin && !routes.includes(MODELS_ROUTE) && (
+            <p data-no-model-connection className="text-xs text-amber-700 dark:text-amber-400">
+              {noModelConnectionText(agent.name)}
+            </p>
           )}
           {routeRows.some((r) => r.kind === 'service') && (
             <p className={`${hint} pt-2`} data-services-intro>
@@ -341,10 +383,15 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
 
       {error ? <ErrorBanner error={error} /> : null}
       {saved && !error && (
-        <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
+        <div data-rules-saved className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
           <CheckCircle className="w-4 h-4" />
           <span>Saved at {saved}. The change is in the activity log.</span>
         </div>
+      )}
+      {saved && !error && savedWithoutModels && !isBuiltin && (
+        <p role="alert" data-saved-without-models className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+          Saved, but the {MODELS_LABEL} is not allowed. {noModelConnectionText(agent.name)}
+        </p>
       )}
       {deployNote && (
         <p role="alert" data-deploy-note className="text-xs text-amber-700 dark:text-amber-400">

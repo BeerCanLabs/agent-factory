@@ -36,7 +36,8 @@ describe('first login of a fresh factory', () => {
     assert.match(html, /data-testid="greeting-offer"/);
     // Slice 4 (d11): an admin on an unfinished factory is told what is left, from the Get started rows.
     // GAP-440: the count and every open required step, by name.
-    assert.match(html, /4 steps are left before your factory is ready: connect an AI model, turn on the Factory Manager, turn on the Agent Builder and add your first agent\./);
+    // GAP-449: the fixed required set, ending with deploying the first agent.
+    assert.match(html, /4 steps are left before your factory is ready: connect an AI model, turn on the Factory Manager, add your first agent and deploy your first agent\./);
     assert.doesNotMatch(html, /so I can help with the rest of setup/);
     assert.match(html, /Finish setup/);
     assert.match(html, /You can open this again from the Tour button at the top\./);
@@ -56,16 +57,18 @@ describe('first login of a fresh factory', () => {
     assert.match(GREETING_OFFER, /model/);
     assert.match(GREETING_OFFER, /factory helpers/);
     assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'manager-model'));
-    assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'house-staff'));
+    // GAP-449: the walk is Get started's rows, so the helpers are named as Get started names them.
+    assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'agent-builder'));
+    assert.ok(GREETING_WALK_STEPS.some((s) => s.id === 'finley'));
     // Slice 4 (d11): the admin's walk is the unfinished Get started rows.
     const html = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" />);
     assert.match(html, /data-phase="walk"/);
     assert.match(html, /Connect an AI model/);
-    const staff = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={3} />);
+    const staff = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={4} />);
     assert.match(staff, /Turn on Chuck Finley, Cloud FinOps/);
     assert.match(staff, /Chuck Finley/);
     assert.doesNotMatch(staff, /Personal Trainer/);
-    const chuck = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={3} />);
+    const chuck = renderToStaticMarkup(<ManagerGreeting whoami={admin} reducedMotion initialPhase="walk" initialWalkIndex={4} />);
     assert.match(chuck, /cloud bill/);
     assert.match(chuck, /budgets, budget approvers, and roles/);
     assert.doesNotMatch(GREETING_WALK_STEPS.map((s) => s.text).join(' '), /No models are set up yet/);

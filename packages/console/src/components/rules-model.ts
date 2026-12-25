@@ -70,3 +70,11 @@ export function deployProblem(agentName: string, savedRoutes: readonly string[])
   if (savedRoutes.length > 0) return null;
   return `${agentName} has no connection allowed yet. Switch on the ${MODELS_LABEL} above so ${agentName} can use its AI model, then deploy.`;
 }
+
+/** GAP-450 (d3): what a person reads when the AI model connection is not allowed. */
+export const noModelConnectionText = (agentName: string): string =>
+  `${agentName} cannot think or reply without the ${MODELS_LABEL}. Tick Allow beside it and save.`;
+
+/** GAP-450 (d4): whether a deploy is still under way, so its "being deployed" message stays; it goes once the state moves on. */
+export const deployStillInProgress = (agent: Pick<AgentRecord, 'state'>): boolean =>
+  (NOT_YET_DEPLOYED as readonly string[]).includes(agent.state) || agent.state === 'DEPLOYING';

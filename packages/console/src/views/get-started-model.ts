@@ -4,7 +4,7 @@
  * not done has a button to the screen that fixes it; a done row has a button too (change it, or chat with the agent it
  * turned on). No API path, issue number or office name is shown.
  */
-import { FIRST_RUN_ORDER, firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
+import { FIRST_RUN_ORDER, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import type { ReadinessRead } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import type { ScreenTab } from '../copy/screen-routes.js';
@@ -24,7 +24,45 @@ export type GetStartedTarget =
  * turn staff on. GAP-444: `default-and-test` makes a listed model the default and runs its test call, for a factory that
  * has models but no default.
  */
-export type GetStartedDo = 'connect-model' | 'default-and-test' | 'test-model' | 'admit-manager' | 'admit-builder' | 'admit-finley';
+export type GetStartedDo = 'connect-model' | 'default-and-test' | 'test-model' | 'admit-manager' | 'admit-builder' | 'admit-skill-builder' | 'admit-finley';
+
+/**
+ * GAP-449: the one set of setup step names. Get started, the docked tour, the greeting's walk and its offer all read
+ * these, so no screen names a step differently. The factory's own first-run list keeps its ids and order; these are the
+ * console's words for them, plus the console's own steps (the optional helpers, and deploying the first agent).
+ */
+export const SETUP_STEP_TITLES = {
+  models: 'Connect an AI model',
+  'manager-model': 'Turn on the Factory Manager',
+  'agent-builder': 'Turn on the Agent Builder',
+  'skill-builder': 'Turn on the Skill Builder',
+  finley: `Turn on ${agentDisplayName({ id: 'finley', name: 'Chuck Finley' })}`,
+  channels: 'Connect Slack, Discord or Buzz',
+  'link-ids': "Link people's chat accounts",
+  'hand-off': 'Add your first agent',
+  'deploy-agent': 'Deploy your first agent',
+} as const;
+
+export type SetupStepId = keyof typeof SETUP_STEP_TITLES;
+
+/**
+ * GAP-449: the required steps, fixed. They never change as setup goes on. The Agent Builder is optional from the start
+ * (GAP-444: any agent counts, not only one the Agent Builder made), so adding an agent never changes what is required.
+ */
+export const SETUP_REQUIRED_IDS: readonly SetupStepId[] = ['models', 'manager-model', 'hand-off', 'deploy-agent'];
+
+/** GAP-449: one sentence of why for each step, used by the greeting's walk. Plain words, no step numbers. */
+const SETUP_STEP_WHY: Record<SetupStepId, string> = {
+  models: 'Add a model for the factory, make it the default, and run a test call. Nothing else works without one.',
+  'manager-model': 'The Factory Manager is the factory\'s built-in assistant. Turn it on once the model test passes, so it can answer in Chat.',
+  'agent-builder': 'The Agent Builder interviews you and builds new agents. Turn it on so there is someone to build with.',
+  'skill-builder': 'The Skill Builder turns a described task into a skill an agent can adopt.',
+  finley: "He reads this factory's cloud bill and each agent's spend against its budget, and helps with budgets, budget approvers, and roles. He does not change a budget on his own.",
+  channels: 'Optional. People can chat with agents in the console web interface. Set up Slack, Discord or Buzz later if you want them.',
+  'link-ids': 'Optional. Needed only after a chat app is set up, so agents know who is talking there.',
+  'hand-off': 'Build one with the Agent Builder, or add one yourself on the Agents page.',
+  'deploy-agent': 'An added agent does nothing until it is deployed. Its page has the Deploy button.',
+};
 
 export interface GetStartedRow {
   id: string;
@@ -44,6 +82,9 @@ export interface GetStartedRow {
   why?: string;
   /** GAP-448: one line under the title saying what the step's subject is (the Factory Manager is an AI helper, not a person). */
   about?: string;
+  /** GAP-449: the models the step lets the person choose from (cheapest first, with prices), and the one chosen. */
+  choices?: ReadonlyArray<ModelChoice>;
+  chosen?: string;
 }
 
 export const ALL_SET = 'All set. Your factory is ready.';
@@ -63,7 +104,12 @@ const HOUSE_STAFF_IDS: ReadonlySet<string> = new Set([ADMITTED_AGENT_ID, 'agent-
  * The one place Get started asks "is there an agent"; its state comes from the shared `agentState` (GAP-439).
  */
 export function builtAgentExists(staff: ReadonlyArray<StaffPresence>): boolean {
-  return staff.some((a) => {
+  return builtAgents(staff).length > 0;
+}
+
+/** GAP-449: the agents someone built (see builtAgentExists), in fleet order. */
+export function builtAgents(staff: ReadonlyArray<StaffPresence>): StaffPresence[] {
+  return staff.filter((a) => {
     if (typeof a === 'string') return !HOUSE_STAFF_IDS.has(a);
     if (HOUSE_STAFF_IDS.has(a.id) || a.fixture === true) return false;
     // GAP-439's one agent state says whether it is retiring; a stored RETIRED the console has no label for is retired too.
@@ -84,10 +130,10 @@ export function setupDone(done: Partial<Record<string, boolean>> | undefined | n
   out['agent-builder'] = done['agent-builder'] === true && deployed(staff, 'agent-builder');
   // GAP-444: any agent someone built completes the first-agent step, whether the Agent Builder made it or a person added it.
   out['hand-off'] = builtAgentExists(staff);
+  // GAP-449: the first agent is deployed, so it can work.
+  out['deploy-agent'] = builtAgents(staff).some((a) => typeof a !== 'string' && isDeployedState(a.state));
   return out;
 }
-
-const FINLEY = agentDisplayName({ id: 'finley', name: 'Chuck Finley' });
 
 /**
  * Model state the first row needs to pick its button (GAP-444): no model yet (open the add-a-model window), models but no
@@ -97,15 +143,52 @@ export type GetStartedModel = 'no_model' | 'no_default' | 'has_default';
 
 /** GAP-444: what the first row knows about models: the listed model it offers as the default, and the last test call. */
 export interface GetStartedModelInfo {
-  /** The model the row offers to make the default when there is none. */
+  /** The model the row offers to make the default when there is none (GAP-449: the cheapest, or the one chosen). */
   candidate?: string | null;
+  /** GAP-449: the factory's models the row lets the person choose from, cheapest first, with prices. */
+  choices?: ReadonlyArray<ModelChoice>;
   /** The setup guide's model step state; its last test call becomes the row's note. */
   state?: ModelStepState;
 }
 
-/** GAP-444: the factory's models, by name, that the row may offer as the default: the factory's own, not a person's plan. */
-export function defaultCandidate(models: ReadonlyArray<{ name: string; scope?: string }> | null | undefined): string | null {
-  return (models ?? []).find((m) => m.scope !== 'personal')?.name ?? null;
+type PricedModel = { name: string; scope?: string; price?: { inputPerMTok: number; outputPerMTok: number } };
+
+/** GAP-449: one model the model step lets the person pick, with its price in plain words. */
+export interface ModelChoice {
+  name: string;
+  /** "$0.15 in, $0.60 out per million tokens", or "No price set". */
+  price: string;
+}
+
+/** GAP-449: a model's price, for sorting: input plus output per million tokens. A model with no price sorts last. */
+function priceOf(m: PricedModel): number {
+  const p = m.price;
+  if (!p || !Number.isFinite(p.inputPerMTok) || !Number.isFinite(p.outputPerMTok)) return Number.POSITIVE_INFINITY;
+  return p.inputPerMTok + p.outputPerMTok;
+}
+
+const dollars = (n: number): string => `$${n.toFixed(2)}`;
+
+/** GAP-449: a model's price in plain words. */
+export function priceText(m: PricedModel): string {
+  return m.price && Number.isFinite(priceOf(m)) ? `${dollars(m.price.inputPerMTok)} in, ${dollars(m.price.outputPerMTok)} out per million tokens` : 'No price set';
+}
+
+/** GAP-449: the factory's own models (not a person's plan), cheapest first; equal prices keep the listed order. */
+export function modelChoices(models: ReadonlyArray<PricedModel> | null | undefined): ModelChoice[] {
+  return (models ?? [])
+    .filter((m) => m.scope !== 'personal')
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => priceOf(a.m) - priceOf(b.m) || a.i - b.i)
+    .map(({ m }) => ({ name: m.name, price: priceText(m) }));
+}
+
+/**
+ * GAP-444: the factory's model, by name, that the row offers as the default: the factory's own, not a person's plan.
+ * GAP-449: the cheapest by price, so the first test call costs the least.
+ */
+export function defaultCandidate(models: ReadonlyArray<PricedModel> | null | undefined): string | null {
+  return modelChoices(models)[0]?.name ?? null;
 }
 
 /** GAP-444: the model state the row reads, from the default and the listed models. Unknown models count as none. */
@@ -138,17 +221,21 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
   for (const s of FIRST_RUN_ORDER) {
     const id = s.id as FirstRunStepId;
     const isDone = d[id] === true;
-    const optional = firstRunOptional(id);
+    // GAP-449: required means one thing, the fixed list (it matches the factory's own required steps).
+    const optional = !SETUP_REQUIRED_IDS.includes(id);
     const base = { id, done: isDone, optional, ...(optional ? { lead: 'Optional' as const } : {}), ...(isDone ? { doneLabel: 'Done' as const } : {}) };
     switch (id) {
       case 'models': {
         // GAP-444: the button does the part that is missing. The add-a-model window opens only when no model exists.
         const note = modelNote(info.state);
-        const setDefault = info.candidate ? `Make ${info.candidate} the default and test it` : 'Set a default and test it';
+        const setDefault = info.candidate ? `Use ${info.candidate} and test it` : 'Set a default and test it';
+        const offerChoice = !isDone && model === 'no_default' && (info.choices?.length ?? 0) > 0;
         rows.push({
           ...base,
           ...(note ? { note } : {}),
-          title: 'Connect an AI model',
+          ...(offerChoice ? { choices: info.choices, chosen: info.candidate ?? undefined } : {}),
+          title: SETUP_STEP_TITLES.models,
+          why: SETUP_STEP_WHY.models,
           action: isDone
             ? { label: 'Change', target: { kind: 'screen', screen: 'models' } }
             : model === 'has_default'
@@ -163,31 +250,33 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         rows.push({
           ...base,
           ...(isDone ? { doneLabel: 'On' as const } : d.models === true ? {} : { waitFor: 'Needs a passing model test first.' }),
-          title: 'Turn on the Factory Manager',
+          title: SETUP_STEP_TITLES['manager-model'],
+          why: SETUP_STEP_WHY['manager-model'],
           about: FACTORY_MANAGER_ABOUT,
           action: isDone ? { label: 'Chat', target: chat(ADMITTED_AGENT_ID) } : { label: 'Turn it on', target: run('admit-manager') },
         });
         break;
       case 'agent-builder': {
-        // GAP-444: once an agent exists, the Agent Builder is a helper for the next one, not a step setup waits on.
-        const builderOptional = optional || anAgentExists;
+        // GAP-449: the Agent Builder is optional throughout, beside the Skill Builder (base carries Optional).
         rows.push({
           ...base,
-          optional: builderOptional,
-          ...(builderOptional ? { lead: 'Optional' as const } : {}),
           ...(isDone ? { doneLabel: 'On' as const } : d['manager-model'] === true ? {} : { waitFor: 'Turn on the Factory Manager first.' }),
-          title: 'Turn on the Agent Builder',
+          title: SETUP_STEP_TITLES['agent-builder'],
+          why: SETUP_STEP_WHY['agent-builder'],
           action: isDone ? { label: 'Chat', target: chat('agent-builder') } : { label: 'Turn it on', target: run('admit-builder') },
         });
+        // GAP-449: the other helpers are optional rows of the same list (they were a second list under it).
+        const skillOn = deployed(staff, 'skill-builder');
+        rows.push({ id: 'skill-builder', title: SETUP_STEP_TITLES['skill-builder'], done: skillOn, optional: true, lead: 'Optional', ...(skillOn ? { doneLabel: 'On' as const } : d['manager-model'] === true ? {} : { waitFor: 'Turn on the Factory Manager first.' }), why: SETUP_STEP_WHY['skill-builder'], action: skillOn ? { label: 'Chat', target: chat('skill-builder') } : { label: 'Turn it on', target: run('admit-skill-builder') } });
         const finleyOn = deployed(staff, 'finley');
-        rows.push({ id: 'finley', title: `Turn on ${FINLEY}`, done: finleyOn, optional: true, lead: 'Optional', ...(finleyOn ? { doneLabel: 'On' as const } : {}), why: "He reads this factory's cloud bill and each agent's spend against its budget, and helps with budgets, budget approvers, and roles. He does not change a budget on his own.", action: finleyOn ? { label: 'Chat', target: chat('finley') } : { label: 'Turn it on', target: run('admit-finley') } });
+        rows.push({ id: 'finley', title: SETUP_STEP_TITLES.finley, done: finleyOn, optional: true, lead: 'Optional', ...(finleyOn ? { doneLabel: 'On' as const } : {}), why: SETUP_STEP_WHY.finley, action: finleyOn ? { label: 'Chat', target: chat('finley') } : { label: 'Turn it on', target: run('admit-finley') } });
         break;
       }
       case 'channels':
-        rows.push({ ...base, title: 'Connect Slack, Discord or Buzz', action: { label: isDone ? 'Open chat apps' : 'Set up chat apps', target: { kind: 'screen', screen: 'channels' } } });
+        rows.push({ ...base, title: SETUP_STEP_TITLES.channels, why: SETUP_STEP_WHY.channels, action: { label: isDone ? 'Open chat apps' : 'Set up chat apps', target: { kind: 'screen', screen: 'channels' } } });
         break;
       case 'link-ids':
-        rows.push({ ...base, title: "Link people's chat accounts", action: { label: 'Open Chat accounts', target: { kind: 'screen', screen: 'people', tab: 'chat-accounts' } } });
+        rows.push({ ...base, title: SETUP_STEP_TITLES['link-ids'], why: SETUP_STEP_WHY['link-ids'], action: { label: 'Open Chat accounts', target: { kind: 'screen', screen: 'people', tab: 'chat-accounts' } } });
         break;
       case 'hand-off': {
         // GAP-444: any built agent counts, so the step is "Add your first agent". The Agent Builder is one way to do it;
@@ -196,9 +285,23 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         const agents: GetStartedTarget = { kind: 'screen', screen: 'fleet' };
         rows.push({
           ...base,
-          lead: 'Last',
-          title: 'Add your first agent',
+          title: SETUP_STEP_TITLES['hand-off'],
+          why: SETUP_STEP_WHY['hand-off'],
           action: isDone ? { label: 'Open Agents', target: agents } : builderOn ? { label: 'Start', target: chat('agent-builder') } : { label: 'Add an agent', target: agents },
+        });
+        // GAP-449: deploying the first agent follows adding it, and is the last required step.
+        const deployDone = d['deploy-agent'] === true;
+        const first = builtAgents(staff)[0];
+        const firstId = first === undefined ? undefined : typeof first === 'string' ? first : first.id;
+        rows.push({
+          id: 'deploy-agent',
+          title: SETUP_STEP_TITLES['deploy-agent'],
+          why: SETUP_STEP_WHY['deploy-agent'],
+          done: deployDone,
+          optional: false,
+          lead: 'Last',
+          ...(deployDone ? { doneLabel: 'Done' as const } : anAgentExists ? {} : { waitFor: 'Add your first agent first.' }),
+          action: firstId ? { label: deployDone ? 'Open it' : 'Deploy it', target: chat(firstId) } : { label: 'Open Agents', target: agents },
         });
         break;
       }
@@ -207,12 +310,25 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
   return rows;
 }
 
-/** "3 of 4 required steps done", or the all-set line. */
-export function getStartedProgress(rows: ReadonlyArray<GetStartedRow>): { doneCount: number; total: number; allSet: boolean; text: string } {
+/** "a, b and c". */
+const listWords = (w: ReadonlyArray<string>): string => (w.length <= 1 ? w.join('') : `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}`);
+
+/**
+ * "3 of 5 required steps done. Left: ...", or the all-set line. GAP-449: "All set" only when every required step is done
+ * and no factory check is failing; otherwise the line names what is left, steps and checks.
+ */
+export function getStartedProgress(rows: ReadonlyArray<GetStartedRow>, checks: ReadonlyArray<Pick<FactoryCheck, 'ok' | 'title'>> = []): { doneCount: number; total: number; allSet: boolean; text: string; left: string[] } {
   const required = rows.filter((r) => !r.optional);
   const doneCount = required.filter((r) => r.done).length;
-  const allSet = doneCount === required.length;
-  return { doneCount, total: required.length, allSet, text: allSet ? ALL_SET : `${doneCount} of ${required.length} required steps done` };
+  const stepsLeft = required.filter((r) => !r.done).map((r) => r.title);
+  const checksLeft = checks.filter((c) => !c.ok).map((c) => c.title);
+  const left = [...stepsLeft, ...checksLeft];
+  const allSet = left.length === 0;
+  if (allSet) return { doneCount, total: required.length, allSet, left, text: ALL_SET };
+  const steps = `${doneCount} of ${required.length} required steps done.`;
+  const fix = checksLeft.length ? ` Still to fix: ${listWords(checksLeft)}.` : '';
+  const todo = stepsLeft.length ? ` Left: ${listWords(stepsLeft)}.` : '';
+  return { doneCount, total: required.length, allSet, left, text: `${steps}${todo}${fix}` };
 }
 
 export interface FactoryCheck {

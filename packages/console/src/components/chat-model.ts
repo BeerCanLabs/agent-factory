@@ -163,3 +163,37 @@ export function noReplyReason(name: string, run?: { state?: string; error?: stri
   if (state === 'DONE') return `${name} finished without replying here. It may have answered on another channel.`;
   return `No reply from ${name} after a minute. It may not be able to reach its AI model. Open Status to check it, then send again.`;
 }
+
+/** GAP-451 (d5): one of the person's conversations with an agent, as the agent listed it (AM5). */
+export type ConversationListItem = { id: string; name: string; is_active?: boolean; turn_count?: number };
+
+/** GAP-451 (d5): where "My conversations" stands: asked, a list, an empty list, or no usable answer. */
+export type ConversationsAnswer =
+  | { status: 'asking' }
+  | { status: 'listed'; items: ConversationListItem[] }
+  | { status: 'none' }
+  | { status: 'unanswered' };
+
+/** Read the agent's answer to a list request. A list with nothing usable in it is an empty list. */
+export function conversationsAnswerFrom(answer: unknown): ConversationsAnswer {
+  const list = answer && typeof answer === 'object' ? (answer as { conversations?: unknown }).conversations : undefined;
+  if (!Array.isArray(list)) return { status: 'unanswered' };
+  const items = list.filter(
+    (c): c is ConversationListItem => Boolean(c) && typeof c === 'object' && typeof (c as ConversationListItem).id === 'string' && typeof (c as ConversationListItem).name === 'string',
+  );
+  return items.length ? { status: 'listed', items } : { status: 'none' };
+}
+
+/** The plain sentence beside My conversations; empty when the list itself is shown. */
+export function conversationsLine(name: string, answer: ConversationsAnswer): string {
+  switch (answer.status) {
+    case 'asking':
+      return `Asking ${name} for your conversations…`;
+    case 'none':
+      return `${name} has no past conversations with you to list.`;
+    case 'unanswered':
+      return `${name} did not send a list of your conversations, so there are none to show here.`;
+    default:
+      return '';
+  }
+}

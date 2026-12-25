@@ -65,7 +65,16 @@ export const OwnersList: React.FC<{ owners: readonly string[]; canEdit: boolean;
  * treats as its owner: the factory puts `isOwner` on their caller badge, which is what lets the cartridge answer them
  * (RBAC fails closed for anyone else). An admin sets them; each change is a new, ledgered configuration version.
  */
-export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = ({ agent, canEdit }) => {
+export const OwnersEditor: React.FC<{
+  agent: AgentRecord;
+  canEdit: boolean;
+  /** GAP-450 (d4): the stored owners after a save, so the agent page's owner badge changes at once. */
+  onSaved?: (owners: string[]) => void;
+  /** GAP-450 (d4): the agent page's latest action; when another part of the page acts, this card's message goes. */
+  lastAction?: { by: string; n: number };
+  /** Called as this card saves, so the page clears the other parts' messages. */
+  onAction?: () => void;
+}> = ({ agent, canEdit, onSaved, lastAction, onAction }) => {
   const { user } = useAuth();
   const [saved, setSaved] = useState<string[] | null>(null);
   const [owners, setOwners] = useState<string[]>([]);
@@ -89,6 +98,10 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
     factoryApi.getOwners(agent.id).then(load).catch((e) => setError(failed('load the owners', e)));
   }, [agent.id]);
 
+  useEffect(() => {
+    if (lastAction && lastAction.by !== 'owners') setSavedAt(null);
+  }, [lastAction?.n]);
+
   // The actor the factory knows this signed-in person by (from /api/auth/me), for the "add me" shortcut.
   const myActor = canonicalPrincipal(user.actor);
 
@@ -111,11 +124,15 @@ export const OwnersEditor: React.FC<{ agent: AgentRecord; canEdit: boolean }> = 
   const dirty = saved !== null && JSON.stringify([...owners].sort()) !== JSON.stringify([...saved].sort());
 
   const save = async () => {
+    onAction?.();
+    setSavedAt(null);
     setBusy(true);
     setError(null);
     try {
-      load(await factoryApi.setOwners(agent.id, ownersForSave(owners, rawStored), `console: owners of ${agent.id} set by ${user.email || 'admin'}`));
+      const stored = await factoryApi.setOwners(agent.id, ownersForSave(owners, rawStored), `console: owners of ${agent.id} set by ${user.email || 'admin'}`);
+      load(stored);
       setSavedAt(new Date().toLocaleTimeString());
+      onSaved?.(stored);
     } catch (e) {
       setError(failed('save the owners', e));
     } finally {

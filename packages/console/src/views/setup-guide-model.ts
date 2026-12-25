@@ -103,10 +103,16 @@ export function guideActiveStepId(steps: ReadonlyArray<Pick<GuideStep, 'id' | 'd
   return open?.id ?? null;
 }
 
-/** True when every required first-run step is reported done. Optional channel steps do not count. */
+/**
+ * GAP-449: Get started's fixed required steps (SETUP_REQUIRED_IDS in get-started-model): a model, the Factory Manager,
+ * the first agent added and deployed. The Agent Builder and the channel steps are optional throughout.
+ */
+const SETUP_REQUIRED: readonly string[] = ['models', 'manager-model', 'hand-off', 'deploy-agent'];
+
+/** True when every required setup step is done. `setupDone` in get-started-model sets the fleet-based ones. */
 export function requiredSetupComplete(done?: Partial<Record<string, boolean>> | null): boolean {
   if (!done) return false;
-  return FIRST_RUN_ORDER.filter((s) => !firstRunOptional(s.id)).every((s) => done[s.id] === true);
+  return SETUP_REQUIRED.every((id) => done[id] === true);
 }
 
 // ---- House-staff health (#1332) ----
