@@ -254,7 +254,7 @@ describe('decision 3 / d10: one Get started page', () => {
     const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows(all, ON)} onAct={noop} onReopenTour={noop} />);
     assert.match(html, /All set\. Your factory is ready\./);
     assert.match(html, /Show the tour again/);
-    assert.equal(getStartedProgress(getStartedRows({ models: true })).text, '1 of 5 required steps done. Left: Turn on the Factory Manager, Turn on the Agent Builder, Add your first agent and Deploy your first agent.');
+    assert.equal(getStartedProgress(getStartedRows({ models: true })).text, '1 of 4 required steps done. Left: Turn on the Factory Manager, Add your first agent and Deploy your first agent.');
   });
 
   it('is admin-only: not in a member menu, and App shows a member the No access panel', () => {
@@ -330,7 +330,7 @@ describe('d11: the greeting fits the person', () => {
   it('an admin on an unfinished factory gets the unfinished Get started rows', () => {
     const plan = greetingPlan({ whoami: adminWhoami, setupComplete: false, done: { models: true, 'manager-model': true }, staff: [ON[0]] });
     assert.equal(plan.kind, 'admin-setup');
-    assert.equal(plan.offer, '3 steps are left before your factory is ready: turn on the Agent Builder, add your first agent and deploy your first agent.');
+    assert.equal(plan.offer, '2 steps are left before your factory is ready: add your first agent and deploy your first agent.');
     assert.equal(plan.primary, 'Finish setup');
     assert.deepEqual(plan.walk.map((s) => s.id), ['agent-builder', 'skill-builder', 'finley', 'channels', 'link-ids', 'hand-off', 'deploy-agent']);
     assert.equal(plan.walk.find((s) => s.id === 'link-ids')!.screen, 'identities');

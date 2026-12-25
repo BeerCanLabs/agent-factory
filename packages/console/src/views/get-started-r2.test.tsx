@@ -209,12 +209,12 @@ describe('d4: setup counts any agent, in plain words', () => {
   const STAFF = [{ id: ADMITTED_AGENT_ID, state: 'SLEEPING' }];
   const passed = { models: true, 'manager-model': true };
 
-  it('Ada added by hand completes "Add your first agent"; GAP-449: the Agent Builder stays required', () => {
+  it('Ada added by hand completes "Add your first agent"; GAP-449: the Agent Builder is optional throughout', () => {
     const before = getStartedRows(passed, STAFF);
     assert.equal(before.find((r) => r.id === 'hand-off')!.title, 'Add your first agent');
     assert.equal(before.find((r) => r.id === 'hand-off')!.done, false);
-    assert.equal(before.find((r) => r.id === 'agent-builder')!.optional, false);
-    assert.equal(getStartedProgress(before).text, '2 of 5 required steps done. Left: Turn on the Agent Builder, Add your first agent and Deploy your first agent.');
+    assert.equal(before.find((r) => r.id === 'agent-builder')!.optional, true, 'GAP-449: optional from the start');
+    assert.equal(getStartedProgress(before).text, '2 of 4 required steps done. Left: Add your first agent and Deploy your first agent.');
     // Without the Agent Builder, the first agent is added on the Agents page; nothing has to be turned on first.
     assert.deepEqual(before.find((r) => r.id === 'hand-off')!.action, { label: 'Add an agent', target: { kind: 'screen', screen: 'fleet' } });
     assert.equal(before.find((r) => r.id === 'hand-off')!.waitFor, undefined);
@@ -226,14 +226,13 @@ describe('d4: setup counts any agent, in plain words', () => {
     assert.equal(handOff.doneLabel, 'Done');
     assert.deepEqual(handOff.action, { label: 'Open Agents', target: { kind: 'screen', screen: 'fleet' } }, 'not "Build another" with the Agent Builder');
     const builder = after.find((r) => r.id === 'agent-builder')!;
-    assert.equal(builder.optional, false, 'GAP-449: required steps do not change once setup starts');
-    assert.equal(builder.lead, undefined);
-    const progress = getStartedProgress(after);
-    assert.equal(progress.allSet, false);
-    assert.equal(progress.text, '4 of 5 required steps done. Left: Turn on the Agent Builder.');
-    assert.equal(after.filter((r) => !r.optional).length, 5, 'the same five required steps');
+    assert.equal(builder.optional, true, 'GAP-449: still optional, so required steps do not change once setup starts');
+    assert.equal(builder.lead, 'Optional');
     assert.equal(after.find((r) => r.id === 'deploy-agent')!.done, true, 'Ada is deployed (ready)');
-    assert.equal(getStartedProgress(getStartedRows({ ...passed, 'agent-builder': true }, [...STAFF, { id: 'agent-builder', state: 'SLEEPING' }, { id: 'ada', state: 'SLEEPING' }])).text, ALL_SET);
+    const progress = getStartedProgress(after);
+    assert.equal(progress.allSet, true);
+    assert.equal(progress.text, ALL_SET);
+    assert.equal(after.filter((r) => !r.optional).length, 4, 'the same four required steps');
     const html = renderToStaticMarkup(<GetStartedPanel rows={after} onAct={() => {}} />);
     assert.match(html, /Add your first agent/);
     assert.doesNotMatch(html, /with the Agent Builder|Build another/);

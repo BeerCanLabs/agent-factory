@@ -165,8 +165,12 @@ describe('d1: one setup list, one meaning of required', () => {
     ];
     for (const [done, staff] of walk) {
       const rows = getStartedRows(done, staff);
-      assert.deepEqual(required(rows), ['models', 'manager-model', 'agent-builder', 'hand-off', 'deploy-agent'], JSON.stringify(done));
-      assert.equal(getStartedProgress(rows).total, 5);
+      assert.deepEqual(required(rows), ['models', 'manager-model', 'hand-off', 'deploy-agent'], JSON.stringify(done));
+      assert.equal(getStartedProgress(rows).total, 4);
+      // The Agent Builder is optional from the start, beside the Skill Builder (GAP-444: any agent counts).
+      const builder = rows.find((r) => r.id === 'agent-builder')!;
+      assert.equal(builder.optional, true);
+      assert.equal(builder.lead, 'Optional');
     }
   });
 
@@ -184,7 +188,7 @@ describe('d1: one setup list, one meaning of required', () => {
     const html = renderToStaticMarkup(<GetStartedPanel rows={rows} readiness={failing} onAct={() => {}} />);
     assert.doesNotMatch(html, /All set/);
     assert.doesNotMatch(html, /data-all-set/);
-    assert.match(html, /data-testid="get-started-progress">5 of 5 required steps done\. Still to fix: Sign-in provider configured and tested\.</);
+    assert.match(html, /data-testid="get-started-progress">4 of 4 required steps done\. Still to fix: Sign-in provider configured and tested\.</);
     const passing: ReadinessRead = { ...failing, ready: true, rows: [{ ...failing.rows[0], status: 'green' }] };
     const ok = renderToStaticMarkup(<GetStartedPanel rows={rows} readiness={passing} onAct={() => {}} />);
     assert.match(ok, /data-all-set="true"/);

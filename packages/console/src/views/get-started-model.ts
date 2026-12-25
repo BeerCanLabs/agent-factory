@@ -46,10 +46,10 @@ export const SETUP_STEP_TITLES = {
 export type SetupStepId = keyof typeof SETUP_STEP_TITLES;
 
 /**
- * GAP-449: the required steps, fixed. They never change as setup goes on: adding an agent does not make the Agent
- * Builder optional, and the step list is the same from a fresh factory to ready.
+ * GAP-449: the required steps, fixed. They never change as setup goes on. The Agent Builder is optional from the start
+ * (GAP-444: any agent counts, not only one the Agent Builder made), so adding an agent never changes what is required.
  */
-export const SETUP_REQUIRED_IDS: readonly SetupStepId[] = ['models', 'manager-model', 'agent-builder', 'hand-off', 'deploy-agent'];
+export const SETUP_REQUIRED_IDS: readonly SetupStepId[] = ['models', 'manager-model', 'hand-off', 'deploy-agent'];
 
 /** GAP-449: one sentence of why for each step, used by the greeting's walk. Plain words, no step numbers. */
 const SETUP_STEP_WHY: Record<SetupStepId, string> = {
@@ -257,7 +257,7 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         });
         break;
       case 'agent-builder': {
-        // GAP-449: the Agent Builder stays a required step for the whole of setup, whether or not an agent exists yet.
+        // GAP-449: the Agent Builder is optional throughout, beside the Skill Builder (base carries Optional).
         rows.push({
           ...base,
           ...(isDone ? { doneLabel: 'On' as const } : d['manager-model'] === true ? {} : { waitFor: 'Turn on the Factory Manager first.' }),

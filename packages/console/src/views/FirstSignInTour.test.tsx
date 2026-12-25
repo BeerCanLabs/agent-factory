@@ -310,15 +310,15 @@ describe('ORDER AC1: the tour shows what is done and what is left', () => {
     assert.equal((html.match(/data-next="/g) ?? []).length, 9);
     assert.equal((html.match(/data-testid="tour-step-done"/g) ?? []).length, 2);
     assert.equal((html.match(/data-testid="tour-step-left"/g) ?? []).length, 7);
-    assert.match(html, /2 of 5 required done\. Left: Turn on the Agent Builder, Add your first agent, Deploy your first agent/);
+    assert.match(html, /2 of 4 required done\. Left: Add your first agent, Deploy your first agent/);
   });
   it('without a done map nothing is claimed', async () => {
     const { SetupTour } = await import('./FirstSignInTour.js');
     assert.doesNotMatch(renderToStaticMarkup(<SetupTour initialIndex={99} />), /tour-step-done|tour-progress/);
     const { tourProgress, SETUP_NEXT_STEPS } = await import('./tour-model.js');
     assert.equal(tourProgress(SETUP_NEXT_STEPS, undefined).doneCount, 0);
-    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 5 required steps are done/);
-    assert.match(tourProgress(SETUP_NEXT_STEPS, { models: true, 'manager-model': true, 'agent-builder': true, 'hand-off': true, 'deploy-agent': true }).text, /All 5 required steps are done/);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, Object.fromEntries(SETUP_NEXT_STEPS.map((s) => [s.id, true]))).text, /All 4 required steps are done/);
+    assert.match(tourProgress(SETUP_NEXT_STEPS, { models: true, 'manager-model': true, 'hand-off': true, 'deploy-agent': true }).text, /All 4 required steps are done/);
   });
 });
 
