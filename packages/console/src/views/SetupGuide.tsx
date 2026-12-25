@@ -28,7 +28,7 @@ import {
   type StaffAttention,
   type StaffPresence,
 } from './setup-guide-model.js';
-import { defaultCandidate, setupDone } from './get-started-model.js';
+import { defaultCandidate, modelChoices, setupDone } from './get-started-model.js';
 
 export type AdmitView =
   | { phase: 'idle' }
@@ -327,11 +327,28 @@ export const GuideSteps: React.FC<{
     );
   };
 
+  const staffBanner = staffNote && (
+    <div role="alert" className="text-xs rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300 p-2 flex items-center gap-2" data-testid="staff-attention" data-kind={staffNote.kind}>
+      <AlertTriangle size={12} />
+      <span>{staffNote.text}</span>
+      {onOpenTriage && <button className="underline" data-testid="open-triage" onClick={onOpenTriage}>Open {screenTitle('triage')}</button>}
+    </div>
+  );
+
+  // GAP-449: inside Get started there is one list of steps, Get started's own. The guide adds only what that list needs
+  // here: a note when a factory helper needs attention, and the AI models (which hold the add-a-model window).
+  if (embedded) {
+    return (
+      <div className="space-y-4" data-testid="setup-guide" data-embedded="true">
+        {staffBanner}
+        <div className="text-xs">{children}</div>
+        {tour}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4" data-testid="setup-guide">
-      {embedded ? (
-        <h2 className="text-base font-semibold">Step by step</h2>
-      ) : (
       <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h1 className="text-xl font-semibold">{screenTitle('guide')}</h1>
@@ -353,14 +370,7 @@ export const GuideSteps: React.FC<{
           </button>
         )}
       </header>
-      )}
-      {staffNote && (
-        <div role="alert" className="text-xs rounded-lg border border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-300 p-2 flex items-center gap-2" data-testid="staff-attention" data-kind={staffNote.kind}>
-          <AlertTriangle size={12} />
-          <span>{staffNote.text}</span>
-          {onOpenTriage && <button className="underline" data-testid="open-triage" onClick={onOpenTriage}>Open {screenTitle('triage')}</button>}
-        </div>
-      )}
+      {staffBanner}
       <ol className="space-y-3">
         {required.map((step, i) => renderStep(step, i + 1))}
       </ol>
@@ -444,9 +454,9 @@ export interface SetupGuideController {
   runAdmitFinley: () => Promise<void>;
   reload: () => Promise<void>;
   /** GAP-444: the factory's listed models (null until read), so Get started knows whether a model exists. */
-  models: ReadonlyArray<{ name: string; scope?: string }> | null;
-  /** GAP-444: make the offered listed model the default, then run its test call, here. */
-  setDefaultAndTest: () => Promise<void>;
+  models: ReadonlyArray<{ name: string; scope?: string; price?: { inputPerMTok: number; outputPerMTok: number } }> | null;
+  /** GAP-444: make the offered listed model the default, then run its test call, here. GAP-449: the chosen one, else the cheapest. */
+  setDefaultAndTest: (model?: string) => Promise<void>;
   /** Opens the add-a-model window in step 1. */
   openOnboard: () => void;
   /** GAP-444: true from a click on "Connect a model" until the window has opened once; a later mount never reopens it. */
@@ -468,7 +478,7 @@ export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuid
   const [skillAdmit, setSkillAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [finleyAdmit, setFinleyAdmit] = useState<AdmitView>({ phase: 'idle' });
   const [onboardRequested, setOnboardRequested] = useState(false);
-  const [models, setModels] = useState<ReadonlyArray<{ name: string; scope?: string }> | null>(null);
+  const [models, setModels] = useState<ReadonlyArray<{ name: string; scope?: string; price?: { inputPerMTok: number; outputPerMTok: number } }> | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -538,8 +548,9 @@ export function useSetupGuide(opts: { onAdmitted?: () => void } = {}): SetupGuid
   };
 
   // GAP-444: models are listed but none is the default: make the offered one the default, then run its test call.
-  const setDefaultAndTest = async () => {
-    const name = defaultCandidate(models);
+  const setDefaultAndTest = async (chosen?: string) => {
+    // GAP-449: only one of the factory's own listed models; otherwise the cheapest.
+    const name = chosen && modelChoices(models).some((m) => m.name === chosen) ? chosen : defaultCandidate(models);
     if (!name) return;
     setBusy(true);
     setError(null);
