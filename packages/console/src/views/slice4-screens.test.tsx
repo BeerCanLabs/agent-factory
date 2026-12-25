@@ -241,7 +241,7 @@ describe('decision 3 / d10: one Get started page', () => {
     // GAP-444: titles are the readiness screen's plain words.
     assert.match(html, /Sign-in provider configured and tested/);
     assert.match(html, /data-check-action="sign_in_provider"/);
-    assert.match(html, /Backups: the factory does not check this yet\./);
+    assert.match(html, /Backups: not on this list of checks yet, so check it yourself\./);
     // Readiness rows that are already steps are not listed twice.
     assert.doesNotMatch(html, /Default model set/);
     assert.deepEqual(factoryChecks(readiness).checks.map((c) => c.id), ['sign_in_provider', 'ledger_store']);

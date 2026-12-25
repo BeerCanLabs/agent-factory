@@ -180,16 +180,16 @@ export const FleetView: React.FC<FleetViewProps> = ({
       // A prompt is a conversation turn (GAP-177): handed to a live run or waking the agent. No prompt is a plain wake.
       if (wakePrompt.trim()) {
         const out = await factoryApi.converse(wakeModalAgent.id, wakePrompt);
-        setActionMessage(out.woke ? `${wakeModalAgent.name} woke with your message.` : `Message handed to ${wakeModalAgent.name}'s live run.`);
+        setActionMessage(out.woke ? `${wakeModalAgent.name} started with your message.` : `${wakeModalAgent.name} was already working and has your message.`);
       } else {
         await factoryApi.wakeAgent(wakeModalAgent.id, {});
-        setActionMessage(`Agent ${wakeModalAgent.name} awakened successfully.`);
+        setActionMessage(`${wakeModalAgent.name} started.`);
       }
       setWakeModalAgent(null);
       setWakePrompt('');
       onRefresh();
     } catch (err: any) {
-      setActionError(failed(`wake ${wakeModalAgent.name}`, err));
+      setActionError(failed(`start ${wakeModalAgent.name}`, err));
     } finally {
       setIsWaking(false);
     }
@@ -390,7 +390,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
             setAdding(false);
             // GAP-439: the state named here is agentState, the same label the list shows. GAP-443: and its budget line.
             setActionMessage(
-              (hasBudget(a) ? `${a.name} added (${agentState(a)}, ${budgetLine(a).budget.toLowerCase()}). ` : `${a.name} added (${agentState(a)}). ${noBudgetYetText(a.name)}. `) +
+              // GAP-455: a plain sentence, not the state in brackets ("Ada added (Setting up)").
+              (hasBudget(a) ? `${a.name} is added with ${budgetLine(a).budget.replace(/^Budget /, 'a budget of ')}. ${agentState(a) === 'Not deployed' ? 'It is not deployed yet' : `Its state is ${agentState(a)}`}. ` : `${a.name} is added. ${noBudgetYetText(a.name)}. `) +
                 (budgetProblem ? `${budgetProblem} ` : '') +
                 `Open ${a.name} and go to the Rules tab to allow a connection, then deploy.`,
             );
@@ -577,7 +578,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               <tr>
                 <th className="py-3 px-4">Agent</th>
                 <th className="py-3 px-4">State</th>
-                <th className="py-3 px-4">Active Model</th>
+                <th className="py-3 px-4">AI model</th>
                 <th className="py-3 px-4">Spend</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -693,7 +694,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                           }`}
                         >
                           <KeyRound className="w-3 h-3" />
-                          <span>{outstandingCredentials[agent.id] > 0 ? `${outstandingCredentials[agent.id]} ${outstandingCredentials[agent.id] === 1 ? 'login' : 'logins'} missing` : 'Logins ready'}</span>
+                          <span>{outstandingCredentials[agent.id] > 0 ? `${outstandingCredentials[agent.id]} ${outstandingCredentials[agent.id] === 1 ? 'login' : 'logins'} missing` : 'All logins saved'}</span>
                         </button>
                       )}
                     </div>
@@ -776,12 +777,12 @@ export const FleetView: React.FC<FleetViewProps> = ({
                             setWakeModalAgent(agent);
                           }}
                           disabled={!may('wake', agent)}
-                          title={may('wake', agent) ? undefined : reason}
+                          title={may('wake', agent) ? `Start ${agent.name} now. A message in chat also starts it by itself.` : reason}
                           {...off('wake')}
                           className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
                         >
                           <Play className="w-3 h-3 fill-current" />
-                          <span>Wake</span>
+                          <span>Start now</span>
                         </button>
                       )}
 
@@ -818,9 +819,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
                           title={`Pause ${agent.name}`}
                           aria-label={`Pause ${agent.name}`}
                           {...off('pause')}
-                          className="p-1 text-slate-500 dark:text-slate-400 hover:text-amber-500 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition disabled:opacity-40"
+                          className="px-2 py-1 text-slate-600 dark:text-slate-300 hover:text-amber-600 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium flex items-center space-x-1 transition disabled:opacity-40"
                         >
                           <Pause className="w-3.5 h-3.5" />
+                          <span>Pause</span>
                         </button>
                       ) : (
                         <button
@@ -850,11 +852,12 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
                       <button
                         onClick={() => onSelectAgent(agent.id)}
-                        className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
+                        className="px-2 py-1 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium flex items-center space-x-1 transition"
                         title={`Open ${agent.name}`}
                         aria-label={`Open ${agent.name}`}
                       >
                         <Sliders className="w-3.5 h-3.5" />
+                        <span>Open</span>
                       </button>
                     </div>
                     {reason && (
@@ -902,7 +905,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <div className="flex items-center space-x-2">
                 <div className="w-3 h-3 rounded-full bg-emerald-500 animate-pulse" />
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Wake Agent: {wakeModalAgent.name}</h3>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">Start {wakeModalAgent.name} now</h3>
               </div>
               <button onClick={() => { setWakeModalAgent(null); setWakePrompt(''); }} className="text-slate-400 hover:text-slate-600 dark:hover:text-white">
                 ✕
@@ -910,7 +913,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Waking starts the agent with its saved memory. It goes back to sleep after it has been idle for a while.
+              You do not need this to talk to {wakeModalAgent.name}: a message in chat starts it by itself. Starting it here begins
+              work now, with its saved notes. It goes back to {READY_IDLE} after a while with nothing to do.
             </p>
 
             <ErrorBanner error={actionError} />
@@ -920,7 +924,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 rows={4}
                 value={wakePrompt}
                 onChange={(e) => setWakePrompt(e.target.value)}
-                placeholder="Optional: type a message to send when the agent wakes"
+                placeholder="Optional: a message for it to start with"
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg p-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
               />
             </div>
@@ -938,7 +942,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-semibold flex items-center space-x-2 shadow-lg transition"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{isWaking ? 'Awakening...' : 'Confirm Wake'}</span>
+                <span>{isWaking ? 'Starting...' : 'Start now'}</span>
               </button>
             </div>
           </div>

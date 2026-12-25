@@ -197,13 +197,14 @@ describe('d7 (GAP-452): the ready-and-idle state has one plain name', () => {
     assert.match(html, /signed in with a sign-in key/);
   });
 
-  it('Costs: one period word for a daily budget, "Provider" and "Edit price"', async () => {
+  it('Costs: one period word for a daily budget (today, since GAP-455), "Provider" and "Edit price"', async () => {
     await mount(as(alex, <FinOpsView agents={[readyAda]} onRefresh={() => {}} />));
     await waitFor(() => words().includes('test-small'), 'the model prices');
     clean('Costs');
     noneGone('Costs', words());
-    assert.match(words(), /past 24 hours/);
-    assert.doesNotMatch(words(), /\btoday\b/i, 'Costs never says "today" for the daily budget');
+    // GAP-455 reversed GAP-452's period word: the factory counts a day by UTC calendar day, so a daily budget is "today".
+    assert.match(words(), /left today/);
+    assert.doesNotMatch(words(), /past 24 hours/, 'Costs never says "the past 24 hours" for the daily budget');
     assert.ok([...document.querySelectorAll('th')].some((th) => th.textContent === 'Provider'));
     assert.ok(button('Edit price'), 'the price button reads in sentence case');
   });

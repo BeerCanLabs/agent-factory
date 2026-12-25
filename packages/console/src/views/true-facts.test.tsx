@@ -76,8 +76,8 @@ describe('GAP-425 d1: screens state only true facts', () => {
     assert.equal(memorySizeLabel(undefined), 'Not reported');
   });
 
-  it('the header ledger badge starts as "Not checked yet"', () => {
-    assert.match(screens.header, /data-ledger-badge="not-checked"[^>]*>Not checked yet</);
+  it('the header ledger badge starts as "not checked for changes"', () => {
+    assert.match(screens.header, /data-ledger-badge="not-checked"[^>]*>not checked for changes</);
   });
 
   it('the agent list shows no version the factory did not report', () => {
@@ -111,8 +111,8 @@ describe('GAP-436: the Agents page and header in plain, true words', () => {
     assert.match(html, /Ready, idle: 1 \(costs nothing\)/);
   });
 
-  it('the header says "Activity log" with a Check button', () => {
-    assert.match(screens.header, /Activity log:/);
-    assert.match(screens.header, />Check</);
+  it('the header says "Activity log" with a Check for changes button', () => {
+    assert.match(screens.header, />Activity log</);
+    assert.match(screens.header, />Check for changes</);
   });
 });

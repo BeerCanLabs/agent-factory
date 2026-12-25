@@ -143,8 +143,8 @@ describe('d1: Alex adds Ada from a form on the Agents page', () => {
       type(document.querySelector('#add-agent-purpose') as HTMLTextAreaElement, 'A friendly helper for the team');
     });
     await act(async () => (document.querySelector('[data-add-agent-submit]') as HTMLButtonElement).click());
-    await waitFor(() => /Ada added/.test(document.body.textContent ?? ''), 'the added message');
-    assert.match(document.body.textContent ?? '', /Ada added \(Setting up\)/, 'the state is agentState\'s label');
+    await waitFor(() => /Ada is added/.test(document.body.textContent ?? ''), 'the added message');
+    assert.match(document.body.textContent ?? '', /Ada is added\. No budget yet/, 'a plain sentence, no state in brackets');
 
     const created = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/agents'));
     assert.ok(created, 'POST /api/v1/agents was called');

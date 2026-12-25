@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle, Circle } from 'lucide-react';
 import { factoryApi, type ReadinessRead } from '../api/client.js';
 import { screenTitle } from '../copy/screen-names.js';
+import { TOKENS_EXPLAINED } from '../components/spend-model.js';
 import { SetupGuide, useSetupGuide, type AdmitView, type SetupGuideController } from './SetupGuide.js';
 import type { StaffPresence } from './setup-guide-model.js';
 import { defaultCandidate, factoryChecks, getStartedProgress, getStartedRows, modelChoices, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
@@ -50,7 +51,7 @@ export const GetStartedPanel: React.FC<{
                   {r.note && <span className="block text-xs text-slate-600 dark:text-slate-300" role="status" data-row-note={r.id}>{r.note}</span>}
                   {r.choices && r.choices.length > 0 && (
                     <fieldset className="mt-1 text-xs" data-row-choices={r.id}>
-                      <legend className="text-slate-500">{r.choices.length > 1 ? 'The cheapest is picked. You can choose another:' : 'The factory offers one model:'}</legend>
+                      <legend className="text-slate-500">{TOKENS_EXPLAINED} {r.choices.length > 1 ? 'The cheapest is picked. You can choose another:' : 'The factory offers one model:'}</legend>
                       {r.choices.map((m) => (
                         <label key={m.name} className="flex items-center gap-1.5" data-choice={m.name}>
                           <input type="radio" name={`${r.id}-choice`} value={m.name} checked={m.name === r.chosen} disabled={Boolean(busy)} onChange={() => onChoose?.(m.name)} />
@@ -90,7 +91,7 @@ export const GetStartedPanel: React.FC<{
             </li>
           ))}
           {notChecked.map((label) => (
-            <li key={label} className="text-slate-500">{label}: the factory does not check this yet.</li>
+            <li key={label} className="text-slate-500">{label}: not on this list of checks yet, so check it yourself.</li>
           ))}
         </ul>
       </details>

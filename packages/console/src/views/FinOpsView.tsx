@@ -13,7 +13,7 @@ import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../c
 import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { NO_BUDGET, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, shareText, totalSpend } from '../components/spend-model.js';
+import { DAY_RESETS, NO_BUDGET, TOKENS_EXPLAINED, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, shareText, totalSpend } from '../components/spend-model.js';
 import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
 
 interface FinOpsViewProps {
@@ -143,7 +143,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
           <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">Spent this month</span>
           <div className="text-3xl font-bold text-slate-900 dark:text-white" data-testid="costs-month-total">{formatSpend(spent.month)}</div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400" data-testid="costs-day-total">
-            {formatSpend(spent.day)} in the past 24 hours{houseSpent.month > 0 ? `. The factory's built-in helpers, such as the Factory Manager: ${formatSpend(houseSpent.month)} this month, with no budget.` : ''}
+            {formatSpend(spent.day)} today. {DAY_RESETS}{houseSpent.month > 0 ? `. The factory's built-in helpers, such as the Factory Manager: ${formatSpend(houseSpent.month)} this month, with no budget.` : ''}
           </p>
           <div className="space-y-1.5" data-testid="costs-budget">
             {factoryBudgets.length === 0 ? (
@@ -192,7 +192,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <span>Each agent's spend and budget</span>
           </h3>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            Each budget is compared with spend in its own window: a daily budget with the past 24 hours, a monthly one with this month.
+            Each budget is compared with spend in its own window: a daily budget with today, a monthly one with this month. {DAY_RESETS}
           </span>
         </div>
 
@@ -201,7 +201,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
             <thead className="bg-slate-100 dark:bg-slate-950/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 uppercase text-[10px] tracking-wider font-semibold">
               <tr>
                 <th className="py-3 px-4">Agent</th>
-                <th className="py-3 px-4">Active Model</th>
+                <th className="py-3 px-4">AI model</th>
                 <th className="py-3 px-4">Spent</th>
                 <th className="py-3 px-4">Budget</th>
                 <th className="py-3 px-4">Left</th>
@@ -251,7 +251,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                     <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200" data-spent={agent.id}>
                       {formatSpend(agent.currentSpendMonthlyUsd ?? agent.currentSpendUsd)}
                       <div className="text-[10px] text-slate-400 dark:text-slate-500 font-normal">this month</div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">{formatSpend(agent.currentSpendUsd)} in the past 24 hours</div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 font-normal">{formatSpend(agent.currentSpendUsd)} today</div>
                     </td>
                     <td className="py-3 px-4">
                       {/* GAP-443 (d1): the budget line, and Set budget or Change opening the one budget editor. */}
@@ -280,6 +280,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                               <span className={`font-mono font-semibold ${exhausted ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>{b.leftText}</span>
                               <div className={`text-[10px] ${exhausted ? 'text-red-600 dark:text-red-400 font-semibold' : 'text-slate-400 dark:text-slate-500'}`}>
                                 {exhausted ? EXHAUSTED_HEADROOM_LABEL : `${formatSpend(b.spentUsd)} ${b.spentWhen} of ${b.limitText}`}
+                                {b.window === 'day' && <span className="block" data-day-resets={agent.id}>{DAY_RESETS}</span>}
                               </div>
                             </div>
                           );
@@ -397,7 +398,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
               <span>Model prices</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              What each AI model costs, per million tokens (a token is about three quarters of a word). The factory uses these prices to count spending; an admin can change them at any time.
+              What each AI model costs, per million tokens. {TOKENS_EXPLAINED} The factory uses these prices to count spending; an admin can change them at any time.
             </p>
           </div>
           {pricingSuccess && (

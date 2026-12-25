@@ -289,7 +289,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                   <th className="p-3">Model name</th>
                   <th className="p-3">Provider</th>
                   <th className="p-3">Provider's model name</th>
-                  <th className="p-3 text-right">Price per million tokens</th>
+                  <th className="p-3 text-right">Price per million tokens (a token is about three quarters of a word)</th>
                   <th className="p-3 text-right">Actions</th>
                 </tr>
               </thead>
