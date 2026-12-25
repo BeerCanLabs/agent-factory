@@ -251,7 +251,7 @@ describe('d2: a new agent asks for a budget', () => {
   const fill = async (name: string, budget: string) => {
     await act(async () => button('Add an agent')!.click());
     await waitFor(() => document.querySelector('#add-agent-budget') !== null, 'the budget field');
-    assert.equal(document.querySelector('label[for="add-agent-budget"]')?.textContent, 'Budget (USD, optional)');
+    assert.equal(document.querySelector('label[for="add-agent-budget"]')?.textContent, 'Budget (USD), needed to work');
     assert.equal(document.querySelector('label[for="add-agent-budget-period"]')?.textContent, 'Period');
     await act(async () => {
       type(document.querySelector('#add-agent-name') as HTMLInputElement, name);

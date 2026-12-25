@@ -43,6 +43,7 @@ import { agentGroup, agentTabsFor, cannotReason, holdsOn, mayOnAgent, ownerLabel
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { factoryApi } from '../api/client.js';
 import { PolicyEditor } from '../components/PolicyEditor.js';
+import { deployStillInProgress } from '../components/rules-model.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
 import { memorySizeLabel } from '../components/agent-facts.js';
 import { ModelsView } from '../components/ModelsView.js';
@@ -585,18 +586,52 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // TSK-522 (d6): lifecycle results show inline, never in a browser alert.
   const [lifecycleNotice, setLifecycleNotice] = useState<string | null>(null);
   const [lifecycleError, setLifecycleError] = useState<unknown>(null);
-  const lifecycleOk = (text: string) => {
+  // GAP-450 (d4): one message at a time. Each part of the page that acts (the budget, the Rules tab, the owners, the
+  // lifecycle buttons) says so here; the others' messages go, so an old message never sits beside a new one.
+  const [lastAction, setLastAction] = useState<{ by: string; n: number }>({ by: '', n: 0 });
+  const acted = (by: 'budget' | 'rules' | 'owners' | 'lifecycle') => {
+    if (by !== 'budget') setBudgetNotice(null);
+    if (by !== 'lifecycle') {
+      setLifecycleNotice(null);
+      setLifecycleProgress(false);
+    }
+    setLastAction((prev) => ({ by, n: prev.n + 1 }));
+  };
+  /** Whether the lifecycle message is a deploy's progress, which goes once the state moves on. */
+  const [lifecycleProgress, setLifecycleProgress] = useState(false);
+  const lifecycleOk = (text: string, progress = false) => {
+    acted('lifecycle');
     setLifecycleError(null);
     setLifecycleNotice(text);
+    setLifecycleProgress(progress);
   };
   const lifecycleFailed = (action: string, err: unknown) => {
+    acted('lifecycle');
     setLifecycleNotice(null);
+    setLifecycleProgress(false);
     setLifecycleError(failed(action, err));
   };
   useEffect(() => {
     setLifecycleNotice(null);
+    setLifecycleProgress(false);
     setLifecycleError(null);
+    setBudgetNotice(null);
   }, [agent.id]);
+  useEffect(() => {
+    if (lifecycleProgress && !deployStillInProgress(agent)) {
+      setLifecycleNotice(null);
+      setLifecycleProgress(false);
+    }
+  }, [agent.state, lifecycleProgress]);
+  // GAP-450 (d4): the owners just saved, so the badge reads them before the agent record is read again.
+  const [savedOwners, setSavedOwners] = useState<{ id: string; owners: string[] } | null>(null);
+  const ownersKey = JSON.stringify(agent.owners ?? null);
+  useEffect(() => setSavedOwners(null), [agent.id, ownersKey]);
+  const ownersSaved = (owners: string[]) => {
+    setSavedOwners({ id: agent.id, owners });
+    onRefresh();
+  };
+  const badgeAgent = savedOwners && savedOwners.id === agent.id ? { ...agent, owners: savedOwners.owners } : agent;
 
   const handleRetire = async () => {
     setConfirming(null);
@@ -628,7 +663,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         at: now,
         text: `[${now}] Deploy started.`,
       });
-      lifecycleOk(`Deployment initiated for ${agent.name}. It will transition to SLEEPING once compute registration finishes.`);
+      // GAP-450: a progress message in plain words; it goes once the state moves on.
+      lifecycleOk(`${agent.name} is being deployed. It is ready when its state shows ${agentState({ state: 'SLEEPING' })}.`, true);
       onRefresh();
     } catch (err: any) {
       lifecycleFailed(`deploy ${agent.name}`, err);
@@ -650,7 +686,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     <div className="space-y-6">
       <ErrorBanner error={lifecycleError} onDismiss={() => setLifecycleError(null)} />
       {lifecycleNotice && (
-        <div role="status" className="flex items-center justify-between rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+        <div role="status" data-lifecycle-notice className="flex items-center justify-between rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
           <span>{lifecycleNotice}</span>
           <button type="button" onClick={() => setLifecycleNotice(null)} aria-label="Dismiss" className="ml-3">✕</button>
         </div>
@@ -685,7 +721,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               </select>
               {(() => {
                 // GAP-445 (d5): "Your agent" only for its owner; anyone else reads who owns it ("Owned by Sam").
-                const owner = ownerLabel(whoami, agent);
+                const owner = ownerLabel(whoami, badgeAgent);
                 return (
                   <span
                     data-owner-label={agent.id}
@@ -824,6 +860,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           onClose={() => setEditingBudget(false)}
           onSaved={(message) => {
             setEditingBudget(false);
+            acted('budget');
             setBudgetNotice(message);
             onRefresh();
           }}
@@ -1076,13 +1113,29 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             onRefresh={onRefresh}
             onOpenModels={() => setActiveTab('models')}
             onSetBudget={canSetThisBudget ? () => setEditingBudget(true) : undefined}
+            lastAction={lastAction}
+            onAction={() => acted('rules')}
           />
-          <OwnersEditor agent={agent} canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)} />
+          <OwnersEditor
+            agent={agent}
+            canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)}
+            onSaved={ownersSaved}
+            lastAction={lastAction}
+            onAction={() => acted('owners')}
+          />
         </div>
       )}
 
       {/* Tab 6: Owners */}
-      {activeTab === 'owners' && <OwnersEditor agent={agent} canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)} />}
+      {activeTab === 'owners' && (
+        <OwnersEditor
+          agent={agent}
+          canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)}
+          onSaved={ownersSaved}
+          lastAction={lastAction}
+          onAction={() => acted('owners')}
+        />
+      )}
 
       {/* Retire (decision 5): worded by what happens. The factory deletes nothing on its own: a retired agent stays until someone deletes it. */}
       {activeTab === 'retire' && (
