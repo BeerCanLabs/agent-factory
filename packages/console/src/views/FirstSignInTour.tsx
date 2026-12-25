@@ -203,7 +203,8 @@ export const TourPanel: React.FC<{
           <div className="rounded-xl bg-emerald-50 dark:bg-slate-800 border border-emerald-200 dark:border-slate-700 p-3 space-y-1" data-testid="tour-bubble">
             {step && <p className="font-semibold">{step.title}</p>}
             {done && <p className="font-semibold">All done</p>}
-            <p aria-hidden="true" data-testid="tour-speech-visible">{shown}</p>
+            {/* GAP-454 (#1413): the typed copy is drawn from data-typed (CSS), so the line is in the page once, in tour-speech. */}
+            <p aria-hidden="true" data-testid="tour-speech-visible" className="typed-line" data-typed={shown} />
             {firstRun && <p className="text-slate-500" data-testid="tour-where">Where: {firstRun.where}</p>}
             {answer?.kind === 'not-set-up' && (
               <button type="button" className="underline" data-testid="tour-ask-admit" onClick={() => onVisit?.('guide')}>Go to the step that turns me on</button>

@@ -7,7 +7,7 @@ import { agentDisplayName } from '../copy/plain-state.js';
 
 /** The page subtitle for an egress hold or a tool call. Kept identical to the pre-#520 copy. */
 export const EGRESS_PAGE_INTRO =
-  'Held by the factory: nothing here has been sent. Approving sends exactly what you see, once.';
+  'Waiting for your approval: nothing here has been sent. Approving sends exactly what you see, once.';
 
 /** The page subtitle while a decision hold is selected. The run is not paused, and approving sends nothing. */
 export const DECISION_PAGE_INTRO = 'A decision the agent asked for. The run is not paused, and approving sends nothing.';
@@ -40,7 +40,8 @@ export type DecisionResultTone = 'approved' | 'rejected' | 'sent';
 
 /**
  * GAP-446: the result of a decision, in words. `consumed` means the factory used the approval: a held request was sent,
- * a tool call was made, a change was applied. An approved held request not used yet reads "Approved, not sent yet".
+ * a tool call was made, a change was applied. An approved held request not used yet reads APPROVED_WAITING (GAP-455), and
+ * the Decided entry says when it goes and where to check (sendHint).
  */
 export function decisionResult(a: ApprovalItem): { label: string; tone: DecisionResultTone } {
   if (a.state === 'rejected') {
@@ -52,13 +53,25 @@ export function decisionResult(a: ApprovalItem): { label: string; tone: Decision
     if (a.kind === 'change') return { label: 'Applied', tone: 'sent' };
     return { label: 'Done', tone: 'sent' };
   }
-  if (a.kind === 'held') return { label: 'Approved, not sent yet', tone: 'approved' };
+  if (a.kind === 'held') return { label: APPROVED_WAITING, tone: 'approved' };
   const cap = a.kind === 'decision' && typeof a.capUsd === 'number' ? ` with a cap of ${formatUsd(a.capUsd)}` : '';
   return { label: `Approved${cap}`, tone: 'approved' };
 }
 
 /** GAP-451 (d6): how often the page reads the decided list again while an approved held request is not sent yet. */
 export const SEND_RECHECK_MS = 10_000;
+
+/** GAP-455: the Decided badge for an approved held request the factory has not sent yet. */
+export const APPROVED_WAITING = 'Approved, waiting to send';
+
+/**
+ * GAP-455: when an approved held request goes and where to check: the agent sends it the next time it runs (the factory
+ * starts it with the decision), and this page reads the list again every SEND_RECHECK_MS and shows Sent once it has gone.
+ */
+export function sendHint(who: string, recheckMs = SEND_RECHECK_MS): string {
+  const seconds = Math.max(1, Math.round(recheckMs / 1000));
+  return `${who} sends it the next time it runs. This page checks every ${seconds} seconds and shows Sent here once it has gone.`;
+}
 
 /** GAP-451 (d6): true while a decided held request is approved but the factory has not recorded its send. */
 export function awaitingSend(a: Pick<ApprovalItem, 'kind' | 'state'>): boolean {
@@ -67,7 +80,7 @@ export function awaitingSend(a: Pick<ApprovalItem, 'kind' | 'state'>): boolean {
 
 /**
  * GAP-451 (d6): the line shown after a decision. It never claims a send: an approved held request "will" be sent, and
- * the line names the same words as the Decided badge ("Approved, not sent yet", then "Sent" once the factory used it).
+ * the line says when it goes and where to check (sendHint), then "Sent" once the factory used it.
  */
 export function decisionNotice(opts: {
   decision: 'approve' | 'reject';
@@ -82,20 +95,20 @@ export function decisionNotice(opts: {
     ? delivered === 'mailbox'
       ? `${who} has the decision`
       : delivered === 'run'
-        ? `${who} was woken with the decision`
+        ? `${who} was started with the decision`
         : delivered === 'not_delivered'
           ? `${who} could not be told (see the ledger)`
           : undefined
     : delivered === 'mailbox'
       ? `${who} has it now`
       : delivered === 'run'
-        ? `${who} was woken with it`
+        ? `${who} was started to send it`
         : delivered === 'not_delivered'
           ? `${who} could not be told (see the ledger)`
           : undefined;
   if (decision === 'approve' && approval.kind === 'held' && !decisionHold) {
-    const result = decisionResult({ ...(approval as ApprovalItem), state: 'approved' }).label;
-    return `Approved. ${who} will send it${heard ? `; ${heard}` : ''}. Decided shows it as ${result} until it is sent.`;
+    const goes = delivered === 'run' ? 'as soon as it starts, and it is starting now' : 'the next time it runs';
+    return `Approved. ${who} will send it ${goes}. Until it has gone it shows as ${APPROVED_WAITING} on the Decided tab; this page checks every ${Math.round(SEND_RECHECK_MS / 1000)} seconds.${delivered === 'not_delivered' ? ` ${who} could not be told (see the ledger).` : ''}`;
   }
   const what =
     decision === 'approve'

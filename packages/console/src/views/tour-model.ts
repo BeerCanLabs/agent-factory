@@ -226,6 +226,36 @@ export function greetingWalkSteps(note?: StaffHealthNote | null, setupComplete =
   return [{ id: 'triage', title: 'Look at Triage first', text: `${note.text} ${then}, then come back to the rest of setup.`, screen: 'triage' }, ...GREETING_WALK_STEPS];
 }
 
+/**
+ * GAP-454 (#1413): "Not now" (or Close, or Done) on the greeting or the docked tour keeps the tour closed for this
+ * browser session, a reload included, until the person opens it again from Tour or Get started. Kept in
+ * `sessionStorage`; with no storage it is kept in the page only.
+ */
+export const TOUR_CLOSED_KEY = 'factory.tour.closed';
+type SessionStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+const sessionStore = (): SessionStore | undefined => {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage : undefined;
+  } catch {
+    return undefined;
+  }
+};
+export function tourClosedThisSession(store: SessionStore | undefined = sessionStore()): boolean {
+  try {
+    return store?.getItem(TOUR_CLOSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+export function rememberTourClosed(closed: boolean, store: SessionStore | undefined = sessionStore()): void {
+  try {
+    if (closed) store?.setItem(TOUR_CLOSED_KEY, '1');
+    else store?.removeItem(TOUR_CLOSED_KEY);
+  } catch {
+    // The tour stays closed in this page either way.
+  }
+}
+
 /** X1204: the admin's setup tour is due from persisted state (the manager exists and the flag is unseen), not from this session's admit. */
 export function setupTourDue(i: { managerAdmitted: boolean; admitDone: boolean; seen: boolean | null; reopened: boolean; closed: boolean }): boolean {
   if (i.closed) return false;

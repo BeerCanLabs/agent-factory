@@ -167,20 +167,20 @@ describe('GAP-445 d5: Your agents means yours', () => {
 describe('GAP-445 d6: no admin controls for a member', () => {
   it("the header's Activity log Check is for people who run the factory", () => {
     const header = (w: Whoami) => render(w, <Header onRefresh={noop} isRefreshing={false} agentNames={{ ada: 'Ada' }} heads={[]} environmentLabel={null} />);
-    assert.doesNotMatch(header(sam), /Activity log|data-activity-log-check|>Check</);
+    assert.doesNotMatch(header(sam), /Activity log|data-activity-log-check|>Check for changes</);
     assert.match(header(alex), /data-activity-log-check/);
-    assert.match(header(alex), /Activity log:/);
+    assert.match(header(alex), />Activity log</);
   });
 
   it('Agents shows Sam no System tab, test fixtures toggle, program or saved-login chips', () => {
     const html = agentsView(sam, 'ALL', { outstandingCredentials: { ada: 0, 'house-manager': 1 } });
     assert.doesNotMatch(html, /data-fleet-tab="BUILTIN"|>System</);
     assert.doesNotMatch(html, /Show test fixtures/);
-    assert.doesNotMatch(html, /made in the console|Logins ready|login missing/);
+    assert.doesNotMatch(html, /made in the console|All logins saved|login missing/);
     assert.doesNotMatch(html, /Echo Agent|Front door/, 'no fixture or built-in part is listed for him');
     assert.doesNotMatch(html, /Search fleet/);
     const admin = agentsView(alex, 'ALL', { outstandingCredentials: { ada: 0, 'house-manager': 1 } });
-    for (const shown of [/data-fleet-tab="BUILTIN"/, /Show test fixtures \(1\)/, /made in the console/, /Logins ready/, /1 login missing/]) assert.match(admin, shown);
+    for (const shown of [/data-fleet-tab="BUILTIN"/, /Show test fixtures \(1\)/, /made in the console/, /All logins saved/, /1 login missing/]) assert.match(admin, shown);
   });
 
   it("Ada's page shows her owner Chat, Status, Models and Owners, without Retire, Rules or Skills", () => {

@@ -99,12 +99,12 @@ export const ManagerGreeting: React.FC<{
           {phase === 'hello' ? (
             <>
               <p className="manager-greeting-hello" data-testid="greeting-hello">{GREETING_HELLO}</p>
-              <p className="manager-greeting-offer" data-testid="greeting-offer" aria-hidden="true">{shown}</p>
+              <p className="manager-greeting-offer typed-line" data-testid="greeting-offer" aria-hidden="true" data-typed={shown} />
             </>
           ) : (
             <>
               <p className="manager-greeting-hello" data-testid="greeting-step-title">{step?.title ?? 'Setup walkthrough'}</p>
-              <p className="manager-greeting-offer" data-testid="greeting-step-text" aria-hidden="true">{shown}</p>
+              <p className="manager-greeting-offer typed-line" data-testid="greeting-step-text" aria-hidden="true" data-typed={shown} />
               <ol className="manager-greeting-dots" data-testid="greeting-walk-progress" aria-label={`Step ${Math.min(walkIndex + 1, walkSteps.length)} of ${walkSteps.length}`}>
                 {walkSteps.map((s, i) => (
                   <li key={s.id} data-dot={i === walkIndex ? 'current' : i < walkIndex ? 'done' : 'todo'} />
@@ -112,7 +112,9 @@ export const ManagerGreeting: React.FC<{
               </ol>
             </>
           )}
-          <p className="sr-only" role="status" aria-live="polite">{phase === 'hello' ? `${GREETING_HELLO} ${offer}` : `${step?.title ?? ''}. ${spoken}`}</p>
+          {/* GAP-454 (#1413): the words are in the page once. The hello and the step title are shown as text above; the
+              typed copy is drawn from data-typed (CSS), so this live region is the one copy of the rest. */}
+          <p className="sr-only" role="status" aria-live="polite" data-testid="greeting-speech">{spoken}</p>
           <p className="manager-greeting-hint" data-testid="greeting-reopen-hint">{REOPEN_HINT}</p>
           <div className="manager-greeting-actions">
             {phase === 'hello' && (

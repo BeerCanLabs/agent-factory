@@ -10,14 +10,14 @@ import { ADMITTED_AGENT_ID } from '../api/client.js';
  */
 export const READY_IDLE = 'Ready, idle';
 
-export type PlainState = 'Working' | typeof READY_IDLE | 'Paused' | 'Out of budget' | 'No budget yet' | 'Needs attention' | 'Not deployed' | 'Setting up' | 'Retiring';
+export type PlainState = 'Working' | typeof READY_IDLE | 'Paused' | 'Out of budget' | 'No budget yet' | 'Needs attention' | 'Not deployed' | 'Being deployed' | 'Retiring';
 
 /** Every stored state, with its plain label. A Record, so a new state fails to compile until it has a label. */
 export const PLAIN_STATE_LABELS: Record<AgentState, PlainState> = {
   DRAFT: 'Not deployed',
-  PENDING_BUDGET: 'Setting up',
+  PENDING_BUDGET: 'Not deployed',
   PENDING_DEPLOY: 'Not deployed',
-  DEPLOYING: 'Setting up',
+  DEPLOYING: 'Being deployed',
   SLEEPING: READY_IDLE,
   RUNNING: 'Working',
   WORKING: 'Working',

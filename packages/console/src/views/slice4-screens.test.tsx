@@ -22,7 +22,7 @@ import { resolveScreen, SCREEN_ALIASES, searchFor } from '../copy/screen-routes.
 import { agentDisplayName } from '../copy/plain-state.js';
 import { AgentWorkbench, WORKBENCH_TABS, retireConsequence, statusRows } from './AgentWorkbench.js';
 import { GetStartedPanel } from './GetStartedView.js';
-import { ALL_SET, builtAgentExists, factoryChecks, getStartedProgress, getStartedRows, setupDone } from './get-started-model.js';
+import { ALL_SET, builtAgentExists, factoryChecks, failingCheckRows, getStartedProgress, getStartedRows, setupDone } from './get-started-model.js';
 import { doStep, rowsWorking } from './GetStartedView.js';
 import { GuideSteps } from './SetupGuide.js';
 import { guideSteps, modelStepState, requiredSetupComplete } from './setup-guide-model.js';
@@ -215,7 +215,8 @@ describe('decision 3 / d10: one Get started page', () => {
       for (const r of rows) assert.ok(r.action.label && r.action.target, r.id);
       const html = renderToStaticMarkup(<GetStartedPanel rows={rows} readiness={readiness} onAct={noop} />);
       const lis = [...html.matchAll(/<li[^>]*data-row="([^"]+)"[\s\S]*?<\/li>/g)];
-      assert.equal(lis.length, rows.length);
+      // GAP-454: a failing factory check is a row too, with its own button.
+      assert.equal(lis.length, rows.length + failingCheckRows(factoryChecks(readiness).checks).length);
       for (const li of lis) assert.match(li[0], /data-row-action=/, `${li[1]} has a button`);
     }
     const fresh = getStartedRows({});
@@ -241,7 +242,7 @@ describe('decision 3 / d10: one Get started page', () => {
     // GAP-444: titles are the readiness screen's plain words.
     assert.match(html, /Sign-in provider configured and tested/);
     assert.match(html, /data-check-action="sign_in_provider"/);
-    assert.match(html, /Backups: the factory does not check this yet\./);
+    assert.match(html, /Backups: not on this list of checks yet, so check it yourself\./);
     // Readiness rows that are already steps are not listed twice.
     assert.doesNotMatch(html, /Default model set/);
     assert.deepEqual(factoryChecks(readiness).checks.map((c) => c.id), ['sign_in_provider', 'ledger_store']);

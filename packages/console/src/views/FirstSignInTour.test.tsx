@@ -181,7 +181,7 @@ describe('TOUR-1 animated tutorial', () => {
     const h = html(1, true);
     assert.doesNotMatch(h, /tour-step/);
     assert.match(h, /data-mood="idle"/);
-    assert.match(/data-testid="tour-speech-visible">([^<]*)</.exec(h)![1], /See every agent|Your agents/);
+    assert.match(/data-testid="tour-speech-visible"[^>]*data-typed="([^"]*)"/.exec(h)![1], /See every agent|Your agents/);
     for (let i = 0; i < count; i++) assert.match(html(i, true), /data-testid="tour-primary"/);
   });
   it('AC4: controls are real buttons (keyboard reachable) and the speech is real text in a live region', () => {
@@ -426,7 +426,7 @@ describe('TOUR-2 tutorial steps react to real progress', () => {
     assert.deepEqual(calls, ['mgr:what next?']);
     const h = page(1, { ...firstRun([]), ask: async () => out, initialAnswer: out });
     assert.match(h, /data-testid="tour-ask"/);
-    assert.match(h, /data-testid="tour-speech-visible">Add a model first\./);
+    assert.match(h, /data-testid="tour-speech-visible"[^>]*data-typed="Add a model first\./);
   });
 
   it('polls fetch only replies newer than the newest one seen', async () => {

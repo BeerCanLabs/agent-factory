@@ -235,3 +235,7 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .tour-avatar, .tour-avatar-eyes, .tour-step, .manager-greeting-figure-in, .manager-greeting-bubble-in, .manager-greeting-figure .tour-avatar { animation: none !important; }
 }
+
+/* GAP-454 (#1413): a typed line is drawn from its data-typed attribute, so its words are in the page once (the live
+   region beside it holds them for screen readers and page text). */
+.typed-line::after { content: attr(data-typed); }

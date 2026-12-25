@@ -129,7 +129,7 @@ describe('console sign-in uses the factory role', () => {
     assert.equal(document.querySelector('header select'), null);
     assert.equal(buttonNamed('Send').disabled, false);
     assert.equal(buttonNamed('My conversations').disabled, false);
-    assert.equal(buttonNamed('Wake').disabled, false);
+    assert.equal(buttonNamed('Start now').disabled, false);
   });
 
   it('signs in as viewer and keeps Send disabled', async () => {
@@ -139,6 +139,6 @@ describe('console sign-in uses the factory role', () => {
 
     assert.match(document.body.textContent ?? '', /Can look at agents/);
     assert.equal(buttonNamed('Send').disabled, true);
-    assert.equal(buttonNamed('Wake').disabled, true);
+    assert.equal(buttonNamed('Start now').disabled, true);
   });
 });

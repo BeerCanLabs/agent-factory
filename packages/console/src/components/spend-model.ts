@@ -1,7 +1,7 @@
 /**
  * GAP-440 (TSK-535, d17 demo d9): one way to read and say an agent's spend and budget, so Costs and Agents agree to the
- * cent and every budget is compared with spend in its own window (the past 24 hours against a daily budget, this month
- * against a monthly one). Pure, so a test can pin it.
+ * cent and every budget is compared with spend in its own window (today, a UTC calendar day, against a daily budget, this
+ * month against a monthly one). Pure, so a test can pin it.
  */
 import type { AgentRecord } from '../api/types.js';
 
@@ -26,17 +26,17 @@ export function formatSpend(usd: number | null | undefined): string {
   return `${n < 0 ? '-' : ''}$${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${frac}`;
 }
 
-/** Spend since the start of this month. Never the past-24-hours figure in its place. */
+/** Spend since the start of this month. Never today's figure in its place. */
 export function monthSpend(a: SpendFields): number {
   return num(a.currentSpendMonthlyUsd ?? a.currentSpendUsd);
 }
 
-/** Spend in the past 24 hours. */
+/** Spend today: the factory counts a day by UTC calendar day (packages/budget/src/spend.ts), from midnight UTC. */
 export function daySpend(a: SpendFields): number {
   return num(a.currentSpendUsd);
 }
 
-/** What a set of agents spent, this month and in the past 24 hours. Costs and Agents both total with this. */
+/** What a set of agents spent, this month and today. Costs and Agents both total with this. */
 export function totalSpend(agents: ReadonlyArray<SpendFields>): { month: number; day: number } {
   return agents.reduce((t, a) => ({ month: t.month + monthSpend(a), day: t.day + daySpend(a) }), { month: 0, day: 0 });
 }
@@ -53,15 +53,22 @@ export interface BudgetLine {
   limitText: string;
   /** "$5.00 left today" or "$20.00 left this month". */
   leftText: string;
-  /** "spent today" (the past 24 hours) or "spent this month". */
+  /** "spent today" (since midnight UTC) or "spent this month". */
   spentWhen: string;
 }
 
 const WHEN: Record<BudgetWindow, { per: string; left: string; spent: string }> = {
-  // GAP-452: one period word for a daily budget, the same one Costs uses everywhere: the past 24 hours.
-  day: { per: 'day', left: 'in the past 24 hours', spent: 'spent in the past 24 hours' },
+  // GAP-455: the factory counts daily spend by UTC calendar day (packages/budget/src/spend.ts slices the ISO date), so a
+  // daily budget is "today", and the screen says when the day resets (DAY_RESETS). It is never "the past 24 hours".
+  day: { per: 'day', left: 'today', spent: 'spent today' },
   month: { per: 'month', left: 'this month', spent: 'spent this month' },
 };
+
+/** GAP-455: shown wherever a daily budget's spend or what is left is shown. */
+export const DAY_RESETS = 'The day resets at midnight UTC.';
+
+/** GAP-455: one plain sentence for what a token is, shown where a price per million tokens first appears. */
+export const TOKENS_EXPLAINED = 'A token is a small piece of text, about three quarters of a word.';
 
 function line(window: BudgetWindow, limitUsd: number, spentUsd: number): BudgetLine {
   const leftUsd = Math.max(0, limitUsd - spentUsd);

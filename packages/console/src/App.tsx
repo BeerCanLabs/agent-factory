@@ -17,7 +17,7 @@ import { SkillsView } from './views/SkillsView.js';
 import { SystemsView } from './views/SystemsView.js';
 import { SetupTour, useTourFlags, shouldShowTour } from './views/FirstSignInTour.js';
 import { ManagerGreeting } from './views/ManagerGreeting.js';
-import { noAccessMessage, screenForReopenedTour, setupTourDue, welcomeVisible } from './views/tour-model.js';
+import { noAccessMessage, screenForReopenedTour, rememberTourClosed, setupTourDue, tourClosedThisSession, welcomeVisible } from './views/tour-model.js';
 import { GetStartedView } from './views/GetStartedView.js';
 import { PeopleScreen } from './views/PeopleScreen.js';
 import { SecurityScreen } from './views/SecurityScreen.js';
@@ -133,12 +133,17 @@ const MainLayout: React.FC = () => {
   // GAP-445 (d6): the greeting opens by itself only for people who run the factory; a member opens it from Tour.
   const runsTheFactory = runsFactory(whoami) || hasRole('operator');
   const showWelcome = shouldShowTour(runsTheFactory && tourFlags ? tourFlags.welcome : null, tourReopened);
+  const [setupTourReopened, setSetupTourReopened] = useState(false);
+  // GAP-454 (#1413): once closed, the tour stays closed for the session until the person opens it.
+  const [setupTourClosed, setSetupTourClosed] = useState(() => tourClosedThisSession());
   const closeWelcome = () => {
     setTourReopened(false);
     void markTour({ welcome: true });
+    // GAP-454: Not now on the greeting also keeps the docked tour from opening by itself later in the session.
+    setSetupTourReopened(false);
+    setSetupTourClosed(true);
+    rememberTourClosed(true);
   };
-  const [setupTourReopened, setSetupTourReopened] = useState(false);
-  const [setupTourClosed, setSetupTourClosed] = useState(false);
   const [firstRunDone, setFirstRunDone] = useState<Record<string, boolean> | undefined>(undefined);
   const managerAdmitted = allAgents.some((a) => a.id === ADMITTED_AGENT_ID);
   // GAP-440: one done map for Get started, the pop-up and the docked tour, read from the factory and the fleet.
@@ -157,10 +162,12 @@ const MainLayout: React.FC = () => {
   const closeSetupTour = () => {
     setSetupTourReopened(false);
     setSetupTourClosed(true);
+    rememberTourClosed(true);
     void markTour({ setup: true });
   };
   const reopenSetupTour = () => {
     setSetupTourClosed(false);
+    rememberTourClosed(false);
     setSetupTourReopened(true);
   };
   const [isUpdateDrawerOpen, setIsUpdateDrawerOpen] = useState(false);

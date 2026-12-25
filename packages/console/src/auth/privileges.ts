@@ -206,7 +206,7 @@ const ACTION_PRIVILEGE: Record<AgentAction, string> = {
 };
 
 const ACTION_VERB: Record<AgentAction, string> = {
-  wake: 'wake',
+  wake: 'start',
   sleep: 'put to sleep',
   reset: 'reset',
   pause: 'pause',
@@ -245,11 +245,11 @@ function whoMay(action: AgentAction, agent: ReasonAgent): string {
   const houseStaff = Boolean(agent.isBuiltin || agent.category === 'builtin' || agent.houseStaff);
   switch (WHO[action]) {
     case 'operator-owner':
-      return houseStaff ? 'an admin or an operator' : `an admin, an operator or ${agent.name}'s owner`;
+      return houseStaff ? 'an admin or someone who runs every agent' : `an admin, someone who runs every agent, or ${agent.name}'s owner`;
     case 'operator-member':
-      return houseStaff ? 'an admin or an operator' : `an admin, an operator or someone given access to ${agent.name}`;
+      return houseStaff ? 'an admin or someone who runs every agent' : `an admin, someone who runs every agent, or someone given access to ${agent.name}`;
     case 'operator':
-      return 'an admin or an operator';
+      return 'an admin or someone who runs every agent';
     case 'admin-owner':
       return houseStaff ? 'an admin' : `an admin or ${agent.name}'s owner`;
     default:
@@ -264,12 +264,12 @@ export function mayOnAgent(w: Whoami | null | undefined, action: AgentAction, ag
 
 const orList = (xs: string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} or ${xs[xs.length - 1]}`);
 
-/** The one-line reason shown beside a button the person may not use, e.g. "Only an admin or an operator can wake Factory Manager." */
+/** The one-line reason shown beside a button the person may not use, e.g. "Only an admin or someone who runs every agent can start Factory Manager." */
 export function cannotReason(action: AgentAction, agent: ReasonAgent): string {
   return cannotReasons([action], agent);
 }
 
-/** One line for every action the person may not take on this agent, grouped by who may: "Only an admin or an operator can wake or reset Ada." */
+/** One line for every action the person may not take on this agent, grouped by who may: "Only an admin or someone who runs every agent can start or reset Ada." */
 export function cannotReasons(actions: ReadonlyArray<AgentAction>, agent: ReasonAgent): string {
   const groups = new Map<string, string[]>();
   for (const a of actions) {

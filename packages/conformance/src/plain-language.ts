@@ -67,9 +67,14 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   // ("POST /v1/messages"). On screen only: in source these are template strings and request data.
   ['technical text', / · [A-Za-z][\w ()'-]{0,40} API\b|\b(?:GET|POST|PUT|PATCH|DELETE) \/[\w./{}:-]/],
   // GAP-452: the words left after the d17 round 3 walkthrough (issue 1408) on Agents, the menu, Owners, the header, the
-  // chat header and Costs. Phrase forms, so the entry can also scan source. "Vendor" is "Provider" everywhere, and a daily
-  // budget's period is "the past 24 hours", never "today".
-  ['unclear words', /Complete unified view|\bsystem actors\b|\bstandard program\b|register from code|Recorded as a new configuration version|approve anything except a hold|signed in with an API key|no outside access|Edit Pricing|Factory Default Model|No monthly budget set|\b(?:spent|left) today\b|\bVendors?\b/],
+  // chat header and Costs. Phrase forms, so the entry can also scan source. "Vendor" is "Provider" everywhere. (GAP-452
+  // also banned "today" for a daily budget; GAP-455 reversed that, because the factory counts a day by UTC calendar day.)
+  ['unclear words', /Complete unified view|\bsystem actors\b|\bstandard program\b|register from code|Recorded as a new configuration version|approve anything except a hold|signed in with an API key|no outside access|Edit Pricing|Factory Default Model|No monthly budget set|\bVendors?\b/],
+  // GAP-455: the words left after the d17 round 4 walkthrough (issue 1414) on Agents, the header, Approvals, Costs and Get
+  // started. "woken" was the most confusing word; a daily budget is "today" with the day resetting at midnight UTC, because
+  // the factory counts spend by UTC calendar day, never "the past 24 hours"; the role sentence names what the person does,
+  // not "an operator". Phrase forms (and the capitalized button word "Wake"), so the entry can also scan source.
+  ['last words', /Logins ready|\bSetting up\b(?! the factory)|Activity log:|Not checked yet|\bwoken\b|Decided shows it as|not sent yet|\bWake\b|\bAwaken|\ban admin,? (?:or )?an operator\b|Held by the factory|past 24 hours|does not check this yet|\b[Aa]ctive [Mm]odel\b|ACTIVE MODEL/],
   // GAP-452: people read "Asleep" as switched off. A deployed agent that is ready and costs nothing reads "Ready, idle".
   ['old state word', /\b[Aa]sleep\b/],
   // GAP-452: a version number in the chat header ("v1.0.0") tells a person nothing. On screen only.
@@ -84,7 +89,7 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
  * False claims and jargon are here too, because a screen state a test does not render (a check that passed) still shows them.
  */
 export const BANNED_IN_SOURCE: readonly BannedTerm[] = BANNED_ON_SCREEN.filter(([what]) =>
-  ['false claim', 'jargon', 'unclear phrase', 'unclear words', 'old state word', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
+  ['false claim', 'jargon', 'unclear phrase', 'unclear words', 'last words', 'old state word', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
 );
 
 /** Raw error rendering (GAP-427): a browser alert, or a caught error's own text on a screen instead of friendlyError. */

@@ -35,6 +35,15 @@ export const ownerFromInput = (typed: string): string => {
   return canonicalPrincipal(t && !t.includes(':') && !t.includes('@') ? `user:${t}` : t);
 };
 
+/**
+ * GAP-454 (#1413): one plain sentence saying whether this agent has one owner or can have several, by its name. The
+ * factory keeps a personal agent to one owner (D11) and a team agent to at most MAX_OWNERS.
+ */
+export const ownersRule = (agent: Pick<AgentRecord, 'name' | 'kind'>): string =>
+  (agent.kind ?? 'personal') === 'personal'
+    ? `${agent.name} has one owner. To give ${agent.name} to someone else, remove its owner and add theirs.`
+    : `${agent.name} is a team agent: it can have several owners, up to ${MAX_OWNERS}.`;
+
 /** The owner rows. Every owner goes through displayPrincipal; nothing stored is rendered raw. */
 export const OwnersList: React.FC<{ owners: readonly string[]; canEdit: boolean; busy?: boolean; onRemove?: (o: string) => void }> = ({ owners, canEdit, busy, onRemove }) => (
   <>
@@ -154,7 +163,8 @@ export const OwnersEditor: React.FC<{
           its owner. Anyone else who talks to {agent.name} gets only what it offers everyone. With no owners, nobody gets owner
           access.
           {!canEdit && ' Only an admin can change owners.'}
-          {(agent.kind ?? 'personal') === 'personal' && ' A personal agent has one owner; to hand it to someone else, replace its owner.'}
+          {' '}
+          <span data-owners-rule>{ownersRule(agent)}</span>
         </p>
       </div>
 

@@ -31,6 +31,7 @@ import {
   revisionLines,
   sentNotice,
   SEND_RECHECK_MS,
+  sendHint,
   type RequestSummary,
   type DecisionCard,
   type StoryRow,
@@ -342,6 +343,7 @@ const DecidedEntry: React.FC<{ approval: ApprovalItem; nameOf: (agentId: string)
         </div>
         <span className={`shrink-0 text-[11px] font-semibold px-2 py-1 rounded-md border ${RESULT_TONE[result.tone]}`}>{result.label}</span>
       </div>
+      {awaitingSend(a) && <p className="text-[11px] text-slate-600 dark:text-slate-400" data-send-hint={a.approvalId}>{sendHint(nameOf(a.agentId))}</p>}
       {post ? (
         <LinkedInPostPreview approval={a} post={post} who={nameOf(a.agentId)} when={a.requestedAt ? new Date(a.requestedAt).toLocaleString() : undefined} status={result.label} />
       ) : card ? (

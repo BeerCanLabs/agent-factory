@@ -260,7 +260,7 @@ describe('d4: setup counts any agent, in plain words', () => {
     for (const line of [...page.unmet, ...page.notDelivered]) assert.ok([...checks.map((c) => c.title), ...notChecked].includes(line.label), line.label);
     const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} readiness={read} onAct={() => {}} />);
     assert.match(html, /The default model answers a test call/);
-    assert.match(html, /Allowed outside websites: the factory does not check this yet\./);
+    assert.match(html, /Allowed outside websites: not on this list of checks yet, so check it yourself\./);
     assert.doesNotMatch(html, /Model route healthy|Egress hosts|Front-door certificate|source ranges/);
   });
 

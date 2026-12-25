@@ -143,8 +143,8 @@ describe('d1: Alex adds Ada from a form on the Agents page', () => {
       type(document.querySelector('#add-agent-purpose') as HTMLTextAreaElement, 'A friendly helper for the team');
     });
     await act(async () => (document.querySelector('[data-add-agent-submit]') as HTMLButtonElement).click());
-    await waitFor(() => /Ada added/.test(document.body.textContent ?? ''), 'the added message');
-    assert.match(document.body.textContent ?? '', /Ada added \(Setting up\)/, 'the state is agentState\'s label');
+    await waitFor(() => /Ada is added/.test(document.body.textContent ?? ''), 'the added message');
+    assert.match(document.body.textContent ?? '', /Ada is added\. No budget yet/, 'a plain sentence, no state in brackets');
 
     const created = calls.find((c) => c.method === 'POST' && c.url.endsWith('/api/v1/agents'));
     assert.ok(created, 'POST /api/v1/agents was called');
@@ -255,14 +255,16 @@ describe('d2: Alex allows a connection on Ada\'s Rules tab and deploys her', () 
     assert.match(document.body.textContent ?? '', /Open its Rules tab/);
   });
 
-  it('the Rules tab also sets the owner, so budget and owner are set in one place', () => {
-    const html = renderToStaticMarkup(
-      <AuthContext.Provider value={auth(adminWho)}>
-        <AgentWorkbench agent={ada} agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="policy" unreadCount={0} />
-      </AuthContext.Provider>,
-    );
-    assert.match(html, /Loading rules/);
-    assert.match(html, /Loading owners/);
+  it('the Rules tab sets the rules; owners are set on the Owners tab only (GAP-454, #1413)', () => {
+    const page = (tab: 'policy' | 'owners') =>
+      renderToStaticMarkup(
+        <AuthContext.Provider value={auth(adminWho)}>
+          <AgentWorkbench agent={ada} agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab={tab} unreadCount={0} />
+        </AuthContext.Provider>,
+      );
+    assert.match(page('policy'), /Loading rules/);
+    assert.doesNotMatch(page('policy'), /Loading owners/);
+    assert.match(page('owners'), /Loading owners/);
   });
 
   it('an agent with its own repository can be allowed only the connections it asks for', () => {
