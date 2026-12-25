@@ -253,9 +253,9 @@ describe('GAP-439 (d6, d7): one agent state, and a chat that replies or says why
     };
     mountAda(() => jsonResponse({ replies: [] }));
     const records: Array<[AgentRecord, string]> = [
-      [ada, 'Asleep'],
+      [ada, 'Ready, idle'],
       [{ ...ada, state: 'RUNNING' }, 'Working'],
-      [{ ...ada, state: 'SLEEPING' }, 'Asleep'],
+      [{ ...ada, state: 'SLEEPING' }, 'Ready, idle'],
       [{ ...ada, state: 'PENDING_DEPLOY' }, 'Not deployed'],
       [{ ...ada, state: 'PENDING_BUDGET', budget: { standing: 'exhausted', window: 'perDay', spentUsd: 5, limitUsd: 5 } }, 'Out of budget'],
       [{ ...ada, state: 'RUNNING', placement: { state: 'out_of_budget', building: 'b', presence: 'p' } }, 'Out of budget'],

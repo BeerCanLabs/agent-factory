@@ -35,8 +35,8 @@ import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm
 import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../components/models-model.js';
 import { BudgetEditor } from '../components/BudgetEditor.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
-import { budgetLine, formatSpend, hasBudget, noBudgetYetText, totalSpend } from '../components/spend-model.js';
+import { READY_IDLE, agentState, plainState, agentDisplayName } from '../copy/plain-state.js';
+import { budgetLine, factoryBudgetLines, formatSpend, hasBudget, noBudgetYetText, totalSpend } from '../components/spend-model.js';
 
 /** GAP-445: the Agents tabs. Each agent is in one of them (All is their sum). */
 export type FleetCategory = 'USER' | 'HELPERS' | 'OTHERS' | 'BUILTIN' | 'ALL';
@@ -197,7 +197,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
 
   const handleSleep = async (agent: AgentRecord) => {
     if (!agent.lastRunId) {
-      setActionMessage(`${agent.name} is already asleep; there is nothing to stop.`);
+      setActionMessage(`${agent.name} is already ${READY_IDLE.toLowerCase()}; there is nothing to stop.`);
       return;
     }
     try {
@@ -227,7 +227,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
     if (live && !window.confirm(`Reset ${agent.name}? This ends the task it is running now.`)) return;
     try {
       await factoryApi.resetAgent(agent.id);
-      setActionMessage(`Agent ${agent.name} reset. It is asleep and its budget and memory are unchanged.`);
+      setActionMessage(`Agent ${agent.name} reset. It is ${READY_IDLE.toLowerCase()} and its budget and memory are unchanged.`);
       onRefresh();
     } catch (err: any) {
       setActionError(failed(`reset ${agent.name}`, err));
@@ -317,8 +317,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
         );
       case 'SLEEPING':
         return (
-          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-slate-800 text-slate-300 border border-slate-700">
-            <span className="w-1.5 h-1.5 rounded-full bg-slate-400 mr-1.5" />
+          // GAP-452: ready and idle is a calm state, not an alarm and not "off": a soft sky pill.
+          <span data-state-tone="calm" className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-sky-50 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border border-sky-200 dark:border-sky-800">
+            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 mr-1.5" />
             {label} (costs nothing)
           </span>
         );
@@ -423,7 +424,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               ? 'The agents people in this factory added.'
               : filterCategory === 'BUILTIN'
               ? 'The factory\'s own services, and any built-in agents.'
-              : 'Complete unified view of all factory agents and system actors.'}
+              : 'Every agent in this factory: the ones people added and the built-in ones.'}
           </p>
         </div>
 
@@ -490,7 +491,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
           </div>
           <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{runningCount}</div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{sleepingCount} asleep (costs nothing)</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">{READY_IDLE}: {sleepingCount} (costs nothing)</div>
         </div>
 
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 shadow-sm transition-colors">
@@ -500,7 +501,13 @@ export const FleetView: React.FC<FleetViewProps> = ({
           </div>
           <div className="text-2xl font-bold text-slate-900 dark:text-white mt-1">{formatSpend(totalMonthlyCost)}</div>
           <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            {totalMonthlyBudget > 0 ? `of ${formatSpend(totalMonthlyBudget)} monthly budget` : 'No monthly budget set'}
+            {/* GAP-452: never "no monthly budget" while daily budgets exist; name the budgets there are. */}
+            {totalMonthlyBudget > 0
+              ? `of ${formatSpend(totalMonthlyBudget)} monthly budget`
+              : (() => {
+                  const daily = factoryBudgetLines(displayedAgents.filter((a) => !a.isBuiltin && a.category !== 'builtin' && !a.budgetExempt)).find((b) => b.window === 'day');
+                  return daily ? `Daily budgets: ${daily.limitText}` : 'No budget set';
+                })()}
           </div>
         </div>
 
@@ -543,7 +550,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800'
               }`}
             >
-              {st === 'ALL' ? 'All' : st === 'ISOLATED' ? 'Paused, no outside access' : plainState(st)}
+              {st === 'ALL' ? 'All' : st === 'ISOLATED' ? 'Paused for safety' : plainState(st)}
             </button>
           ))}
         </div>
@@ -572,7 +579,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
                 <th className="py-3 px-4">State</th>
                 <th className="py-3 px-4">Active Model</th>
                 <th className="py-3 px-4">Spend</th>
-                <th className="py-3 px-4 text-right">Quick Controls</th>
+                <th className="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
@@ -642,9 +649,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       {!internals ? null : isConfigurationHostedAgent(agent) ? (
                         <span
                           className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800"
-                          title="Runs the factory's standard agent program. A release in a code repository does not change it."
+                          title="Made from settings in this console. A release in a code repository does not change it."
                         >
-                          standard program
+                          made in the console
                         </span>
                       ) : (
                         <>
@@ -808,7 +815,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         <button
                           onClick={() => setPauseConfirm(agent)}
                           disabled={!may('pause', agent)}
-                          title="Pause agent"
+                          title={`Pause ${agent.name}`}
+                          aria-label={`Pause ${agent.name}`}
                           {...off('pause')}
                           className="p-1 text-slate-500 dark:text-slate-400 hover:text-amber-500 rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition disabled:opacity-40"
                         >
@@ -843,7 +851,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       <button
                         onClick={() => onSelectAgent(agent.id)}
                         className="p-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded hover:bg-slate-200 dark:hover:bg-slate-800 transition"
-                        title="Open Workbench"
+                        title={`Open ${agent.name}`}
+                        aria-label={`Open ${agent.name}`}
                       >
                         <Sliders className="w-3.5 h-3.5" />
                       </button>

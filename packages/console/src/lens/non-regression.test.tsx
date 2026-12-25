@@ -64,7 +64,7 @@ const consoleViews: Record<ScreenId, { component: string; marker: string; html: 
   finops: { component: 'FinOpsView', marker: 'Costs and budgets', html: renderToStaticMarkup(<FinOpsView agents={[agent]} onRefresh={noop} />) },
   ledger: { component: 'LedgerView', marker: 'Activity log', html: renderToStaticMarkup(<LedgerView />) },
   triage: { component: 'TriageView', marker: 'Problems', html: renderToStaticMarkup(<TriageView />) },
-  studio: { component: 'StudioView', marker: 'Advanced: register from code', html: renderToStaticMarkup(<StudioView onRefresh={noop} />) },
+  studio: { component: 'StudioView', marker: 'Agents from a code repository', html: renderToStaticMarkup(<StudioView onRefresh={noop} />) },
   people: { component: 'PeopleView', marker: 'People', html: renderToStaticMarkup(<PeopleView />) },
   profile: { component: 'ProfileView', marker: 'Linked channels', html: renderToStaticMarkup(<ProfileView />) },
   keys: { component: 'KeysView', marker: 'Your API keys', html: renderToStaticMarkup(<KeysView />) },

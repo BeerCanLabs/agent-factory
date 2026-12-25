@@ -70,7 +70,7 @@ function useConsoleConfig(): ConsoleConfig {
 /** "an API key", "Google": how the chip says the person signed in. */
 function plainProvider(label: string): string {
   const lower = label.toLowerCase();
-  if (lower === 'api key') return 'an API key';
+  if (lower === 'api key') return 'a sign-in key';
   if (lower === 'static token') return 'a factory token';
   if (lower === 'factory access token') return 'a factory access token';
   if (lower === 'oidc token') return 'a sign-in token';
@@ -231,6 +231,7 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={onOpenUpdates}
             className="relative p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 transition"
             title="Agent updates"
+            aria-label="Agent updates"
           >
             <Bell className="w-4 h-4" />
             {updateCount !== undefined && updateCount > 0 && (
@@ -246,7 +247,8 @@ export const Header: React.FC<HeaderProps> = ({
           onClick={onRefresh}
           disabled={isRefreshing}
           className="p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 transition"
-          title="Refresh All Fleet Data"
+          title="Refresh"
+          aria-label="Refresh"
         >
           <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-emerald-500' : ''}`} />
         </button>
@@ -255,7 +257,8 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           onClick={toggleTheme}
           className="p-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 transition flex items-center justify-center"
-          title={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} Mode`}
+          title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
         >
           {theme === 'dark' ? (
             <Sun className="w-4 h-4 text-amber-400 hover:text-amber-300" />

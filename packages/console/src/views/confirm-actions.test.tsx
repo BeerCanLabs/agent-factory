@@ -169,7 +169,7 @@ describe('GAP-425 d2: destructive actions ask first', () => {
   it('Pause asks first and says the agent will not wake or answer', async () => {
     const ada: AgentRecord = { id: 'ada', name: 'Ada', version: '1.0.0', state: 'SLEEPING', model: 'test-model' };
     await mount(<FleetView agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} />, {});
-    await confirmFlow(() => button((b) => b.title === 'Pause agent', 'Pause'), /will not wake or answer anyone/, 'Pause', 'POST /agents/ada/pause');
+    await confirmFlow(() => button((b) => b.title === 'Pause Ada', 'Pause'), /will not wake or answer anyone/, 'Pause', 'POST /agents/ada/pause');
   });
 
   it('Delete permanently is offered only after Retire, and only with the agent name typed', async () => {

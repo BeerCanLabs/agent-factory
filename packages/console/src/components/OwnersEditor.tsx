@@ -187,9 +187,9 @@ export const OwnersEditor: React.FC<{
 
       {error ? <ErrorBanner error={error} /> : null}
       {savedAt && !error && !dirty && (
-        <div className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
+        <div data-owners-saved className="flex items-center space-x-2 text-xs text-emerald-600 dark:text-emerald-400">
           <CheckCircle className="w-4 h-4" />
-          <span>Saved at {savedAt}. Recorded as a new configuration version.</span>
+          <span>Saved at {savedAt}.</span>
         </div>
       )}
       {canEdit && (

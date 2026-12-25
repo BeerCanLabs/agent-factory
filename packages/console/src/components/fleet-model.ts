@@ -1,6 +1,7 @@
 // Which agents the console lists. Pure so a test can pin it.
 import type { AgentRecord, PlacementState } from '../api/types.js';
 import { formatSpend, needsFirstBudget } from './spend-model.js';
+import { READY_IDLE } from '../copy/plain-state.js';
 
 /**
  * The factory's own services that used to be registered as agents (#GAP-114). They are not agents: there is no
@@ -23,7 +24,7 @@ export function visibleAgents(agents: AgentRecord[], showFixtures: boolean): Age
 
 /** Plain words for every Overworld placement state (a conformance test checks none is missing). */
 export const PLACEMENT_STATE_LABELS: Record<PlacementState, string> = {
-  sleeping: 'Asleep',
+  sleeping: READY_IDLE,
   idle: 'Awake and waiting for work',
   working: 'Working',
   hold: 'Waiting on a person',

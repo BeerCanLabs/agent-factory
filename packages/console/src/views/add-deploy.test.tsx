@@ -171,7 +171,8 @@ describe('d1: Alex adds Ada from a form on the Agents page', () => {
 
   it('the code screen is no longer offered as the way to add an agent', () => {
     assert.doesNotMatch(SCREEN_NAMES.studio.label, /Add an agent/);
-    assert.match(SCREEN_NAMES.studio.label, /^Advanced:/);
+    // GAP-452: a plain name, not "Advanced: register from code", that is not read as the way to add an agent.
+    assert.equal(SCREEN_NAMES.studio.label, 'Agents from a code repository');
   });
 });
 
@@ -242,7 +243,7 @@ describe('d2: Alex allows a connection on Ada\'s Rules tab and deploys her', () 
     assert.deepEqual(put.body.models, ['test-small'], 'the models stay as stored');
     const order = calls.map((c) => `${c.method} ${c.url}`);
     assert.ok(order.indexOf(`PUT ${put.url}`) < order.findIndex((c) => c.endsWith('/registry/agents/ada/deploy')), 'save, then deploy');
-    assert.match(document.querySelector('[data-deploy-started]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Asleep\./);
+    assert.match(document.querySelector('[data-deploy-started]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Ready, idle\./);
     assert.ok(refreshed >= 2, 'Ada\'s page reads the agent again after the save and the deploy');
   });
 

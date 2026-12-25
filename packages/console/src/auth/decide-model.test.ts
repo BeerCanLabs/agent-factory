@@ -42,7 +42,7 @@ describe('X1203 decide model', () => {
     assert.equal(canDecideApproval(admin, { kind: 'change', agentId: 'a' }), true);
   });
   it('the header line says in plain words what the person can run and approve (GAP-436)', () => {
-    assert.equal(decideSummary(admin), 'Admin: can change everything, and approve anything except a hold that names other people');
+    assert.equal(decideSummary(admin), 'Admin: can change everything, and decide any approval except one that names another person');
     assert.equal(decideSummary(operator), 'Operator: can run every agent and approve what a asks for');
     assert.doesNotMatch(decideSummary(admin) + decideSummary(operator), /grant|identity-provider|decision holds/);
   });

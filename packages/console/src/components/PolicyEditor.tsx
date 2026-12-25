@@ -320,7 +320,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
 
           {usesDefault ? (
             <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800 text-xs space-y-1">
-              <div className="font-semibold text-slate-800 dark:text-slate-200">Factory Default Model</div>
+              <div className="font-semibold text-slate-800 dark:text-slate-200">Factory default model</div>
               <p className="text-slate-500 dark:text-slate-400">
                 No models are chosen for {agent.name}, so it uses the factory's default model:{' '}
                 <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">

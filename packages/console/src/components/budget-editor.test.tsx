@@ -225,14 +225,14 @@ describe('d1: one budget editor, everywhere', () => {
 
   it('Agents, the agent page and Costs print the budget and the spend in the same words', () => {
     const daily: AgentRecord = { ...ada, budgetUsd: { perDay: 5 }, spendLimitUsd: 5, spendLimitMonthlyUsd: 0, currentSpendUsd: 0.004, currentSpendMonthlyUsd: 0.004 };
-    assert.deepEqual(budgetLine(daily), { budget: 'Budget $5.00 a day', spent: 'under $0.01 spent today' });
+    assert.deepEqual(budgetLine(daily), { budget: 'Budget $5.00 a day', spent: 'under $0.01 spent in the past 24 hours' });
     const fleet = renderToStaticMarkup(asAdmin(<FleetView agents={[daily]} onSelectAgent={() => {}} onRefresh={() => {}} />));
     const page = renderToStaticMarkup(asAdmin(<AgentWorkbench agent={daily} agents={[daily]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="status" unreadCount={0} />));
     const costs = renderToStaticMarkup(asAdmin(<FinOpsView agents={[daily]} onRefresh={() => {}} />));
     for (const html of [fleet, page, costs]) assert.match(html, /Budget \$5\.00 a day/);
-    for (const html of [fleet, page]) assert.match(html, /under \$0\.01 spent today/);
+    for (const html of [fleet, page]) assert.match(html, /under \$0\.01 spent in the past 24 hours/);
     assert.match(costs, /under \$0\.01/);
-    for (const html of [fleet, page, costs]) assert.doesNotMatch(html, /\/mo\b|\/day|Limit \$|Spend Cap|\$0\.00 spent today/);
+    for (const html of [fleet, page, costs]) assert.doesNotMatch(html, /\/mo\b|\/day|Limit \$|Spend Cap|\$0\.00 spent in the past 24 hours|spent today|left today/);
   });
 });
 

@@ -4,7 +4,13 @@ import type { AgentRecord, AgentState, PlacementState } from '../api/types.js';
 import { needsFirstBudget } from '../components/spend-model.js';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
 
-export type PlainState = 'Working' | 'Asleep' | 'Paused' | 'Out of budget' | 'No budget yet' | 'Needs attention' | 'Not deployed' | 'Setting up' | 'Retiring';
+/**
+ * GAP-452: the one name for a deployed agent that is ready and costs nothing until someone talks to it (the factory's
+ * SLEEPING). People read the old word as "switched off". Every screen, pill and message says this.
+ */
+export const READY_IDLE = 'Ready, idle';
+
+export type PlainState = 'Working' | typeof READY_IDLE | 'Paused' | 'Out of budget' | 'No budget yet' | 'Needs attention' | 'Not deployed' | 'Setting up' | 'Retiring';
 
 /** Every stored state, with its plain label. A Record, so a new state fails to compile until it has a label. */
 export const PLAIN_STATE_LABELS: Record<AgentState, PlainState> = {
@@ -12,7 +18,7 @@ export const PLAIN_STATE_LABELS: Record<AgentState, PlainState> = {
   PENDING_BUDGET: 'Setting up',
   PENDING_DEPLOY: 'Not deployed',
   DEPLOYING: 'Setting up',
-  SLEEPING: 'Asleep',
+  SLEEPING: READY_IDLE,
   RUNNING: 'Working',
   WORKING: 'Working',
   IDLE: 'Working',

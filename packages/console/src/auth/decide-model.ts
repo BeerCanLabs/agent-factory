@@ -49,7 +49,7 @@ const agentsWith = (w: Whoami, privilege: string): string[] =>
 export function roleLine(w: Whoami | null | undefined, names: AgentNames = {}): RoleLine | null {
   if (!w) return null;
   const named = (ids: string[]) => list(ids.map((id) => names[id] || id));
-  if (isFleetAdmin(w)) return { title: 'Admin', detail: 'can change everything, and approve anything except a hold that names other people' };
+  if (isFleetAdmin(w)) return { title: 'Admin', detail: 'can change everything, and decide any approval except one that names another person' };
   const owned = decidableAgents(w);
   const approves = owned.length ? `approve what ${named(owned)} ${owned.length === 1 ? 'asks' : 'ask'} for` : 'approve holds that name you';
   if (w.roles?.includes('operator')) return { title: 'Operator', detail: `can run every agent and ${approves}` };

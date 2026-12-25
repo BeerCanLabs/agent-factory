@@ -76,7 +76,7 @@ describe('decision 1: the menu has 7 sections and 17 items', () => {
     assert.deepEqual(menuSections(html), [...SCREEN_SECTIONS]);
     assert.deepEqual(
       menuLabels(html),
-      ['Get started', 'Agents', 'Talk to an agent', 'Advanced: register from code', 'AI models', 'AI subscriptions', 'Connected services', 'Skills', 'Saved logins', 'Chat apps', 'People', 'Security', 'Your profile', 'Costs and budgets', 'Approvals', 'Problems', 'Activity log'],
+      ['Get started', 'Agents', 'Talk to an agent', 'Agents from a code repository', 'AI models', 'AI subscriptions', 'Connected services', 'Skills', 'Saved logins', 'Chat apps', 'People', 'Security', 'Your profile', 'Costs and budgets', 'Approvals', 'Problems', 'Activity log'],
     );
   });
 
@@ -88,7 +88,7 @@ describe('decision 1: the menu has 7 sections and 17 items', () => {
   it('a member sees Security and Your profile, but not Get started, Add an agent, Chat apps or People', () => {
     const labels = menuLabels(sidebar(operatorWhoami));
     for (const shown of ['Agents', 'Talk to an agent', 'Security', 'Your profile', 'Approvals']) assert.ok(labels.includes(shown), shown);
-    for (const hidden of ['Get started', 'Advanced: register from code', 'Chat apps', 'People']) assert.ok(!labels.includes(hidden), hidden);
+    for (const hidden of ['Get started', 'Agents from a code repository', 'Chat apps', 'People']) assert.ok(!labels.includes(hidden), hidden);
     // Your profile is its own item under People and access (decision 4).
     assert.equal(SCREEN_NAMES.profile.section, 'People and access');
   });
@@ -288,7 +288,7 @@ describe('decision 5 / d12: the agent page', () => {
     assert.deepEqual(statusRows(ada).map((r) => r.label), ['State', 'Model']);
     assert.ok(!statusRows(ada).some((r) => /Memory|Goes to sleep|Stopped by|Retired|Spent/.test(r.label)));
     assert.ok(statusRows({ ...ada, currentSpendUsd: 1.94 }).some((r) => r.label === 'Spent' && r.value === '$1.94 spent this month'));
-    assert.match(statusRows(ada)[0].value, /^Asleep since /);
+    assert.match(statusRows(ada)[0].value, /^Ready, idle since /);
     const full = statusRows({ ...ada, sqliteSizeKb: 2355, warmDownSeconds: 120, pausedBy: 'watchdog' });
     assert.ok(full.some((r) => r.label === 'Memory' && r.value === '2.3 MB saved'));
     assert.ok(full.some((r) => r.label === 'Goes to sleep'));
