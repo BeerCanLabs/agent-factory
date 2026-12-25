@@ -120,6 +120,15 @@ const REPLY_CAUSE_NOTICES: Record<ConsoleReplyCause, { sentence: (name: string, 
   },
 };
 
+/** GAP-453 (d1): how often the page reads the agent again while its state is about to change (Working, being deployed). */
+export const STATE_REREAD_MS = 3_000;
+/** GAP-453: after a send, a reply or a deploy, read that often for this long; after it, every fifth tick (15 s). */
+export const STATE_FOLLOW_MS = 120_000;
+/** GAP-453 (d2): the states a deploy ends in when it worked: the agent is deployed and can be talked to. */
+const DEPLOYED_STATES: readonly string[] = ['SLEEPING', 'IDLE', 'RUNNING', 'WORKING'];
+/** GAP-453 (d2): the one message a finished deploy leaves, in plain words. */
+export const deployedText = (name: string): string => `${name} is deployed and ready.`;
+
 interface AgentWorkbenchProps {
   agent: AgentRecord;
   agents: AgentRecord[];
@@ -237,6 +246,29 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
   const unreadCountRef = useRef(normalizedUnread);
+  // GAP-453 (d1, d2): while the agent is Working, a reply is awaited or a deploy is under way, read it again every few
+  // seconds, so the chat header, this page's state and Agents (one fleet read) move on together with no reload. Fast for
+  // a while after a send, a reply or a deploy, then slower; never while the browser tab is hidden.
+  const [followUntil, setFollowUntil] = useState(0);
+  const follow = () => setFollowUntil(Date.now() + STATE_FOLLOW_MS);
+  const followRef = useRef(follow);
+  followRef.current = follow;
+  const following = followUntil > Date.now();
+  const settling =
+    agentState(agent) === 'Working' ||
+    agent.state === 'DEPLOYING' ||
+    (following && (agent.state === 'PENDING_DEPLOY' || Boolean(awaitingByAgent[agent.id])));
+  useEffect(() => {
+    if (!settling) return;
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (Date.now() > followUntil && ticks % 5 !== 0) return;
+      onRefreshRef.current();
+    }, STATE_REREAD_MS);
+    return () => clearInterval(timer);
+  }, [settling, agent.id, followUntil]);
   onDmsReadRef.current = onDmsRead;
   unreadCountRef.current = normalizedUnread;
 
@@ -281,6 +313,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     const now = new Date().toISOString();
     const baselineSeq = latestSeqByAgent.current.get(agentId) ?? 0;
     setCause(agentId, undefined);
+    follow();
     // The bubble for exactly this send: its turn id is stamped onto this entry, whatever else is in flight.
     const operatorEntryId = appendLocalEntry(agentId, agent.name, agent.state, {
       kind: 'operator',
@@ -513,7 +546,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           }));
         }
         // The agent's state changed with its answer: read it again so Agents, this page and the chat header move together.
-        if (answered) onRefreshRef.current();
+        if (answered) {
+          onRefreshRef.current();
+          followRef.current();
+        }
         if (unreadCountRef.current > 0 || replies.some((r) => isDmReplyItem(r))) {
           onDmsReadRef.current?.();
         }
@@ -640,6 +676,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       setLifecycleProgress(false);
     }
     setLastAction((prev) => ({ by, n: prev.n + 1 }));
+    // GAP-453: the Rules tab's Deploy reads the agent again until the deploy is done.
+    if (by === 'rules') follow();
   };
   /** Whether the lifecycle message is a deploy's progress, which goes once the state moves on. */
   const [lifecycleProgress, setLifecycleProgress] = useState(false);
@@ -661,12 +699,21 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     setLifecycleError(null);
     setBudgetNotice(null);
   }, [agent.id]);
+  // GAP-453 (d2): a deploy that finished, from the header or the Rules tab, ends with one plain message in the page's
+  // one notice; it goes when dismissed or when the next action replaces it. A deploy that ended any other way drops
+  // its progress message: the state says what happened.
+  const seenState = useRef({ id: agent.id, state: agent.state });
   useEffect(() => {
-    if (lifecycleProgress && !deployStillInProgress(agent)) {
+    const before = seenState.current;
+    seenState.current = { id: agent.id, state: agent.state };
+    if (before.id !== agent.id || before.state === agent.state) return;
+    const wasDeploying = before.state === 'PENDING_DEPLOY' || before.state === 'DEPLOYING';
+    if (wasDeploying && DEPLOYED_STATES.includes(agent.state)) lifecycleOk(deployedText(agent.name));
+    else if (lifecycleProgress && !deployStillInProgress(agent)) {
       setLifecycleNotice(null);
       setLifecycleProgress(false);
     }
-  }, [agent.state, lifecycleProgress]);
+  }, [agent.id, agent.state, lifecycleProgress]);
   // GAP-450 (d4): the owners just saved, so the badge reads them before the agent record is read again.
   const [savedOwners, setSavedOwners] = useState<{ id: string; owners: string[] } | null>(null);
   const ownersKey = JSON.stringify(agent.owners ?? null);
@@ -674,8 +721,23 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const ownersSaved = (owners: string[]) => {
     setSavedOwners({ id: agent.id, owners });
     onRefresh();
+    // GAP-453 (d2): saving owners moves the owner grant, so the sign-in's grants are read again (Agents follows too).
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event('factory-grants-stale'));
   };
-  const badgeAgent = savedOwners && savedOwners.id === agent.id ? { ...agent, owners: savedOwners.owners } : agent;
+  const justSaved = savedOwners !== null && savedOwners.id === agent.id;
+  const badgeAgent = justSaved ? { ...agent, owners: savedOwners.owners, activeOwnerPrincipalId: null } : agent;
+  // GAP-453 (d2): until the sign-in is read again it still carries the owner grant the save just moved, so the badge
+  // decides from the saved owners alone, not from that grant (#1412: "Your agent" stayed after Sam became the owner).
+  const badgeWho =
+    justSaved && whoami
+      ? {
+          ...whoami,
+          grants: (Array.isArray(whoami.grants) ? whoami.grants : []).filter((g) => {
+            const scope = (g as { scope?: { kind?: string; id?: string } }).scope;
+            return !(scope?.kind === 'agent' && scope.id === agent.id);
+          }),
+        }
+      : whoami;
 
   const handleRetire = async () => {
     setConfirming(null);
@@ -709,6 +771,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       });
       // GAP-450: a progress message in plain words; it goes once the state moves on.
       lifecycleOk(`${agent.name} is being deployed. It is ready when its state shows ${agentState({ state: 'SLEEPING' })}.`, true);
+      follow();
       onRefresh();
     } catch (err: any) {
       lifecycleFailed(`deploy ${agent.name}`, err);
@@ -765,7 +828,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               </select>
               {(() => {
                 // GAP-445 (d5): "Your agent" only for its owner; anyone else reads who owns it ("Owned by Sam").
-                const owner = ownerLabel(whoami, badgeAgent);
+                const owner = ownerLabel(badgeWho, badgeAgent);
                 return (
                   <span
                     data-owner-label={agent.id}

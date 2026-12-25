@@ -233,14 +233,15 @@ describe('d4: the agent page shows what is true now', () => {
     assert.equal(q('[data-owners-saved]'), null, 'the owners message is gone');
   });
 
-  it('the header Deploy says so in plain words and the message goes once Ada is Asleep', async () => {
+  it('the header Deploy says so in plain words, and once Ada is Ready, idle the message says she is deployed (GAP-453)', async () => {
     await mount(page(ada, 'status'), factory({ routes: ['models'] }));
     await act(async () => button(/^Deploy$/)!.click());
     await waitFor(() => q('[data-lifecycle-notice]') !== null, 'the deploy message');
     assert.match(q('[data-lifecycle-notice]')!.textContent ?? '', /Ada is being deployed\. It is ready when its state shows Ready, idle\./);
     assert.doesNotMatch(text(), /SLEEPING|compute registration|Deployment initiated/);
     await rerender(page({ ...ada, state: 'SLEEPING' }, 'status'));
-    await waitFor(() => q('[data-lifecycle-notice]') === null, 'the message to go');
+    await waitFor(() => q('[data-lifecycle-notice]')?.textContent === 'Ada is deployed and ready.✕', 'the deployed message to replace it');
+    assert.doesNotMatch(text(), /being deployed/);
     assert.equal(deployStillInProgress({ state: 'DEPLOYING' }), true);
     assert.equal(deployStillInProgress({ state: 'ERROR' }), false);
   });
