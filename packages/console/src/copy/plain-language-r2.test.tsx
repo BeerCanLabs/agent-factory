@@ -207,7 +207,7 @@ describe('d8 (GAP-448): the round 2 screens in plain words, with real data', () 
 
     const confirm = [...document.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Approve and post').pop()!;
     await act(async () => confirm.click());
-    await waitFor(() => /Approved\. Ada sends it now/.test(words()), 'the approved notice');
+    await waitFor(() => /Approved\. Ada will send it|Sent\. Ada sent it/.test(words()), 'the approved notice');
     clean('Approvals (after approving)');
     assert.equal(words().includes(EGRESS_PAGE_INTRO), false, 'the heading no longer says nothing here has been sent');
     assert.match(words(), /Nothing waiting for you/);

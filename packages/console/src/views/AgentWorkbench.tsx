@@ -27,6 +27,8 @@ import type { AgentRecord, ConsoleHandoff, ConsoleReplyCause, ConsoleReplyItem, 
 import { ChatMarkdown } from '../components/ChatMarkdown.js';
 import {
   activeHandoff,
+  conversationsAnswerFrom,
+  conversationsLine,
   displayChatText,
   formatChatTimestamp,
   NO_REPLY_AFTER_MS,
@@ -37,6 +39,7 @@ import {
   speakerLabel,
   stampOperatorTurnId,
   visibleChatEntries,
+  type ConversationsAnswer,
 } from '../components/chat-model.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { agentGroup, agentTabsFor, cannotReason, holdsOn, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentGroup } from '../auth/privileges.js';
@@ -65,6 +68,7 @@ import {
   type LocalConversationEntry,
 } from '../components/unread-dm-model.js';
 import { agentDisplayName, agentState, houseStaffJob } from '../copy/plain-state.js';
+import { forgetOwnTurn, loadOwnTurns, rememberOwnTurn, withOwnTurns } from '../components/own-turns.js';
 
 /** Slice 4 (TSK-528, decision 5): Chat (id `terminal`, the default), Status, Models, Skills, Rules (id `policy`), Owners, Retire. */
 export type WorkbenchTab = 'terminal' | 'status' | 'models' | 'skills' | 'policy' | 'owners' | 'retire';
@@ -195,9 +199,15 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   const activeTab: WorkbenchTab = visibleTabs.includes(chosenTab) ? chosenTab : 'terminal';
   const [convoPrompt, setConvoPrompt] = useState('');
   const [isSendingConvo, setIsSendingConvo] = useState(false);
+  // GAP-451 (d5): the person's own sent messages come back from this tab's store, so leaving and returning keeps both sides.
+  const actor = whoami?.actor;
+  const startEntries = (agentId: string, agentName: string, agentState: string): ConversationEntry[] => [
+    initialInfoEntry(agentId, agentName, agentState),
+    ...loadOwnTurns(actor, agentId),
+  ];
   const [entriesByAgent, setEntriesByAgent] = useState<Record<string, ConversationEntry[]>>(() => ({
     [agent.id]: mergeConversationReplies(
-      [initialInfoEntry(agent.id, agent.name, agent.state)],
+      startEntries(agent.id, agent.name, agent.state),
       initialReplies,
       agent.name,
     ),
@@ -234,6 +244,17 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     if (openConversationSignal > 0) setActiveTab('terminal');
   }, [openConversationSignal]);
 
+  // GAP-451 (d5): another agent opened on this page, or the sign-in arrived after it opened: bring back its sent messages.
+  useEffect(() => {
+    const kept = loadOwnTurns(actor, agent.id);
+    setEntriesByAgent((prev) => {
+      const current = prev[agent.id];
+      if (!current) return { ...prev, [agent.id]: startEntries(agent.id, agent.name, agent.state) };
+      const next = withOwnTurns(current, kept);
+      return next.length === current.length ? prev : { ...prev, [agent.id]: next };
+    });
+  }, [agent.id, actor]);
+
   const appendLocalEntry = (
     agentId: string,
     agentName: string,
@@ -245,7 +266,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     const nextEntry: LocalConversationEntry = { ...entry, id, orderSeq };
     setEntriesByAgent((prev) => ({
       ...prev,
-      [agentId]: [...(prev[agentId] ?? [initialInfoEntry(agentId, agentName, agentState)]), nextEntry],
+      [agentId]: [...(prev[agentId] ?? startEntries(agentId, agentName, agentState)).filter((e) => e.id !== id), nextEntry],
     }));
     return id;
   };
@@ -267,8 +288,10 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       text,
       orderSeq: baselineSeq,
     });
+    rememberOwnTurn(actor, agentId, { id: operatorEntryId, text, at: now, orderSeq: baselineSeq });
     try {
       const out = await factoryApi.converse(agentId, text);
+      if (out.turnId) rememberOwnTurn(actor, agentId, { id: operatorEntryId, text, at: now, orderSeq: baselineSeq, turnId: out.turnId });
       if (out.woke) {
         const wakingId = appendLocalEntry(agentId, agent.name, agent.state, {
           kind: 'system',
@@ -292,6 +315,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       pollSoon.current();
     } catch (err: any) {
       if (err?.body?.cause) setCause(agentId, err.body.cause);
+      // Not delivered: it is not kept, so it never comes back without the error that explains it.
+      forgetOwnTurn(actor, agentId, operatorEntryId);
       setConvoPrompt((current) => (current === '' ? text : current));
       appendLocalEntry(agentId, agent.name, agent.state, {
         kind: 'error',
@@ -315,14 +340,24 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   // GAP-439: when the last replies poll started, shared by every run of the poll effect, so no re-render can poll faster.
   const lastPollAt = useRef(0);
   // AM5: the person's conversations with this agent, as the agent listed them.
-  const [conversations, setConversations] = useState<Array<{ id: string; name: string; is_active?: boolean; turn_count?: number }> | null>(null);
-  useEffect(() => setConversations(null), [agent.id]);
+  // GAP-451 (d5): the answer is kept with the agent it is for, and always reads as a list or a plain sentence.
+  const [conversationsAnswer, setConversationsAnswer] = useState<{ agentId: string; answer: ConversationsAnswer } | null>(null);
+  const conversationsFor = (agentId: string, answer: ConversationsAnswer) => setConversationsAnswer({ agentId, answer });
+  const shownConversations = conversationsAnswer?.agentId === agent.id ? conversationsAnswer.answer : null;
+  const conversations = shownConversations?.status === 'listed' ? shownConversations.items : null;
 
   const askConversations = async (body: { op: 'list' | 'turns'; conversation?: string; limit?: number }) => {
+    const agentId = agent.id;
+    if (body.op === 'list') conversationsFor(agentId, { status: 'asking' });
     try {
-      const out = await factoryApi.requestConversations(agent.id, body);
+      const out = await factoryApi.requestConversations(agentId, body);
       if (out.turnId) awaitReply(out.turnId, body.op);
+      else if (body.op === 'list') conversationsFor(agentId, { status: 'unanswered' });
     } catch (err: any) {
+      if (body.op === 'list') {
+        conversationsFor(agentId, { status: 'unanswered' });
+        return;
+      }
       appendLocalEntry(agent.id, agent.name, agent.state, {
         kind: 'error',
         at: new Date().toISOString(),
@@ -358,16 +393,20 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     try {
       answer = JSON.parse(r.content);
     } catch {
+      if (kind === 'list') {
+        conversationsFor(agentId, { status: 'unanswered' });
+        return;
+      }
       appendLocalEntry(agentId, name, agentState, {
         kind: 'error',
         at: r.at,
-        text: `[ERROR] ${name} answered the conversation request with something other than JSON.`,
+        text: `${name} sent back something this page cannot read as your conversation.`,
         orderSeq: r.seq,
       });
       return;
     }
     if (kind === 'list') {
-      setConversations(Array.isArray(answer.conversations) ? answer.conversations : []);
+      conversationsFor(agentId, conversationsAnswerFrom(answer));
       return;
     }
     const title = answer.conversation?.name ?? 'conversation';
@@ -379,7 +418,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     setEntriesByAgent((prev) => ({
       ...prev,
       [agentId]: [
-        ...(prev[agentId] ?? [initialInfoEntry(agentId, name, agentState)]),
+        ...(prev[agentId] ?? startEntries(agentId, name, agentState)),
         ...lines.map((text, idx) => ({
           id: `turns-${r.seq}-${idx}`,
           kind: 'system' as const,
@@ -406,6 +445,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     const giveUp = async (agentIdToCheck: string, turnId: string, t: Pending) => {
       pendingTurns.current.delete(turnId);
       clearWaking(agentIdToCheck);
+      // GAP-451 (d5): no list came within a minute: say so beside My conversations instead of showing nothing.
+      if (t.kind === 'list') conversationsFor(agentIdToCheck, { status: 'unanswered' });
       if (t.kind !== 'turn') return;
       let run: { state?: string; error?: string } | null = null;
       if (t.runId) {
@@ -465,7 +506,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           setEntriesByAgent((prev) => ({
             ...prev,
             [agentId]: mergeConversationReplies(
-              prev[agentId] ?? [initialInfoEntry(agentId, name, agentState)],
+              prev[agentId] ?? startEntries(agentId, name, agentState),
               transcriptItems,
               name,
             ),
@@ -481,6 +522,9 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           for (const [turnId, t] of waiting) if (t.kind === 'turn' && pendingTurns.current.has(turnId)) {
             pendingTurns.current.delete(turnId);
             clearWaking(agentId);
+          } else if (t.kind === 'list' && pendingTurns.current.has(turnId)) {
+            pendingTurns.current.delete(turnId);
+            conversationsFor(agentId, { status: 'unanswered' });
           }
         }
       } catch {
@@ -523,7 +567,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     };
   }, [agent.id, agent.name, agent.state, activeTab]);
 
-  const currentEntries = visibleChatEntries(entriesByAgent[agent.id] ?? [initialInfoEntry(agent.id, agent.name, agent.state)]);
+  const currentEntries = visibleChatEntries(entriesByAgent[agent.id] ?? startEntries(agent.id, agent.name, agent.state));
   const currentHandoff = activeHandoff(handoffByAgent[agent.id], agent.id);
   const holderName = currentHandoff ? resolveAgentName(currentHandoff.holder, agents, currentHandoff.holder) : '';
   // #1330 contract: the feed's `handoff.frontDoor` is the agent the conversation returns to, and
@@ -553,7 +597,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         setEntriesByAgent((prev) => ({
           ...prev,
           [agentId]: mergeConversationReplies(
-            prev[agentId] ?? [initialInfoEntry(agentId, agent.name, agent.state)],
+            prev[agentId] ?? startEntries(agentId, agent.name, agent.state),
             feed.replies,
             agent.name,
           ),
@@ -1034,7 +1078,11 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             >
               My conversations
             </button>
-            {conversations?.length === 0 && <span className="text-slate-400">No conversations with {agent.name} yet.</span>}
+            {shownConversations && conversationsLine(agent.name, shownConversations) && (
+              <span data-conversations-line={shownConversations.status} className="text-slate-500 dark:text-slate-400">
+                {conversationsLine(agent.name, shownConversations)}
+              </span>
+            )}
             {conversations?.map((c) => (
               <button
                 key={c.id}

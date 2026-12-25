@@ -372,7 +372,9 @@ it('d7: Sam approves Ada\'s post; the confirm names Ada, the heading says nothin
   assert.doesNotMatch(dialog.textContent ?? '', /\bada will send/);
   await click([...dialog.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Approve and post') as HTMLButtonElement);
   await settle();
-  assert.deepEqual(calls, ['POST /approvals/held-ada']);
+  // GAP-451 (d6): approving a held post reads the decided list at once, to say Sent only when the factory records it.
+  assert.deepEqual(calls, ['POST /approvals/held-ada', 'GET /approvals']);
+  assert.match(document.body.textContent ?? '', /Sent\. Ada sent it/, 'the factory already recorded the send');
 
   // The app reloads the waiting list; it is empty now.
   await render([]);
@@ -382,7 +384,7 @@ it('d7: Sam approves Ada\'s post; the confirm names Ada, the heading says nothin
 
   await click(buttonNamed('Decided'));
   await settle();
-  assert.equal(calls[1], 'GET /approvals', 'Decided reads the same list without the pending filter');
+  assert.equal(calls[2], 'GET /approvals', 'Decided reads the same list without the pending filter');
   const entries = [...document.querySelectorAll('[data-testid="decided-entry"]')];
   assert.equal(entries.length, 1, 'only decided approvals are listed');
   const entry = entries[0].textContent ?? '';

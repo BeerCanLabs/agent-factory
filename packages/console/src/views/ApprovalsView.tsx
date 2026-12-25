@@ -12,11 +12,13 @@ import {
   approvalLabel,
   approveBlocked,
   approveConfirm,
+  awaitingSend,
   changeSummary,
   connectionName,
   decidedApprovals,
   deciderName,
   decisionCard,
+  decisionNotice,
   decisionResult,
   decisionSubmit,
   defaultCapText,
@@ -27,6 +29,8 @@ import {
   rejectConfirm,
   requestSummary,
   revisionLines,
+  sentNotice,
+  SEND_RECHECK_MS,
   type RequestSummary,
   type DecisionCard,
   type StoryRow,
@@ -55,6 +59,8 @@ interface ApprovalsPanelProps extends ApprovalsViewProps {
   canDecideFor?: (a: ApprovalItem) => boolean;
   /** When set, the cap field starts as this text instead of the P90 default. */
   initialCap?: string;
+  /** GAP-451 (d6): how often to read the decided list again while a send is still to come (tests shorten it). */
+  recheckMs?: number;
 }
 
 /** LinkedIn's limit for a post's text. */
@@ -386,6 +392,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
   initialTab = 'waiting',
   decided: decidedGiven,
   loadAll = factoryApi.listAllApprovals,
+  recheckMs = SEND_RECHECK_MS,
 }) => {
   const nameOf = (agentId: string) => approvalAgentName(agentId, agents);
   // GAP-448: an item decided here leaves Waiting at once, so the heading never says "nothing here has been sent" over
@@ -404,6 +411,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [sendWatch, setSendWatch] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
   const selected = approvals.find((a) => a.approvalId === selectedId) ?? approvals[0] ?? null;
@@ -426,8 +434,19 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
   const post = selected?.request?.preview === 'linkedin-post' ? bodyJson(selected.request) : undefined;
 
   // GAP-446: the Decided tab reads the same list as the waiting one, without the pending filter, each time it opens or a decision is made.
+  // GAP-451 (d6): the held request just approved, as the factory now records it, and whether a send is still to come.
+  const watched = sendWatch ? (decided ?? []).find((a) => a.approvalId === sendWatch) : undefined;
+  const watchedSent = watched?.state === 'consumed';
+  const sendStillToCome = (sendWatch !== null && !watchedSent) || (tab === 'decided' && (decided ?? []).some(awaitingSend));
+  const shownNotice = watchedSent && watched ? sentNotice(nameOf(watched.agentId)) : notice;
   useEffect(() => {
-    if (tab !== 'decided' || decidedGiven) return;
+    if (decidedGiven || !sendStillToCome) return;
+    const timer = setTimeout(() => setDecidedVersion((v) => v + 1), recheckMs);
+    return () => clearTimeout(timer);
+  }, [decidedGiven, sendStillToCome, decidedVersion, recheckMs]);
+
+  useEffect(() => {
+    if ((tab !== 'decided' && sendWatch === null) || decidedGiven) return;
     let live = true;
     setDecidedError(null);
     loadAll()
@@ -440,7 +459,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
     return () => {
       live = false;
     };
-  }, [tab, decidedVersion]);
+  }, [tab, decidedVersion, sendWatch]);
 
   const submit = async () => {
     if (!pending) return;
@@ -450,34 +469,9 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
       const out = await factoryApi.decideApproval(pending.approval.approvalId, pending.decision, pending.notes || undefined, pending.capUsd);
       const who = nameOf(pending.approval.agentId);
       const decisionHold = isDecisionHold(pending.approval);
-      const heard = decisionHold
-        ? out.delivered === 'mailbox'
-          ? `${who} has the decision`
-          : out.delivered === 'run'
-            ? `${who} was woken with the decision`
-            : out.delivered === 'not_delivered'
-              ? `${who} could not be told (see the ledger)`
-              : undefined
-        : out.delivered === 'mailbox'
-          ? `${who} has it now`
-          : out.delivered === 'run'
-            ? `${who} was woken with it`
-            : out.delivered === 'not_delivered'
-              ? `${who} could not be told (see the ledger)`
-              : undefined;
-      const what =
-        pending.decision === 'approve'
-          ? pending.approval.kind === 'held'
-            ? `Approved. ${who} sends it now, exactly as shown`
-            : decisionHold
-              ? 'Approved. The run was not paused, and nothing was sent'
-              : 'Approved'
-          : decisionHold
-            ? 'Rejected. Nothing was sent'
-            : pending.notes
-              ? `Sent back to ${who} with your notes`
-              : 'Rejected. Nothing was sent';
-      setNotice(heard ? `${what}; ${heard}.` : `${what}.`);
+      setNotice(decisionNotice({ decision: pending.decision, approval: pending.approval, decisionHold, who, notes: pending.notes, delivered: out.delivered }));
+      // GAP-451 (d6): watch an approved held request until the factory records its send, then say Sent.
+      setSendWatch(pending.decision === 'approve' && pending.approval.kind === 'held' && !decisionHold ? pending.approval.approvalId : null);
       setDoneIds((ids) => [...ids, pending.approval.approvalId]);
       setPending(null);
       setNotes('');
@@ -523,8 +517,8 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
         ))}
       </div>
 
-      {notice && (
-        <div className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg px-3 py-2">{notice}</div>
+      {shownNotice && (
+        <div data-decision-notice className="text-xs font-semibold text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg px-3 py-2">{shownNotice}</div>
       )}
 
       {tab === 'decided' ? (
