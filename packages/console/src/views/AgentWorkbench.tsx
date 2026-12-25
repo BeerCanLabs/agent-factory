@@ -1147,7 +1147,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
       {activeTab === 'skills' && <AgentSkillsTab key={agent.id} agent={agent} onRefresh={onRefresh} />}
 
       {/* Tab 5: Policy */}
-      {/* GAP-437 (d17 d2): connections, the budget (GAP-443: the one budget editor), owner and Deploy in one place. */}
+      {/* GAP-437 (d17 d2): connections, the budget (GAP-443: the one budget editor), and Deploy in one place; owners are on their own tab (GAP-454). */}
       {activeTab === 'policy' && (
         <div className="space-y-6">
           <PolicyEditor
@@ -1161,13 +1161,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             lastAction={lastAction}
             onAction={() => acted('rules')}
           />
-          <OwnersEditor
-            agent={agent}
-            canEdit={permissions.canSetOwners || holdsOn(whoami, 'agents.owners.set', agent.id)}
-            onSaved={ownersSaved}
-            lastAction={lastAction}
-            onAction={() => acted('owners')}
-          />
+          {/* GAP-454 (#1413): owners are set on the Owners tab only. */}
         </div>
       )}
 

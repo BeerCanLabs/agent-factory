@@ -213,10 +213,13 @@ describe('d4: the agent page shows what is true now', () => {
 
   it('saving owners replaces the rules message, and a budget replaces the owners message', async () => {
     await mount(page(ada), factory({ routes: ['models'] }));
-    await waitFor(() => button('Save rules') !== undefined && q('[aria-label="Owner\'s email or user name"]') !== null, 'the Rules tab and owners');
+    await waitFor(() => button('Save rules') !== undefined, 'the Rules tab');
     await act(async () => button('Save rules')!.click());
     await waitFor(() => q('[data-rules-saved]') !== null, 'the rules saved message');
 
+    // GAP-454 (#1413): owners are on the Owners tab only.
+    await act(async () => (q('[role="tab"][data-tab="owners"]') as HTMLElement).click());
+    await waitFor(() => q('[aria-label="Owner\'s email or user name"]') !== null, 'the Owners tab');
     await act(async () => type(q('[aria-label="Owner\'s email or user name"]') as HTMLInputElement, 'sam@example.com'));
     await act(async () => button(/^Add$/)!.click());
     await act(async () => button('Save owners')!.click());

@@ -255,14 +255,16 @@ describe('d2: Alex allows a connection on Ada\'s Rules tab and deploys her', () 
     assert.match(document.body.textContent ?? '', /Open its Rules tab/);
   });
 
-  it('the Rules tab also sets the owner, so budget and owner are set in one place', () => {
-    const html = renderToStaticMarkup(
-      <AuthContext.Provider value={auth(adminWho)}>
-        <AgentWorkbench agent={ada} agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab="policy" unreadCount={0} />
-      </AuthContext.Provider>,
-    );
-    assert.match(html, /Loading rules/);
-    assert.match(html, /Loading owners/);
+  it('the Rules tab sets the rules; owners are set on the Owners tab only (GAP-454, #1413)', () => {
+    const page = (tab: 'policy' | 'owners') =>
+      renderToStaticMarkup(
+        <AuthContext.Provider value={auth(adminWho)}>
+          <AgentWorkbench agent={ada} agents={[ada]} onSelectAgent={() => {}} onRefresh={() => {}} initialTab={tab} unreadCount={0} />
+        </AuthContext.Provider>,
+      );
+    assert.match(page('policy'), /Loading rules/);
+    assert.doesNotMatch(page('policy'), /Loading owners/);
+    assert.match(page('owners'), /Loading owners/);
   });
 
   it('an agent with its own repository can be allowed only the connections it asks for', () => {

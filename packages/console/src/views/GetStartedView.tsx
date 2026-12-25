@@ -4,7 +4,7 @@ import { factoryApi, type ReadinessRead } from '../api/client.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { SetupGuide, useSetupGuide, type AdmitView, type SetupGuideController } from './SetupGuide.js';
 import type { StaffPresence } from './setup-guide-model.js';
-import { defaultCandidate, factoryChecks, getStartedProgress, getStartedRows, modelChoices, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
+import { defaultCandidate, factoryChecks, failingCheckRows, getStartedProgress, getStartedRows, modelChoices, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
 
 const btn = 'px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800';
 const primary = 'px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold';
@@ -25,6 +25,8 @@ export const GetStartedPanel: React.FC<{
   // GAP-449: "All set" only with every required step done and no failing check.
   const progress = getStartedProgress(rows, checks);
   const failing = checks.filter((c) => !c.ok).length;
+  // GAP-454 (#1413): a failing check the progress line names is a row of the list, with its own button, at the top.
+  const listed = [...failingCheckRows(checks), ...rows];
   return (
     <div className="space-y-5 max-w-4xl" data-testid="get-started" data-all-set={progress.allSet ? 'true' : undefined}>
       <header className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
@@ -36,10 +38,11 @@ export const GetStartedPanel: React.FC<{
         {onReopenTour && <button type="button" className={btn} data-testid="get-started-tour" onClick={onReopenTour}>Show the tour again</button>}
       </header>
       <ol className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800" data-testid="get-started-rows">
-        {rows.map((r) => {
+        {listed.map((r) => {
           const busy = working[r.id];
+          const checkId = r.check ? r.id.replace(/^fix-/, '') : undefined;
           return (
-            <li key={r.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm" data-row={r.id} data-done={r.done ? 'true' : 'false'}>
+            <li key={r.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm" data-row={r.id} data-done={r.done ? 'true' : 'false'} {...(checkId ? { 'data-check': checkId, 'data-ok': 'false' } : {})}>
               <span className="flex items-center gap-2">
                 {r.done ? <CheckCircle size={16} className="text-emerald-600" aria-hidden="true" /> : <Circle size={16} className="text-slate-400" aria-hidden="true" />}
                 {r.lead && <span className="text-xs text-slate-500">{r.lead} ·</span>}
@@ -66,7 +69,7 @@ export const GetStartedPanel: React.FC<{
               <span className="flex items-center gap-2">
                 {r.done && r.doneLabel && <span className="text-xs font-semibold text-emerald-600" data-row-status={r.id}>{r.doneLabel}</span>}
                 {!r.done && <span className="sr-only">Not done</span>}
-                <button type="button" className={r.done ? btn : primary} data-row-action={r.id} disabled={Boolean(busy) || (!r.done && Boolean(r.waitFor))} onClick={() => onAct(r.action.target)}>
+                <button type="button" className={r.done ? btn : primary} data-row-action={r.id} {...(checkId ? { 'data-check-action': checkId } : {})} disabled={Boolean(busy) || (!r.done && Boolean(r.waitFor))} onClick={() => onAct(r.action.target)}>
                   {busy ?? r.action.label}
                 </button>
               </span>
@@ -75,10 +78,11 @@ export const GetStartedPanel: React.FC<{
         })}
       </ol>
       {children}
-      <details className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-xs" data-testid="factory-checks" open={failing > 0}>
-        <summary className="cursor-pointer font-semibold">Factory checks{failing ? ` (${failing} to fix)` : checks.length ? ' (all pass)' : ''}</summary>
+      <details className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 text-xs" data-testid="factory-checks">
+        <summary className="cursor-pointer font-semibold">Factory checks{failing ? ` (${failing} to fix, listed above)` : checks.length ? ' (all pass)' : ''}</summary>
         <ul className="mt-2 space-y-2">
-          {checks.map((c) => (
+          {/* GAP-454: the failing ones are rows of the list above, each with its button; here are the ones that pass. */}
+          {checks.filter((c) => c.ok).map((c) => (
             <li key={c.id} className="flex items-center justify-between gap-3" data-check={c.id} data-ok={c.ok ? 'true' : 'false'}>
               <span>
                 {c.ok ? '✓' : '✗'} {c.title}

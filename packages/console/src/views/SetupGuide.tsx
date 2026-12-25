@@ -656,6 +656,7 @@ const SetupGuideBody: React.FC<SetupGuideProps & { c: SetupGuideController }> = 
           openOnboard={c.onboardRequested}
           onOnboardOpened={c.onboardOpened}
           openWhenEmpty={false}
+          defaultModel={c.defaultModel}
           onCatalogChanged={() => {
             void c.reload();
             onModelsChanged?.();

@@ -69,8 +69,10 @@ export interface GetStartedRow {
   title: string;
   done: boolean;
   optional: boolean;
-  /** Shown before the title: "Optional" or "Last". */
-  lead?: 'Optional' | 'Last';
+  /** Shown before the title: "Optional", "Last", or "To fix" for a failing factory check (GAP-454). */
+  lead?: 'Optional' | 'Last' | 'To fix';
+  /** GAP-454: a failing factory check shown in the list with its own button; not a step, so it is not counted in "N of 4". */
+  check?: true;
   /** GAP-440: the word a done row shows: "On" for staff turned on, "Done" for the rest. */
   doneLabel?: 'On' | 'Done';
   /** GAP-440: why the button cannot do its step yet (it is disabled). */
@@ -318,7 +320,7 @@ const listWords = (w: ReadonlyArray<string>): string => (w.length <= 1 ? w.join(
  * and no factory check is failing; otherwise the line names what is left, steps and checks.
  */
 export function getStartedProgress(rows: ReadonlyArray<GetStartedRow>, checks: ReadonlyArray<Pick<FactoryCheck, 'ok' | 'title'>> = []): { doneCount: number; total: number; allSet: boolean; text: string; left: string[] } {
-  const required = rows.filter((r) => !r.optional);
+  const required = rows.filter((r) => !r.optional && !r.check);
   const doneCount = required.filter((r) => r.done).length;
   const stepsLeft = required.filter((r) => !r.done).map((r) => r.title);
   const checksLeft = checks.filter((c) => !c.ok).map((c) => c.title);
@@ -377,4 +379,23 @@ export function factoryChecks(read: ReadinessRead | null | undefined): { checks:
       return { id: r.id, title, ok, ...(ok ? {} : { text: 'This check does not pass yet.', action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } } }) };
     });
   return { checks, notChecked: read.notDelivered.map((n) => plainCheckLabel(n.id, n.label)) };
+}
+
+/**
+ * GAP-454 (#1413): every failing check Get started names in its progress line is a row of the list, with its own button,
+ * so its fix is where it is named and not only under Factory checks further down. Passing checks are not rows.
+ */
+export function failingCheckRows(checks: ReadonlyArray<FactoryCheck>): GetStartedRow[] {
+  return checks
+    .filter((c) => !c.ok)
+    .map((c) => ({
+      id: `fix-${c.id}`,
+      title: c.title,
+      done: false,
+      optional: false,
+      check: true as const,
+      lead: 'To fix' as const,
+      ...(c.text ? { note: c.text } : {}),
+      action: c.action ?? { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } },
+    }));
 }
