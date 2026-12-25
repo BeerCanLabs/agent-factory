@@ -236,7 +236,9 @@ describe('d7 (GAP-452): the guard renders the round 3 screens', () => {
     clean('agent page (deploying)');
     noneGone('agent page (deploying)', words());
     await rerender(page(readyAda));
-    await waitFor(() => q('[data-lifecycle-notice]') === null, 'the message to go');
+    // GAP-453 (d2): the progress message is replaced by the one plain message that Ada is deployed.
+    await waitFor(() => (q('[data-lifecycle-notice]')?.textContent ?? '').startsWith('Ada is deployed and ready.'), 'the deployed message to replace it');
+    assert.doesNotMatch(words(), /being deployed/);
     assert.equal(q('[data-agent-state="ada"]')!.textContent, READY_IDLE);
     assert.equal(q('[data-agent-state="ada"]')!.getAttribute('data-state-tone'), 'calm');
     assert.doesNotMatch(q('[data-agent-state="ada"]')!.className, /emerald|red|amber/);
