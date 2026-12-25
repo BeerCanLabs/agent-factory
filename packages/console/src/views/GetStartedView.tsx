@@ -4,7 +4,7 @@ import { factoryApi, type ReadinessRead } from '../api/client.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { SetupGuide, useSetupGuide, type AdmitView, type SetupGuideController } from './SetupGuide.js';
 import type { StaffPresence } from './setup-guide-model.js';
-import { defaultCandidate, factoryChecks, getStartedProgress, getStartedRows, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
+import { defaultCandidate, factoryChecks, getStartedProgress, getStartedRows, modelChoices, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
 
 const btn = 'px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800';
 const primary = 'px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold';
@@ -17,10 +17,13 @@ export const GetStartedPanel: React.FC<{
   onReopenTour?: () => void;
   /** GAP-440: a step being done in place, by row id, with what the button says meanwhile ("Turning on..."). */
   working?: Partial<Record<string, string>>;
+  /** GAP-449: the person picked another model in the model step. */
+  onChoose?: (model: string) => void;
   children?: React.ReactNode;
-}> = ({ rows, readiness, onAct, onReopenTour, working = {}, children }) => {
-  const progress = getStartedProgress(rows);
+}> = ({ rows, readiness, onAct, onReopenTour, working = {}, onChoose, children }) => {
   const { checks, notChecked } = factoryChecks(readiness);
+  // GAP-449: "All set" only with every required step done and no failing check.
+  const progress = getStartedProgress(rows, checks);
   const failing = checks.filter((c) => !c.ok).length;
   return (
     <div className="space-y-5 max-w-4xl" data-testid="get-started" data-all-set={progress.allSet ? 'true' : undefined}>
@@ -45,6 +48,19 @@ export const GetStartedPanel: React.FC<{
                   {r.about && <span className="block text-xs text-slate-500" data-row-about={r.id}>{r.about}</span>}
                   {!r.done && r.waitFor && <span className="block text-xs text-slate-500" data-row-wait={r.id}>{r.waitFor}</span>}
                   {r.note && <span className="block text-xs text-slate-600 dark:text-slate-300" role="status" data-row-note={r.id}>{r.note}</span>}
+                  {r.choices && r.choices.length > 0 && (
+                    <fieldset className="mt-1 text-xs" data-row-choices={r.id}>
+                      <legend className="text-slate-500">{r.choices.length > 1 ? 'The cheapest is picked. You can choose another:' : 'The factory offers one model:'}</legend>
+                      {r.choices.map((m) => (
+                        <label key={m.name} className="flex items-center gap-1.5" data-choice={m.name}>
+                          <input type="radio" name={`${r.id}-choice`} value={m.name} checked={m.name === r.chosen} disabled={Boolean(busy)} onChange={() => onChoose?.(m.name)} />
+                          <span>
+                            {m.name}: {m.price}
+                          </span>
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
                 </span>
               </span>
               <span className="flex items-center gap-2">
@@ -85,23 +101,24 @@ export const GetStartedPanel: React.FC<{
 const working = (v: AdmitView, text: string): string | undefined => (v.phase === 'admitting' || v.phase === 'deploying' ? text : undefined);
 
 /** GAP-440: what each row's button says while its step runs here. */
-export function rowsWorking(c: Pick<SetupGuideController, 'busy' | 'admit' | 'builderAdmit' | 'finleyAdmit'>): Partial<Record<string, string>> {
+export function rowsWorking(c: Pick<SetupGuideController, 'busy' | 'admit' | 'builderAdmit' | 'skillAdmit' | 'finleyAdmit'>): Partial<Record<string, string>> {
   return {
     ...(c.busy ? { models: 'Testing...' } : {}),
     ...(working(c.admit, 'Turning on...') ? { 'manager-model': 'Turning on...' } : {}),
     ...(working(c.builderAdmit, 'Turning on...') ? { 'agent-builder': 'Turning on...' } : {}),
+    ...(working(c.skillAdmit, 'Turning on...') ? { 'skill-builder': 'Turning on...' } : {}),
     ...(working(c.finleyAdmit, 'Turning on...') ? { finley: 'Turning on...' } : {}),
   };
 }
 
 /** GAP-440: run a row's step in place. GAP-444: the add-a-model window opens only for `connect-model` (no model yet). */
-export function doStep(step: GetStartedDo, c: Pick<SetupGuideController, 'openOnboard' | 'setDefaultAndTest' | 'test' | 'runAdmit' | 'runAdmitBuilder' | 'runAdmitFinley'>): void {
+export function doStep(step: GetStartedDo, c: Pick<SetupGuideController, 'openOnboard' | 'setDefaultAndTest' | 'test' | 'runAdmit' | 'runAdmitBuilder' | 'runAdmitSkillBuilder' | 'runAdmitFinley'>, chosen?: string): void {
   switch (step) {
     case 'connect-model':
       c.openOnboard();
       return;
     case 'default-and-test':
-      void c.setDefaultAndTest();
+      void c.setDefaultAndTest(chosen);
       return;
     case 'test-model':
       void c.test();
@@ -111,6 +128,9 @@ export function doStep(step: GetStartedDo, c: Pick<SetupGuideController, 'openOn
       return;
     case 'admit-builder':
       void c.runAdmitBuilder();
+      return;
+    case 'admit-skill-builder':
+      void c.runAdmitSkillBuilder();
       return;
     case 'admit-finley':
       void c.runAdmitFinley();
@@ -137,13 +157,17 @@ export const GetStartedView: React.FC<{
   useEffect(() => {
     factoryApi.getReadiness().then(setReadiness, () => setReadiness(null));
   }, [stepsDone]);
+  // GAP-449: the model step picks the cheapest model unless the person chose another.
+  const [picked, setPicked] = useState<string | null>(null);
+  const choices = modelChoices(c.models);
+  const candidate = picked && choices.some((m) => m.name === picked) ? picked : defaultCandidate(c.models);
   const act = (t: GetStartedTarget) => {
     if (t.kind === 'screen') return onGo(t);
-    doStep(t.step, c);
+    doStep(t.step, c, candidate ?? undefined);
   };
-  const rows = getStartedRows(stepsDone, agents, modelKind(c.defaultModel, c.models), { candidate: defaultCandidate(c.models), state: c.modelState });
+  const rows = getStartedRows(stepsDone, agents, modelKind(c.defaultModel, c.models), { candidate, choices, state: c.modelState });
   return (
-    <GetStartedPanel rows={rows} readiness={readiness} onAct={act} onReopenTour={onReopenTour} working={rowsWorking(c)}>
+    <GetStartedPanel rows={rows} readiness={readiness} onAct={act} onReopenTour={onReopenTour} working={rowsWorking(c)} onChoose={setPicked}>
       <SetupGuide {...guide} embedded controller={c} />
     </GetStartedPanel>
   );

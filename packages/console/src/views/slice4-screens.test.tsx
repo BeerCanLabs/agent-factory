@@ -223,10 +223,12 @@ describe('decision 3 / d10: one Get started page', () => {
       'Connect an AI model',
       'Turn on the Factory Manager',
       'Turn on the Agent Builder',
+      'Turn on the Skill Builder',
       'Turn on Chuck Finley, Cloud FinOps',
       'Connect Slack, Discord or Buzz',
       "Link people's chat accounts",
       'Add your first agent',
+      'Deploy your first agent',
     ]);
     assert.deepEqual(fresh.find((r) => r.id === 'channels')!.action.target, { kind: 'screen', screen: 'channels' });
     assert.deepEqual(fresh.find((r) => r.id === 'link-ids')!.action.target, { kind: 'screen', screen: 'people', tab: 'chat-accounts' });
@@ -252,7 +254,7 @@ describe('decision 3 / d10: one Get started page', () => {
     const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows(all, ON)} onAct={noop} onReopenTour={noop} />);
     assert.match(html, /All set\. Your factory is ready\./);
     assert.match(html, /Show the tour again/);
-    assert.equal(getStartedProgress(getStartedRows({ models: true })).text, '1 of 4 required steps done');
+    assert.equal(getStartedProgress(getStartedRows({ models: true })).text, '1 of 5 required steps done. Left: Turn on the Factory Manager, Turn on the Agent Builder, Add your first agent and Deploy your first agent.');
   });
 
   it('is admin-only: not in a member menu, and App shows a member the No access panel', () => {
@@ -328,9 +330,9 @@ describe('d11: the greeting fits the person', () => {
   it('an admin on an unfinished factory gets the unfinished Get started rows', () => {
     const plan = greetingPlan({ whoami: adminWhoami, setupComplete: false, done: { models: true, 'manager-model': true }, staff: [ON[0]] });
     assert.equal(plan.kind, 'admin-setup');
-    assert.equal(plan.offer, '2 steps are left before your factory is ready: turn on the Agent Builder and add your first agent.');
+    assert.equal(plan.offer, '3 steps are left before your factory is ready: turn on the Agent Builder, add your first agent and deploy your first agent.');
     assert.equal(plan.primary, 'Finish setup');
-    assert.deepEqual(plan.walk.map((s) => s.id), ['agent-builder', 'finley', 'channels', 'link-ids', 'hand-off']);
+    assert.deepEqual(plan.walk.map((s) => s.id), ['agent-builder', 'skill-builder', 'finley', 'channels', 'link-ids', 'hand-off', 'deploy-agent']);
     assert.equal(plan.walk.find((s) => s.id === 'link-ids')!.screen, 'identities');
   });
 
@@ -424,13 +426,13 @@ describe('d8: Get started ticks only real progress', () => {
     assert.deepEqual(fresh.find((r) => r.id === 'finley')!.action.target, { kind: 'do', step: 'admit-finley' });
     // Each one calls the action, not a scroll.
     const calls: string[] = [];
-    const c = { openOnboard: () => calls.push('onboard'), setDefaultAndTest: async () => void calls.push('default-and-test'), test: async () => void calls.push('test'), runAdmit: async () => void calls.push('admit-manager'), runAdmitBuilder: async () => void calls.push('admit-builder'), runAdmitFinley: async () => void calls.push('admit-finley') };
-    for (const step of ['connect-model', 'default-and-test', 'test-model', 'admit-manager', 'admit-builder', 'admit-finley'] as const) doStep(step, c);
-    assert.deepEqual(calls, ['onboard', 'default-and-test', 'test', 'admit-manager', 'admit-builder', 'admit-finley']);
+    const c = { openOnboard: () => calls.push('onboard'), setDefaultAndTest: async () => void calls.push('default-and-test'), test: async () => void calls.push('test'), runAdmit: async () => void calls.push('admit-manager'), runAdmitBuilder: async () => void calls.push('admit-builder'), runAdmitSkillBuilder: async () => void calls.push('admit-skill-builder'), runAdmitFinley: async () => void calls.push('admit-finley') };
+    for (const step of ['connect-model', 'default-and-test', 'test-model', 'admit-manager', 'admit-builder', 'admit-skill-builder', 'admit-finley'] as const) doStep(step, c);
+    assert.deepEqual(calls, ['onboard', 'default-and-test', 'test', 'admit-manager', 'admit-builder', 'admit-skill-builder', 'admit-finley']);
     const view = readFileSync(join(SRC, 'views/GetStartedView.tsx'), 'utf8');
     assert.doesNotMatch(view, /scrollIntoView/);
     // While it runs the button says so; afterwards the row reads On.
-    const busy = rowsWorking({ busy: false, admit: { phase: 'deploying', elapsedMs: 0 }, builderAdmit: { phase: 'idle' }, finleyAdmit: { phase: 'idle' } });
+    const busy = rowsWorking({ busy: false, admit: { phase: 'deploying', elapsedMs: 0 }, builderAdmit: { phase: 'idle' }, skillAdmit: { phase: 'idle' }, finleyAdmit: { phase: 'idle' } });
     assert.equal(busy['manager-model'], 'Turning on...');
     const during = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({ models: true }, [])} onAct={noop} working={busy} />);
     assert.match(during.match(/data-row-action="manager-model"[^>]*>[^<]*/)?.[0] ?? '', /disabled="".*Turning on\.\.\./);
@@ -466,7 +468,7 @@ describe('d8: Get started ticks only real progress', () => {
     const open = renderToStaticMarkup(<SetupTour reducedMotion done={setupDone(passed, STAFF)} />);
     assert.doesNotMatch(open, /Your factory is set up/);
     assert.match(open, /Setup is not finished yet/);
-    assert.match(open, /Left: Hand off to the Agent Builder\./);
+    assert.match(open, /Left: Add your first agent, Deploy your first agent\./);
     const finished = renderToStaticMarkup(<SetupTour reducedMotion done={setupDone({ ...passed, 'hand-off': true }, [...STAFF, { id: 'ada', state: 'SLEEPING' }])} />);
     assert.match(finished, /Your factory is set up/);
   });

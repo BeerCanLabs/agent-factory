@@ -3,11 +3,10 @@
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, type Whoami } from '../auth/access-gate.js';
 import { decidableAgents, decideSummary, isFleetAdmin, roleSource, type AgentNames } from '../auth/decide-model.js';
 import { menuAllows } from '../auth/privileges.js';
-import { firstRunOptional, firstRunTitle, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import { STAFF_NOTE_LEAD, type StaffHealthNote } from './setup-guide-model.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { getStartedRows, type GetStartedTarget } from './get-started-model.js';
+import { getStartedRows, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
 import type { StaffPresence } from './setup-guide-model.js';
 
 export interface TourStop {
@@ -114,20 +113,15 @@ export const SETUP_TOUR: TourStop[] = [
   { screen: 'models', title: screenTitle('models'), text: 'Change the default model or add another.' },
 ];
 
-/** ORDER (#1256): the admin's next steps after setup, in the shared first-run order (titles from the one list). */
-const orderText = (id: FirstRunStepId) => firstRunTitle(id);
-export const SETUP_NEXT_STEPS: NextStep[] = [
-  { id: 'models', text: orderText('models'), screen: 'get-started' },
-  { id: 'manager-model', text: orderText('manager-model'), screen: 'get-started' },
-  { id: 'agent-builder', text: orderText('agent-builder'), screen: 'get-started' },
-  { id: 'channels', text: orderText('channels'), screen: 'channels', optional: true },
-  { id: 'link-ids', text: orderText('link-ids'), screen: 'profile', optional: true },
-  { id: 'hand-off', text: orderText('hand-off'), screen: 'workbench' },
-];
+/**
+ * ORDER (#1256): the admin's next steps after setup, in the shared first-run order. GAP-449: they are Get started's own
+ * rows, so the tour names the same steps the same way, with the same required set.
+ */
+export const SETUP_NEXT_STEPS: NextStep[] = getStartedRows(undefined).map((r) => ({ id: r.id, text: r.title, screen: 'get-started' as const, ...(r.optional ? { optional: true } : {}) }));
 
-/** ORDER: what is done and what is left across the required steps. Optional channel steps do not block finishing. An unknown map claims nothing done. */
+/** ORDER: what is done and what is left across the required steps. Optional steps do not block finishing. An unknown map claims nothing done. */
 export function tourProgress(steps: ReadonlyArray<NextStep>, done?: Readonly<Record<string, boolean>>, note?: StaffHealthNote | null): { doneCount: number; total: number; left: string[]; text: string } {
-  const required = steps.filter((s) => !s.optional && !firstRunOptional(s.id as FirstRunStepId));
+  const required = steps.filter((s) => !s.optional);
   const doneCount = required.filter((s) => done?.[s.id] === true).length;
   const left = required.filter((s) => done?.[s.id] !== true).map((s) => s.text);
   const progress = left.length ? `${doneCount} of ${required.length} required done. Left: ${left.join(', ')}.` : `All ${required.length} required steps are done.`;
@@ -188,16 +182,29 @@ export interface GreetingWalkStep {
   screen: ScreenId;
 }
 
-/** Remaining setup the Manager offers to walk through on first login. */
-export const GREETING_WALK_STEPS: GreetingWalkStep[] = [
-  { id: 'models', title: 'Add a model', text: 'Add a model for the factory, make it the default, and run a test call. This walkthrough itself does not need a model.', screen: 'get-started' },
-  { id: 'manager-model', title: 'Give me a model', text: 'Turn me on and connect that model, so I can answer later. I can walk you through setup before that.', screen: 'get-started' },
-  { id: 'house-staff', title: 'Turn on the other factory helpers', text: 'Add the Agent Builder, the Skill Builder, and Chuck Finley. With me, they are the factory helpers: I run the factory, the Agent Builder builds agents, the Skill Builder builds skills, and Chuck reads spend.', screen: 'get-started' },
-  { id: 'chuck-access', title: 'Give Chuck Finley the access he needs', text: 'Turn Chuck on as a factory helper. He can then read this factory\'s cloud bill, read each agent\'s spend and budget, and refresh model rates every week. After the factory helpers are set up, he takes over the guide for budgets, budget approvers, and roles. He does not change a budget or a bill on his own authority.', screen: 'get-started' },
-  { id: 'channels', title: 'Set up channels', text: 'Optional. People can chat in the console web interface. Set up a channel later if you want Slack, Discord or Buzz.', screen: 'channels' },
-  { id: 'link-ids', title: 'Link chat accounts', text: 'Optional. If you set up a chat channel such as Slack, link each person\'s chat account to their sign-in here.', screen: 'profile' },
-  { id: 'hand-off', title: 'Build the first agent', text: 'Last, hand off to the Agent Builder and build the first agent.', screen: 'get-started' },
-];
+/** "a, b and c". */
+const listWords = (w: string[]): string => (w.length <= 1 ? w.join('') : `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}`);
+
+/** The screen a Get started row opens, as a ScreenId (an old id carries the tab: identities opens People > Chat accounts). */
+function rowScreen(t: GetStartedTarget): ScreenId {
+  if (t.kind === 'do') return 'get-started';
+  if (t.screen === 'people' && t.tab === 'chat-accounts') return 'identities';
+  if (t.screen === 'security' && t.tab === 'sign-in') return 'sign-in';
+  return t.screen;
+}
+
+/** GAP-449: a Get started row as a stop of the greeting's walk: the same name, its why, and where its button is. */
+function walkStep(r: GetStartedRow): GreetingWalkStep {
+  return {
+    id: r.id,
+    title: r.title,
+    text: `${r.why ? `${r.why} ` : ''}${r.action.target.kind === 'do' ? `Get started has the button: ${r.action.label}.` : `${r.action.label} opens the screen that does it.`}`,
+    screen: rowScreen(r.action.target),
+  };
+}
+
+/** Remaining setup the Manager offers to walk through on first login. GAP-449: Get started's rows, with their names. */
+export const GREETING_WALK_STEPS: GreetingWalkStep[] = getStartedRows(undefined).map(walkStep);
 
 /** After required setup is done, the greeting walk is a short tour of the console. */
 export const GREETING_READY_WALK: GreetingWalkStep[] = [
@@ -335,17 +342,6 @@ export interface GreetingPlan {
   primary: string;
 }
 
-/** The screen a Get started row opens, as a ScreenId (an old id carries the tab: identities opens People > Chat accounts). */
-function rowScreen(t: GetStartedTarget): ScreenId {
-  if (t.kind === 'do') return 'get-started';
-  if (t.screen === 'people' && t.tab === 'chat-accounts') return 'identities';
-  if (t.screen === 'security' && t.tab === 'sign-in') return 'sign-in';
-  return t.screen;
-}
-
-/** "a, b and c". */
-const listWords = (w: string[]): string => (w.length <= 1 ? w.join('') : `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}`);
-
 /** "turn on the Agent Builder" from "Turn on the Agent Builder". */
 const lowerFirst = (s: string): string => s.charAt(0).toLowerCase() + s.slice(1);
 
@@ -379,11 +375,6 @@ export function greetingPlan(i: {
   const offer = count
     ? `${count === 1 ? 'One step is' : `${count} steps are`} left before your factory is ready: ${listWords(required.map((r) => lowerFirst(r.title)))}.`
     : 'Only optional steps are left. Get started lists them.';
-  const walk = left.map((r) => ({
-    id: r.id,
-    title: r.title,
-    text: `${r.why ? `${r.why} ` : ''}${r.action.target.kind === 'do' ? `Get started has the button: ${r.action.label}.` : `${r.action.label} opens the screen that does it.`}`,
-    screen: rowScreen(r.action.target),
-  }));
+  const walk = left.map(walkStep);
   return { kind: 'admin-setup', offer, walk: walk.length ? walk : [{ id: 'get-started', title: screenTitle('get-started'), text: 'Everything left to set up is on this page.', screen: 'get-started' }], primary: 'Finish setup' };
 }

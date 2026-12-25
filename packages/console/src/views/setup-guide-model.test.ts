@@ -235,7 +235,9 @@ describe('ORDER AC1: the guide shows what is done and what is left', () => {
     assert.equal(guideActiveStepId(some), 'agent-builder');
     const all = guideSteps(passed, { admitted: true, done: Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])) });
     assert.equal(guideSummary(all).text, '4 of 4 required steps complete.');
-    assert.equal(requiredSetupComplete(Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true]))), true);
+    // GAP-449: deploying the first agent is required too.
+    assert.equal(requiredSetupComplete(Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true]))), false);
+    assert.equal(requiredSetupComplete({ ...Object.fromEntries(FIRST_RUN_IDS.map((id) => [id, true])), 'deploy-agent': true }), true);
     assert.equal(requiredSetupComplete({ models: true, 'manager-model': true }), false);
   });
   it('GAP-408: opening setup finishes without the optional channel steps', () => {

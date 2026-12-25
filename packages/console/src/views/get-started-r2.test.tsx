@@ -135,14 +135,14 @@ describe('d3: the model step does what is missing', () => {
     assert.equal(defaultCandidate([{ name: 'mine', scope: 'personal' }, testSmall]), 'test-small', 'a person’s plan model is never offered as the factory default');
     const models = (kind: 'no_model' | 'no_default' | 'has_default') => getStartedRows({}, [], kind, { candidate: 'test-small' }).find((r) => r.id === 'models')!.action;
     assert.deepEqual(models('no_model'), { label: 'Connect a model', target: { kind: 'do', step: 'connect-model' } });
-    assert.deepEqual(models('no_default'), { label: 'Make test-small the default and test it', target: { kind: 'do', step: 'default-and-test' } });
+    assert.deepEqual(models('no_default'), { label: 'Use test-small and test it', target: { kind: 'do', step: 'default-and-test' } });
     assert.deepEqual(models('has_default'), { label: 'Run a test call', target: { kind: 'do', step: 'test-model' } });
   });
 
   it('with test-small listed and no default, the row makes it the default, runs the test call, and reads "Passed: test-small answered." with no pop-up', async () => {
     const f: Factory = { models: [testSmall], default: null, probe: null, steps: {} };
     const calls = await mountGetStarted(f);
-    await waitFor(() => (rowButton('models')?.textContent ?? '') === 'Make test-small the default and test it', 'the set-default offer');
+    await waitFor(() => (rowButton('models')?.textContent ?? '') === 'Use test-small and test it', 'the set-default offer');
     await act(async () => rowButton('models')!.click());
     await waitFor(() => document.querySelector('[data-row-note="models"]')?.textContent === 'Passed: test-small answered.', 'the test result in the row');
     const put = calls.findIndex((c) => c.method === 'PUT' && c.url.endsWith('/models/default'));
@@ -188,13 +188,11 @@ describe('d3: the model step does what is missing', () => {
     await act(async () => (document.querySelector('[title="Refresh models"]') as HTMLButtonElement).click());
     await waitFor(() => (rowButton('models')?.textContent ?? '') === 'Run a test call', 'the test offer');
     await act(async () => rowButton('models')!.click());
-    await waitFor(() => document.querySelector('[data-step="models"] [data-testid="step-details"]') !== null, 'the done model step with Details');
-    for (let i = 0; i < 2; i++) {
-      await act(async () => (document.querySelector('[data-step="models"] [data-testid="step-details"]') as HTMLButtonElement).click());
-      await settle();
-      assert.equal(modal(), null, 'Details (and Hide) never reopen the provider window');
-    }
-    assert.equal(document.querySelector('[data-row-note="models"]')?.textContent, 'Passed: test-small answered.');
+    await waitFor(() => document.querySelector('[data-row-note="models"]')?.textContent === 'Passed: test-small answered.', 'the passed model step');
+    // GAP-449: there is no second step list (and so no Details) to reopen the window from.
+    assert.equal(document.querySelector('[data-step]'), null);
+    await settle();
+    assert.equal(modal(), null, 'nothing reopens the provider window');
   });
 
   it('the models screen itself still opens the window for an empty factory', async () => {
@@ -211,12 +209,12 @@ describe('d4: setup counts any agent, in plain words', () => {
   const STAFF = [{ id: ADMITTED_AGENT_ID, state: 'SLEEPING' }];
   const passed = { models: true, 'manager-model': true };
 
-  it('Ada added by hand completes "Add your first agent", and the Agent Builder becomes optional: 4 of 4', () => {
+  it('Ada added by hand completes "Add your first agent"; GAP-449: the Agent Builder stays required', () => {
     const before = getStartedRows(passed, STAFF);
     assert.equal(before.find((r) => r.id === 'hand-off')!.title, 'Add your first agent');
     assert.equal(before.find((r) => r.id === 'hand-off')!.done, false);
     assert.equal(before.find((r) => r.id === 'agent-builder')!.optional, false);
-    assert.equal(getStartedProgress(before).text, '2 of 4 required steps done');
+    assert.equal(getStartedProgress(before).text, '2 of 5 required steps done. Left: Turn on the Agent Builder, Add your first agent and Deploy your first agent.');
     // Without the Agent Builder, the first agent is added on the Agents page; nothing has to be turned on first.
     assert.deepEqual(before.find((r) => r.id === 'hand-off')!.action, { label: 'Add an agent', target: { kind: 'screen', screen: 'fleet' } });
     assert.equal(before.find((r) => r.id === 'hand-off')!.waitFor, undefined);
@@ -228,12 +226,14 @@ describe('d4: setup counts any agent, in plain words', () => {
     assert.equal(handOff.doneLabel, 'Done');
     assert.deepEqual(handOff.action, { label: 'Open Agents', target: { kind: 'screen', screen: 'fleet' } }, 'not "Build another" with the Agent Builder');
     const builder = after.find((r) => r.id === 'agent-builder')!;
-    assert.equal(builder.optional, true);
-    assert.equal(builder.lead, 'Optional');
+    assert.equal(builder.optional, false, 'GAP-449: required steps do not change once setup starts');
+    assert.equal(builder.lead, undefined);
     const progress = getStartedProgress(after);
-    assert.equal(progress.allSet, true);
-    assert.equal(progress.text, ALL_SET);
-    assert.equal(after.filter((r) => !r.optional).length, 3, 'the Agent Builder no longer counts');
+    assert.equal(progress.allSet, false);
+    assert.equal(progress.text, '4 of 5 required steps done. Left: Turn on the Agent Builder.');
+    assert.equal(after.filter((r) => !r.optional).length, 5, 'the same five required steps');
+    assert.equal(after.find((r) => r.id === 'deploy-agent')!.done, true, 'Ada is deployed (ready)');
+    assert.equal(getStartedProgress(getStartedRows({ ...passed, 'agent-builder': true }, [...STAFF, { id: 'agent-builder', state: 'SLEEPING' }, { id: 'ada', state: 'SLEEPING' }])).text, ALL_SET);
     const html = renderToStaticMarkup(<GetStartedPanel rows={after} onAct={() => {}} />);
     assert.match(html, /Add your first agent/);
     assert.doesNotMatch(html, /with the Agent Builder|Build another/);

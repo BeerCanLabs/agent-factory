@@ -103,10 +103,13 @@ export function guideActiveStepId(steps: ReadonlyArray<Pick<GuideStep, 'id' | 'd
   return open?.id ?? null;
 }
 
-/** True when every required first-run step is reported done. Optional channel steps do not count. */
+/**
+ * True when every required first-run step is reported done. Optional channel steps do not count. GAP-449: deploying the
+ * first agent is required too (Get started's last step); `setupDone` in get-started-model sets it from the fleet.
+ */
 export function requiredSetupComplete(done?: Partial<Record<string, boolean>> | null): boolean {
   if (!done) return false;
-  return FIRST_RUN_ORDER.filter((s) => !firstRunOptional(s.id)).every((s) => done[s.id] === true);
+  return FIRST_RUN_ORDER.filter((s) => !firstRunOptional(s.id)).every((s) => done[s.id] === true) && done['deploy-agent'] === true;
 }
 
 // ---- House-staff health (#1332) ----
