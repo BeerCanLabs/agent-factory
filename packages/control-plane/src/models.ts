@@ -50,6 +50,8 @@ export interface StoredModel {
   connection?: string;
   /** M5(5): shipped subscription template id (`'xai-subscription'` | `'openai-subscription'`). */
   templateId?: string;
+  /** M6 (GAP-460): served only to agents a Factory Admin approved it for. */
+  restricted?: boolean;
   admittedAt: string;
   admittedBy?: string;
   updatedAt?: string;
@@ -226,6 +228,9 @@ export class ModelStore {
     }
     if (target.credentialMode === 'subscription' && target.scope === 'personal') {
       throw new ModelCatalogError(403, 'personal_model_cannot_be_default', `Personal subscription model '${name}' cannot be set as the factory default model`);
+    }
+    if (target.restricted) {
+      throw new ModelCatalogError(409, 'default_restricted', `'${name}' is only for approved agents, so it cannot be the default model`);
     }
     this.defaultModel = name;
     this.persist();
@@ -454,6 +459,22 @@ export class ModelStore {
     return model;
   }
 
+  /** M6: marks or unmarks an entry restricted. The default can never be restricted. Returns whether anything changed. */
+  setRestricted(name: string, restricted: boolean, actor?: string): boolean {
+    const model = this.models.get(name);
+    if (!model) throw new ModelCatalogError(404, 'model_not_found', `Model '${name}' is not in the catalog`);
+    if (restricted && this.defaultModel === name) {
+      throw new ModelCatalogError(409, 'default_restricted', `'${name}' is the default model; choose another default first`);
+    }
+    if (Boolean(model.restricted) === restricted) return false;
+    if (restricted) model.restricted = true;
+    else delete model.restricted;
+    model.updatedAt = new Date().toISOString();
+    model.updatedBy = actor ?? 'admin';
+    this.persist();
+    return true;
+  }
+
   retire(name: string): boolean {
     const deleted = this.models.delete(name);
     if (deleted) {
@@ -479,6 +500,7 @@ export class ModelStore {
         ...(m.region ? { region: m.region } : {}),
         ...(m.price ? { price: m.price } : {}),
         ...(m.serviceTier ? { serviceTier: m.serviceTier } : {}),
+        ...(m.restricted ? { restricted: true } : {}),
         ...(isSub
           ? {
               credentialMode: 'subscription',

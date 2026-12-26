@@ -159,7 +159,9 @@ export interface DecisionHold {
 export type ChangeRequestCopy =
   | { type: 'role-assignment'; provider: string; identity: string; roles: string[] }
   | { type: 'privacy-unprotect'; source: string }
-  | { type: 'privacy-share'; role: string; categories: string[] };
+  | { type: 'privacy-share'; role: string; categories: string[] }
+  /** M6: an owner asks an admin to let the agent use a model kept for approved agents. */
+  | { type: 'model-access'; model: string; useCase: string; requestedBy: string };
 
 export interface ApprovalItem {
   approvalId: string;
@@ -312,6 +314,38 @@ export interface OfferedModel {
   templateId?: string;
   dailyTokenCap?: number;
   displayLabel?: string;
+  /** M6: only for agents an admin approved. */
+  restricted?: boolean;
+}
+
+/** M6: one agent's approval to use a restricted model. */
+export interface ModelAccessGrant {
+  agentId: string;
+  model: string;
+  useCase: string;
+  requestedBy: string;
+  approvedBy: string;
+  approvedAt: string;
+  approvalId?: string;
+}
+
+/** M6: the warning an owner reads after the factory moved their agent off a model. */
+export interface ModelReplacedNotice {
+  agentId: string;
+  model: string;
+  replacedBy?: string;
+  reason: 'restricted' | 'access-revoked';
+  at: string;
+  by: string;
+}
+
+/** `GET /api/v1/agents/:id/model-access` (M6). */
+export interface AgentModelAccess {
+  agentId: string;
+  restrictedModels: string[];
+  access: ModelAccessGrant[];
+  pending: Array<{ approvalId: string; model: string; useCase: string; requestedAt: string; expiresAt?: string }>;
+  notices: ModelReplacedNotice[];
 }
 
 /** Effective and configured model selection state for an agent (M2). */
@@ -673,6 +707,8 @@ export interface StoredModel {
   templateId?: string;
   dailyTokenCap?: number;
   displayLabel?: string;
+  /** M6: only for agents an admin approved. */
+  restricted?: boolean;
   admittedAt: string;
   admittedBy?: string;
   updatedAt?: string;

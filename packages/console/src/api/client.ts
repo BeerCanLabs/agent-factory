@@ -31,6 +31,8 @@ import type {
   CloudScanResponse,
   AdmitModelRequest,
   AgentModelsState,
+  AgentModelAccess,
+  ModelAccessGrant,
   SetAgentModelsInput,
   DefaultSkillEntry,
   DefaultSkillsResponse,
@@ -520,6 +522,31 @@ export const factoryApi = {
       method: 'PUT',
       body: JSON.stringify({ model }),
     });
+  },
+
+  /** M6: keep a model for approved agents only, or open it to every agent again (admin). */
+  async setModelRestricted(model: string, restricted: boolean): Promise<{ model: string; restricted: boolean; movedAgents: string[]; replacedBy?: string | null }> {
+    return request(`/models/${encodeURIComponent(model)}/restricted`, { method: 'PUT', body: JSON.stringify({ restricted }) });
+  },
+
+  /** M6: every agent's approval to use a restricted model (admin). */
+  async listModelAccess(): Promise<{ access: ModelAccessGrant[] }> {
+    return request<{ access: ModelAccessGrant[] }>('/model-access');
+  },
+
+  /** M6: one agent's approvals, open requests and warnings. */
+  async getAgentModelAccess(id: string): Promise<AgentModelAccess> {
+    return request<AgentModelAccess>(`/agents/${encodeURIComponent(id)}/model-access`);
+  },
+
+  /** M6: ask an admin to let this agent use a restricted model, saying what for. */
+  async requestModelAccess(id: string, model: string, useCase: string): Promise<{ approvalId: string; state: string }> {
+    return request(`/agents/${encodeURIComponent(id)}/model-access`, { method: 'POST', body: JSON.stringify({ model, useCase }) });
+  },
+
+  /** M6: take an agent's approval away (admin). */
+  async revokeModelAccess(id: string, model: string): Promise<{ revoked: boolean; moved: boolean }> {
+    return request(`/agents/${encodeURIComponent(id)}/model-access/${encodeURIComponent(model)}`, { method: 'DELETE' });
   },
 
   /** Effective model configuration and slots for an agent (M2). */

@@ -43,6 +43,15 @@ export type ChangeRequest =
       /** Verified agent role permitted to view `categories` in complete rooms (#784/#787). */
       role: string;
       categories: PrivacyDataCategory[];
+    }
+  | {
+      /** M6 (GAP-460): an agent's owner asks a Factory Admin to let the agent use a restricted catalog model. */
+      type: 'model-access';
+      model: string;
+      /** What the owner said the agent will use the model for, shown to the admin and kept with the approval. */
+      useCase: string;
+      /** Who asked (the owner, or an admin acting for them). */
+      requestedBy: string;
     };
 
 /**

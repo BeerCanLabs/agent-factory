@@ -1258,6 +1258,15 @@ const ModelDefaultBodySchema: JsonSchemaObject = jsonSchema.object({
   name: jsonSchema.string({ description: 'Alias for model identifier (accepted if model omitted)' }),
 });
 
+const ModelRestrictedBodySchema: JsonSchemaObject = jsonSchema.object({
+  restricted: jsonSchema.boolean({ description: 'true: only agents an admin approved may use the model (M6); false: every agent may again' }),
+});
+
+const ModelAccessRequestBodySchema: JsonSchemaObject = jsonSchema.object({
+  model: jsonSchema.string({ description: 'The restricted catalog model the agent should use' }),
+  useCase: jsonSchema.string({ description: 'What the agent will use it for, shown to the admin who decides (M6)' }),
+});
+
 const ModelProbeBodySchema: JsonSchemaObject = jsonSchema.object({
   model: jsonSchema.string({ description: 'Admitted catalog model name to probe' }),
   kind: jsonSchema.string({ description: 'Probe kind: json (default) or long' }),
@@ -4558,6 +4567,58 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     requestBodySchema: ModelDefaultBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
+  },
+  {
+    operationId: "list_model_access",
+    method: "GET",
+    pattern: "/api/v1/model-access",
+    summary: "Every agent's approval to use a restricted model (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "models.manage",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "set_model_restricted",
+    method: "PUT",
+    pattern: "/api/v1/models/:model/restricted",
+    summary: "Keep a model for approved agents, or open it again (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "models.manage",
+    requestBodySchema: ModelRestrictedBodySchema,
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "get_agent_model_access",
+    method: "GET",
+    pattern: "/api/v1/agents/:id/model-access",
+    summary: "An agent's restricted-model approvals, requests and warnings (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.models.read",
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "request_agent_model_access",
+    method: "POST",
+    pattern: "/api/v1/agents/:id/model-access",
+    summary: "Ask an admin to let an agent use a restricted model (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "agents.models.set",
+    requestBodySchema: ModelAccessRequestBodySchema,
+    responseSchema: SuccessResponseSchema,
+  },
+  {
+    operationId: "revoke_agent_model_access",
+    method: "DELETE",
+    pattern: "/api/v1/agents/:id/model-access/:model",
+    summary: "Take an agent's restricted-model approval away (M6)",
+    staff: "executive",
+    mcpExposure: "console-or-cli-only",
+    privilege: "models.manage",
+    responseSchema: SuccessResponseSchema,
   },
   {
     operationId: "remove_catalog_model",

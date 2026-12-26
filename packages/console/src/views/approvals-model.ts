@@ -261,10 +261,20 @@ export function isChangeApproval(a: ApprovalItem | undefined | null): a is Appro
 export function changeSummary(a: ApprovalItem): { heading: string; detail: string; expiresAt?: string } | null {
   if (!isChangeApproval(a)) return null;
   const c = a.change;
+  if (!c && a.tool === 'change:model-access') {
+    return { heading: 'Use a model kept for approved agents', detail: 'Only an admin can see and decide this request.', expiresAt: a.expiresAt };
+  }
   if (!c) {
     return {
       heading: a.tool || 'Configuration change',
       detail: 'Only an owner of this agent or a fleet admin can view and decide this change.',
+      expiresAt: a.expiresAt,
+    };
+  }
+  if (c.type === 'model-access') {
+    return {
+      heading: `Use ${c.model}`,
+      detail: `Use: ${c.useCase}`,
       expiresAt: a.expiresAt,
     };
   }
@@ -323,6 +333,9 @@ export function revisionLines(budget: BudgetView): string[] {
 /** Confirm-dialog body. Decision holds never say the run is paused or that an egress request will be sent. */
 export function approveConfirm(a: ApprovalItem, opts: { capUsd?: number; linkedIn?: boolean; agentName?: string } = {}): string {
   const who = opts.agentName || a.agentId;
+  if (isChangeApproval(a) && a.change?.type === 'model-access') {
+    return `${who} may then use ${a.change.model}. Its owner still chooses when.`;
+  }
   if (isChangeApproval(a)) {
     return `This does not pause the run. Approving applies this change to ${who}.`;
   }
@@ -338,6 +351,9 @@ export function approveConfirm(a: ApprovalItem, opts: { capUsd?: number; linkedI
 
 export function rejectConfirm(a: ApprovalItem, notes: string, agentName?: string): string {
   const who = agentName || a.agentId;
+  if (isChangeApproval(a) && a.change?.type === 'model-access') {
+    return `${who} cannot use ${a.change.model}.${notes.trim() ? ' Your notes are saved with the decision.' : ''}`;
+  }
   if (isChangeApproval(a)) {
     return `Rejecting changes nothing on ${who}.${notes.trim() ? ' Your notes are saved with the decision.' : ''}`;
   }

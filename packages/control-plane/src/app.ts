@@ -91,6 +91,7 @@ import {
   type Privilege,
   type SpeakAsGrantStore,
 } from '@beercanlabs/factory-bouncer';
+import { ModelAccessStore, applyApprovedModelAccess, canManageModels, handleModelAccessRoutes, isModelAccessChange, isRestricted, ledgerModelAccessDenied, modelAccessOf, restrictedAccessFor, restrictedRefusal } from './model-access.js';
 import { validatePolicy, applyModelsRemoval, effectiveAgentModels, GLOBAL_POLICY_ID, type AgentPolicy, type PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { verifyRun } from '@beercanlabs/factory-gatekeeper/run-token';
 
@@ -248,6 +249,8 @@ export type FactoryState = {
   addonFetch?: typeof fetch;
   /** Dynamic model store (§6.9 M3, GAP-162). */
   modelStore?: ModelStore;
+  /** M6 (GAP-460): which agents may use which restricted models, and the owners' warnings. */
+  modelAccess?: ModelAccessStore;
   /** Models the factory offers (§6.9 M3, FACTORY_MODEL_CATALOG), by neutral name. */
   modelCatalog?: Record<string, CatalogEntry>;
   /** The model a policy that names none grants (M2): configuration seeded from FACTORY_DEFAULT_MODEL; no code default. */
@@ -367,6 +370,8 @@ export type FactoryState = {
   subscriptionDiscoveryIntervalMs?: number;
   /** Property-manager hook resolving the active canonical `user:<id>` owner of a `personal` agent (`undefined` for `team` or `pending-revoked`). */
   activePersonalOwnerOf?: (agentId: string) => string | undefined;
+  /** M6: whether an agent may use a restricted model (read by run creation). */
+  hasModelAccess?: (agentId: string, model: string) => boolean;
   /** The factory's public origin for browser flows (OAuth consent callbacks). From the landing zone; never hard-coded. */
   publicBaseUrl?: string;
   /** S12: origin for sign-in callbacks when people browse a different host than publicBaseUrl (the console). */
@@ -1064,6 +1069,7 @@ export function syncModelCatalogFromStore(state: FactoryState): void {
 
 export function wireSubscriptionRuntime(state: FactoryState): void {
   state.activePersonalOwnerOf ??= (id: string) => activePersonalOwnerOf(state, id);
+  state.hasModelAccess ??= (agentId: string, model: string) => modelAccessOf(state).has(agentId, model);
   bindModelStoreConnectionResolver(state);
 }
 
@@ -1128,6 +1134,7 @@ export function catalogEntryOf(state: FactoryState, modelName: string | undefine
       ...(enriched.connectionName ? { connectionName: enriched.connectionName } : {}),
       ...(enriched.templateId ? { templateId: enriched.templateId } : {}),
       ...(enriched.dailyTokenCap !== undefined ? { dailyTokenCap: enriched.dailyTokenCap } : {}),
+      ...(enriched.restricted ? { restricted: true } : {}),
     };
   }
   return state.modelCatalog?.[modelName];
@@ -1192,6 +1199,10 @@ export function checkPersonalByomModelsForAgent(
           message: `Personal BYOM model '${m}' may only be attached to a personal agent actively owned by ${entry.ownerPrincipalId ?? 'its owner'} (D15, M5(1))`,
         };
       }
+    }
+    // M6(2): a restricted entry only with this agent's model access approval, for an admin too.
+    if (entry.restricted && !modelAccessOf(state).has(agentId, m)) {
+      return { ok: false, status: 403, ...(restrictedRefusal(m).body as { error: string; model: string; message: string }) };
     }
   }
   return { ok: true };
@@ -3707,6 +3718,8 @@ export function visibleApprovals(state: FactoryState, reader: Principal, all: Ap
     // CF4: the code ties a channel reply to an approval; it is the ingress's, never listed.
     const a: Approval = raw.ask ? { ...raw, ask: { ...raw.ask, code: '' } } : raw;
     if (a.kind !== 'change' || mayApproveChange(state, reader, a.agentId)) return a;
+    // M6(1): a model access request is also the Factory Admins' to read (they decide it).
+    if (isModelAccessChange(a) && canManageModels(state, reader)) return a;
     const { change: _hidden, ...rest } = a;
     return rest;
   });
@@ -3723,6 +3736,8 @@ export function mayDecide(state: FactoryState, principal: { actor: string; roles
   const approval = state.approvals.get(approvalId);
   // CF4: a configuration change is the agent's owners' to decide, or an admin's; the run's requester rule (E9) does not apply,
   // so any owner of the agent may, and a run that is gone changes nothing. No fleet-wide approver role exists (X1203).
+  // M6(1): model access is decided by a Factory Admin only, never by the agent's owner.
+  if (isModelAccessChange(approval)) return canManageModels(state, principal) ? { ok: true } : { ok: false, required: 'admin' };
   if (approval?.kind === 'change') return mayApproveChange(state, principal, approval.agentId) ? { ok: true } : { ok: false, required: 'admin' };
   if (global.allowed) return { ok: true };
   if (!approval) return { ok: false, required: global.required };
@@ -3768,7 +3783,7 @@ export async function decideApproval(
   }
   // CF4: a configuration change is decided only by an admin or an owner of that agent, and applied by the factory.
   const pending = state.approvals.get(id);
-  if (pending?.kind === 'change' && !mayApproveChange(state, principal, pending.agentId)) {
+  if (pending?.kind === 'change' && !isModelAccessChange(pending) && !mayApproveChange(state, principal, pending.agentId)) {
     const reqRole = agentKindOf(state, pending.agentId) === 'team' ? 'accountable-lead' : 'content-owner';
     return { status: 403, body: { error: 'forbidden', required: 'agent-owner', requiredRole: reqRole } };
   }
@@ -3819,14 +3834,17 @@ export async function decideApproval(
     // The decision is ledgered above before anything is applied. The agent is not told and carries nothing.
     if (decision !== 'approve') {
       ledgerPrivacyRejection(state, decided, actor);
+      ledgerModelAccessDenied(state, decided, actor);
       return { status: 200, body: decided };
     }
     // Used up whether or not applying succeeds: an approval the agent was told the id of is never left spendable.
     let applied: { status: number; body: Record<string, unknown> };
     try {
-      applied = isPrivacyChange(decided.change)
-        ? applyApprovedPrivacyChange(state, decided, actor)
-        : applyApprovedChange(state, decided, actor);
+      applied = isModelAccessChange(decided)
+        ? applyApprovedModelAccess(state, decided, actor)
+        : isPrivacyChange(decided.change)
+          ? applyApprovedPrivacyChange(state, decided, actor)
+          : applyApprovedChange(state, decided, actor);
     } finally {
       state.approvals.consumeChange(decided.approvalId);
     }
@@ -6347,6 +6365,9 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   }
 
   // Set factory default model (§6.9 M2, M3, GAP-168)
+  // M6 (GAP-460): restricted models and the agents approved to use them.
+  if ((path === '/api/v1/model-access' || /^\/api\/v1\/models\/[^/]+\/restricted$/.test(path) || /^\/api\/v1\/agents\/[^/]+\/model-access(?:\/[^/]+)?$/.test(path)) && (await handleModelAccessRoutes(state, req, res, path))) return;
+
   if (path === '/api/v1/models/default' && req.method === 'PUT') {
     const principal = await requirePrivilege(req, res, state, 'models.manage');
     if (!principal) return;
@@ -6461,6 +6482,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     }
     const body = (await readJson(req)) as Record<string, unknown>;
     const result = await setAgentModels(state, agentId, body, principal.actor, req);
+    // M6(3): the owner has chosen again, so the warning that the factory moved the agent has been read.
+    if (result.status === 200) modelAccessOf(state).clearNotices(agentId);
     json(res, result.status, result.body);
     return;
   }
@@ -6652,6 +6675,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         },
         spend: { run: state.smokeRunSpend?.get(run.runId) ?? 0, day: 0, month: 0 },
         access: { restricted: false },
+        // M6(4): the restricted catalog models this agent may use; the egress serves no other restricted entry.
+        modelAccess: restrictedAccessFor(state, run.agentId),
         canManageModels: false,
         ...(skillHolds.length ? { skillHolds } : {}),
         ...(Object.keys(skillModels).length ? { skillModels } : {}),
@@ -6688,6 +6713,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // A built-in agent is the factory's own and has no person's roles.
       access: isBuiltin ? { restricted: false } : accessForRun(state, run, agent),
       canManageModels: isBuiltin ? false : canRunManageModels(state, run).allowed,
+      // M6(4): the restricted catalog models this agent may use; the egress serves no other restricted entry.
+      modelAccess: restrictedAccessFor(state, run.agentId),
       ...(skillHolds.length ? { skillHolds } : {}),
       ...(Object.keys(skillModels).length ? { skillModels } : {}),
     });
@@ -6710,6 +6737,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const existing = state.policies.get(agent.id) ?? { routes: [] };
+    // M6(2): failover moves only to a model the agent may use.
+    if (isRestricted(state, body.toModel) && !modelAccessOf(state).has(agent.id, body.toModel)) {
+      json(res, 403, restrictedRefusal(body.toModel).body);
+      return;
+    }
     const fromModel = body.fromModel ?? existing.currentModel ?? existing.models?.[0];
     const effectivePrimary = existing.primaryModel ?? (existing.models?.length ? existing.models[0] : undefined);
     const updated: AgentPolicy = {
@@ -7764,6 +7796,10 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     }
     state.consoleDms?.purgeAgent(agentId);
     state.privacySettings?.purgeAgent(agentId);
+    // M6: an agent's model access goes with it.
+    for (const g of modelAccessOf(state).purgeAgent(agentId)) {
+      state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'MODEL_ACCESS_REVOKED', actor: principal.actor, model: g.model, reason: 'agent-purged' });
+    }
     registryOf(state).remove(agentId);
     state.ledger.append({
       timestamp: new Date().toISOString(),
@@ -7901,6 +7937,14 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // GAP-255: deployment settings are per agent only.
     if (checked.policy.env !== undefined) {
       json(res, 400, { error: 'env is set per agent, never in the global policy' });
+      return;
+    }
+    // M6(2): the global policy is copied into new agents, so it never names a restricted model.
+    const globalRestricted = [...(checked.policy.models ?? []), checked.policy.currentModel, checked.policy.primaryModel, checked.policy.secondaryModel].find(
+      (m): m is string => typeof m === 'string' && isRestricted(state, m),
+    );
+    if (globalRestricted) {
+      json(res, 403, { error: 'model_restricted', model: globalRestricted, message: `${globalRestricted} is only for agents an admin has approved, so it cannot be in the policy every agent starts from.` });
       return;
     }
     state.policies.set('__global__', checked.policy);

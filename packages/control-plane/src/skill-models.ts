@@ -149,6 +149,11 @@ export async function handleSkillModels(
     });
     return true;
   }
+  // M6: a skill's binding serves every agent that runs it, so a model kept for approved agents is never bound.
+  if (catalogEntry?.restricted) {
+    json(res, 409, { error: 'model_restricted', model, message: `${model} is only for agents an admin has approved, so a skill cannot be bound to it.` });
+    return true;
+  }
   const offered = approvedModels(state).models;
   if (!offered.includes(model)) {
     json(res, 422, { error: 'model_not_offered', model, message: 'the factory does not offer this model' });
