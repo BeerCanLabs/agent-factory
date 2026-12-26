@@ -300,3 +300,14 @@ describe('d5: the console goes where each button says (App)', () => {
     assert.equal(q('[role="dialog"][aria-label="Add an agent"]'), null);
   });
 });
+
+describe('d5: the deployed message says what a deployed agent still needs (round 5 running-console check)', () => {
+  it('an agent deployed with no budget is not called ready', () => {
+    assert.equal(deployedText('Ada'), 'Ada is deployed and ready.');
+    const noBudget = deployedText('Bo', 'No budget yet');
+    assert.match(noBudget, /^Bo is deployed, but it has no budget yet, so it can't work\./);
+    assert.doesNotMatch(noBudget, /ready/);
+    assert.match(deployedText('Bo', 'Out of budget'), /budget is used up/);
+    assert.equal(deployedText('Ada', 'Ready, idle'), 'Ada is deployed and ready.');
+  });
+});

@@ -127,7 +127,16 @@ export const STATE_FOLLOW_MS = 120_000;
 /** GAP-453 (d2): the states a deploy ends in when it worked: the agent is deployed and can be talked to. */
 const DEPLOYED_STATES: readonly string[] = ['SLEEPING', 'IDLE', 'RUNNING', 'WORKING'];
 /** GAP-453 (d2): the one message a finished deploy leaves, in plain words. */
-export const deployedText = (name: string): string => `${name} is deployed and ready.`;
+/**
+ * The deployed message. Round 5 check: an agent deployed with no budget was told "deployed and ready" while it could
+ * not work, so the words follow agentState(): a deployed agent with no budget (or out of budget) says what it still needs.
+ */
+export const deployedText = (name: string, state?: string): string =>
+  state === 'No budget yet'
+    ? `${name} is deployed, but it has no budget yet, so it can't work. Set a budget on this page to let it work.`
+    : state === 'Out of budget'
+      ? `${name} is deployed, but its budget is used up, so it can't work until the budget is raised or the day resets.`
+      : `${name} is deployed and ready.`;
 
 interface AgentWorkbenchProps {
   agent: AgentRecord;
@@ -727,7 +736,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     const wasDeploying = deployStillInProgress({ state: before.state });
     if (wasDeploying && DEPLOYED_STATES.includes(agent.state)) {
       // GAP-458: the result shows where the deploy was pressed (the header, or beside the Rules tab's buttons).
-      lifecycleOk(deployedText(agent.name), false, deployFrom.current);
+      lifecycleOk(deployedText(agent.name, agentState(agent)), false, deployFrom.current);
       deployFrom.current = 'top';
     }
     else if (lifecycleProgress && !deployStillInProgress(agent)) {
