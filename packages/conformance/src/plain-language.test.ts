@@ -50,6 +50,9 @@ describe('the console banned-terms list', () => {
         'Only an admin or an operator can wake Factory Manager.', "Only an admin, an operator or Ada's owner can wake Ada.",
         'Held by the factory: nothing here has been sent.', '$5.00 left in the past 24 hours', 'Allowed outside websites: the factory does not check this yet',
         'ACTIVE MODEL', 'Active Model']],
+      // GAP-459: the d17 round 4 rerun words (issue 1419).
+      ['round 5 words', ['allows only what an admin granted; it never holds the real keys', 'Show test fixtures (2)', 'made in the console',
+        'Connect Slack, Discord or Buzz', 'Set up Slack, Discord or Buzz later if you want those channels.', 'Budget (USD), needed to work']],
       ['old state word', ['Asleep', 'Asleep (costs nothing)', '1 asleep (costs nothing)', 'It is ready when its state shows Asleep.']],
       ['version label', ['Ada v1.0.0']],
       ['raw agent state', ['RUNNING', 'SLEEPING', 'PENDING_DEPLOY']],
@@ -64,7 +67,7 @@ describe('the console banned-terms list', () => {
   });
 
   it('passes plain words, Chuck Finley\'s job and ordinary numbers', () => {
-    assert.deepEqual(offences('fixture', '<p title="Working">Ready, idle · Ready, idle (costs nothing) · Provider · $0.00 spent today · $5.00 left today · The day resets at midnight UTC. · Setting up the factory is an admin\'s job. · Activity log · not checked for changes · Start now · AI model · Approved, waiting to send · Agents · S3 · 12 KB · Chuck Finley, Cloud FinOps · 2026-12-23 · $1,234,567,890.12 · Agent settings file (cartridge.yaml) · Turn on · Stop this agent\'s spending · per million tokens · Factory helpers · From Ada, through LinkedIn · test-small, from OpenAI · Drafted by Ada · Now · Technical details · Post this · Get it</p>'), []);
+    assert.deepEqual(offences('fixture', '<p title="Working">Ready, idle · Ready, idle (costs nothing) · Provider · $0.00 spent today · $5.00 left today · The day resets at midnight UTC. · Setting up the factory is an admin\'s job. · Activity log · not checked for changes · Start now · AI model · Approved, waiting to send · Agents · S3 · 12 KB · Chuck Finley, Cloud FinOps · Connect a chat app: Slack, Discord or Buzz · Show built-in test agents (2) · Built here · Budget (USD) · 2026-12-23 · $1,234,567,890.12 · Agent settings file (cartridge.yaml) · Turn on · Stop this agent\'s spending · per million tokens · Factory helpers · From Ada, through LinkedIn · test-small, from OpenAI · Drafted by Ada · Now · Technical details · Post this · Get it</p>'), []);
   });
 
   it('finds a cloud literal in an attribute a person does not read, and names the screen', () => {
@@ -76,7 +79,7 @@ describe('the console banned-terms list', () => {
   });
 
   it('the source list is the subset that is never code, and the raw-error patterns catch alert and err.message', () => {
-    assert.deepEqual(BANNED_IN_SOURCE.map(([w]) => w), ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name', 'unclear phrase', 'unclear words', 'last words', 'old state word']);
+    assert.deepEqual(BANNED_IN_SOURCE.map(([w]) => w), ['false claim', 'jargon', 'section sign', 'gap id', 'task id', 'issue number', 'persona name', 'unclear phrase', 'unclear words', 'last words', 'round 5 words', 'old state word']);
     assert.ok(RAW_ERROR_RENDERING.alert.test('alert("done")') && RAW_ERROR_RENDERING.alert.test('window.alert(x)'));
     assert.ok(!RAW_ERROR_RENDERING.alert.test('showAlert(x)') && !RAW_ERROR_RENDERING.alert.test('role.alert(x)'));
     assert.ok(RAW_ERROR_RENDERING.message.test('setError(`Failed: ${err.message}`)') && RAW_ERROR_RENDERING.message.test('{this.state.error.message}'));

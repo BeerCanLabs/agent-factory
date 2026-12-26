@@ -221,8 +221,8 @@ describe('d4: the agent page shows what is true now', () => {
     await act(async () => (q('[role="tab"][data-tab="owners"]') as HTMLElement).click());
     await waitFor(() => q('[aria-label="Owner\'s email or user name"]') !== null, 'the Owners tab');
     await act(async () => type(q('[aria-label="Owner\'s email or user name"]') as HTMLInputElement, 'sam@example.com'));
-    await act(async () => button(/^Add$/)!.click());
-    await act(async () => button('Save owners')!.click());
+    // GAP-457 (#1417): one step: the new owner, then Change owner.
+    await act(async () => button('Change owner')!.click());
     await waitFor(() => q('[data-owners-saved]') !== null, 'the owners saved message');
     assert.equal(q('[data-rules-saved]'), null, 'the rules message is gone');
 
@@ -248,15 +248,15 @@ describe('d4: the agent page shows what is true now', () => {
 
   it('the owner badge says "Owned by Sam" as soon as Sam is saved as the only owner', async () => {
     await mount(page(ada, 'owners'), factory({ routes: ['models'] }));
-    await waitFor(() => q('[aria-label="Owner\'s email or user name"]') !== null && !!button('Save owners'), 'the owners');
+    await waitFor(() => q('[aria-label="Owner\'s email or user name"]') !== null && !!button('Change owner'), 'the owners');
     assert.equal(q('[data-owner-label="ada"]')!.textContent, 'Your agent');
 
     const remove = [...document.querySelectorAll('button[aria-label^="Remove "]')] as HTMLButtonElement[];
     assert.equal(remove.length, 1, 'Alex is the one owner');
-    await act(async () => remove[0].click());
+    // GAP-457 (#1417): Change owner replaces Alex with Sam in one step; no second Add.
+    assert.equal(button(/^Add$/), undefined);
     await act(async () => type(q('[aria-label="Owner\'s email or user name"]') as HTMLInputElement, 'sam@example.com'));
-    await act(async () => button(/^Add$/)!.click());
-    await act(async () => button('Save owners')!.click());
+    await act(async () => button('Change owner')!.click());
     // The page's agent record is not read again here (onRefresh does nothing): the badge follows the saved owners.
     await waitFor(() => q('[data-owner-label="ada"]')!.textContent === 'Owned by Sam', 'the badge to change');
   });
@@ -268,7 +268,7 @@ describe('d4: the Add an agent form', () => {
     await act(async () => button('Add an agent')!.click());
     await waitFor(() => q('#add-agent-budget') !== null, 'the budget field');
     const label = q('label[for="add-agent-budget"]')!.textContent ?? '';
-    assert.equal(label, 'Budget (USD), needed to work');
+    assert.equal(label, 'Budget (USD)');
     assert.doesNotMatch(label, /optional/i);
     assert.match(q('[data-add-agent-budget-needed]')!.textContent ?? '', /^The agent needs a budget to work\./);
     await act(async () => type(q('#add-agent-name') as HTMLInputElement, 'Ada'));

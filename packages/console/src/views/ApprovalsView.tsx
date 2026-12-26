@@ -323,7 +323,7 @@ const RESULT_TONE: Record<string, string> = {
 };
 
 /** GAP-446: one decided approval: what was held (the same preview), whose it was, who decided, when, and the result. */
-const DecidedEntry: React.FC<{ approval: ApprovalItem; nameOf: (agentId: string) => string; me?: { actor?: string; name?: string } }> = ({ approval: a, nameOf, me }) => {
+const DecidedEntry: React.FC<{ approval: ApprovalItem; nameOf: (agentId: string) => string; me?: { actor?: string; name?: string }; delivered?: string }> = ({ approval: a, nameOf, me, delivered }) => {
   const result = decisionResult(a);
   const when = a.decidedAt ? new Date(a.decidedAt).toLocaleString() : '';
   const post = a.request?.preview === 'linkedin-post' ? bodyJson(a.request) : undefined;
@@ -343,7 +343,7 @@ const DecidedEntry: React.FC<{ approval: ApprovalItem; nameOf: (agentId: string)
         </div>
         <span className={`shrink-0 text-[11px] font-semibold px-2 py-1 rounded-md border ${RESULT_TONE[result.tone]}`}>{result.label}</span>
       </div>
-      {awaitingSend(a) && <p className="text-[11px] text-slate-600 dark:text-slate-400" data-send-hint={a.approvalId}>{sendHint(nameOf(a.agentId))}</p>}
+      {awaitingSend(a) && <p className="text-[11px] text-slate-600 dark:text-slate-400" data-send-hint={a.approvalId}>{sendHint(nameOf(a.agentId), delivered)}</p>}
       {post ? (
         <LinkedInPostPreview approval={a} post={post} who={nameOf(a.agentId)} when={a.requestedAt ? new Date(a.requestedAt).toLocaleString() : undefined} status={result.label} />
       ) : card ? (
@@ -363,7 +363,7 @@ const DecidedEntry: React.FC<{ approval: ApprovalItem; nameOf: (agentId: string)
   );
 };
 
-const DecidedList: React.FC<{ decided: ApprovalItem[] | null; error: unknown; nameOf: (agentId: string) => string; me?: { actor?: string; name?: string } }> = ({ decided, error, nameOf, me }) => {
+const DecidedList: React.FC<{ decided: ApprovalItem[] | null; error: unknown; nameOf: (agentId: string) => string; me?: { actor?: string; name?: string }; deliveredById?: Record<string, string> }> = ({ decided, error, nameOf, me, deliveredById }) => {
   if (error) return <ErrorBanner error={error} />;
   if (!decided) return <p className="text-xs text-slate-500 dark:text-slate-400">Loading decisions…</p>;
   if (decided.length === 0) {
@@ -377,7 +377,7 @@ const DecidedList: React.FC<{ decided: ApprovalItem[] | null; error: unknown; na
   return (
     <ul className="space-y-3">
       {decided.map((a) => (
-        <DecidedEntry key={a.approvalId} approval={a} nameOf={nameOf} me={me} />
+        <DecidedEntry key={a.approvalId} approval={a} nameOf={nameOf} me={me} delivered={deliveredById?.[a.approvalId]} />
       ))}
     </ul>
   );
@@ -414,6 +414,8 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [sendWatch, setSendWatch] = useState<string | null>(null);
+  // GAP-456: how the factory told the agent of each decision made on this page, so the Decided card says the banner's sentence.
+  const [deliveredById, setDeliveredById] = useState<Record<string, string>>({});
   const [drafts, setDrafts] = useState<Record<string, string>>({});
 
   const selected = approvals.find((a) => a.approvalId === selectedId) ?? approvals[0] ?? null;
@@ -472,6 +474,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
       const who = nameOf(pending.approval.agentId);
       const decisionHold = isDecisionHold(pending.approval);
       setNotice(decisionNotice({ decision: pending.decision, approval: pending.approval, decisionHold, who, notes: pending.notes, delivered: out.delivered }));
+      if (out.delivered) setDeliveredById((m) => ({ ...m, [pending.approval.approvalId]: out.delivered! }));
       // GAP-451 (d6): watch an approved held request until the factory records its send, then say Sent.
       setSendWatch(pending.decision === 'approve' && pending.approval.kind === 'held' && !decisionHold ? pending.approval.approvalId : null);
       setDoneIds((ids) => [...ids, pending.approval.approvalId]);
@@ -532,7 +535,7 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({
       )}
 
       {tab === 'decided' ? (
-        <DecidedList decided={decided} error={decidedError} nameOf={nameOf} me={me} />
+        <DecidedList decided={decided} error={decidedError} nameOf={nameOf} me={me} deliveredById={deliveredById} />
       ) : approvals.length === 0 || !selected ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-12 text-center space-y-2 shadow-sm">
           <h3 className="text-base font-bold text-slate-900 dark:text-white">Nothing waiting for you</h3>

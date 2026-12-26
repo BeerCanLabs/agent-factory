@@ -244,8 +244,9 @@ describe('GAP-451 (d6): an approved post says what happened', () => {
   it('the approve message never claims a send, and uses the badge\'s words', () => {
     for (const delivered of [undefined, 'mailbox', 'run', 'not_delivered']) {
       const line = decisionNotice({ decision: 'approve', approval: heldPost, decisionHold: false, who: 'Ada', delivered });
-      assert.match(line, /^Approved\. Ada will send it/);
-      assert.doesNotMatch(line, /sends it now|was sent|has been sent|\bSent\b/);
+      assert.match(line, /^Approved\. /);
+      // GAP-456: "Sent" appears only as where the badge will say it ("shows Sent once it has gone"), never as done.
+      assert.doesNotMatch(line.replace('shows Sent once it has gone', ''), /sends it now|was sent|has been sent|\bSent\b/);
       assert.ok(line.includes(decisionResult({ ...heldPost, state: 'approved' }).label), 'the message names the badge');
     }
     assert.equal(decisionResult({ ...heldPost, state: 'approved' }).label, 'Approved, waiting to send');
@@ -255,7 +256,7 @@ describe('GAP-451 (d6): an approved post says what happened', () => {
     assert.equal(decisionNotice({ decision: 'reject', approval: heldPost, decisionHold: false, who: 'Ada' }), 'Rejected. Nothing was sent.');
   });
 
-  it('Sam approves: "Approved. Ada will send it" and "Approved, waiting to send", then both say Sent once the send is recorded', async () => {
+  it('Sam approves: the banner and the Decided card say one sentence and "Approved, waiting to send", then both say Sent once the send is recorded', async () => {
     let sendRecorded = false;
     let reads = 0;
     setFetch((url, init) => {
@@ -273,12 +274,16 @@ describe('GAP-451 (d6): an approved post says what happened', () => {
     await act(async () => button('Approve and post')!.click());
     const confirm = [...document.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Approve and post').pop()!;
     await act(async () => confirm.click());
-    await waitFor(() => /^Approved\. Ada will send it/.test(notice()), 'the approved message');
+    await waitFor(() => /^Approved\. The factory gives Ada your approval at once/.test(notice()), 'the approved message');
     assert.doesNotMatch(words(), /sends it now/);
 
     await act(async () => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === 'Decided')!.dispatchEvent(new window.Event('click', { bubbles: true })));
     await waitFor(() => badge() === 'Approved, waiting to send', 'the not-sent badge');
-    assert.match(notice(), /Approved\. Ada will send it/);
+    // GAP-456 (d17 r5 d2): the banner and the Decided card say the same sentence about when it goes and where it shows Sent.
+    const hint = document.querySelector('[data-send-hint="held-ada-post"]')?.textContent ?? '';
+    assert.ok(hint, 'the Decided card says when it goes');
+    assert.equal(notice(), `Approved. ${hint}`, 'banner and card agree');
+    assert.doesNotMatch(words(), /starting now|next time it runs/);
     assert.ok(notice().includes(badge()), 'the message and the badge use the same words');
     const before = reads;
     await waitFor(() => reads > before + 1, 'the page reading the decided list again');
@@ -287,7 +292,7 @@ describe('GAP-451 (d6): an approved post says what happened', () => {
     sendRecorded = true;
     await waitFor(() => badge() === 'Sent', 'the Sent badge');
     await waitFor(() => /^Sent\. Ada sent it/.test(notice()), 'the sent message');
-    assert.doesNotMatch(words(), /will send it/, 'the message no longer says it is still to come');
+    assert.doesNotMatch(words(), /sends it then|waiting to send/, 'the message no longer says it is still to come');
     assert.deepEqual(offences('Approvals (sent)', document.body.innerHTML), []);
     const settled = reads;
     await act(async () => {

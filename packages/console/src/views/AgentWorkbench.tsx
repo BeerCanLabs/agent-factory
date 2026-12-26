@@ -127,7 +127,16 @@ export const STATE_FOLLOW_MS = 120_000;
 /** GAP-453 (d2): the states a deploy ends in when it worked: the agent is deployed and can be talked to. */
 const DEPLOYED_STATES: readonly string[] = ['SLEEPING', 'IDLE', 'RUNNING', 'WORKING'];
 /** GAP-453 (d2): the one message a finished deploy leaves, in plain words. */
-export const deployedText = (name: string): string => `${name} is deployed and ready.`;
+/**
+ * The deployed message. Round 5 check: an agent deployed with no budget was told "deployed and ready" while it could
+ * not work, so the words follow agentState(): a deployed agent with no budget (or out of budget) says what it still needs.
+ */
+export const deployedText = (name: string, state?: string): string =>
+  state === 'No budget yet'
+    ? `${name} is deployed, but it has no budget yet, so it can't work. Set a budget on this page to let it work.`
+    : state === 'Out of budget'
+      ? `${name} is deployed, but its budget is used up, so it can't work until the budget is raised or the day resets.`
+      : `${name} is deployed and ready.`;
 
 interface AgentWorkbenchProps {
   agent: AgentRecord;
@@ -144,6 +153,11 @@ interface AgentWorkbenchProps {
   initialCause?: ConsoleReplyCause;
   /** #1329 / #1330: active hand-off already known when the tab opens (tests). */
   initialHandoff?: ConsoleHandoff | null;
+  /**
+   * GAP-458 (d5): the agent's own page, opened with Open on Agents. The page's title names the agent (App), so the header
+   * has no agent picker; Talk to an agent keeps the picker.
+   */
+  agentPage?: boolean;
 }
 
 /** One Status row: shown only when the factory reported the value (GAP-425, decision 5). */
@@ -190,6 +204,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   initialReplies = [],
   initialCause,
   initialHandoff,
+  agentPage = false,
 }) => {
   const permissions = usePermissions();
   const { whoami } = useAuth();
@@ -681,11 +696,19 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   };
   /** Whether the lifecycle message is a deploy's progress, which goes once the state moves on. */
   const [lifecycleProgress, setLifecycleProgress] = useState(false);
-  const lifecycleOk = (text: string, progress = false) => {
+  /**
+   * GAP-458 (d5): where the one lifecycle message shows: at the top of the page, or beside the Rules tab's buttons when
+   * the deploy was pressed there (the top is out of view when Rules is scrolled). Still one message, in one place.
+   */
+  const [lifecycleWhere, setLifecycleWhere] = useState<'top' | 'rules'>('top');
+  /** GAP-458: where the deploy under way was pressed, so its result shows there. */
+  const deployFrom = useRef<'top' | 'rules'>('top');
+  const lifecycleOk = (text: string, progress = false, where: 'top' | 'rules' = 'top') => {
     acted('lifecycle');
     setLifecycleError(null);
     setLifecycleNotice(text);
     setLifecycleProgress(progress);
+    setLifecycleWhere(where);
   };
   const lifecycleFailed = (action: string, err: unknown) => {
     acted('lifecycle');
@@ -696,6 +719,8 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   useEffect(() => {
     setLifecycleNotice(null);
     setLifecycleProgress(false);
+    setLifecycleWhere('top');
+    deployFrom.current = 'top';
     setLifecycleError(null);
     setBudgetNotice(null);
   }, [agent.id]);
@@ -707,8 +732,13 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
     const before = seenState.current;
     seenState.current = { id: agent.id, state: agent.state };
     if (before.id !== agent.id || before.state === agent.state) return;
-    const wasDeploying = before.state === 'PENDING_DEPLOY' || before.state === 'DEPLOYING';
-    if (wasDeploying && DEPLOYED_STATES.includes(agent.state)) lifecycleOk(deployedText(agent.name));
+    // GAP-458: any not-yet-deployed state (a new agent reads PENDING_BUDGET until its budget is set) counts.
+    const wasDeploying = deployStillInProgress({ state: before.state });
+    if (wasDeploying && DEPLOYED_STATES.includes(agent.state)) {
+      // GAP-458: the result shows where the deploy was pressed (the header, or beside the Rules tab's buttons).
+      lifecycleOk(deployedText(agent.name, agentState(agent)), false, deployFrom.current);
+      deployFrom.current = 'top';
+    }
     else if (lifecycleProgress && !deployStillInProgress(agent)) {
       setLifecycleNotice(null);
       setLifecycleProgress(false);
@@ -761,6 +791,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   };
 
   const handleDeploy = async () => {
+    deployFrom.current = 'top';
     try {
       await factoryApi.deployAgent(agent.id);
       const now = new Date().toISOString();
@@ -792,24 +823,28 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
   return (
     <div className="space-y-6">
       <ErrorBanner error={lifecycleError} onDismiss={() => setLifecycleError(null)} />
-      {lifecycleNotice && (
+      {lifecycleNotice && (lifecycleWhere === 'top' || activeTab !== 'policy') && (
         <div role="status" data-lifecycle-notice className="flex items-center justify-between rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
           <span>{lifecycleNotice}</span>
           <button type="button" onClick={() => setLifecycleNotice(null)} aria-label="Dismiss" className="ml-3">✕</button>
         </div>
       )}
       {/* Top Agent Selector Bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm transition-colors">
-        <div className="flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold text-lg">
+      {/* GAP-458 (d5): the header wraps as a whole: the name and its labels take the room they need, and the state and
+          spend move under them when the page is narrow, instead of squeezing each label into a narrow column. */}
+      <div data-agent-header={agent.id} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-4 shadow-sm transition-colors">
+        <div data-agent-header-name className="flex items-center gap-3 min-w-0 flex-1 basis-80">
+          <div className="shrink-0 w-10 h-10 rounded-xl bg-blue-500/20 border border-blue-500/40 flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold text-lg">
             {agent.name.charAt(0)}
           </div>
-          <div>
-            <div className="flex items-center space-x-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              {agentPage ? null : (
               <select
+                aria-label="Agent to talk to"
                 value={agent.id}
                 onChange={(e) => onSelectAgent(e.target.value)}
-                className="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-bold text-base rounded px-2 py-1 border border-slate-300 dark:border-slate-800 cursor-pointer focus:outline-none focus:border-emerald-500"
+                className="max-w-full bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-bold text-base rounded px-2 py-1 border border-slate-300 dark:border-slate-800 cursor-pointer focus:outline-none focus:border-emerald-500"
               >
                 {/* GAP-445: the same groups as the Agents tabs; an empty group is left out. */}
                 {PICKER_GROUPS.map(({ group, label }) => {
@@ -826,13 +861,14 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
                   );
                 })}
               </select>
+              )}
               {(() => {
                 // GAP-445 (d5): "Your agent" only for its owner; anyone else reads who owns it ("Owned by Sam").
                 const owner = ownerLabel(badgeWho, badgeAgent);
                 return (
                   <span
                     data-owner-label={agent.id}
-                    className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                    className={`whitespace-nowrap text-[10px] font-semibold px-2 py-0.5 rounded border ${
                       owner.kind === 'yours'
                         ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800'
                         : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-300 dark:border-slate-700'
@@ -845,7 +881,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
               {(() => {
                 const cat = catalogModels.find((m) => m.name === agent.model);
                 return (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
+                  <span data-agent-model-label className="whitespace-nowrap inline-flex items-center gap-1 text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300">
                     {cat && isSubscriptionModel(cat) && <Sparkles className="w-3 h-3 text-purple-500" />}
                     <span>{cat ? modelDisplayLabel(cat) : agent.model}</span>
                     {cat && isPersonalByomModel(cat) && (
@@ -862,7 +898,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
         </div>
 
         {/* State Pill & Quick Stats */}
-        <div className="flex items-center space-x-4 text-xs">
+        <div data-agent-header-stats className="shrink-0 flex flex-wrap items-center gap-4 text-xs">
           {agent.state === 'PENDING_DEPLOY' && (
             <button
               onClick={handleDeploy}
@@ -886,15 +922,15 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           )}
 
           <div className="text-right">
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">State</div>
-            <div data-agent-state={agent.id} data-state-tone={agent.state === 'SLEEPING' ? 'calm' : undefined} className={`font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : agent.state === 'SLEEPING' ? 'text-sky-700 dark:text-sky-300' : 'text-emerald-600 dark:text-emerald-400'}`}>{agentState(agent)}</div>
+            <div className="whitespace-nowrap text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">State</div>
+            <div data-agent-state={agent.id} data-state-tone={agent.state === 'SLEEPING' ? 'calm' : undefined} className={`whitespace-nowrap font-bold ${agent.state === 'PENDING_DEPLOY' ? 'text-blue-600 dark:text-blue-400' : agent.state === 'SLEEPING' ? 'text-sky-700 dark:text-sky-300' : 'text-emerald-600 dark:text-emerald-400'}`}>{agentState(agent)}</div>
           </div>
           <div className="h-6 w-px bg-slate-200 dark:bg-slate-800" />
           {/* GAP-443 (d1): the one budget line, the same words as Agents and Costs, and Set budget for whoever may. */}
           <div className="text-right" data-agent-budget={agent.id}>
-            <div className="text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend and budget</div>
-            <div className="font-bold text-slate-900 dark:text-white">{budgetLine(agent).spent}</div>
-            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+            <div className="whitespace-nowrap text-[10px] text-slate-400 dark:text-slate-500 uppercase font-semibold">Spend and budget</div>
+            <div className="whitespace-nowrap font-bold text-slate-900 dark:text-white">{budgetLine(agent).spent}</div>
+            <div className="whitespace-nowrap text-[11px] text-slate-600 dark:text-slate-300">
               {budgetLine(agent).budget}
               {canSetThisBudget && (
                 <button
@@ -1017,7 +1053,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           </dl>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             {agent.name} keeps its own notes. The factory saves them when it goes to sleep and gives them back when it wakes.
-            Every outside connection it makes goes through the factory, which allows only what an admin granted; it never holds the real keys.
+            It can reach only the outside services an admin allows on its Rules tab, always through the factory. The factory keeps the passwords and keys for those services, so the agent never sees them.
           </p>
         </div>
       )}
@@ -1223,6 +1259,11 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
             onSetBudget={canSetThisBudget ? () => setEditingBudget(true) : undefined}
             lastAction={lastAction}
             onAction={() => acted('rules')}
+            onDeployStarted={() => {
+              deployFrom.current = 'rules';
+            }}
+            deployedNotice={lifecycleWhere === 'rules' ? lifecycleNotice : null}
+            onDismissDeployed={() => setLifecycleNotice(null)}
           />
           {/* GAP-454 (#1413): owners are set on the Owners tab only. */}
         </div>

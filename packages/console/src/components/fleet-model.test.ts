@@ -69,3 +69,30 @@ describe('out of budget (computed standing)', () => {
     assert.deepEqual(Object.keys(PLACEMENT_STATE_LABELS).sort(), ['hold', 'idle', 'out_of_budget', 'sleeping', 'unhealthy', 'working']);
   });
 });
+
+describe('GAP-456 (d17 r5 d1): the Agents summary and state chips read agentState(), the same as the rows', async () => {
+  const { fleetSummaryCounts, isDeployed, matchesStateFilter } = await import('./fleet-model.js');
+  const a = (state: AgentRecord['state'], extra: Partial<AgentRecord> = {}): AgentRecord => ({ id: state, name: state, version: '1', state, model: 'm', ...extra });
+
+  it('counts the factory WORKING as Working now, and SLEEPING as Ready, idle', () => {
+    // Round 4: a row said "Working" (the factory reports WORKING) while the card counted only RUNNING: "Working now 0".
+    assert.deepEqual(fleetSummaryCounts([a('WORKING'), a('RUNNING'), a('SLEEPING'), a('PAUSED'), a('PENDING_DEPLOY')]), { working: 2, readyIdle: 1 });
+  });
+
+  it('an out-of-budget working agent is counted as the row shows it, not as Working', () => {
+    assert.deepEqual(fleetSummaryCounts([a('WORKING', { budget: { standing: 'exhausted' } as AgentRecord['budget'] })]), { working: 0, readyIdle: 0 });
+  });
+
+  it('the Working chip keeps WORKING rows, the Paused for safety chip only ISOLATED', () => {
+    assert.equal(matchesStateFilter(a('WORKING'), 'RUNNING'), true);
+    assert.equal(matchesStateFilter(a('SLEEPING'), 'RUNNING'), false);
+    assert.equal(matchesStateFilter(a('ISOLATED'), 'ISOLATED'), true);
+    assert.equal(matchesStateFilter(a('PAUSED'), 'ISOLATED'), false);
+    assert.equal(matchesStateFilter(a('PAUSED'), 'ALL'), true);
+  });
+
+  it('deployed means the factory has started it and not retired it', () => {
+    for (const s of ['DRAFT', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'RETIRED_PENDING_PURGE', 'PURGED']) assert.equal(isDeployed(s), false, s);
+    for (const s of ['SLEEPING', 'WORKING', 'RUNNING', 'ERROR', 'PAUSED', 'ISOLATED', 'BLOCKED_FOR_HUMAN']) assert.equal(isDeployed(s), true, s);
+  });
+});

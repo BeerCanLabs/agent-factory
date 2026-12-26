@@ -168,7 +168,7 @@ describe('d8 (GAP-448): the round 2 screens in plain words, with real data', () 
     await waitFor(() => !words().includes('Loading owners'), 'the owners');
     clean('Owners tab');
     noneGone('Owners tab');
-    assert.match(words(), /Anyone else who talks to Ada gets only what it offers everyone\. With no owners, nobody gets owner\s+access\./);
+    assert.match(words(), /Anyone else who talks to Ada gets only what it offers everyone\. With no owner, nobody gets owner\s+access\./);
   });
 
   it('Costs, as an admin: helpers are named as built-in, a model says where it comes from, and Actions shows for the actions', async () => {
@@ -207,7 +207,7 @@ describe('d8 (GAP-448): the round 2 screens in plain words, with real data', () 
 
     const confirm = [...document.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Approve and post').pop()!;
     await act(async () => confirm.click());
-    await waitFor(() => /Approved\. Ada will send it|Sent\. Ada sent it/.test(words()), 'the approved notice');
+    await waitFor(() => /Approved\. The factory gives Ada your approval|Sent\. Ada sent it/.test(words()), 'the approved notice');
     clean('Approvals (after approving)');
     assert.equal(words().includes(EGRESS_PAGE_INTRO), false, 'the heading no longer says nothing here has been sent');
     assert.match(words(), /Nothing waiting for you/);

@@ -139,6 +139,7 @@ describe('console sign-in uses the factory role', () => {
 
     assert.match(document.body.textContent ?? '', /Can look at agents/);
     assert.equal(buttonNamed('Send').disabled, true);
-    assert.equal(buttonNamed('Start now').disabled, true);
+    // GAP-456: a viewer can never start an agent they hold nothing on, so Agents does not show Start now at all.
+    assert.equal([...document.querySelectorAll('button')].some((b) => (b.textContent ?? '').includes('Start now')), false);
   });
 });

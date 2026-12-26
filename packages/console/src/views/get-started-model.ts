@@ -8,15 +8,15 @@ import { FIRST_RUN_ORDER, type FirstRunStepId } from '@beercanlabs/factory-contr
 import type { ReadinessRead } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import type { ScreenTab } from '../copy/screen-routes.js';
-import { FACTORY_MANAGER_ABOUT, agentDisplayName, agentState } from '../copy/plain-state.js';
+import { FACTORY_MANAGER_ABOUT, FINLEY_ABOUT, agentDisplayName, agentState } from '../copy/plain-state.js';
 import type { AgentState } from '../api/types.js';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { isDeployedState, type ModelStepState, type StaffPresence } from './setup-guide-model.js';
-import { plainCheckLabel } from './readiness-model.js';
+import { plainCause, plainCheckLabel } from './readiness-model.js';
 
 /** Where a row's button goes: another screen (and tab or agent), or a step this page does in place. */
 export type GetStartedTarget =
-  | { kind: 'screen'; screen: ScreenId; tab?: ScreenTab; agentId?: string }
+  | { kind: 'screen'; screen: ScreenId; tab?: ScreenTab; agentId?: string; /** GAP-458: open the Add an agent form on arrival. */ open?: 'add-agent' }
   | { kind: 'do'; step: GetStartedDo };
 
 /**
@@ -37,7 +37,7 @@ export const SETUP_STEP_TITLES = {
   'agent-builder': 'Turn on the Agent Builder',
   'skill-builder': 'Turn on the Skill Builder',
   finley: `Turn on ${agentDisplayName({ id: 'finley', name: 'Chuck Finley' })}`,
-  channels: 'Connect Slack, Discord or Buzz',
+  channels: 'Connect a chat app: Slack, Discord or Buzz',
   'link-ids': "Link people's chat accounts",
   'hand-off': 'Add your first agent',
   'deploy-agent': 'Deploy your first agent',
@@ -58,7 +58,7 @@ const SETUP_STEP_WHY: Record<SetupStepId, string> = {
   'agent-builder': 'The Agent Builder interviews you and builds new agents. Turn it on so there is someone to build with.',
   'skill-builder': 'The Skill Builder turns a described task into a skill an agent can adopt.',
   finley: "He reads this factory's cloud bill and each agent's spend against its budget, and helps with budgets, budget approvers, and roles. He does not change a budget on his own.",
-  channels: 'Optional. People can chat with agents in the console web interface. Set up Slack, Discord or Buzz later if you want them.',
+  channels: 'Optional. People can chat with agents in the console web interface. Connect a chat app (Slack, Discord or Buzz) later if you want one.',
   'link-ids': 'Optional. Needed only after a chat app is set up, so agents know who is talking there.',
   'hand-off': 'Build one with the Agent Builder, or add one yourself on the Agents page.',
   'deploy-agent': 'An added agent does nothing until it is deployed. Its page has the Deploy button.',
@@ -271,7 +271,7 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         const skillOn = deployed(staff, 'skill-builder');
         rows.push({ id: 'skill-builder', title: SETUP_STEP_TITLES['skill-builder'], done: skillOn, optional: true, lead: 'Optional', ...(skillOn ? { doneLabel: 'On' as const } : d['manager-model'] === true ? {} : { waitFor: 'Turn on the Factory Manager first.' }), why: SETUP_STEP_WHY['skill-builder'], action: skillOn ? { label: 'Chat', target: chat('skill-builder') } : { label: 'Turn it on', target: run('admit-skill-builder') } });
         const finleyOn = deployed(staff, 'finley');
-        rows.push({ id: 'finley', title: SETUP_STEP_TITLES.finley, done: finleyOn, optional: true, lead: 'Optional', ...(finleyOn ? { doneLabel: 'On' as const } : {}), why: SETUP_STEP_WHY.finley, action: finleyOn ? { label: 'Chat', target: chat('finley') } : { label: 'Turn it on', target: run('admit-finley') } });
+        rows.push({ id: 'finley', title: SETUP_STEP_TITLES.finley, done: finleyOn, optional: true, lead: 'Optional', about: FINLEY_ABOUT, ...(finleyOn ? { doneLabel: 'On' as const } : {}), why: SETUP_STEP_WHY.finley, action: finleyOn ? { label: 'Chat', target: chat('finley') } : { label: 'Turn it on', target: run('admit-finley') } });
         break;
       }
       case 'channels':
@@ -285,11 +285,13 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         // the Agents page's Add an agent is the other, and it needs nothing turned on.
         const builderOn = deployed(staff, 'agent-builder');
         const agents: GetStartedTarget = { kind: 'screen', screen: 'fleet' };
+        // GAP-458 (d5): "Add an agent" opens the form on Agents with the first click, not only the Agents page.
+        const addAgent: GetStartedTarget = { kind: 'screen', screen: 'fleet', open: 'add-agent' };
         rows.push({
           ...base,
           title: SETUP_STEP_TITLES['hand-off'],
           why: SETUP_STEP_WHY['hand-off'],
-          action: isDone ? { label: 'Open Agents', target: agents } : builderOn ? { label: 'Start', target: chat('agent-builder') } : { label: 'Add an agent', target: agents },
+          action: isDone ? { label: 'Open Agents', target: agents } : builderOn ? { label: 'Start', target: chat('agent-builder') } : { label: 'Add an agent', target: addAgent },
         });
         // GAP-449: deploying the first agent follows adding it, and is the last required step.
         const deployDone = d['deploy-agent'] === true;
@@ -362,23 +364,47 @@ const CHECKS: Record<string, { text: string; action: { label: string; target: Ge
 };
 
 /**
+ * GAP-457 (#1417): why the default model's test call check fails, in plain words, from the factory's own reason
+ * (`modelRouteRow` in packages/control-plane/src/readiness.ts), and the button that fixes it on this page.
+ */
+export function modelRouteCheck(detail: string): { text: string; action: { label: string; target: GetStartedTarget } } {
+  const test = { label: 'Run a test call', target: run('test-model') };
+  if (/no default model/.test(detail)) return { text: 'No default model is set, so there is nothing to test. Make a model the default on AI models.', action: { label: 'Open AI models', target: { kind: 'screen', screen: 'models' } } };
+  const failedCode = detail.match(/failed \(HTTP (\d+)\)/);
+  if (failedCode) return { text: `The last test call of the default model failed (HTTP ${failedCode[1]}). Check its provider on AI models, then run the test call again.`, action: test };
+  if (/^stale/.test(detail)) return { text: 'The last test call that passed is more than 7 days old. Run it again.', action: test };
+  return { text: 'The default model has not had a test call yet.', action: test };
+}
+
+/**
  * The factory checks under the fold: every readiness row that is not a step, never the server's fix text (it names API
  * paths). GAP-444: each title comes from the readiness screen's plain words (`plainCheckLabel`), so both screens say the
- * same thing and neither shows the factory's operator labels. A row the console does not know points to Problems. Rows
- * the factory does not check yet are listed as such, without the issue that will add them.
+ * same thing and neither shows the factory's operator labels. Rows the factory does not check yet are listed as such,
+ * without the issue that will add them.
+ *
+ * GAP-457 (#1417): every failing check says why in plain words, with its button. The default model's test call is the
+ * model step itself, so while that step is not done the step's row names it (no second row for the same thing); once
+ * the step is done a failing check is listed with its reason. `modelTest` is the guide's own read of the same test
+ * record: when it is fresher and passed, a readiness read taken before the test does not list the check (round 4's
+ * "This check does not pass yet." right under "Passed: test-small answered."). A check the console does not know says
+ * the factory's reason in plain words and points to Problems.
  */
-export function factoryChecks(read: ReadinessRead | null | undefined): { checks: FactoryCheck[]; notChecked: string[] } {
+export function factoryChecks(read: ReadinessRead | null | undefined, opts: { modelStepDone?: boolean; modelTest?: ModelStepState['status'] } = {}): { checks: FactoryCheck[]; notChecked: string[] } {
   if (!read) return { checks: [], notChecked: [] };
-  const checks = read.rows
-    .filter((r) => !COVERED_BY_STEPS.has(r.id))
+  const checks = (read.rows ?? [])
+    .filter((r) => !COVERED_BY_STEPS.has(r.id) && !(r.id === 'model_route' && opts.modelStepDone !== true))
     .map((r): FactoryCheck => {
-      const known = CHECKS[r.id];
-      const ok = r.status === 'green';
+      const ok = r.status === 'green' || (r.id === 'model_route' && opts.modelTest === 'passed');
       const title = plainCheckLabel(r.id, r.label);
-      if (known) return { id: r.id, title, ok, ...(ok ? {} : { text: known.text, action: known.action }) };
-      return { id: r.id, title, ok, ...(ok ? {} : { text: 'This check does not pass yet.', action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } } }) };
+      if (ok) return { id: r.id, title, ok };
+      if (r.id === 'model_route') return { id: r.id, title, ok, ...modelRouteCheck(r.detail) };
+      const known = CHECKS[r.id];
+      if (known) return { id: r.id, title, ok, text: known.text, action: known.action };
+      const cause = plainCause(r.detail ?? '').trim();
+      const why = cause && cause !== 'ready' ? `The factory says: ${cause.replace(/\.$/, '')}.` : 'The factory gave no reason.';
+      return { id: r.id, title, ok, text: `${why} Problems shows what to do.`, action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } } };
     });
-  return { checks, notChecked: read.notDelivered.map((n) => plainCheckLabel(n.id, n.label)) };
+  return { checks, notChecked: (read.notDelivered ?? []).map((n) => plainCheckLabel(n.id, n.label)) };
 }
 
 /**

@@ -126,7 +126,7 @@ export const AddAgentDialog: React.FC<{
       {asksBudget && (
         <div className="flex items-end gap-2" data-add-agent-budget>
           <div>
-            <label className={label} htmlFor="add-agent-budget">Budget (USD), needed to work</label>
+            <label className={label} htmlFor="add-agent-budget">Budget (USD)</label>
             <input
               id="add-agent-budget"
               type="number"
@@ -157,7 +157,7 @@ export const AddAgentDialog: React.FC<{
         </div>
       )}
       {asksBudget && !form.budget?.trim() && (
-        <p data-add-agent-budget-needed className="text-slate-500 dark:text-slate-400">{name.charAt(0).toUpperCase() + name.slice(1)} needs a budget to work. With none, it can't do anything until someone sets one.</p>
+        <p data-add-agent-budget-needed className="text-slate-500 dark:text-slate-400">{name.charAt(0).toUpperCase() + name.slice(1)} needs a budget to work. Left empty, it is added with no budget: it shows No budget yet and waits, doing nothing, until someone sets one on its page.</p>
       )}
       <p className="text-slate-500 dark:text-slate-400">
         You become its owner. It can't do anything until you allow it a connection and deploy it on its Rules tab.

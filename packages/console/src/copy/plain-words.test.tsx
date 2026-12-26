@@ -13,7 +13,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { offences, visibleText } from '@beercanlabs/factory-conformance/plain-language';
 import type { ScreenId } from '../components/Sidebar.js';
 import { HouseStaffPanel } from '../components/HouseStaffPanel.js';
-import { screenFromSearch } from '../console-location.js';
+import { screenFromSearch, screenHeading } from '../console-location.js';
 import { AgentWorkbench } from '../views/AgentWorkbench.js';
 import { FleetView } from '../views/FleetView.js';
 import { ALL_STATES, adminWhoami, finley, memberWhoami, noop, screens, sidebar } from './screen-renders.js';
@@ -71,7 +71,9 @@ describe('d4: the menu is organised by task', () => {
     const app = readFileSync(join(SRC, 'App.tsx'), 'utf8');
     for (const [id, render] of Object.entries(screens) as Array<[ScreenId, () => string]>) {
       if (id === 'workbench' || id === 'credentials') {
-        assert.match(app, /\(currentScreen === 'workbench' \|\| currentScreen === 'credentials'\) && \(\s*<h1[^>]*>\{screenTitle\(currentScreen\)\}<\/h1>/, `${id}: App renders its heading`);
+        // GAP-458 (d5): the heading comes from screenHeading: the menu name, or the agent's name on its own page (Open).
+        assert.match(app, /\(currentScreen === 'workbench' \|\| currentScreen === 'credentials'\) && \(\s*<h1[^>]*>\{screenHeading\(currentScreen, agentPage \? selectedAgent : undefined\)\}<\/h1>/, `${id}: App renders its heading`);
+        assert.equal(screenHeading(id), SCREEN_NAMES[id].title, `${id}: the heading is the menu name`);
         continue;
       }
       const html = render();

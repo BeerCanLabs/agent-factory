@@ -181,30 +181,42 @@ describe('GAP-438 d5: Talk to an agent opens my agent; greyed buttons say why', 
     assert.match(theirs, /Only an admin or someone who runs every agent can chat with Factory Manager\./);
   });
 
-  it("on Agents, Ada's Start now is on for her owner and every greyed-out control has a one-line reason", () => {
-    // GAP-445: the Factory Manager and Agent Builder sit under Factory helpers, so the reasons are read on All.
+  it("on Agents, Ada's Start now is on for her owner, and a control Sam can never use is not shown (GAP-456)", () => {
+    // GAP-445: the Factory Manager and Agent Builder sit under Factory helpers, so they are read on All.
     const html = render(sam, <FleetView agents={fleet} onSelectAgent={noop} onRefresh={noop} initialCategory="ALL" />);
-    const adaRow = html.split('<tr').find((r) => r.includes('<span>Ada</span>')) ?? '';
+    const row = (name: string) => html.split('<tr').find((r) => r.includes(`<span>${name}</span>`) || r.includes(`<span>${name},`)) ?? '';
+    const adaRow = row('Ada');
     assert.ok(adaRow, 'Ada row');
     const wake = adaRow.match(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Start now<\/span>/)?.[0] ?? '';
     assert.ok(wake, 'Ada has a Start now button');
     assert.doesNotMatch(wake, /disabled=""/);
-    assert.doesNotMatch(adaRow, /data-disabled-reason="ada"/);
-    // Every disabled control on the page is described by a reason line in its row.
-    const disabled = [...html.matchAll(/<button[^>]*disabled=""[^>]*>/g)].map((m) => m[0]);
-    assert.ok(disabled.length > 0, 'the Factory Manager and Agent Builder controls are off for Sam');
-    for (const b of disabled) {
-      const id = b.match(/aria-describedby="(cannot-[^"]+)"/)?.[1];
-      assert.ok(id, `a disabled button with no reason: ${b}`);
-      assert.match(html, new RegExp(`id="${id}"[^>]*>[^<]*Only an admin`));
-    }
-    assert.match(text(html), /Only an admin or someone who runs every agent can start or pause Factory Manager\./);
+    // GAP-456 (d17 r5 d1): nothing greyed out with an admin-only reason: the controls are not there.
+    assert.deepEqual([...html.matchAll(/<button[^>]*disabled=""[^>]*>/g)].map((m) => m[0]), [], 'no greyed control on Agents for Sam');
+    assert.doesNotMatch(html, /data-disabled-reason/);
+    assert.doesNotMatch(text(html), /Only an admin/);
+    const managerRow = row('Factory Manager');
+    assert.ok(managerRow, 'Factory Manager row');
+    assert.doesNotMatch(managerRow, /Start now|>Pause</, 'no Start now or Pause on the Factory Manager for Sam');
     // Admin-only buttons are hidden, not greyed out.
     assert.doesNotMatch(html, /Configure Budget Limits/);
     // Slice 1's Add an agent reads the same helper (agents.create): hidden for Sam, shown for an admin who holds it.
     assert.doesNotMatch(html, /data-add-agent/);
     const adminHtml = render({ ...admin, privileges: { fleet: [...(admin.privileges?.fleet ?? []), 'agents.create'] } }, <FleetView agents={fleet} onSelectAgent={noop} onRefresh={noop} />);
     assert.match(adminHtml, /data-add-agent/);
+  });
+
+  it("GAP-456: Sam's working Ada shows no Reset (only an admin or operator may reset), and the summary counts her as Working", () => {
+    // The factory reports a busy agent as WORKING (control plane), not RUNNING.
+    const working = { ...ada, state: 'WORKING' as const };
+    const html = render(sam, <FleetView agents={[manager, builder, working]} onSelectAgent={noop} onRefresh={noop} initialCategory="ALL" />);
+    const adaRow = html.split('<tr').find((r) => r.includes('<span>Ada</span>')) ?? '';
+    assert.match(adaRow, />Working</, 'the row says Working');
+    assert.doesNotMatch(adaRow, /Reset/, 'no Reset for Sam');
+    assert.match(adaRow, />Pause</, 'Sam may pause his own deployed Ada');
+    assert.match(text(html), /Working now 1 Ready, idle: 2 \(costs nothing\)/, 'the summary counts the rows');
+    // An admin sees Reset on the same row.
+    const adminRow = render(admin, <FleetView agents={[working]} onSelectAgent={noop} onRefresh={noop} initialCategory="ALL" />);
+    assert.match(adminRow, /<span>Reset<\/span>/);
   });
 
   it('a reason names who may: an owner for an agent that has one, only the fleet roles for house staff', () => {

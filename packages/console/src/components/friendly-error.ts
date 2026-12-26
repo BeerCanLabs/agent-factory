@@ -44,7 +44,8 @@ const CODES: Record<string, Plain> = {
   version_mismatch: { sentence: 'Someone else changed this at the same time.', nextStep: 'Refresh and try again.' },
   // GAP-435 rehearsal (d17): the factory answers 409 when something has to happen first, not for a concurrent edit.
   policy_required: { sentence: 'This agent needs a rule that allows at least one connection before it can be deployed.', nextStep: 'Open its Rules tab, allow a connection, then deploy again.' },
-  single_owner_only: { sentence: 'A personal agent can have only one owner.', nextStep: 'Remove the current owner, then add the new one.' },
+  // GAP-457 (#1417): in plain words; the Owners tab offers Change owner, so this is a backstop, never the first word.
+  single_owner_only: { sentence: 'An agent can have only one owner at a time.', nextStep: 'Use Change owner on its Owners tab to give it to someone else.' },
   cross_origin: { sentence: 'The request came from another site and was refused.', nextStep: 'Reload the console and try again.' },
   invalid_json: { sentence: 'The factory could not read the request.', nextStep: 'Reload the page and try again.' },
   invalid_request: { sentence: 'The factory could not accept this request.', nextStep: 'Check what you entered and try again.' },
