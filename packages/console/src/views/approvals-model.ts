@@ -64,13 +64,24 @@ export const SEND_RECHECK_MS = 10_000;
 /** GAP-455: the Decided badge for an approved held request the factory has not sent yet. */
 export const APPROVED_WAITING = 'Approved, waiting to send';
 
+/** E9: how the factory said it told the agent of a decision (POST /approvals/:id `delivered`). */
+export type DecisionDelivery = 'mailbox' | 'run' | 'not_delivered';
+
 /**
- * GAP-455: when an approved held request goes and where to check: the agent sends it the next time it runs (the factory
- * starts it with the decision), and this page reads the list again every SEND_RECHECK_MS and shows Sent once it has gone.
+ * GAP-456 (d17 r5 d2): the one sentence about when an approved held request goes and where it shows Sent. The banner after
+ * Approve and the Decided card both say it, so they cannot disagree. It is what the factory does (control plane
+ * `deliverDecision`, E9): on approval it hands the decision to the agent at once, into its live run's mailbox, or by
+ * starting a new run with it; the agent then sends the identical request again and the factory releases it. Only when that
+ * start fails (`not_delivered`) does the request not go. The card, read later without the factory's answer, says the
+ * usual case unless this page saw the start fail.
  */
-export function sendHint(who: string, recheckMs = SEND_RECHECK_MS): string {
-  const seconds = Math.max(1, Math.round(recheckMs / 1000));
-  return `${who} sends it the next time it runs. This page checks every ${seconds} seconds and shows Sent here once it has gone.`;
+export function sendHint(who: string, delivered?: DecisionDelivery | string): string {
+  const seconds = Math.max(1, Math.round(SEND_RECHECK_MS / 1000));
+  const where = `the Decided tab checks every ${seconds} seconds and shows Sent once it has gone.`;
+  if (delivered === 'not_delivered') {
+    return `The factory could not start ${who} to send it, so it has not gone. It shows as ${APPROVED_WAITING} until ${who} sends it; ${where}`;
+  }
+  return `The factory gives ${who} your approval at once, starting ${who} if it is not working, and ${who} sends it then. Until it has gone it shows as ${APPROVED_WAITING}; ${where}`;
 }
 
 /** GAP-451 (d6): true while a decided held request is approved but the factory has not recorded its send. */
@@ -107,8 +118,8 @@ export function decisionNotice(opts: {
           ? `${who} could not be told (see the ledger)`
           : undefined;
   if (decision === 'approve' && approval.kind === 'held' && !decisionHold) {
-    const goes = delivered === 'run' ? 'as soon as it starts, and it is starting now' : 'the next time it runs';
-    return `Approved. ${who} will send it ${goes}. Until it has gone it shows as ${APPROVED_WAITING} on the Decided tab; this page checks every ${Math.round(SEND_RECHECK_MS / 1000)} seconds.${delivered === 'not_delivered' ? ` ${who} could not be told (see the ledger).` : ''}`;
+    // GAP-456: the same sentence the Decided card shows (sendHint).
+    return `Approved. ${sendHint(who, delivered)}`;
   }
   const what =
     decision === 'approve'

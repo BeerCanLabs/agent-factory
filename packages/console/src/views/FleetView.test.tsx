@@ -5,8 +5,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { AgentRecord, AgentState } from '../api/types.js';
+import type { Whoami } from '../auth/access-gate.js';
+import { AuthContext } from '../auth/CloudflareAuth.js';
 import { FLEET_STATE_FILTERS, FleetView, fleetQuarantineAction } from './FleetView.js';
 
 const agent = (state: AgentState, id = 'ada'): AgentRecord => ({
@@ -17,8 +20,26 @@ const agent = (state: AgentState, id = 'ada'): AgentRecord => ({
   model: 'test-model',
 });
 
+/** GAP-456: an admin who may pause and resume every agent. A control the person may not use is not drawn at all. */
+const alex: Whoami = { actor: 'user:alex', principal: 'user:alex', roles: ['admin'], privileges: { fleet: ['agents.wake', 'agents.pause', 'agents.resume', 'agents.reset', 'runs.cancel', 'registry.deploy'] } };
+const asAdmin = (node: React.ReactNode) => (
+  <AuthContext.Provider
+    value={{
+      user: { email: '', name: 'alex', actor: alex.actor, roles: ['admin'] as never, provider: 'API key' },
+      activeRole: 'admin',
+      setActiveRole: () => {},
+      isLoading: false,
+      hasRole: () => true,
+      whoami: alex,
+      actAs: null,
+      setActAs: () => {},
+    }}
+  >
+    {node}
+  </AuthContext.Provider>
+);
 const view = (agents: AgentRecord[]) =>
-  renderToStaticMarkup(<FleetView agents={agents} onSelectAgent={() => {}} onRefresh={() => {}} />);
+  renderToStaticMarkup(asAdmin(<FleetView agents={agents} onSelectAgent={() => {}} onRefresh={() => {}} />));
 
 describe('#492 fleet quarantine control', () => {
   it('offers Resume for PAUSED and ISOLATED, and Pause for every other state', () => {
@@ -59,6 +80,21 @@ describe('#492 fleet quarantine control', () => {
     const html = view([agent('RUNNING')]);
     assert.match(html, /title="Pause Ada"/);
     assert.doesNotMatch(html, /title="Resume Agent"/);
+  });
+
+  it('GAP-456: Pause shows only for a deployed agent', () => {
+    for (const state of ['DRAFT', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'RETIRED_PENDING_PURGE'] as AgentState[]) {
+      assert.doesNotMatch(view([agent(state)]), /title="Pause Ada"/, state);
+    }
+    for (const state of ['SLEEPING', 'WORKING', 'RUNNING', 'ERROR', 'BLOCKED_FOR_HUMAN'] as AgentState[]) {
+      assert.match(view([agent(state)]), /title="Pause Ada"/, state);
+    }
+  });
+
+  it('GAP-456: a person with no right on the agent sees no Pause, Resume or Start now at all, not a greyed one', () => {
+    const none = renderToStaticMarkup(<FleetView agents={[agent('SLEEPING'), agent('PAUSED', 'bob')]} onSelectAgent={() => {}} onRefresh={() => {}} />);
+    assert.doesNotMatch(none, /Pause Ada|Resume Agent|Start now/);
+    assert.doesNotMatch(none, /disabled=""/);
   });
 
   it('the state filter lists ISOLATED beside the states it already offered', () => {

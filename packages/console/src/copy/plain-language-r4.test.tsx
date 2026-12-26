@@ -187,11 +187,15 @@ describe('d5 (GAP-455): the guard renders the round 4 screens', () => {
     assert.doesNotMatch(EGRESS_PAGE_INTRO, /Held by the factory/);
     for (const delivered of [undefined, 'mailbox', 'run', 'not_delivered']) {
       const line = decisionNotice({ decision: 'approve', approval: heldPost, decisionHold: false, who: 'Ada', delivered });
-      assert.match(line, /^Approved\. Ada will send it (the next time it runs|as soon as it starts)/, 'when it goes');
-      assert.match(line, /on the Decided tab; this page checks every 10 seconds\./, 'where to check');
+      // GAP-456: the banner is "Approved. " and the Decided card's one sentence (sendHint).
+      assert.equal(line, `Approved. ${sendHint('Ada', delivered)}`, 'the banner says the card\'s sentence');
+      assert.match(line, /the Decided tab checks every 10 seconds and shows Sent once it has gone\./, 'where to check');
       guard(`approve notice (${delivered})`, `<p>${line}</p>`);
     }
-    assert.equal(sendHint('Ada'), 'Ada sends it the next time it runs. This page checks every 10 seconds and shows Sent here once it has gone.');
+    assert.equal(
+      sendHint('Ada'),
+      'The factory gives Ada your approval at once, starting Ada if it is not working, and Ada sends it then. Until it has gone it shows as Approved, waiting to send; the Decided tab checks every 10 seconds and shows Sent once it has gone.',
+    );
 
     let sent = false;
     const loadAll = async () => [{ ...heldPost, state: sent ? ('consumed' as const) : ('approved' as const), decidedBy: sam.actor, decidedAt: '2026-12-25T12:10:00.000Z' }];
@@ -200,7 +204,7 @@ describe('d5 (GAP-455): the guard renders the round 4 screens', () => {
     await act(async () => button('Approve and post')!.click());
     const confirm = [...document.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Approve and post').pop()!;
     await act(async () => confirm.click());
-    await waitFor(() => /^Approved\. Ada will send it as soon as it starts/.test(q('[data-decision-notice]')?.textContent ?? ''), 'the approved message');
+    await waitFor(() => /^Approved\. The factory gives Ada your approval at once/.test(q('[data-decision-notice]')?.textContent ?? ''), 'the approved message');
     guard('Approvals (approved)', document.body.innerHTML);
     await act(async () => [...document.querySelectorAll('[role="tab"]')].find((t) => t.textContent === 'Decided')!.dispatchEvent(new window.Event('click', { bubbles: true })));
     await waitFor(() => q('[data-send-hint="held-ada-post"]') !== null, 'the where-to-check line on the Decided entry');

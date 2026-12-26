@@ -264,7 +264,7 @@ describe('d7 (GAP-452): the guard renders the round 3 screens', () => {
     await act(async () => button('Approve and post')!.click());
     const confirm = [...document.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Approve and post').pop()!;
     await act(async () => confirm.click());
-    await waitFor(() => /^Approved\. Ada will send it/.test(q('[data-decision-notice]')?.textContent ?? ''), 'the approved message');
+    await waitFor(() => /^Approved\. The factory gives Ada your approval at once/.test(q('[data-decision-notice]')?.textContent ?? ''), 'the approved message');
     clean('Approvals (approved)');
     noneGone('Approvals (approved)', words());
     sent = true;

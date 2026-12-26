@@ -1,7 +1,7 @@
 // Which agents the console lists. Pure so a test can pin it.
-import type { AgentRecord, PlacementState } from '../api/types.js';
+import type { AgentRecord, AgentState, PlacementState } from '../api/types.js';
 import { formatSpend, needsFirstBudget } from './spend-model.js';
-import { READY_IDLE } from '../copy/plain-state.js';
+import { READY_IDLE, agentState, plainState } from '../copy/plain-state.js';
 
 /**
  * The factory's own services that used to be registered as agents (#GAP-114). They are not agents: there is no
@@ -79,3 +79,41 @@ export function headroomExhausted(agent: BudgetView, limitUsd: number, spendUsd:
 }
 
 export const EXHAUSTED_HEADROOM_LABEL = 'exhausted, wakes refused';
+
+/**
+ * GAP-456 (d17 r5 d1): the stored states of an agent that is not deployed yet (or is being taken away). Pause is not
+ * offered for these: there is nothing running to pause.
+ */
+const NOT_DEPLOYED_STATES: ReadonlySet<string> = new Set(['DRAFT', 'PENDING_BUDGET', 'PENDING_DEPLOY', 'DEPLOYING', 'RETIRED_PENDING_PURGE', 'PURGED']);
+
+/** GAP-456: true once the agent is deployed (the factory has started it at least once and has not retired it). */
+export function isDeployed(state: AgentState | string): boolean {
+  return !NOT_DEPLOYED_STATES.has(state);
+}
+
+type StateView = Parameters<typeof agentState>[0];
+
+/**
+ * GAP-456 (d17 r5 d1): the Agents summary card's counts, from agentState(), the same label each row shows. Counting the
+ * stored RUNNING missed the factory's WORKING, so a row said "Working" over "Working now 0".
+ */
+export function fleetSummaryCounts(agents: ReadonlyArray<StateView>): { working: number; readyIdle: number } {
+  let working = 0;
+  let readyIdle = 0;
+  for (const a of agents) {
+    const label = agentState(a);
+    if (label === 'Working') working += 1;
+    else if (label === READY_IDLE) readyIdle += 1;
+  }
+  return { working, readyIdle };
+}
+
+/**
+ * GAP-456: whether a row matches an Agents state chip. A chip keeps the rows whose agentState() is the chip's words;
+ * "Paused for safety" (ISOLATED) keeps only those.
+ */
+export function matchesStateFilter(agent: StateView, filter: string): boolean {
+  if (filter === 'ALL') return true;
+  if (filter === 'ISOLATED') return agent.state === 'ISOLATED';
+  return agentState(agent) === plainState(filter);
+}

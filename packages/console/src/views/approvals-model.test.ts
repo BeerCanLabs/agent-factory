@@ -310,3 +310,19 @@ it('d7 (GAP-446): Decided keeps only decided approvals, newest first, and says w
   assert.equal(deciderName('user:alex@example.com', { actor: 'user:sam@example.com', name: 'Sam' }), 'alex@example.com');
   assert.equal(deciderName(undefined), 'someone');
 });
+
+it('GAP-456 (d17 r5 d2): the approve banner and the Decided card say one sentence, true to what the factory does', async () => {
+  const { decisionNotice, sendHint } = await import('./approvals-model.js');
+  const held = { kind: 'held', state: 'pending' } as Pick<ApprovalItem, 'kind' | 'state'>;
+  for (const delivered of [undefined, 'mailbox', 'run', 'not_delivered']) {
+    const banner = decisionNotice({ decision: 'approve', approval: held, decisionHold: false, who: 'Ada', delivered });
+    assert.equal(banner, `Approved. ${sendHint('Ada', delivered)}`, String(delivered));
+    assert.doesNotMatch(banner, /starting now|next time it runs/);
+  }
+  // The factory hands the decision over at once (a live run's mailbox, or a new run), so mailbox, run and unknown agree.
+  assert.equal(sendHint('Ada', 'mailbox'), sendHint('Ada'));
+  assert.equal(sendHint('Ada', 'run'), sendHint('Ada'));
+  assert.match(sendHint('Ada'), /at once, starting Ada if it is not working/);
+  // Only when the factory could not start Ada does the sentence say it has not gone.
+  assert.match(sendHint('Ada', 'not_delivered'), /could not start Ada to send it, so it has not gone/);
+});

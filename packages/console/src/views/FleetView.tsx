@@ -25,12 +25,12 @@ import {
 import type { AgentRecord, AgentState, OfferedModel } from '../api/types.js';
 import { usePermissions } from '../auth/usePermissions.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
-import { agentGroup, cannotReasons, mayCreateAgents, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentAction, type AgentGroup } from '../auth/privileges.js';
+import { agentGroup, mayCreateAgents, mayOnAgent, ownerLabel, showsFactoryInternals, type AgentAction, type AgentGroup } from '../auth/privileges.js';
 import { AddAgentDialog } from '../components/AddAgentDialog.js';
 import { factoryApi } from '../api/client.js';
 import { isConfigurationHostedAgent } from '../components/cartridge-updates.js';
 import { ConfirmDialog } from '../components/ConfirmDialog.js';
-import { FACTORY_SYSTEM_SERVICES, isOutOfBudget, visibleAgents } from '../components/fleet-model.js';
+import { FACTORY_SYSTEM_SERVICES, fleetSummaryCounts, isDeployed, isOutOfBudget, matchesStateFilter, visibleAgents } from '../components/fleet-model.js';
 import { normalizeUnreadCount, unreadDmAriaLabel } from '../components/unread-dm-model.js';
 import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../components/models-model.js';
 import { BudgetEditor } from '../components/BudgetEditor.js';
@@ -150,7 +150,8 @@ export const FleetView: React.FC<FleetViewProps> = ({
     filterCategory === 'USER' ? myAgents : filterCategory === 'HELPERS' ? helperAgents : filterCategory === 'OTHERS' ? otherAgents : filterCategory === 'BUILTIN' ? builtinAgents : agents;
 
   const filteredAgents = displayedAgents.filter((a) => {
-    const matchesState = filterState === 'ALL' || a.state === filterState;
+    // GAP-456: a state chip keeps the rows whose agentState() is that chip's words, the same words each row shows.
+    const matchesState = matchesStateFilter(a, filterState);
     const matchesSearch =
       a.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       a.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -158,8 +159,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
     return matchesState && matchesSearch;
   });
 
-  const runningCount = displayedAgents.filter((a) => a.state === 'RUNNING').length;
-  const sleepingCount = displayedAgents.filter((a) => a.state === 'SLEEPING').length;
+  // GAP-456 (d17 r5 d1): the summary counts agentState(), the label each row shows. It used to count the stored RUNNING and
+  // SLEEPING, but the factory reports a busy agent as WORKING, so a row said "Working" over "Working now 0".
+  const { working: runningCount, readyIdle: sleepingCount } = fleetSummaryCounts(displayedAgents);
   // GAP-440: the same total and rounding as Costs, so the two pages agree to the cent.
   const totalMonthlyCost = totalSpend(displayedAgents).month;
   const totalMonthlyBudget = displayedAgents
@@ -306,15 +308,17 @@ export const FleetView: React.FC<FleetViewProps> = ({
         </span>
       );
     }
-    const state = agent.state;
-    switch (state) {
-      case 'RUNNING':
-        return (
+    if (label === 'Working') {
+      // GAP-456: every stored state that reads "Working" (the factory's WORKING included) gets the same pill.
+      return (
           <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-emerald-950/80 text-emerald-400 border border-emerald-800">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse mr-1.5" />
             {label}
           </span>
         );
+    }
+    const state = agent.state;
+    switch (state) {
       case 'SLEEPING':
         return (
           // GAP-452: ready and idle is a calm state, not an alarm and not "off": a soft sky pill.
@@ -585,19 +589,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60">
               {filteredAgents.map((agent) => {
-                // GAP-438 (d5): the row's controls the person may not use, said in one line under them.
-                const shown: AgentAction[] = [
-                  ...(agent.state === 'PENDING_DEPLOY' ? (['deploy'] as const) : []),
-                  ...(!isConfigurationHostedAgent(agent) && agent.updateAvailable ? (['update'] as const) : []),
-                  ...(agent.state === 'SLEEPING' || agent.state === 'ERROR' ? (['wake'] as const) : []),
-                  ...(agent.state === 'RUNNING' ? (['sleep'] as const) : []),
-                  ...(agent.state === 'ERROR' || agent.state === 'WORKING' || agent.state === 'RUNNING' ? (['reset'] as const) : []),
-                  fleetQuarantineAction(agent.state) === 'pause' ? 'pause' : 'resume',
-                ];
-                const blocked = shown.filter((a) => !may(a, agent));
-                const reason = blocked.length ? cannotReasons(blocked, agent) : '';
-                const reasonId = `cannot-${agent.id}`;
-                const off = (a: AgentAction) => (may(a, agent) ? {} : { 'aria-describedby': reasonId });
+                // GAP-456 (d17 r5 d1): a control the person can never use on this agent is not shown (no greyed admin-only
+                // Reset, Start now or Pause for a member). Every row control here is held by role or by what whoami grants
+                // on the agent; nothing the person could change themselves would turn one on, so none shows greyed.
+                const can = (a: AgentAction) => may(a, agent);
                 const budgetable = may('budget', agent) && !(agent.isBuiltin || agent.category === 'builtin' || agent.budgetExempt);
                 return (
                 <tr key={agent.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition">
@@ -736,13 +731,11 @@ export const FleetView: React.FC<FleetViewProps> = ({
                   </td>
                   <td className="py-3 px-4 text-right">
                     <div className="flex items-center justify-end space-x-1.5">
-                      {agent.state === 'PENDING_DEPLOY' && (
+                      {agent.state === 'PENDING_DEPLOY' && can('deploy') && (
                         <button
                           onClick={() => handleDeploy(agent)}
-                          disabled={!may('deploy', agent)}
                           className="px-2.5 py-1 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
                           title="Deploy: start this agent so it can work"
-                          {...off('deploy')}
                         >
                           <UploadCloud className="w-3.5 h-3.5" />
                           <span>Deploy</span>
@@ -756,12 +749,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </span>
                       )}
 
-                      {!isConfigurationHostedAgent(agent) && agent.updateAvailable && (
+                      {!isConfigurationHostedAgent(agent) && agent.updateAvailable && can('update') && (
                         <button
                           onClick={() => onOpenUpdateModal?.(agent)}
-                          disabled={!may('update', agent)}
                           title={`Install update to v${agent.offeredVersion}`}
-                          {...off('update')}
                           className="px-2 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
                         >
                           <ArrowUpCircle className="w-3 h-3" />
@@ -769,16 +760,14 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </button>
                       )}
 
-                      {(agent.state === 'SLEEPING' || agent.state === 'ERROR') && (
+                      {(agent.state === 'SLEEPING' || agent.state === 'ERROR') && can('wake') && (
                         <button
                           onClick={() => {
                             setWakePrompt('');
                             setActionError(null);
                             setWakeModalAgent(agent);
                           }}
-                          disabled={!may('wake', agent)}
-                          title={may('wake', agent) ? `Start ${agent.name} now. A message in chat also starts it by itself.` : reason}
-                          {...off('wake')}
+                          title={`Start ${agent.name} now. A message in chat also starts it by itself.`}
                           className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 shadow-sm transition"
                         >
                           <Play className="w-3 h-3 fill-current" />
@@ -786,12 +775,9 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </button>
                       )}
 
-                      {agent.state === 'RUNNING' && (
+                      {agent.state === 'RUNNING' && can('sleep') && (
                         <button
                           onClick={() => handleSleep(agent)}
-                          disabled={!may('sleep', agent)}
-                          title={may('sleep', agent) ? undefined : reason}
-                          {...off('sleep')}
                           className="px-2.5 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded font-medium text-xs flex items-center space-x-1 border border-slate-300 dark:border-slate-700 transition disabled:opacity-40"
                         >
                           <Square className="w-3 h-3 fill-current text-amber-500 dark:text-amber-400" />
@@ -799,12 +785,10 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </button>
                       )}
 
-                      {(agent.state === 'ERROR' || agent.state === 'WORKING' || agent.state === 'RUNNING') && (
+                      {(agent.state === 'ERROR' || agent.state === 'WORKING' || agent.state === 'RUNNING') && can('reset') && (
                         <button
                           onClick={() => handleReset(agent)}
-                          disabled={!may('reset', agent)}
                           title="Reset: end stuck runs and return the agent to sleep (budget and memory unchanged)"
-                          {...off('reset')}
                           className="px-2 py-1 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 rounded font-medium text-xs flex items-center space-x-1 border border-slate-300 dark:border-slate-700 transition disabled:opacity-40"
                         >
                           <RefreshCw className="w-3 h-3" />
@@ -812,29 +796,30 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         </button>
                       )}
 
+                      {/* GAP-456: Pause only for a deployed agent; there is nothing running to pause before that. */}
                       {fleetQuarantineAction(agent.state) === 'pause' ? (
+                        isDeployed(agent.state) && can('pause') && (
                         <button
                           onClick={() => setPauseConfirm(agent)}
-                          disabled={!may('pause', agent)}
                           title={`Pause ${agent.name}`}
                           aria-label={`Pause ${agent.name}`}
-                          {...off('pause')}
                           className="px-2 py-1 text-slate-600 dark:text-slate-300 hover:text-amber-600 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-xs font-medium flex items-center space-x-1 transition disabled:opacity-40"
                         >
                           <Pause className="w-3.5 h-3.5" />
                           <span>Pause</span>
                         </button>
+                        )
                       ) : (
+                        can('resume') && (
                         <button
                           onClick={() => handleResume(agent)}
-                          disabled={!may('resume', agent)}
                           title="Resume Agent"
-                          {...off('resume')}
                           className="px-2 py-1 bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white rounded font-medium text-xs flex items-center space-x-1 transition"
                         >
                           <RotateCcw className="w-3 h-3" />
                           <span>Resume</span>
                         </button>
+                        )
                       )}
 
                       {/* GAP-438: setting a budget is an admin's; it is not shown to others, nor for an agent that has no budget. */}
@@ -860,11 +845,6 @@ export const FleetView: React.FC<FleetViewProps> = ({
                         <span>Open</span>
                       </button>
                     </div>
-                    {reason && (
-                      <p id={reasonId} data-disabled-reason={agent.id} className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 text-right">
-                        {reason}
-                      </p>
-                    )}
                   </td>
                 </tr>
                 );
