@@ -11,7 +11,7 @@ import type { Root } from 'react-dom/client';
 import type { AgentRecord } from '../api/types.js';
 import { AuthContext } from '../auth/CloudflareAuth.js';
 import type { Whoami } from '../auth/access-gate.js';
-import { factoryApi } from '../api/client.js';
+import { ADMITTED_AGENT_ID, factoryApi } from '../api/client.js';
 import { screenFromSearch, screenHeading } from '../console-location.js';
 import { getStartedRows } from './get-started-model.js';
 
@@ -287,7 +287,7 @@ describe('d5: the console goes where each button says (App)', () => {
 
   it('Get started\'s Add an agent opens the Add an agent form with the first click', async () => {
     // A factory with no agent built yet: the step reads "Add your first agent" with the button Add an agent.
-    const manager = { id: 'factory-manager', name: 'Factory Manager', version: '1', state: 'SLEEPING', kind: 'builtin', houseStaff: true } as unknown as AgentRecord;
+    const manager = { id: ADMITTED_AGENT_ID, name: 'Factory Manager', version: '1', state: 'SLEEPING', kind: 'builtin', houseStaff: true } as unknown as AgentRecord;
     await mount(<App />, consoleFactory(alexWho, { email: 'alex', name: 'Alex', actor: 'user:alex', roles: ['admin'] }, [manager]), 'http://console.test/?view=get-started');
     await waitFor(() => !!button('Add an agent'), 'Get started\'s Add an agent');
     await act(async () => button('Add an agent')!.click());
