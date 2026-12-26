@@ -45,6 +45,8 @@ export type PropertyManagerCatalogEntry = {
   credentialMode?: 'api-key' | 'subscription';
   scope?: 'factory' | 'personal';
   ownerPrincipalId?: string;
+  /** M6: served only to agents with an access approval. */
+  restricted?: boolean;
 };
 
 /** The part of the control plane's `FactoryState` the run lifecycle uses. `FactoryState` is assignable to it. */
@@ -62,6 +64,8 @@ export type PropertyManagerState = {
   modelStore?: { toEgressCatalog(): Record<string, PropertyManagerCatalogEntry> };
   /** Active canonical owner (`user:<id>`) of a `kind: 'personal'` agent, excluding `D15` `pending-revoked` (M5(1)). */
   activePersonalOwnerOf?: (agentId: string) => string | undefined;
+  /** M6 (GAP-460): whether this agent may use this restricted catalog model. Absent: none may. */
+  hasModelAccess?: (agentId: string, model: string) => boolean;
   providers: SecretProvider[];
   secretValues: Set<string>;
   secretCache?: Map<string, { value: string; at: number }>;
@@ -403,6 +407,13 @@ export async function createRun(state: PropertyManagerState, agentId: string, op
   if (opts.model) {
     const catalog = state.modelStore?.toEgressCatalog() ?? state.modelCatalog;
     const pinnedEntry = catalog?.[opts.model];
+    // M6(2): a run pinned to a restricted model needs the agent's access approval.
+    if (pinnedEntry?.restricted && !state.hasModelAccess?.(agentId, opts.model)) {
+      return {
+        status: 403,
+        body: { error: 'model_restricted', model: opts.model, message: `${opts.model} is only for agents an admin has approved.` },
+      };
+    }
     if (pinnedEntry?.credentialMode === 'subscription' && pinnedEntry.scope === 'personal') {
       if (agent.kind !== 'personal') {
         return {

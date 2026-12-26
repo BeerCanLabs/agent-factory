@@ -72,6 +72,8 @@ describe('factory model API (/models/v1/chat/completions)', { concurrency: false
       'claude-sonnet-4-5': { provider: 'bedrock-converse', id: SONNET_ID, region: 'us-east-1', price: { inputPerMTok: 3, outputPerMTok: 15 } },
       'claude-haiku-4-5': { provider: 'bedrock-converse', id: 'us.anthropic.claude-haiku-4-5-20251001-v1:0', region: 'us-east-1', price: { inputPerMTok: 1, outputPerMTok: 5 } },
       'future-model': { provider: 'vertex', id: 'x', price: { inputPerMTok: 1, outputPerMTok: 1 } },
+      // M6: served only to agents with a model access approval.
+      'fable-x': { provider: 'bedrock-converse', id: 'us.fable-x-v1:0', region: 'us-east-1', price: { inputPerMTok: 30, outputPerMTok: 150 }, restricted: true },
     }),
   );
   // Fixtures name the models they use: a policy without `models` grants only the factory default (M2).
@@ -1523,6 +1525,66 @@ describe('factory model API (/models/v1/chat/completions)', { concurrency: false
       } finally {
         await new Promise<void>((r) => rig.server.close(() => r()));
       }
+    });
+  });
+
+  describe('M6 a restricted model is served only to an agent with access', () => {
+    it('M6(4) in training, a requested restricted model is refused for an agent without access', async () => {
+      ctx.agentState = 'TRAINING';
+      const res = await call(port, '/models/v1/chat/completions', { token, body: chat('fable-x') });
+      assert.equal(res.status, 403);
+      assert.equal(res.json().error, 'model_restricted');
+      assert.equal(seen.length, 0, 'nothing reached a provider');
+    });
+
+    it('M6(4) a run pinned to a restricted model is refused without access', async () => {
+      ctx.policy = policy({ models: [...TEST_MODELS, 'fable-x'] });
+      ctx.run.model = 'fable-x';
+      const res = await call(port, '/models/v1/chat/completions', { token, body: chat('fable-x') });
+      assert.equal(res.status, 403);
+      assert.equal(res.json().error, 'model_restricted');
+      assert.equal(seen.length, 0);
+    });
+
+    it('M6(4) failback skips a restricted model the agent cannot use and serves the next one', async () => {
+      ctx.policy = policy({ models: ['fable-x', 'claude-haiku-4-5'], currentModel: 'fable-x', primaryModel: 'claude-haiku-4-5' });
+      const res = await call(port, '/models/v1/chat/completions', { token, body: chat('fable-x') });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(seen.length, 1);
+      assert.ok(!seen[0].path.includes('fable'), 'the restricted model was never called');
+    });
+
+    it('M6(4) a restricted model is left out of the model list without access', async () => {
+      ctx.policy = policy({ models: ['fable-x', 'claude-haiku-4-5'] });
+      const res = await call(port, '/models/v1/models', { method: 'GET', token });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.json().data.map((m: { id: string }) => m.id), ['claude-haiku-4-5']);
+    });
+
+    it('M6(4) an agent with access is served the restricted model', async () => {
+      ctx.policy = policy({ models: ['fable-x', 'claude-haiku-4-5'], currentModel: 'fable-x', primaryModel: 'fable-x' });
+      ctx.modelAccess = ['fable-x'];
+      const res = await call(port, '/models/v1/chat/completions', { token, body: chat('fable-x') });
+      assert.equal(res.status, 200, res.text);
+      assert.equal(seen.length, 1);
+      assert.equal(lastLlm()?.model, 'fable-x');
+    });
+
+    it('M6(4) a provider-native request naming a restricted catalog model is refused without access', async () => {
+      ctx.policy = policy({ routes: ['models', 'anthropic'], models: ['fable-x'] });
+      const res = await call(port, '/anthropic/v1/messages', { token, body: { model: 'fable-x', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] } });
+      assert.equal(res.status, 403, res.text);
+      assert.equal(res.json().error, 'model_restricted');
+      assert.equal(seen.length, 0);
+    });
+
+    it("M6(4) a provider-native request naming the restricted model's provider id is refused in training", async () => {
+      ctx.agentState = 'TRAINING';
+      ctx.policy = policy({ routes: ['models', 'anthropic'] });
+      const res = await call(port, '/anthropic/v1/messages', { token, body: { model: 'us.fable-x-v1:0', max_tokens: 10, messages: [{ role: 'user', content: 'hi' }] } });
+      assert.equal(res.status, 403, res.text);
+      assert.equal(res.json().error, 'model_restricted');
+      assert.equal(seen.length, 0);
     });
   });
 

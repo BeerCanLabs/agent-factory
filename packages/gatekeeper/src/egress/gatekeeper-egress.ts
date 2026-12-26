@@ -132,6 +132,11 @@ export type RunContext = {
   access?: { restricted: false } | { restricted: true; routes: Record<string, 'allowed' | 'denied'> };
   /** Whether the run requester is authorized to manage models (§6.9 M2, GAP-210, TSK-287). */
   canManageModels?: boolean;
+  /**
+   * M6 (GAP-460): the restricted catalog models this agent holds an access approval for. A restricted entry not listed
+   * is never served, in training, on a pin or in failback; absent (an older control plane) means none.
+   */
+  modelAccess?: string[];
   /** S23 (D31): effective per-action hold rules from the agent's adopted skills (`manifestHold || overrideHold`). */
   skillHolds?: SkillActionHoldRule[];
   /**
@@ -1328,11 +1333,16 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return { ok: true, model: granted.training || allowed.includes(bound) ? bound : undefined };
   }
 
-  /** M5(1) (`D24` / `D15`): enforce personal BYOM scope & active owner match at call time. */
+  /**
+   * M5(1) (`D24` / `D15`): enforce personal BYOM scope & active owner match at call time. M6(4): a restricted entry is
+   * served only to an agent with access to it (`modelAccess`), whatever selected it.
+   */
   function personalEntryViolation(
     entry: CatalogEntry,
     ctx: RunContext,
-  ): 'personal_model_team_forbidden' | 'personal_model_owner_mismatch' | undefined {
+    name?: string,
+  ): 'personal_model_team_forbidden' | 'personal_model_owner_mismatch' | 'model_restricted' | undefined {
+    if (entry.restricted && (!name || !(ctx.modelAccess ?? []).includes(name))) return 'model_restricted';
     if (!isSubscriptionEntry(entry) || entry.scope !== 'personal') return undefined;
     if (ctx.agentKind !== 'personal') return 'personal_model_team_forbidden';
     if (!entry.ownerPrincipalId || ctx.activeOwnerPrincipalId !== entry.ownerPrincipalId) {
@@ -1483,6 +1493,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (!model) return deny(res, ctx, route, 400, 'model_required');
       const check = checkModel(modelPolicyOf(ctx), model);
       if (!check.allowed) return deny(res, ctx, route, check.status, check.code, check.detail);
+      // M6(4): a native request that names a restricted catalog entry is served only to an agent with access.
+      // The name may be the catalog name or the provider's own model id: either way the agent needs access to that entry.
+      const restrictedHit = Object.entries(activeCatalog).find(([name, e]) => e.restricted && (name === model || e.id === model) && !(ctx.modelAccess ?? []).includes(name));
+      if (restrictedHit) return deny(res, ctx, route, 403, 'model_restricted', { model });
       if (!priceFor(opts.prices, model)) return deny(res, ctx, route, 403, 'unpriced_model', { model });
     }
     if (throttled(ctx)) return deny(res, ctx, route, 429, 'throttled');
@@ -1581,7 +1595,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const entry = findModel(activeCatalog, requestedName);
     if (!entry) return deny(res, ctx, route, 503, 'model_not_offered', { model: requestedName });
 
-    const personalViolation = personalEntryViolation(entry, ctx);
+    const personalViolation = personalEntryViolation(entry, ctx, requestedName);
     if (personalViolation) return deny(res, ctx, route, 403, personalViolation, { model: requestedName });
 
     if (!isSubscriptionEntry(entry)) {
@@ -1703,7 +1717,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (req.method === 'GET' && path === '/v1/models') {
       const offered = offeredModels(modelPolicyOf(ctx), Object.keys(catalog)).filter((id) => {
         const e = findModel(catalog, id);
-        return !e || !personalEntryViolation(e, ctx);
+        return !e || !personalEntryViolation(e, ctx, id);
       });
       return send(res, 200, {
         object: 'list',
@@ -1863,7 +1877,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           continue;
         }
 
-        const personalViolation = personalEntryViolation(entry, ctx);
+        const personalViolation = personalEntryViolation(entry, ctx, candidate);
         if (personalViolation) {
           if (namedOnly) {
             return deny(res, ctx, route, 403, personalViolation, { model: candidate });

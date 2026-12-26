@@ -35,6 +35,8 @@ export type CatalogEntry = {
   templateId?: string;
   /** M5(8): optional per-agent daily token cap on `connection`, enforced per agent until midnight UTC. */
   dailyTokenCap?: number;
+  /** M6: served only to an agent with a model access approval for it. */
+  restricted?: boolean;
 };
 export type ModelCatalog = Record<string, CatalogEntry>;
 
@@ -260,6 +262,7 @@ export function parseModelCatalog(json: string | undefined): ModelCatalog {
       ...(e.region ? { region: e.region } : {}),
       ...(p ? { price: p } : {}),
       ...(rawTier !== undefined ? { serviceTier: rawTier } : {}),
+      ...((e as any).restricted === true ? { restricted: true } : {}),
       ...(isSub
         ? {
             credentialMode: 'subscription' as const,

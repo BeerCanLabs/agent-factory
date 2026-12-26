@@ -1,3 +1,4 @@
+import { ModelAccessStore } from './model-access.js';
 import { isDeploying, recoverInterruptedDeploys } from './apply.js';
 import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
@@ -291,6 +292,9 @@ const modelStore = new ModelStore(
   process.env.FACTORY_DEFAULT_MODEL || undefined,
 );
 
+// M6 (GAP-460): which agents may use which restricted models.
+const modelAccess = new ModelAccessStore(join(DATA_DIR, 'models', 'access.json'));
+
 const GROUPS_DIR = process.env.FACTORY_GROUPS_DIR || join(DATA_DIR, 'groups');
 const groups = await GroupStore.open(GROUPS_DIR);
 const principals = await PrincipalStore.open(
@@ -346,6 +350,7 @@ const state: FactoryState = {
   grants,
   speakAs,
   modelStore,
+  modelAccess,
   // §6.9 M3: the dynamic catalog gatekeeper-egress serves, so the admin chooses from what is actually offered.
   modelCatalog: modelStore.toEgressCatalog(),
   defaultModel: modelStore.getDefault() || process.env.FACTORY_DEFAULT_MODEL || undefined,

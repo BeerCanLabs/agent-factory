@@ -842,6 +842,10 @@ export async function createFromConfiguration(
   }
   const model = typeof spec.model === 'string' && spec.model ? spec.model : (state.defaultModel ?? 'gemini-2.0-flash');
   const modelEntry = catalogEntryOf(state, model);
+  // M6(2): a new agent holds no model access approval, so it never starts on a restricted model.
+  if (modelEntry?.restricted) {
+    return { status: 403, body: { error: 'model_restricted', model, message: `${model} is only for agents an admin has approved. Create the agent on another model, then ask for access.` } };
+  }
   if (modelEntry?.credentialMode === 'subscription' && modelEntry.scope === 'personal') {
     if (ownership.effectiveKind === 'team') {
       return {

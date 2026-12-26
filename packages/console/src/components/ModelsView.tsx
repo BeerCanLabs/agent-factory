@@ -11,7 +11,18 @@ import {
   Sparkles,
   Info,
 } from 'lucide-react';
-import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState } from '../api/types.js';
+import type { AgentPolicy, AgentRecord, OfferedModel, AgentModelsState, AgentModelAccess } from '../api/types.js';
+import {
+  USE_CASE_PLACEHOLDER,
+  approvedForLine,
+  canChooseModel,
+  needsApprovalLine,
+  replacedNoticeText,
+  requestSentLine,
+  restrictedBadge,
+  restrictedStatus,
+  useCaseProblem,
+} from '../views/model-access-model.js';
 import { factoryApi } from '../api/client.js';
 import { useAuth } from '../auth/CloudflareAuth.js';
 import { effectivePrincipalOf } from '../auth/access-gate.js';
@@ -60,6 +71,13 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
   const [catalog, setCatalog] = useState<OfferedModel[]>([]);
   const [modelsState, setModelsState] = useState<AgentModelsState | null>(null);
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
+  // M6: models kept for approved agents, this agent's approvals and requests, and the owners' warnings.
+  const [access, setAccess] = useState<AgentModelAccess | null>(null);
+  const [askingFor, setAskingFor] = useState<string | null>(null);
+  const [useCase, setUseCase] = useState('');
+  const [asking, setAsking] = useState(false);
+  const [askError, setAskError] = useState<unknown>(null);
+  const [askedLine, setAskedLine] = useState<string | null>(null);
 
   // Model Selection Draft
   const [initialDraft, setInitialDraft] = useState<ModelSelectionDraft>({
@@ -99,12 +117,14 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
     setLoadError(null);
     setModelsError(null);
 
-    const [modelsRes, catalogRes, ownersRes, policyRes] = await Promise.allSettled([
+    const [modelsRes, catalogRes, ownersRes, policyRes, accessRes] = await Promise.allSettled([
       factoryApi.getAgentModels(agent.id),
       factoryApi.modelCatalog(),
       factoryApi.getOwners(agent.id),
       factoryApi.getPolicy(agent.id),
+      factoryApi.getAgentModelAccess(agent.id),
     ]);
+    setAccess(accessRes.status === 'fulfilled' ? accessRes.value : null);
 
     let loadedModelsState: AgentModelsState | null = null;
     if (modelsRes.status === 'fulfilled') {
@@ -210,9 +230,35 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
     );
   }
 
+  const agentName = agent.name || agent.id;
+  const askForAccess = async (model: string) => {
+    if (useCaseProblem(useCase)) return;
+    setAsking(true);
+    setAskError(null);
+    try {
+      await factoryApi.requestModelAccess(agent.id, model, useCase.trim());
+      setAskedLine(requestSentLine(model));
+      setAskingFor(null);
+      setUseCase('');
+      setAccess(await factoryApi.getAgentModelAccess(agent.id));
+    } catch (err) {
+      setAskError(failed(`ask for access to ${model}`, err));
+    } finally {
+      setAsking(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {loadError ? <ErrorBanner error={loadError} /> : null}
+      {(access?.notices ?? []).map((n) => (
+        <div key={`${n.model}-${n.at}`} role="alert" className="flex items-start gap-2 p-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200 text-xs">
+          <Info className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{replacedNoticeText(n, agentName)}</span>
+        </div>
+      ))}
+      {askedLine ? <p className="text-xs text-emerald-700 dark:text-emerald-300">{askedLine}</p> : null}
+      {askError ? <ErrorBanner error={askError} /> : null}
 
       {/* ========================================================================= */}
       {/* 1. TOP: Budget Card                                                        */}
@@ -465,6 +511,9 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
                   </h5>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     {group.models.map((m) => {
+                      const status = restrictedStatus(m, access);
+                      const badge = restrictedBadge(status);
+                      const grant = access?.access.find((g) => g.model === m.name);
                       const isApproved = draft.approvedModels.includes(m.name);
                       const isCurrent = m.name === draft.currentModel;
                       const isPrimary = m.name === draft.primaryModel;
@@ -484,7 +533,7 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
                               type="checkbox"
                               checked={isApproved}
                               onChange={(e) => setDraft(toggleApprovedModel(draft, m.name, e.target.checked))}
-                              disabled={!canEditModels || savingModels}
+                              disabled={!canEditModels || savingModels || (!isApproved && !canChooseModel(status))}
                               className="rounded text-emerald-600 focus:ring-emerald-500 shrink-0"
                             />
                             <div className="min-w-0">
@@ -500,6 +549,51 @@ export const ModelsView: React.FC<ModelsViewProps> = ({ agent, onRefresh, onSetB
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
                                 {modelDisplayLabel(m)}
                               </div>
+                              {badge ? (
+                                <div className="text-[10px] font-sans font-semibold text-amber-700 dark:text-amber-300">{badge}</div>
+                              ) : null}
+                              {grant ? <div className="text-[10px] text-slate-500 dark:text-slate-400">{approvedForLine(grant)}</div> : null}
+                              {status === 'needs-approval' && canEditModels ? (
+                                askingFor === m.name ? (
+                                  <div className="mt-1 space-y-1" onClick={(e) => e.preventDefault()}>
+                                    <p className="text-[10px] text-slate-500 dark:text-slate-400">{needsApprovalLine(m.name)}</p>
+                                    <textarea
+                                      aria-label={`What ${agentName} will use ${m.name} for`}
+                                      value={useCase}
+                                      onChange={(e) => setUseCase(e.target.value)}
+                                      placeholder={USE_CASE_PLACEHOLDER}
+                                      className="w-full text-xs p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                                      rows={2}
+                                    />
+                                    <div className="flex gap-2">
+                                      <button
+                                        type="button"
+                                        disabled={asking || Boolean(useCaseProblem(useCase))}
+                                        title={useCaseProblem(useCase) ?? undefined}
+                                        onClick={() => void askForAccess(m.name)}
+                                        className="text-[10px] font-semibold px-2 py-1 rounded bg-emerald-600 text-white disabled:opacity-50"
+                                      >
+                                        Send request
+                                      </button>
+                                      <button type="button" onClick={() => setAskingFor(null)} className="text-[10px] px-2 py-1 rounded border border-slate-300 dark:border-slate-700">
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      setAskingFor(m.name);
+                                      setUseCase('');
+                                    }}
+                                    className="mt-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 underline"
+                                  >
+                                    Ask for access
+                                  </button>
+                                )
+                              ) : null}
                             </div>
                           </div>
 

@@ -74,7 +74,9 @@ export function decideSummary(w: Whoami | null | undefined, names: AgentNames = 
 export type ApprovalForDecide = { kind?: string; agentId: string; hold?: { approvers?: string[] } };
 
 /** Whether this person can decide this approval: an admin, the agent's owner, or a person named on a decision hold. */
-export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDecide): boolean {
+export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDecide & { change?: { type?: string } }): boolean {
+  // M6: access to a model kept for approved agents is given by whoever manages the factory's models, never the owner.
+  if (a.kind === 'change' && a.change?.type === 'model-access') return Boolean(w?.roles?.includes('admin') || w?.privileges?.fleet?.includes('models.manage'));
   if (isFleetAdmin(w) && a.kind !== 'decision') return true;
   if (a.kind === 'decision') {
     const me = w?.githubLogin?.toLowerCase();
@@ -87,7 +89,8 @@ export function canDecideApproval(w: Whoami | null | undefined, a: ApprovalForDe
 }
 
 /** The line shown when the decide control is off: who can decide this approval. */
-export function whoCanDecide(a: ApprovalForDecide & { hold?: { approvers?: string[] } }): string {
+export function whoCanDecide(a: ApprovalForDecide & { hold?: { approvers?: string[] }; change?: { type?: string } }): string {
+  if (a.kind === 'change' && a.change?.type === 'model-access') return 'Only an admin can decide this.';
   if (a.kind === 'change') return `Only an admin or an owner of ${a.agentId} can decide this.`;
   if (a.kind === 'decision') {
     const named = (a.hold?.approvers ?? []).filter((x) => typeof x === 'string' && x.trim());

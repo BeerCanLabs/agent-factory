@@ -15,7 +15,8 @@ import {
 import { factoryApi } from '../api/client.js';
 import { failed } from '../components/friendly-error.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
-import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse, CloudProviderInfo } from '../api/types.js';
+import type { StoredModel, StagedModel, AiProviderTemplate, ModelsCatalogResponse, CloudProviderInfo, ModelAccessGrant } from '../api/types.js';
+import { RESTRICT_LABEL, approvedAgentsLine, restrictConfirm, restrictResultLine, revokeConfirm } from './model-access-model.js';
 import { recommendedCloudProvider } from '../components/cloud-onboarding-model.js';
 import { OnboardVendorModal } from '../components/OnboardVendorModal.js';
 import { HelperModelsPanel } from '../components/HelperModelsPanel.js';
@@ -56,6 +57,9 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
   const [search, setSearch] = useState('');
   const [retiringModel, setRetiringModel] = useState<string | null>(null);
   const [settingDefault, setSettingDefault] = useState<string | null>(null);
+  // M6: models kept for approved agents, and which agents are approved.
+  const [accessGrants, setAccessGrants] = useState<ModelAccessGrant[]>([]);
+  const [restricting, setRestricting] = useState<string | null>(null);
   // GAP-438 (d3): changing the factory's models is an admin's (models.manage). Others see the list without those buttons;
   // a person may still retire a model from their own AI plan. The control plane refuses the rest either way.
   const { whoami } = useAuth();
@@ -68,6 +72,12 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
     try {
       const data = await factoryApi.getDynamicModelCatalog();
       setCatalog(data);
+      if (canManageCatalogModels(whoami) && (data.models ?? []).some((m) => m.restricted)) {
+        factoryApi
+          .listModelAccess()
+          .then((r) => setAccessGrants(r.access ?? []))
+          .catch(() => setAccessGrants([]));
+      }
       onCatalogChanged?.();
     } catch (e: any) {
       setError(e);
@@ -117,6 +127,31 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
       setError(failed('set the default model', e));
     } finally {
       setSettingDefault(null);
+    }
+  };
+
+  const handleRestrict = async (model: StoredModel, restricted: boolean) => {
+    if (!confirm(restrictConfirm(model.name, restricted, catalog?.default))) return;
+    setRestricting(model.name);
+    try {
+      const res = await factoryApi.setModelRestricted(model.name, restricted);
+      setSuccessMsg(restrictResultLine(model.name, restricted, res.movedAgents ?? []));
+      void loadCatalog();
+    } catch (e: any) {
+      setError(failed(restricted ? 'keep the model for approved agents' : 'open the model to every agent', e));
+    } finally {
+      setRestricting(null);
+    }
+  };
+
+  const handleRevoke = async (g: ModelAccessGrant) => {
+    if (!confirm(revokeConfirm(g.model, g.agentId))) return;
+    try {
+      await factoryApi.revokeModelAccess(g.agentId, g.model);
+      setSuccessMsg(`${g.agentId} can no longer use ${g.model}.`);
+      setAccessGrants((all) => all.filter((x) => !(x.agentId === g.agentId && x.model === g.model)));
+    } catch (e: any) {
+      setError(failed('take the access away', e));
     }
   };
 
@@ -317,6 +352,11 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                             Default
                           </span>
                         )}
+                        {model.restricted && (
+                          <span className="px-1.5 py-0.5 text-[9px] bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 font-semibold rounded">
+                            {RESTRICT_LABEL}
+                          </span>
+                        )}
                         {isSubscriptionModel(model) && (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[9px] bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-semibold rounded">
                             <Sparkles className="w-2.5 h-2.5" />
@@ -329,6 +369,25 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {modelDisplayLabel(model)}
                       </div>
+                      {model.restricted && manages && (
+                        <div className="mt-1 space-y-0.5" data-testid={`approved-agents-${model.name}`}>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {approvedAgentsLine(accessGrants.filter((g) => g.model === model.name).length)}
+                          </div>
+                          {accessGrants
+                            .filter((g) => g.model === model.name)
+                            .map((g) => (
+                              <div key={g.agentId} className="text-[10px] text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                                <span>
+                                  {g.agentId}: {g.useCase}
+                                </span>
+                                <button onClick={() => void handleRevoke(g)} className="text-rose-600 dark:text-rose-400 underline">
+                                  Take access away
+                                </button>
+                              </div>
+                            ))}
+                        </div>
+                      )}
                       <div className="text-[10px] text-slate-400">Added {model.admittedAt ? new Date(model.admittedAt).toLocaleDateString() : 'when the factory was set up'}</div>
                     </td>
                     <td className="p-3">
@@ -350,13 +409,22 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
                       )}
                     </td>
                     <td className="p-3 text-right space-x-2">
-                      {manages && model.name !== catalog?.default && !isPersonalByomModel(model) && (
+                      {manages && model.name !== catalog?.default && !isPersonalByomModel(model) && !model.restricted && (
                         <button
                           onClick={() => void handleSetDefault(model.name)}
                           disabled={settingDefault === model.name}
                           className="px-2.5 py-1 text-[11px] font-medium text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-950/40 rounded transition-colors"
                         >
                           {settingDefault === model.name ? 'Setting...' : 'Set as Default'}
+                        </button>
+                      )}
+                      {manages && !isPersonalByomModel(model) && (model.restricted || model.name !== catalog?.default) && (
+                        <button
+                          onClick={() => void handleRestrict(model, !model.restricted)}
+                          disabled={restricting === model.name}
+                          className="px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded transition-colors"
+                        >
+                          {restricting === model.name ? 'Saving...' : model.restricted ? 'Open to every agent' : 'Keep for approved agents'}
                         </button>
                       )}
                       {(manages || (ownsPlans && isPersonalByomModel(model))) && (
