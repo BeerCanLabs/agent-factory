@@ -5,6 +5,7 @@ import {
   accessBadge,
   accessCounts,
   cloudAdmitName,
+  cloudModelAlreadyAdmitted,
   cloudAdmitRequest,
   cloudProviderIdOf,
   cloudVendorKey,
@@ -75,5 +76,17 @@ describe('cloud onboarding: admission', () => {
     const req = cloudAdmitRequest(model({ id: 'gemini-2.5-flash', provider: 'vertex-gemini', region: 'us-east1' }), 'gemini-2.5-flash', { input: 0.3, output: 2.5 });
     assert.deepEqual(req, { name: 'gemini-2.5-flash', id: 'gemini-2.5-flash', provider: 'vertex-gemini', region: 'us-east1', price: { inputPerMTok: 0.3, outputPerMTok: 2.5 } });
     assert.equal('vendorId' in req, false);
+  });
+});
+
+describe('cloudModelAlreadyAdmitted (GAP-461)', () => {
+  const m = { id: 'us.anthropic.claude-sonnet-5-5', provider: 'bedrock-converse' as const, region: 'us-east-1' };
+  it('is true when the catalog has the same provider, model id and region under any name', () => {
+    assert.equal(cloudModelAlreadyAdmitted(m, [{ id: m.id, provider: m.provider, region: m.region, credentialMode: 'api-key' }]), true);
+  });
+  it('is false for another region, another provider, or a subscription entry', () => {
+    assert.equal(cloudModelAlreadyAdmitted(m, [{ id: m.id, provider: m.provider, region: 'us-west-2' }]), false);
+    assert.equal(cloudModelAlreadyAdmitted(m, [{ id: m.id, provider: 'vertex-anthropic', region: m.region }]), false);
+    assert.equal(cloudModelAlreadyAdmitted(m, [{ id: m.id, provider: m.provider, region: m.region, credentialMode: 'subscription' }]), false);
   });
 });

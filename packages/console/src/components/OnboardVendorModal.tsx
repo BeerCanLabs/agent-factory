@@ -18,6 +18,7 @@ import { factoryApi } from '../api/client.js';
 import type { StagedModel, AiProviderTemplate, CloudModel, CloudProviderInfo } from '../api/types.js';
 import {
   accessBadge,
+  cloudModelAlreadyAdmitted,
   accessCounts,
   cloudAdmitName,
   cloudAdmitRequest,
@@ -38,6 +39,8 @@ interface OnboardVendorModalProps {
   templates: Record<string, AiProviderTemplate>;
   /** Catalog names already taken, so cloud picks get a non-colliding name. */
   existingModelNames?: string[];
+  /** Models already in the catalog, so a cloud model the factory has is shown as added and never admitted twice (GAP-461). */
+  existingModels?: Array<{ id?: string; provider?: string; region?: string; credentialMode?: string }>;
   /** Open straight at this cloud provider's model scan (the empty state's one-click button). */
   initialCloudProvider?: CloudProviderInfo['id'];
 }
@@ -48,6 +51,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
   onSuccess,
   templates,
   existingModelNames = [],
+  existingModels = [],
   initialCloudProvider,
 }) => {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
@@ -78,7 +82,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
       const res = await factoryApi.scanCloudModels(provider);
       setCloudScanInfo(res.provider);
       setCloudModels(res.models);
-      setSelectedRawIds(initialCloudSelection(res.models));
+      setSelectedRawIds(initialCloudSelection(res.models.filter((m) => !cloudModelAlreadyAdmitted(m, existingModels))));
       const prices: Record<string, { input: number; output: number }> = {};
       for (const m of res.models) {
         prices[m.id] = { input: m.suggestedPrice?.inputPerMTok ?? 2.0, output: m.suggestedPrice?.outputPerMTok ?? 10.0 };
@@ -250,7 +254,7 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
         const taken = new Set(existingModelNames);
         for (const rawId of Array.from(selectedRawIds)) {
           const m = cloudModels.find((x) => x.id === rawId);
-          if (!m) continue;
+          if (!m || cloudModelAlreadyAdmitted(m, existingModels)) continue;
           const name = cloudAdmitName(m, taken);
           taken.add(name);
           await factoryApi.admitModel(cloudAdmitRequest(m, name, admittingPrices[rawId] ?? { input: 1.0, output: 5.0 }));
@@ -546,8 +550,9 @@ export const OnboardVendorModal: React.FC<OnboardVendorModalProps> = ({
                   })()}
                   <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                     {cloudModels.map((m) => {
-                      const selectable = isCloudModelSelectable(m);
-                      const badge = accessBadge(m.access);
+                      const already = cloudModelAlreadyAdmitted(m, existingModels);
+                      const selectable = !already && isCloudModelSelectable(m);
+                      const badge = already ? { label: 'Already added', tone: 'blocked' as const } : accessBadge(m.access);
                       const tone =
                         badge.tone === 'ok'
                           ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'

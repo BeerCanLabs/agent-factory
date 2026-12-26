@@ -445,6 +445,7 @@ export const ExecutiveOfficeView: React.FC<ExecutiveOfficeViewProps> = ({ onOpen
         }}
         templates={catalog?.templates ?? {}}
         existingModelNames={(catalog?.models ?? []).map((m) => m.name)}
+        existingModels={catalog?.models ?? []}
         initialCloudProvider={onboardCloud}
       />
     </div>
