@@ -252,13 +252,14 @@ describe('d4: setup counts any agent, in plain words', () => {
         { id: 'front_door', label: 'Front-door certificate and source ranges', status: 'not delivered', waitsFor: '#1060' },
       ],
     };
-    const { checks, notChecked } = factoryChecks(read);
+    // GAP-457: once the model step is done, its check is listed (before, the step's own row names it).
+    const { checks, notChecked } = factoryChecks(read, { modelStepDone: true });
     assert.deepEqual(checks.map((c) => c.title), ['The default model answers a test call', 'Sign-in provider configured and tested', 'Activity log can be read']);
     assert.deepEqual(notChecked, ['Allowed outside websites', 'Secure web address and allowed networks']);
     // The same words as the readiness screen.
     const page = readinessPage(read);
     for (const line of [...page.unmet, ...page.notDelivered]) assert.ok([...checks.map((c) => c.title), ...notChecked].includes(line.label), line.label);
-    const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} readiness={read} onAct={() => {}} />);
+    const html = renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({ models: true })} readiness={read} onAct={() => {}} />);
     assert.match(html, /The default model answers a test call/);
     assert.match(html, /Allowed outside websites: not on this list of checks yet, so check it yourself\./);
     assert.doesNotMatch(html, /Model route healthy|Egress hosts|Front-door certificate|source ranges/);

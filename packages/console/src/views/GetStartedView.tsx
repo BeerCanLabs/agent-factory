@@ -4,8 +4,8 @@ import { factoryApi, type ReadinessRead } from '../api/client.js';
 import { screenTitle } from '../copy/screen-names.js';
 import { TOKENS_EXPLAINED } from '../components/spend-model.js';
 import { SetupGuide, useSetupGuide, type AdmitView, type SetupGuideController } from './SetupGuide.js';
-import type { StaffPresence } from './setup-guide-model.js';
-import { defaultCandidate, factoryChecks, failingCheckRows, getStartedProgress, getStartedRows, modelChoices, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
+import { setupState, type ModelStepStatus, type StaffPresence } from './setup-guide-model.js';
+import { defaultCandidate, factoryChecks, failingCheckRows, getStartedRows, modelChoices, modelKind, type GetStartedDo, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
 
 const btn = 'px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800';
 const primary = 'px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold';
@@ -20,11 +20,15 @@ export const GetStartedPanel: React.FC<{
   working?: Partial<Record<string, string>>;
   /** GAP-449: the person picked another model in the model step. */
   onChoose?: (model: string) => void;
+  /** GAP-457: the guide's own read of the model test, fresher than a readiness read taken before it. */
+  modelTest?: ModelStepStatus;
   children?: React.ReactNode;
-}> = ({ rows, readiness, onAct, onReopenTour, working = {}, onChoose, children }) => {
-  const { checks, notChecked } = factoryChecks(readiness);
+}> = ({ rows, readiness, onAct, onReopenTour, working = {}, onChoose, modelTest, children }) => {
+  // GAP-457 (#1417): the checks and the progress line come from the one setup state the greeting and the tour read.
+  const modelStepDone = rows.some((r) => r.id === 'models' && r.done);
+  const { checks, notChecked } = factoryChecks(readiness, { modelStepDone, modelTest });
   // GAP-449: "All set" only with every required step done and no failing check.
-  const progress = getStartedProgress(rows, checks);
+  const progress = setupState({ rows, readiness, modelTest, done: { models: modelStepDone } });
   const failing = checks.filter((c) => !c.ok).length;
   // GAP-454 (#1413): a failing check the progress line names is a row of the list, with its own button, at the top.
   const listed = [...failingCheckRows(checks), ...rows];
@@ -154,14 +158,34 @@ export const GetStartedView: React.FC<{
   onGo: (target: Extract<GetStartedTarget, { kind: 'screen' }>) => void;
   onReopenTour?: () => void;
   guide: Omit<React.ComponentProps<typeof SetupGuide>, 'embedded' | 'controller'>;
-}> = ({ agents, done, onGo, onReopenTour, guide }) => {
-  const [readiness, setReadiness] = useState<ReadinessRead | null>(null);
+  /**
+   * GAP-457 (#1417): the shell's readiness read, the same one the greeting and the tour read. When it is not given
+   * (a test, a preview), this page reads it itself.
+   */
+  readiness?: ReadinessRead | null;
+  /** GAP-457: a step done here changed setup; the shell reads the steps and the checks again, together. */
+  onSetupChanged?: () => void;
+}> = ({ agents, done, onGo, onReopenTour, guide, readiness: shared, onSetupChanged }) => {
+  const [ownRead, setOwnRead] = useState<ReadinessRead | null>(null);
   const c = useSetupGuide({ onAdmitted: guide.onAdmitted });
   // The guide's own read is fresher after an action here; the shell's read covers the first paint.
   const stepsDone = c.done ?? done;
+  const probeAt = c.modelState.probe?.at;
+  // GAP-457: read the checks again when the steps or the model test change (the test call changes the probe first),
+  // by value, so the shell's own re-read (a new object with the same steps) does not start another; keep only the newest answer, so an older read can never land after a newer one.
+  const seq = React.useRef(0);
   useEffect(() => {
-    factoryApi.getReadiness().then(setReadiness, () => setReadiness(null));
-  }, [stepsDone]);
+    if (onSetupChanged) {
+      onSetupChanged();
+      return;
+    }
+    const n = ++seq.current;
+    factoryApi.getReadiness().then(
+      (r) => n === seq.current && setOwnRead(r),
+      () => n === seq.current && setOwnRead(null),
+    );
+  }, [JSON.stringify(stepsDone ?? null), probeAt]);
+  const readiness = onSetupChanged ? (shared ?? null) : ownRead;
   // GAP-449: the model step picks the cheapest model unless the person chose another.
   const [picked, setPicked] = useState<string | null>(null);
   const choices = modelChoices(c.models);
@@ -172,7 +196,7 @@ export const GetStartedView: React.FC<{
   };
   const rows = getStartedRows(stepsDone, agents, modelKind(c.defaultModel, c.models), { candidate, choices, state: c.modelState });
   return (
-    <GetStartedPanel rows={rows} readiness={readiness} onAct={act} onReopenTour={onReopenTour} working={rowsWorking(c)} onChoose={setPicked}>
+    <GetStartedPanel rows={rows} readiness={readiness} onAct={act} onReopenTour={onReopenTour} working={rowsWorking(c)} onChoose={setPicked} modelTest={c.modelState.status}>
       <SetupGuide {...guide} embedded controller={c} />
     </GetStartedPanel>
   );

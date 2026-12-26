@@ -38,7 +38,7 @@ import { DrainModal } from './components/DrainModal.js';
 import { UpdateDrawer } from './components/UpdateDrawer.js';
 import { cartridgeUpdateBuckets } from './components/cartridge-updates.js';
 import { refreshUnreadSummary } from './components/unread-dm-model.js';
-import { factoryApi, ADMITTED_AGENT_ID } from './api/client.js';
+import { factoryApi, ADMITTED_AGENT_ID, type ReadinessRead } from './api/client.js';
 import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from './api/types.js';
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
@@ -145,6 +145,9 @@ const MainLayout: React.FC = () => {
     rememberTourClosed(true);
   };
   const [firstRunDone, setFirstRunDone] = useState<Record<string, boolean> | undefined>(undefined);
+  // GAP-457 (#1417): the factory's checks, read with the first-run steps, so Get started, the greeting and the tour agree.
+  const [readiness, setReadiness] = useState<ReadinessRead | null>(null);
+  const firstRunSeq = useRef(0);
   const managerAdmitted = allAgents.some((a) => a.id === ADMITTED_AGENT_ID);
   // GAP-440: one done map for Get started, the pop-up and the docked tour, read from the factory and the fleet.
   const staffRows = allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy, fixture: a.fixture }));
@@ -183,12 +186,19 @@ const MainLayout: React.FC = () => {
   // GAP-445 (d6): the first-run steps and the missing-logins counts are an admin's reads; nobody else asks for them,
   // so a member's page makes no request the factory would refuse (its 403 stays the backstop).
   const loadFirstRun = async () => {
-    if (!readsFirstRunSteps(whoamiRef.current)) return setFirstRunDone(undefined);
-    try {
-      setFirstRunDone((await factoryApi.getFirstRunSteps()).steps);
-    } catch {
-      setFirstRunDone(undefined);
+    if (!readsFirstRunSteps(whoamiRef.current)) {
+      setReadiness(null);
+      return setFirstRunDone(undefined);
     }
+    // GAP-457: the steps and the checks are read together and set together; an older pair never lands after a newer one.
+    const n = ++firstRunSeq.current;
+    const [steps, checks] = await Promise.all([
+      factoryApi.getFirstRunSteps().then((r) => r.steps, () => undefined),
+      factoryApi.getReadiness().catch(() => null),
+    ]);
+    if (n !== firstRunSeq.current) return;
+    setFirstRunDone(steps);
+    setReadiness(checks);
   };
 
   // Outstanding credentials per agent (§6.11 K5). Admin-only on the API; others simply see no counts.
@@ -315,6 +325,8 @@ const MainLayout: React.FC = () => {
               <GetStartedView
                 agents={staffRows}
                 done={firstRunDone}
+                readiness={readiness}
+                onSetupChanged={() => void loadFirstRun()}
                 onReopenTour={reopenSetupTour}
                 onGo={(t) => (t.agentId ? handleSelectAgentDm(t.agentId) : setCurrentScreen(t.screen, t.tab))}
                 guide={{
@@ -490,6 +502,7 @@ const MainLayout: React.FC = () => {
           setupComplete={setupComplete}
           done={firstRunDone}
           staff={staffRows}
+          readiness={readiness}
           onVisit={(screen) => setCurrentScreen(screen)}
           onSkip={closeWelcome}
           onDone={closeWelcome}
@@ -499,6 +512,7 @@ const MainLayout: React.FC = () => {
       {showSetupTour && (
         <SetupTour
           done={setupStepsDone}
+          readiness={readiness}
           attention={staffAttention(allAgents.map((a) => ({ id: a.id, state: a.state, pausedBy: a.pausedBy })))}
           staffHealthUnknown={fleetLoadFailed}
           onGo={(id) => setCurrentScreen(id)}

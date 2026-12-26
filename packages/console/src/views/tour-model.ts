@@ -3,10 +3,11 @@
 import { canAccessSubscriptions, canManagePeople, hasAnyAccess, type Whoami } from '../auth/access-gate.js';
 import { decidableAgents, decideSummary, isFleetAdmin, roleSource, type AgentNames } from '../auth/decide-model.js';
 import { menuAllows } from '../auth/privileges.js';
-import { STAFF_NOTE_LEAD, type StaffHealthNote } from './setup-guide-model.js';
+import { STAFF_NOTE_LEAD, setupState, type StaffHealthNote } from './setup-guide-model.js';
+import type { ReadinessRead } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { getStartedRows, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
+import { failingCheckRows, getStartedRows, type GetStartedRow, type GetStartedTarget } from './get-started-model.js';
 import type { StaffPresence } from './setup-guide-model.js';
 
 export interface TourStop {
@@ -198,7 +199,8 @@ function walkStep(r: GetStartedRow): GreetingWalkStep {
   return {
     id: r.id,
     title: r.title,
-    text: `${r.why ? `${r.why} ` : ''}${r.action.target.kind === 'do' ? `Get started has the button: ${r.action.label}.` : `${r.action.label} opens the screen that does it.`}`,
+    // GAP-457: a check to fix has no why; its note is the plain reason it fails.
+    text: `${r.why ? `${r.why} ` : r.note ? `${r.note} ` : ''}${r.action.target.kind === 'do' ? `Get started has the button: ${r.action.label}.` : `${r.action.label} opens the screen that does it.`}`,
     screen: rowScreen(r.action.target),
   };
 }
@@ -363,7 +365,11 @@ export const MEMBER_CAN_DO = 'Here is what you can do: talk to your agents, chec
 /** The admin offer once required setup is done. */
 export const ADMIN_READY_OFFER = 'Your factory is set up. Want a quick look at where things are?';
 
-export type GreetingKind = 'member' | 'admin-setup' | 'admin-ready' | 'admin-attention';
+/** GAP-457 (#1417): every required step is done but a factory check fails: the greeting says so and names the fixes. */
+export const stepsDoneFixesLeft = (total: number, fixes: ReadonlyArray<string>): string =>
+  `All ${total} required steps are done. Still to fix: ${listWords(fixes.map(lowerFirst))}. Get started has a button for ${fixes.length === 1 ? 'it' : 'each'}.`;
+
+export type GreetingKind = 'member' | 'admin-setup' | 'admin-ready' | 'admin-fix' | 'admin-attention';
 
 export interface GreetingPlan {
   kind: GreetingKind;
@@ -387,6 +393,8 @@ export function greetingPlan(i: {
   staff?: ReadonlyArray<StaffPresence>;
   /** Agent id to name, so the role line names the person's agents as they know them. */
   names?: AgentNames;
+  /** GAP-457: the factory's checks, the same read Get started shows, so both say the same thing. */
+  readiness?: ReadinessRead | null;
 }): GreetingPlan {
   if (!isFleetAdmin(i.whoami)) {
     const walk = tourStops(i.whoami).map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen }));
@@ -394,17 +402,25 @@ export function greetingPlan(i: {
     return { kind: 'member', offer: `${decideSummary(i.whoami, i.names)}. ${MEMBER_CAN_DO}`, walk, primary: 'Show me around' };
   }
   if (i.note) return { kind: 'admin-attention', offer: greetingOffer(i.note, i.setupComplete), walk: greetingWalkSteps(i.note, i.setupComplete), primary: 'Walk me through setup' };
-  const left = getStartedRows(i.done, i.staff ?? []).filter((r) => !r.done);
+  const rows = getStartedRows(i.done, i.staff ?? []);
+  const left = rows.filter((r) => !r.done);
   const required = left.filter((r) => !r.optional);
+  // GAP-457 (#1417): the one setup state Get started reads, so the greeting never says "set up" while it lists a fix.
+  const setup = setupState({ done: i.done, staff: i.staff, readiness: i.readiness, rows });
+  const fixRows = failingCheckRows(setup.fixes);
+  const fixes = setup.fixes.map((c) => c.title);
   // GAP-440: "set up" only when the list itself has no required step open.
   if (i.setupComplete && required.length === 0) {
-    return { kind: 'admin-ready', offer: ADMIN_READY_OFFER, walk: SETUP_TOUR.map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen })), primary: 'Show me around' };
+    if (setup.allSet) return { kind: 'admin-ready', offer: ADMIN_READY_OFFER, walk: SETUP_TOUR.map((t) => ({ id: t.id ?? t.screen, title: t.title, text: t.text, screen: t.screen })), primary: 'Show me around' };
+    return { kind: 'admin-fix', offer: stepsDoneFixesLeft(setup.total, fixes), walk: fixRows.map(walkStep), primary: 'Show me what to fix' };
   }
   // GAP-440: the count and the names are the open required steps on Get started, all of them.
   const count = required.length;
+  const stillToFix = fixes.length ? ` Still to fix: ${listWords(fixes.map(lowerFirst))}.` : '';
   const offer = count
-    ? `${count === 1 ? 'One step is' : `${count} steps are`} left before your factory is ready: ${listWords(required.map((r) => lowerFirst(r.title)))}.`
-    : 'Only optional steps are left. Get started lists them.';
-  const walk = left.map(walkStep);
+    ? `${count === 1 ? 'One step is' : `${count} steps are`} left before your factory is ready: ${listWords(required.map((r) => lowerFirst(r.title)))}.${stillToFix}`
+    : `Only optional steps are left. Get started lists them.${stillToFix}`;
+  // GAP-457: the walk is Get started's list in its order: the fixes first, then the steps left.
+  const walk = [...fixRows, ...left].map(walkStep);
   return { kind: 'admin-setup', offer, walk: walk.length ? walk : [{ id: 'get-started', title: screenTitle('get-started'), text: 'Everything left to set up is on this page.', screen: 'get-started' }], primary: 'Finish setup' };
 }

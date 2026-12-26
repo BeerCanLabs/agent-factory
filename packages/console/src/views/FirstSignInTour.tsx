@@ -4,9 +4,9 @@ import type { Whoami } from '../auth/access-gate.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { AdmitAgentAvatar } from '../components/AdmitAgentAvatar.js';
 import { askAgent, type AskOutcome } from './tour-ask.js';
-import { requiredSetupComplete, staffHealthNote, type StaffAttention, type StaffHealthNote } from './setup-guide-model.js';
+import { requiredSetupComplete, setupState, staffHealthNote, type StaffAttention, type StaffHealthNote } from './setup-guide-model.js';
 import { FIRST_RUN_STEPS, checklist, doneStepIds, managerAdmitted, onProgress, startReadinessPoll, submitAsk, type ChecklistMark } from './tour-progress.js';
-import { charsForStep, FLOW_GREETING_GRAPHIC, REOPEN_HINT, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
+import { charsForStep, FLOW_GREETING_GRAPHIC, REOPEN_HINT, SETUP_NEXT_STEPS, SETUP_TOUR, avatarMood, completionFocus, isComplete, nextIndex, nextSteps, prevIndex, keyAction, revealedText, runPrimary, shouldShowTour, startTypewriter, spokenSteps, stepsDoneFixesLeft, tourProgress, tourStops, trailStates, welcomeFor, type NextStep, type TourStop } from './tour-model.js';
 
 /** True when the person asked the system for less motion. Defaults to true where it cannot be asked, so nothing animates blindly. */
 export function useReducedMotion(): boolean {
@@ -323,17 +323,21 @@ export const FirstRunWelcome: React.FC<React.ComponentProps<typeof WelcomeTour>>
 };
 
 /** The admin's tour after the last setup step. */
-export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onVisit?: (s: ScreenId) => void; onDone?: () => void; onSkip?: () => void; reducedMotion?: boolean; initialIndex?: number; done?: Readonly<Record<string, boolean>>; attention?: ReadonlyArray<StaffAttention>; staffHealthUnknown?: boolean }> = ({ done, attention, staffHealthUnknown, ...p }) => {
+export const SetupTour: React.FC<{ onGo?: (s: ScreenId) => void; onVisit?: (s: ScreenId) => void; onDone?: () => void; onSkip?: () => void; reducedMotion?: boolean; initialIndex?: number; done?: Readonly<Record<string, boolean>>; attention?: ReadonlyArray<StaffAttention>; staffHealthUnknown?: boolean; readiness?: ReadinessRead | null }> = ({ done, attention, staffHealthUnknown, readiness, ...p }) => {
   // #1332: with house staff in ERROR or quarantined, or their health unknown, the tour does not announce a finished factory.
   const note = staffHealthNote(attention ?? [], staffHealthUnknown);
   const warn = note?.text;
   // GAP-440: "set up" only once every required step is done; until then the tour names what is left.
   const finished = requiredSetupComplete(done);
-  const left = finished ? '' : `${tourProgress(SETUP_NEXT_STEPS, done).text} Get started has a button for each. `;
+  // GAP-457 (#1417): the one setup state Get started and the greeting read: with every step done, a failing check is
+  // named. `done` here is already merged with the fleet, so only the checks are taken from it.
+  const setup = setupState({ done, readiness });
+  const fixes = finished && setup.fixes.length ? `${stepsDoneFixesLeft(setup.total, setup.fixes.map((c) => c.title))} ` : '';
+  const left = finished ? fixes : `${tourProgress(SETUP_NEXT_STEPS, done).text} Get started has a button for each. `;
   return (
     <TourPanel
       testId="setup-tour"
-      heading={note ? (note.kind === 'unknown' ? 'Your factory may need attention' : 'Your factory needs attention') : finished ? 'Your factory is set up' : 'Setup is not finished yet'}
+      heading={note ? (note.kind === 'unknown' ? 'Your factory may need attention' : 'Your factory needs attention') : finished ? (fixes ? 'Setup steps are done, with fixes left' : 'Your factory is set up') : 'Setup is not finished yet'}
       intro={warn ? `${warn} Then a short tour of the console, and what to do next.` : `${left}A short tour of the console, then what to do next.`}
       stops={SETUP_TOUR}
       steps={SETUP_NEXT_STEPS}

@@ -330,15 +330,16 @@ describe('d4: the guide speaks once', () => {
   });
 
   it('the owner wording says plainly whether this agent has one owner or several', async () => {
-    assert.equal(ownersRule({ name: 'Ada', kind: 'personal' }), 'Ada has one owner. To give Ada to someone else, remove its owner and add theirs.');
-    assert.equal(ownersRule({ name: 'Ada' }), 'Ada has one owner. To give Ada to someone else, remove its owner and add theirs.');
-    assert.equal(ownersRule({ name: 'Desk', kind: 'team' }), 'Desk is a team agent: it can have several owners, up to 10.');
+    // GAP-457 (#1417): the factory allows one owner at a time for every agent, so the words say Change owner.
+    assert.equal(ownersRule({ name: 'Ada', kind: 'personal' }), 'Ada has one owner at a time. To give Ada to someone else, use Change owner.');
+    assert.equal(ownersRule({ name: 'Ada' }), 'Ada has one owner at a time. To give Ada to someone else, use Change owner.');
+    assert.match(ownersRule({ name: 'Desk', kind: 'team' }), /^Desk is a team agent: its team lead answers for it, and it can have one named owner at a time\./);
     installDom();
     ownersFactory();
     await mount(asAlex(<OwnersEditor agent={ada} canEdit />));
     await waitFor(() => q('[data-owners-rule]') !== null, 'the owner wording');
     const text = document.body.textContent ?? '';
-    assert.match(text, /Ada has one owner\./);
+    assert.match(text, /Ada has one owner at a time\./);
     assert.doesNotMatch(text, /A personal agent has one owner/);
   });
 });

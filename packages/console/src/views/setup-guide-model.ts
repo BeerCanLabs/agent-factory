@@ -8,6 +8,10 @@
 import { FIRST_RUN_ORDER, firstRunNext, firstRunOptional, type FirstRunStepId } from '@beercanlabs/factory-contract/first-run-order';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { plainState } from '../copy/plain-state.js';
+import type { ReadinessRead } from '../api/client.js';
+// GAP-457: the one setup state reads Get started's rows and checks. get-started-model imports this file's helpers too;
+// neither module uses the other at load time, only inside functions, so the cycle is safe.
+import { factoryChecks, getStartedProgress, getStartedRows, setupDone, type FactoryCheck, type GetStartedRow } from './get-started-model.js';
 
 export const STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -113,6 +117,55 @@ const SETUP_REQUIRED: readonly string[] = ['models', 'manager-model', 'hand-off'
 export function requiredSetupComplete(done?: Partial<Record<string, boolean>> | null): boolean {
   if (!done) return false;
   return SETUP_REQUIRED.every((id) => done[id] === true);
+}
+
+// ---- One setup state (GAP-457, #1417) ----
+
+/**
+ * GAP-457 (#1417): the one answer to "is my factory set up?". Get started's progress line, the Factory Manager's
+ * greeting and the docked tour all read it, so they never disagree (round 4: the greeting said "Your factory is set up"
+ * while Get started said "Still to fix: Sign-in provider configured and tested"). It is built from the same reads:
+ * the factory's first-run steps with the fleet, and the factory's readiness checks.
+ */
+export type SetupState = {
+  /** Every required step is done (the same test as `requiredSetupComplete`). */
+  stepsComplete: boolean;
+  /** Every required step is done and no factory check fails. */
+  allSet: boolean;
+  doneCount: number;
+  total: number;
+  /** The required steps not done, by their Get started titles. */
+  stepsLeft: string[];
+  /** The failing factory checks, each with its plain reason and its button. */
+  fixes: FactoryCheck[];
+  /** Get started's progress line ("4 of 4 required steps done. Still to fix: ..."). */
+  text: string;
+};
+
+export function setupState(i: {
+  done?: Partial<Record<string, boolean>> | null;
+  staff?: ReadonlyArray<StaffPresence>;
+  readiness?: ReadinessRead | null;
+  /** The guide's own read of the model test, when the screen has one (fresher than a readiness read taken before it). */
+  modelTest?: ModelStepStatus;
+  /** Get started's rows, when the screen built them with its model details; otherwise built here from `done`. */
+  rows?: ReadonlyArray<GetStartedRow>;
+}): SetupState {
+  const staff = i.staff ?? [];
+  const merged = setupDone(i.done, staff);
+  const rows = i.rows ?? getStartedRows(i.done ?? undefined, staff);
+  const { checks } = factoryChecks(i.readiness, { modelStepDone: merged?.models === true, modelTest: i.modelTest });
+  const progress = getStartedProgress(rows, checks);
+  const required = rows.filter((r) => !r.optional && !r.check);
+  return {
+    stepsComplete: required.every((r) => r.done),
+    allSet: progress.allSet,
+    doneCount: progress.doneCount,
+    total: progress.total,
+    stepsLeft: required.filter((r) => !r.done).map((r) => r.title),
+    fixes: checks.filter((c) => !c.ok),
+    text: progress.text,
+  };
 }
 
 // ---- House-staff health (#1332) ----
