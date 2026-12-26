@@ -108,6 +108,30 @@ describe('ModelStore', () => {
     }
   });
 
+  it('refuses the same cloud model under a second name and names the entry that has it (GAP-461)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'modelstore-test-'));
+    const file = join(tmp, 'catalog.json');
+    try {
+      const store = new ModelStore(file);
+      const base = { provider: 'bedrock-converse', id: 'us.anthropic.claude-sonnet-5-5', region: 'us-east-1', price: { inputPerMTok: 2, outputPerMTok: 10 } };
+      store.admit({ name: 'claude-sonnet-5-5', ...base });
+      assert.throws(
+        () => store.admit({ name: 'claude-sonnet-5-5-bedrock', ...base }),
+        (e: unknown) => (e as { status?: number; code?: string; message: string }).status === 409 && (e as { code?: string }).code === 'model_already_admitted' && /'claude-sonnet-5-5'/.test((e as Error).message),
+      );
+      assert.equal(store.listOffered().length, 1);
+
+      // Re-admitting under its own name still updates it (for example a new price).
+      const updated = store.admit({ name: 'claude-sonnet-5-5', ...base, price: { inputPerMTok: 3, outputPerMTok: 15 } });
+      assert.deepEqual(updated.price, { inputPerMTok: 3, outputPerMTok: 15 });
+      // The same model id in another region is a different offering.
+      assert.equal(store.admit({ name: 'claude-sonnet-5-5-west', ...base, region: 'us-west-2' }).name, 'claude-sonnet-5-5-west');
+      assert.equal(store.listOffered().length, 2);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('disambiguates friendly-name collisions using raw id', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'modelstore-test-'));
     const file = join(tmp, 'catalog.json');

@@ -299,6 +299,26 @@ export class ModelStore {
     if (existing?.credentialMode === 'subscription') {
       throw new ModelCatalogError(409, 'model_name_taken', `Catalog name '${targetName}' is already in use by a subscription entry`);
     }
+    // GAP-461: the same offering (provider, model id, region, endpoint, vendor) is one catalog entry. Admitting it again
+    // under another name would make a second entry that calls the same model; refuse and name the entry that has it.
+    if (!existing || existing.id !== params.id || existing.provider !== params.provider) {
+      for (const other of this.models.values()) {
+        if (other.credentialMode === 'subscription' || other.name === targetName) continue;
+        if (
+          other.provider === params.provider &&
+          other.id === params.id &&
+          (other.region ?? '') === (params.region ?? '') &&
+          (other.endpoint ?? '') === (params.endpoint ?? '') &&
+          (other.vendorId ?? '') === (params.vendorId ?? '')
+        ) {
+          throw new ModelCatalogError(
+            409,
+            'model_already_admitted',
+            `This model is already in the catalog as '${other.name}'. Use that entry, or change its price there.`,
+          );
+        }
+      }
+    }
     if (existing && (existing.id !== params.id || existing.provider !== params.provider)) {
       // Disambiguate using raw id if friendly name collides with a different model
       if (!this.models.has(params.id)) {
