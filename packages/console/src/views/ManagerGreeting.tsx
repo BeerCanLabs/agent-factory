@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import type { Whoami } from '../auth/access-gate.js';
+import type { ReadinessRead } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { isFleetAdmin } from '../auth/decide-model.js';
 import {
@@ -42,7 +43,9 @@ export const ManagerGreeting: React.FC<{
   staff?: ReadonlyArray<StaffPresence>;
   /** GAP-438: agent id to name, so a member's role line names their agents as the header does. */
   names?: Readonly<Record<string, string>>;
-}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false, setupComplete = false, done, staff, names }) => {
+  /** GAP-457 (#1417): the factory's checks, the same read Get started shows, so the greeting names the same fixes. */
+  readiness?: ReadinessRead | null;
+}> = ({ whoami, onVisit, onSkip, onDone, reducedMotion, initialPhase = 'hello', initialWalkIndex = 0, attention = [], staffHealthUnknown = false, setupComplete = false, done, staff, names, readiness }) => {
   const systemReduced = useReducedMotion();
   const reduced = reducedMotion ?? systemReduced;
   const welcome = welcomeFor(whoami);
@@ -51,7 +54,7 @@ export const ManagerGreeting: React.FC<{
   const [walkIndex, setWalkIndex] = useState(initialWalkIndex);
   const note = admin ? staffHealthNote(attention, staffHealthUnknown) : null;
   // d11: the plan depends on role and on setup progress.
-  const plan = greetingPlan({ whoami, setupComplete, note, done, staff, names });
+  const plan = greetingPlan({ whoami, setupComplete, note, done, staff, names, readiness });
   const liveWalk = plan.walk;
   // #1332: the walk is fixed when it starts, so a fleet poll that changes staff health cannot shift the steps under walkIndex.
   const [frozenWalk, setFrozenWalk] = useState<GreetingWalkStep[] | null>(initialPhase === 'walk' ? liveWalk : null);

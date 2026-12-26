@@ -196,13 +196,12 @@ describe('d2: the agent page shows saved changes at once', () => {
       return undefined;
     });
     window.addEventListener('factory-grants-stale', () => (staleEvents += 1));
-    await waitFor(() => !!button('Save owners'), 'the owners');
+    await waitFor(() => !!button('Change owner'), 'the owners');
     assert.equal(q('[data-owner-label="ada"]')!.textContent, 'Your agent');
 
-    await act(async () => (q('button[aria-label="Remove alex"]') as HTMLButtonElement).click());
+    // GAP-457 (#1417): one step: the new owner, then Change owner.
     await act(async () => type(q('[aria-label="Owner\'s email or user name"]') as HTMLInputElement, 'sam'));
-    await act(async () => button(/^Add$/)!.click());
-    await act(async () => button('Save owners')!.click());
+    await act(async () => button('Change owner')!.click());
     await waitFor(() => q('[data-owner-label="ada"]')!.textContent === 'Owned by Sam', 'the header to say Owned by Sam', 1000);
     assert.equal(staleEvents, 1, 'the sign-in is read again, so Agents follows too');
     // Still true once the fleet read lands.
@@ -264,8 +263,7 @@ describe('d2: the agent page shows saved changes at once', () => {
 
     await waitFor(() => !!q('[aria-label="Owner\'s email or user name"]'), 'the owners');
     await act(async () => type(q('[aria-label="Owner\'s email or user name"]') as HTMLInputElement, 'pat'));
-    await act(async () => button(/^Add$/)!.click());
-    await act(async () => button('Save owners')!.click());
+    await act(async () => button('Change owner')!.click());
     await waitFor(() => q('[data-owners-saved]') !== null, 'the owners saved message');
     assert.equal(q('[data-lifecycle-notice]'), null, 'the next action replaced it');
   });

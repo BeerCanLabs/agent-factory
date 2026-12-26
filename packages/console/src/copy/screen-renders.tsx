@@ -136,6 +136,8 @@ export const screens: Record<ScreenId, () => string> = {
   // passed its test and an agent added by hand, so the guard reads every check title and row note Get started shows.
   'get-started': () =>
     renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({})} readiness={readinessFromFactory} onAct={noop} />) +
+    // GAP-457: with the model step done, a failing model test check is a row of its own, with its plain reason.
+    renderToStaticMarkup(<GetStartedPanel rows={getStartedRows({ models: true })} readiness={readinessFromFactory} onAct={noop} />) +
     renderToStaticMarkup(
       <GetStartedPanel
         rows={getStartedRows({ models: true }, [{ id: ada.id, state: 'SLEEPING' }], 'has_default', { state: { status: 'passed', locked: false, message: '', probe: { model: 'test-small', at: '2026-12-24T00:00:00.000Z', ok: true, code: 200 } } })}

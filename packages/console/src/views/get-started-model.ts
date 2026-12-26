@@ -12,7 +12,7 @@ import { FACTORY_MANAGER_ABOUT, FINLEY_ABOUT, agentDisplayName, agentState } fro
 import type { AgentState } from '../api/types.js';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { isDeployedState, type ModelStepState, type StaffPresence } from './setup-guide-model.js';
-import { plainCheckLabel } from './readiness-model.js';
+import { plainCause, plainCheckLabel } from './readiness-model.js';
 
 /** Where a row's button goes: another screen (and tab or agent), or a step this page does in place. */
 export type GetStartedTarget =
@@ -362,23 +362,47 @@ const CHECKS: Record<string, { text: string; action: { label: string; target: Ge
 };
 
 /**
+ * GAP-457 (#1417): why the default model's test call check fails, in plain words, from the factory's own reason
+ * (`modelRouteRow` in packages/control-plane/src/readiness.ts), and the button that fixes it on this page.
+ */
+export function modelRouteCheck(detail: string): { text: string; action: { label: string; target: GetStartedTarget } } {
+  const test = { label: 'Run a test call', target: run('test-model') };
+  if (/no default model/.test(detail)) return { text: 'No default model is set, so there is nothing to test. Make a model the default on AI models.', action: { label: 'Open AI models', target: { kind: 'screen', screen: 'models' } } };
+  const failedCode = detail.match(/failed \(HTTP (\d+)\)/);
+  if (failedCode) return { text: `The last test call of the default model failed (HTTP ${failedCode[1]}). Check its provider on AI models, then run the test call again.`, action: test };
+  if (/^stale/.test(detail)) return { text: 'The last test call that passed is more than 7 days old. Run it again.', action: test };
+  return { text: 'The default model has not had a test call yet.', action: test };
+}
+
+/**
  * The factory checks under the fold: every readiness row that is not a step, never the server's fix text (it names API
  * paths). GAP-444: each title comes from the readiness screen's plain words (`plainCheckLabel`), so both screens say the
- * same thing and neither shows the factory's operator labels. A row the console does not know points to Problems. Rows
- * the factory does not check yet are listed as such, without the issue that will add them.
+ * same thing and neither shows the factory's operator labels. Rows the factory does not check yet are listed as such,
+ * without the issue that will add them.
+ *
+ * GAP-457 (#1417): every failing check says why in plain words, with its button. The default model's test call is the
+ * model step itself, so while that step is not done the step's row names it (no second row for the same thing); once
+ * the step is done a failing check is listed with its reason. `modelTest` is the guide's own read of the same test
+ * record: when it is fresher and passed, a readiness read taken before the test does not list the check (round 4's
+ * "This check does not pass yet." right under "Passed: test-small answered."). A check the console does not know says
+ * the factory's reason in plain words and points to Problems.
  */
-export function factoryChecks(read: ReadinessRead | null | undefined): { checks: FactoryCheck[]; notChecked: string[] } {
+export function factoryChecks(read: ReadinessRead | null | undefined, opts: { modelStepDone?: boolean; modelTest?: ModelStepState['status'] } = {}): { checks: FactoryCheck[]; notChecked: string[] } {
   if (!read) return { checks: [], notChecked: [] };
-  const checks = read.rows
-    .filter((r) => !COVERED_BY_STEPS.has(r.id))
+  const checks = (read.rows ?? [])
+    .filter((r) => !COVERED_BY_STEPS.has(r.id) && !(r.id === 'model_route' && opts.modelStepDone !== true))
     .map((r): FactoryCheck => {
-      const known = CHECKS[r.id];
-      const ok = r.status === 'green';
+      const ok = r.status === 'green' || (r.id === 'model_route' && opts.modelTest === 'passed');
       const title = plainCheckLabel(r.id, r.label);
-      if (known) return { id: r.id, title, ok, ...(ok ? {} : { text: known.text, action: known.action }) };
-      return { id: r.id, title, ok, ...(ok ? {} : { text: 'This check does not pass yet.', action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } } }) };
+      if (ok) return { id: r.id, title, ok };
+      if (r.id === 'model_route') return { id: r.id, title, ok, ...modelRouteCheck(r.detail) };
+      const known = CHECKS[r.id];
+      if (known) return { id: r.id, title, ok, text: known.text, action: known.action };
+      const cause = plainCause(r.detail ?? '').trim();
+      const why = cause && cause !== 'ready' ? `The factory says: ${cause.replace(/\.$/, '')}.` : 'The factory gave no reason.';
+      return { id: r.id, title, ok, text: `${why} Problems shows what to do.`, action: { label: 'Open Problems', target: { kind: 'screen', screen: 'triage' } } };
     });
-  return { checks, notChecked: read.notDelivered.map((n) => plainCheckLabel(n.id, n.label)) };
+  return { checks, notChecked: (read.notDelivered ?? []).map((n) => plainCheckLabel(n.id, n.label)) };
 }
 
 /**
