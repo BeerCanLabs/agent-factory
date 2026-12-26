@@ -268,7 +268,7 @@ describe('d4: the Add an agent form', () => {
     await act(async () => button('Add an agent')!.click());
     await waitFor(() => q('#add-agent-budget') !== null, 'the budget field');
     const label = q('label[for="add-agent-budget"]')!.textContent ?? '';
-    assert.equal(label, 'Budget (USD), needed to work');
+    assert.equal(label, 'Budget (USD)');
     assert.doesNotMatch(label, /optional/i);
     assert.match(q('[data-add-agent-budget-needed]')!.textContent ?? '', /^The agent needs a budget to work\./);
     await act(async () => type(q('#add-agent-name') as HTMLInputElement, 'Ada'));

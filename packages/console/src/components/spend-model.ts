@@ -70,6 +70,21 @@ export const DAY_RESETS = 'The day resets at midnight UTC.';
 /** GAP-455: one plain sentence for what a token is, shown where a price per million tokens first appears. */
 export const TOKENS_EXPLAINED = 'A token is a small piece of text, about three quarters of a word.';
 
+/**
+ * GAP-459: a rough price for one chat message, beside the prices per million tokens, because Sam still found those
+ * technical. A typical message is taken as 2,000 tokens in (the message, the conversation so far and the agent's
+ * instructions) and 500 tokens out (the reply); MESSAGE_ESTIMATE_NOTE says so on screen.
+ */
+export const MESSAGE_TOKENS = { in: 2000, out: 500 } as const;
+export const MESSAGE_ESTIMATE_NOTE = 'A typical message is a rough guess of 2,000 tokens in and 500 out; a long conversation costs more.';
+export function perMessageText(price: { inputPerMTok: number; outputPerMTok: number } | undefined): string {
+  if (!price || !Number.isFinite(price.inputPerMTok) || !Number.isFinite(price.outputPerMTok)) return 'No price set';
+  const usd = (MESSAGE_TOKENS.in * price.inputPerMTok + MESSAGE_TOKENS.out * price.outputPerMTok) / 1_000_000;
+  if (usd === 0) return 'Free';
+  if (usd < 0.01) return 'Less than 1 cent';
+  return `About ${formatSpend(usd)}`;
+}
+
 function line(window: BudgetWindow, limitUsd: number, spentUsd: number): BudgetLine {
   const leftUsd = Math.max(0, limitUsd - spentUsd);
   return {

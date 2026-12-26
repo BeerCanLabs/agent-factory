@@ -226,7 +226,7 @@ describe('decision 3 / d10: one Get started page', () => {
       'Turn on the Agent Builder',
       'Turn on the Skill Builder',
       'Turn on Chuck Finley, Cloud FinOps',
-      'Connect Slack, Discord or Buzz',
+      'Connect a chat app: Slack, Discord or Buzz',
       "Link people's chat accounts",
       'Add your first agent',
       'Deploy your first agent',

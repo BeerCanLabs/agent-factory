@@ -540,7 +540,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
               checked={showFixtures}
               onChange={(e) => onShowFixturesChange?.(e.target.checked)}
             />
-            <span>Show test fixtures ({fixtureCount})</span>
+            <span>Show built-in test agents ({fixtureCount})</span>
           </label>
         )}
 
@@ -641,13 +641,13 @@ export const FleetView: React.FC<FleetViewProps> = ({
                       })()}
                     </div>
                     <div className="flex items-center space-x-2">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{agent.id}</p>
+                      {internals && <p className="text-[11px] text-slate-500 dark:text-slate-400" title="The name the factory uses for this agent in its records">ID: <span className="font-mono">{agent.id}</span></p>}
                       {!internals ? null : isConfigurationHostedAgent(agent) ? (
                         <span
                           className="text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-800/60 px-1.5 py-0.2 rounded border border-slate-200 dark:border-slate-800"
-                          title="Made from settings in this console. A release in a code repository does not change it."
+                          title="Built from settings on this site. A new release in a code repository does not change it."
                         >
-                          made in the console
+                          Built here
                         </span>
                       ) : (
                         <>

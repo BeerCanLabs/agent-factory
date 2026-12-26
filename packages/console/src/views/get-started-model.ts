@@ -8,7 +8,7 @@ import { FIRST_RUN_ORDER, type FirstRunStepId } from '@beercanlabs/factory-contr
 import type { ReadinessRead } from '../api/client.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import type { ScreenTab } from '../copy/screen-routes.js';
-import { FACTORY_MANAGER_ABOUT, agentDisplayName, agentState } from '../copy/plain-state.js';
+import { FACTORY_MANAGER_ABOUT, FINLEY_ABOUT, agentDisplayName, agentState } from '../copy/plain-state.js';
 import type { AgentState } from '../api/types.js';
 import { ADMITTED_AGENT_ID } from '../api/client.js';
 import { isDeployedState, type ModelStepState, type StaffPresence } from './setup-guide-model.js';
@@ -37,7 +37,7 @@ export const SETUP_STEP_TITLES = {
   'agent-builder': 'Turn on the Agent Builder',
   'skill-builder': 'Turn on the Skill Builder',
   finley: `Turn on ${agentDisplayName({ id: 'finley', name: 'Chuck Finley' })}`,
-  channels: 'Connect Slack, Discord or Buzz',
+  channels: 'Connect a chat app: Slack, Discord or Buzz',
   'link-ids': "Link people's chat accounts",
   'hand-off': 'Add your first agent',
   'deploy-agent': 'Deploy your first agent',
@@ -58,7 +58,7 @@ const SETUP_STEP_WHY: Record<SetupStepId, string> = {
   'agent-builder': 'The Agent Builder interviews you and builds new agents. Turn it on so there is someone to build with.',
   'skill-builder': 'The Skill Builder turns a described task into a skill an agent can adopt.',
   finley: "He reads this factory's cloud bill and each agent's spend against its budget, and helps with budgets, budget approvers, and roles. He does not change a budget on his own.",
-  channels: 'Optional. People can chat with agents in the console web interface. Set up Slack, Discord or Buzz later if you want them.',
+  channels: 'Optional. People can chat with agents in the console web interface. Connect a chat app (Slack, Discord or Buzz) later if you want one.',
   'link-ids': 'Optional. Needed only after a chat app is set up, so agents know who is talking there.',
   'hand-off': 'Build one with the Agent Builder, or add one yourself on the Agents page.',
   'deploy-agent': 'An added agent does nothing until it is deployed. Its page has the Deploy button.',
@@ -271,7 +271,7 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         const skillOn = deployed(staff, 'skill-builder');
         rows.push({ id: 'skill-builder', title: SETUP_STEP_TITLES['skill-builder'], done: skillOn, optional: true, lead: 'Optional', ...(skillOn ? { doneLabel: 'On' as const } : d['manager-model'] === true ? {} : { waitFor: 'Turn on the Factory Manager first.' }), why: SETUP_STEP_WHY['skill-builder'], action: skillOn ? { label: 'Chat', target: chat('skill-builder') } : { label: 'Turn it on', target: run('admit-skill-builder') } });
         const finleyOn = deployed(staff, 'finley');
-        rows.push({ id: 'finley', title: SETUP_STEP_TITLES.finley, done: finleyOn, optional: true, lead: 'Optional', ...(finleyOn ? { doneLabel: 'On' as const } : {}), why: SETUP_STEP_WHY.finley, action: finleyOn ? { label: 'Chat', target: chat('finley') } : { label: 'Turn it on', target: run('admit-finley') } });
+        rows.push({ id: 'finley', title: SETUP_STEP_TITLES.finley, done: finleyOn, optional: true, lead: 'Optional', about: FINLEY_ABOUT, ...(finleyOn ? { doneLabel: 'On' as const } : {}), why: SETUP_STEP_WHY.finley, action: finleyOn ? { label: 'Chat', target: chat('finley') } : { label: 'Turn it on', target: run('admit-finley') } });
         break;
       }
       case 'channels':

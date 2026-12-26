@@ -1017,7 +1017,7 @@ export const AgentWorkbench: React.FC<AgentWorkbenchProps> = ({
           </dl>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             {agent.name} keeps its own notes. The factory saves them when it goes to sleep and gives them back when it wakes.
-            Every outside connection it makes goes through the factory, which allows only what an admin granted; it never holds the real keys.
+            It can reach only the outside services an admin allows on its Rules tab, always through the factory. The factory keeps the passwords and keys for those services, so the agent never sees them.
           </p>
         </div>
       )}

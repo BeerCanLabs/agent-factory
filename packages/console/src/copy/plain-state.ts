@@ -69,6 +69,9 @@ const HOUSE_STAFF_JOBS: Record<string, string> = {
 /** GAP-448: one line saying what the Factory Manager is, wherever a person is introduced to it. */
 export const FACTORY_MANAGER_ABOUT = "The Factory Manager is the factory's built-in assistant: an AI helper that comes with the factory, not a person.";
 
+/** GAP-459: what Chuck Finley does, in plain words beside his job label "Cloud FinOps" (Dale chose the label). */
+export const FINLEY_ABOUT = "Chuck keeps an eye on cloud costs: the factory's cloud bill and what each agent spends against its budget.";
+
 /** The job to show beside a house-staff agent's name, or undefined when its name is already its job. */
 export function houseStaffJob(agent: Pick<AgentRecord, 'id' | 'houseStaff'>): string | undefined {
   return HOUSE_STAFF_JOBS[agent.id];
