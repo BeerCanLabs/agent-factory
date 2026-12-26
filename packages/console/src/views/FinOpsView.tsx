@@ -13,7 +13,7 @@ import { isPersonalByomModel, isSubscriptionModel, modelSourceLabel } from '../c
 import { subscriptionSpendTotals } from './subscriptions-model.js';
 import { EXHAUSTED_HEADROOM_LABEL, headroomExhausted } from '../components/fleet-model.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { DAY_RESETS, NO_BUDGET, TOKENS_EXPLAINED, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, shareText, totalSpend } from '../components/spend-model.js';
+import { DAY_RESETS, MESSAGE_ESTIMATE_NOTE, NO_BUDGET, TOKENS_EXPLAINED, budgetLine, budgetLines, factoryBudgetLines, formatSpend, needsFirstBudget, noBudgetYetText, perMessageText, shareText, totalSpend } from '../components/spend-model.js';
 import { BudgetEditor, useMaySetBudget } from '../components/BudgetEditor.js';
 
 interface FinOpsViewProps {
@@ -398,7 +398,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
               <span>Model prices</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              What each AI model costs, per million tokens. {TOKENS_EXPLAINED} The factory uses these prices to count spending; an admin can change them at any time.
+              What each AI model costs, per million tokens, and roughly what one chat message costs. {TOKENS_EXPLAINED} {MESSAGE_ESTIMATE_NOTE} The factory uses these prices to count spending; an admin can change them at any time.
             </p>
           </div>
           {pricingSuccess && (
@@ -416,6 +416,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                 <th className="py-2.5 px-3">Provider</th>
                 <th className="py-2.5 px-3 text-right">Text in, per million tokens</th>
                 <th className="py-2.5 px-3 text-right">Text out, per million tokens</th>
+                <th className="py-2.5 px-3 text-right">One chat message, roughly</th>
                 {showPriceActions && <th className="py-2.5 px-3 text-right">Actions</th>}
               </tr>
             </thead>
@@ -467,6 +468,7 @@ export const FinOpsView: React.FC<FinOpsViewProps> = ({ agents, onRefresh }) => 
                         <span>${m.price?.outputPerMTok.toFixed(2) ?? '—'}</span>
                       )}
                     </td>
+                    <td className="py-2.5 px-3 text-right" data-per-message={m.name}>{isPersonalByomModel(m) ? 'Included in your plan' : perMessageText(m.price)}</td>
                     {showPriceActions && (
                     <td className="py-2.5 px-3 text-right">
                       {isPersonalByomModel(m) ? (

@@ -75,6 +75,11 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
   // the factory counts spend by UTC calendar day, never "the past 24 hours"; the role sentence names what the person does,
   // not "an operator". Phrase forms (and the capitalized button word "Wake"), so the entry can also scan source.
   ['last words', /Logins ready|\bSetting up\b(?! the factory)|Activity log:|Not checked yet|\bwoken\b|Decided shows it as|not sent yet|\bWake\b|\bAwaken|\ban admin,? (?:or )?an operator\b|Held by the factory|past 24 hours|does not check this yet|\b[Aa]ctive [Mm]odel\b|ACTIVE MODEL/],
+  // GAP-459: the words left after the d17 round 4 walkthrough (issue 1419) on the agent Status tab, Agents, Get started
+  // and the Add an agent form. "Buzz" stays: it is a chat app the factory supports, so a screen names it as one ("Connect
+  // a chat app: Slack, Discord or Buzz"). "Cloud FinOps" stays (Dale chose Chuck Finley's job label); a plain line says
+  // what he does. Phrase forms, so the entry can also scan source (isFixtureAgent and showFixtures are code).
+  ['round 5 words', /\badmin granted\b|the real keys|\btest fixtures?\b|made in the console|Connect Slack, Discord or Buzz|(?:Set up|want) Slack, Discord or Buzz|needed to work/i],
   // GAP-452: people read "Asleep" as switched off. A deployed agent that is ready and costs nothing reads "Ready, idle".
   ['old state word', /\b[Aa]sleep\b/],
   // GAP-452: a version number in the chat header ("v1.0.0") tells a person nothing. On screen only.
@@ -89,7 +94,7 @@ export const BANNED_ON_SCREEN: readonly BannedTerm[] = [
  * False claims and jargon are here too, because a screen state a test does not render (a check that passed) still shows them.
  */
 export const BANNED_IN_SOURCE: readonly BannedTerm[] = BANNED_ON_SCREEN.filter(([what]) =>
-  ['false claim', 'jargon', 'unclear phrase', 'unclear words', 'last words', 'old state word', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
+  ['false claim', 'jargon', 'unclear phrase', 'unclear words', 'last words', 'round 5 words', 'old state word', 'section sign', 'gap id', 'task id', 'issue number', 'persona name'].includes(what),
 );
 
 /** Raw error rendering (GAP-427): a browser alert, or a caught error's own text on a screen instead of friendlyError. */

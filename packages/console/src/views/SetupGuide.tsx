@@ -3,7 +3,7 @@ import { CheckCircle, Lock, AlertTriangle, Play, ChevronDown, ChevronRight } fro
 import { factoryApi, ADMITTED_AGENT_ID } from '../api/client.js';
 import { ErrorBanner } from '../components/ErrorBanner.js';
 import { screenTitle } from '../copy/screen-names.js';
-import { FACTORY_MANAGER_ABOUT, agentDisplayName, plainState } from '../copy/plain-state.js';
+import { FACTORY_MANAGER_ABOUT, FINLEY_ABOUT, agentDisplayName, plainState } from '../copy/plain-state.js';
 import type { ScreenId } from '../components/Sidebar.js';
 import { ExecutiveOfficeView } from './ExecutiveOfficeView.js';
 import {
@@ -221,7 +221,7 @@ export const GuideSteps: React.FC<{
       )}
       {step.id === 'channels' && !step.locked && (
         <div className="mt-2 text-xs" data-testid="channels-panel">
-          <p>People can chat with agents in the console. Set up Slack, Discord or Buzz later if you want those channels.</p>
+          <p>People can chat with agents in the console. Connect a chat app (Slack, Discord or Buzz) later if you want one.</p>
           {builderLinks?.onOpenChannels && <button className="underline" onClick={builderLinks.onOpenChannels}>{step.done ? `Open ${screenTitle('channels')}` : 'Set up chat apps'}</button>}
         </div>
       )}
@@ -376,7 +376,7 @@ export const GuideSteps: React.FC<{
       </ol>
       <div id="guide-step-finley" className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs" data-testid="finley-panel">
         <p className="text-sm font-semibold">Factory helper: {agentDisplayName({ id: 'finley', name: 'Chuck Finley' })}</p>
-        <p className="mt-1">Chuck reads this factory's cloud bill and each agent's spend against its budget. Turn him on when you want that help. This step does not need a model.</p>
+        <p className="mt-1">{FINLEY_ABOUT} Turn him on when you want that help. This step does not need a model.</p>
         <StaffAdmitBlock
           admit={finleyAdmit}
           onAdmit={onAdmitFinley}

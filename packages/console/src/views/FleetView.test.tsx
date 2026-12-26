@@ -103,7 +103,7 @@ describe('test fixtures in the fleet', () => {
     const html = renderToStaticMarkup(<FleetView agents={[real, fixture]} onSelectAgent={() => {}} onRefresh={() => {}} />);
     assert.ok(html.includes('Ada'));
     assert.ok(!html.includes('Echo Agent'));
-    assert.ok(html.includes('Show test fixtures (1)'));
+    assert.ok(html.includes('Show built-in test agents (1)'));
   });
   it('lists fixtures once asked', () => {
     const html = renderToStaticMarkup(<FleetView agents={[real, fixture]} showFixtures onSelectAgent={() => {}} onRefresh={() => {}} />);
