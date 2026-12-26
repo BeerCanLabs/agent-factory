@@ -42,19 +42,20 @@ import { factoryApi, ADMITTED_AGENT_ID } from './api/client.js';
 import type { AgentRecord, ApprovalItem, OfferedModel, UnreadDmsSummary } from './api/types.js';
 import { OverworldLens } from './lens/OverworldLens.js';
 import { LENS_OVERWORLD_PATH } from './lens/return-to.js';
-import { screenFromSearch } from './console-location.js';
+import { screenFromSearch, screenHeading } from './console-location.js';
 import { screenTitle, type MenuScreenId } from './copy/screen-names.js';
 import { resolveScreen, searchFor, type PeopleTab, type Route, type ScreenTab, type SecurityTab } from './copy/screen-routes.js';
 
 /** Deep link, e.g. from the OAuth consent page: `/?view=security&tab=api-keys`, `/?view=credentials&agent=<id>`. Old ids still work. */
-function initialLocation(): { screen: MenuScreenId; tab?: ScreenTab; agentId?: string } {
+function initialLocation(): { screen: MenuScreenId; tab?: ScreenTab; agentId?: string; agentPage?: true } {
   return screenFromSearch(window.location.search);
 }
 
 /** Slice 4: keep the address bar on the new form (an old alias is rewritten once it has opened its new place). */
-function writeLocation(route: Route, agentId?: string): void {
+function writeLocation(route: Route, agentId?: string, agentPage = false): void {
   if (typeof window === 'undefined' || !window.history?.replaceState) return;
-  const next = searchFor(route, agentId);
+  // GAP-458 (d5): the agent's own page keeps `page=agent`, so a reload opens it again (not Talk to an agent).
+  const next = searchFor(route, agentId) + (agentPage && route.screen === 'workbench' && agentId ? '&page=agent' : '');
   if (window.location.search !== next) window.history.replaceState(window.history.state, '', `${window.location.pathname}${next}${window.location.hash}`);
 }
 
@@ -121,6 +122,14 @@ const MainLayout: React.FC = () => {
   const [catalogModels, setCatalogModels] = useState<OfferedModel[]>([]);
   // GAP-438 (d5): with no agent in the address, Talk to an agent opens the first agent this person may chat with.
   const [selectedAgentId, setSelectedAgentId] = useState<string>(initial.agentId ?? '');
+  // GAP-458 (d5): Open on Agents opens the agent's own page, titled with its name and with no agent picker; the menu's
+  // Talk to an agent opens the chat with the picker.
+  const [agentPage, setAgentPage] = useState<boolean>(Boolean(initial.agentPage));
+  // GAP-458 (d5): Get started's Add an agent opens Agents with the form open.
+  const [addAgentOnOpen, setAddAgentOnOpen] = useState(false);
+  useEffect(() => {
+    if (addAgentOnOpen && route.screen === 'fleet') setAddAgentOnOpen(false);
+  }, [addAgentOnOpen, route.screen]);
   const whoamiRef = useRef(whoami);
   whoamiRef.current = whoami;
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -250,17 +259,20 @@ const MainLayout: React.FC = () => {
   }, [fleetLoaded, landed, whoami, agents.length]);
 
   const handleOpenCredentials = (agentId: string) => {
+    setAgentPage(false);
     setSelectedAgentId(agentId);
     setCurrentScreen('credentials');
   };
 
   const handleSelectAgent = (agentId: string) => {
+    setAgentPage(true);
     setSelectedAgentId(agentId);
     if ((unread.byAgent[agentId] ?? 0) > 0) setOpenConversationSignal((n) => n + 1);
     setCurrentScreen('workbench');
   };
 
   const handleSelectAgentDm = (agentId: string) => {
+    setAgentPage(false);
     setSelectedAgentId(agentId);
     setOpenConversationSignal((n) => n + 1);
     setCurrentScreen('workbench');
@@ -268,7 +280,7 @@ const MainLayout: React.FC = () => {
 
   const selectedAgent = agents.find((a) => a.id === selectedAgentId) || agents.find((a) => a.id === agentToTalkTo(whoami, agents)) || agents[0];
   const agentNames = Object.fromEntries(allAgents.map((a) => [a.id, a.name]));
-  useEffect(() => writeLocation(route, selectedAgentId), [route, selectedAgentId]);
+  useEffect(() => writeLocation(route, selectedAgentId, agentPage), [route, selectedAgentId, agentPage]);
   const activeAgentsCount = agents.filter((a) => a.state === 'RUNNING').length;
 
   return (
@@ -292,6 +304,7 @@ const MainLayout: React.FC = () => {
           currentScreen={currentScreen}
           onSelectScreen={(id) => {
             setSessionsOwner(undefined);
+            setAgentPage(false);
             // GAP-438 (d5): the menu's Talk to an agent opens an agent this person may chat with.
             if (id === 'workbench') setSelectedAgentId((prev) => agentToTalkTo(whoami, agents, prev) ?? prev);
             setCurrentScreen(id);
@@ -316,7 +329,11 @@ const MainLayout: React.FC = () => {
                 agents={staffRows}
                 done={firstRunDone}
                 onReopenTour={reopenSetupTour}
-                onGo={(t) => (t.agentId ? handleSelectAgentDm(t.agentId) : setCurrentScreen(t.screen, t.tab))}
+                onGo={(t) => {
+                  if (t.agentId) return handleSelectAgentDm(t.agentId);
+                  if (t.open === 'add-agent') setAddAgentOnOpen(true);
+                  setCurrentScreen(t.screen, t.tab);
+                }}
                 guide={{
                   onModelsChanged: loadData,
                   agentIds: allAgents.map((a) => a.id),
@@ -347,11 +364,12 @@ const MainLayout: React.FC = () => {
               onOpenCredentials={handleOpenCredentials}
               onOpenUpdateModal={(agent) => setSelectedAgentForUpdate(agent)}
               onCheckUpdate={handleCheckUpdate}
+              initialAdding={addAgentOnOpen}
             />
           )}
 
           {(currentScreen === 'workbench' || currentScreen === 'credentials') && (
-            <h1 className="text-lg font-semibold text-slate-900 dark:text-white mb-4">{screenTitle(currentScreen)}</h1>
+            <h1 data-screen-title className="text-lg font-semibold text-slate-900 dark:text-white mb-4">{screenHeading(currentScreen, agentPage ? selectedAgent : undefined)}</h1>
           )}
 
           {currentScreen === 'workbench' && selectedAgent && (
@@ -364,6 +382,7 @@ const MainLayout: React.FC = () => {
               unreadCount={unread.byAgent[selectedAgent.id] ?? 0}
               onDmsRead={loadUnread}
               openConversationSignal={openConversationSignal}
+              agentPage={agentPage}
             />
           )}
 

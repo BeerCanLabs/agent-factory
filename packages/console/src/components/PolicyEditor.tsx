@@ -26,6 +26,14 @@ interface PolicyEditorProps {
   lastAction?: { by: string; n: number };
   /** Called as this tab saves or deploys, so the page clears the other parts' messages. */
   onAction?: () => void;
+  /** GAP-458 (d5): called when this tab's Deploy has started, so the page shows the deploy's result here. */
+  onDeployStarted?: () => void;
+  /**
+   * GAP-458 (d5): the page's one message once a deploy pressed here has finished ("Ada is deployed and ready."). It shows
+   * beside this tab's buttons, where the person pressed Deploy, instead of at the top of the page.
+   */
+  deployedNotice?: string | null;
+  onDismissDeployed?: () => void;
 }
 
 /**
@@ -38,7 +46,7 @@ interface PolicyEditorProps {
  * When saving Routes & Hosts, existing budgetUsd, models, currentModel, primaryModel, and secondaryModel
  * are strictly preserved.
  */
-export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels, canDeploy = false, onRefresh, onSetBudget, lastAction, onAction }) => {
+export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOpenModels, canDeploy = false, onRefresh, onSetBudget, lastAction, onAction, onDeployStarted, deployedNotice, onDismissDeployed }) => {
   const idBase = useId();
   const [policy, setPolicy] = useState<AgentPolicy | null>(null);
   const [modelsState, setModelsState] = useState<AgentModelsState | null>(null);
@@ -159,6 +167,7 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
     setError(null);
     try {
       await factoryApi.deployAgent(agent.id);
+      onDeployStarted?.();
       // GAP-439: the ready state is named with the one agent-state vocabulary. GAP-450: the deploy's message replaces
       // the save's.
       setSaved(null);
@@ -398,12 +407,8 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
           {deployNote}
         </p>
       )}
-      {deployed && !error && (
-        <p role="status" data-deploy-started className="text-xs text-emerald-600 dark:text-emerald-400">
-          {deployed}
-        </p>
-      )}
-      <div className="flex items-center gap-2">
+      {/* GAP-458 (d5): the deploy's progress and its result show here, beside the buttons the person pressed. */}
+      <div className="flex flex-wrap items-center gap-2" data-rules-actions>
         {canEdit && (
           <button
             onClick={() => void save()}
@@ -423,6 +428,22 @@ export const PolicyEditor: React.FC<PolicyEditorProps> = ({ agent, canEdit, onOp
             <UploadCloud className="w-3.5 h-3.5" />
             <span>{deploying ? 'Deploying…' : `Deploy ${agent.name}`}</span>
           </button>
+        )}
+        {deployed && !error && (
+          <p role="status" data-deploy-started className="text-xs text-emerald-600 dark:text-emerald-400">
+            {deployed}
+          </p>
+        )}
+        {deployedNotice && (
+          <div role="status" data-deployed className="flex items-center gap-2 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200">
+            <CheckCircle className="w-4 h-4" />
+            <span>{deployedNotice}</span>
+            {onDismissDeployed && (
+              <button type="button" onClick={onDismissDeployed} aria-label="Dismiss" className="ml-1">
+                ✕
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

@@ -77,6 +77,8 @@ interface FleetViewProps {
   onCheckUpdate?: (agentId: string) => Promise<void>;
   /** The tab it opens on (tests); otherwise Your agents, or All for someone who owns none. */
   initialCategory?: FleetCategory;
+  /** GAP-458 (d5): open on the Add an agent form (Get started's Add an agent). */
+  initialAdding?: boolean;
 }
 
 export const FleetView: React.FC<FleetViewProps> = ({
@@ -92,6 +94,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   onOpenUpdateModal,
   onCheckUpdate,
   initialCategory,
+  initialAdding = false,
 }) => {
   const permissions = usePermissions();
   const { whoami } = useAuth();
@@ -115,7 +118,7 @@ export const FleetView: React.FC<FleetViewProps> = ({
   const may = (action: AgentAction, agent: AgentRecord) => ROLE_ALLOWS[action] || mayOnAgent(whoami, action, agent.id);
   // GAP-437 (d17 d1): Add an agent shows for whoever whoami says may create agents (GAP-438 helper).
   const canAddAgent = mayCreateAgents(whoami);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(initialAdding && canAddAgent);
   // GAP-445 (d6): the factory's own workings (System, test fixtures, program and login chips) are for people who run it.
   const internals = showsFactoryInternals(whoami, permissions.canWake);
   const shownAgents = visibleAgents(allAgents, internals && showFixtures);

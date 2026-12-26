@@ -216,7 +216,8 @@ describe('d4: setup counts any agent, in plain words', () => {
     assert.equal(before.find((r) => r.id === 'agent-builder')!.optional, true, 'GAP-449: optional from the start');
     assert.equal(getStartedProgress(before).text, '2 of 4 required steps done. Left: Add your first agent and Deploy your first agent.');
     // Without the Agent Builder, the first agent is added on the Agents page; nothing has to be turned on first.
-    assert.deepEqual(before.find((r) => r.id === 'hand-off')!.action, { label: 'Add an agent', target: { kind: 'screen', screen: 'fleet' } });
+    // GAP-458 (d5): Add an agent opens the form on Agents with the first click.
+    assert.deepEqual(before.find((r) => r.id === 'hand-off')!.action, { label: 'Add an agent', target: { kind: 'screen', screen: 'fleet', open: 'add-agent' } });
     assert.equal(before.find((r) => r.id === 'hand-off')!.waitFor, undefined);
 
     // The factory read need not say so: any built agent completes the step.
