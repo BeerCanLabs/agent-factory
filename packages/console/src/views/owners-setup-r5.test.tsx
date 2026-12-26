@@ -47,7 +47,7 @@ const { createRoot } = await import('react-dom/client');
 
 const auth = (whoami: Whoami, name: string) => ({
   user: { email: whoami.actor!.slice(5), name, roles: whoami.roles ?? [], provider: 'API key', actor: whoami.actor } as never,
-  activeRole: 'admin',
+  activeRole: 'admin' as const,
   setActiveRole: () => {},
   isLoading: false,
   hasRole: () => true,
