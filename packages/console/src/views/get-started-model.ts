@@ -16,7 +16,7 @@ import { plainCause, plainCheckLabel } from './readiness-model.js';
 
 /** Where a row's button goes: another screen (and tab or agent), or a step this page does in place. */
 export type GetStartedTarget =
-  | { kind: 'screen'; screen: ScreenId; tab?: ScreenTab; agentId?: string }
+  | { kind: 'screen'; screen: ScreenId; tab?: ScreenTab; agentId?: string; /** GAP-458: open the Add an agent form on arrival. */ open?: 'add-agent' }
   | { kind: 'do'; step: GetStartedDo };
 
 /**
@@ -285,11 +285,13 @@ export function getStartedRows(rawDone: Partial<Record<string, boolean>> | undef
         // the Agents page's Add an agent is the other, and it needs nothing turned on.
         const builderOn = deployed(staff, 'agent-builder');
         const agents: GetStartedTarget = { kind: 'screen', screen: 'fleet' };
+        // GAP-458 (d5): "Add an agent" opens the form on Agents with the first click, not only the Agents page.
+        const addAgent: GetStartedTarget = { kind: 'screen', screen: 'fleet', open: 'add-agent' };
         rows.push({
           ...base,
           title: SETUP_STEP_TITLES['hand-off'],
           why: SETUP_STEP_WHY['hand-off'],
-          action: isDone ? { label: 'Open Agents', target: agents } : builderOn ? { label: 'Start', target: chat('agent-builder') } : { label: 'Add an agent', target: agents },
+          action: isDone ? { label: 'Open Agents', target: agents } : builderOn ? { label: 'Start', target: chat('agent-builder') } : { label: 'Add an agent', target: addAgent },
         });
         // GAP-449: deploying the first agent follows adding it, and is the last required step.
         const deployDone = d['deploy-agent'] === true;
