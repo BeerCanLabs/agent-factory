@@ -7,7 +7,7 @@
 //   node provider.mjs plan  --deployment acme-gcp-dev [--module <dir>]
 //   node provider.mjs apply --deployment acme-gcp-dev [--module <dir>] [--yes]
 import { spawnSync } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -163,6 +163,40 @@ function cleanPlanOnlyOutput(text) {
     .join('\n');
 }
 
+// A project whose Cloud Run service agent was deleted (for example by an earlier teardown) keeps a
+// "deleted:" binding, and new Cloud Run services then fail with SECRETS_ACCESS_CHECK_FAILED. Recreate the
+// service identity when its live binding is missing. Idempotent.
+function ensureCloudRunServiceAgent(project) {
+  const policy = run('gcloud', ['projects', 'get-iam-policy', project, '--format=json'], { capture: true, allowFail: true });
+  if (policy.status !== 0) return;
+  let live = false;
+  try {
+    for (const b of JSON.parse(policy.stdout || '{}').bindings || []) {
+      if (b.role !== 'roles/run.serviceAgent') continue;
+      if ((b.members || []).some((m) => /^serviceAccount:service-[0-9]+@serverless-robot-prod\.iam\.gserviceaccount\.com$/.test(m))) live = true;
+    }
+  } catch { return; }
+  if (live) return;
+  console.log('Cloud Run service agent is missing from this project; recreating its service identity.');
+  run('gcloud', ['beta', 'services', 'identity', 'create', '--service=run.googleapis.com', `--project=${project}`], { allowFail: true });
+}
+
+// crane reads ~/.docker/config.json, where `gcloud auth configure-docker` registers the credential helper
+// docker-credential-gcloud. That helper lives in the Cloud SDK bin directory, which is often not on PATH
+// (Homebrew cask installs). Put gcloud's own directory on PATH so the image mirror can authenticate.
+function ensureDockerCredentialHelperOnPath() {
+  const which = (bin) => {
+    const r = spawnSync('which', [bin], { encoding: 'utf8' });
+    return r.status === 0 ? String(r.stdout || '').trim().split('\n')[0] : '';
+  };
+  if (which('docker-credential-gcloud')) return;
+  const gcloud = which('gcloud');
+  if (!gcloud) return;
+  let dir;
+  try { dir = dirname(realpathSync(gcloud)); } catch { dir = dirname(gcloud); }
+  if (existsSync(join(dir, 'docker-credential-gcloud'))) process.env.PATH = `${dir}:${process.env.PATH || ''}`;
+}
+
 function run(cmd, args, opts = {}) {
   // `input` needs a piped stdin: with an inherited stdin spawnSync silently drops it (an empty secret payload).
   const stdin = opts.input !== undefined ? 'pipe' : opts.capture ? 'ignore' : 'inherit';
@@ -195,6 +229,7 @@ export function preflight(cfg, { planOnly = false } = {}) {
   }
   if (planOnly) return;
   run('gcloud', ['services', 'enable', ...REQUIRED_APIS, `--project=${p}`]);
+  ensureCloudRunServiceAgent(p);
   const b = stateBucket(cfg);
   if (!ok('gcloud', ['storage', 'buckets', 'describe', `gs://${b}`, `--project=${p}`])) {
     run('gcloud', ['storage', 'buckets', 'create', `gs://${b}`, `--project=${p}`, `--location=${cfg.gcp.region ?? 'us-central1'}`, '--uniform-bucket-level-access', '--public-access-prevention']);
@@ -252,10 +287,17 @@ export function mirrorImages(cfg) {
   // The platform repo itself is Terraform-owned (google_artifact_registry_repository.platform).
   const region = cfg.gcp.region ?? 'us-central1';
   run('gcloud', ['auth', 'configure-docker', `${region}-docker.pkg.dev`, '--quiet']);
+  ensureDockerCredentialHelperOnPath();
   for (const n of PLATFORM_IMAGES) {
     const src = cfg.release?.images?.[n];
     if (!src) continue;
     const dst = `${registry(cfg)}/${n.replace(/_/g, '-')}:${cfg.release.version ?? 'mirror'}-${src.slice(-12)}`;
+    // Already mirrored by digest (a re-run, or copied by Cloud Build when this machine cannot push): nothing to copy.
+    const want = src.includes('@') ? src.slice(src.indexOf('@') + 1) : '';
+    if (want) {
+      const have = run('gcloud', ['artifacts', 'docker', 'images', 'describe', `${registry(cfg)}/${n.replace(/_/g, '-')}@${want}`, `--project=${cfg.gcp.project_id}`, '--format=value(image_summary.digest)'], { capture: true, allowFail: true });
+      if (have.status === 0 && String(have.stdout || '').includes(want)) { console.log(`image ${n} is already in the platform registry; skipping copy`); continue; }
+    }
     run('crane', ['copy', src, dst]);
   }
 }
