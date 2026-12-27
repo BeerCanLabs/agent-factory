@@ -10,6 +10,7 @@ import {
   type BuildSkill,
   type SourceRef,
 } from '../runtime.js';
+import { ecrTagDigest, type EcrSend } from './image-digest.js';
 
 const TERMINAL_FAILURES = new Set(['FAILED', 'FAULT', 'TIMED_OUT', 'STOPPED']);
 
@@ -65,8 +66,22 @@ export function skillsEnv(skills: readonly BuildSkill[]): string {
 }
 
 /**
+ * L4: a tag is written once. When the registry already has it, that image is the build of this source and these skills,
+ * so no build runs. The digest always comes from the registry, never from the build.
+ */
+async function publishedOnce(repositoryUri: string, tag: string, ecr: EcrSend | undefined, build: () => Promise<void>): Promise<string> {
+  const existing = await ecrTagDigest(repositoryUri, tag, { ecr });
+  if (existing) return `${repositoryUri}@${existing}`;
+  await build();
+  const digest = await ecrTagDigest(repositoryUri, tag, { ecr });
+  if (!digest) throw new AdmissionRefusedError('push_failed', `the build ended but ${tag} is not in the registry`);
+  return `${repositoryUri}@${digest}`;
+}
+
+/**
  * Admission build for one pinned commit: the buildspec clones the repo, checks out GIT_COMMIT, refuses a repo
- * without tests, runs them, builds, and pushes `<ecr>:<agentId>-<commit[:12]>`. Polls until the build ends.
+ * without tests, runs them, builds, and pushes `<ecr>:<agentId>-<commit[:12]>`. Polls until the build
+ * ends, and returns the image by digest (L4).
  *
  * With `opts.skills` (SK4) the buildspec also fetches each adopted skill at its pinned commit, checks it, and adds one
  * layer holding the skills and their manifest on top of the agent's own image; the tag then carries a hash of the pins
@@ -75,7 +90,7 @@ export function skillsEnv(skills: readonly BuildSkill[]): string {
 export async function buildAgentImage(
   agentId: string,
   source: SourceRef,
-  opts: { client?: Pick<CodeBuildClient, 'send'>; pollMs?: number; projectName?: string; skills?: readonly BuildSkill[]; onBuild?: (build: BuildProgress) => void } = {},
+  opts: { client?: Pick<CodeBuildClient, 'send'>; ecr?: EcrSend; pollMs?: number; projectName?: string; skills?: readonly BuildSkill[]; onBuild?: (build: BuildProgress) => void } = {},
 ): Promise<string> {
   const ecrRepoUri = process.env.FACTORY_ECR_REPO_URI;
   if (!ecrRepoUri) throw new Error('FACTORY_ECR_REPO_URI environment variable is required');
@@ -89,8 +104,8 @@ export async function buildAgentImage(
   // Only set when there are skills: the project defines no SKILLS of its own, and an empty override may be refused.
   const env = { AGENT_ID: agentId, REPO_URL: source.repo, GIT_COMMIT: source.commit, IMAGE_TAG: tag, ...(skillsValue ? { SKILLS: skillsValue } : {}) };
 
-  await runBuild(client, opts.projectName ?? process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder', env, opts.pollMs, opts.onBuild);
-  return `${ecrRepoUri}:${tag}`;
+  return publishedOnce(ecrRepoUri, tag, opts.ecr, () =>
+    runBuild(client, opts.projectName ?? process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder', env, opts.pollMs, opts.onBuild));
 }
 
 function buildPhaseOf(build: Build): string | undefined {
@@ -162,7 +177,7 @@ export async function buildSkillsImage(
   agentId: string,
   base: { image: string; commit: string },
   skills: readonly BuildSkill[],
-  opts: { client?: Pick<CodeBuildClient, 'send'>; pollMs?: number; projectName?: string; packageStoreUri?: string; onBuild?: (build: BuildProgress) => void } = {},
+  opts: { client?: Pick<CodeBuildClient, 'send'>; ecr?: EcrSend; pollMs?: number; projectName?: string; packageStoreUri?: string; onBuild?: (build: BuildProgress) => void } = {},
 ): Promise<string> {
   const ecrRepoUri = process.env.FACTORY_ECR_REPO_URI;
   if (!ecrRepoUri) throw new Error('FACTORY_ECR_REPO_URI environment variable is required');
@@ -182,8 +197,8 @@ export async function buildSkillsImage(
     SKILLS: skillsValue,
     ...(packageStoreUri ? { PACKAGE_STORE_URI: packageStoreUri } : {}),
   };
-  await runBuild(client, opts.projectName ?? process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder', env, opts.pollMs, opts.onBuild);
-  return `${ecrRepoUri}:${tag}`;
+  return publishedOnce(ecrRepoUri, tag, opts.ecr, () =>
+    runBuild(client, opts.projectName ?? process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder', env, opts.pollMs, opts.onBuild));
 }
 
 type LogsSend = { send(command: GetLogEventsCommand): Promise<{ events?: Array<{ timestamp?: number; message?: string }> }> };

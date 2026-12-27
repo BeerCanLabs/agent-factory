@@ -97,6 +97,10 @@ function writeSkill(dir: string, files: Record<string, string>): string {
   return dir;
 }
 
+/** A landing-zone file as Terraform's `indent(8, file(...))` puts it in a buildspec. */
+const indented = (rel: string) =>
+  readFileSync(new URL(`../../../landing-zones/aws/${rel}`, import.meta.url), 'utf8').replace(/\n$/, '').split('\n').map((l, i) => (i === 0 || l === '' ? l : `        ${l}`)).join('\n');
+
 describe('SK1 E1 E5 S1 the skill check script on fixture skills', { concurrency: false }, () => {
   let work: string;
   let script: string;
@@ -497,15 +501,13 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
 
   it('every buildspec in landing-zones/aws/codebuild.tf fits within CodeBuild 25,600 character limit', () => {
     const tf = readFileSync(join(REPO_ROOT, 'landing-zones', 'aws', 'codebuild.tf'), 'utf8');
-    const composeScript = readFileSync(join(REPO_ROOT, 'landing-zones', 'aws', 'compose-skills.sh'), 'utf8');
-    const embeddedCompose = composeScript.replace(/\n$/, '').split('\n').map((l, i) => (i === 0 ? l : l === '' ? '' : `        ${l}`)).join('\n');
     const projects = tf.matchAll(/resource "aws_codebuild_project" "([^"]+)" \{[\s\S]*?buildspec = <<EOF\n([\s\S]*?)\nEOF/g);
     let count = 0;
     for (const match of projects) {
       const [, name, heredoc] = match;
       count++;
       const rendered = heredoc
-        .replace('${indent(8, file("${path.module}/compose-skills.sh"))}', () => embeddedCompose)
+        .replace(/\$\{indent\(8, file\("\$\{path\.module\}\/([^"]+)"\)\)\}/g, (_, rel) => indented(rel))
         .replaceAll('$${', () => '${')
         .replaceAll('%%{', () => '%{');
       // CodeBuild enforces max 25,600 chars; AWS API transmissions normalize newlines to CRLF

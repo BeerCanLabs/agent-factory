@@ -8,6 +8,7 @@ import { CloudWatchLogsClient, GetLogEventsCommand } from "@aws-sdk/client-cloud
 import { SecretsManagerClient, DescribeSecretCommand } from "@aws-sdk/client-secrets-manager";
 import { RunLogsUnavailableError, type RunLogPage } from "../runtime.js";
 import { agentContainerSecrets } from "./gatekeeper-held.js";
+import { pinnedEcrImage, type EcrSend } from "./image-digest.js";
 
 /** Container name in the agent task definition. The awslogs stream is `agent-<agentId>/<this>/<taskId>`. */
 export const AGENT_CONTAINER_NAME = "agent-container";
@@ -55,7 +56,7 @@ export function agentEnvironment(mindBucket: string, memoryPrefix: string, launc
  * Registers an ECS Fargate Task Definition for a Factory agent.
  * 
  * @param agentId - The unique identifier for the agent
- * @param imageUri - The container image URI
+ * @param imageUri - The container image, by digest or by a tag in ECR (resolved to its digest)
  * @param secrets - Array of AWS Secrets Manager secret names or ARNs (gatekeeper-held ones are dropped, S1)
  * @param taskRoleArn - ARN for the task role
  * @param execRoleArn - ARN for the task execution role
@@ -68,11 +69,14 @@ export async function registerAgentTaskDefinition(
   execRoleArn: string,
   memoryPrefix: string = agentId,
   launchEnv: Record<string, string> = {},
+  deps: { client?: Pick<ECSClient, 'send'>; ecr?: EcrSend } = {},
 ) {
   // Landing-zone settings (never hard-coded here): where minds live and where logs go.
   const mindBucket = process.env.FACTORY_MIND_BUCKET;
   const logGroup = process.env.FACTORY_LOG_GROUP;
   if (!mindBucket || !logGroup) throw new Error('FACTORY_MIND_BUCKET and FACTORY_LOG_GROUP must be set to register agent compute');
+  // L4: the task definition names the image by digest, so what a wake runs is what was registered.
+  const image = await pinnedEcrImage(imageUri, { ecr: deps.ecr });
   // S1: gatekeeper-held secrets (e.g. NOTION_API_KEY) are injected at egress by the gatekeeper-egress, never into the container.
   const resolvedSecrets = await Promise.all(
     agentContainerSecrets(secrets).map(async (secretNameOrArn, i) => {
@@ -100,7 +104,7 @@ export async function registerAgentTaskDefinition(
     containerDefinitions: [
       {
         name: AGENT_CONTAINER_NAME,
-        image: imageUri,
+        image,
         essential: true,
         secrets: resolvedSecrets,
         // The shim (packages/hydrate) pulls the mind into MEMORY_DIR before the worker starts and pushes it after.
@@ -117,7 +121,7 @@ export async function registerAgentTaskDefinition(
     ],
   });
 
-  const response = await ecsClient.send(command);
+  const response = await (deps.client ?? ecsClient).send(command);
   return response.taskDefinition;
 }
 

@@ -139,7 +139,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     }
   });
 
-  it('starts the pinned Cloud Build with clone/test/build/push steps and returns the immutable image URI', async () => {
+  it('starts the pinned Cloud Build with clone/test/build/push steps and returns the image by digest', async () => {
     process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
     process.env.FACTORY_ARTIFACT_REGISTRY = AR;
     let created: GcpBuild | undefined;
@@ -154,12 +154,20 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
         return [{ id: 'cb-1', status: polls < 2 ? 'WORKING' : 'SUCCESS' }] as any;
       },
     };
+    const DIGEST = `sha256:${'d'.repeat(64)}`;
+    let asked = 0;
+    const registry = {
+      async request() {
+        if (asked++ === 0) throw Object.assign(new Error('no such tag'), { code: 404 });
+        return { data: { version: `projects/p/locations/l/repositories/r/packages/i/versions/${DIGEST}` } };
+      },
+    };
     const uri = await buildAgentImage(
       'donna',
       { repo: 'https://github.com/BeerCanLabs/donna-agent.git', commit: C },
-      { client, pollMs: 1 },
+      { client, registry, pollMs: 1 },
     );
-    assert.equal(uri, `${AR}:donna-e3410b53beb5`);
+    assert.equal(uri, `${AR}@${DIGEST}`);
     assert.deepEqual(
       created?.steps?.map((s) => s.id),
       ['clone', 'test', 'build', 'push'],
@@ -194,7 +202,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     let capturedJob: any;
     const jobName = await registerAgentJob(
       'donna',
-      `${AR}:donna-e3410b53beb5`,
+      `${AR}@sha256:${"d".repeat(64)}`,
       ['ANTHROPIC_API_KEY', 'DISCORD_BOT_TOKEN'],
       'factory-agent-donna@bcl-factory.iam.gserviceaccount.com',
       'donna',

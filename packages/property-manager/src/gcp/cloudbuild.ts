@@ -11,6 +11,7 @@ import {
   type BuildSkill,
   type SourceRef,
 } from '../runtime.js';
+import { arTagDigest, type GcpRegistryClient } from './image-digest.js';
 
 export type GcpBuild = protos.google.devtools.cloudbuild.v1.IBuild;
 
@@ -350,6 +351,7 @@ export async function buildAgentImage(
   source: SourceRef,
   opts: {
     client?: Pick<CloudBuildClient, 'createBuild' | 'getBuild'>;
+    registry?: GcpRegistryClient;
     pollMs?: number;
     skills?: readonly BuildSkill[];
   } = {},
@@ -371,6 +373,9 @@ export async function buildAgentImage(
 
   const tag = imageTagFor(agentId, source.commit, skills);
   const imageUri = `${arRepo}:${tag}`;
+  // L4: a tag is written once; the published image is the build of this source and these skills.
+  const published = await arTagDigest(arRepo, tag, { client: opts.registry });
+  if (published) return `${arRepo}@${published}`;
   const client = opts.client ?? new CloudBuildClient();
 
   const sourceTokenHosts = (process.env.FACTORY_AGENT_SOURCE_TOKEN_HOSTS || 'github.com')
@@ -431,7 +436,6 @@ export async function buildAgentImage(
         waitFor: ['build'],
       },
     ],
-    images: [imageUri],
     options: {
       logging: 'CLOUD_LOGGING_ONLY' as const,
     },
@@ -449,7 +453,9 @@ export async function buildAgentImage(
     const [currentBuild] = await client.getBuild({ projectId, id: buildId });
     const status = currentBuild.status as string | undefined;
     if (status === 'SUCCESS') {
-      return imageUri;
+      const digest = await arTagDigest(arRepo, tag, { client: opts.registry });
+      if (!digest) throw new AdmissionRefusedError('push_failed', `the build ended but ${tag} is not in the registry`);
+      return `${arRepo}@${digest}`;
     }
     if (status && TERMINAL_FAILURES.has(status)) {
       throw admissionFailure(currentBuild);

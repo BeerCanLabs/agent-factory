@@ -58,6 +58,18 @@ function fakeDeployProvider(): FakeDeploy {
   return fake;
 }
 
+/** A registry without the tag until the build has run (L4: a published tag is never built again). */
+const DIGEST = `sha256:${'d'.repeat(64)}`;
+function newTag() {
+  let asked = 0;
+  return {
+    send: async (): Promise<any> => {
+      if (asked++ === 0) throw Object.assign(new Error('no such tag'), { name: 'ImageNotFoundException' });
+      return { imageDetails: [{ imageDigest: DIGEST }] };
+    },
+  };
+}
+
 describe('§6.8 L3/L4: pinned registration, admission build, and SHA-tagged deploy', { concurrency: false }, () => {
   let cp: http.Server;
   let port = 0;
@@ -277,7 +289,7 @@ describe('AWS admission build (CodeBuild)', () => {
     }
   });
 
-  it('starts the pinned build and returns the commit-tagged image, polling until it ends', async () => {
+  it('starts the pinned build and returns the image by digest, polling until it ends', async () => {
     process.env.FACTORY_ECR_REPO_URI = ECR;
     const sent: Array<{ name: string; input: any }> = [];
     let polls = 0;
@@ -289,8 +301,8 @@ describe('AWS admission build (CodeBuild)', () => {
         return { builds: [{ id: 'b-1', buildStatus: polls < 2 ? 'IN_PROGRESS' : 'SUCCEEDED' }] };
       },
     };
-    const image = await buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, pollMs: 1 });
-    assert.equal(image, `${ECR}:donna-e3410b53beb5`);
+    const image = await buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, ecr: newTag(), pollMs: 1 });
+    assert.equal(image, `${ECR}@${DIGEST}`);
     const env = Object.fromEntries(sent[0].input.environmentVariablesOverride.map((v: any) => [v.name, v.value]));
     assert.deepEqual(env, { AGENT_ID: 'donna', REPO_URL: REPO, GIT_COMMIT: C1, IMAGE_TAG: 'donna-e3410b53beb5' });
     assert.equal(sent[0].input.sourceLocationOverride, undefined);
@@ -306,7 +318,7 @@ describe('AWS admission build (CodeBuild)', () => {
       },
     };
     await assert.rejects(
-      buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, pollMs: 1 }),
+      buildAgentImage('donna', { repo: REPO, commit: C1 }, { client: client as any, ecr: newTag(), pollMs: 1 }),
       (err: unknown) => err instanceof AdmissionRefusedError && err.reason === 'no_tests' && err.phase === 'PRE_BUILD',
     );
   });

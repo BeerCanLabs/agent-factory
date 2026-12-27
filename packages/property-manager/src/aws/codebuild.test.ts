@@ -6,6 +6,18 @@ import { GetLogEventsCommand } from '@aws-sdk/client-cloudwatch-logs';
 import { buildSkillsImage, buildAgentImage, readAgentBuild, skillsEnv } from './codebuild.js';
 import { AdmissionRefusedError, BuildStatusUnavailableError, type BuildProgress, type BuildSkill } from '../runtime.js';
 
+/** A registry without the tag until the build has run (L4: a published tag is never built again). */
+const DIGEST = `sha256:${'d'.repeat(64)}`;
+function newTag() {
+  let asked = 0;
+  return {
+    send: async (): Promise<any> => {
+      if (asked++ === 0) throw Object.assign(new Error('no such tag'), { name: 'ImageNotFoundException' });
+      return { imageDetails: [{ imageDigest: DIGEST }] };
+    },
+  };
+}
+
 describe('aws/codebuild image builders (SK4, A14, TSK-276)', () => {
   const repoSkill: BuildSkill = {
     id: 'repo-skill',
@@ -54,12 +66,13 @@ describe('aws/codebuild image builders (SK4, A14, TSK-276)', () => {
       [packagedSkill],
       {
         client,
+        ecr: newTag(),
         pollMs: 1,
         packageStoreUri: 's3://factory-skill-packages-12345/packages',
       },
     );
 
-    assert.ok(res.startsWith('123456789012.dkr.ecr.us-east-1.amazonaws.com/agents:agent-1-'));
+    assert.equal(res, `123456789012.dkr.ecr.us-east-1.amazonaws.com/agents@${DIGEST}`);
     const startCmd = sent.find((c) => c.constructor.name === 'StartBuildCommand');
     assert.ok(startCmd);
     const envOverrides = startCmd.input.environmentVariablesOverride;
@@ -94,7 +107,7 @@ describe('aws/codebuild image builders (SK4, A14, TSK-276)', () => {
         'agent-2',
         { image: 'base:tag', commit: 'd'.repeat(40) },
         [packagedSkill],
-        { client, pollMs: 1 },
+        { client, ecr: newTag(), pollMs: 1 },
       );
 
       const startCmd = sent.find((c) => c.constructor.name === 'StartBuildCommand');
@@ -128,7 +141,7 @@ describe('aws/codebuild image builders (SK4, A14, TSK-276)', () => {
       'agent-3',
       { image: 'base:tag', commit: 'e'.repeat(40) },
       [repoSkill],
-      { client, pollMs: 1 },
+      { client, ecr: newTag(), pollMs: 1 },
     );
 
     const startCmd = sent.find((c) => c.constructor.name === 'StartBuildCommand');
@@ -182,6 +195,7 @@ describe('aws/codebuild image builders (SK4, A14, TSK-276)', () => {
 
     await buildAgentImage('ada', { repo: 'https://github.com/org/ada', commit: 'a'.repeat(40) }, {
       client,
+      ecr: newTag(),
       pollMs: 1,
       onBuild: (b) => updates.push(b),
     });
@@ -213,7 +227,7 @@ describe('aws/codebuild image builders (SK4, A14, TSK-276)', () => {
       },
     };
     await assert.rejects(
-      () => buildSkillsImage('ada', { image: 'base:tag', commit: 'b'.repeat(40) }, [repoSkill], { client: failClient, pollMs: 1, onBuild: (b) => failUpdates.push(b) }),
+      () => buildSkillsImage('ada', { image: 'base:tag', commit: 'b'.repeat(40) }, [repoSkill], { ecr: newTag(), client: failClient, pollMs: 1, onBuild: (b) => failUpdates.push(b) }),
       (err: unknown) => err instanceof AdmissionRefusedError && err.reason === 'tests_failed',
     );
     assert.equal(failUpdates[failUpdates.length - 1].status, 'FAILED');

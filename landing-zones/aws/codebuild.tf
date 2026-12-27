@@ -1,3 +1,61 @@
+locals {
+  dynamic_agents_repository_arn = "arn:aws:ecr:${var.aws_region}:${var.account_id}:repository/${aws_ecr_repository.dynamic_agents.name}"
+  agent_runtime_repository_arn  = "arn:aws:ecr:${var.aws_region}:${var.account_id}:repository/${aws_ecr_repository.repo["agent-runtime"].name}"
+
+  # The only image writes any build holds (§6.8 L4): the agent image repository, and no other. No build can delete an
+  # image, so none can replace a published tag. tests/agent_builds.tftest.hcl checks this list.
+  agent_image_push_statements = [
+    {
+      Sid      = "RegistryLogin"
+      Effect   = "Allow"
+      Action   = ["ecr:GetAuthorizationToken"] # has no resource-level permission
+      Resource = "*"
+    },
+    {
+      Sid    = "PushAgentImages"
+      Effect = "Allow"
+      Action = [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage",
+        "ecr:DescribeImages",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+      ]
+      Resource = local.dynamic_agents_repository_arn
+    },
+    {
+      Sid      = "PullSharedRuntime"
+      Effect   = "Allow"
+      Action   = ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"]
+      Resource = local.agent_runtime_repository_arn
+    },
+  ]
+}
+
+# What the control plane needs beyond starting builds (iam.tf): the digest a tag points at (L4).
+resource "aws_iam_policy" "control_plane_builds" {
+  name = "${local.name}-control-plane-builds"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "ReadAgentImageDigests"
+        Effect   = "Allow"
+        Action   = ["ecr:DescribeImages"]
+        Resource = [local.dynamic_agents_repository_arn, local.agent_runtime_repository_arn]
+      },
+    ]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "control_plane_builds" {
+  role       = aws_iam_role.control_plane.name
+  policy_arn = aws_iam_policy.control_plane_builds.arn
+}
+
 resource "aws_iam_role" "codebuild" {
   name = "codebuild"
 
@@ -21,25 +79,7 @@ resource "aws_iam_role_policy" "codebuild_policy" {
 
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat([
-      {
-        Effect = "Allow"
-        Action = [
-          "ecr:GetAuthorizationToken",
-          "ecr:BatchCheckLayerAvailability",
-          "ecr:GetDownloadUrlForLayer",
-          "ecr:GetRepositoryPolicy",
-          "ecr:DescribeRepositories",
-          "ecr:ListImages",
-          "ecr:DescribeImages",
-          "ecr:BatchGetImage",
-          "ecr:InitiateLayerUpload",
-          "ecr:UploadLayerPart",
-          "ecr:CompleteLayerUpload",
-          "ecr:PutImage"
-        ]
-        Resource = "*"
-      },
+    Statement = concat(local.agent_image_push_statements, [
       {
         Effect = "Allow"
         Action = [
@@ -221,7 +261,8 @@ phases:
   post_build:
     on-failure: ABORT
     commands:
-      - docker push "$ECR_REPO_URI:$IMAGE_TAG"
+      - |
+        ${indent(8, file("${path.module}/build-stages/push-once.sh"))}
 EOF
   }
 }
@@ -308,7 +349,8 @@ phases:
   post_build:
     on-failure: ABORT
     commands:
-      - docker push "$ECR_REPO_URI:$IMAGE_TAG"
+      - |
+        ${indent(8, file("${path.module}/build-stages/push-once.sh"))}
 EOF
   }
 }

@@ -21,6 +21,10 @@ function skillYaml(id: string, version: string): string {
   return `id: ${id}\nversion: ${version}\nname: ${id}\ndescription: A skill.\nlanguage: python\nentry: ${id.replace(/-/g, '_')}\nrequires:\n  routes: [tavily]\n`;
 }
 
+/** A landing-zone file as Terraform's `indent(8, file(...))` puts it in a buildspec. */
+const indented = (rel: string) =>
+  readFileSync(new URL(`../../../landing-zones/aws/${rel}`, import.meta.url), 'utf8').replace(/\n$/, '').split('\n').map((l, i) => (i === 0 || l === '' ? l : `        ${l}`)).join('\n');
+
 describe('composing adopted skills into a build context (SK4)', () => {
   let root: string;
   let pkgStoreDir: string;
@@ -208,10 +212,8 @@ describe('the admission buildspec that runs it (landing-zones/aws/codebuild.tf)'
   function render(): { commands: Record<string, string[]>; script: string } {
     const heredoc = tf.match(/buildspec = <<EOF\n([\s\S]*?)\nEOF\n/)?.[1];
     assert.ok(heredoc, 'the factory-agent-builder buildspec is in codebuild.tf');
-    const file = readFileSync(SCRIPT, 'utf8');
-    const embedded = file.replace(/\n$/, '').split('\n').map((l, i) => (i === 0 ? l : l === '' ? '' : `        ${l}`)).join('\n');
     // Replacement functions, not strings: the script is full of `$'`, which String.replace would read as a pattern.
-    const rendered = heredoc.replace('${indent(8, file("${path.module}/compose-skills.sh"))}', () => embedded).replaceAll('$${', () => '${');
+    const rendered = heredoc.replace(/\$\{indent\(8, file\("\$\{path\.module\}\/([^"]+)"\)\)\}/g, (_, rel) => indented(rel)).replaceAll('$${', () => '${');
     const spec = parseYaml(rendered) as { phases: Record<string, { commands: string[] }> };
     return { commands: Object.fromEntries(Object.entries(spec.phases).map(([k, v]) => [k, v.commands])), script: rendered };
   }
@@ -274,9 +276,7 @@ describe('the skills buildspec for an agent on the shared runtime (CF6, SK4, TSK
     const block = tf.slice(tf.indexOf('resource "aws_codebuild_project" "factory_skills_builder"'));
     const heredoc = block.match(/buildspec = <<EOF\n([\s\S]*?)\nEOF\n/)?.[1];
     assert.ok(heredoc, 'the factory-skills-builder buildspec is in codebuild.tf');
-    const file = readFileSync(SCRIPT, 'utf8');
-    const embedded = file.replace(/\n$/, '').split('\n').map((l, i) => (i === 0 ? l : l === '' ? '' : `        ${l}`)).join('\n');
-    const rendered = heredoc.replace('${indent(8, file("${path.module}/compose-skills.sh"))}', () => embedded).replaceAll('$${', () => '${');
+    const rendered = heredoc.replace(/\$\{indent\(8, file\("\$\{path\.module\}\/([^"]+)"\)\)\}/g, (_, rel) => indented(rel)).replaceAll('$${', () => '${');
     const spec = parseYaml(rendered) as { phases: Record<string, { commands: string[] }> };
     return { commands: Object.fromEntries(Object.entries(spec.phases).map(([k, v]) => [k, v.commands])), text: rendered };
   }
@@ -287,7 +287,7 @@ describe('the skills buildspec for an agent on the shared runtime (CF6, SK4, TSK
     const text = Object.values(commands).flat().join('\n');
     assert.ok(text.includes('--build-arg "BASE=$BASE_IMAGE"'), 'the skills layer goes on the base image');
     assert.ok(!/git .*clone .*REPO_URL|npm ci|pytest/.test(text), 'no agent source is cloned, installed or tested');
-    assert.ok(text.includes('docker push "$ECR_REPO_URI:$IMAGE_TAG"'));
+    assert.ok(text.includes('docker push "$ECR_REPO_URI:$IMAGE_TAG"') && text.includes('is already published; keeping it'), 'a tag is pushed once (L4)');
   });
 
   /** Runs the install-phase guards (everything before the script is written) with these variables; the exit status. */
