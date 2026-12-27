@@ -6,10 +6,9 @@
  * and this run's goes to `volumes/.mind/conflicts/`. SQLite makes the copy of each database (its backup call), so a copy
  * is consistent while the agent writes. The factory copies the notebook; it does not read what is in it.
  *
- * The older format is one object per file. It is read once, kept as `volumes/.mind/original.tgz`, and for one release still
- * written after a save, so an agent put back on an earlier image finds its recent memory. An earlier image writes only that
- * format: files it changed are recognised by their tags, and then they are the newer memory. Everything of this format is
- * under `volumes/`, which an earlier image neither reads on a wake nor deletes.
+ * The older format is one object per file. A mind without an archive is read from it, and its first save makes the archive.
+ * The older objects are left as they were: they are the original, and nothing reads or writes them again. Everything of
+ * this format is under `volumes/`.
  *
  * Closed volumes (AM3) are their own objects, saved before the notebook that no longer holds their turns.
  */
@@ -26,19 +25,13 @@ import { VersionConflictError, openObjects, type ObjectStore } from './objects.j
 
 const OWN = `${VOLUMES_DIR}/.mind`;
 export const SNAPSHOT_KEY = `${OWN}/snapshot.tgz`;
-export const ORIGINAL_KEY = `${OWN}/original.tgz`;
 export const CONFLICTS_PREFIX = `${OWN}/conflicts/`;
-const FILES_KEY = `${OWN}/files.json`;
 const META = '.mind-save.json';
 /** The files SQLite keeps beside a database for writes not yet in it. A copy made by SQLite needs none of them. */
 const SIDECARS = ['-wal', '-shm', '-journal'] as const;
-/** How many earlier tags of a file are remembered as the factory's own. */
-const TAGS_KEPT = 20;
 const PARALLEL = 8;
 
-/** `files`: tags the factory gave each file of the older format, newest last. */
-type Meta = { format: 1; saveId: string; runId?: string; savedAt: string; files: Record<string, string[]> };
-type FilesRecord = { files: Record<string, string[]> };
+type Meta = { format: 1; saveId: string; runId?: string; savedAt: string };
 
 export type SaveOutcome = 'unchanged' | 'saved' | 'conflict';
 /** `dropOnConflict`: the caller will load again and redo its change, so its copy need not be kept. */
@@ -108,18 +101,10 @@ export class Mind {
   /** The snapshot this run's memory comes from: what a save replaces. Null: there was none. */
   private version: string | null = null;
   private loaded = false;
-  /** What to keep before this run's first save replaces it. */
-  private readonly keep: Array<{ key: string; body: Buffer }> = [];
-  private files: Record<string, string[]> = {};
-  private filesVersion: string | null = null;
-  /** The files of the older format in the store, each with the tag of what is in it. */
-  private filesPresent = new Map<string, string>();
-  private filesBehind = false;
   private readonly volumes = new Map<string, { seen: string; version?: string }>();
   private readonly attempted = new Set<string>();
   private seen = '';
   private content = '';
-  private last: Entry[] = [];
   private turn: Promise<unknown> = Promise.resolve();
   /** Set once another run has saved over the copy this one loaded. */
   conflict: { key: string } | undefined;
@@ -137,8 +122,6 @@ export class Mind {
   async load(signal?: AbortSignal): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     const listing = await this.objects.list('', signal);
-    const present = new Map([...listing].filter(([k]) => notebookFile(k)));
-    this.filesPresent = present;
     let entries: Entry[] | undefined;
     if (listing.has(SNAPSHOT_KEY)) {
       const got = await this.objects.get(SNAPSHOT_KEY, signal);
@@ -146,50 +129,33 @@ export class Mind {
       const meta = JSON.parse(all.find((e) => e.name === META)?.body.toString('utf8') ?? 'null') as Meta | null;
       if (meta?.format !== 1) throw new Error('mind archive is of a format this version cannot read');
       this.version = got.version;
-      this.files = meta.files;
-      if (listing.has(FILES_KEY)) {
-        const rec = await this.objects.get(FILES_KEY, signal);
-        this.filesVersion = rec.version;
-        this.note((JSON.parse(rec.body.toString('utf8')) as FilesRecord).files);
-      }
-      const newer = [...present].filter(([k, tag]) => !this.files[k]?.includes(tag)).map(([k]) => k);
-      if (!newer.length) entries = all.filter((e) => e.name !== META);
-      else {
-        console.error(`[mind] an earlier image wrote ${newer.length} file(s) after the last save: using those, and keeping the save beside them`);
-        this.keep.push({ key: `${CONFLICTS_PREFIX}${this.label('before-older-image')}`, body: got.body });
-      }
+      entries = all.filter((e) => e.name !== META);
     }
     if (!entries) {
       const read: Entry[] = [];
-      await each([...present.keys()], async (key) => {
+      await each([...listing.keys()].filter(notebookFile), async (key) => {
         if (!safeName(key)) throw new Error(`mind holds a file name it should not: ${JSON.stringify(key)}`);
         read.push({ name: key, body: (await this.objects.get(key, signal)).body });
       });
       entries = read.sort((a, b) => (a.name < b.name ? -1 : 1));
-      if (entries.length && this.version === null) this.keep.push({ key: ORIGINAL_KEY, body: await pack(entries) });
-      this.note(Object.fromEntries([...present].map(([k, tag]) => [k, [tag]])));
     }
     await this.place(entries);
     for (const key of listing.keys()) if (key.startsWith(`${VOLUMES_DIR}/`) && !key.startsWith(`${OWN}/`)) this.volumes.set(key, { seen: '' });
-    // Only what changes from here needs a save, but an older mind is converted by the first one whatever changes.
+    // Only what changes from here needs a save, but a mind in the older format gets its archive from the first one, whatever changes.
     if (this.version !== null || !entries.length) this.seen = await this.fingerprint();
     this.loaded = true;
   }
 
-  /**
-   * Saves the folder if anything in it changed. `files`: also bring the older format up to date. A run that lost to
-   * another keeps saving, to its own copy beside the current one.
-   */
-  save(opts: { files?: boolean; signal?: AbortSignal } = {}): Promise<SaveOutcome> {
+  /** Saves the folder if anything in it changed. A run that lost to another keeps saving, to its own copy beside the current one. */
+  save(opts: { signal?: AbortSignal } = {}): Promise<SaveOutcome> {
     // One at a time, even when a caller stopped waiting for the one before.
     const mine = this.turn.then(() => this.saveNow(opts));
     this.turn = mine.catch(() => undefined);
     return mine;
   }
 
-  private async saveNow(opts: { files?: boolean; signal?: AbortSignal }): Promise<SaveOutcome> {
+  private async saveNow({ signal }: { signal?: AbortSignal }): Promise<SaveOutcome> {
     if (!this.loaded) throw new Error('mind was not read: nothing may be written (AM3)');
-    const { signal } = opts;
     signal?.throwIfAborted();
     const seen = await this.fingerprint();
     let outcome: SaveOutcome = 'unchanged';
@@ -205,15 +171,12 @@ export class Mind {
         if (content !== this.content) {
           outcome = await this.replace(entries, signal);
           this.content = content;
-          this.last = entries;
-          this.filesBehind = outcome === 'saved';
         }
       } finally {
         await rm(scratch, { recursive: true, force: true });
       }
       this.seen = seen;
     }
-    if (opts.files && this.filesBehind && !this.conflict) await this.writeFiles(signal);
     return outcome;
   }
 
@@ -235,10 +198,6 @@ export class Mind {
 
   private label(what: string): string {
     return `${new Date().toISOString().replace(/[:.]/g, '-')}-${what.replace(/[^A-Za-z0-9._-]/g, '_')}.tgz`;
-  }
-
-  private note(files: Record<string, string[]>): void {
-    for (const [key, tags] of Object.entries(files)) this.files[key] = [...(this.files[key] ?? []).filter((t) => !tags.includes(t)), ...tags].slice(-TAGS_KEPT);
   }
 
   /** What says something in the folder changed. SQLite's shared-memory file changes when a database is only read. */
@@ -283,17 +242,11 @@ export class Mind {
 
   private async replace(entries: Entry[], signal?: AbortSignal): Promise<SaveOutcome> {
     const saveId = randomUUID();
-    const meta: Meta = { format: 1, saveId, ...(this.opts.runId ? { runId: this.opts.runId } : {}), savedAt: new Date().toISOString(), files: this.files };
+    const meta: Meta = { format: 1, saveId, ...(this.opts.runId ? { runId: this.opts.runId } : {}), savedAt: new Date().toISOString() };
     const body = await pack([{ name: META, body: Buffer.from(JSON.stringify(meta)) }, ...entries]);
     if (this.conflict) {
       await this.objects.put(this.conflict.key, body, { signal });
       return 'conflict';
-    }
-    for (let k = this.keep[0]; k; k = this.keep[0]) {
-      await this.objects.put(k.key, k.body, { ifVersion: null, signal }).catch((err) => {
-        if (!(err instanceof VersionConflictError)) throw err; // kept already
-      });
-      this.keep.shift();
     }
     for (let attempt = 0; ; attempt++) {
       this.attempted.add(saveId);
@@ -345,40 +298,6 @@ export class Mind {
     }
   }
 
-  /** The older format, for one release. The tags it is about to write are recorded first, so a cut-off write is known as ours. */
-  private async writeFiles(signal?: AbortSignal): Promise<void> {
-    const planned = new Map(this.last.map((e) => [e.name, this.objects.tagOf(e.body)]));
-    const changed = this.last.filter((e) => this.filesPresent.get(e.name) !== planned.get(e.name));
-    const names = new Set(planned.keys());
-    const stale = [...this.filesPresent.keys()].filter((k) => !names.has(k) && SIDECARS.some((s) => k.endsWith(s) && names.has(k.slice(0, -s.length))));
-    if (changed.length || stale.length) {
-      const record = async () => {
-        this.filesVersion = (await this.objects.put(FILES_KEY, Buffer.from(JSON.stringify({ files: this.files } satisfies FilesRecord)), { ifVersion: this.filesVersion, signal })).version;
-      };
-      this.note(Object.fromEntries(changed.map((e) => [e.name, [planned.get(e.name)!]])));
-      try {
-        await record();
-        // A stale journal beside a newer database is corruption, so it leaves first.
-        for (const key of stale) {
-          await this.objects.delete(key, signal);
-          this.filesPresent.delete(key);
-        }
-        let opaque = false;
-        for (const e of changed) {
-          const { tag } = await this.objects.put(e.name, e.body, { signal });
-          this.filesPresent.set(e.name, planned.get(e.name)!);
-          if (tag !== planned.get(e.name)) opaque = true;
-          this.note({ [e.name]: [tag] });
-        }
-        if (opaque) await record();
-      } catch (err) {
-        if (!(err instanceof VersionConflictError)) throw err;
-        // A later run is writing them now. Its files are the newer ones.
-        console.error('[mind] a later run keeps the older format up to date');
-      }
-    }
-    this.filesBehind = false;
-  }
 }
 
 /** Reads a mind into `dir`. The result is what later saves go through. */

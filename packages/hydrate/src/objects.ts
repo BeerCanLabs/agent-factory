@@ -5,9 +5,10 @@
  *
  * Every write returns the object's new version, and a write can require the version it replaces (AM6).
  */
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { awsCredentialsFromEnv, signV4, type AwsCredentials } from '#signing';
 import type { MindStore } from './index.js';
 
 /** The object is not at the version the write asked for. */
@@ -34,7 +35,6 @@ export type ObjectStore = {
 
 const md5 = (body: Buffer, enc: 'hex' | 'base64' = 'hex') => createHash('md5').update(body).digest(enc);
 const sha256 = (body: Buffer | string) => createHash('sha256').update(body).digest('hex');
-const hmac = (key: Buffer | string, s: string) => createHmac('sha256', key).update(s).digest();
 
 const TRIES = 4;
 /** One request, tried again on a lost connection, throttling or a server fault. */
@@ -63,46 +63,18 @@ async function refuse(res: Response, what: string): Promise<never> {
 
 // ---- S3 -------------------------------------------------------------------------------------------------------------
 
-type Credentials = { accessKeyId: string; secretAccessKey: string; sessionToken?: string; expiresAt?: number };
-
-/** The task's own role (the container credentials endpoint), or keys in the environment. */
-async function awsCredentials(env: NodeJS.ProcessEnv): Promise<Credentials> {
-  if (env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) {
-    return { accessKeyId: env.AWS_ACCESS_KEY_ID, secretAccessKey: env.AWS_SECRET_ACCESS_KEY, sessionToken: env.AWS_SESSION_TOKEN || undefined };
-  }
-  const url = env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ? `http://169.254.170.2${env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI}` : env.AWS_CONTAINER_CREDENTIALS_FULL_URI;
-  if (!url) throw new Error('no AWS credentials: neither a task role nor access keys in the environment');
-  const auth = env.AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ? (await readFile(env.AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE, 'utf8')).trim() : env.AWS_CONTAINER_AUTHORIZATION_TOKEN;
-  const res = await request(url, () => ({ headers: auth ? { Authorization: auth } : undefined }), 'task role credentials', AbortSignal.timeout(10_000));
-  if (!res.ok) throw new Error(`task role credentials failed: ${res.status}`);
-  const got = (await res.json()) as { AccessKeyId?: string; SecretAccessKey?: string; Token?: string; Expiration?: string };
-  if (!got.AccessKeyId || !got.SecretAccessKey) throw new Error('task role credentials failed: incomplete answer');
-  return { accessKeyId: got.AccessKeyId, secretAccessKey: got.SecretAccessKey, sessionToken: got.Token, expiresAt: got.Expiration ? Date.parse(got.Expiration) : undefined };
-}
-
 const rfc3986 = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 const encodeKey = (key: string) => key.split('/').map(rfc3986).join('/');
 
-/** AWS Signature Version 4 for S3. */
-export function signS3(req: { method: string; url: string; headers: Record<string, string>; bodySha256: string }, creds: Credentials, region: string, now = new Date()): Record<string, string> {
-  const url = new URL(req.url);
-  const stamp = now.toISOString().replace(/[-:]|\.\d{3}/g, '');
-  const day = stamp.slice(0, 8);
-  const headers: Record<string, string> = {
-    ...Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), v.trim()])),
-    host: url.host,
-    'x-amz-content-sha256': req.bodySha256,
-    'x-amz-date': stamp,
-    ...(creds.sessionToken ? { 'x-amz-security-token': creds.sessionToken } : {}),
-  };
-  const names = Object.keys(headers).sort();
-  const query = [...url.searchParams].map(([k, v]) => `${rfc3986(k)}=${rfc3986(v)}`).sort().join('&');
-  const canonical = [req.method, url.pathname, query, ...names.map((n) => `${n}:${headers[n]}`), '', names.join(';'), req.bodySha256].join('\n');
-  const scope = `${day}/${region}/s3/aws4_request`;
-  const key = hmac(hmac(hmac(hmac(`AWS4${creds.secretAccessKey}`, day), region), 's3'), 'aws4_request');
-  const signature = createHmac('sha256', key).update(['AWS4-HMAC-SHA256', stamp, scope, sha256(canonical)].join('\n')).digest('hex');
-  const { host: _host, ...sent } = headers;
-  return { ...sent, authorization: `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, SignedHeaders=${names.join(';')}, Signature=${signature}` };
+/**
+ * Signs a request to S3 with the Executive's signer: signing is written once, there. That signer encodes the path again, as
+ * every AWS service but S3 wants, so S3's is given to it decoded and comes out encoded once.
+ */
+export function signS3(req: { method: string; url: string; headers: Record<string, string>; body: string | Buffer }, creds: AwsCredentials, region: string, now = new Date()): Record<string, string> {
+  const at = new URL(req.url);
+  const url = { host: at.host, pathname: at.pathname.split('/').map(decodeURIComponent).join('/'), searchParams: at.searchParams } as URL;
+  const { host: _host, ...headers } = signV4({ method: req.method, url, headers: req.headers, body: req.body }, creds, { region, service: 's3' }, now, { contentSha256Header: true });
+  return headers;
 }
 
 function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectStore {
@@ -111,22 +83,14 @@ function s3Store(bucket: string, base: string, env: NodeJS.ProcessEnv): ObjectSt
   const suffix = region.startsWith('cn-') ? 'amazonaws.com.cn' : 'amazonaws.com';
   // A bucket name with a dot does not match the wildcard certificate, so it goes in the path.
   const root = custom ? `${custom}/${bucket}` : bucket.includes('.') ? `https://s3.${region}.${suffix}/${bucket}` : `https://${bucket}.s3.${region}.${suffix}`;
-  let held: Promise<Credentials> | undefined;
-  const credentials = async (): Promise<Credentials> => {
-    const got = await (held ??= awsCredentials(env)).catch((err) => {
-      held = undefined;
-      throw err;
-    });
-    if (got.expiresAt === undefined || got.expiresAt - Date.now() > 5 * 60_000) return got;
-    return (held = awsCredentials(env));
-  };
+  const credentials = awsCredentialsFromEnv(env);
   const call = (method: string, path: string, what: string, o: { body?: Buffer; headers?: Record<string, string>; signal?: AbortSignal } = {}) => {
     const url = `${root}${path}`;
     return request(
       url,
       async () => ({
         method,
-        headers: signS3({ method, url, headers: o.headers ?? {}, bodySha256: sha256(o.body ?? '') }, await credentials(), region),
+        headers: signS3({ method, url, headers: o.headers ?? {}, body: o.body ?? '' }, await credentials(), region),
         ...(o.body ? { body: new Uint8Array(o.body) } : {}),
       }),
       what,

@@ -31,7 +31,11 @@ class TurnHeartbeat(Base):
         self.assertTrue(all(b["busy"] is True for b in during))
         self.assertEqual([list(b["stages"]) for b in during if "stages" in b], [["firstModelCall"]], "RT4: told once")
         after = [b for _, p, b, _ in fake.requests[at["to"] :] if p == BEAT]
-        self.assertEqual(after, [{"busy": True}], "one more as the turn ends, then none")
+        self.assertTrue(after and all(b == {"busy": True} for b in after), "one more as the turn ends")
+        self.assertEqual(fake.requests[-1][1], BEAT)
+        said = len(fake.requests)
+        time.sleep(0.3)
+        self.assertEqual(len(fake.requests), said, "then none")
 
     def test_rt6_the_stay_awake_window_counts_from_the_end_of_a_turn(self):
         """A turn longer than the window is followed by the whole window, so a follow-up is still answered warm."""

@@ -12,6 +12,13 @@ import { openMind } from './index.js';
 import { openObjects } from './objects.js';
 import { Saver, gatekeeperEgressEnv } from './shim.js';
 
+/** A file as the next wake would find it. */
+async function saved(root: string, prefix: string, name: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'saved-'));
+  await openMind({ root }, prefix, dir);
+  return readFileSync(join(dir, name), 'utf8');
+}
+
 const shim = fileURLToPath(new URL('./shim.ts', import.meta.url));
 
 describe('gatekeeperEgressEnv', () => {
@@ -100,7 +107,7 @@ describe('shim process', () => {
       await new Promise((r) => setTimeout(r, 200));
     `);
     assert.equal(out.status, 0, out.stderr);
-    assert.equal(readFileSync(join(store, 'agent-x', 'new.md'), 'utf8'), 'from last run + http://gw.internal:8081/anthropic + run-token-9');
+    assert.equal(await saved(store, 'agent-x', 'new.md'), 'from last run + http://gw.internal:8081/anthropic + run-token-9');
     const beats = calls.filter((c) => c.path === '/api/v1/runs/run-9/heartbeat');
     assert.ok(beats.length >= 2, `beats=${beats.length}`);
     assert.equal(beats[0].auth, 'Bearer run-token-9');

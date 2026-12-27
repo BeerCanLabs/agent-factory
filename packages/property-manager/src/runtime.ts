@@ -53,7 +53,7 @@ export function memoryRuntime(opts: {
     const mind = read.get(agent.id);
     read.delete(agent.id);
     if (!mind) return saving.get(agent.id);
-    const save = mind.save({ files: true }).then(
+    const save = mind.save().then(
       (outcome) => {
         if (outcome === 'conflict') console.error(`[property-manager] ${agent.id}: another run saved this memory first; both copies are kept (AM6)`);
       },
