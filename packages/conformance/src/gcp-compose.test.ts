@@ -65,8 +65,11 @@ describe('R1 Google Cloud state is durable (GAP-491)', () => {
     assert.match(cp, /name\s*=\s*"FACTORY_DATA_DIR"\s*value\s*=\s*"\/data"/);
     for (const name of ['FACTORY_GROUPS_DIR', 'FACTORY_ADDONS_DIR']) assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"\\s*value\\s*=\\s*"/data/`), name);
   });
-  it('checkpoints ship every minute', () => {
-    assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_CHECKPOINT_SECONDS"\s*value\s*=\s*"60"/);
+  it('checkpoints ship every 30 seconds', () => {
+    assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_CHECKPOINT_SECONDS"\s*value\s*=\s*"30"/);
+  });
+  it('LG1: nothing restarts an instance that has handed over and stands still', () => {
+    assert.doesNotMatch(cp, /liveness_probe/);
   });
   it('LG1: the ledger lease is in the state bucket, where a new instance and the old one both see it, and its old versions are removed', () => {
     assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_LEASE_URI"\s*value\s*=\s*"gcs:\/\/\$\{google_storage_bucket\.state\.name\}\/lease\//);

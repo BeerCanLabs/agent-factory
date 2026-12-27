@@ -248,6 +248,11 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "/data/addons"
       }
       env {
+        # Packages stored before the bucket was configured; the control plane copies them up from here.
+        name  = "FACTORY_SKILL_PACKAGES_DIR"
+        value = "/data/skill-packages"
+      }
+      env {
         name  = "FACTORY_SKILL_PACKAGES_URI"
         value = "gs://${google_storage_bucket.skill_packages.name}/"
       }
@@ -274,14 +279,15 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "gcs://${google_storage_bucket.ledger_worm.name}/ledger"
       }
       env {
-        # A crash loses at most this much of the ledger. Each checkpoint is a retained object that every start reads
-        # back one at a time, so a shorter interval costs start-up time.
+        # A crash loses at most this much of the ledger. Each checkpoint is a retained object that a start reads back, and
+        # Cloud Run allows a start 240 seconds: a month of 30-second checkpoints fits (an estimate), 10-second ones may not.
         name  = "FACTORY_LEDGER_CHECKPOINT_SECONDS"
-        value = "60"
+        value = "30"
       }
       env {
         # LG1: Cloud Run starts a new instance before it stops the old one, and they share no disk. The lease is an object
-        # both can see: the new instance asks for it, and the old one ships its last rows before it lets go.
+        # both can see: the new instance asks for it, and the old one ships its last rows before it lets go. The old one then
+        # stands still until Cloud Run ends it, so this service must have no liveness probe.
         name  = "FACTORY_LEDGER_LEASE_URI"
         value = "gcs://${google_storage_bucket.state.name}/lease/ledger.json"
       }
