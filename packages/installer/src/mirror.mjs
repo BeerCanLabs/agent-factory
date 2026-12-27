@@ -26,7 +26,7 @@ export const MIRRORED = {
 };
 
 /** Must equal the landing zone's default for var.otel_collector_image (a test checks it). */
-export const DEFAULT_OTEL_COLLECTOR = 'public.ecr.aws/aws-observability/aws-otel-collector:v0.43.3';
+export const DEFAULT_OTEL_COLLECTOR = 'public.ecr.aws/aws-observability/aws-otel-collector@sha256:8aa9ea5f67b8d318f7d6af24677e3c70f7098bc0631147cb5fa91addbe980b06'; // v0.43.3
 
 export const CRANE_VERSION = 'v0.22.1';
 // sha256 of go-containerregistry_<OS>_<arch>.tar.gz from the v0.22.1 release (checksums.txt), pinned here so the

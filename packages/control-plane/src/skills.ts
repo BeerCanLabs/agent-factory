@@ -34,7 +34,7 @@
  */
 import http from 'node:http';
 import { dirname, join } from 'node:path';
-import { payloadHash } from '@beercanlabs/factory-ledger';
+import { dataDirFromEnv, payloadHash } from '@beercanlabs/factory-ledger';
 import {
   SEMVER,
   SKILL_ID,
@@ -152,15 +152,15 @@ const registries = new WeakMap<FactoryState, SkillRegistry>();
 const adoptionStores = new WeakMap<FactoryState, AdoptionStore>();
 const defaultSkillsStores = new WeakMap<FactoryState, DefaultSkillsStore>();
 
-/** The control plane's data directory, as `index.ts` derives it (the ledger's directory), plus `skills`. */
+/** The control plane's data directory, as `index.ts` derives it (FACTORY_DATA_DIR, else the ledger's directory), plus `skills`. */
 function defaultSkillsDir(): string {
   if (process.env.FACTORY_SKILLS_DIR) return process.env.FACTORY_SKILLS_DIR;
-  return join(dirname(process.env.FACTORY_LEDGER_PATH || join(process.cwd(), 'data', 'ledger.jsonl')), 'skills');
+  return join(dataDirFromEnv(), 'skills');
 }
 
 function defaultSkillPackagesDir(): string {
   if (process.env.FACTORY_SKILL_PACKAGES_DIR) return process.env.FACTORY_SKILL_PACKAGES_DIR;
-  return join(dirname(process.env.FACTORY_LEDGER_PATH || join(process.cwd(), 'data', 'ledger.jsonl')), 'skill-packages');
+  return join(dataDirFromEnv(), 'skill-packages');
 }
 
 /** Directory next to the skills registry, where a LocalSkillPackageStore writes `packages/<sha>.tar.gz`. */

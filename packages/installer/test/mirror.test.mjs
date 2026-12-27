@@ -26,6 +26,7 @@ const release = () => ({
   shared_runtime_image: `${PUB}/factory-agent-runtime:bdad8c3`, shared_runtime_digest: D('f'),
   shared_runtime_commit: 'b'.repeat(40), shared_runtime_repo: 'https://github.com/BeerCanLabs/agent-factory',
 });
+const OTEL = m.DEFAULT_OTEL_COLLECTOR.split('@')[1];
 const PRIV = '123456789012.dkr.ecr.us-east-1.amazonaws.com';
 
 test('every release image maps to the private registry with the same digest or tag; the OTel sidecar comes along', () => {
@@ -37,7 +38,7 @@ test('every release image maps to the private registry with the same digest or t
   assert.equal(t.gatekeeper_ingress_image.dst, `${PRIV}/factory-gatekeeper-ingress@${D('d')}`);
   assert.equal(t.shared_runtime_image.dst, `${PRIV}/factory-agent-runtime:bdad8c3`);
   assert.equal(t.otel_collector_image.src, m.DEFAULT_OTEL_COLLECTOR);
-  assert.equal(t.otel_collector_image.dst, `${PRIV}/factory-otel-collector:v0.43.3`);
+  assert.equal(t.otel_collector_image.dst, `${PRIV}/factory-otel-collector@${OTEL}`);
   assert.ok(Object.values(t).every((x) => x.mirrored));
 });
 
@@ -60,7 +61,7 @@ test('terraform gets only private image URIs, digests intact, and the record sti
   assert.match(v.shared_runtime_image, /\/factory-agent-runtime:[A-Za-z0-9_.-]+$/, 'satisfies the landing zone validation');
   assert.equal(v.shared_runtime_commit, 'b'.repeat(40));
   // a record with no images still gets the OTel sidecar from the private registry
-  assert.equal(toTfvars(rec()).otel_collector_image, `${PRIV}/factory-otel-collector:v0.43.3`);
+  assert.equal(toTfvars(rec()).otel_collector_image, `${PRIV}/factory-otel-collector@${OTEL}`);
   assert.equal(toTfvars(rec()).control_plane_image, undefined);
 });
 
@@ -142,7 +143,7 @@ test('one image missing: only that one is copied', async () => {
   const f = fakes({ have: {
     [`factory-control-plane|${D('a')}`]: D('a'), [`factory-console|${D('b')}`]: D('b'),
     [`factory-gatekeeper-egress|${D('c')}`]: D('c'), [`factory-gatekeeper-ingress|${D('d')}`]: D('d'),
-    'factory-otel-collector|v0.43.3': D('f'),
+    [`factory-otel-collector|${OTEL}`]: OTEL,
   } });
   const r = await m.mirrorImages(rec(release()), { say() {}, runImpl: f.runImpl, crane: 'crane' });
   assert.deepEqual(r.copied, ['shared_runtime_image']);

@@ -2,7 +2,7 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAgentImage, buildSkillsImage } from './codebuild.js';
-import { registerAgentTaskDefinition } from './ecs.js';
+import { agentTaskSize, registerAgentTaskDefinition } from './ecs.js';
 import { ecrTagDigest, pinnedEcrImage } from './image-digest.js';
 
 /** Stand-in for the bucket between build stages. */
@@ -97,6 +97,13 @@ describe('L4 an agent image is published once and named by digest (AWS)', () => 
     assert.equal(c.stopTimeout, 120);
     assert.deepEqual(c.linuxParameters, { capabilities: { drop: ['ALL'] }, initProcessEnabled: true, tmpfs: [{ containerPath: '/tmp', size: 256, mountOptions: ['rw', 'nosuid', 'nodev', 'mode=1777'] }] });
     assert.deepEqual(c.environment.filter((e: any) => e.name === 'MEMORY_DIR'), [{ name: 'MEMORY_DIR', value: '/tmp/mind' }], 'memory is in the one place an agent can write');
+  });
+
+  it('BR1 a larger /tmp for large notebooks raises the task’s memory with it, and an impossible size is refused', () => {
+    assert.deepEqual(agentTaskSize({}), { tmpMiB: 256, memory: '512' });
+    assert.deepEqual(agentTaskSize({ FACTORY_AGENT_TMP_MIB: '257' }), { tmpMiB: 257, memory: '1024' });
+    assert.deepEqual(agentTaskSize({ FACTORY_AGENT_TMP_MIB: '1792' }), { tmpMiB: 1792, memory: '2048' });
+    for (const bad of ['1793', '0', '1.5', 'lots']) assert.throws(() => agentTaskSize({ FACTORY_AGENT_TMP_MIB: bad }), /FACTORY_AGENT_TMP_MIB/, bad);
   });
 
   it('L4 looks the tag up in the registry account the image names', async () => {
