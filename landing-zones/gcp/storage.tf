@@ -98,3 +98,25 @@ resource "google_storage_bucket" "config" {
     environment = var.environment
   }
 }
+
+# Skill packages (A4, SK4), stored by hash. The builder and the skill checker may read this bucket and no other.
+resource "google_storage_bucket" "skill_packages" {
+  lifecycle {
+    prevent_destroy = true
+  }
+
+  name                        = "${local.name}-skills-${var.project_id}"
+  location                    = var.region
+  force_destroy               = false
+  uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
+
+  versioning {
+    enabled = true
+  }
+
+  labels = {
+    component   = "skill-packages"
+    environment = var.environment
+  }
+}

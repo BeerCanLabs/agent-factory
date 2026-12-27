@@ -212,6 +212,18 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "/data/skills"
       }
       env {
+        name  = "FACTORY_GROUPS_DIR"
+        value = "/data/groups"
+      }
+      env {
+        name  = "FACTORY_ADDONS_DIR"
+        value = "/data/addons"
+      }
+      env {
+        name  = "FACTORY_SKILL_PACKAGES_URI"
+        value = "gs://${google_storage_bucket.skill_packages.name}/"
+      }
+      env {
         name  = "FACTORY_SCHEDULES_PATH"
         value = "/data/schedules.json"
       }

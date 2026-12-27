@@ -104,6 +104,25 @@ resource "google_storage_bucket_iam_member" "cp_config_admin" {
   member = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
+# Skill packages: the control plane stores them; builds read them (SK4). Builds hold no other storage right.
+resource "google_storage_bucket_iam_member" "cp_skill_packages_admin" {
+  bucket = google_storage_bucket.skill_packages.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+resource "google_storage_bucket_iam_member" "cb_skill_packages_reader" {
+  bucket = google_storage_bucket.skill_packages.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.cloudbuild.email}"
+}
+
+resource "google_storage_bucket_iam_member" "skill_checker_skill_packages_reader" {
+  bucket = google_storage_bucket.skill_packages.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.skill_checker.email}"
+}
+
 # Publish Inspector events to Pub/Sub event bus
 resource "google_pubsub_topic_iam_member" "cp_events_publisher" {
   topic  = google_pubsub_topic.events.name

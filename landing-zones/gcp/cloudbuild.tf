@@ -33,12 +33,6 @@ resource "google_project_iam_member" "cb_log_writer" {
   member  = "serviceAccount:${google_service_account.cloudbuild.email}"
 }
 
-resource "google_project_iam_member" "cb_storage_reader" {
-  project = var.project_id
-  role    = "roles/storage.objectViewer"
-  member  = "serviceAccount:${google_service_account.cloudbuild.email}"
-}
-
 resource "google_secret_manager_secret_iam_member" "cb_source_token" {
   count     = var.agent_source_token_secret_name != "" ? 1 : 0
   secret_id = var.agent_source_token_secret_name
