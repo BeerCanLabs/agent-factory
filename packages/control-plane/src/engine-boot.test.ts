@@ -261,7 +261,8 @@ describe('R3 schedules across a restart', () => {
   it('a due minute missed while stopped is caught up once and ledgered; an old one is ledgered only', async () => {
     const dir = tempDir();
     try {
-      const ago = (m: number) => new Date(Math.floor(Date.now() / 60_000) * 60_000 - m * 60_000);
+      const base = Math.floor(Date.now() / 60_000) * 60_000; // once: the clock may pass a minute while this runs
+      const ago = (m: number) => new Date(base - m * 60_000);
       const cron = (d: Date) => `${d.getUTCMinutes()} ${d.getUTCHours()} * * *`;
       const s = (id: string, due: Date) => ({ id, agentId: 'echo-agent', name: id, cron: cron(due), timezone: 'UTC', prompt: 'private words', enabled: true, createdAt: '2026-01-01T00:00:00.000Z' });
       writeFileSync(join(dir, 'schedules.json'), JSON.stringify([s('recent', ago(5)), s('old', ago(60))]));
