@@ -49,7 +49,7 @@ import { ScheduleStore, createTimekeeper, type FireRequest } from '@beercanlabs/
 import { IdentityLinkStore } from './identity-links.js';
 import { ChannelStore } from './channels.js';
 import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
-import { busSinkFromEnv, createInspector, factoryMetrics } from '@beercanlabs/factory-inspector';
+import { busSinkFromEnv, createInspector, factoryMetrics, type Bus } from '@beercanlabs/factory-inspector';
 import { attachEventStream } from './stream.js';
 import { holdUnrestoredLimits } from './subscription-caps.js';
 import { checkRegistry, migrateConfigs, pruneOrphans, pruneRefusal } from './config-store.js';
@@ -673,7 +673,11 @@ if (state.runtime.status) {
 }
 
 const checkpointer = ledgerSink ? new Checkpointer(ledger, ledgerSink, sharedLease ? { mayWrite: () => sharedLease!.renew() } : {}) : undefined;
-const checkpointFailed = (err: unknown) => console.error(`[control-plane] ledger checkpoint failed: ${err instanceof Error ? err.message : String(err)}`);
+const checkpointFailed = (err: unknown) => {
+  state.metrics?.checkpointFailures.add(1);
+  console.error(`[control-plane] ledger checkpoint failed: ${err instanceof Error ? err.message : String(err)}`);
+};
+let bus: Bus | undefined;
 if (checkpointer) {
   await checkpointer.init(ledgerAnchors);
   const every = parseInt(process.env.FACTORY_LEDGER_CHECKPOINT_SECONDS || '300', 10) * 1000;
@@ -685,12 +689,13 @@ if (checkpointer) {
 const shipLast = async () => {
   await checkpointer?.drain();
 };
+const lastEvents = () => bus?.close().catch(() => undefined);
 for (const sig of ['SIGTERM', 'SIGINT'] as const) {
-  process.once(sig, () => void shipLast().catch(checkpointFailed).then(releaseLease).catch(() => undefined).finally(() => process.exit(0)));
+  process.once(sig, () => void shipLast().catch(checkpointFailed).then(releaseLease).catch(() => undefined).then(lastEvents).catch(() => undefined).finally(() => process.exit(0)));
 }
 
 const busSink = busSinkFromEnv(process.env, awsCli);
-if (busSink) inspector.attachBus(busSink);
+if (busSink) bus = inspector.attachBus(busSink, { onDropped: (n) => state.metrics?.eventsDropped.add(n) });
 
 const schedulesPath = process.env.FACTORY_SCHEDULES_PATH || join(DATA_DIR, 'schedules.json');
 const schedules = new ScheduleStore(schedulesPath);
@@ -776,6 +781,7 @@ handOver = () => {
       }
     }
     await releaseLease();
+    await lastEvents();
     console.log('[control-plane] ledger lease handed over; standing by');
     for (const sig of ['SIGTERM', 'SIGINT'] as const) process.removeAllListeners(sig);
     // Held here until the platform ends the process: its port is closed and no timer of its own can write again.
