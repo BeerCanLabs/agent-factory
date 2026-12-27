@@ -278,8 +278,13 @@ export class FileLedger implements LedgerStore {
     return out;
   }
 
-  /** Rows of the live segment after `seq`. */
+  /** Rows of this chain after `seq` that are held in memory: this month's and at least a week's, whatever was sealed since. */
   since(seq: number): ChainedEvent[] {
+    return seq >= this.base ? this.live(seq) : [...this.recent.filter((r) => r.seq > seq), ...this.rows];
+  }
+
+  /** Rows of the live segment after `seq`: what its checkpoints may hold. */
+  live(seq = 0): ChainedEvent[] {
     return this.rows.slice(Math.max(0, seq - this.base));
   }
 
@@ -414,6 +419,9 @@ export class MemoryLedger implements LedgerStore {
   }
 }
 
+/** A start reads at most about this many checkpoints one by one. */
+const MERGE_AFTER = 2000;
+
 /**
  * Ship every row since the last checkpoint to write-once storage. The WORM copy is both the
  * retention copy and the anchor `verify` compares the local chain against.
@@ -421,9 +429,11 @@ export class MemoryLedger implements LedgerStore {
 export class Checkpointer {
   private lastSeq = 0;
   private busy = false;
+  /** Checkpoints written since the last merged one. */
+  private loose = 0;
 
   constructor(
-    private readonly ledger: LedgerStore & { since(seq: number): ChainedEvent[] },
+    private readonly ledger: LedgerStore & { since(seq: number): ChainedEvent[]; live?(seq?: number): ChainedEvent[] },
     private sink: CheckpointSink,
     /** LG1: asked before each checkpoint whether this process still holds the lease. */
     private readonly opts: { mayWrite?: () => boolean | Promise<boolean> } = {},
@@ -433,11 +443,31 @@ export class Checkpointer {
   async init(anchors?: CheckpointRef[]): Promise<void> {
     const refs = anchors ?? (await this.sink.list());
     this.lastSeq = refs.reduce((m, r) => Math.max(m, r.toSeq), 0);
+    const merged = (await this.sink.mergedTo?.()) ?? 0;
+    this.loose = refs.filter((r) => r.toSeq > merged).length;
   }
 
   /** Ship to another segment's checkpoints from here on. Every row so far has been shipped (`drain`). */
   continueIn(sink: CheckpointSink): void {
     this.sink = sink;
+    this.loose = 0;
+  }
+
+  private unshipped(seq: number): ChainedEvent[] {
+    return this.ledger.live ? this.ledger.live(seq) : this.ledger.since(seq);
+  }
+
+  /**
+   * Write everything shipped of this segment as one more object, so that a start without the ledger's disk reads that
+   * and the few checkpoints after it. The checkpoints stay, and remain what the chain is verified against.
+   */
+  async merge(): Promise<void> {
+    if (!this.sink.writeMerged || !this.loose) return;
+    const rows = this.unshipped(0).filter((r) => r.seq <= this.lastSeq);
+    if (!rows.length) return;
+    const last = rows[rows.length - 1];
+    await this.sink.writeMerged({ fromSeq: rows[0].seq, toSeq: last.seq, prevHash: rows[0].prevHash, hash: last.hash, rows });
+    this.loose = 0;
   }
 
   /** The last seq in the write-once store. */
@@ -453,7 +483,7 @@ export class Checkpointer {
 
   async flush(): Promise<{ toSeq: number; hash: string } | null> {
     if (this.busy) return null;
-    const rows = this.ledger.since(this.lastSeq);
+    const rows = this.unshipped(this.lastSeq);
     if (!rows.length) return null;
     this.busy = true;
     try {
@@ -461,6 +491,8 @@ export class Checkpointer {
       const last = rows[rows.length - 1];
       await this.sink.write({ fromSeq: rows[0].seq, toSeq: last.seq, prevHash: rows[0].prevHash, hash: last.hash, rows });
       this.lastSeq = last.seq;
+      this.loose += 1;
+      if (this.loose >= MERGE_AFTER) await this.merge().catch((err) => console.error(`[ledger] checkpoints were not merged, and stay as they are: ${err instanceof Error ? err.message : String(err)}`));
       return { toSeq: last.seq, hash: last.hash };
     } finally {
       this.busy = false;

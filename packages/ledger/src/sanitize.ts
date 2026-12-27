@@ -132,6 +132,8 @@ export type CarriedTotals = {
 };
 
 const ALLOWED = new Set<keyof LedgerEvent>([
+  'eventId',
+  'occurredAt',
   'carried',
   'dueAt',
   'dueCount',
