@@ -70,11 +70,21 @@ class Restart(Base):
                 self.assertTrue(err.exception.restarting)
         self.assertLess(time.time() - t0, 3)
 
-    def test_rt3_a_reply_and_a_model_call_are_never_repeated(self):
+    def test_rt3_a_console_reply_is_repeated_under_one_key(self):
+        fake = self.fake(PA, [turn("hi")])
+        answers = [(503, {}), (200, {"ok": True})]
+        fake.reply_answer = lambda: answers.pop(0)
+        self.assertEqual(loop.main(Factory(fake.env())), 0)
+        keys = [h.get("idempotency-key") for (_, p, _, _), h in zip(fake.requests, fake.headers_received) if p.endswith("/reply")]
+        self.assertEqual(len(keys), 2)
+        self.assertTrue(keys[0])
+        self.assertEqual(keys[0], keys[1])
+
+    def test_rt3_a_direct_message_and_a_model_call_are_never_repeated(self):
         """They carry no key that prevents a repeat, so a second try could post or bill twice."""
         f = Factory({"FACTORY_URL": "http://127.0.0.1:9", "FACTORY_RUN_ID": RUN, "FACTORY_RUN_TOKEN": "t", "FACTORY_MODEL_BASE_URL": "http://127.0.0.1:9/v1"})
         with mock.patch.object(client.time, "sleep", side_effect=AssertionError("waited to try again")):
-            for call in (lambda: f.reply_console("t1", "x"), lambda: f.complete([{"role": "user", "content": "x"}]), lambda: f.send_dm("x")):
+            for call in (lambda: f.complete([{"role": "user", "content": "x"}]), lambda: f.send_dm("x")):
                 with self.assertRaises(FactoryError):
                     call()
 

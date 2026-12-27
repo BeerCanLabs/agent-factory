@@ -127,3 +127,29 @@ describe('agent registry store', () => {
     }
   });
 });
+
+describe('R2 a damaged agent record', () => {
+  it('is kept, served from its previous copy, and not written over', () => {
+    const dir = tmp();
+    const warnings: string[] = [];
+    const error = mock.method(console, 'error', () => {});
+    try {
+      const registry = new AgentRegistry(dir, (_m, err) => warnings.push(String(err)));
+      registry.save(agent());
+      registry.update(agent({ state: 'PAUSED' }));
+      registry.save(agent({ id: 'bob' }));
+      writeFileSync(join(dir, 'ada.json'), '{"id":"ada","sta');
+      assert.deepEqual(loadDynamicRegistry(dir).map((a) => [a.id, a.state]).sort(), [['ada', 'SLEEPING'], ['bob', 'SLEEPING']]);
+      registry.update(agent({ state: 'WORKING' }));
+      registry.save(agent());
+      assert.equal(warnings.length, 2, 'the refused changes are reported');
+      assert.equal(readFileSync(join(dir, 'ada.json'), 'utf8'), '{"id":"ada","sta');
+      registry.remove('ada');
+      assert.deepEqual(loadDynamicRegistry(dir).map((a) => a.id), ['bob'], 'a removed agent does not come back');
+      assert.equal(readFileSync(join(dir, 'ada.json.damaged'), 'utf8'), '{"id":"ada","sta');
+    } finally {
+      error.mock.restore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

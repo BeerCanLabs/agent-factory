@@ -36,6 +36,8 @@ export type CheckpointSink = {
   list(): Promise<CheckpointRef[]>;
   /** Optional: reads all chained row JSON lines in sequence order to hydrate an ephemeral local ledger file on boot. */
   readAllRows?(): Promise<string[]>;
+  /** The same rows, where the ledger's disk outlives the instance: read only for a closed segment (LG3), never to fill in a live file. */
+  readCopy?(): Promise<string[]>;
 };
 
 /** `ckpt-<toSeq zero-padded>-<hash>.jsonl`: listing alone yields every anchor, no reads needed. */
@@ -163,6 +165,22 @@ export class S3CheckpointSink implements CheckpointSink {
     }
   }
 
+  async readCopy(): Promise<string[]> {
+    const refs = await this.list();
+    return extractRowsFromCheckpointBodies(await sideBySide(refs, async (r) => {
+      const key = `${this.prefix}${keyFor(r)}`;
+      if (this.reader) return this.reader.getText(this.bucket, key);
+      const dir = mkdtempSync(join(tmpdir(), 'ckpt-'));
+      try {
+        const file = join(dir, 'body.jsonl');
+        await this.cli(['s3api', 'get-object', '--bucket', this.bucket, '--key', key, file]);
+        return readFileSync(file, 'utf8');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }));
+  }
+
   async list(): Promise<CheckpointRef[]> {
     const refs: CheckpointRef[] = [];
     if (this.reader) {
@@ -195,6 +213,17 @@ export class S3CheckpointSink implements CheckpointSink {
   }
 }
 
+/** Run `read` over `items`, 16 at a time, keeping their order. */
+async function sideBySide<A, B>(items: readonly A[], read: (item: A) => Promise<B>): Promise<B[]> {
+  const out: B[] = [];
+  let next = 0;
+  const reader = async () => {
+    for (let i = next++; i < items.length; i = next++) out[i] = await read(items[i]);
+  };
+  await Promise.all(Array.from({ length: 16 }, reader));
+  return out;
+}
+
 export type GcsCli = (args: string[]) => Promise<string>;
 
 export type GcsCheckpointOptions = {
@@ -203,9 +232,11 @@ export type GcsCheckpointOptions = {
   apiEndpoint?: string;
 };
 
+export const gcsEndpoint = (given?: string) => (given ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
+
 let cachedGcsToken: { token: string; expiresAt: number } | undefined;
 
-async function defaultGcsAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
+export async function defaultGcsAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
   if (process.env.GOOGLE_OAUTH_ACCESS_TOKEN) return process.env.GOOGLE_OAUTH_ACCESS_TOKEN.trim();
   if (cachedGcsToken && Date.now() < cachedGcsToken.expiresAt - 60_000) return cachedGcsToken.token;
   try {
@@ -249,7 +280,7 @@ export class GcsCheckpointSink implements CheckpointSink {
     this.cli = cli;
     this.fetchFn = options?.fetch ?? fetch;
     this.tokenFn = options?.getAccessToken ?? (() => defaultGcsAccessToken(this.fetchFn));
-    this.endpoint = (options?.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
+    this.endpoint = gcsEndpoint(options?.apiEndpoint);
   }
 
   async write(c: Checkpoint): Promise<void> {
@@ -332,16 +363,16 @@ export class GcsCheckpointSink implements CheckpointSink {
       return extractRowsFromCheckpointBodies(bodies);
     }
     const token = await this.tokenFn();
-    for (const r of refs) {
+    // Checkpoints are many and small: read them side by side, or a start waits a round trip for each.
+    return extractRowsFromCheckpointBodies(await sideBySide(refs, async (r) => {
       const objectName = `${this.prefix}${keyFor(r)}`;
       const res = await this.fetchFn(
         `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
         { headers: { Authorization: `Bearer ${token}` } },
       );
       if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
-      bodies.push(await res.text());
-    }
-    return extractRowsFromCheckpointBodies(bodies);
+      return res.text();
+    }));
   }
 }
 
@@ -406,7 +437,7 @@ export async function listLedgerWormKeys(uri: string | undefined, s3Reader?: S3O
     do {
       const params = new URLSearchParams({ prefix });
       if (pageToken) params.set('pageToken', pageToken);
-      const res = await fetch(`https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(m[1])}/o?${params.toString()}`, {
+      const res = await fetch(`${gcsEndpoint()}/storage/v1/b/${encodeURIComponent(m[1])}/o?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GCS checkpoint list failed (${res.status})`);

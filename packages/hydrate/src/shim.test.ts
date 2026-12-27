@@ -105,8 +105,8 @@ describe('shim process', () => {
     assert.ok(beats.length >= 2, `beats=${beats.length}`);
     assert.equal(beats[0].auth, 'Bearer run-token-9');
     // RT4: the container's own part of the start timing, once.
-    assert.deepEqual(Object.keys(beats[0].body.stages), ['shimStarted', 'memoryLoaded']);
-    assert.ok(beats[0].body.stages.shimStarted <= beats[0].body.stages.memoryLoaded);
+    assert.deepEqual(Object.keys(beats[0].body.stages), ['containerStarted', 'memoryReady', 'workerStarted']);
+    assert.ok(beats[0].body.stages.containerStarted <= beats[0].body.stages.memoryReady);
     assert.equal(beats.at(-1)!.body.stages, undefined);
     assert.equal(calls.some((c) => c.path.endsWith('/result')), false, 'a clean exit leaves reporting to the agent');
   });
@@ -384,13 +384,13 @@ describe('RT6 saves run one at a time', () => {
 describe('RT3 the shim rides through a control-plane restart', () => {
   /** A factory that can go away. `onResult` answers each result. */
   async function factory(onResult: (n: number) => number | 'cut', input?: (n: number) => number) {
-    const seen: Array<{ path: string; at: number; body: any }> = [];
+    const seen: Array<{ path: string; at: number; body: any; key?: string }> = [];
     const count = (end: string) => seen.filter((c) => c.path.endsWith(end)).length;
     const server = http.createServer((req, res) => {
       let b = '';
       req.on('data', (c) => (b += c));
       req.on('end', () => {
-        seen.push({ path: req.url ?? '', at: Date.now(), body: b ? JSON.parse(b) : null });
+        seen.push({ path: req.url ?? '', at: Date.now(), body: b ? JSON.parse(b) : null, key: req.headers['idempotency-key'] as string | undefined });
         let status: number | 'cut' = 200;
         if (req.url?.endsWith('/result')) status = onResult(count('/result'));
         if (req.url?.endsWith('/input') && input) status = input(count('/input'));
@@ -424,6 +424,7 @@ describe('RT3 the shim rides through a control-plane restart', () => {
     const results = f.seen.filter((c) => c.path.endsWith('/result'));
     assert.equal(results.length, 5);
     assert.ok(results.every((r) => r.body.output === 'kept'));
+    assert.ok(results[0].key && results.every((r) => r.key === results[0].key), 'every try carries the same key');
     assert.doesNotMatch(stderr, /not accepted/);
     const beats = f.seen.filter((c) => c.path.endsWith('/heartbeat') && c.at > results[0].at && c.at < results[4].at);
     assert.ok(beats.length >= 3, `beats while waiting: ${beats.length}`);

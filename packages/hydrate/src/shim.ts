@@ -5,6 +5,7 @@
  *   hydrate mind (or end the run) -> point SDKs at the gatekeeper-egress -> heartbeat -> run worker -> replicate mind -> report crash.
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MindStore } from './index.js';
@@ -75,7 +76,7 @@ async function get(path: string): Promise<{ status?: number; body?: unknown }> {
   }
 }
 
-async function post(path: string, body: unknown, timeoutMs = 5000): Promise<number | undefined> {
+async function post(path: string, body: unknown, timeoutMs = 5000, key?: string): Promise<number | undefined> {
   const base = process.env.FACTORY_URL?.replace(/\/$/, '');
   const runId = process.env.FACTORY_RUN_ID;
   const token = process.env.FACTORY_RUN_TOKEN;
@@ -83,7 +84,7 @@ async function post(path: string, body: unknown, timeoutMs = 5000): Promise<numb
   try {
     const res = await fetch(`${base}/api/v1/runs/${runId}/${path}`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -100,10 +101,11 @@ async function post(path: string, body: unknown, timeoutMs = 5000): Promise<numb
  * so a repeat never counts twice: once a try went unanswered, that refusal means the earlier one arrived.
  */
 async function postResult(report: unknown): Promise<number | undefined> {
+  const key = randomUUID();
   let unanswered = false;
   let failedOnce = false;
   const status = await rideThrough(
-    () => post('result', report, 30_000),
+    () => post('result', report, 30_000, key),
     (got) => {
       if (restarting(got)) return (unanswered = true);
       if (got === 500 && !failedOnce) return (failedOnce = true);
@@ -239,7 +241,7 @@ export async function serveVolumeRequests(mind: Pick<Mind, 'fetchVolume'>, dir: 
 
 export async function main(argv: string[]): Promise<number> {
   // RT4: what only the container can say about its start. Sent with the heartbeat until the factory has it.
-  let stages: Record<string, string> | undefined = { shimStarted: new Date().toISOString() };
+  let stages: Record<string, string> | undefined = { containerStarted: new Date().toISOString() };
   const cmd = argv[0] === '--' ? argv.slice(1) : argv;
   if (!cmd.length) {
     console.error('usage: factory-shim [--] <worker command...>');
@@ -269,7 +271,7 @@ export async function main(argv: string[]): Promise<number> {
     return 1;
   }
 
-  if (syncsMind && mind) stages.memoryLoaded = new Date().toISOString();
+  if (syncsMind && mind) stages.memoryReady = new Date().toISOString();
 
   // Prefetch run input to bridge it via FACTORY_INPUT and FACTORY_INPUT_FILE for decoupled workers
   const runId = process.env.FACTORY_RUN_ID;
@@ -318,6 +320,7 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   const beatEvery = Number(process.env.FACTORY_HEARTBEAT_SECONDS || '15') * 1000;
+  stages.workerStarted = new Date().toISOString();
   const beat = async () => {
     const status = await post('heartbeat', { rssMb: rssMb(child.pid), ...(stages ? { stages } : {}) });
     if (status !== undefined && status < 300) stages = undefined;

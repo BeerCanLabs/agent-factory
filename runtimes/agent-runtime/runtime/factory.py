@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable
 
@@ -49,7 +50,7 @@ class FactoryError(Exception):
 def ride_through(call: Callable[[], Any], what: str) -> Any:
     """RT3: make a call that is safe to repeat, and repeat it while the factory is away, for `RETRY_SECONDS` at most.
 
-    Never for a reply or a model call: repeating one could post or bill twice.
+    Never for a call that could post or bill twice, unless it carries a key that prevents that.
     """
     end = time.monotonic() + RETRY_SECONDS
     wait = RETRY_FIRST_WAIT
@@ -89,7 +90,7 @@ class Factory:
                 out.add(f"{parts.scheme}://{parts.netloc}")
         return out
 
-    def _call(self, method: str, url: str, body: Any = None, timeout: float = 300) -> Any:
+    def _call(self, method: str, url: str, body: Any = None, timeout: float = 300, key: str | None = None) -> Any:
         # The run token goes only to the factory, the factory model API and the gatekeeper-egress's Discord route, never to
         # any other host (a third party must not be able to act as this run).
         parts = urllib.parse.urlsplit(url)
@@ -104,6 +105,7 @@ class Factory:
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
                 "User-Agent": "DiscordBot (https://github.com/BeerCanLabs/agent-factory, 1.0)",
+                **({"Idempotency-Key": key} if key else {}),
             },
         )
         try:
@@ -150,7 +152,9 @@ class Factory:
         return message
 
     def reply_console(self, turn_id: str, content: str) -> None:
-        self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/reply", {"turnId": turn_id, "content": content}, timeout=30)
+        # RT3: the key makes a repeat safe: the factory posts a reply once per key.
+        key = uuid.uuid4().hex
+        ride_through(lambda: self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/reply", {"turnId": turn_id, "content": content}, timeout=30, key=key), "reply")
 
     def reply_discord(self, channel_id: str, content: str) -> None:
         # Only through the gatekeeper-egress's Discord route (DISCORD_BASE_URL), never straight to discord.com.

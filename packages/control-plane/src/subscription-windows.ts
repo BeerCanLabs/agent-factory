@@ -54,10 +54,7 @@ export class SubscriptionWindows {
 
   /** Replay the ledger: the last row for a connection decides whether its window is open. */
   private rebuild(): void {
-    const rows = this.ledger
-      .query()
-      .filter((r) => r.action === 'SUBSCRIPTION_LIMIT_REACHED' || r.action === 'SUBSCRIPTION_LIMIT_RESET' || r.action === 'SUBSCRIPTION_LIMIT_PROBE')
-      .sort((a, b) => a.seq - b.seq);
+    const rows = this.ledger.replay({ actions: ['SUBSCRIPTION_LIMIT_REACHED', 'SUBSCRIPTION_LIMIT_RESET', 'SUBSCRIPTION_LIMIT_PROBE'] });
     for (const r of rows) {
       const connection = typeof r.connection === 'string' ? r.connection : undefined;
       if (!connection) continue;

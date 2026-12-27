@@ -206,7 +206,7 @@ export function ecsRuntime(opts: {
   type DescribedTask = { pullStartedAt?: unknown; pullStoppedAt?: unknown; startedAt?: unknown; taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
   const statusOf = (task: DescribedTask | undefined, handle: string): TaskStatus => {
     if (!task) return { state: 'unknown' };
-    const seen: Record<string, unknown> = { pullStarted: task.pullStartedAt, pullStopped: task.pullStoppedAt, containerStarted: task.startedAt };
+    const seen: Record<string, unknown> = { imagePullStarted: task.pullStartedAt, imagePulled: task.pullStoppedAt, containerStarted: task.startedAt };
     const timed = Object.values(seen).some((v) => v !== undefined) ? { stages: seen as StartStages } : {};
     if (task.lastStatus !== 'STOPPED') return { state: 'running', ...timed };
     running.delete(handle);

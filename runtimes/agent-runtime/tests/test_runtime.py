@@ -50,6 +50,7 @@ class FakeFactory:
         self.mailbox: list[dict] = []
         self.notes: list[str] = []
         self.extra_routes: dict = {}
+        self.reply_answer = lambda: (200, {"ok": True})
         self.wake_answer = lambda agent, body: (201, {"runId": f"woken-{agent}", "agentId": agent, "state": "QUEUED"})
         self.dm_answer = lambda body: (200, {"ok": True, "delivered": body.get("surface") or "discord"})
         self.dm_surfaces_answer = lambda: (200, {"surfaces": [{"surface": "discord", "private_dm": True}, {"surface": "console", "private_dm": True}]})
@@ -103,7 +104,7 @@ class FakeFactory:
                 if path == "/models/v1/chat/completions":
                     return self._send(200, {"choices": [{"message": outer.model(said(body["messages"], outer.notes), body.get("tools"))}]})
                 if path == f"/api/v1/runs/{RUN}/reply":
-                    return self._send(200, {"ok": True})
+                    return self._send(*outer.reply_answer())
                 if path == "/discord/users/@me/channels":
                     recipient = (body or {}).get("recipient_id") or "0"
                     return self._send(200, {"id": f"10{recipient[-16:]}" if str(recipient).isdigit() else "101"})

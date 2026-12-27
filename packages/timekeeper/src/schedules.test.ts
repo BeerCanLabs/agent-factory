@@ -105,3 +105,39 @@ describe('ScheduleStore.checkDue', () => {
     }
   });
 });
+
+describe('R2 a damaged schedule file never becomes an empty one', () => {
+  it('serves the previous copy, keeps the file and refuses changes; what is due still fires', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'timekeeper-'));
+    const path = join(dir, 'schedules.json');
+    try {
+      const store = new ScheduleStore(path);
+      store.save(action({ id: 'ny', timezone: 'America/New_York' }));
+      store.save(action({ id: 'two' }));
+      const torn = readFileSync(path, 'utf8').slice(0, 40);
+      writeFileSync(path, torn);
+      const again = new ScheduleStore(path);
+      assert.deepEqual(again.list().map((s) => s.id), ['ny']);
+      assert.ok(again.damaged);
+      assert.throws(() => again.save(action({ id: 'three' })), /refused until it is repaired/);
+      assert.throws(() => again.delete('ny'), /refused until it is repaired/);
+      assert.deepEqual(again.list().map((s) => s.id), ['ny'], 'a refused change changes nothing');
+      assert.deepEqual(again.checkDue(new Date('2026-09-22T19:00:00Z')).map((s) => s.id), ['ny']);
+      assert.equal(readFileSync(path, 'utf8'), torn);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('a change that cannot be stored is an error, not a success', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'timekeeper-'));
+    try {
+      writeFileSync(join(dir, 'file'), 'x');
+      const store = new ScheduleStore(join(dir, 'file', 'schedules.json'));
+      assert.throws(() => store.save(action({ id: 'a' })));
+      assert.deepEqual(store.list(), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

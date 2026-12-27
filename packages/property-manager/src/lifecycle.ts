@@ -819,6 +819,7 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       const now = state.runs.get(run.runId);
       return !now || now.state !== 'STARTING' || agent.state === 'PAUSED' || agent.state === 'ISOLATED';
     };
+    noteStartStages(state, run.runId, { launchRequested: new Date().toISOString() });
     const { handle } = await state.runtime.start(agent, env, { runId: run.runId, runEnv, abandoned });
     if (abandoned()) {
       await state.runtime.stop(agent, handle).catch((e) => console.warn(`could not stop the abandoned task of run ${run.runId}: ${e instanceof Error ? e.message : e}`));
@@ -832,7 +833,7 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
       return now ?? run;
     }
     cur = state.runs.update(run.runId, { state: 'WORKING', taskHandle: handle, startedAt: new Date().toISOString() });
-    noteStartStages(state, run.runId, { queued: run.createdAt, accepted: cur.startedAt });
+    noteStartStages(state, run.runId, { launchAccepted: cur.startedAt });
   } catch (err) {
     // The run token is never recorded: a CLI failure message can carry the whole command line.
     const message = (err instanceof Error ? err.message : String(err)).split(runToken).join('[redacted]');
@@ -918,8 +919,8 @@ export async function finishRun(
     });
     record(state, done, `RUN_${terminal}`, extra.actor);
     state.metrics?.runs.add(1, { agent: done.agentId, state: terminal, trigger: done.trigger });
-    const stages = startStages(state, runId);
-    if (done.startedAt && Object.keys(stages).length > 2) {
+    const stages = startStages(state, done);
+    if (done.startedAt && Object.keys(stages).length > 3) {
       console.log(JSON.stringify({ event: 'run_start_timing', runId, agentId: done.agentId, stages, seconds: Object.fromEntries(stageSeconds(stages).map((x) => [x.stage, x.seconds])) }));
     }
     if (done.startedAt) {
