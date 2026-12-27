@@ -121,13 +121,12 @@ const SAVE_GAP_MS = 2000;
 
 /**
  * RT6, AM6: saves the notebook shortly after each change, one save at a time and each with a limit, without holding up the
- * heartbeats. The older format follows every `FACTORY_MIND_SYNC_SECONDS`, and at the end.
+ * heartbeats.
  */
 export class Saver {
   private running: Promise<void> | undefined;
   private timer: NodeJS.Timeout | undefined;
   private lastSave = 0;
-  private lastFiles = Date.now();
   private failing = false;
   private told = false;
 
@@ -135,30 +134,28 @@ export class Saver {
     private readonly mind: Pick<Mind, 'save' | 'conflict'>,
     private readonly onConflict: () => void,
     private readonly limitMs = Number(process.env.FACTORY_MIND_SAVE_LIMIT_SECONDS || '30') * 1000,
-    private readonly filesEveryMs = Number(process.env.FACTORY_MIND_SYNC_SECONDS || '60') * 1000,
   ) {}
 
   start(): void {
     this.timer = setInterval(() => {
-      if (!this.running && Date.now() - this.lastSave >= SAVE_GAP_MS) void this.save(Date.now() - this.lastFiles >= this.filesEveryMs);
+      if (!this.running && Date.now() - this.lastSave >= SAVE_GAP_MS) void this.save();
     }, LOOK_EVERY_MS);
   }
 
-  private save(files: boolean, limitMs = this.limitMs): Promise<void> {
-    this.running = this.once(files, limitMs).finally(() => {
+  private save(limitMs = this.limitMs): Promise<void> {
+    this.running = this.once(limitMs).finally(() => {
       this.running = undefined;
       this.lastSave = Date.now();
     });
     return this.running;
   }
 
-  private async once(files: boolean, limitMs: number): Promise<void> {
+  private async once(limitMs: number): Promise<void> {
     const signal = AbortSignal.timeout(limitMs);
     try {
       // The limit holds even for a step that does not listen to the signal.
       const late = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error(`timed out after ${limitMs}ms`)), { once: true }));
-      await Promise.race([this.mind.save({ files, signal }), late]);
-      if (files) this.lastFiles = Date.now();
+      await Promise.race([this.mind.save({ signal }), late]);
       if (this.failing) console.error('[shim] mind saves work again');
       this.failing = false;
     } catch (err) {
@@ -176,7 +173,7 @@ export class Saver {
     if (this.timer) clearInterval(this.timer);
     const until = Date.now() + limitMs;
     await this.running;
-    await this.save(true, Math.max(1, until - Date.now()));
+    await this.save(Math.max(1, until - Date.now()));
     return !this.failing;
   }
 }
