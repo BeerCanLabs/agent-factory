@@ -5,6 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NOTEBOOK_ROTATION, notebookEnv, openMind } from './index.js';
 import { main, serveVolumeRequests } from './shim.js';
+import { fakeStore } from '../test/stores.js';
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
 
 describe('hydrate', () => {
@@ -19,6 +23,28 @@ describe('hydrate', () => {
     await openMind(store, 'echo-agent', ephemeral);
     assert.equal(readFileSync(join(ephemeral, 'note.md'), 'utf8'), 'remembered');
     rmSync(root, { recursive: true });
+  });
+});
+
+describe('E6 mind storage is platform traffic', () => {
+  it('E6 reads and saves go straight to the store, never through the proxy the agent\'s code is given', async () => {
+    const s3 = await fakeStore('s3');
+    const root = mkdtempSync(join(tmpdir(), 'e6-'));
+    const proxied: string[] = [];
+    const proxy = http.createServer((q, r) => (proxied.push(q.url ?? ''), r.writeHead(502).end()));
+    proxy.on('connect', (q, socket) => (proxied.push(q.url ?? ''), socket.destroy()));
+    await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r));
+    const at = `http://127.0.0.1:${(proxy.address() as { port: number }).port}`;
+    const child = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./shim.ts', import.meta.url)), '--', 'sh', '-c', 'echo x > "$MEMORY_DIR/note.md"'], {
+      env: { PATH: process.env.PATH, ...s3.env, MEMORY_STORE_URI: s3.uri, MEMORY_PREFIX: 'agent', MEMORY_DIR: join(root, 'mind'), HTTP_PROXY: at, HTTPS_PROXY: at, http_proxy: at, https_proxy: at, ALL_PROXY: at },
+      stdio: 'ignore',
+    });
+    assert.equal(await new Promise((r) => child.on('exit', r)), 0);
+    assert.ok(s3.objects.has('agent/note.md'));
+    assert.deepEqual(proxied, []);
+    proxy.close();
+    await s3.close();
+    rmSync(root, { recursive: true, force: true });
   });
 });
 
