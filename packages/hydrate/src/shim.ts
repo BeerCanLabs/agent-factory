@@ -2,10 +2,10 @@
 /**
  * Agent task entrypoint. No security role: the gatekeeper-egress enforces egress, the control plane owns state.
  * The shim only makes a stock worker image behave like a factory run:
- *   hydrate mind -> point SDKs at the gatekeeper-egress -> heartbeat -> run worker -> replicate mind -> report crash.
+ *   hydrate mind (or end the run) -> point SDKs at the gatekeeper-egress -> heartbeat -> run worker -> replicate mind -> report crash.
  */
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { VOLUME_REQUESTS_DIR, isVolumeName, pullMind, pullVolume, pushMind, syncCommand, syncEnv, type MindStore } from './index.js';
 import { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';
@@ -110,6 +110,31 @@ export async function pushMindBounded(store: MindStore, prefix: string, dir: str
   return 'ok';
 }
 
+/** AM3: how often a failed notebook read is tried again before the run ends as `mind_unavailable`. */
+const PULL_RETRIES = 3;
+/** Retries stop once this much time has gone into reading, so a store that hangs cannot hold a run for four time-outs. */
+const PULL_BUDGET_MS = 10 * 60 * 1000;
+
+/**
+ * AM3 (GAP-463): reads the notebook, retrying with backoff (2, 8 and 32 seconds by default: a new agent's storage
+ * permission can take that long to apply). False when it could not be read completely; the caller must then not start
+ * the worker and must not write to the store.
+ */
+async function pullMindWithRetry(store: MindStore, prefix: string, dir: string): Promise<boolean> {
+  const base = Number(process.env.FACTORY_MIND_PULL_BACKOFF_SECONDS || '2') * 1000;
+  const started = Date.now();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      pullMind(store, prefix, dir);
+      return true;
+    } catch (err) {
+      console.error(`[shim] mind read failed (attempt ${attempt + 1}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (attempt >= PULL_RETRIES || Date.now() - started > PULL_BUDGET_MS) return false;
+    await new Promise((r) => setTimeout(r, base * 4 ** attempt));
+  }
+}
+
 function safePush(store: MindStore, prefix: string | undefined, dir: string) {
   if (!prefix) return;
   try {
@@ -167,11 +192,19 @@ export async function main(argv: string[]): Promise<number> {
   const prefix = process.env.MEMORY_PREFIX;
   const usesStore = Boolean(store.uri || store.root);
   const isPurposeBuilt = process.env.FACTORY_MEMORY_ARCHETYPE === 'purpose-built';
-  // E1.4: a helper run is started with FACTORY_MEMORY=false (no mind-bucket access). Skip pull/push entirely;
+  // E1.4, AM3: a helper run and an activation check start with FACTORY_MEMORY=false (no mind store). Skip pull/push entirely;
   // a sync failure must not fail the worker.
   const memoryDisabled = process.env.FACTORY_MEMORY === 'false';
   const syncsMind = usesStore && !isPurposeBuilt && !memoryDisabled;
-  if (syncsMind && prefix) pullMind(store, prefix, dir);
+  // The worker always finds its folder, whether or not a notebook is read into it.
+  mkdirSync(dir, { recursive: true });
+  // AM3: no complete read, no run. Returning here also means no periodic or final push.
+  if (syncsMind && prefix && !(await pullMindWithRetry(store, prefix, dir))) {
+    console.error('[shim] mind_unavailable: the worker was not started and nothing was written to the store');
+    const status = await postResult({ status: 'failed', error: 'mind_unavailable' });
+    if (status === undefined || status >= 300) console.error(`[shim] result was not accepted: ${status ?? 'no response'}`);
+    return 1;
+  }
 
   // Prefetch run input to bridge it via FACTORY_INPUT and FACTORY_INPUT_FILE for decoupled workers
   const runId = process.env.FACTORY_RUN_ID;

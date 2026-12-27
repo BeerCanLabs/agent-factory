@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, cpSync, existsSync, mkdirSync, openSync, readSync, readdirSync, rmSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
 /** Directory stand-in or object storage (`uri: s3://bucket`, `uri: gcs://bucket`, `uri: gs://bucket`). */
@@ -182,22 +182,28 @@ function gcsPrefix(store: MindStore, prefix: string): string {
   return `${base}/${prefix}`;
 }
 
-/** Hydrates the current notebook. Closed volumes (AM3) stay in cold storage: they are never pulled on wake. */
+/**
+ * Hydrates the current notebook. Closed volumes (AM3) stay in cold storage: they are never pulled on wake.
+ * Throws when the store could not be read completely: a caller must then neither use `dest` as the notebook nor push it
+ * back (AM3, GAP-463). A prefix with nothing in it, a first wake, is a complete read of an empty notebook.
+ */
 export function pullMind(store: MindStore, prefix: string, dest: string, sync: SyncExecutor = defaultSync): void {
   mkdirSync(dest, { recursive: true });
   if (store.uri?.startsWith('s3://')) {
-    try {
-      sync('aws', ['s3', 'sync', s3Prefix(store, prefix), dest, '--exclude', `${VOLUMES_DIR}/*`, '--exclude', `${VOLUME_REQUESTS_DIR}/*`]);
-    } catch {
-      /* empty prefix on first wake */
-    }
+    sync('aws', ['s3', 'sync', s3Prefix(store, prefix), dest, '--exclude', `${VOLUMES_DIR}/*`, '--exclude', `${VOLUME_REQUESTS_DIR}/*`]);
     return;
   }
   if (store.uri?.startsWith('gcs://') || store.uri?.startsWith('gs://')) {
+    // Into a folder beside the notebook (the same file system), moved into place only when every object has arrived.
+    const staged = mkdtempSync(join(dest, '.pull-'));
     try {
-      sync('gcloud', ['storage', 'rsync', '-r', '-x', `^(${VOLUMES_DIR}|${VOLUME_REQUESTS_DIR})/`, gcsPrefix(store, prefix), dest]);
-    } catch {
-      /* empty prefix on first wake */
+      sync('gcloud', ['storage', 'rsync', '-r', '-x', `^(${VOLUMES_DIR}|${VOLUME_REQUESTS_DIR})/`, gcsPrefix(store, prefix), staged]);
+      for (const name of readdirSync(staged)) {
+        rmSync(join(dest, name), { recursive: true, force: true });
+        renameSync(join(staged, name), join(dest, name));
+      }
+    } finally {
+      rmSync(staged, { recursive: true, force: true });
     }
     return;
   }

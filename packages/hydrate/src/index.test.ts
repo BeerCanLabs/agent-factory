@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NOTEBOOK_ROTATION, notebookEnv, pullMind, pullVolume, pushMind, staleSidecars } from './index.js';
@@ -29,9 +29,11 @@ describe('hydrate', () => {
 
     const gcsStore = { root: '/tmp', uri: 'gcs://my-bucket' };
     pullMind(gcsStore, 'test-agent', '/tmp/dest', syncMock);
+    const staged = executed[0].args.pop()!;
+    assert.match(staged, /^\/tmp\/dest\/\.pull-/, 'read into a folder beside the notebook, moved into place when complete');
     assert.deepEqual(executed[0], {
       cmd: 'gcloud',
-      args: ['storage', 'rsync', '-r', '-x', '^(volumes|.volume-requests)/', 'gs://my-bucket/test-agent', '/tmp/dest'],
+      args: ['storage', 'rsync', '-r', '-x', '^(volumes|.volume-requests)/', 'gs://my-bucket/test-agent'],
     });
 
     const root = mkdtempSync(join(tmpdir(), 'gcs-push-'));
@@ -145,6 +147,11 @@ describe('hydrate', () => {
       pullMind(store, 'agent-1', dstDir);
       assert.equal(readFileSync(join(dstDir, 'sub', 'memory.db'), 'utf8'), 'sqlite-bytes');
 
+      // AM3: a first wake (nothing stored) reads as empty; a store that refuses the read is an error, not an empty notebook.
+      pullMind(store, 'agent-new', join(root, 'fresh'));
+      assert.deepEqual(readdirSync(join(root, 'fresh')), []);
+      assert.throws(() => pullMind({ root: '', uri: 'gcs://other-bucket' }, 'agent-1', join(root, 'refused')));
+
       // A database's write-ahead log leaves the store once the run no longer has it (a clean close removes it).
       writeFileSync(join(srcDir, 'notes.db'), SQLITE_HEADER);
       writeFileSync(join(srcDir, 'notes.db-wal'), 'frames');
@@ -167,6 +174,36 @@ describe('hydrate', () => {
   });
 });
 
+
+describe('AM3 a notebook is read completely or the read fails', () => {
+  it('AM3 reports a failed object-store read', () => {
+    const dest = mkdtempSync(join(tmpdir(), 'pull-fail-'));
+    for (const uri of ['s3://b', 'gs://b', 'gcs://b']) {
+      assert.throws(() => pullMind({ root: '', uri }, 'a', dest, () => { throw new Error('AccessDenied'); }), /AccessDenied/, uri);
+    }
+    rmSync(dest, { recursive: true });
+  });
+
+  it('AM3 a GCS read that stops part way leaves nothing in the notebook folder; a complete one replaces what is there', () => {
+    const dest = mkdtempSync(join(tmpdir(), 'pull-part-'));
+    writeFileSync(join(dest, 'n.db'), 'old');
+    const store = { root: '', uri: 'gs://b' };
+    assert.throws(() => pullMind(store, 'a', dest, (_c, args) => {
+      writeFileSync(join(args.at(-1)!, 'n.db'), 'half');
+      throw new Error('reset');
+    }));
+    assert.deepEqual(readdirSync(dest), ['n.db']);
+    assert.equal(readFileSync(join(dest, 'n.db'), 'utf8'), 'old');
+    pullMind(store, 'a', dest, (_c, args) => {
+      mkdirSync(join(args.at(-1)!, 'sub'));
+      writeFileSync(join(args.at(-1)!, 'n.db'), 'whole');
+      writeFileSync(join(args.at(-1)!, 'sub', 'x'), '1');
+    });
+    assert.deepEqual(readdirSync(dest).sort(), ['n.db', 'sub']);
+    assert.equal(readFileSync(join(dest, 'n.db'), 'utf8'), 'whole');
+    rmSync(dest, { recursive: true });
+  });
+});
 
 const SQLITE_HEADER = Buffer.concat([Buffer.from('SQLite format 3\u0000', 'latin1'), Buffer.alloc(84)]);
 

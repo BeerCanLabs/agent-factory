@@ -43,6 +43,11 @@ export function memoryRuntime(opts: {
   onExit?: (agent: AgentRecord, code: number | null, ctx: RunContext) => void;
 }): Runtime {
   const procs = new Map<string, ChildProcess>();
+  /** AM3: agents whose notebook this process read completely for their current run. Only these are written back. */
+  const read = new Set<string>();
+  const pushBack = (agent: AgentRecord) => {
+    if (agent.memoryPrefix && read.delete(agent.id)) pushMind(opts.store, agent.memoryPrefix, join(opts.ephemeralRoot, agent.id));
+  };
 
   return {
     running(id) {
@@ -52,7 +57,15 @@ export function memoryRuntime(opts: {
       if (procs.has(agent.id)) return {};
       const dest = join(opts.ephemeralRoot, agent.id);
       mkdirSync(dest, { recursive: true });
-      if (agent.memoryPrefix) pullMind(opts.store, agent.memoryPrefix, dest);
+      read.delete(agent.id);
+      if (agent.memoryPrefix && ctx.runEnv.FACTORY_MEMORY !== 'false') {
+        try {
+          pullMind(opts.store, agent.memoryPrefix, dest);
+        } catch (err) {
+          throw new Error(`mind_unavailable: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        read.add(agent.id);
+      }
       const spec = opts.workerCommand?.(agent);
       if (!spec) return {};
       const child = spawn(spec.cmd, spec.args, {
@@ -71,7 +84,7 @@ export function memoryRuntime(opts: {
       procs.set(agent.id, child);
       child.on('exit', (code) => {
         procs.delete(agent.id);
-        if (agent.memoryPrefix) pushMind(opts.store, agent.memoryPrefix, dest);
+        pushBack(agent);
         opts.onExit?.(agent, code, ctx);
       });
       return { handle: `pid:${child.pid}` };
@@ -82,10 +95,9 @@ export function memoryRuntime(opts: {
       appendFileSync(join(dest, 'inbox.jsonl'), `${JSON.stringify(payload)}\n`);
     },
     async stop(agent) {
-      const dest = join(opts.ephemeralRoot, agent.id);
       const child = procs.get(agent.id);
       if (!child) {
-        if (agent.memoryPrefix) pushMind(opts.store, agent.memoryPrefix, dest);
+        pushBack(agent);
         return null;
       }
       procs.delete(agent.id);

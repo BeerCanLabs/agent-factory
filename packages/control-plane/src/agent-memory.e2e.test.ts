@@ -1,7 +1,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
@@ -270,6 +270,27 @@ describe('edge memory append and summary', { concurrency: false }, () => {
     const leaked = JSON.stringify(stale.body).includes('should not land');
     assert.equal(leaked, false);
     state.runs.update(run.runId, { state: 'DONE' });
+  });
+
+  it('AM3 an append whose notebook cannot be read is refused and writes nothing', async () => {
+    const bin = mkdtempSync(join(dir, 'bin-'));
+    const log = join(bin, 'aws.log');
+    writeFileSync(join(bin, 'aws'), `#!/bin/sh\necho "$3" >> "${log}"\ncase "$3" in s3://*) exit 1;; esac\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    const mind = state.mind;
+    process.env.PATH = `${bin}:${path}`;
+    state.mind = { store: { root: '', uri: 's3://bucket' } };
+    try {
+      const res = await call('POST', '/api/v1/agents/rosie/memory/turns', {
+        token: rosieKey,
+        body: { speaker: 'user:someone', source: 'reachy-edge', turns: [{ role: 'user', content: 'hello' }] },
+      });
+      assert.equal(res.status, 500, JSON.stringify(res.body));
+      assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map((l) => l.startsWith('s3://')), [true], 'one read, no write');
+    } finally {
+      process.env.PATH = path;
+      state.mind = mind;
+    }
   });
 
   it('exposes factory MCP tools for append and summary', async () => {

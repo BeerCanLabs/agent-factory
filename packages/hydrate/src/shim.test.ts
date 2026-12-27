@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { gatekeeperEgressEnv } from './shim.js';
 
@@ -187,28 +188,105 @@ describe('shim process', () => {
     }
   });
 
-  it('with MEMORY_STORE_URI a failing S3 sync is attempted (the helper AccessDenied path)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'shim-aws-'));
+  /**
+   * An `aws` that keeps a bucket in a folder. FAKE_PULL_FAILURES is how many pulls fail first; each one leaves a file
+   * behind, as an interrupted sync does.
+   */
+  function fakeAws(root: string, failures: number) {
     const bin = join(root, 'bin');
-    mkdirSync(bin);
+    const bucket = join(root, 'bucket');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(bucket, { recursive: true });
     const log = join(root, 'aws.log');
-    writeFileSync(join(bin, 'aws'), '#!/bin/sh\necho "fatal error: AccessDenied ListObjectsV2" >&2\necho "$@" >> "$SHIM_AWS_LOG"\nexit 255\n');
-    chmodSync(join(bin, 'aws'), 0o755);
-    const { out } = await run(
-      `process.exit(0)`,
-      {
-        PATH: `${bin}:${process.env.PATH}`,
-        MEMORY_STORE_URI: 's3://agent-factory-mind-prod-924cfefd',
-        MEMORY_PREFIX: '__helper_juror',
-        SHIM_AWS_LOG: log,
-        FACTORY_FINAL_SYNC_SECONDS: '1',
-      },
+    writeFileSync(
+      join(bin, 'aws'),
+      `#!/bin/sh
+case "$3" in
+  s3://*)
+    echo pull >> "${log}"
+    if [ "$(grep -c pull "${log}")" -le ${failures} ]; then mkdir -p "$4"; echo part > "$4/partial"; echo "fatal error: AccessDenied" >&2; exit 1; fi
+    mkdir -p "$4"; src="${bucket}/\${3#s3://bucket/}"; [ -d "$src" ] && cp -R "$src/." "$4"; exit 0;;
+  *) echo push >> "${log}"; dst="${bucket}/\${4#s3://bucket/}"; mkdir -p "$dst"; cp -R "$3/." "$dst";;
+esac
+`,
+      { mode: 0o755 },
     );
-    assert.equal(existsSync(log), true, 'aws s3 sync was invoked');
-    assert.match(readFileSync(log, 'utf8'), /s3 sync/);
-    assert.match(out.stderr, /mind push failed|AccessDenied/);
-    // pullMind swallows a failed pull, so the worker still runs; the final push is what logs the failure.
+    return {
+      bucket,
+      log: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
+      env: { PATH: `${bin}:${process.env.PATH}`, MEMORY_STORE_URI: 's3://bucket', FACTORY_MIND_PULL_BACKOFF_SECONDS: '0.01', FACTORY_MIND_SYNC_SECONDS: '0.05' },
+    };
+  }
+  /** A worker that adds one row to its notebook and says it ran. */
+  const addRow = `
+    import { DatabaseSync } from 'node:sqlite';
+    const db = new DatabaseSync(process.env.MEMORY_DIR + '/agent_state.db');
+    db.exec('create table if not exists t(x); insert into t values (1)');
+    db.close();
+    await new Promise((r) => setTimeout(r, 200));
+    console.error('worker ran');
+  `;
+  function seed(file: string, n: number) {
+    mkdirSync(join(file, '..'), { recursive: true });
+    const db = new DatabaseSync(file);
+    db.exec('create table t(x)');
+    for (let i = 0; i < n; i++) db.exec(`insert into t values (${i})`);
+    db.close();
+  }
+  function rowsIn(file: string): number {
+    const db = new DatabaseSync(file);
+    try {
+      return (db.prepare('select count(*) n from t').get() as { n: number }).n;
+    } finally {
+      db.close();
+    }
+  }
+
+  it('AM3 a notebook that cannot be read ends the run as mind_unavailable: no worker, nothing written', async () => {
+    calls.length = 0;
+    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
+    const aws = fakeAws(root, 99);
+    const db = join(aws.bucket, 'agent-x', 'agent_state.db');
+    seed(db, 50);
+    const { out } = await run(addRow, aws.env);
+    assert.notEqual(out.status, 0);
+    assert.equal(out.stderr.includes('worker ran'), false);
+    assert.deepEqual(aws.log(), ['pull', 'pull', 'pull', 'pull'], 'one read and three retries, never a write');
+    assert.equal(rowsIn(db), 50);
+    assert.deepEqual(calls.map((c) => [c.path, c.body]), [['/api/v1/runs/run-9/result', { status: 'failed', error: 'mind_unavailable' }]]);
+  });
+
+  it('AM3 a read that fails once and then succeeds wakes with every row', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
+    const aws = fakeAws(root, 1);
+    const db = join(aws.bucket, 'agent-x', 'agent_state.db');
+    seed(db, 50);
+    const { out } = await run(addRow, aws.env);
     assert.equal(out.status, 0, out.stderr);
+    assert.equal(rowsIn(db), 51);
+  });
+
+  it('AM3 a first wake, with nothing in the store yet, starts and saves (S3 and local folder)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
+    const aws = fakeAws(root, 0);
+    const s3 = await run(addRow, aws.env);
+    assert.equal(s3.out.status, 0, s3.out.stderr);
+    assert.equal(rowsIn(join(aws.bucket, 'agent-x', 'agent_state.db')), 1);
+    const local = await run(addRow, { MEMORY_PREFIX: 'brand-new' });
+    assert.equal(local.out.status, 0, local.out.stderr);
+    assert.equal(rowsIn(join(local.store, 'brand-new', 'agent_state.db')), 1);
+  });
+
+  it('AM3 an activation check beside a busy agent leaves its newest rows in the store', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
+    const aws = fakeAws(root, 0);
+    const db = join(aws.bucket, 'agent-x', 'agent_state.db');
+    seed(db, 50);
+    // FACTORY_MEMORY=false is what the Property Manager starts a check with; its folder exists and is empty.
+    const { out } = await run(addRow, { ...aws.env, FACTORY_MEMORY: 'false' });
+    assert.equal(out.status, 0, out.stderr);
+    assert.deepEqual(aws.log(), []);
+    assert.equal(rowsIn(db), 50);
   });
 
   it('skips mind pull and push when FACTORY_MEMORY=false, so an S3 AccessDenied does not fail the worker', async () => {
