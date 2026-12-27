@@ -137,4 +137,11 @@ describe('AWS foundation: every install tier', () => {
   it('L4: a published agent image tag can never be moved', () => {
     assert.match(block(all, 'aws_ecr_repository', 'dynamic_agents'), /image_tag_mutability\s*=\s*"IMMUTABLE"/);
   });
+  it('A2 S1: no AWS service holds the shared run-token key, and both sides use the public-key kind (GAP-483)', () => {
+    const ecs = lz('ecs.tf');
+    assert.doesNotMatch(ecs, /FACTORY_RUN_TOKEN_KEY/);
+    assert.match(ecs, /run_token_alg_env = \{ name = "FACTORY_RUN_TOKEN_ALG", value = "ES256" \}/);
+    for (const svc of ['control_plane', 'gatekeeper_egress']) assert.match(block(ecs, 'aws_ecs_task_definition', svc), /local\.run_token_alg_env,/, svc);
+    assert.doesNotMatch(block(ecs, 'aws_ecs_task_definition', 'gatekeeper_egress'), /SIGNING_KEY/);
+  });
 });

@@ -68,6 +68,10 @@ locals {
 
   secret = local.platform_key_arn
 
+  # A2 (GAP-483): run tokens are signed with the control plane's private key. One entry for both services, so they always
+  # agree on the kind: only this kind is accepted.
+  run_token_alg_env = { name = "FACTORY_RUN_TOKEN_ALG", value = "ES256" }
+
   # Cloudflare's proxy and then the load balancer each add an address: 2. A load balancer alone, or the Cloudflare tunnel
   # (which has no load balancer behind it), adds one. With both a tunnel and a load balancer it is 1: a value too high for
   # one path lets a caller there choose its own address, and one too low only makes callers share a limit.
@@ -173,6 +177,7 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
         # A2, K7: the permanent key that signs sign-in tokens, read by name from the secret store by the control plane only.
         { name = "FACTORY_AS_SIGNING_KEY_SECRET", value = "FACTORY_AS_SIGNING_KEY" },
+        local.run_token_alg_env,
         # A2: how many of our own proxies add an address to X-Forwarded-For, so limits count the real client.
         { name = "FACTORY_TRUSTED_PROXY_COUNT", value = tostring(local.trusted_proxy_count) },
         # #606: online rotation of service:break-glass writes this existing secret, then revokes the old key.
@@ -217,7 +222,6 @@ resource "aws_ecs_task_definition" "control_plane" {
         { name = "FACTORY_TOKEN", valueFrom = local.secret["FACTORY_TOKEN"] },
         { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_EGRESS"] },
         { name = "GATEKEEPER_INGRESS_TOKEN", valueFrom = local.secret["GATEKEEPER_INGRESS_TOKEN"] },
-        { name = "FACTORY_RUN_TOKEN_KEY", valueFrom = local.secret["FACTORY_RUN_TOKEN_KEY"] },
         { name = "FACTORY_CALLBACK_SIGNING_KEY", valueFrom = local.secret["FACTORY_CALLBACK_SIGNING_KEY"] },
         ], !var.seed_service_keys ? [] : [
         # Fresh install only: the control plane registers the gatekeepers' installer-made keys (hash only) if absent.
@@ -300,6 +304,8 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
         { name = "AWS_REGION", value = var.aws_region },
         { name = "FACTORY_URL", value = local.cp_url },
         { name = "FACTORY_CONTROL_PLANE_URL", value = local.cp_url },
+        # It reads the public keys from the control plane (/jwks) and holds no key that could sign a run token.
+        local.run_token_alg_env,
         { name = "FACTORY_SECRETS_AWS_PREFIX", value = "factory/${var.environment}/" },
         # How long a stopping task lets model calls finish: 10 s less than stopTimeout below, so the last ledger rows get out.
         { name = "FACTORY_SHUTDOWN_GRACE_MS", value = "110000" },
@@ -328,7 +334,6 @@ resource "aws_ecs_task_definition" "gatekeeper_egress" {
       ])
       secrets = [
         { name = "FACTORY_GATEKEEPER_EGRESS_TOKEN", valueFrom = local.service_key_arn["GATEKEEPER_EGRESS"] },
-        { name = "FACTORY_RUN_TOKEN_KEY", valueFrom = local.secret["FACTORY_RUN_TOKEN_KEY"] },
       ]
       logConfiguration = local.log["gatekeeper-egress"]
     },

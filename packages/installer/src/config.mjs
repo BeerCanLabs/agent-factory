@@ -180,7 +180,7 @@ export const SERVICE_KEY_NAMES = ['GATEKEEPER_INGRESS', 'GATEKEEPER_EGRESS'];
 export const serviceKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/FACTORY_KEY_${k}`;
 
 /** K7: the platform's own keys. The installer makes them before the apply; the landing zone gets only their ARNs. */
-export const PLATFORM_KEY_NAMES = ['FACTORY_TOKEN', 'GATEKEEPER_INGRESS_TOKEN', 'FACTORY_RUN_TOKEN_KEY', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_AS_SIGNING_KEY', 'ECHO_WEBHOOK_SECRET'];
+export const PLATFORM_KEY_NAMES = ['FACTORY_TOKEN', 'GATEKEEPER_INGRESS_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_AS_SIGNING_KEY', 'ECHO_WEBHOOK_SECRET'];
 export const platformKeySecretName = (rec, k) => `factory/${rec.environment || 'prod'}/${k}`;
 
 /**

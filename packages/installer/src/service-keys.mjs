@@ -15,7 +15,6 @@ import { run } from './exec.mjs';
 export const PLATFORM_KEY_READERS = {
   FACTORY_TOKEN: ['control-plane'],
   GATEKEEPER_INGRESS_TOKEN: ['control-plane', 'gatekeeper-ingress'],
-  FACTORY_RUN_TOKEN_KEY: ['control-plane', 'gatekeeper-egress'],
   FACTORY_CALLBACK_SIGNING_KEY: ['control-plane'],
   FACTORY_AS_SIGNING_KEY: ['control-plane'],
   ECHO_WEBHOOK_SECRET: [],
@@ -108,8 +107,8 @@ export function ensurePlatformKeys(rec, { apply, env, say = () => {}, runImpl = 
 }
 
 /**
- * K7: gives each named key a new value and restarts the services that read it. A new run-token key ends every live run, and
- * a new sign-in signing key signs people and connected clients out;
+ * K7: gives each named key a new value and restarts the services that read it. A new sign-in
+ * signing key ends every live run and signs people and connected clients out;
  * restarting the control plane makes the factory unavailable for a minute or two.
  */
 export function rotatePlatformKeys(rec, { keys = PLATFORM_KEY_NAMES, env, say = () => {}, runImpl = run }) {
@@ -140,7 +139,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       ensurePlatformKeys(rec, { apply: true, env, say: console.log });
       console.log(JSON.stringify({ platform_key_secret_arns: rec.secrets }, null, 2));
     } else if (!o.yes) {
-      throw new Error('rotating ends every live run, signs people out and restarts the control plane and the gatekeepers. Add --yes to go ahead');
+      throw new Error('rotating ends every live run, signs people out and restarts the control plane and gatekeeper-ingress. Add --yes to go ahead');
     } else rotatePlatformKeys(rec, { keys: o.key, env, say: console.log });
   } catch (e) {
     console.error(e.message);

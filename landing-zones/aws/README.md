@@ -98,13 +98,14 @@ A deploy is the same kind of outage: the old task stops before the new one start
 
 ### Platform keys (K7)
 
-`FACTORY_TOKEN`, `GATEKEEPER_INGRESS_TOKEN`, `FACTORY_RUN_TOKEN_KEY`, `FACTORY_CALLBACK_SIGNING_KEY`, `FACTORY_AS_SIGNING_KEY` (signs sign-in tokens; the control plane alone reads it) and `ECHO_WEBHOOK_SECRET` (the example agent's) live under `factory/<environment>/` in Secrets Manager. Terraform never makes them or holds their values.
+`FACTORY_TOKEN`, `GATEKEEPER_INGRESS_TOKEN`, `FACTORY_CALLBACK_SIGNING_KEY`, `FACTORY_AS_SIGNING_KEY` (signs sign-in and run tokens; the control plane alone reads it) and `ECHO_WEBHOOK_SECRET` (the example agent's) live under `factory/<environment>/` in Secrets Manager. Terraform never makes them or holds their values.
 
 - **With the installer**, nothing to do: it creates the missing ones before the apply and passes their ARNs.
 - **With Terraform alone**, create them once before the first apply, with the account's credentials: `node packages/installer/src/service-keys.mjs create --environment prod`. The module then finds them by name. An install from before `FACTORY_AS_SIGNING_KEY` needs this once too: the command makes only what is missing.
 - **Upgrading an install where Terraform made them.** The apply drops them from the state and leaves the secrets as they are, so nothing changes for a running factory. Older versions of the state still hold the old values, so **rotate right after that apply, in the same maintenance window**: run the rotate command below as the last step of the upgrade.
-- **Rotating:** `node packages/installer/src/service-keys.mjs rotate --environment prod --yes`, or one key with `--key <NAME>`. It gives each key a new value and restarts the services that read it. A new run-token key ends every live run, a new sign-in key signs everyone out, and the control plane is unavailable for a minute or two, so pick a quiet time.
-- **Left over:** `GATEKEEPER_INGRESS_OPERATOR_TOKEN` and `GATEKEEPER_EGRESS_TOKEN` from older installs are read by nothing. Delete them in Secrets Manager when you rotate.
+- **Rotating:** `node packages/installer/src/service-keys.mjs rotate --environment prod --yes`, or one key with `--key <NAME>`. It gives each key a new value and restarts the services that read it. A new `FACTORY_AS_SIGNING_KEY` ends every live run and signs everyone out, and the control plane is unavailable for a minute or two, so pick a quiet time.
+- **Run tokens** are signed with the control plane's private key, and the gatekeeper-egress checks them with the public one. **This needs control-plane and gatekeeper-egress images that support it (TSK-684, TSK-689). With older images the gatekeeper-egress does not start**, so deploy the images and this landing zone together. Runs in progress at that moment end.
+- **Left over:** `FACTORY_RUN_TOKEN_KEY`, `GATEKEEPER_INGRESS_OPERATOR_TOKEN` and `GATEKEEPER_EGRESS_TOKEN` from older installs are read by nothing. Delete them in Secrets Manager when you rotate.
 
 ### Private systems, client addresses and agent images
 

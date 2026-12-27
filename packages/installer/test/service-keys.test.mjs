@@ -33,8 +33,8 @@ test('fresh install: creates both keys through a private file that is gone after
   assert.equal(r.aws.service_keys, 'installer');
   assert.deepEqual(Object.keys(r.secrets), [...PLATFORM_KEY_NAMES, 'FACTORY_KEY_GATEKEEPER_INGRESS', 'FACTORY_KEY_GATEKEEPER_EGRESS']);
   assert.equal(r.secrets.FACTORY_KEY_GATEKEEPER_EGRESS, arn('factory/prod/FACTORY_KEY_GATEKEEPER_EGRESS'));
-  assert.equal(files.length, 8);
-  assert.equal(new Set(files.map((x) => x.value)).size, 8, 'every key has its own value');
+  assert.equal(files.length, 7);
+  assert.equal(new Set(files.map((x) => x.value)).size, 7, 'every key has its own value');
   for (const { f, value } of files) {
     assert.equal(existsSync(f), false, 'temp file removed');
     assert.ok(!calls.flat().some((a) => a.includes(value)), 'value never in argv');
@@ -45,14 +45,14 @@ test('fresh install: creates both keys through a private file that is gone after
 test('plan-only creates nothing; an existing deployment is only described', () => {
   const plan = [];
   const r = ensureServiceKeys(rec(), { apply: false, env: {}, runImpl: (c, a) => { plan.push(a[1]); return notFound; } });
-  assert.deepEqual(plan, Array(8).fill('describe-secret'));
+  assert.deepEqual(plan, Array(7).fill('describe-secret'));
   assert.equal(r.aws.service_keys, 'installer');
   assert.deepEqual(r.secrets, {});
   const seen = [];
   const ex = ensureServiceKeys(rec(), { apply: true, env: {}, runImpl: (c, a) => { seen.push(a[1]); return { code: 0, out: JSON.stringify({ ARN: arn(a[3]) }), err: '' }; } });
   assert.equal(ex.aws.service_keys, 'existing');
   assert.deepEqual(Object.keys(ex.secrets), PLATFORM_KEY_NAMES, 'the platform keys are found; the service keys stay looked up by name');
-  assert.deepEqual(seen, Array(8).fill('describe-secret'));
+  assert.deepEqual(seen, Array(7).fill('describe-secret'));
 });
 
 test('a secret scheduled for deletion or an unreadable one stops the install', () => {
@@ -96,7 +96,7 @@ test('K7: rotation changes the values out of sight, then restarts exactly the se
   };
   const services = rotatePlatformKeys(rec(), { env: {}, runImpl, say: (l) => lines.push(l) });
   assert.deepEqual(values.map((v) => v.SecretId), PLATFORM_KEY_NAMES.map((k) => `factory/prod/${k}`));
-  assert.deepEqual(services.sort(), ['control-plane', 'gatekeeper-egress', 'gatekeeper-ingress']);
+  assert.deepEqual(services.sort(), ['control-plane', 'gatekeeper-ingress']);
   assert.deepEqual(calls.filter((a) => a[0] === 'ecs').map((a) => a[a.indexOf('--service') + 1]).sort(), services);
   const seen = JSON.stringify([calls, lines]);
   for (const v of values) assert.ok(!seen.includes(v.SecretString), 'value never in argv or output');

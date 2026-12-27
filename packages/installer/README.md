@@ -54,7 +54,7 @@ The gatekeepers sign in to the control plane with `service:gatekeeper-ingress` a
 `--plan-only` and `factory plan` create nothing: before the secrets exist they plan with stand-in ARNs. Only one of the two existing is an error.
 
 ## Platform keys
-On AWS the installer also makes the platform's own keys (`factory/<env>/FACTORY_TOKEN`, `GATEKEEPER_INGRESS_TOKEN`, `FACTORY_RUN_TOKEN_KEY`, `FACTORY_CALLBACK_SIGNING_KEY`, `FACTORY_AS_SIGNING_KEY`, `ECHO_WEBHOOK_SECRET`) before the apply, the same way as the service keys, and passes only their ARNs. An existing key is never changed by an install or upgrade. Rotation is a separate command: see "Platform keys" in `landing-zones/aws/README.md`.
+On AWS the installer also makes the platform's own keys (`factory/<env>/FACTORY_TOKEN`, `GATEKEEPER_INGRESS_TOKEN`, `FACTORY_CALLBACK_SIGNING_KEY`, `FACTORY_AS_SIGNING_KEY`, `ECHO_WEBHOOK_SECRET`) before the apply, the same way as the service keys, and passes only their ARNs. An existing key is never changed by an install or upgrade. Rotation is a separate command: see "Platform keys" in `landing-zones/aws/README.md`.
 
 ## First admin
 A fresh deployment has no one who can sign in. `factory install` therefore issues a **setup code**, and the owner finishes setup in the browser (docs/design/first-run-setup.md). No admin email or sign-in provider is needed in the record.
