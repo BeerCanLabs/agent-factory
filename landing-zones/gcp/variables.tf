@@ -332,3 +332,9 @@ variable "factory_login_allowed_origins" {
   type        = list(string)
   default     = []
 }
+
+variable "lock_ledger_retention" {
+  description = "Permanently lock the ledger bucket's retention. IRREVERSIBLE: nobody, Google support included, can shorten it, and the bucket and project cannot be deleted until every object has aged out. Off unless you choose it."
+  type        = bool
+  default     = false
+}

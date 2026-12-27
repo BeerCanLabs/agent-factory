@@ -52,3 +52,19 @@ describe('S1 the Google Cloud builder reads only skill packages (GAP-490)', () =
     assert.match(tf, /name\s*=\s*"FACTORY_SKILL_PACKAGES_URI"\s*value\s*=\s*"gs:\/\/\$\{google_storage_bucket\.skill_packages\.name\}\/"/);
   });
 });
+
+describe('R1 Google Cloud state is durable (GAP-491)', () => {
+  const cp = resource('google_cloud_run_v2_service', 'control_plane');
+  it('every state path the control plane is given is on /data; only the working ledger and caches are temporary', () => {
+    const temporary = [...cp.matchAll(/name\s*=\s*"(\w+)"\s*value\s*=\s*"\/tmp\//g)].map((m) => m[1]).sort();
+    assert.deepEqual(temporary, ['FACTORY_LEDGER_PATH', 'MEMORY_EPHEMERAL_DIR', 'MEMORY_STORE_DIR']);
+    for (const name of ['FACTORY_GROUPS_DIR', 'FACTORY_ADDONS_DIR']) assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"\\s*value\\s*=\\s*"/data/`), name);
+  });
+  it('checkpoints ship every minute', () => {
+    assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_CHECKPOINT_SECONDS"\s*value\s*=\s*"60"/);
+  });
+  it('the permanent retention lock is a choice and is off by default', () => {
+    assert.match(variable('lock_ledger_retention'), /default\s*=\s*false/);
+    assert.match(resource('google_storage_bucket', 'ledger_worm'), /is_locked\s*=\s*var\.lock_ledger_retention/);
+  });
+});

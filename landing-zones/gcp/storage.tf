@@ -44,7 +44,7 @@ resource "google_storage_bucket" "ledger_worm" {
   }
 
   retention_policy {
-    is_locked        = false # Set to true in production for compliance-mode lock. Cannot be undone.
+    is_locked        = var.lock_ledger_retention # R1: the operator's explicit choice; once true it can never be undone.
     retention_period = var.ledger_retention_days * 24 * 3600
   }
 

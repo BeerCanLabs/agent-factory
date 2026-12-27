@@ -246,6 +246,12 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "gcs://${google_storage_bucket.ledger_worm.name}/ledger"
       }
       env {
+        # A crash loses at most this much of the ledger. Each checkpoint is a retained object that every start reads
+        # back one at a time, so a shorter interval costs start-up time.
+        name  = "FACTORY_LEDGER_CHECKPOINT_SECONDS"
+        value = "60"
+      }
+      env {
         name  = "FACTORY_LEDGER_RETENTION_DAYS"
         value = tostring(var.ledger_retention_days)
       }
