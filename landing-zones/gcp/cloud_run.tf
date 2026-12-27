@@ -68,10 +68,20 @@ resource "google_cloud_run_v2_service" "control_plane" {
         container_port = 8088
       }
 
+      startup_probe {
+        tcp_socket {
+          port = 8088
+        }
+        initial_delay_seconds = 2
+        period_seconds        = 5
+        timeout_seconds       = 3
+        failure_threshold     = 120
+      }
+
       resources {
         limits = {
           cpu    = "1000m"
-          memory = "1Gi"
+          memory = "2Gi"
         }
       }
 
@@ -240,6 +250,10 @@ resource "google_cloud_run_v2_service" "control_plane" {
       }
 
       # --- Durable state paths on /data (GCS volume mount, R1) ---
+      env {
+        name  = "FACTORY_DATA_DIR"
+        value = "/data"
+      }
       env {
         name  = "FACTORY_REGISTRY_DIR"
         value = "/data/registry"
@@ -468,7 +482,15 @@ resource "google_cloud_run_v2_service" "control_plane" {
     }
   }
 
-  depends_on = [google_artifact_registry_repository.dynamic_agents]
+  depends_on = [
+    google_artifact_registry_repository.dynamic_agents,
+    google_project_iam_member.cp_secret_admin,
+    google_secret_manager_secret_iam_member.cp_egress_token,
+    google_storage_bucket_iam_member.cp_state_admin,
+    google_storage_bucket_iam_member.cp_ledger_reader,
+    google_storage_bucket_iam_member.cp_ledger_writer,
+    google_storage_bucket_iam_member.cp_config_admin,
+  ]
 }
 
 # Allow the Load Balancer / internal callers to reach the control plane HTTP port
@@ -682,6 +704,11 @@ resource "google_cloud_run_v2_job" "agents" {
     "factory-component" = "agent"
     "factory-agent-id"  = each.key
   }
+
+  depends_on = [
+    google_secret_manager_secret_iam_member.agent_secrets,
+    google_storage_managed_folder_iam_member.agent_mind_access,
+  ]
 
   template {
     template {
