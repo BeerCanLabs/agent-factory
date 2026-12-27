@@ -23,7 +23,7 @@ const release = () => ({
   console_image: `${PUB}/factory-console@${D('b')}`,
   gatekeeper_egress_image: `${PUB}/factory-gatekeeper-egress@${D('c')}`,
   gatekeeper_ingress_image: `${PUB}/factory-gatekeeper-ingress@${D('d')}`,
-  shared_runtime_image: `${PUB}/factory-agent-runtime:bdad8c3`,
+  shared_runtime_image: `${PUB}/factory-agent-runtime:bdad8c3`, shared_runtime_digest: D('f'),
   shared_runtime_commit: 'b'.repeat(40), shared_runtime_repo: 'https://github.com/BeerCanLabs/agent-factory',
 });
 const PRIV = '123456789012.dkr.ecr.us-east-1.amazonaws.com';
@@ -138,16 +138,32 @@ test('the mirror is idempotent: images already in ECR with the same digest are s
   assert.equal(f.calls.slice(before).filter((c) => c.cmd === 'crane' && c.args[0] === 'copy').length, 0);
 });
 
-test('one image missing: only that one is copied; a retagged mutable tag with another digest is copied again', async () => {
+test('one image missing: only that one is copied', async () => {
   const f = fakes({ have: {
     [`factory-control-plane|${D('a')}`]: D('a'), [`factory-console|${D('b')}`]: D('b'),
     [`factory-gatekeeper-egress|${D('c')}`]: D('c'), [`factory-gatekeeper-ingress|${D('d')}`]: D('d'),
-    'factory-agent-runtime|bdad8c3': D('1'), // same tag, stale digest
     'factory-otel-collector|v0.43.3': D('f'),
-  }, srcDigest: { [`${PUB}/factory-agent-runtime:bdad8c3`]: D('2') } });
+  } });
   const r = await m.mirrorImages(rec(release()), { say() {}, runImpl: f.runImpl, crane: 'crane' });
   assert.deepEqual(r.copied, ['shared_runtime_image']);
   assert.equal(r.skipped.length, 5);
+});
+
+test('BR4 RT1 the shared runtime is copied by the digest the release names, whatever its public tag points at', async () => {
+  const f = fakes({ srcDigest: { [`${PUB}/factory-agent-runtime:bdad8c3`]: D('6'), [`${PUB}/factory-agent-runtime@${D('f')}`]: D('f') } });
+  await m.mirrorImages(rec(release()), { say() {}, runImpl: f.runImpl, crane: 'crane' });
+  const copy = f.calls.find((c) => c.args[0] === 'copy' && c.args[1].includes('factory-agent-runtime'));
+  assert.deepEqual(copy.args.slice(1), [`${PUB}/factory-agent-runtime@${D('f')}`, `${PRIV}/factory-agent-runtime:bdad8c3`]);
+  assert.ok(!f.calls.some((c) => c.args[0] === 'digest' && c.args[1].includes('factory-agent-runtime')), 'the public tag is never asked');
+});
+
+test('BR4 RT1 a runtime tag that holds another image, or a release that names no digest, is refused', async () => {
+  const swapped = fakes({ srcDigest: { [`${PUB}/factory-agent-runtime@${D('f')}`]: D('6') } });
+  await assert.rejects(m.mirrorImages(rec(release()), { say() {}, runImpl: swapped.runImpl, crane: 'crane' }), /shared_runtime_image did not land with the expected digest/);
+  const { shared_runtime_digest: _, ...none } = release();
+  const f = fakes();
+  await assert.rejects(m.mirrorImages(rec(none), { say() {}, runImpl: f.runImpl, crane: 'crane' }), /shared_runtime_digest/);
+  assert.equal(f.calls.filter((c) => c.args[0] === 'copy').length, 0, 'nothing was copied');
 });
 
 test('a copy that does not land with the release digest fails loudly', async () => {

@@ -35,8 +35,21 @@ sh('npm', ['run', 'build']);
 const tarballs = need.map((p) => join(work, sh('npm', ['pack', '--silent', '--pack-destination', work], join(root, 'packages', p)).trim().split('\n').pop()));
 const app = join(work, 'app');
 mkdirSync(app);
-writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'factory-cli-bundle', private: true, version }));
+// The bundle installs exactly what the lockfile has: each third-party package at its locked version, and nothing it does not hold.
+const locked = new Map(); // name -> Map(version -> integrity)
+const nameOf = (path) => path.slice(path.lastIndexOf('node_modules/') + 'node_modules/'.length);
+for (const [path, p] of Object.entries(JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')).packages)) {
+  if (!path.includes('node_modules/') || p.link) continue;
+  locked.set(nameOf(path), (locked.get(nameOf(path)) ?? new Map()).set(p.version, p.integrity));
+}
+const overrides = Object.fromEntries([...locked].filter(([, versions]) => versions.size === 1).map(([name, versions]) => [name, [...versions.keys()][0]]));
+writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'factory-cli-bundle', private: true, version, overrides }));
 sh('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts', ...tarballs], app);
+for (const [path, p] of Object.entries(JSON.parse(readFileSync(join(app, 'package-lock.json'), 'utf8')).packages)) {
+  const name = path && nameOf(path);
+  if (!name || name.startsWith('@beercanlabs/')) continue;
+  if (locked.get(name)?.get(p.version) !== p.integrity) throw new Error(`the CLI bundle would hold ${name}@${p.version}, which is not in the lockfile`);
+}
 writeFileSync(join(app, 'VERSION'), version);
 
 const result = {};
