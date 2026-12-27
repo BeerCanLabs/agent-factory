@@ -19,6 +19,8 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
+from .window import fetch_limit, first_shown
+
 try:
     from .ephemeral import format_turn_content
 except ImportError:
@@ -563,20 +565,12 @@ def load_whiteboard(
 
     rows = conn.execute(
         "SELECT role, content, timestamp FROM conversation_turns WHERE session_id = ? AND user_id = ? ORDER BY id DESC LIMIT ?",
-        (session_id, user_id, max_messages),
+        (session_id, user_id, fetch_limit(max_messages)),
     ).fetchall()
 
-    kept: list[dict] = []
-    size = 0
-    for role, content, timestamp in rows:  # newest first
-        formatted = format_turn_content(role, content, timestamp)
-        size += len(formatted)
-        if kept and size > max_chars:
-            break
-        kept.append({"role": role, "content": formatted})
-
-    history = list(reversed(kept))
-
+    recent = [{"role": role, "content": format_turn_content(role, content, timestamp)} for role, content, timestamp in rows]  # newest first
+    start = first_shown(total_turns, [len(m["content"]) for m in recent], max_messages, max_chars)
+    history = list(reversed(recent[: total_turns - start]))
     # Add awareness banner if older turns exist
     banner = None
     shown_count = len(history)

@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { createGatekeeperIngress, fakeDiscordClient } from './index.js';
-import { WakeRefusedError, UnauthorizedCallerError, createWakePath } from './wake.js';
+import { NotStartedError, WakeRefusedError, UnauthorizedCallerError, createWakePath } from './wake.js';
 import { discordRequester } from './discord.js';
 
 describe('gatekeeper-ingress', () => {
@@ -154,6 +154,15 @@ describe('gatekeeper-ingress', () => {
     await door.reconcile([{ agentId: 'echo-agent', secretRef: 'DISCORD_BOT_TOKEN', initialPresence: 'available' }]);
     await door.receive(msg('m2', 'hello'));
     assert.deepEqual(gw.refusals, []);
+  });
+
+  it('RT6 a wake that could not start the agent tells the channel and resets presence to offline', async () => {
+    const { gw, door } = await connected(async () => {
+      throw new NotStartedError();
+    });
+    await door.receive(msg('m1', 'hello'));
+    assert.deepEqual(gw.notStarted, ['c1']);
+    assert.equal(gw.presence, 'offline');
   });
 
   it('a wake refused for unauthorized caller tells the channel and resets presence to offline', async () => {

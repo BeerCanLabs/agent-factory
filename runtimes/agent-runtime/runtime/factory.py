@@ -1,13 +1,19 @@
 """The runtime's only way out: the factory's own API and the gatekeeper-egress. Standard library only (no provider SDK, S1)."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import random
 import re
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable
 
 # One model reply in a runtime turn. 2048 cut off tool calls whose arguments are a few KB (an SDLC hand-off re-emits the
 # story and the review findings), so the call never ran.
@@ -19,11 +25,48 @@ MAX_OUTPUT_TOKENS = 8192
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+# RT3: how long a read from the factory is tried again while the control plane restarts, and the waits between tries.
+RETRY_SECONDS = 300.0
+RETRY_FIRST_WAIT = 0.5
+RETRY_MAX_WAIT = 15.0
+_RESTARTING = frozenset({502, 503, 504})
+
+
 class FactoryError(Exception):
-    def __init__(self, status: int, body: Any):
+    """`status` is the factory's answer, or 0 when there was none (`lost`: the connection failed)."""
+
+    def __init__(self, status: int, body: Any, lost: bool = False):
         super().__init__(f"factory answered {status}: {body}")
         self.status = status
         self.body = body
+        self.lost = lost
+
+    @property
+    def restarting(self) -> bool:
+        """The factory was not there to answer, so asking again later may work."""
+        return self.lost or self.status in _RESTARTING
+
+
+def ride_through(call: Callable[[], Any], what: str) -> Any:
+    """RT3: make a call that is safe to repeat, and repeat it while the factory is away, for `RETRY_SECONDS` at most.
+
+    Never for a call that could post or bill twice, unless it carries a key that prevents that.
+    """
+    end = time.monotonic() + RETRY_SECONDS
+    wait = RETRY_FIRST_WAIT
+    said = False
+    while True:
+        try:
+            return call()
+        except FactoryError as err:
+            pause = wait * random.uniform(0.5, 1.0)
+            if not err.restarting or time.monotonic() + pause > end:
+                raise
+            if not said:
+                print(f"[runtime] the factory is not answering ({what}); trying again", file=sys.stderr)
+                said = True
+            time.sleep(pause)
+            wait = min(wait * 2, RETRY_MAX_WAIT)
 
 
 class Factory:
@@ -36,6 +79,8 @@ class Factory:
         self.discord_base = (env.get("DISCORD_BASE_URL") or "").rstrip("/")
         self.buzz_base = (env.get("BUZZ_BASE_URL") or "").rstrip("/")
         self.model = env.get("FACTORY_MODEL") or ""
+        self._stages: dict[str, str] = {}  # RT4: what the factory has not been told yet
+        self._called_model = False
 
     def _origins(self) -> set[str]:
         out = set()
@@ -45,7 +90,7 @@ class Factory:
                 out.add(f"{parts.scheme}://{parts.netloc}")
         return out
 
-    def _call(self, method: str, url: str, body: Any = None, timeout: float = 300) -> Any:
+    def _call(self, method: str, url: str, body: Any = None, timeout: float = 300, key: str | None = None) -> Any:
         # The run token goes only to the factory, the factory model API and the gatekeeper-egress's Discord route, never to
         # any other host (a third party must not be able to act as this run).
         parts = urllib.parse.urlsplit(url)
@@ -60,6 +105,7 @@ class Factory:
                 "Authorization": f"Bearer {self.token}",
                 "Content-Type": "application/json",
                 "User-Agent": "DiscordBot (https://github.com/BeerCanLabs/agent-factory, 1.0)",
+                **({"Idempotency-Key": key} if key else {}),
             },
         )
         try:
@@ -73,13 +119,15 @@ class Factory:
             except ValueError:
                 parsed = raw
             raise FactoryError(err.code, parsed) from None
+        except (OSError, http.client.HTTPException) as err:  # refused, reset, timed out or cut short (URLError is an OSError)
+            raise FactoryError(0, f"no answer: {type(getattr(err, 'reason', None) or err).__name__}", lost=True) from None
 
     def config(self) -> dict:
         """The agent's configuration as the factory holds it now (soul, memory settings, adopted skills)."""
-        return self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/agent-config", timeout=30)
+        return ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/agent-config", timeout=30), "configuration")
 
     def input(self) -> dict:
-        got = self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/input", timeout=30)
+        got = ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/input", timeout=30), "input")
         payload = (got or {}).get("input")
         return payload if isinstance(payload, dict) else {"message": payload} if payload else {}
 
@@ -90,6 +138,9 @@ class Factory:
             body["model"] = self.model
         if tools:
             body["tools"] = tools
+        if not self._called_model:
+            self._called_model = True
+            self._stages["firstModelCall"] = datetime.now(timezone.utc).isoformat()
         out = self._call("POST", f"{self.model_base}/chat/completions", body)
         choice = out["choices"][0]
         message = dict(choice["message"])
@@ -101,7 +152,9 @@ class Factory:
         return message
 
     def reply_console(self, turn_id: str, content: str) -> None:
-        self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/reply", {"turnId": turn_id, "content": content}, timeout=30)
+        # RT3: the key makes a repeat safe: the factory posts a reply once per key.
+        key = uuid.uuid4().hex
+        ride_through(lambda: self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/reply", {"turnId": turn_id, "content": content}, timeout=30, key=key), "reply")
 
     def reply_discord(self, channel_id: str, content: str) -> None:
         # Only through the gatekeeper-egress's Discord route (DISCORD_BASE_URL), never straight to discord.com.
@@ -162,14 +215,18 @@ class Factory:
         return out if isinstance(out, dict) else {"result": out}
 
     def next_message(self, wait_ms: int) -> dict | None:
-        got = self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15)
+        got = ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15), "messages")
         return (got or {}).get("message")
 
     def heartbeat(self, busy: bool = False) -> None:
         """`busy`: background work is running, so the factory keeps the run open past its idle window (bounded by the
         operator's run cap)."""
+        stages = dict(self._stages)
+        body: dict[str, Any] = {**({"busy": True} if busy else {}), **({"stages": stages} if stages else {})}
         try:
-            self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/heartbeat", {"busy": True} if busy else {}, timeout=10)
+            self._call("POST", f"{self.url}/api/v1/runs/{self.run_id}/heartbeat", body, timeout=10)
+            for k in stages:
+                self._stages.pop(k, None)
         except Exception:
             pass
 

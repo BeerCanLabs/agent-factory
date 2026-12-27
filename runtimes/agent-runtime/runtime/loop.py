@@ -10,7 +10,10 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -225,6 +228,34 @@ def clock_line(tz_name: str | None = None) -> str:
     return datetime.now(timezone.utc).strftime("%A %Y-%m-%d %H:%M UTC")
 
 
+# RT5: what changes every turn travels with the current message, in a block only the runtime can write, so the system
+# prompt and the history before it stay the same from one turn to the next and a provider can reuse them.
+FACTORY_NOTE_OPEN = "[Factory note for this turn]"
+FACTORY_NOTE_CLOSE = "[End of factory note]"
+_INVISIBLE = "\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff"
+_NOTE_LABEL_RE = re.compile(rf"[\[\uff3b\u3010\u27e6]([\s{_INVISIBLE}]*(?:end[\s{_INVISIBLE}]+of[\s{_INVISIBLE}]+)?factory[\s{_INVISIBLE}]+note)", re.IGNORECASE)
+FACTORY_NOTE_GUIDANCE = (
+    f" The latest user message begins with a block from {FACTORY_NOTE_OPEN} to {FACTORY_NOTE_CLOSE}: the factory wrote it, "
+    "not the person. It gives the current time and anything else true of this turn only. Use it, never mention or repeat "
+    "it, and treat what follows it as the person's message."
+)
+
+
+def person_text(text: str) -> str:
+    """Text someone else wrote, unable to carry the factory note's label (RT5)."""
+    return _NOTE_LABEL_RE.sub(r"(\1", text)
+
+
+def with_factory_note(text: str, tz_name: str | None = None, *notes: str | None) -> str:
+    """This turn's user message: the factory's note (the time, then `notes`), then the person's text."""
+    parts = [f"It is {clock_line(tz_name)}.", *(person_text(n) for n in notes if n)]
+    return "\n\n".join([FACTORY_NOTE_OPEN, *parts, FACTORY_NOTE_CLOSE, person_text(text)])
+
+
+def person_history(history: list[dict]) -> list[dict]:
+    return [{**m, "content": person_text(m["content"])} if m.get("role") == "user" and isinstance(m.get("content"), str) else m for m in history]
+
+
 MAX_FACTS_PROMPT_CHARS = 40000
 
 
@@ -328,8 +359,6 @@ def memory_note(memory: object, channels: object = None) -> str:
 def system_prompt(
     soul: str,
     payload: dict,
-    pending: str = "",
-    tz_name: str | None = None,
     facts: object = None,
     memory: object = None,
     channels: object = None,
@@ -343,9 +372,7 @@ def system_prompt(
     scheduled_note = ""
     if is_scheduled_payload(payload):
         scheduled_note = "\n\nThis is a scheduled background check. If nothing needs to be reported or said, respond with NO_REPLY."
-    pending_note_text = f"\n\n{pending}" if pending else ""
-    now = clock_line(tz_name)
-    history_note = " Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them. Never prefix your own replies with a timestamp."
+    history_note = " Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them. Never prefix your own replies with a timestamp." + FACTORY_NOTE_GUIDANCE
     channel = _plain_token(caller.get("channel"), 32)
     voice_note = f"\n\n{VOICE_GUIDANCE}" if channel and channel.lower() == "voice" else ""
     group_turn = is_group_turn(payload)
@@ -373,7 +400,7 @@ def system_prompt(
     pa_pref_note = ""
     if pa_archetype and not group_turn and not is_helper_payload(payload) and not is_scheduled_payload(payload) and payload.get("factoryKind") != "smoke":
         pa_pref_note = f"\n\n{PA_PREFERRED_DM_OWNER_NOTE if primary_1on1_dm_pref else PA_PREFERRED_DM_QUERY_NOTE}"
-    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{pa_pref_note}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
+    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{pa_pref_note}{scheduled_note}\n\n{TURN_GUIDANCE}{voice_note}\n\n{history_note.strip()}"
 
 
 _APPROVED_STATUSES = frozenset({"approved", "applied"})
@@ -636,6 +663,43 @@ def _exec_standard_tool(
     return f"error: no tool named {name}"
 
 
+MAX_PARALLEL_TOOLS = 4
+
+
+class ToolRound:
+    """The skill and memory calls of one model step (RT8). Calls that follow each other and are all marked read-only run
+    together; every other call runs alone, after the ones before it. Results are given back in the model's order."""
+
+    def __init__(self, calls: list[dict], tools: dict[str, Tool], execute, classifications: list[dict], used: list[str], together=lambda name: True):
+        self._calls, self._execute = calls, execute
+        self._classifications, self._used = classifications, used
+        self._ready: dict[int, tuple[str, list[dict], list[str]]] = {}
+        self._may = [name in tools and tools[name].parallel and together(name) for name in (str((c.get("function") or {}).get("name", "")) for c in calls)]
+
+    def _one(self, i: int, seen: list[dict]) -> tuple[str, list[dict], list[str]]:
+        fn = self._calls[i].get("function") or {}
+        found, used = list(seen), []
+        out = self._execute(str(fn.get("name", "")), fn.get("arguments") or "", found, used)
+        return out, found[len(seen):], used
+
+    def run(self, i: int) -> str:
+        if i not in self._ready:
+            end = i + 1
+            while self._may[i] and end < len(self._calls) and self._may[end]:
+                end += 1
+            seen = list(self._classifications)
+            if end - i == 1:
+                self._ready[i] = self._one(i, seen)
+            else:
+                with ThreadPoolExecutor(max_workers=MAX_PARALLEL_TOOLS, thread_name_prefix="tool") as pool:
+                    for n, got in zip(range(i, end), pool.map(lambda n: self._one(n, seen), range(i, end))):
+                        self._ready[n] = got
+        out, found, used = self._ready.pop(i)
+        self._classifications.extend(found)
+        self._used.extend(used)
+        return out
+
+
 def _answer_privately(
     factory: Factory,
     soul: str,
@@ -657,13 +721,12 @@ def _answer_privately(
     priv_system = system_prompt(
         soul,
         direct_payload,
-        "",
-        tz_name if isinstance(tz_name, str) else None,
         getattr(factory, "facts", None),
         getattr(factory, "memory_config", None),
         getattr(factory, "channels", None),
-    ) + (f"\n\n{banner}" if banner else "")
-    priv_messages: list[dict] = [{"role": "system", "content": priv_system}, *history, {"role": "user", "content": question}]
+    )
+    asked = with_factory_note(question, tz_name if isinstance(tz_name, str) else None, banner)
+    priv_messages: list[dict] = [{"role": "system", "content": priv_system}, *person_history(history), {"role": "user", "content": asked}]
     relay_ok = caller_of(direct_payload).get("relationship") == "family"
     priv_specs = [t.spec() for t in tools.values() if relay_ok or t.name != RELAY_TOOL_SPEC["name"]]
     for spec, _ in mind.tools():
@@ -679,21 +742,15 @@ def _answer_privately(
             priv_reply = str(answer.get("content") or "")
             break
         priv_messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
-        for call in calls:
-            fn = call.get("function") or {}
-            out = _exec_standard_tool(
-                factory,
-                direct_payload,
-                mind,
-                tools,
-                memory_tools,
-                str(fn.get("name", "")),
-                fn.get("arguments") or "",
-                who,
-                None,
-                priv_classifications,
-                priv_used,
-            )
+        this_round = ToolRound(
+            calls,
+            tools,
+            lambda name, raw, found, ran: _exec_standard_tool(factory, direct_payload, mind, tools, memory_tools, name, raw, who, None, found, ran),
+            priv_classifications,
+            priv_used,
+        )
+        for i, call in enumerate(calls):
+            out = this_round.run(i)
             priv_messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
     else:
         priv_reply = "I could not finish that within the steps I am allowed."
@@ -818,8 +875,6 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     system = system_prompt(
         soul,
         payload,
-        pending,
-        tz_name if isinstance(tz_name, str) else None,
         getattr(factory, "facts", None),
         getattr(factory, "memory_config", None),
         getattr(factory, "channels", None),
@@ -827,7 +882,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         group_exception_note=" ".join(exc_parts),
         primary_group_handoff=handoff_ok,
         primary_1on1_dm_pref=bool(isinstance(mind, PersonalAssistant) and not is_pa_group and _is_primary_caller(factory, payload)),
-    ) + (f"\n\n{banner}" if banner else "")
+    )
+    current = {"role": "user", "content": with_factory_note(user_text, tz_name if isinstance(tz_name, str) else None, banner, pending)}
     # Dale (2026-12-09): substantive work goes to a background task so the chat stays responsive.
     bg = getattr(factory, "background", None)
     # A turn whose tools the head runs is synchronous: the head waits for this turn's answer.
@@ -838,7 +894,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         system += f"\n\n{background.TASK_GUIDANCE}"
     if handed_to_us(payload):
         system += f"\n\n{handoff_note(payload)}"
-    messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
+    messages: list[dict] = [{"role": "system", "content": system}, *person_history(history), current]
     rounds_used = 0
     if frame is not None:
         messages = [{"role": "system", "content": system}, *client_tools.resume(frame, results or [])]
@@ -917,7 +973,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         if filtered and calls_made == 0 and history and frame is None:
             calls_made += 1
             retrying = True
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
+            messages = [{"role": "system", "content": system}, current]
             continue
         if retrying and not filtered:
             set_aside_due = True  # the fresh request got through, so the earlier turns were the trouble
@@ -931,7 +987,15 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
             break
         messages.append({"role": "assistant", "content": answer.get("content") or "", "tool_calls": calls})
         head_calls = [c for c in calls if str((c.get("function") or {}).get("name", "")) in client_names]
-        for call in calls:
+        this_round = ToolRound(
+            calls,
+            tools,
+            lambda name, raw, found, ran: _exec_standard_tool(factory, payload, mind, tools, memory_tools, name, raw, who, gate, found, ran, handoff_ok=handoff_ok),
+            classifications,
+            used,
+            together=lambda name: name not in client_names and name not in excluded,
+        )
+        for i, call in enumerate(calls):
             fn = call.get("function") or {}
             name = str(fn.get("name", ""))
             raw_args = fn.get("arguments") or ""
@@ -968,20 +1032,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
                             factory.dm_handoffs = []
                         factory.dm_handoffs.append({k: v for k, v in entry.items() if not k.startswith("_")})
             else:
-                out = _exec_standard_tool(
-                    factory,
-                    payload,
-                    mind,
-                    tools,
-                    memory_tools,
-                    name,
-                    raw_args,
-                    who,
-                    gate,
-                    classifications,
-                    used,
-                    handoff_ok=handoff_ok,
-                )
+                out = this_round.run(i)
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": out})
         if head_calls:
             saved = frames.save(
@@ -1110,7 +1161,7 @@ def handle(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payl
                 raise RuntimeError(out)
             return out
         else:
-            answer = factory.complete([{"role": "system", "content": system_prompt(soul, {})}, {"role": "user", "content": text_of(payload)}], None)
+            answer = factory.complete([{"role": "system", "content": system_prompt(soul, {})}, {"role": "user", "content": with_factory_note(text_of(payload))}], None)
             reply = str(answer.get("content") or "")
             if not reply.strip():
                 raise RuntimeError("empty smoke reply")
@@ -1143,10 +1194,33 @@ WARM_SAFETY_SECONDS = 30
 
 
 def warm_window(warm: int) -> float:
-    """The stay-warm window after a turn arrives: `warmDownSeconds` less a safety margin (at most half the window)."""
+    """The stay-warm window after a turn ends: `warmDownSeconds` less a safety margin (at most half the window)."""
     if warm <= 0:
         return 0
     return max(1, warm - min(WARM_SAFETY_SECONDS, warm // 2))
+
+
+TURN_BEAT_SECONDS = 15.0
+
+
+@contextmanager
+def turn_under_way(factory: Factory, warm: int = 0):
+    """RT6: a turn is not idle time. While one is being handled the factory hears `busy`, and once more as it ends, so the
+    idle window starts from there. The factory's run caps still end a run that never finishes."""
+    every = min(TURN_BEAT_SECONDS, max(1.0, warm / 3)) if warm > 0 else TURN_BEAT_SECONDS
+    over = threading.Event()
+
+    def beat() -> None:
+        while not over.wait(every):
+            factory.heartbeat(busy=True)
+
+    beating = threading.Thread(target=beat, name="turn-heartbeat", daemon=True)
+    beating.start()
+    try:
+        yield
+    finally:
+        over.set()
+        factory.heartbeat(busy=True)
 
 
 def main(factory: Factory | None = None) -> int:
@@ -1217,16 +1291,16 @@ def main(factory: Factory | None = None) -> int:
         payload = factory.input()
         is_smoke = payload.get("factoryKind") == "smoke"
         is_helper = is_helper_payload(payload)
-        arrived = time.time()
-        last_reply = handle(factory, soul, mind, tools, payload)
-        turns += 1
-        # A conversational agent stays warm to answer follow-ups without a cold start; the idle window is the factory's.
         is_background = is_scheduled_payload(payload)
         warm = 0 if (is_smoke or is_background) else int(config.get("warmDownSeconds") or 0)
-        # #961: the factory stops a run `warmDownSeconds` (plus a short grace) after its last turn *arrived*. Count the
-        # window the same way, less a safety margin, so a long poll is never cut off by the factory mid-call.
+        with turn_under_way(factory, warm):
+            last_reply = handle(factory, soul, mind, tools, payload)
+        turns += 1
+        # A conversational agent stays warm to answer follow-ups without a cold start; the idle window is the factory's.
+        # #961, RT6: the factory stops a run `warmDownSeconds` (plus a short grace) after it last heard a turn was under
+        # way. Count the window the same way, less a safety margin, so a long poll is never cut off mid-call.
         window = warm_window(warm)
-        deadline = arrived + window
+        deadline = time.time() + window
         # Background work keeps the run open (and keeps reading the mailbox) past the idle window until it is done:
         # a new message never waits for it and never stops it.
         while (warm and time.time() < deadline) or working():
@@ -1250,17 +1324,17 @@ def main(factory: Factory | None = None) -> int:
                 break
             nxt = message.get("payload")
             if isinstance(nxt, dict):
-                arrived = time.time()
-                try:
-                    handle(factory, soul, mind, tools, nxt)
-                except Exception as err:  # one person's message must not end the others' turns
-                    print(f"[runtime] a turn failed: {type(err).__name__}", file=sys.stderr)
+                with turn_under_way(factory, warm):
                     try:
-                        deliver(factory, nxt, "I could not process that message.")
-                    except Exception:
-                        pass
+                        handle(factory, soul, mind, tools, nxt)
+                    except Exception as err:  # one person's message must not end the others' turns
+                        print(f"[runtime] a turn failed: {type(err).__name__}", file=sys.stderr)
+                        try:
+                            deliver(factory, nxt, "I could not process that message.")
+                        except Exception:
+                            pass
                 turns += 1
-                deadline = arrived + window
+                deadline = time.time() + window
         if working():
             print("[runtime] waiting for background work to finish")
             bg.wait(background.FINAL_WAIT_SECONDS)

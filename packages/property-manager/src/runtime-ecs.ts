@@ -5,6 +5,7 @@ import { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX, ecsEnvEntryBytes, serializeEcsO
 import { gatekeeperEgressEnv } from '@beercanlabs/factory-hydrate';
 import { AWS_SDK_TIMEOUT_MS, sendWithSdkTimeout } from './aws/sdk-timeout.js';
 import type { Runtime, TaskStatus } from './runtime.js';
+import type { StartStages } from './start-timing.js';
 
 export type EcsCli = (args: string[]) => Promise<string>;
 
@@ -73,6 +74,7 @@ export function defaultEcsCli(region?: string, client?: Pick<ECSClient, 'send'>,
       const net = flagValue(args, '--network-configuration');
       const overrides = flagValue(args, '--overrides');
       const startedBy = flagValue(args, '--started-by');
+      const clientToken = flagValue(args, '--client-token');
       const input: RunTaskCommandInput = {
         cluster,
         taskDefinition,
@@ -80,6 +82,7 @@ export function defaultEcsCli(region?: string, client?: Pick<ECSClient, 'send'>,
         ...(net !== undefined ? { networkConfiguration: JSON.parse(net) } : {}),
         ...(overrides !== undefined ? { overrides: JSON.parse(overrides) } : {}),
         ...(startedBy !== undefined ? { startedBy } : {}),
+        ...(clientToken !== undefined ? { clientToken } : {}),
       };
       command = new RunTaskCommand(input);
     } else if (op === 'stop-task') {
@@ -102,6 +105,21 @@ export function isRoleNotYetAssumable(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /ECS was unable to assume the role/i.test(msg);
 }
+
+/**
+ * RT6: no answer, or one that does not say whether a task was created. Asking again with the same client token cannot
+ * start a second task: ECS returns the first one.
+ */
+export function isStartUnanswered(err: unknown): boolean {
+  const text = err instanceof Error ? `${err.name} ${err.message} ${(err as { code?: unknown }).code ?? ''}` : String(err);
+  return /Throttling|TooManyRequests|RequestLimitExceeded|ServerException|ServiceUnavailable|InternalFailure|timed out|TimeoutError|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EAI_AGAIN|socket hang up/i.test(text);
+}
+
+/** RT6: ECS answered that it created no task because there was no room for it. A moment later there may be. */
+const noRoom = (reason: string | undefined): boolean => /capacity|^RESOURCE:/i.test(reason ?? '');
+
+const START_RETRY_WINDOW_MS = 60_000;
+const START_RETRY_DELAY_MS = 5_000;
 
 /** ECS RunTask refuses `overrides` longer than this (`InvalidParameterException`: 8192 bytes) and this runtime holds to `ECS_OVERRIDES_MAX` (7168). */
 export { ECS_OVERRIDES_LIMIT, ECS_OVERRIDES_MAX };
@@ -185,13 +203,15 @@ export function ecsRuntime(opts: {
     }));
   const runningFor = (id: string) => [...running].filter(([, a]) => a === id).map(([h]) => h);
 
-  type DescribedTask = { taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
+  type DescribedTask = { pullStartedAt?: unknown; pullStoppedAt?: unknown; startedAt?: unknown; taskArn?: string; lastStatus?: string; stoppedReason?: string; containers?: Array<{ name?: string; exitCode?: number }> };
   const statusOf = (task: DescribedTask | undefined, handle: string): TaskStatus => {
     if (!task) return { state: 'unknown' };
-    if (task.lastStatus !== 'STOPPED') return { state: 'running' };
+    const seen: Record<string, unknown> = { imagePullStarted: task.pullStartedAt, imagePulled: task.pullStoppedAt, containerStarted: task.startedAt };
+    const timed = Object.values(seen).some((v) => v !== undefined) ? { stages: seen as StartStages } : {};
+    if (task.lastStatus !== 'STOPPED') return { state: 'running', ...timed };
     running.delete(handle);
     const worker = task.containers?.find((c) => c.name === container || c.name === 'agent-container');
-    return { state: 'stopped', exitCode: worker?.exitCode ?? null, reason: task.stoppedReason };
+    return { state: 'stopped', exitCode: worker?.exitCode ?? null, reason: task.stoppedReason, ...timed };
   };
   return {
     concurrentRuns: true,
@@ -233,14 +253,31 @@ export function ecsRuntime(opts: {
         `factory:${ctx.runId}`.slice(0, 36),
       ];
       const deadline = now() + windowMs;
+      const startDeadline = now() + START_RETRY_WINDOW_MS;
+      // Tasks refused for room so far. Each such answer says no task exists, so the next request is a new one.
+      let refused = 0;
+      /** Waits before another try, or gives up with `last`. */
+      const again = async (last: Error): Promise<void> => {
+        if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
+        if (now() + START_RETRY_DELAY_MS > startDeadline) throw last;
+        await sleep(START_RETRY_DELAY_MS);
+        if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
+      };
       let attempts = 0;
       let out: string;
       for (;;) {
         attempts += 1;
         try {
-          out = await cli(runTaskArgs);
-          break;
+          out = await cli([...runTaskArgs, '--client-token', `${ctx.runId.slice(0, 58)}-${refused}`]);
+          const none = JSON.parse(out || '{}') as { tasks?: unknown[]; failures?: Array<{ reason?: string }> };
+          if (none.tasks?.length || !none.failures?.length || !none.failures.every((f) => noRoom(f.reason))) break;
+          refused += 1;
+          await again(new Error(`RunTask failed: ${none.failures.map((f) => f.reason).join(', ')}`));
         } catch (err) {
+          if (isStartUnanswered(err)) {
+            await again(err as Error);
+            continue;
+          }
           if (!isRoleNotYetAssumable(err)) throw err;
           if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting for its task role');
           if (now() + delayMs > deadline) {
