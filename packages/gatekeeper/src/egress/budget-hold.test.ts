@@ -139,7 +139,9 @@ describe('E4 budget is held before each model call (GAP-471)', { concurrency: fa
     assert.deepEqual([r.json.estimatedUsd > 2, r.json.remainingUsd], [true, 1], JSON.stringify(r.json));
     assert.equal(native.length, 0);
     await settle();
-    assert.ok(rows.some((x) => x.action === 'EGRESS_DENIED_BUDGET_EXCEEDED'));
+    const denied = rows.find((x) => x.action === 'EGRESS_DENIED_BUDGET_EXCEEDED');
+    assert.equal(denied?.reason, 'per_run', 'the row names the budget period, for the alert');
+    assert.match(denied.reason, /^[a-z0-9_]{1,64}$/, 'in the form the ledger keeps');
   });
 
   it('the factory model API lowers the output limit to what fits, not below 1,024 tokens', async () => {

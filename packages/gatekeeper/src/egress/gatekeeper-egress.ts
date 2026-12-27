@@ -1486,7 +1486,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   function deny(res: http.ServerResponse, ctx: RunContext, route: Route, status: number, reason: string, extra: Record<string, unknown> = {}) {
     markOutcome(res, 'denied');
     m?.requests.add(1, { route: route.id, outcome: reason, agent: ctx.run.agentId });
-    ledger(ctx, route, { type: 'action', action: `EGRESS_DENIED_${reason.toUpperCase()}` });
+    // A budget refusal names its period (E4), so that its owner can be told once per period: `per_run`, `per_day`, `per_month` or `blocked`.
+    ledger(ctx, route, { type: 'action', action: `EGRESS_DENIED_${reason.toUpperCase()}`, ...(status === 402 && typeof extra.window === 'string' ? { reason: extra.window.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`) } : {}) });
     send(res, status, { error: reason, ...extra });
   }
 
