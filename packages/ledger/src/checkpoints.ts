@@ -205,7 +205,7 @@ export type GcsCheckpointOptions = {
 
 let cachedGcsToken: { token: string; expiresAt: number } | undefined;
 
-async function defaultGcsAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
+export async function defaultGcsAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
   if (process.env.GOOGLE_OAUTH_ACCESS_TOKEN) return process.env.GOOGLE_OAUTH_ACCESS_TOKEN.trim();
   if (cachedGcsToken && Date.now() < cachedGcsToken.expiresAt - 60_000) return cachedGcsToken.token;
   try {

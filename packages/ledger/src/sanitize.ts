@@ -109,9 +109,20 @@ export type LedgerEvent = {
   /** GAP-431 / GAP-442: a GitHub App start that named its permissions explicitly, and whether it granted `administration`. Flags only, never the permission map. */
   permissions?: 'explicit';
   administration?: boolean;
+  /** LG3: the spend a new ledger segment starts with, per agent in USD, and how many rows it came from. */
+  carried?: CarriedTotals;
+};
+
+export type CarriedTotals = {
+  day: string;
+  month: string;
+  verifiedRows: number;
+  unverifiedRows: number;
+  agents: Record<string, { dayUsd: number; monthUsd: number }>;
 };
 
 const ALLOWED = new Set<keyof LedgerEvent>([
+  'carried',
   'via',
   'permissions',
   'administration',
@@ -279,6 +290,18 @@ const AUDIT_SAFE_SCALAR_KEYS = new Set([
   'updatedBy',
 ]);
 
+function sanitizeCarried(raw: unknown): CarriedTotals | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const c = raw as Record<string, unknown>;
+  const amount = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
+  if (typeof c.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(c.day)) return undefined;
+  const agents: CarriedTotals['agents'] = {};
+  for (const [id, t] of Object.entries((c.agents ?? {}) as Record<string, Record<string, unknown>>)) {
+    if (/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id) && t) agents[id] = { dayUsd: amount(t.dayUsd), monthUsd: amount(t.monthUsd) };
+  }
+  return { day: c.day, month: c.day.slice(0, 7), verifiedRows: amount(c.verifiedRows), unverifiedRows: amount(c.unverifiedRows), agents };
+}
+
 function sanitizeGrantScope(raw: unknown): { kind: 'fleet' } | { kind: 'agent' | 'skill'; id: string } | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const s = raw as Record<string, unknown>;
@@ -345,6 +368,8 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (raw.runId !== undefined) event.runId = String(raw.runId);
   if (raw.model !== undefined) event.model = String(raw.model);
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
+  const carried = sanitizeCarried(raw.carried);
+  if (carried) event.carried = carried;
   for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens'] as const) {
     const n = raw[key];
     if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) event[key] = n;

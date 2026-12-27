@@ -4,7 +4,7 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, checkpointSinkFromEnv, dataDirFromEnv, genesisFromLedgerFile, hydrateLedgerFromSink, listLedgerWormKeys, occupiedSegmentsFromKeys, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
+import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, checkpointSinkFromEnv, dataDirFromEnv, finishArchive, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, listLedgerWormKeys, occupiedSegmentsFromKeys, readLedgerHistory, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -51,6 +51,7 @@ import { ChannelStore } from './channels.js';
 import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { busSinkFromEnv, createInspector, factoryMetrics } from '@beercanlabs/factory-inspector';
 import { attachEventStream } from './stream.js';
+import { holdUnrestoredLimits } from './subscription-caps.js';
 import { checkRegistry, migrateConfigs, pruneOrphans, pruneRefusal } from './config-store.js';
 import { SystemsStore, systemCatalogIds, importFromEnv } from './systems.js';
 import { seedBuiltinAiProviders } from './ai-providers.js';
@@ -166,6 +167,7 @@ const inspector = createInspector();
     console.error('[control-plane] refusing to open an empty ledger over a checkpoint sink that could not be read');
     process.exit(3);
   }
+  finishArchive(LEDGER_PATH);
   let bootSegment = readSegment(LEDGER_PATH);
   const highestOccupied = occupied.at(-1) ?? 1;
   if (!bootSegment && highestOccupied > 1) {
@@ -198,13 +200,22 @@ const inspector = createInspector();
     }
   }
 }
-const openSegment = () => {
+/** LG3: what earlier segments hold. Their write-once copies are read only where an archive is not enough. */
+const monthStart = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
+const earlierSegments = () =>
+  readLedgerHistory(LEDGER_PATH, {
+    since: monthStart,
+    copyOf: (segment) =>
+      checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, { segment } as never) }, s3Reader, awsCli),
+  });
+const openSegment = async () => {
   const segment = readSegment(LEDGER_PATH);
-  const store = new FileLedger(LEDGER_PATH, { secrets: () => secretValues, genesis: segment?.genesis });
+  const history = await earlierSegments();
+  const store = new FileLedger(LEDGER_PATH, { secrets: () => secretValues, genesis: segment?.genesis, history });
   const sink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, segment) }, s3Reader, awsCli);
-  return { segment, store, sink };
+  return { segment, history, store, sink };
 };
-let opened = openSegment();
+let opened = await openSegment();
 let ledgerAnchors: CheckpointRef[] | undefined;
 {
   // Never append on top of a chain that no longer verifies: that would launder the tampering.
@@ -227,9 +238,18 @@ let ledgerAnchors: CheckpointRef[] | undefined;
       failure: check.reason,
       reason: process.env.FACTORY_LEDGER_RECOVER_REASON,
     }, occupiedNow);
-    opened = openSegment();
+    opened = await openSegment();
     ledgerAnchors = undefined;
-    opened.store.append({ agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', actor: 'system:ledger', payloadSha256: record.genesis });
+    const carried = SpendTracker.fromLedger(opened.store.replay({ types: ['llm'] }), () => true).report();
+    opened.store.append({
+      agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', actor: 'system:ledger', payloadSha256: record.genesis,
+      carried: {
+        day: carried.day,
+        verifiedRows: opened.history.segments.reduce((n, s) => n + s.rows.length, 0),
+        unverifiedRows: opened.history.segments.reduce((n, s) => n + s.unverified.length, 0),
+        agents: Object.fromEntries(Object.entries(carried.agents).map(([id, w]) => [id, { dayUsd: w.day.usd, monthUsd: w.month.usd }])),
+      },
+    });
     console.warn(`[control-plane] ledger segment ${record.previous.segment} archived unchanged as ${record.previous.archive} (sha256 ${record.previous.archiveSha256}); recording continues in segment ${record.segment}`);
   } else if (process.env.FACTORY_LEDGER_RECOVER_SEQ) {
     console.warn('[control-plane] FACTORY_LEDGER_RECOVER_SEQ is set but the ledger verifies; ignoring it (remove the setting)');
@@ -373,7 +393,7 @@ const state: FactoryState = {
   channels: new ChannelStore(join(DATA_DIR, 'channels', 'channels.json')),
   tourSeen: new TourSeenStore(join(DATA_DIR, 'tour-seen.json')),
   // Only the gatekeeper-egress can write costUsd (stripped for other writers), so every priced llm row counts.
-  spend: SpendTracker.fromLedger(ledger.query(), () => true),
+  spend: SpendTracker.fromLedger(ledger.replay({ types: ['llm'] }), () => true),
   secretValues,
   ledgerSink,
   gatekeeperIngressToken: process.env.GATEKEEPER_INGRESS_TOKEN,
@@ -511,6 +531,8 @@ const state: FactoryState = {
         }),
 };
 auditFleetStateLoad(state);
+// LG3: before anything can start a run.
+await holdUnrestoredLimits(state, historyGap(opened.history, monthStart));
 
 // Configuration-hosted agents have no cartridge release. Drop leftover SemVer fields (for example
 // Chuck / finley still carrying SM-finley 1.1.0 notes) and rewrite only records that changed.

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { writeFileAtomic } from './state-file.js';
 
 /**
  * Ledger segments (DESIGN_AUTHORITY.md LG2). A ledger that fails verification is never repaired: it is archived
@@ -23,6 +24,40 @@ export type SegmentRecord = {
 };
 
 const recordPath = (ledgerPath: string) => `${ledgerPath}.segment.json`;
+/** The record a segment started with, kept after later segments replace `<ledger>.segment.json`. */
+const keptRecordPath = (ledgerPath: string, segment: number) => `${ledgerPath}.segment-${segment}.json`;
+
+/** Where the archive of `segment` is. */
+export function archivePath(ledgerPath: string, segment: number): string {
+  return join(dirname(ledgerPath), `${basename(ledgerPath, '.jsonl')}.segment-${segment}.archived.jsonl`);
+}
+
+/** The record `segment` started with, when it was kept. */
+export function readSegmentRecord(ledgerPath: string, segment: number): SegmentRecord | undefined {
+  try {
+    return JSON.parse(readFileSync(keptRecordPath(ledgerPath, segment), 'utf8')) as SegmentRecord;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeRecord(ledgerPath: string, record: SegmentRecord): void {
+  const text = `${JSON.stringify(record, null, 2)}\n`;
+  writeFileAtomic(keptRecordPath(ledgerPath, record.segment), text);
+  writeFileAtomic(recordPath(ledgerPath), text);
+}
+
+/**
+ * A start interrupted between recording a new segment and moving the old file aside is finished here: the file is moved
+ * only when it is, byte for byte, the one the record names. Call before opening the ledger.
+ */
+export function finishArchive(ledgerPath: string): void {
+  const previous = readSegment(ledgerPath)?.previous;
+  if (!previous?.archive || !existsSync(ledgerPath)) return;
+  const archive = join(dirname(ledgerPath), previous.archive);
+  if (existsSync(archive)) return;
+  if (createHash('sha256').update(readFileSync(ledgerPath)).digest('hex') === previous.archiveSha256) renameSync(ledgerPath, archive);
+}
 
 export function readSegment(ledgerPath: string): SegmentRecord | undefined {
   const p = recordPath(ledgerPath);
@@ -48,20 +83,19 @@ export function archiveAndStartSegment(
   const current = readSegment(ledgerPath)?.segment ?? 1;
   const segment = nextSegment ?? current + 1;
   if (!Number.isInteger(segment) || segment <= current) throw new Error(`next ledger segment must be greater than ${current}`);
-  const archive = join(dirname(ledgerPath), `${basename(ledgerPath, '.jsonl')}.segment-${current}.archived.jsonl`);
+  const archive = archivePath(ledgerPath, current);
   if (existsSync(archive)) throw new Error(`refusing to overwrite existing archive ${archive}`);
   const bytes = existsSync(ledgerPath) ? readFileSync(ledgerPath) : Buffer.alloc(0);
   const archiveSha256 = createHash('sha256').update(bytes).digest('hex');
-  if (existsSync(ledgerPath)) renameSync(ledgerPath, archive);
   const base = {
     segment,
     startedAt: now().toISOString(),
     previous: { segment: current, archive: basename(archive), archiveSha256, ...failure },
   };
   const record: SegmentRecord = { ...base, genesis: segmentGenesis(base) };
-  const tmp = `${recordPath(ledgerPath)}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
-  renameSync(tmp, recordPath(ledgerPath));
+  // The record goes first: a start interrupted here is finished by `finishArchive`.
+  writeRecord(ledgerPath, record);
+  if (existsSync(ledgerPath)) renameSync(ledgerPath, archive);
   return record;
 }
 
@@ -138,8 +172,6 @@ export function writeRestoredSegment(ledgerPath: string, segment: number, genesi
       reason: 'restored from write-once checkpoints',
     },
   };
-  const tmp = `${recordPath(ledgerPath)}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
-  renameSync(tmp, recordPath(ledgerPath));
+  writeRecord(ledgerPath, record);
   return record;
 }

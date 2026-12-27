@@ -16,6 +16,9 @@ import type { FactoryState } from './app.js';
 import { ownersOf } from './config-store.js';
 import { dispatchSubscriptionNotice, factoryAdmins, getCachedSubscriptionView } from './subscriptions.js';
 import { getSubscriptionWindows } from './subscription-windows.js';
+import { applyKillSwitch } from '@beercanlabs/factory-property-manager';
+import { SYSTEM_SERVICE_IDS, isHouseStaffId, type AgentRecord } from '@beercanlabs/factory-registrar';
+import { LEDGER_ACTOR } from './pause-origin.js';
 
 export type SubscriptionCapView = {
   connection: string;
@@ -68,7 +71,8 @@ export class SubscriptionCaps {
   }
 
   private rebuild(): void {
-    const rows = this.state.ledger.query().sort((a, b) => a.seq - b.seq);
+    // LG3: every segment, in order, so a recovery does not reset a cap.
+    const rows = this.state.ledger.replay();
     for (const r of rows) {
       if (r.type === 'llm' && typeof r.connection === 'string' && r.connection && typeof r.agentId === 'string' && r.agentId) {
         const day = typeof r.timestamp === 'string' && r.timestamp.length >= 10 ? r.timestamp.slice(0, 10) : utcDayOf(this.now());
@@ -389,4 +393,38 @@ export function getSubscriptionCaps(state: FactoryState): SubscriptionCaps {
 
 export function setSubscriptionCaps(state: FactoryState, caps: SubscriptionCaps): void {
   capsOf.set(state, caps);
+}
+
+// ---- LG3: when this month's spend cannot be rebuilt after a ledger recovery, agents with a limit wait for a person ----
+
+export const LIMITS_NOT_RESTORED = 'LIMITS_NOT_RESTORED';
+
+/** Whether spend or token use can stop this agent: a budget, a personal agent's $0 ceiling, or a capped subscription. */
+function isLimited(state: FactoryState, agent: AgentRecord): boolean {
+  const policy = state.policies.get(agent.id);
+  if (policy.budgetUsd) return true;
+  if (agent.kind === 'personal' && !isHouseStaffId(agent.id)) return true;
+  const names = [...(policy.models ?? []), policy.currentModel, policy.primaryModel, policy.models ? undefined : state.defaultModel];
+  return names.some((n) => n && (state.modelCatalog?.[n] as { dailyTokenCap?: number } | undefined)?.dailyTokenCap !== undefined);
+}
+
+/**
+ * Pause every agent with a limit, once per ledger segment: an agent a person has resumed since stays resumed. The state
+ * of an agent with no stored record is lost on a restart, so this runs at every start while the gap lasts.
+ */
+export async function holdUnrestoredLimits(state: FactoryState, gap: string | undefined): Promise<string[]> {
+  if (!gap) return [];
+  const rows = state.ledger.query();
+  const since = rows.findIndex((r) => r.action === LIMITS_NOT_RESTORED);
+  const resumed = new Set(since < 0 ? [] : rows.slice(since).filter((r) => r.action === 'RESUME').map((r) => r.agentId));
+  if (since < 0) state.ledger.append({ agentId: 'factory', type: 'action', action: LIMITS_NOT_RESTORED, actor: LEDGER_ACTOR, reason: 'spend_not_verified' });
+  const held: string[] = [];
+  for (const agent of state.agents.values()) {
+    if (agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id)) continue;
+    if (agent.state === 'PAUSED' || agent.state === 'ISOLATED' || resumed.has(agent.id) || !isLimited(state, agent)) continue;
+    await applyKillSwitch(state, agent.id, 'PAUSE', LEDGER_ACTOR);
+    held.push(agent.id);
+  }
+  console.error(`[control-plane] this month's spend could not be rebuilt (${gap}); agents with a limit are paused until a person resumes them: ${held.join(', ') || 'none left to pause'}`);
+  return held;
 }

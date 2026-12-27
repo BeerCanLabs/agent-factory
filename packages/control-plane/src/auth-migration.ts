@@ -177,7 +177,7 @@ export async function readiness(state: FactoryState) {
  * durable record; once found it is cached.
  */
 export function isCutOver(state: FactoryState): boolean {
-  if (!state.authCutover && state.ledger.query({ agent: 'control-plane' }).some((e) => e.action === 'AUTH_CUTOVER')) state.authCutover = true;
+  if (!state.authCutover && state.ledger.seen('AUTH_CUTOVER', 'control-plane')) state.authCutover = true;
   return Boolean(state.authCutover);
 }
 
