@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { archivePath, Checkpointer, FileCheckpointSink, FileLedger, finishArchive, historyGap, readLedgerHistory, readSegment, recoverFailedLedger } from './index.js';
+import { archivePath, Checkpointer, FileCheckpointSink, FileLedger, finishArchive, historyGap, hydrateLedgerFromSink, readLedgerHistory, readSegment, recoverFailedLedger, S3CheckpointSink } from './index.js';
 
 const NOW = '2026-12-20T00:00:00.000Z';
 const MONTH = '2026-12-01T00:00:00.000Z';
@@ -27,7 +27,7 @@ const open = async (path: string, opts: Parameters<typeof readLedgerHistory>[1] 
   const history = await readLedgerHistory(path, { since: MONTH, ...opts });
   return { history, ledger: new FileLedger(path, { genesis: readSegment(path)?.genesis, history }) };
 };
-const usd = (l: FileLedger) => l.replay({ types: ['llm'] }).reduce((n, r) => n + (r.costUsd ?? 0), 0);
+const usd = (l: FileLedger) => [...l.replay({ types: ['llm'] })].reduce((n, r) => n + (r.costUsd ?? 0), 0);
 
 describe('LG3 limits survive recovery', () => {
   it('a torn last line: spend and one-time facts are what they were, and the archive is unchanged', async () => {
@@ -53,8 +53,8 @@ describe('LG3 limits survive recovery', () => {
     recover(path);
     const { ledger, history } = await open(path);
     assert.equal(usd(ledger), 39, 'all but the unreadable row');
-    assert.equal(history.segments[0].rows.length, 10);
-    assert.equal(history.segments[0].unverified.length, 30);
+    assert.equal(history.segments[0].rows, 10);
+    assert.equal(history.segments[0].unverified, 30);
   });
 
   it('the write-once copy supplies the row the archive lost', async () => {
@@ -70,6 +70,22 @@ describe('LG3 limits survive recovery', () => {
     assert.equal(usd((await open(path, { copyOf: () => sink })).ledger), 40);
     rmSync(archivePath(path, 1));
     assert.equal(usd((await open(path, { copyOf: () => sink })).ledger), 40, 'also when the archive is gone');
+  });
+
+  it('the write-once copy on S3 answers for a closed segment, and never fills in a live file', async () => {
+    const { path, ledger } = segmentOf(10);
+    const objects = new Map<string, string>();
+    const sink = new S3CheckpointSink('s3://b/ledger', 1, async (args) => {
+      if (args[1] === 'put-object') objects.set(args[args.indexOf('--key') + 1], readFileSync(args[args.indexOf('--body') + 1], 'utf8'));
+      return '{}';
+    }, { listKeys: async (_b, prefix) => [...objects.keys()].filter((k) => k.startsWith(prefix)), getText: async (_b, k) => objects.get(k)! });
+    const c = new Checkpointer(ledger, sink);
+    await c.init();
+    await c.flush();
+    assert.equal(await hydrateLedgerFromSink(join(path, '..', 'other.jsonl'), sink), 0);
+    writeFileSync(path, 'x\ny\n');
+    recover(path);
+    assert.equal(usd((await open(path, { copyOf: () => sink })).ledger), 10);
   });
 
   it('two recoveries: every segment counts, in order', async () => {

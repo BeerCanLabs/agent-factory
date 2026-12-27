@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { FileRunStore, isTerminal, MemoryRunStore } from '@beercanlabs/factory-property-manager';
+import { randomUUID } from 'node:crypto';
+import { FileRunStore, isTerminal, MemoryRunStore, type Run } from '@beercanlabs/factory-property-manager';
 import { read } from './support.js';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'engine-'));
@@ -65,6 +66,47 @@ describe('run lists (GAP-515)', () => {
         assert.deepEqual(key(got), key(want));
         assert.ok(got.every((r, i) => i === 0 || got[i - 1].createdAt <= r.createdAt), 'oldest first');
       }
+    }
+  });
+});
+
+describe('R1 finished runs are archived, never deleted', () => {
+  const T = '2026-12-20T00:00:00.000Z';
+  const put = (dir: string, over: Partial<Run>) => {
+    const run = { runId: randomUUID(), agentId: 'ada', state: 'DONE', actor: 'x', trigger: 'api', createdAt: T, updatedAt: T, ...over } as Run;
+    writeFileSync(join(dir, `${run.runId}.json`), JSON.stringify(run));
+    return run;
+  };
+
+  it('old finished runs leave the store and can still be read; last month\'s, live and damaged ones stay', async () => {
+    const dir = tmp();
+    const error = mock.method(console, 'error', () => {});
+    try {
+      const old = [put(dir, { updatedAt: '2026-10-31T23:00:00.000Z' }), put(dir, { updatedAt: '2026-09-02T00:00:00.000Z', state: 'FAILED' })];
+      const stay = [put(dir, { updatedAt: '2026-11-01T00:00:00.000Z' }), put(dir, { updatedAt: '2026-08-01T00:00:00.000Z', state: 'WORKING' }), put(dir, {})];
+      writeFileSync(join(dir, 'broken.json'), '{');
+      const store = await FileRunStore.open(dir);
+      assert.equal(store.list().length, 5);
+      assert.equal(store.archive(new Date(T)), 2);
+      assert.equal(store.archive(new Date(T)), 0);
+      for (const s of [store, await FileRunStore.open(dir), new FileRunStore(dir)]) {
+        assert.deepEqual(s.list().map((r) => r.runId).sort(), stay.map((r) => r.runId).sort());
+        for (const r of [...old, ...stay]) assert.deepEqual(s.get(r.runId), r);
+        assert.equal(s.get(randomUUID()), undefined);
+        assert.equal(s.get('../../etc/passwd'), undefined);
+      }
+      assert.equal(readFileSync(join(dir, 'broken.json'), 'utf8'), '{');
+
+      // A move cut short leaves the document beside its archived copy; the next one finishes it.
+      writeFileSync(join(dir, `${old[0].runId}.json`), JSON.stringify(old[0]));
+      const again = await FileRunStore.open(dir);
+      assert.equal(again.archive(new Date(T)), 1);
+      assert.deepEqual(again.get(old[0].runId), old[0]);
+      again.update(old[0].runId, { result: 'late' });
+      assert.equal((await FileRunStore.open(dir)).get(old[0].runId)?.result, 'late');
+    } finally {
+      error.mock.restore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

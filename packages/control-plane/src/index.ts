@@ -4,7 +4,7 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Checkpointer, type CheckpointRef, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SharedLease, StateFile, checkpointSinkFromEnv, dataDirFromEnv, finishArchive, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, readLedgerHistory, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
+import { Checkpointer, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SEAL_ROWS, SharedLease, StateFile, checkpointSinkFromEnv, dataDirFromEnv, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, openLedger, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment, type SegmentRecord } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -51,7 +51,8 @@ import { ChannelStore } from './channels.js';
 import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
 import { busSinkFromEnv, createInspector, factoryMetrics, type Bus } from '@beercanlabs/factory-inspector';
 import { attachEventStream } from './stream.js';
-import { holdUnrestoredLimits } from './subscription-caps.js';
+import { getSubscriptionCaps, holdUnrestoredLimits } from './subscription-caps.js';
+import { getSubscriptionWindows } from './subscription-windows.js';
 import { checkRegistry, migrateConfigs, pruneOrphans, pruneRefusal } from './config-store.js';
 import { SystemsStore, systemCatalogIds, importFromEnv } from './systems.js';
 import { seedBuiltinAiProviders } from './ai-providers.js';
@@ -195,7 +196,6 @@ const inspector = createInspector();
     console.error('[control-plane] refusing to open an empty ledger over a checkpoint sink that could not be read');
     process.exit(3);
   }
-  finishArchive(LEDGER_PATH);
   let bootSegment = readSegment(LEDGER_PATH);
   const highestOccupied = occupied.at(-1) ?? 1;
   if (!bootSegment && highestOccupied > 1) {
@@ -228,35 +228,30 @@ const inspector = createInspector();
     }
   }
 }
-/** LG3: what earlier segments hold. Their write-once copies are read only where an archive is not enough. */
+/** LG2: a segment is sealed at this many rows, or when its month is over. */
+const SEGMENT_ROWS = parseInt(process.env.FACTORY_LEDGER_SEGMENT_ROWS || '', 10) || SEAL_ROWS;
+/** LG3: this month's spend must be known before anything runs. */
 const monthStart = `${new Date().toISOString().slice(0, 7)}-01T00:00:00.000Z`;
-const earlierSegments = () =>
-  readLedgerHistory(LEDGER_PATH, {
-    since: monthStart,
-    copyOf: (segment) =>
-      checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, { segment } as never) }, s3Reader, awsCli),
+const wormSegments = async () => occupiedSegmentsFromKeys(await listLedgerWormKeys(process.env.FACTORY_LEDGER_WORM_URI, s3Reader, awsCli));
+const wormSinkOf = (record: SegmentRecord | undefined) =>
+  checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, record) }, s3Reader, awsCli);
+const wormCopyOf = (segment: number) => wormSinkOf({ segment } as SegmentRecord);
+const openSegments = () =>
+  openLedger(LEDGER_PATH, {
+    create: (o) => new FileLedger(LEDGER_PATH, { ...o, secrets: () => secretValues, mayWrite: mayAppend }),
+    sinkOf: wormSinkOf, copyOf: wormCopyOf, occupied: wormSegments, digestDir: DATA_DIR, sealRows: SEGMENT_ROWS,
   });
-const openSegment = async () => {
-  const segment = readSegment(LEDGER_PATH);
-  const history = await earlierSegments();
-  const store = new FileLedger(LEDGER_PATH, { secrets: () => secretValues, genesis: segment?.genesis, history, mayWrite: mayAppend });
-  const sink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, segment) }, s3Reader, awsCli);
-  return { segment, history, store, sink };
-};
-let opened = await openSegment();
-let ledgerAnchors: CheckpointRef[] | undefined;
+let opened = await openSegments();
 {
   // Never append on top of a chain that no longer verifies: that would launder the tampering.
-  // The anchors are listed once: the checkpointer starts from the same listing unless recovery opens a new segment.
-  ledgerAnchors = opened.sink ? await opened.sink.list() : [];
-  const check = opened.store.verify(ledgerAnchors);
+  const { check } = opened;
   if (!check.ok) {
     // LG2: archive the failed ledger unchanged and continue in a new segment. A leftover recover seq from an
     // earlier recovery must not crash-loop a later restart; locked checkpoint objects are never deleted.
     console.error(`[control-plane] ledger integrity failure at seq ${check.firstBadSeq}: ${check.reason}`);
     let occupiedNow: number[] = [];
     try {
-      occupiedNow = occupiedSegmentsFromKeys(await listLedgerWormKeys(process.env.FACTORY_LEDGER_WORM_URI, s3Reader, awsCli));
+      occupiedNow = await wormSegments();
     } catch (err) {
       console.error(`[control-plane] listing ledger checkpoint segments failed: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(3);
@@ -266,15 +261,15 @@ let ledgerAnchors: CheckpointRef[] | undefined;
       failure: check.reason,
       reason: process.env.FACTORY_LEDGER_RECOVER_REASON,
     }, occupiedNow);
-    opened = await openSegment();
-    ledgerAnchors = undefined;
+    opened = await openSegments();
+    if (!opened.store) throw new Error('the new ledger segment does not verify');
     const carried = SpendTracker.fromLedger(opened.store.replay({ types: ['llm'] }), () => true).report();
     opened.store.append({
       agentId: 'factory', type: 'action', action: 'LEDGER_RECOVERY', actor: 'system:ledger', payloadSha256: record.genesis,
       carried: {
         day: carried.day,
-        verifiedRows: opened.history.segments.reduce((n, s) => n + s.rows.length, 0),
-        unverifiedRows: opened.history.segments.reduce((n, s) => n + s.unverified.length, 0),
+        verifiedRows: opened.history.segments.reduce((n, s) => n + s.rows, 0),
+        unverifiedRows: opened.history.segments.reduce((n, s) => n + s.unverified, 0),
         agents: Object.fromEntries(Object.entries(carried.agents).map(([id, w]) => [id, { dayUsd: w.day.usd, monthUsd: w.month.usd }])),
       },
     });
@@ -283,8 +278,9 @@ let ledgerAnchors: CheckpointRef[] | undefined;
     console.warn('[control-plane] FACTORY_LEDGER_RECOVER_SEQ is set but the ledger verifies; ignoring it (remove the setting)');
   }
 }
+const ledgerStore = opened.store!;
 startupMark('ledger-verified');
-const ledger = inspector.tapLedger(opened.store);
+const ledger = inspector.tapLedger(ledgerStore);
 const ledgerSink = opened.sink;
 
 const dockerImages = parseImageMap(process.env.FACTORY_DOCKER_IMAGES);
@@ -390,6 +386,19 @@ const providers = providersFromEnv();
 const asKeys = await loadAsKeySetFromEnv(process.env, providers);
 logAsKeyStartupNotice(process.env, asKeys);
 
+// R1: finished runs older than a month move to monthly archives, now and once a day.
+const runStore = await FileRunStore.open(RUNS_DIR);
+const archiveRuns = () => {
+  try {
+    const moved = runStore.archive();
+    if (moved) console.log(`[control-plane] archived ${moved} finished run(s)`);
+  } catch (err) {
+    console.error(`[control-plane] finished runs were not archived: ${err instanceof Error ? err.message : String(err)}`);
+  }
+};
+archiveRuns();
+setInterval(archiveRuns, 86_400_000).unref();
+
 const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'), awsCli);
 
 const state: FactoryState = {
@@ -448,7 +457,7 @@ const state: FactoryState = {
   version: VERSION,
   providers,
   // GAP-261: a charged run that ends, however it ends, reports its plan's spend.
-  runs: Object.assign(new FileRunStore(RUNS_DIR), {
+  runs: Object.assign(runStore, {
     onChange: (run: Parameters<typeof inspector.publishRun>[0]) => {
       inspector.publishRun(run);
       settleOnEnd(state)(run);
@@ -560,6 +569,9 @@ const state: FactoryState = {
 };
 auditFleetStateLoad(state);
 // LG3: before anything can start a run.
+// Rebuilt now, from last month's rows on: the first request must not wait for it.
+getSubscriptionCaps(state);
+getSubscriptionWindows(state);
 await holdUnrestoredLimits(state, historyGap(opened.history, monthStart));
 
 // Configuration-hosted agents have no cartridge release. Drop leftover SemVer fields (for example
@@ -679,12 +691,52 @@ const checkpointFailed = (err: unknown) => {
 };
 let bus: Bus | undefined;
 if (checkpointer) {
-  await checkpointer.init(ledgerAnchors);
+  await checkpointer.init(opened.anchors);
   const every = parseInt(process.env.FACTORY_LEDGER_CHECKPOINT_SECONDS || '300', 10) * 1000;
-  setInterval(() => void checkpointer.flush().catch(checkpointFailed), every).unref();
+  setInterval(() => void checkpointer.flush().catch(checkpointFailed).then(() => sealWhenDue()), every).unref();
 } else {
   console.warn('[control-plane] FACTORY_LEDGER_WORM_URI unset: ledger is hash-chained but has no write-once anchor');
 }
+/**
+ * LG2: seal the live segment when it is full or its month is over. Every row is in the write-once store first, and
+ * nothing is appended between that and the move, which happen without giving up the thread.
+ */
+let sealing = false;
+const sealWhenDue = async () => {
+  if (sealing || !acceptingRows || !ledgerStore.sealDue(SEGMENT_ROWS)) return;
+  sealing = true;
+  try {
+    const next = checkpointer ? Math.max(...(await wormSegments()), opened.record?.segment ?? 1) + 1 : undefined;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await checkpointer?.drain();
+      if (!acceptingRows) return;
+      if (checkpointer && checkpointer.shippedTo < ledgerStore.head().seq) continue;
+      const record = ledgerStore.seal(next, DATA_DIR);
+      opened.record = record;
+      const sink = wormSinkOf(record);
+      if (checkpointer && sink) {
+        checkpointer.continueIn(sink);
+        state.ledgerSink = sink;
+      }
+      console.log(`[control-plane] ledger segment ${record.previous.segment} sealed as ${record.previous.archive}; recording continues in segment ${record.segment}`);
+      return;
+    }
+  } catch (err) {
+    console.error(`[control-plane] the ledger segment was not sealed and stays live: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    sealing = false;
+  }
+};
+if (!checkpointer) setInterval(() => void sealWhenDue(), 60_000).unref();
+/** Sealed segments are checked after the start, in their own thread: they are never appended to, so nothing waits for it. */
+const checkSegments = async () => {
+  const all = await ledgerStore.verifyAll(async (segment) => (await wormCopyOf(segment)?.list()) ?? []);
+  for (const bad of all.segments.filter((s) => !s.ok)) {
+    console.error(`[control-plane] ledger segment ${bad.segment} does not verify: ${bad.reason}`);
+    if (!ledgerStore.seen(`LEDGER_SEGMENT_DAMAGED:${bad.segment}`)) ledger.append({ agentId: 'factory', type: 'action', action: `LEDGER_SEGMENT_DAMAGED:${bad.segment}`, actor: 'system:ledger' });
+  }
+};
+setTimeout(() => void checkSegments().catch((err) => console.error(`[control-plane] checking sealed ledger segments: ${err instanceof Error ? err.message : String(err)}`)), 5000).unref();
 /** What must be on its way before this process stops being the writer. */
 const shipLast = async () => {
   await checkpointer?.drain();

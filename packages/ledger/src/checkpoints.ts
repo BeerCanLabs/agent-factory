@@ -36,6 +36,8 @@ export type CheckpointSink = {
   list(): Promise<CheckpointRef[]>;
   /** Optional: reads all chained row JSON lines in sequence order to hydrate an ephemeral local ledger file on boot. */
   readAllRows?(): Promise<string[]>;
+  /** The same rows, where the ledger's disk outlives the instance: read only for a closed segment (LG3), never to fill in a live file. */
+  readCopy?(): Promise<string[]>;
 };
 
 /** `ckpt-<toSeq zero-padded>-<hash>.jsonl`: listing alone yields every anchor, no reads needed. */
@@ -163,6 +165,22 @@ export class S3CheckpointSink implements CheckpointSink {
     }
   }
 
+  async readCopy(): Promise<string[]> {
+    const refs = await this.list();
+    return extractRowsFromCheckpointBodies(await sideBySide(refs, async (r) => {
+      const key = `${this.prefix}${keyFor(r)}`;
+      if (this.reader) return this.reader.getText(this.bucket, key);
+      const dir = mkdtempSync(join(tmpdir(), 'ckpt-'));
+      try {
+        const file = join(dir, 'body.jsonl');
+        await this.cli(['s3api', 'get-object', '--bucket', this.bucket, '--key', key, file]);
+        return readFileSync(file, 'utf8');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }));
+  }
+
   async list(): Promise<CheckpointRef[]> {
     const refs: CheckpointRef[] = [];
     if (this.reader) {
@@ -193,6 +211,17 @@ export class S3CheckpointSink implements CheckpointSink {
     } while (token);
     return refs.sort((a, b) => a.toSeq - b.toSeq);
   }
+}
+
+/** Run `read` over `items`, 16 at a time, keeping their order. */
+async function sideBySide<A, B>(items: readonly A[], read: (item: A) => Promise<B>): Promise<B[]> {
+  const out: B[] = [];
+  let next = 0;
+  const reader = async () => {
+    for (let i = next++; i < items.length; i = next++) out[i] = await read(items[i]);
+  };
+  await Promise.all(Array.from({ length: 16 }, reader));
+  return out;
 }
 
 export type GcsCli = (args: string[]) => Promise<string>;
@@ -335,20 +364,15 @@ export class GcsCheckpointSink implements CheckpointSink {
     }
     const token = await this.tokenFn();
     // Checkpoints are many and small: read them side by side, or a start waits a round trip for each.
-    let next = 0;
-    const reader = async () => {
-      for (let i = next++; i < refs.length; i = next++) {
-        const objectName = `${this.prefix}${keyFor(refs[i])}`;
-        const res = await this.fetchFn(
-          `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
-          { headers: { Authorization: `Bearer ${token}` } },
-        );
-        if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
-        bodies[i] = await res.text();
-      }
-    };
-    await Promise.all(Array.from({ length: 16 }, reader));
-    return extractRowsFromCheckpointBodies(bodies);
+    return extractRowsFromCheckpointBodies(await sideBySide(refs, async (r) => {
+      const objectName = `${this.prefix}${keyFor(r)}`;
+      const res = await this.fetchFn(
+        `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
+        { headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
+      return res.text();
+    }));
   }
 }
 

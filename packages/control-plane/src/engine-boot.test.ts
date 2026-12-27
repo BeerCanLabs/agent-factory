@@ -281,3 +281,33 @@ describe('R3 schedules across a restart', () => {
     }
   });
 });
+
+describe('LG2 segments sealed while the control plane runs', () => {
+  it('seals at the row limit, checkpoints each segment under its own prefix, and the next start agrees', async () => {
+    const dir = tempDir();
+    try {
+      const env = { FACTORY_LEDGER_SEGMENT_ROWS: '30', FACTORY_LEDGER_CHECKPOINT_SECONDS: '1', FACTORY_LEDGER_WORM_URI: `file://${join(dir, 'worm')}`, FACTORY_CRON: '0' };
+      const l = new FileLedger(join(dir, 'ledger.jsonl'));
+      for (let i = 0; i < 10; i++) l.append({ timestamp: new Date().toISOString(), agentId: 'echo-agent', type: 'llm', costUsd: 0.5 });
+      const b = await boot(dir, env);
+      assert.equal(await b.listening, true, b.log());
+      for (let i = 0; i < 20; i++) await b.send('POST', `/api/v1/agents/echo-agent/${i % 2 ? 'resume' : 'pause'}`, {});
+      for (let i = 0; i < 100 && !b.log().includes('sealed as'); i++) await sleep(50);
+      assert.match(b.log(), /ledger segment 1 sealed as ledger\.segment-1\.archived\.jsonl; recording continues in segment 2/);
+      assert.equal((await b.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
+      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
+      await b.stop();
+      assert.ok(readdirSync(join(dir, 'worm', 'segment-2')).length > 0);
+      const again = await boot(dir, env);
+      assert.equal(await again.listening, true, again.log());
+      assert.equal((await again.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
+      const rows = (await again.get('/api/v1/ledger')).body as Array<{ seq: number }>;
+      assert.deepEqual(rows.map((r) => r.seq), rows.map((_, i) => i + 1), 'one chain, every row once');
+      await sleep(5500);
+      assert.doesNotMatch(again.log(), /does not verify/);
+      await again.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

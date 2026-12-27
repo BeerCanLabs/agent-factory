@@ -7,9 +7,20 @@ export type ZonedTimeParts = {
   weekday: number;
 };
 
+/** A schedule is asked about once a minute, and after a gap about every minute of it: split its expression once. */
+const split = new Map<string, readonly string[]>();
+function fieldsOf(schedule: string): readonly string[] {
+  let fields = split.get(schedule);
+  if (!fields) {
+    if (split.size >= 1000) split.clear();
+    split.set(schedule, (fields = schedule.trim().split(/\s+/)));
+  }
+  return fields;
+}
+
 /** Minimal 5-field cron: star, comma, range, or star-slash-n on each field. */
 export function cronMatches(schedule: string, dateOrParts: Date | ZonedTimeParts = new Date()): boolean {
-  const parts = schedule.trim().split(/\s+/);
+  const parts = fieldsOf(schedule);
   if (parts.length !== 5) return false;
   const [minute, hour, day, month, weekday] = parts;
   const time = 'minute' in dateOrParts && 'hour' in dateOrParts

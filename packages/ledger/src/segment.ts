@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { linesOf } from './lines.js';
 import { writeFileAtomic } from './state-file.js';
 
 /**
@@ -13,6 +14,8 @@ export type SegmentRecord = {
   /** Chain genesis for this segment: sha256 of the canonical record without this field. */
   genesis: string;
   startedAt: string;
+  /** The seq this segment continues from: set when the one before it was sealed, absent when it was recovered. */
+  baseSeq?: number;
   previous: {
     segment: number;
     archive: string;
@@ -20,6 +23,8 @@ export type SegmentRecord = {
     failedAtSeq: number;
     failure: string;
     reason: string;
+    /** LG2: closed on plan, intact. */
+    sealed?: true;
   };
 };
 
@@ -56,7 +61,14 @@ export function finishArchive(ledgerPath: string): void {
   if (!previous?.archive || !existsSync(ledgerPath)) return;
   const archive = join(dirname(ledgerPath), previous.archive);
   if (existsSync(archive)) return;
-  if (createHash('sha256').update(readFileSync(ledgerPath)).digest('hex') === previous.archiveSha256) renameSync(ledgerPath, archive);
+  if (sha256File(ledgerPath) === previous.archiveSha256) renameSync(ledgerPath, archive);
+}
+
+/** The hash of a file's bytes, read a piece at a time; of nothing when there is no file. */
+function sha256File(path: string): string {
+  const sha = createHash('sha256');
+  if (existsSync(path)) for (const _ of linesOf(path, { onBytes: (b) => sha.update(b) }));
+  return sha.digest('hex');
 }
 
 export function readSegment(ledgerPath: string): SegmentRecord | undefined {
@@ -85,8 +97,7 @@ export function archiveAndStartSegment(
   if (!Number.isInteger(segment) || segment <= current) throw new Error(`next ledger segment must be greater than ${current}`);
   const archive = archivePath(ledgerPath, current);
   if (existsSync(archive)) throw new Error(`refusing to overwrite existing archive ${archive}`);
-  const bytes = existsSync(ledgerPath) ? readFileSync(ledgerPath) : Buffer.alloc(0);
-  const archiveSha256 = createHash('sha256').update(bytes).digest('hex');
+  const archiveSha256 = sha256File(ledgerPath);
   const base = {
     segment,
     startedAt: now().toISOString(),
@@ -96,6 +107,31 @@ export function archiveAndStartSegment(
   // The record goes first: a start interrupted here is finished by `finishArchive`.
   writeRecord(ledgerPath, record);
   if (existsSync(ledgerPath)) renameSync(ledgerPath, archive);
+  return record;
+}
+
+/**
+ * LG2: close an intact segment and start the next one, which continues the same chain: its genesis is the last row's
+ * hash, its first seq the next. The file is moved, never changed. The caller has shipped every row to the write-once
+ * store, whose prefix changes with the segment.
+ */
+export function sealSegment(
+  ledgerPath: string,
+  last: { seq: number; hash: string },
+  nextSegment?: number,
+  now: () => Date = () => new Date(),
+): SegmentRecord {
+  const current = readSegment(ledgerPath)?.segment ?? 1;
+  const segment = nextSegment ?? current + 1;
+  if (!Number.isInteger(segment) || segment <= current) throw new Error(`next ledger segment must be greater than ${current}`);
+  const archive = archivePath(ledgerPath, current);
+  if (existsSync(archive)) throw new Error(`refusing to overwrite existing archive ${archive}`);
+  const record: SegmentRecord = {
+    segment, genesis: last.hash, startedAt: now().toISOString(), baseSeq: last.seq,
+    previous: { segment: current, archive: basename(archive), archiveSha256: sha256File(ledgerPath), failedAtSeq: 0, failure: '', reason: 'sealed on plan', sealed: true },
+  };
+  writeRecord(ledgerPath, record);
+  renameSync(ledgerPath, archive);
   return record;
 }
 
@@ -142,7 +178,7 @@ export function recoverFailedLedger(
 
 export function genesisFromLedgerFile(ledgerPath: string): string | undefined {
   if (!existsSync(ledgerPath)) return undefined;
-  for (const line of readFileSync(ledgerPath, 'utf8').split('\n')) {
+  for (const line of linesOf(ledgerPath)) {
     const clean = line.replace(/\0/g, '').trim();
     if (!clean) continue;
     try {
@@ -155,14 +191,29 @@ export function genesisFromLedgerFile(ledgerPath: string): string | undefined {
   return undefined;
 }
 
+/** The seq before a ledger file's first chained row: 0 for a chain of its own. */
+function baseOfLedgerFile(ledgerPath: string): number {
+  if (!existsSync(ledgerPath)) return 0;
+  for (const line of linesOf(ledgerPath)) {
+    try {
+      const { seq } = JSON.parse(line) as { seq?: number };
+      if (typeof seq === 'number') return Math.max(0, seq - 1);
+    } catch {}
+    if (line.trim()) return 0;
+  }
+  return 0;
+}
+
 /** Recreate a missing segment record from a restored chain. Does not touch write-once objects. */
 export function writeRestoredSegment(ledgerPath: string, segment: number, genesis: string, now: () => Date = () => new Date()): SegmentRecord {
   if (!Number.isInteger(segment) || segment < 2) throw new Error('a restored segment record is only written for segment 2 or later');
   if (!/^[0-9a-f]{64}$/.test(genesis)) throw new Error('restored segment genesis must be a sha256 hex string');
+  const baseSeq = baseOfLedgerFile(ledgerPath);
   const record: SegmentRecord = {
     segment,
     genesis,
     startedAt: now().toISOString(),
+    ...(baseSeq > 0 ? { baseSeq } : {}),
     previous: {
       segment: segment - 1,
       archive: '',

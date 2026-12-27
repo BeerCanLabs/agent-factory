@@ -139,7 +139,7 @@ export class SpendTracker {
   private readonly months = new Map<string, Period>();
   private readonly runs = new Map<string, number>();
 
-  static fromLedger(events: LedgerEvent[], trusted: (e: LedgerEvent) => boolean): SpendTracker {
+  static fromLedger(events: Iterable<LedgerEvent>, trusted: (e: LedgerEvent) => boolean): SpendTracker {
     const t = new SpendTracker();
     for (const e of events) if (e.type === 'llm' && typeof e.costUsd === 'number' && trusted(e)) t.add(e.agentId, e.runId, e.costUsd, e.timestamp, spendDetail(e));
     return t;
