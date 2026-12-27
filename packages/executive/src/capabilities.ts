@@ -107,6 +107,32 @@ export function modelCapabilities(modelId: string): ModelCapabilities {
   return { ...io, sampling: false, forcedToolChoice: false };
 }
 
+/** M3: how hard a catalog entry asks its model to think. An owner's setting; an agent never chooses it (M2). */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+export function isEffort(v: unknown): v is Effort {
+  return (EFFORTS as readonly unknown[]).includes(v);
+}
+
+/** The levels a Claude model accepts (checked 2026-12-10); none for a model that rejects the setting. */
+function claudeEfforts(modelId: string): readonly Effort[] {
+  if (/claude-(?:fable|mythos)-/.test(modelId)) return EFFORTS;
+  const m = /claude-(opus|sonnet|haiku)-(\d+)(?:-(\d{1,2})(?!\d))?/.exec(modelId);
+  if (!m) return [];
+  const v = Number(m[2]) * 100 + Number(m[3] ?? 0);
+  if (m[1] === 'haiku') return v >= 505 ? EFFORTS : [];
+  if (v >= 500 || (m[1] === 'opus' && v >= 407)) return EFFORTS;
+  if (v === 406) return ['low', 'medium', 'high', 'max'];
+  return m[1] === 'opus' && v === 405 ? ['low', 'medium', 'high'] : [];
+}
+
+/** The nearest level at or below `effort` that the Claude model accepts, or undefined to leave its default. */
+export function claudeEffort(modelId: string, effort: Effort | undefined): Effort | undefined {
+  const known = claudeEfforts(modelId);
+  return effort && [...known].reverse().find((e) => EFFORTS.indexOf(e) <= EFFORTS.indexOf(effort));
+}
+
 /** Anthropic's minimum cacheable prompt by model (checked 2026-12-10). An unlisted model gets the largest, which only caches less. */
 function claudeCacheMinimum(family: string, v: number): number {
   if (v >= 505 || (family === 'opus' && v >= 500)) return 512;

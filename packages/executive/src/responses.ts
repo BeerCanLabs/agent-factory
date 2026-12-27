@@ -1,5 +1,6 @@
 import { SUBSCRIPTION_TEMPLATES, type SubscriptionErrorRecogniser, type SubscriptionTemplate } from '@beercanlabs/factory-contract';
-import { asText, modelCapabilities, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ModelCallOptions, type ToolCall } from './models.js';
+import { asText, modelCapabilities, openAiEffort, toProviderContent, ModelUpstreamError, type CatalogEntry, type ChatRequest, type ChatResult, type ModelAdapter, type ModelCallOptions, type ToolCall } from './models.js';
+import type { Effort } from './capabilities.js';
 import { callProvider, retryAfterMs } from './upstream.js';
 import { openAiUsage, type ModelUsage } from './usage.js';
 
@@ -93,7 +94,7 @@ export function subscriptionHeaders(template: SubscriptionTemplate, tok: { acces
 
 type ResponsesInput = Record<string, unknown>;
 
-export function toResponsesRequest(modelId: string, req: ChatRequest, vendor: SubscriptionTemplate['vendor']): Record<string, unknown> {
+export function toResponsesRequest(modelId: string, req: ChatRequest, vendor: SubscriptionTemplate['vendor'], effort?: Effort): Record<string, unknown> {
   const instructions: string[] = [];
   const input: ResponsesInput[] = [];
   const vision = modelCapabilities(modelId).vision;
@@ -151,6 +152,7 @@ export function toResponsesRequest(modelId: string, req: ChatRequest, vendor: Su
       body.tool_choice = { type: 'function', name: (tc as { function: { name: string } }).function.name };
     }
   }
+  if (effort) body.reasoning = { effort: openAiEffort(effort, vendor) };
   // The ChatGPT Codex backend rejects the sampling and length knobs; xAI accepts them.
   if (vendor === 'xai') {
     if (req.maxTokens !== undefined) body.max_output_tokens = req.maxTokens;
@@ -345,7 +347,7 @@ export function subscriptionResponses(opts: ResponsesAdapterOptions): ModelAdapt
             // GAP-182: the token is bound to the template's inference host; never follow a redirect elsewhere with it.
             redirect: 'error',
             headers,
-            body: JSON.stringify(toResponsesRequest(entry.id, req, template.vendor)),
+            body: JSON.stringify(toResponsesRequest(entry.id, req, template.vendor, entry.effort)),
           }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
         } catch (err) {
           if (err instanceof ModelUpstreamError) throw new ModelUpstreamError(err.status, err.code, redact(err.message), err.upstreamStatus, err.detail);
