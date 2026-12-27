@@ -131,6 +131,8 @@ const CENSUS: Record<string, Role> = {
 const EXCLUSIVE: Record<string, Role> = {
   'ledger.attest-run-actor': 'gatekeeper-egress',
   'egress.connections.token': 'gatekeeper-egress',
+  // S1 (GAP-522): a gated secret goes only to the service that injects it.
+  'egress.keymaster.checkout': 'gatekeeper-egress',
   'egress.models.failover': 'gatekeeper-egress',
   'egress.subscription-windows.read': 'gatekeeper-egress',
   'egress.subscription-windows.write': 'gatekeeper-egress',

@@ -6973,15 +6973,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     return;
   }
 
-  const kmCheckout = path === '/api/v1/keymaster/checkout' || path === '/api/v1/gatekeeper-egress/keymaster/checkout';
-  if (kmCheckout && req.method === 'POST') {
-    const isGatekeeperEgressPath = path.startsWith('/api/v1/gatekeeper-egress/');
-    let actor: string | undefined;
-    if (isGatekeeperEgressPath) {
-      const principal = await requirePrivilege(req, res, state, 'egress.keymaster.checkout');
-      if (!principal) return;
-      actor = principal.actor;
-    }
+  // S1 (GAP-522): only the gatekeeper-egress obtains a gated secret, to inject it. No agent-facing route returns one.
+  if (path === '/api/v1/gatekeeper-egress/keymaster/checkout' && req.method === 'POST') {
+    const principal = await requirePrivilege(req, res, state, 'egress.keymaster.checkout');
+    if (!principal) return;
     const b = (await readJson(req)) as Record<string, unknown>;
     const runId = typeof b.runId === 'string' ? b.runId : undefined;
     const approvalId = typeof b.approvalId === 'string' ? b.approvalId : undefined;
@@ -6994,12 +6989,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
 
-    if (!isGatekeeperEgressPath) {
-      const run = await authenticateRun(req, res, state, runId);
-      if (!run) return;
-      actor = `run:${run.agentId}`;
-    }
-
     const km = getKeymaster(state);
     const outcome = await km.checkout({
       runId,
@@ -7007,7 +6996,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       gatedSecret,
       turnId,
       proofHash,
-      actor,
+      actor: principal.actor,
     });
     json(res, outcome.status, outcome.ok ? outcome.lease : { error: outcome.error, details: outcome.details });
     return;

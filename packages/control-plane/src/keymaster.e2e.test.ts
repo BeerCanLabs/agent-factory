@@ -166,8 +166,8 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     const decideRes = await http_(cpPort, `/api/v1/approvals/${approvalId}`, 'POST', APPROVER, { decision: 'approve' });
     assert.equal(decideRes.status, 200);
 
-    // 4. Agent checks out gated secret using Keymaster endpoint
-    const checkoutRes = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    // 4. The gatekeeper-egress checks the gated secret out, to inject it
+    const checkoutRes = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId,
       gatedSecret: 'SECURE_VAULT_KEY',
@@ -214,7 +214,7 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     await http_(cpPort, `/api/v1/approvals/${approvalId}`, 'POST', APPROVER, { decision: 'approve' });
 
     // 3. First checkout succeeds
-    const firstCheckout = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    const firstCheckout = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId,
       gatedSecret: 'SECURE_VAULT_KEY',
@@ -224,7 +224,7 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     assert.equal(firstCheckout.status, 200);
 
     // 4. Replay with the same burned approval: immediately fails with 409
-    const replayCheckout = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    const replayCheckout = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId,
       gatedSecret: 'SECURE_VAULT_KEY',
@@ -245,7 +245,7 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     const runToken = await runTokens.mint({ runId, agentId: 'secure-agent' });
 
     // 1. Non-existent approval
-    const fakeRes = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    const fakeRes = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId: 'forged-uuid-999',
       gatedSecret: 'SECURE_VAULT_KEY',
@@ -263,7 +263,7 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     });
     const pendingAppId = pendingReq.body.approvalId;
 
-    const pendingCheckout = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    const pendingCheckout = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId: pendingAppId,
       gatedSecret: 'SECURE_VAULT_KEY',
@@ -275,7 +275,7 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
 
     // 3. Rejected approval
     await http_(cpPort, `/api/v1/approvals/${pendingAppId}`, 'POST', APPROVER, { decision: 'reject' });
-    const rejectedCheckout = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    const rejectedCheckout = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId: pendingAppId,
       gatedSecret: 'SECURE_VAULT_KEY',
@@ -295,7 +295,7 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     const okAppId = okReq.body.approvalId;
     await http_(cpPort, `/api/v1/approvals/${okAppId}`, 'POST', APPROVER, { decision: 'approve' });
 
-    const mismatchCheckout = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    const mismatchCheckout = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId: okAppId,
       gatedSecret: 'SECURE_VAULT_KEY',
@@ -304,6 +304,22 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     });
     assert.equal(mismatchCheckout.status, 403);
     assert.equal(mismatchCheckout.body.error, 'proof_hash_mismatch');
+  });
+
+  it('S1: no route gives a gated secret to an agent, or to a person, with an approval in hand', async () => {
+    const runId = (await http_(cpPort, '/api/v1/agents/secure-agent/runs', 'POST', ADMIN)).body.runId;
+    const runToken = await runTokens.mint({ runId, agentId: 'secure-agent' });
+    const asked = await http_(cpPort, '/api/v1/gatekeeper-egress/approvals', 'POST', GATEKEEPER_EGRESS, { runId, route: 'keymaster', tool: 'checkout:SECURE_VAULT_KEY', argsSha256: 'h-s1' });
+    await http_(cpPort, `/api/v1/approvals/${asked.body.approvalId}`, 'POST', APPROVER, { decision: 'approve' });
+    const body = { runId, approvalId: asked.body.approvalId, gatedSecret: 'SECURE_VAULT_KEY', turnId: 't', proofHash: 'h-s1' };
+    for (const path of ['/api/v1/keymaster/checkout', '/api/v1/gatekeeper-egress/keymaster/checkout']) {
+      for (const token of [runToken, ADMIN, undefined]) {
+        const r = await http_(cpPort, path, 'POST', token, body);
+        assert.ok([401, 403, 404].includes(r.status), `${path}: ${r.status}`);
+        assert.equal(JSON.stringify(r.body).includes(secretValues.SECURE_VAULT_KEY), false);
+      }
+    }
+    assert.equal(state.approvals.get(asked.body.approvalId)?.state, 'approved', 'nothing was released');
   });
 
   it('rejects checkout of secrets not declared as gated for the agent', async () => {
@@ -321,7 +337,7 @@ describe('Keymaster Subsystem E2E & Secrets Gating', { concurrency: false }, () 
     await http_(cpPort, `/api/v1/approvals/${approvalId}`, 'POST', APPROVER, { decision: 'approve' });
 
     // PUBLIC_TOKEN is ungated, not gated
-    const res = await http_(cpPort, '/api/v1/keymaster/checkout', 'POST', runToken, {
+    const res = await http_(cpPort, '/api/v1/gatekeeper-egress/keymaster/checkout', 'POST', GATEKEEPER_EGRESS, {
       runId,
       approvalId,
       gatedSecret: 'PUBLIC_TOKEN',

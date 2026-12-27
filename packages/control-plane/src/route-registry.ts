@@ -1788,8 +1788,12 @@ const EgressHoldBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['agentId', 'skillId', 'action'] });
 
 const SecretCheckoutBodySchema: JsonSchemaObject = jsonSchema.object({
-  credential: jsonSchema.string({ description: 'Name of credential to checkout' }),
-}, { required: ['credential'] });
+  runId: jsonSchema.string({ description: 'The live run the secret is for' }),
+  approvalId: jsonSchema.string({ description: 'The approval given for route "keymaster" and tool "checkout:<gatedSecret>"' }),
+  gatedSecret: jsonSchema.string({ description: 'Declared name of the gated secret' }),
+  turnId: jsonSchema.string({ description: 'Turn the secret is used in' }),
+  proofHash: jsonSchema.string({ description: 'argsSha256 of the approved request' }),
+}, { required: ['runId', 'approvalId', 'gatedSecret', 'turnId', 'proofHash'] });
 
 const McpRpcBodySchema: JsonSchemaObject = jsonSchema.object({
   method: jsonSchema.string({ description: 'JSON-RPC MCP method name' }),
@@ -5402,18 +5406,6 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     privilege: "egress.subscription-windows.write",
     requestBodySchema: GenericObjectBodySchema,
-    responseSchema: SuccessResponseSchema,
-    statusCodes: [200],
-  },
-  {
-    operationId: "checkout_platform_secret",
-    method: "POST",
-    pattern: "/api/v1/keymaster/checkout",
-    summary: "Checkout platform secret",
-    staff: "keymaster",
-    mcpExposure: "internal",
-    exception: "run-token",
-    requestBodySchema: SecretCheckoutBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },

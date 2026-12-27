@@ -22,7 +22,7 @@ const METADATA = new Set(['runId', 'agentId', 'state', 'actor', 'trigger', 'crea
 /** Shown when the factory, not the agent, wrote it. */
 const FACTORY_REASON = 'task lost: control plane restarted';
 
-describe('run content belongs to its people (TSK-681)', { concurrency: false }, () => {
+describe('AM5, E9: run content belongs to its people (TSK-681)', { concurrency: false }, () => {
   let cp: http.Server;
   let port = 0;
   let state: FactoryState;
@@ -80,7 +80,7 @@ describe('run content belongs to its people (TSK-681)', { concurrency: false }, 
   after(() => { cp.closeAllConnections(); cp.close(); });
   beforeEach(() => { for (const r of state.runs.list({ active: true })) state.runs.update(r.runId, { state: 'CANCELLED' }); });
 
-  it('d2.1: a viewer or an operator sees metadata only, on every route and tool', async () => {
+  it('AM5 d2.1: a viewer or an operator sees metadata only, on every route and tool', async () => {
     const r = run();
     const before = reads().length;
     for (const who of ['dave', 'oper'] as const) {
@@ -183,7 +183,7 @@ describe('run content belongs to its people (TSK-681)', { concurrency: false }, 
     }
   });
 
-  it('a held message is shown to those who may decide it, the owner and the person who asked', async () => {
+  it('E9: a held message is shown to those who may decide it, the owner and the person who asked', async () => {
     const r = run({ state: 'WORKING' });
     const { approval } = state.approvals.hold({ runId: r.runId, agentId: 'ada', route: 'mail', tool: 'POST /send', argsSha256: 'a'.repeat(64), request: { method: 'POST', path: '/send', headers: {}, body: WORDS, bodyEncoding: 'utf8' } });
     const both = async (who: keyof typeof ROLES) => [
