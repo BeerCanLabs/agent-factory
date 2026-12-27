@@ -84,15 +84,19 @@ describe('AM3 the local runtime writes a notebook back only after reading it', (
 
   it('AM3 a failed read fails the start, and a later stop writes nothing', async () => {
     const { root } = setup();
-    // An object store whose CLI cannot run.
-    const path = process.env.PATH;
-    process.env.PATH = join(root, 'none');
+    // An object store that is not there.
+    const saved = { endpoint: process.env.GCS_API_ENDPOINT, token: process.env.GOOGLE_OAUTH_ACCESS_TOKEN };
+    process.env.GCS_API_ENDPOINT = 'http://127.0.0.1:9';
+    process.env.GOOGLE_OAUTH_ACCESS_TOKEN = 't';
     try {
-      const rt = memoryRuntime({ store: { root: '', uri: 's3://bucket' }, ephemeralRoot: join(root, 'work') });
+      const rt = memoryRuntime({ store: { root: '', uri: 'gs://bucket' }, ephemeralRoot: join(root, 'work') });
       await assert.rejects(rt.start(agent, {}, { runId: 'r', runEnv: {} }), /mind_unavailable/);
       await rt.stop(agent);
     } finally {
-      process.env.PATH = path;
+      for (const [k, v] of [['GCS_API_ENDPOINT', saved.endpoint], ['GOOGLE_OAUTH_ACCESS_TOKEN', saved.token]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       rmSync(root, { recursive: true, force: true });
     }
   });

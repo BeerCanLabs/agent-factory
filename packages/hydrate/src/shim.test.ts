@@ -2,12 +2,15 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { gatekeeperEgressEnv } from './shim.js';
+import { fakeStore } from '../test/stores.js';
+import { openMind } from './index.js';
+import { openObjects } from './objects.js';
+import { Saver, gatekeeperEgressEnv } from './shim.js';
 
 const shim = fileURLToPath(new URL('./shim.ts', import.meta.url));
 
@@ -129,26 +132,47 @@ describe('shim process', () => {
     assert.deepEqual(result.body, { status: 'succeeded', output: { echo: 'hello-from-test' } });
   });
 
-  it('a stalled final mind push is bounded, heartbeats continue, and the result still lands (#339)', async () => {
+  it('RT6 a stalled last save is bounded, heartbeats continue, and the result still lands (#339)', async () => {
     calls.length = 0;
-    const bin = mkdtempSync(join(tmpdir(), 'fake-aws-'));
-    // pull (s3 -> local) answers at once; push (local -> s3) hangs, as the stalled upload did in production.
-    writeFileSync(join(bin, 'aws'), '#!/bin/sh\ncase "$3" in s3://*) exit 0;; esac\nexec sleep 30\n', { mode: 0o755 });
+    const s3 = await fakeStore('s3');
+    s3.hook = (m) => (m === 'PUT' ? 'hang' : undefined);
     const started = Date.now();
     const { out } = await run(
       `
       import { writeFileSync } from 'node:fs';
+      writeFileSync(process.env.MEMORY_DIR + '/new.md', 'x');
       writeFileSync(process.env.FACTORY_RESULT_FILE, JSON.stringify({ status: 'succeeded', output: { reply: 'pong' } }));
       `,
-      { PATH: `${bin}:${process.env.PATH}`, MEMORY_STORE_URI: 's3://bucket/minds', MEMORY_STORE_DIR: '', FACTORY_FINAL_SYNC_SECONDS: '1' }
+      { ...s3.env, MEMORY_STORE_URI: 's3://bucket/minds', MEMORY_STORE_DIR: '', FACTORY_FINAL_SYNC_SECONDS: '1' }
     );
+    await s3.close();
     assert.equal(out.status, 0, out.stderr);
-    assert.ok(Date.now() - started < 15_000, 'the push must not hold the shim for its full duration');
-    assert.match(out.stderr, /final mind push timed_out/);
+    assert.ok(Date.now() - started < 15_000, 'the save must not hold the shim for its full duration');
+    assert.match(out.stderr, /timed out|aborted/);
+    assert.match(out.stderr, /final mind save failed/);
     const resultAt = calls.findIndex((c) => c.path === '/api/v1/runs/run-9/result');
     assert.ok(resultAt >= 0, 'result posted');
     assert.deepEqual(calls[resultAt].body, { status: 'succeeded', output: { reply: 'pong' } });
-    assert.ok(calls.slice(0, resultAt).filter((c) => c.path.endsWith('/heartbeat')).length >= 5, 'heartbeats kept flowing during the push');
+    assert.ok(calls.slice(0, resultAt).filter((c) => c.path.endsWith('/heartbeat')).length >= 5, 'heartbeats kept flowing during the save');
+  });
+
+  it('RT6 heartbeats continue during slow saves while the agent works', async () => {
+    const s3 = await fakeStore('s3');
+    const beats: number[] = [];
+    const f = http.createServer((req, res) => {
+      if (req.url?.endsWith('/heartbeat')) beats.push(Date.now());
+      req.resume().on('end', () => res.end('{}'));
+    });
+    await new Promise<void>((r) => f.listen(0, '127.0.0.1', r));
+    s3.hook = (m) => (m === 'PUT' ? 'hang' : undefined);
+    await run(`import { writeFileSync } from 'node:fs'; writeFileSync(process.env.MEMORY_DIR + '/new.md', 'x'); await new Promise((r) => setTimeout(r, 3500));`, {
+      ...s3.env, MEMORY_STORE_URI: 's3://bucket', FACTORY_URL: `http://127.0.0.1:${(f.address() as { port: number }).port}`, FACTORY_MIND_SAVE_LIMIT_SECONDS: '20', FACTORY_FINAL_SYNC_SECONDS: '0.5',
+    });
+    await s3.close();
+    f.close();
+    assert.ok(s3.log.some((l) => l.startsWith('PUT')), 'a save was under way');
+    const gaps = beats.slice(1).map((b, i) => b - beats[i]);
+    assert.ok(Math.max(...gaps) < 600, `longest gap ${Math.max(...gaps)}ms`);
   });
 
   it('retries POST /result once on transient 503 or socket reset so slow finishRun handoffs succeed (#345)', async () => {
@@ -188,35 +212,6 @@ describe('shim process', () => {
     }
   });
 
-  /**
-   * An `aws` that keeps a bucket in a folder. FAKE_PULL_FAILURES is how many pulls fail first; each one leaves a file
-   * behind, as an interrupted sync does.
-   */
-  function fakeAws(root: string, failures: number) {
-    const bin = join(root, 'bin');
-    const bucket = join(root, 'bucket');
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(bucket, { recursive: true });
-    const log = join(root, 'aws.log');
-    writeFileSync(
-      join(bin, 'aws'),
-      `#!/bin/sh
-case "$3" in
-  s3://*)
-    echo pull >> "${log}"
-    if [ "$(grep -c pull "${log}")" -le ${failures} ]; then mkdir -p "$4"; echo part > "$4/partial"; echo "fatal error: AccessDenied" >&2; exit 1; fi
-    mkdir -p "$4"; src="${bucket}/\${3#s3://bucket/}"; [ -d "$src" ] && cp -R "$src/." "$4"; exit 0;;
-  *) echo push >> "${log}"; dst="${bucket}/\${4#s3://bucket/}"; mkdir -p "$dst"; cp -R "$3/." "$dst";;
-esac
-`,
-      { mode: 0o755 },
-    );
-    return {
-      bucket,
-      log: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
-      env: { PATH: `${bin}:${process.env.PATH}`, MEMORY_STORE_URI: 's3://bucket', FACTORY_MIND_PULL_BACKOFF_SECONDS: '0.01', FACTORY_MIND_SYNC_SECONDS: '0.05' },
-    };
-  }
   /** A worker that adds one row to its notebook and says it ran. */
   const addRow = `
     import { DatabaseSync } from 'node:sqlite';
@@ -226,94 +221,127 @@ esac
     await new Promise((r) => setTimeout(r, 200));
     console.error('worker ran');
   `;
-  function seed(file: string, n: number) {
-    mkdirSync(join(file, '..'), { recursive: true });
-    const db = new DatabaseSync(file);
+  type S3 = Awaited<ReturnType<typeof fakeStore>>;
+  const onS3 = (s3: S3) => ({ ...s3.env, MEMORY_STORE_URI: s3.uri, FACTORY_MIND_PULL_BACKOFF_SECONDS: '0.01' });
+  /** The notebook of agent-x as an earlier image left it, with n rows. */
+  function seed(s3: S3, n: number) {
+    const at = join(mkdtempSync(join(tmpdir(), 'seed-')), 'agent_state.db');
+    const db = new DatabaseSync(at);
     db.exec('create table t(x)');
     for (let i = 0; i < n; i++) db.exec(`insert into t values (${i})`);
     db.close();
+    s3.objects.set('agent-x/agent_state.db', { body: readFileSync(at), generation: 1 });
   }
-  function rowsIn(file: string): number {
-    const db = new DatabaseSync(file);
+  /** What the next wake would find. */
+  async function rowsIn(store: { root: string; uri?: string }, prefix = 'agent-x', env: Record<string, string> = {}): Promise<number> {
+    const dir = mkdtempSync(join(tmpdir(), 'rows-'));
+    await openMind(store, prefix, dir, { objects: openObjects(store, prefix, env) });
+    if (!existsSync(join(dir, 'agent_state.db'))) return 0;
+    const db = new DatabaseSync(join(dir, 'agent_state.db'));
     try {
       return (db.prepare('select count(*) n from t').get() as { n: number }).n;
     } finally {
       db.close();
     }
   }
+  const inS3 = (s3: S3) => rowsIn({ root: '', uri: s3.uri }, 'agent-x', s3.env);
 
   it('AM3 a notebook that cannot be read ends the run as mind_unavailable: no worker, nothing written', async () => {
     calls.length = 0;
-    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
-    const aws = fakeAws(root, 99);
-    const db = join(aws.bucket, 'agent-x', 'agent_state.db');
-    seed(db, 50);
-    const { out } = await run(addRow, aws.env);
+    const s3 = await fakeStore('s3');
+    seed(s3, 50);
+    s3.hook = (m) => (m === 'GET' ? 403 : undefined);
+    const { out } = await run(addRow, onS3(s3));
     assert.notEqual(out.status, 0);
     assert.equal(out.stderr.includes('worker ran'), false);
-    assert.deepEqual(aws.log(), ['pull', 'pull', 'pull', 'pull'], 'one read and three retries, never a write');
-    assert.equal(rowsIn(db), 50);
+    assert.equal(s3.log.filter((l) => l.startsWith('GET')).length, 4, 'one read and three retries');
+    assert.equal(s3.log.some((l) => /^(PUT|DELETE)/.test(l)), false, 'never a write');
+    s3.hook = () => undefined;
+    assert.equal(await inS3(s3), 50);
+    await s3.close();
     assert.deepEqual(calls.map((c) => [c.path, c.body]), [['/api/v1/runs/run-9/result', { status: 'failed', error: 'mind_unavailable' }]]);
   });
 
   it('AM3 a read that fails once and then succeeds wakes with every row', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
-    const aws = fakeAws(root, 1);
-    const db = join(aws.bucket, 'agent-x', 'agent_state.db');
-    seed(db, 50);
-    const { out } = await run(addRow, aws.env);
+    const s3 = await fakeStore('s3');
+    seed(s3, 50);
+    let failures = 1;
+    s3.hook = (m) => (m === 'GET' && failures-- > 0 ? 403 : undefined);
+    const { out } = await run(addRow, onS3(s3));
     assert.equal(out.status, 0, out.stderr);
-    assert.equal(rowsIn(db), 51);
+    assert.equal(await inS3(s3), 51);
+    await s3.close();
   });
 
   it('AM3 a first wake, with nothing in the store yet, starts and saves (S3 and local folder)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
-    const aws = fakeAws(root, 0);
-    const s3 = await run(addRow, aws.env);
-    assert.equal(s3.out.status, 0, s3.out.stderr);
-    assert.equal(rowsIn(join(aws.bucket, 'agent-x', 'agent_state.db')), 1);
+    const s3 = await fakeStore('s3');
+    const first = await run(addRow, onS3(s3));
+    assert.equal(first.out.status, 0, first.out.stderr);
+    assert.equal(await inS3(s3), 1);
+    await s3.close();
     const local = await run(addRow, { MEMORY_PREFIX: 'brand-new' });
     assert.equal(local.out.status, 0, local.out.stderr);
-    assert.equal(rowsIn(join(local.store, 'brand-new', 'agent_state.db')), 1);
+    assert.equal(await rowsIn({ root: local.store }, 'brand-new'), 1);
   });
 
-  it('AM3 an activation check beside a busy agent leaves its newest rows in the store', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'shim-pull-'));
-    const aws = fakeAws(root, 0);
-    const db = join(aws.bucket, 'agent-x', 'agent_state.db');
-    seed(db, 50);
+  it('AM3 an activation check, or a helper, neither reads nor writes the store, whatever the store would answer', async () => {
+    const s3 = await fakeStore('s3');
+    seed(s3, 50);
+    s3.hook = () => 403;
     // FACTORY_MEMORY=false is what the Property Manager starts a check with; its folder exists and is empty.
-    const { out } = await run(addRow, { ...aws.env, FACTORY_MEMORY: 'false' });
+    const { out } = await run(addRow, { ...onS3(s3), FACTORY_MEMORY: 'false' });
     assert.equal(out.status, 0, out.stderr);
-    assert.deepEqual(aws.log(), []);
-    assert.equal(rowsIn(db), 50);
+    assert.deepEqual(s3.log, []);
+    assert.equal(out.stderr.includes('mind save'), false, out.stderr);
+    s3.hook = () => undefined;
+    assert.equal(await inS3(s3), 50);
+    await s3.close();
   });
 
-  it('skips mind pull and push when FACTORY_MEMORY=false, so an S3 AccessDenied does not fail the worker', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'shim-nomem-'));
-    const bin = join(root, 'bin');
-    mkdirSync(bin);
-    const log = join(root, 'aws.log');
-    writeFileSync(join(bin, 'aws'), '#!/bin/sh\necho "fatal error: AccessDenied ListObjectsV2" >&2\necho called >> "$SHIM_AWS_LOG"\nexit 255\n');
-    chmodSync(join(bin, 'aws'), 0o755);
-    const { out } = await run(
-      `
-      import { writeFileSync } from 'node:fs';
-      writeFileSync(process.env.FACTORY_RESULT_FILE, JSON.stringify({ status: 'succeeded', output: { ok: true } }));
-      `,
-      {
-        PATH: `${bin}:${process.env.PATH}`,
-        MEMORY_STORE_URI: 's3://agent-factory-mind-prod-924cfefd',
-        MEMORY_PREFIX: '__helper_juror',
-        FACTORY_MEMORY: 'false',
-        SHIM_AWS_LOG: log,
-        FACTORY_FINAL_SYNC_SECONDS: '1',
-      },
-    );
+  it('AM6 a container killed 5 seconds after a turn was written loses nothing', async () => {
+    const s3 = await fakeStore('s3');
+    seed(s3, 50);
+    const root = mkdtempSync(join(tmpdir(), 'shim-kill-'));
+    writeFileSync(join(root, 'worker.mjs'), `
+      import { DatabaseSync } from 'node:sqlite';
+      const db = new DatabaseSync(process.env.MEMORY_DIR + '/agent_state.db');
+      db.exec('pragma journal_mode = wal');
+      await new Promise((r) => setTimeout(r, 1500));
+      db.exec('insert into t values (1)');
+      console.log('replied');
+      setInterval(() => {}, 1000);
+    `);
+    const child = spawn(process.execPath, ['--import', 'tsx', shim, '--', process.execPath, join(root, 'worker.mjs')], {
+      env: { PATH: process.env.PATH, MEMORY_DIR: join(root, 'mind'), MEMORY_PREFIX: 'agent-x', ...onS3(s3) },
+      stdio: ['ignore', 'pipe', 'inherit'],
+      detached: true,
+    });
+    await new Promise((r) => child.stdout.once('data', r));
+    await new Promise((r) => setTimeout(r, 5000));
+    process.kill(-child.pid!, 'SIGKILL');
+    assert.equal(await inS3(s3), 51);
+    await s3.close();
+  });
+
+  it('AM6 a run that lost to another says so to the factory, and the other memory stays', async () => {
+    calls.length = 0;
+    const s3 = await fakeStore('s3');
+    seed(s3, 50);
+    const other = mkdtempSync(join(tmpdir(), 'other-'));
+    const mind = await openMind({ root: '', uri: s3.uri }, 'agent-x', other, { runId: 'other', objects: openObjects({ root: '', uri: s3.uri }, 'agent-x', s3.env) });
+    let done = false;
+    s3.hook = (m, k) => void (m === 'GET' && k.endsWith('agent_state.db') && !done && (done = true) && setTimeout(async () => {
+      const db = new DatabaseSync(join(other, 'agent_state.db'));
+      db.exec('insert into t values (1), (2), (3)');
+      db.close();
+      await mind.save();
+    }, 50));
+    const { out } = await run(addRow.replace('200', '1500'), onS3(s3));
     assert.equal(out.status, 0, out.stderr);
-    assert.equal(existsSync(log), false, 'aws must not be invoked when memory is false');
-    assert.equal(out.stderr.includes('mind push failed'), false, out.stderr);
-    assert.equal(out.stderr.includes('final mind push'), false, out.stderr);
+    assert.equal(await inS3(s3), 53);
+    assert.equal([...s3.objects.keys()].filter((k) => k.includes('/conflicts/')).length, 1);
+    assert.equal(calls.filter((c) => c.body?.mindConflict === true).length, 1, 'told once');
+    await s3.close();
   });
 
   it('refuses to start without MEMORY_DIR', () => {
@@ -321,6 +349,31 @@ esac
     const out = spawnSync(process.execPath, ['--import', 'tsx', shim, '--', 'true'], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
     assert.equal(out.status, 2);
     assert.equal(existsSync('/nonexistent'), false);
+  });
+});
+
+describe('RT6 saves run one at a time', () => {
+  it('RT6 a save that is still running is never joined by a second one, and a failed one is tried again', async () => {
+    let running = 0;
+    let most = 0;
+    let saves = 0;
+    const mind = {
+      conflict: undefined,
+      async save() {
+        most = Math.max(most, ++running);
+        saves++;
+        await new Promise((r) => setTimeout(r, 1200));
+        running--;
+        if (saves === 1) throw new Error('store is away');
+        return 'saved' as const;
+      },
+    };
+    const saver = new Saver(mind, () => undefined);
+    saver.start();
+    await new Promise((r) => setTimeout(r, 4700));
+    assert.equal(await saver.finish(), true);
+    assert.equal(most, 1);
+    assert.ok(saves >= 2, `saves ${saves}`);
   });
 });
 

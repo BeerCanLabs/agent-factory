@@ -13,7 +13,8 @@ RUN npm install
 RUN npm run build -w @beercanlabs/factory-hydrate
 
 FROM node:22-alpine
-RUN apk add --no-cache aws-cli python3
+# The shim reads and saves the notebook over signed HTTPS itself: no cloud CLI in an agent's image.
+RUN apk add --no-cache python3
 WORKDIR /app
 COPY --from=builder /app/packages/hydrate/package.json ./packages/hydrate/package.json
 COPY --from=builder /app/packages/hydrate/dist ./packages/hydrate/dist

@@ -1,10 +1,12 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { MemoryLedger } from '@beercanlabs/factory-ledger';
+import { openMind } from '@beercanlabs/factory-hydrate';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { RunTokens, type AuthProvider } from '@beercanlabs/factory-auth';
 import { SpendTracker } from '@beercanlabs/factory-budget';
@@ -273,12 +275,16 @@ describe('edge memory append and summary', { concurrency: false }, () => {
   });
 
   it('AM3 an append whose notebook cannot be read is refused and writes nothing', async () => {
-    const bin = mkdtempSync(join(dir, 'bin-'));
-    const log = join(bin, 'aws.log');
-    writeFileSync(join(bin, 'aws'), `#!/bin/sh\necho "$3" >> "${log}"\ncase "$3" in s3://*) exit 1;; esac\n`, { mode: 0o755 });
-    const path = process.env.PATH;
+    const seen: string[] = [];
+    const s3 = http.createServer((q, r) => {
+      seen.push(q.method ?? '');
+      r.writeHead(403).end('<Error><Code>AccessDenied</Code></Error>');
+    });
+    await new Promise<void>((r) => s3.listen(0, '127.0.0.1', r));
+    const env = { AWS_ENDPOINT_URL_S3: `http://127.0.0.1:${(s3.address() as { port: number }).port}`, AWS_ACCESS_KEY_ID: 'a', AWS_SECRET_ACCESS_KEY: 'b' };
+    const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, env);
     const mind = state.mind;
-    process.env.PATH = `${bin}:${path}`;
     state.mind = { store: { root: '', uri: 's3://bucket' } };
     try {
       const res = await call('POST', '/api/v1/agents/rosie/memory/turns', {
@@ -286,11 +292,31 @@ describe('edge memory append and summary', { concurrency: false }, () => {
         body: { speaker: 'user:someone', source: 'reachy-edge', turns: [{ role: 'user', content: 'hello' }] },
       });
       assert.equal(res.status, 500, JSON.stringify(res.body));
-      assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n').map((l) => l.startsWith('s3://')), [true], 'one read, no write');
+      assert.deepEqual(seen, ['GET'], 'one read, no write');
     } finally {
-      process.env.PATH = path;
+      for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
       state.mind = mind;
+      s3.close();
     }
+  });
+
+  it('AM6 an append and a run that save at the same time both keep their turns', async () => {
+    const store = state.mind!.store;
+    const prefix = state.agents.get('rosie')?.memoryPrefix ?? 'rosie';
+    const work = mkdtempSync(join(dir, 'run-'));
+    const run = await openMind(store, prefix, work, { runId: 'run-x' });
+    const add = (content: string) =>
+      call('POST', '/api/v1/agents/rosie/memory/turns', { token: rosieKey, body: { speaker: 'user:both', source: 'reachy-edge', turns: [{ role: 'user', content }] } });
+    assert.equal((await add('from the edge')).status, 201);
+    writeFileSync(join(work, 'run-note.md'), 'from the run');
+    assert.equal(await run.save(), 'conflict', 'the run read the notebook before the append, so its save does not replace it');
+    assert.equal((await add('again')).status, 201);
+    const after = mkdtempSync(join(dir, 'after-'));
+    await openMind(store, prefix, after);
+    const db = new DatabaseSync(join(after, 'agent_state.db'));
+    const got = (db.prepare("SELECT content FROM conversation_turns WHERE user_id = 'user:both' ORDER BY id").all() as Array<{ content: string }>).map((r) => r.content);
+    db.close();
+    assert.deepEqual(got, ['from the edge', 'again']);
   });
 
   it('exposes factory MCP tools for append and summary', async () => {

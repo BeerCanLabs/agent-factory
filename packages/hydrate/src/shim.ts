@@ -7,7 +7,9 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { VOLUME_REQUESTS_DIR, isVolumeName, pullMind, pullVolume, pushMind, syncCommand, syncEnv, type MindStore } from './index.js';
+import type { MindStore } from './index.js';
+import { Mind } from './mind.js';
+import { VOLUME_REQUESTS_DIR, isVolumeName } from './notebook.js';
 import { gatekeeperEgressEnv } from './gatekeeper-egress-env.js';
 
 export { gatekeeperEgressEnv };
@@ -111,45 +113,70 @@ async function postResult(report: unknown): Promise<number | undefined> {
   return unanswered && status === 401 ? 200 : status;
 }
 
+/** The agent's work is saved this soon after it changes the notebook, and not more often than the gap (AM6). */
+const LOOK_EVERY_MS = 1000;
+const SAVE_GAP_MS = 2000;
+
 /**
- * #339: the final mind push runs off the event loop and is bounded, so heartbeats keep flowing while it runs and a stalled
- * upload can never hold back the run's result (the factory stops the task once the result lands, so the push goes first).
- * The steps are recorded from `pushMind` and replayed in order; a failed step aborts the rest, as the sync push does.
+ * RT6, AM6: saves the notebook shortly after each change, one save at a time and each with a limit, without holding up the
+ * heartbeats. The older format follows every `FACTORY_MIND_SYNC_SECONDS`, and at the end.
  */
-export async function pushMindBounded(store: MindStore, prefix: string, dir: string, timeoutMs: number): Promise<'ok' | 'failed' | 'timed_out'> {
-  const steps: Array<{ cmd: string; args: string[] }> = [];
-  try {
-    pushMind(store, prefix, dir, (cmd, args) => void steps.push({ cmd, args }));
-  } catch (err) {
-    console.error(`[shim] mind push failed: ${err instanceof Error ? err.message : String(err)}`);
-    return 'failed';
+export class Saver {
+  private running: Promise<void> | undefined;
+  private timer: NodeJS.Timeout | undefined;
+  private lastSave = 0;
+  private lastFiles = Date.now();
+  private failing = false;
+  private told = false;
+
+  constructor(
+    private readonly mind: Pick<Mind, 'save' | 'conflict'>,
+    private readonly onConflict: () => void,
+    private readonly limitMs = Number(process.env.FACTORY_MIND_SAVE_LIMIT_SECONDS || '30') * 1000,
+    private readonly filesEveryMs = Number(process.env.FACTORY_MIND_SYNC_SECONDS || '60') * 1000,
+  ) {}
+
+  start(): void {
+    this.timer = setInterval(() => {
+      if (!this.running && Date.now() - this.lastSave >= SAVE_GAP_MS) void this.save(Date.now() - this.lastFiles >= this.filesEveryMs);
+    }, LOOK_EVERY_MS);
   }
-  const deadline = Date.now() + timeoutMs;
-  for (const step of steps) {
-    const c = syncCommand(step.cmd, step.args);
-    const left = deadline - Date.now();
-    if (left <= 0) return 'timed_out';
-    const outcome: 'ok' | 'failed' | 'timed_out' = await new Promise((resolve) => {
-      const p = spawn(c.file, c.args, { stdio: 'inherit', env: syncEnv() });
-      const t = setTimeout(() => {
-        p.kill('SIGKILL');
-        resolve('timed_out');
-      }, left);
-      p.on('error', () => {
-        clearTimeout(t);
-        resolve('failed');
-      });
-      p.on('exit', (code) => {
-        clearTimeout(t);
-        resolve(code === 0 ? 'ok' : 'failed');
-      });
+
+  private save(files: boolean, limitMs = this.limitMs): Promise<void> {
+    this.running = this.once(files, limitMs).finally(() => {
+      this.running = undefined;
+      this.lastSave = Date.now();
     });
-    if (outcome !== 'ok') {
-      console.error(`[shim] mind push ${outcome === 'timed_out' ? `timed out after ${timeoutMs}ms` : 'failed'} (${step.cmd} ${step.args.slice(0, 2).join(' ')})`);
-      return outcome;
+    return this.running;
+  }
+
+  private async once(files: boolean, limitMs: number): Promise<void> {
+    const signal = AbortSignal.timeout(limitMs);
+    try {
+      // The limit holds even for a step that does not listen to the signal.
+      const late = new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(new Error(`timed out after ${limitMs}ms`)), { once: true }));
+      await Promise.race([this.mind.save({ files, signal }), late]);
+      if (files) this.lastFiles = Date.now();
+      if (this.failing) console.error('[shim] mind saves work again');
+      this.failing = false;
+    } catch (err) {
+      if (!this.failing) console.error(`[shim] mind save failed: ${err instanceof Error ? err.message : String(err)}`);
+      this.failing = true;
+    }
+    if (this.mind.conflict && !this.told) {
+      this.told = true;
+      this.onConflict();
     }
   }
-  return 'ok';
+
+  /** The last save, after the worker has ended. False when it did not get through. */
+  async finish(limitMs = Number(process.env.FACTORY_FINAL_SYNC_SECONDS || '30') * 1000): Promise<boolean> {
+    if (this.timer) clearInterval(this.timer);
+    const until = Date.now() + limitMs;
+    await this.running;
+    await this.save(true, Math.max(1, until - Date.now()));
+    return !this.failing;
+  }
 }
 
 /** AM3: how often a failed notebook read is tried again before the run ends as `mind_unavailable`. */
@@ -162,12 +189,12 @@ const PULL_BUDGET_MS = 10 * 60 * 1000;
  * permission can take that long to apply). False when it could not be read completely; the caller must then not start
  * the worker and must not write to the store.
  */
-async function pullMindWithRetry(store: MindStore, prefix: string, dir: string): Promise<boolean> {
+async function readMind(mind: Mind): Promise<boolean> {
   const base = Number(process.env.FACTORY_MIND_PULL_BACKOFF_SECONDS || '2') * 1000;
   const started = Date.now();
   for (let attempt = 0; ; attempt++) {
     try {
-      pullMind(store, prefix, dir);
+      await mind.load(AbortSignal.timeout(PULL_BUDGET_MS));
       return true;
     } catch (err) {
       console.error(`[shim] mind read failed (attempt ${attempt + 1}): ${err instanceof Error ? err.message : String(err)}`);
@@ -177,21 +204,12 @@ async function pullMindWithRetry(store: MindStore, prefix: string, dir: string):
   }
 }
 
-function safePush(store: MindStore, prefix: string | undefined, dir: string) {
-  if (!prefix) return;
-  try {
-    pushMind(store, prefix, dir);
-  } catch (err) {
-    console.error(`[shim] mind push failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
 /**
  * AM3: fetch the closed volumes the agent asked for. The agent writes an empty file named after the volume into
  * `$MEMORY_DIR/.volume-requests/`; the shim pulls the volume into `$MEMORY_DIR/volumes/<name>/` and answers with
  * `<name>.done`, or `<name>.error` holding the reason. The agent never touches storage itself (platform traffic, E6).
  */
-export function serveVolumeRequests(store: MindStore, prefix: string, dir: string, fetchVolume: typeof pullVolume = pullVolume): void {
+export async function serveVolumeRequests(mind: Pick<Mind, 'fetchVolume'>, dir: string): Promise<void> {
   // Whatever the agent left in the request folder, the shim keeps running (an exception here would end the run unsynced).
   try {
     const requests = join(dir, VOLUME_REQUESTS_DIR);
@@ -203,7 +221,7 @@ export function serveVolumeRequests(store: MindStore, prefix: string, dir: strin
         rmSync(`${at}.done`, { force: true });
         rmSync(`${at}.error`, { force: true });
         if (!isVolumeName(name)) throw new Error('invalid volume name');
-        fetchVolume(store, prefix, name, dir);
+        await mind.fetchVolume(name);
         writeFileSync(`${at}.done`, '');
       } catch (err) {
         try {
@@ -241,7 +259,8 @@ export async function main(argv: string[]): Promise<number> {
   // The worker always finds its folder, whether or not a notebook is read into it.
   mkdirSync(dir, { recursive: true });
   // AM3: no complete read, no run. Returning here also means no periodic or final push.
-  if (syncsMind && prefix && !(await pullMindWithRetry(store, prefix, dir))) {
+  const mind = usesStore && prefix && !memoryDisabled ? new Mind(store, prefix, dir, { runId: process.env.FACTORY_RUN_ID }) : undefined;
+  if (syncsMind && mind && !(await readMind(mind))) {
     console.error('[shim] mind_unavailable: the worker was not started and nothing was written to the store');
     const status = await postResult({ status: 'failed', error: 'mind_unavailable' });
     if (status === undefined || status >= 300) console.error(`[shim] result was not accepted: ${status ?? 'no response'}`);
@@ -298,9 +317,17 @@ export async function main(argv: string[]): Promise<number> {
   const beat = () => void post('heartbeat', { rssMb: rssMb(child.pid) });
   beat();
   const hb = setInterval(beat, beatEvery);
-  const syncEvery = Number(process.env.FACTORY_MIND_SYNC_SECONDS || '60') * 1000;
-  const sync = syncsMind ? setInterval(() => safePush(store, prefix, dir), syncEvery) : undefined;
-  const volumes = usesStore && prefix && !memoryDisabled ? setInterval(() => serveVolumeRequests(store, prefix, dir), 1000) : undefined;
+  // AM6: a conflict is reported at once, for the ledger. The run goes on; its saves go to a copy of their own.
+  const saver = syncsMind && mind ? new Saver(mind, () => void post('heartbeat', { rssMb: rssMb(child.pid), mindConflict: true })) : undefined;
+  saver?.start();
+  let serving = false;
+  const volumes = mind
+    ? setInterval(() => {
+        if (serving) return;
+        serving = true;
+        void serveVolumeRequests(mind, dir).finally(() => (serving = false));
+      }, 1000)
+    : undefined;
 
   const code: number = await new Promise((resolve) => {
     child.on('exit', (c, signal) => resolve(c ?? (signal ? 128 : 1)));
@@ -309,13 +336,12 @@ export async function main(argv: string[]): Promise<number> {
       resolve(127);
     });
   });
-  if (sync) clearInterval(sync);
   if (volumes) clearInterval(volumes);
-  // #339: heartbeats keep running through the final push; the push is bounded so the result is never held back by it.
-  if (syncsMind && prefix) {
+  // #339: heartbeats keep running through the last save, and its limit means it never holds the result back for long.
+  if (saver) {
     const started = Date.now();
-    const outcome = await pushMindBounded(store, prefix, dir, Number(process.env.FACTORY_FINAL_SYNC_SECONDS || '45') * 1000);
-    console.error(`[shim] final mind push ${outcome} in ${Date.now() - started}ms`);
+    const saved = await saver.finish();
+    console.error(`[shim] final mind save ${saved ? 'ok' : 'failed'} in ${Date.now() - started}ms`);
   }
 
   let report: unknown;
