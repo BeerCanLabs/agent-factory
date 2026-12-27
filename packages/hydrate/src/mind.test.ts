@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -169,6 +170,45 @@ for (const kind of ['folder', 's3', 'gcs'] as const) {
       assert.equal(existsSync(join(b.dir, 'volumes/never-closed')), false);
       await assert.rejects(b.mind.fetchVolume('../other-agent'), /invalid volume name/);
       await assert.rejects(b.mind.fetchVolume('.mind'), /invalid volume name/);
+    });
+
+    it('AM6 no save made while a new database is created and written leaves a journal that undoes it', async () => {
+      const { objects, wake } = fresh();
+      const a = await wake();
+      // SQLite's default journal, in another process: the file is empty, then half written, then whole, over and over.
+      const writer = spawn(process.execPath, ['-e', `
+        const { DatabaseSync } = require('node:sqlite');
+        const db = new DatabaseSync(process.argv[1]);
+        db.exec('PRAGMA busy_timeout = 5000; CREATE TABLE t (x TEXT)');
+        const until = Date.now() + 1200;
+        for (let i = 0; Date.now() < until; i++) {
+          db.exec("INSERT INTO t VALUES ('" + i + "')");
+          if (i % 3 === 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3);
+        }
+        db.close();
+      `, join(a.dir, 'agent_state.db')], { stdio: 'ignore' });
+      let running = true;
+      const ended = new Promise<number | null>((r) => writer.on('exit', (code) => ((running = false), r(code))));
+      let last = 0;
+      let saves = 0;
+      while (running) {
+        const outcome = await a.mind.save().catch((err) => {
+          assert.match(String(err), /could not copy/); // busy: the next save has it
+        });
+        if (outcome !== 'saved') continue;
+        saves++;
+        const b = await wake();
+        if (!existsSync(join(b.dir, 'agent_state.db')) || !readFileSync(join(b.dir, 'agent_state.db')).length) continue;
+        assert.equal(existsSync(join(b.dir, 'agent_state.db-journal')), false);
+        const got = rows(b.dir).length;
+        assert.ok(got >= last, `${got} rows after ${last}`);
+        last = got;
+      }
+      assert.equal(await ended, 0);
+      await a.mind.save();
+      assert.deepEqual(rows((await wake()).dir), rows(a.dir));
+      assert.ok(saves > 1, `saves ${saves}`);
+      assert.equal((await keysOf(objects)).some((k) => k.endsWith('-journal')), false);
     });
 
     it('AM6 a copy SQLite cannot make right now fails the save and leaves the stored one; a damaged file is kept as it is', async () => {
