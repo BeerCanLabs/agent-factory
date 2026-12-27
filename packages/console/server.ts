@@ -166,6 +166,18 @@ export function consoleConfigBody(opts: { environmentLabel?: string; garrison: b
   };
 }
 
+/** Whether an `Accept-Encoding` header takes `encoding` (a quality of 0 refuses it). */
+export function acceptsEncoding(header: string | string[] | undefined, encoding: string): boolean {
+  const wanted = new Map(
+    String(header ?? '').split(',').map((part) => {
+      const [name, ...params] = part.trim().toLowerCase().split(';');
+      const q = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+      return [name!.trim(), q ? Number(q.slice(2)) : 1] as const;
+    }),
+  );
+  return (wanted.get(encoding) ?? wanted.get('*') ?? 0) > 0;
+}
+
 /**
  * Cache-Control for a file of the built client, by its path under the client directory. The HTML shell is never stored
  * (#1332). Every file here is served to a verified caller only, so nothing is public. Content-hashed build output under
@@ -833,7 +845,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
           });
           return res.end('');
         }
-        return serveStatic(pathname, res);
+        return serveStatic(req, pathname, res);
       });
     }
 
@@ -875,7 +887,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       const openStatic = (token?: string) => verifyCaller(req, (ok) => {
         if (!ok) return respondUnauthorized(req, res, pathname);
         if (pathname === CONSOLE_CONFIG_PATH) return sendConsoleConfig(res);
-        return serveStatic(pathname, res);
+        return serveStatic(req, pathname, res);
       }, token);
       if (!bearer) return openStatic();
       void (async () => {
@@ -982,16 +994,24 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
     res.end(consoleConfigJson);
   }
 
-  function serveStatic(pathname: string, res: http.ServerResponse) {
+  function serveStatic(req: http.IncomingMessage, pathname: string, res: http.ServerResponse) {
     let filePath = path.join(clientDir, path.normalize(pathname));
     if (!filePath.startsWith(clientDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      // A built file that is gone (the console was updated under an open tab) is missing, not the page.
+      if (pathname.startsWith('/assets/')) {
+        res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+        return res.end('Not Found');
+      }
       filePath = path.join(clientDir, 'index.html');
     }
 
     const ext = path.extname(filePath).toLowerCase();
     const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    // TSK-687: the build leaves compressed copies beside its assets; send the smallest one this browser takes.
+    const copies = [['br', '.br'], ['gzip', '.gz']].filter(([, suffix]) => fs.existsSync(filePath + suffix));
+    const copy = copies.find(([encoding]) => acceptsEncoding(req.headers['accept-encoding'], encoding!));
 
-    fs.readFile(filePath, (err, content) => {
+    fs.readFile(copy ? filePath + copy[1] : filePath, (err, content) => {
       if (err) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         return res.end('Not Found');
@@ -1001,6 +1021,8 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       res.writeHead(200, {
         'Content-Type': contentType,
         'Cache-Control': staticCacheControl(path.relative(clientDir, filePath)),
+        ...(copies.length ? { Vary: 'Accept-Encoding' } : {}),
+        ...(copy ? { 'Content-Encoding': copy[0] } : {}),
       });
       res.end(content);
     });
