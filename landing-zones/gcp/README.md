@@ -99,6 +99,10 @@ gcloud resource-manager org-policies disable-enforce iam.disableCrossProjectServ
 
 The project's default service accounts must hold no role such as Editor.
 
+## Private systems
+
+Agents reach private systems only through gatekeeper-egress, and only those you name in `gatekeeper_private_hosts` (in the record: `gcp.gatekeeper_private_hosts`), for example `["crm.corp.example.com", "db.corp.example.com:8443"]`. The list is empty by default and every other private address is refused.
+
 ## Service perimeter (prerequisite for full agent isolation)
 
 Google-hosted services share address ranges, so a firewall alone cannot tell this factory's services from anyone else's. A VPC Service Controls perimeter can. It needs a Google Cloud **organization** and an Access Context Manager policy, so it is off by default and the installer warns while it is.
@@ -220,7 +224,7 @@ node landing-zones/gcp/installer/provider.mjs apply    --deployment <id> --yes
 The provider does the following:
 - creates the project and links billing (when `create_project` is set),
 - enables APIs and creates the versioned state bucket,
-- generates the six platform secrets into Secret Manager without displaying them,
+- generates the six platform tokens and the signing key into Secret Manager without displaying them,
 - mirrors release images into the `platform` Artifact Registry repo **by digest**,
 - then plans and applies.
 

@@ -399,3 +399,13 @@ variable "proxy_cidr" {
   type        = string
   default     = "10.0.4.0/24"
 }
+
+variable "gatekeeper_private_hosts" {
+  description = "Private systems agents may reach through gatekeeper-egress, by name: host or host:port (E1). Every other private address is refused. Never an IP address, a wildcard, or a link-local or metadata name."
+  type        = list(string)
+  default     = []
+  validation {
+    condition     = alltrue([for h in var.gatekeeper_private_hosts : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$", h)) && !can(regex("^[0-9.]+(:[0-9]+)?$", h)) && !startswith(h, "metadata")])
+    error_message = "gatekeeper_private_hosts takes host names, optionally with a port: no IP address, wildcard or metadata name."
+  }
+}

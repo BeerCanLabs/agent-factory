@@ -273,6 +273,12 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "60"
       }
       env {
+        # LG1: Cloud Run starts a new instance before it stops the old one, and they share no disk. The lease is an object
+        # both can see: the new instance asks for it, and the old one ships its last rows before it lets go.
+        name  = "FACTORY_LEDGER_LEASE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/lease/ledger.json"
+      }
+      env {
         name  = "FACTORY_LEDGER_RETENTION_DAYS"
         value = tostring(var.ledger_retention_days)
       }
@@ -386,6 +392,13 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         name  = "FACTORY_DEFAULT_POLICY"
         value = jsonencode({ routes = [] })
+      }
+
+      # The key that signs sign-in tokens (and run tokens, once they are ES256). The control plane reads it by this name;
+      # no other service is given it (S1).
+      env {
+        name  = "FACTORY_AS_SIGNING_KEY_SECRET"
+        value = "FACTORY_AS_SIGNING_KEY"
       }
 
       # --- Platform Secrets (seeded out-of-band in Secret Manager per K5) ---

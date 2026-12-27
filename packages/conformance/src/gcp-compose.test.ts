@@ -1,7 +1,12 @@
 // DESIGN_AUTHORITY.md §6.3 E6 and S1, §6.12 A1, §6.13 R1: the Google Cloud and Compose landing zones (GAP-490 to GAP-495).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { files, read } from './support.js';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadAsKeySetFromEnv } from '@beercanlabs/factory-auth';
+import { files, read, repoRoot } from './support.js';
 
 const GCP = 'landing-zones/gcp';
 const PREFIX = 'factory-prod-';
@@ -63,6 +68,12 @@ describe('R1 Google Cloud state is durable (GAP-491)', () => {
   it('checkpoints ship every minute', () => {
     assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_CHECKPOINT_SECONDS"\s*value\s*=\s*"60"/);
   });
+  it('LG1: the ledger lease is in the state bucket, where a new instance and the old one both see it, and its old versions are removed', () => {
+    assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_LEASE_URI"\s*value\s*=\s*"gcs:\/\/\$\{google_storage_bucket\.state\.name\}\/lease\//);
+    const rule = resource('google_storage_bucket', 'state').match(/lifecycle_rule \{[\s\S]*?\n  \}/)?.[0] ?? '';
+    assert.match(rule, /matches_prefix\s*=\s*\["lease\/"\]/);
+    assert.match(rule, /days_since_noncurrent_time\s*=\s*1/);
+  });
   it('the permanent retention lock is a choice and is off by default', () => {
     assert.match(variable('lock_ledger_retention'), /default\s*=\s*false/);
     assert.match(resource('google_storage_bucket', 'ledger_worm'), /is_locked\s*=\s*var\.lock_ledger_retention/);
@@ -112,6 +123,43 @@ describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-4
     assert.ok(allows(keys, ...version(`${PREFIX}OPENAI_API_KEY`)));
     assert.ok(allows(bots, ...version(`${PREFIX}ada_DISCORD_BOT_TOKEN`)));
     for (const b of [keys, bots]) for (const id of ['FACTORY_TOKEN', 'ada_WEBHOOK_SECRET']) assert.ok(!allows(b, ...version(PREFIX + id)), id);
+  });
+});
+
+describe('S1 the sign-in and run signing key is permanent and only the control plane holds it (GAP-321)', () => {
+  it('Google Cloud: the control plane reads it by name, and no other service is given it', () => {
+    assert.match(resource('google_cloud_run_v2_service', 'control_plane'), /name\s*=\s*"FACTORY_AS_SIGNING_KEY_SECRET"\s*value\s*=\s*"FACTORY_AS_SIGNING_KEY"/);
+    for (const other of [read('landing-zones/gcp/egress.tf'), resource('google_cloud_run_v2_service', 'gatekeeper_ingress'), resource('google_cloud_run_v2_service', 'console'), resource('google_secret_manager_secret_iam_member', 'gw_runtime_secrets')]) {
+      assert.ok(other);
+      assert.doesNotMatch(other, /AS_SIGNING_KEY/);
+    }
+  });
+  it('Compose: the token script makes a key the control plane accepts, and only the control plane is given it', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'compose-tokens-')), 'env');
+    const generate = () => execFileSync('bash', [join(repoRoot, 'landing-zones/compose/generate-tokens.sh'), file], { encoding: 'utf8' });
+    const out = generate();
+    const first = readFileSync(file, 'utf8');
+    const material = first.match(/^FACTORY_LOCAL_AS_SIGNING_KEY='(.*)'$/m)?.[1] ?? '';
+    const { ephemeral } = await loadAsKeySetFromEnv({ FACTORY_AS_SIGNING_KEY: material });
+    assert.equal(ephemeral, false);
+    assert.ok(!out.includes(JSON.parse(material).d), 'the key is never printed');
+    generate();
+    assert.equal(readFileSync(file, 'utf8'), first, 'a second run changes nothing');
+    const compose = read('landing-zones/compose/docker-compose.yml');
+    assert.equal(compose.match(/FACTORY_LOCAL_AS_SIGNING_KEY/g)?.length, 1);
+    assert.match(compose.slice(compose.indexOf('\n  control-plane:'), compose.indexOf('\n  gatekeeper-egress:')), /FACTORY_AS_SIGNING_KEY: \$\{FACTORY_LOCAL_AS_SIGNING_KEY:\?/);
+  });
+});
+
+describe('E3 the gatekeeper-egress is given time to write its last rows (GAP-472)', () => {
+  it('both landing zones stop the container at least 10 seconds after the drain ends', () => {
+    const vm = read('landing-zones/gcp/egress.tf');
+    const compose = read('landing-zones/compose/docker-compose.yml');
+    const egress = compose.slice(compose.indexOf('\n  gatekeeper-egress:'), compose.indexOf('\n  gatekeeper-ingress:'));
+    for (const [text, stop] of [[vm, /--stop-timeout (\d+)/], [vm, /TimeoutStopSec=(\d+)/], [egress, /stop_grace_period: (\d+)s/]] as const) {
+      const grace = Number(text.match(/FACTORY_SHUTDOWN_GRACE_MS[=:] ?(\d+)/)?.[1]);
+      assert.ok(grace > 0 && Number(text.match(stop)?.[1]) * 1000 >= grace + 10_000, String(stop));
+    }
   });
 });
 

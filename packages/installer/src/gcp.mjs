@@ -65,6 +65,7 @@ export function toProviderConfig(rec, { planOnly = false } = {}) {
       ...(g.agent_identity_project_id ? { agent_identity_project_id: g.agent_identity_project_id } : {}),
       lock_ledger_retention: g.lock_ledger_retention === true,
       acknowledge_permanent_ledger_lock: g.acknowledge_permanent_ledger_lock === true,
+      ...(g.gatekeeper_private_hosts ? { gatekeeper_private_hosts: g.gatekeeper_private_hosts } : {}),
       ...(g.perimeter ? { perimeter: g.perimeter } : {}),
       ...(g.billing_account ? { billing_account: g.billing_account } : {}),
       ...(g.project_name ? { project_name: g.project_name } : {}),

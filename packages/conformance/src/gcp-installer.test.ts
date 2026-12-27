@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'node:fs';
+import { createPrivateKey } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // @ts-expect-error untyped ESM helper shipped with the GCP landing zone
@@ -124,6 +125,8 @@ describe('GCP installer provider: deployment record rules', () => {
       if ((gcp.SERVICE_KEY_SECRETS as string[]).includes(s)) assert.match(v, /^fk_[A-Za-z0-9_-]{43}$/, `${s} got an fk_ machine key`);
       else assert.match(v, /^[A-Za-z0-9_-]{43}$/, `${s} got a 32-byte base64url value`);
     }
+    assert.match(readFileSync(join(out, 'factory-dev-FACTORY_AS_SIGNING_KEY'), 'utf8'), new RegExp('^-----BEGIN ' + 'PRIVATE KEY-----'), 'the signing key is a private key, not a token');
+    assert.equal(createPrivateKey(readFileSync(join(out, 'factory-dev-FACTORY_AS_SIGNING_KEY'), 'utf8')).asymmetricKeyDetails?.namedCurve, 'prime256v1');
     const created = readFileSync(join(out, 'created'), 'utf8').trim().split('\n');
     assert.ok(!created.includes('factory-dev-FACTORY_TOKEN'), 'an existing secret is not re-created, only given its missing version');
   });

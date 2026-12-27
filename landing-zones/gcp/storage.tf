@@ -71,6 +71,18 @@ resource "google_storage_bucket" "state" {
     enabled = true
   }
 
+  # The ledger lease is rewritten every few seconds; its old versions are worth nothing. Everything else keeps its versions.
+  lifecycle_rule {
+    action {
+      type = "Delete"
+    }
+    condition {
+      matches_prefix             = ["lease/"]
+      days_since_noncurrent_time = 1
+      with_state                 = "ARCHIVED"
+    }
+  }
+
   labels = {
     component   = "state"
     environment = var.environment

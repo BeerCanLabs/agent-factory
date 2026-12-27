@@ -11,7 +11,7 @@ import { readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 
 export const EGRESS_MODES = ['dual_homed', 'nat', 'none'];
 export const INGRESS_MODES = ['cloudflare', 'cidrs', 'open'];
@@ -19,6 +19,8 @@ export const GENERATED_SECRETS = [
   'FACTORY_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_GATEKEEPER_EGRESS_TOKEN',
   'FACTORY_RUN_TOKEN_KEY', 'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
 ];
+// P-256 private keys, made once like the tokens above. Only the control plane may read them (S1).
+export const GENERATED_SIGNING_KEYS = ['FACTORY_AS_SIGNING_KEY'];
 // The gatekeepers sign in to the control plane with these as machine keys (service:gatekeeper-egress / -ingress). The
 // control plane registers their hashes at start (FACTORY_SEED_KEY_*, packages/control-plane/src/service-key-seed.ts),
 // which only accepts `fk_` + 32 or more characters. A secret carries the label key-format=fk once its value has that
@@ -152,6 +154,7 @@ export function toTfvars(cfg) {
     acknowledge_no_egress: cfg.acknowledge_no_egress === true,
     agent_identity_project_id: identityProject(cfg),
     lock_ledger_retention: g.lock_ledger_retention === true,
+    gatekeeper_private_hosts: g.gatekeeper_private_hosts ?? [],
     ...(g.perimeter ? { perimeter: { access_policy_id: String(g.perimeter.access_policy_id), mode: g.perimeter.mode ?? 'dry_run', operators: g.perimeter.operators } } : {}),
     // Tier settings. Left out when the record has no tier, so the module's own defaults apply.
     ...Object.fromEntries(TIER_SETTINGS.filter((k) => cfg[k] !== undefined).map((k) => [k, cfg[k]])),
@@ -206,6 +209,8 @@ function run(cmd, args, opts = {}) {
 }
 const ok = (cmd, args) => spawnSync(cmd, args, { stdio: 'ignore' }).status === 0;
 
+const newSigningKey = () => generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+
 /** The project that holds only agent identities (S1). Created with the factory project; it runs nothing, so it needs no billing. */
 function ensureIdentityProject(cfg) {
   const p = identityProject(cfg);
@@ -246,7 +251,7 @@ export function preflight(cfg, { planOnly = false } = {}) {
   }
   // Generated platform secrets: created once, value never printed or written to disk.
   const prefix = `factory-${cfg.environment ?? 'dev'}-`;
-  for (const s of GENERATED_SECRETS) {
+  for (const s of [...GENERATED_SECRETS, ...GENERATED_SIGNING_KEYS]) {
     const id = prefix + s;
     const isKey = SERVICE_KEY_SECRETS.includes(s);
     // Seeded once: skip only when an enabled version exists, so a run that created the secret but failed before
@@ -263,7 +268,7 @@ export function preflight(cfg, { planOnly = false } = {}) {
       const l = run('gcloud', ['secrets', 'describe', id, `--project=${p}`, '--format=value(labels.key-format)'], { capture: true });
       if (l.stdout.trim() === 'fk') continue;
     }
-    run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: (isKey ? 'fk_' : '') + randomBytes(32).toString('base64url') });
+    run('gcloud', ['secrets', 'versions', 'add', id, `--project=${p}`, '--data-file=-'], { input: GENERATED_SIGNING_KEYS.includes(s) ? newSigningKey() : (isKey ? 'fk_' : '') + randomBytes(32).toString('base64url') });
     if (isKey) run('gcloud', ['secrets', 'update', id, `--project=${p}`, `--update-labels=${SERVICE_KEY_LABEL}`]);
   }
 }
