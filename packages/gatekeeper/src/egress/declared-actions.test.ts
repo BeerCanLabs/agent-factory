@@ -103,7 +103,7 @@ describe('E9 E11 what a skill declares limits its route (GAP-477)', { concurrenc
     assert.deepEqual([row.method, row.pathShape], ['POST', '/v1.0/{}/{}/{}/{}'], 'only words the skill itself declares');
     assert.ok(!JSON.stringify(rows).includes('ann@'));
     await send(recordOnly, '/microsoft-graph/v1.0/me/messages/alice/Smith/v12');
-    assert.equal(rows.at(-1)?.pathShape, '/v1.0/me/messages/{}/{}/{}', 'a plain name is not kept either');
+    assert.equal(rows.filter((r) => r.action === 'EGRESS_UNDECLARED_ACTION').at(-1)?.pathShape, '/v1.0/me/messages/{}/{}/{}', 'a plain name is not kept either');
   });
   it('once turned on, it is refused; declared writes, reads and routes without declarations are not', async () => {
     ctx.grantedActions = grantedOf('hotmail');
