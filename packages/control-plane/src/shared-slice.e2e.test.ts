@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { FileLedger, LedgerRangeError, StateFileDamagedError, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { envProvider } from '@beercanlabs/factory-secrets-bind';
 import { bearerAuth, RunTokens } from '@beercanlabs/factory-auth';
-import { FileRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
+import { deliverToMailbox, FileRunStore, finishRun, noopRuntime, startStages } from '@beercanlabs/factory-property-manager';
 import { SpendTracker, costUsd } from '@beercanlabs/factory-budget';
 import { ApprovalStore } from '@beercanlabs/factory-bouncer';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
@@ -241,6 +241,53 @@ describe('shared slice (TSK-680)', { concurrency: false }, () => {
     it('refuses a malformed key', async () => {
       const { runId, token } = await startRun('bea');
       assert.equal((await call('POST', `/api/v1/runs/${runId}/result`, token, { status: 'succeeded' }, { 'idempotency-key': 'no spaces' })).status, 400);
+    });
+  });
+
+  describe('TSK-691: what the agent runtime needs from the control plane', () => {
+    it('AM7: a message is confirmed when the run asks for the next one, and an unconfirmed one goes to the next run', async () => {
+      const { state } = f;
+      const run = state.runs.create({ agentId: 'bea', state: 'WORKING', actor: 'test', trigger: 'conversation' });
+      const token = await runTokens.mint({ runId: run.runId, agentId: 'bea' });
+      const poll = async () => (await call('GET', `/api/v1/runs/${run.runId}/mailbox?timeout=0`, token)).body.message?.payload ?? null;
+      deliverToMailbox(state, 'bea', { text: 'one' });
+      deliverToMailbox(state, 'bea', { text: 'two' });
+      assert.deepEqual(await poll(), { text: 'one' });
+      assert.deepEqual(state.mailboxes!.get('bea')!.handed?.map((m) => m.payload), [{ text: 'one' }], 'given, not yet confirmed');
+      assert.deepEqual(await poll(), { text: 'two' });
+      await finishRun(state, run.runId, 'FAILED', { actor: 'test' });
+      assert.deepEqual(state.mailboxes!.get('bea')!.messages.map((m) => m.payload), [{ text: 'two' }]);
+      state.mailboxes!.delete('bea');
+    });
+
+    it('RT4 and AM6: a heartbeat brings the container\'s start stages, and a memory conflict writes one row', async () => {
+      const { state } = f;
+      const run = state.runs.create({ agentId: 'bea', state: 'WORKING', actor: 'test', trigger: 'manual' });
+      const token = await runTokens.mint({ runId: run.runId, agentId: 'bea' });
+      const beat = (body: unknown) => call('POST', `/api/v1/runs/${run.runId}/heartbeat`, token, body);
+      const at = '2026-12-27T01:02:03.000Z';
+      assert.equal((await beat({ rssMb: 10, stages: { containerStarted: at, nonsense: at } })).status, 200);
+      assert.equal(startStages(state, state.runs.get(run.runId)!).containerStarted, at);
+      for (const mindConflict of [true, true, 'yes', undefined]) assert.equal((await beat({ mindConflict })).status, 200);
+      const rows = state.ledger.query({ agent: 'bea' }).filter((e) => e.action === 'MEMORY_SAVE_CONFLICT');
+      assert.deepEqual(rows.map((e) => e.runId), [run.runId]);
+      await finishRun(state, run.runId, 'DONE', { actor: 'test' });
+    });
+
+    it('RT6: a message whose run could not start says so, without the platform\'s own error text', async () => {
+      const { state } = f;
+      // An agent of its own: with a run already going, the message would be queued behind it.
+      state.agents.set('cleo', { ...state.agents.get('bea')!, id: 'cleo', state: 'SLEEPING' });
+      const start = state.runtime.start;
+      state.runtime.start = async () => { throw new Error('subnet-0123 has no address'); };
+      try {
+        const out = await call('POST', '/api/v1/agents/cleo/conversation', ADMIN, { text: 'hello' });
+        assert.equal(out.status, 202);
+        assert.deepEqual([out.body.state, out.body.error], ['FAILED', 'start failed']);
+        assert.equal(JSON.stringify(out.body).includes('subnet'), false);
+      } finally {
+        state.runtime.start = start;
+      }
     });
   });
 });
