@@ -100,6 +100,7 @@ export class StateFile<T> {
     if (this.problem !== undefined) renameSync(this.path, `${this.path}.damaged`);
     else rmSync(this.path, { force: true });
     rmSync(`${this.path}.prev`, { force: true });
+    this.problem = undefined;
   }
 
   private load(path: string): T {

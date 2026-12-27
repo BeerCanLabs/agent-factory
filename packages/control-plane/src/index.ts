@@ -4,7 +4,7 @@ import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { Checkpointer, type CheckpointRef, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SharedLease, checkpointSinkFromEnv, dataDirFromEnv, finishArchive, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, readLedgerHistory, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
+import { Checkpointer, type CheckpointRef, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SharedLease, StateFile, checkpointSinkFromEnv, dataDirFromEnv, finishArchive, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, readLedgerHistory, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -26,7 +26,7 @@ import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { reconcileAddons } from './addons.js';
 import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
-import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
+import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
 import { refreshAdmittedManagerSoulOnStart } from './factory-manager-admit.js';
@@ -45,7 +45,7 @@ import { bootstrapAdmin, breakGlassSecretWriter, drainRecoveryOutbox, type Recov
 import { SpendAccountStore, settleOnEnd } from './spend-accounts.js';
 import { ApiKeyStore, ApprovalStore, docBackendFromUri, type ApiKeysDoc, GrantStore, PrincipalStore, SpeakAsGrantStore, type GrantsDoc, type PrincipalsDoc, type SpeakAsDoc } from '@beercanlabs/factory-bouncer';
 import { FleetStateStore, auditFleetStateLoad } from './fleet-state.js';
-import { ScheduleStore, createTimekeeper } from '@beercanlabs/factory-timekeeper';
+import { ScheduleStore, createTimekeeper, type FireRequest } from '@beercanlabs/factory-timekeeper';
 import { IdentityLinkStore } from './identity-links.js';
 import { ChannelStore } from './channels.js';
 import { PolicyStore, validatePolicy } from '@beercanlabs/factory-gatekeeper/policy';
@@ -785,15 +785,37 @@ handOver = () => {
 if (handOverAsked) handOver();
 
 if (process.env.FACTORY_CRON !== '0') {
+  const lastTick = new StateFile<{ minute: string }>(join(dirname(schedulesPath), 'timekeeper.json'));
+  // R3: which schedule, and the minute it came due; never the prompt.
+  const lateRow = (action: 'SCHEDULE_CAUGHT_UP' | 'SCHEDULE_MISSED', r: FireRequest) =>
+    state.ledger.append({
+      timestamp: new Date().toISOString(), type: 'action', action, actor: SYSTEM.scheduler, dueAt: r.late?.dueAt, dueCount: r.late?.count,
+      agentId: r.kind === 'cartridge' ? r.agentId : r.schedule.agentId,
+      requestId: `${r.kind === 'cartridge' ? `cron:${r.agentId}` : r.schedule.id}@${r.late?.dueAt}`,
+      ...(r.kind === 'schedule' ? { payloadSha256: scheduleLedgerHash(r.schedule) } : {}),
+    });
   createTimekeeper({
     agents: () => state.agents.values(),
     schedules,
+    lastTick: {
+      read: () => {
+        const minute = lastTick.read()?.minute;
+        // The previous copy is at most a minute older, so the damaged file is set aside and the clock goes on.
+        if (lastTick.damaged !== undefined) lastTick.remove();
+        return minute;
+      },
+      write: (minute) => lastTick.write({ minute }),
+    },
+    missed: (request) => lateRow('SCHEDULE_MISSED', request),
     fire: (request) => {
       if (request.kind === 'cartridge') {
         // Skipping a cartridge cron while the agent is running is the Property Manager's rule, not the Timekeeper's.
-        if (!activeRun(state, request.agentId)) void createRun(state, request.agentId, { actor: SYSTEM.scheduler, trigger: 'cron' });
+        if (activeRun(state, request.agentId)) return;
+        if (request.late) lateRow('SCHEDULE_CAUGHT_UP', request);
+        void createRun(state, request.agentId, { actor: SYSTEM.scheduler, trigger: 'cron' });
         return;
       }
+      if (request.late) lateRow('SCHEDULE_CAUGHT_UP', request);
       void fireScheduledAction(state, request.schedule);
     },
   }).start();

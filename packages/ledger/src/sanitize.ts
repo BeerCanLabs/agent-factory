@@ -111,6 +111,9 @@ export type LedgerEvent = {
   administration?: boolean;
   /** LG3: the spend a new ledger segment starts with, per agent in USD, and how many rows it came from. */
   carried?: CarriedTotals;
+  /** R3: when a schedule that was caught up or missed came due, and how many times it did in the gap. */
+  dueAt?: string;
+  dueCount?: number;
 };
 
 export type CarriedTotals = {
@@ -123,6 +126,8 @@ export type CarriedTotals = {
 
 const ALLOWED = new Set<keyof LedgerEvent>([
   'carried',
+  'dueAt',
+  'dueCount',
   'via',
   'permissions',
   'administration',
@@ -368,6 +373,8 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (raw.runId !== undefined) event.runId = String(raw.runId);
   if (raw.model !== undefined) event.model = String(raw.model);
   if (typeof raw.inputTokens === 'number') event.inputTokens = raw.inputTokens;
+  if (typeof raw.dueAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(raw.dueAt)) event.dueAt = raw.dueAt;
+  if (typeof raw.dueCount === 'number' && Number.isSafeInteger(raw.dueCount) && raw.dueCount > 0) event.dueCount = raw.dueCount;
   const carried = sanitizeCarried(raw.carried);
   if (carried) event.carried = carried;
   for (const key of ['cacheReadTokens', 'cacheWriteTokens', 'thinkingTokens'] as const) {

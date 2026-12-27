@@ -1,5 +1,5 @@
 import { StateFile } from '@beercanlabs/factory-ledger';
-import { cronMatches, getZonedTimeParts } from './cron.js';
+import { cronMatches, getZonedTimeParts, owed, type Owed } from './cron.js';
 
 /** How a schedule came to be: an agent called the API with its run token, or an external principal called the API. */
 export type ScheduleOrigin = 'agent' | 'api';
@@ -100,30 +100,43 @@ export class ScheduleStore {
   }
 
   checkDue(date = new Date()): ScheduledAction[] {
-    const due: ScheduledAction[] = [];
+    return this.checkOwed([date], 0).map((o) => o.schedule);
+  }
+
+  /** What each enabled schedule owes at the end of `minutes`, marking the minute so it is never owed again. */
+  checkOwed(minutes: readonly Date[], limitMs: number): Array<Owed & { schedule: ScheduledAction }> {
+    const zones = new Map<string, ReturnType<typeof getZonedTimeParts>[]>();
+    const index = new Map(minutes.map((m, i) => [m, i]));
+    const partsOf = (tz: string, minute: Date) => {
+      const all = zones.get(tz) ?? [];
+      zones.set(tz, all);
+      return (all[index.get(minute)!] ??= getZonedTimeParts(minute, tz));
+    };
+    const keyOf = (p: ReturnType<typeof getZonedTimeParts>) => `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+    const now = minutes.at(-1);
+    const out: Array<Owed & { schedule: ScheduledAction }> = [];
     for (const schedule of this.schedules.values()) {
-      if (!schedule.enabled) continue;
+      if (!schedule.enabled || !now) continue;
       const tz = schedule.timezone || 'America/Los_Angeles';
-      const zoned = getZonedTimeParts(date, tz);
-      const minuteKey = `${zoned.year}-${zoned.month}-${zoned.day} ${zoned.hour}:${zoned.minute}`;
-
-      if (schedule.lastRunMinute === minuteKey) {
-        continue; // Already ran this minute
-      }
-
-      if (cronMatches(schedule.cron, zoned)) {
-        schedule.lastRunMinute = minuteKey;
-        schedule.lastRunAt = date.toISOString();
-        due.push(schedule);
-      }
+      const since = Date.parse(schedule.createdAt);
+      const o = owed(minutes, limitMs, (minute) => {
+        // Not due before it existed; the current minute counts whatever the clock said when it was created.
+        if (minute !== now && minute.getTime() < since) return false;
+        const parts = partsOf(tz, minute);
+        return cronMatches(schedule.cron, parts) && schedule.lastRunMinute !== keyOf(parts);
+      });
+      if (!o) continue;
+      schedule.lastRunMinute = keyOf(partsOf(tz, o.at));
+      if (o.outcome !== 'missed') schedule.lastRunAt = now.toISOString();
+      out.push({ ...o, schedule });
     }
-    if (due.length > 0 && !this.file?.damaged) {
+    if (out.length > 0 && !this.file?.damaged) {
       try {
         this.file?.write([...this.schedules.values()]);
       } catch (err) {
         console.error('[schedules] what ran this minute could not be stored:', err);
       }
     }
-    return due;
+    return out;
   }
 }

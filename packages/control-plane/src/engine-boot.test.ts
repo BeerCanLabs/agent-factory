@@ -251,3 +251,33 @@ describe('LG1 two instances that share no disk', () => {
     }
   });
 });
+
+describe('R3 schedules across a restart', () => {
+  it('a due minute missed while stopped is caught up once and ledgered; an old one is ledgered only', async () => {
+    const dir = tempDir();
+    try {
+      const ago = (m: number) => new Date(Math.floor(Date.now() / 60_000) * 60_000 - m * 60_000);
+      const cron = (d: Date) => `${d.getUTCMinutes()} ${d.getUTCHours()} * * *`;
+      const s = (id: string, due: Date) => ({ id, agentId: 'echo-agent', name: id, cron: cron(due), timezone: 'UTC', prompt: 'private words', enabled: true, createdAt: '2026-01-01T00:00:00.000Z' });
+      writeFileSync(join(dir, 'schedules.json'), JSON.stringify([s('recent', ago(5)), s('old', ago(60))]));
+      writeFileSync(join(dir, 'timekeeper.json'), JSON.stringify({ minute: ago(90).toISOString() }));
+      for (const start of [1, 2]) {
+        const b = await boot(dir);
+        assert.equal(await b.listening, true, b.log());
+        await sleep(300);
+        await b.stop();
+        const text = readFileSync(join(dir, 'ledger.jsonl'), 'utf8');
+        const rows = text.trim().split('\n').map((l) => JSON.parse(l) as Record<string, any>).filter((r) => r.agentId === 'echo-agent' && /^SCHEDULE_(CAUGHT_UP|MISSED)$/.test(r.action));
+        assert.deepEqual(rows.map((r) => [r.action, r.requestId, r.agentId, r.dueCount]).sort(), [
+          ['SCHEDULE_CAUGHT_UP', `recent@${ago(5).toISOString()}`, 'echo-agent', 1],
+          ['SCHEDULE_MISSED', `old@${ago(60).toISOString()}`, 'echo-agent', 1],
+        ].map((r) => (start === 1 ? r : [r[0], rows.find((x) => x.action === r[0])!.requestId, r[2], r[3]])), `start ${start}`);
+        assert.ok(!text.includes('private words'));
+      }
+      const runs = readdirSync(join(dir, 'runs')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(readFileSync(join(dir, 'runs', n), 'utf8')) as Record<string, any>);
+      assert.equal(runs.filter((r) => r.agentId === 'echo-agent').length, 1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
