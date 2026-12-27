@@ -16,7 +16,8 @@
 name: agent-factory
 
 x-factory-keys: &factory-keys
-  FACTORY_RUN_TOKEN_KEY: ${FACTORY_LOCAL_RUN_TOKEN_KEY:?run landing-zones/compose/generate-tokens.sh first}
+  # Run tokens are signed by the control plane alone; the gatekeeper-egress checks them with the public key.
+  FACTORY_RUN_TOKEN_ALG: ES256
   FACTORY_SECRETS_FILE: /run/factory.secrets
 
 services:
@@ -51,7 +52,7 @@ services:
       FACTORY_SEED_KEY_GATEKEEPER_INGRESS: ${FACTORY_LOCAL_GATEKEEPER_INGRESS_KEY:?run landing-zones/compose/generate-tokens.sh first}
       GATEKEEPER_INGRESS_URL: http://gatekeeper-ingress:8090
       GATEKEEPER_INGRESS_TOKEN: ${FACTORY_LOCAL_PRESENCE_TOKEN:?run landing-zones/compose/generate-tokens.sh first}
-      # Signs sign-in tokens. Only the control plane is given it.
+      # Signs sign-in and run tokens. Only the control plane is given it.
       FACTORY_AS_SIGNING_KEY: ${FACTORY_LOCAL_AS_SIGNING_KEY:?run landing-zones/compose/generate-tokens.sh first}
       FACTORY_CALLBACK_SIGNING_KEY: ${FACTORY_LOCAL_CALLBACK_SIGNING_KEY:?run landing-zones/compose/generate-tokens.sh first}
       FACTORY_PUBLIC_URL: http://control-plane:8088

@@ -43,7 +43,7 @@ const secret = (id: string) => [`projects/123/secrets/${id}`, 'secretmanager.goo
 const version = (id: string) => [`projects/123/secrets/${id}/versions/7`, 'secretmanager.googleapis.com/SecretVersion'] as const;
 
 describe('S1 the Google Cloud builder reads only skill packages (GAP-490)', () => {
-  const isBuilder = (b: { text: string }) => /member\s*=.*google_service_account\.(cloudbuild|skill_checker)\./.test(b.text);
+  const isBuilder = (b: { text: string }) => /member\s*=.*google_service_account\.(cloudbuild|cb_source|cb_sandbox|skill_checker)\./.test(b.text);
   it('no build account has a project-level storage role', () => {
     for (const b of resources('google_project_iam_member').filter(isBuilder)) assert.doesNotMatch(roleOf(b.text), /storage/, b.name);
   });
@@ -51,6 +51,7 @@ describe('S1 the Google Cloud builder reads only skill packages (GAP-490)', () =
     const grants = resources('google_storage_bucket_iam_member').filter(isBuilder);
     const packages = grants.filter((g) => /bucket\s*=\s*google_storage_bucket\.skill_packages\.name/.test(g.text));
     assert.equal(packages.length, 2);
+    assert.deepEqual(packages.map((g) => g.text.match(/google_service_account\.(\w+)/)?.[1]).sort(), ['cb_source', 'skill_checker']);
     for (const g of packages) assert.equal(roleOf(g.text), 'roles/storage.objectViewer');
     for (const g of grants) assert.doesNotMatch(g.text, /google_storage_bucket\.(mind|ledger_worm|state|config)\b/, g.name);
     assert.match(tf, /name\s*=\s*"FACTORY_SKILL_PACKAGES_URI"\s*value\s*=\s*"gs:\/\/\$\{google_storage_bucket\.skill_packages\.name\}\/"/);
@@ -92,7 +93,7 @@ describe('S1 the Google Cloud control plane holds only the rights it uses (GAP-4
   });
   it('it acts only as the agent, builder and skill-checker accounts', () => {
     const users = resources('google_service_account_iam_member').filter((b) => /serviceAccountUser/.test(b.text) && /control_plane\./.test(b.text));
-    assert.deepEqual(users.map((b) => b.text.match(/service_account_id\s*=\s*google_service_account\.(\w+)/)?.[1]).sort(), ['agent', 'cloudbuild', 'skill_checker']);
+    assert.deepEqual(users.map((b) => b.text.match(/service_account_id\s*=\s*google_service_account\.(\w+)/)?.[1]).sort(), ['agent', 'cb_sandbox', 'cb_source', 'cloudbuild', 'skill_checker']);
     const identity = cpProject.filter((b) => /serviceAccount/.test(roleOf(b.text)));
     assert.equal(identity.length, 2);
     for (const b of identity) assert.match(b.text, /project\s*=\s*var\.agent_identity_project_id/, b.name);
@@ -151,6 +152,18 @@ describe('S1 the sign-in and run signing key is permanent and only the control p
     const compose = read('landing-zones/compose/docker-compose.yml');
     assert.equal(compose.match(/FACTORY_LOCAL_AS_SIGNING_KEY/g)?.length, 1);
     assert.match(compose.slice(compose.indexOf('\n  control-plane:'), compose.indexOf('\n  gatekeeper-egress:')), /FACTORY_AS_SIGNING_KEY: \$\{FACTORY_LOCAL_AS_SIGNING_KEY:\?/);
+  });
+});
+
+describe('S1 run tokens are made by the control plane alone (GAP-321, GAP-524)', () => {
+  it('both services use the public-key kind, and the shared key is nowhere in either landing zone', () => {
+    const zones = ['landing-zones/gcp', 'landing-zones/compose'].flatMap((d) => files(d, (f) => /\.(tf|ya?ml|sh|mjs|env)$/.test(f)));
+    for (const f of zones) assert.doesNotMatch(read(f), /RUN_TOKEN_KEY/, f);
+    assert.match(resource('google_cloud_run_v2_service', 'control_plane'), /name\s*=\s*"FACTORY_RUN_TOKEN_ALG"\s*value\s*=\s*"ES256"/);
+    assert.match(read('landing-zones/gcp/egress.tf'), /-e FACTORY_RUN_TOKEN_ALG=ES256/);
+    const compose = read('landing-zones/compose/docker-compose.yml');
+    assert.match(compose, /^x-factory-keys: &factory-keys\n(?:  .*\n)*?  FACTORY_RUN_TOKEN_ALG: ES256$/m);
+    for (const s of ['control-plane', 'gatekeeper-egress']) assert.match(compose.slice(compose.indexOf(`\n  ${s}:`)).split(/\n  \w[\w-]*:\n/)[1], /<<: \*factory-keys/, s);
   });
 });
 

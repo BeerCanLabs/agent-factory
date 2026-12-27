@@ -203,7 +203,7 @@ describe('GCP installer provider: deployment record rules', () => {
     assert.deepEqual(seedEnvs.sort(), ['FACTORY_SEED_KEY_GATEKEEPER_EGRESS', 'FACTORY_SEED_KEY_GATEKEEPER_INGRESS']);
     // Egress: the VM presents FACTORY_GATEKEEPER_EGRESS_TOKEN (egress.tf reads that secret at boot).
     assert.equal(secretOf(cp, 'FACTORY_SEED_KEY_GATEKEEPER_EGRESS'), 'FACTORY_GATEKEEPER_EGRESS_TOKEN');
-    assert.match(egressTf, /for s in FACTORY_GATEKEEPER_EGRESS_TOKEN /);
+    assert.match(egressTf, /for s in FACTORY_GATEKEEPER_EGRESS_TOKEN[ ;]/);
     // Ingress: it presents FACTORY_TOKEN, mounted from GATEKEEPER_INGRESS_OPERATOR_TOKEN.
     assert.equal(secretOf(ing, 'FACTORY_TOKEN'), 'GATEKEEPER_INGRESS_OPERATOR_TOKEN');
     assert.equal(secretOf(cp, 'FACTORY_SEED_KEY_GATEKEEPER_INGRESS'), 'GATEKEEPER_INGRESS_OPERATOR_TOKEN');

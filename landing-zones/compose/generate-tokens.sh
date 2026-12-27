@@ -14,7 +14,6 @@ add() { # name [prefix]
   printf '%s=%s%s\n' "$1" "${2:-}" "$(random)" >> "$file"
 }
 add FACTORY_LOCAL_ADMIN_TOKEN
-add FACTORY_LOCAL_RUN_TOKEN_KEY
 add FACTORY_LOCAL_CALLBACK_SIGNING_KEY
 add FACTORY_LOCAL_PRESENCE_TOKEN
 # The control plane accepts a service key only in this shape.

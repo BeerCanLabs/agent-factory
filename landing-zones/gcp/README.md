@@ -148,7 +148,7 @@ Enabled automatically by `main.tf`:
 
 ```
 factory-token               # Control plane bearer token
-factory-run-token-key       # JWT signing key for run tokens
+factory-as-signing-key      # P-256 private key: signs sign-in and run tokens; the control plane alone reads it
 factory-callback-signing-key # Callback HMAC key
 gatekeeper-ingress-token               # gatekeeper-ingress ↔ Control plane token
 gatekeeper-ingress-operator-token      # gatekeeper-ingress operator token
@@ -224,7 +224,7 @@ node landing-zones/gcp/installer/provider.mjs apply    --deployment <id> --yes
 The provider does the following:
 - creates the project and links billing (when `create_project` is set),
 - enables APIs and creates the versioned state bucket,
-- generates the six platform tokens and the signing key into Secret Manager without displaying them,
+- generates the five platform tokens and the signing key into Secret Manager without displaying them,
 - mirrors release images into the `platform` Artifact Registry repo **by digest**,
 - then plans and applies.
 

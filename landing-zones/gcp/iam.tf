@@ -172,10 +172,10 @@ resource "google_storage_bucket_iam_member" "cp_skill_packages_admin" {
   member = "serviceAccount:${google_service_account.control_plane.email}"
 }
 
-resource "google_storage_bucket_iam_member" "cb_skill_packages_reader" {
+resource "google_storage_bucket_iam_member" "cb_source_skill_packages_reader" {
   bucket = google_storage_bucket.skill_packages.name
   role   = "roles/storage.objectViewer"
-  member = "serviceAccount:${google_service_account.cloudbuild.email}"
+  member = "serviceAccount:${google_service_account.cb_source.email}"
 }
 
 resource "google_storage_bucket_iam_member" "skill_checker_skill_packages_reader" {
@@ -195,6 +195,18 @@ resource "google_pubsub_topic_iam_member" "cp_events_publisher" {
 # in the agent identity project (cp_agent_identity_user).
 resource "google_service_account_iam_member" "cp_acts_as_builder" {
   service_account_id = google_service_account.cloudbuild.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+resource "google_service_account_iam_member" "cp_acts_as_cb_source" {
+  service_account_id = google_service_account.cb_source.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.control_plane.email}"
+}
+
+resource "google_service_account_iam_member" "cp_acts_as_cb_sandbox" {
+  service_account_id = google_service_account.cb_sandbox.name
   role               = "roles/iam.serviceAccountUser"
   member             = "serviceAccount:${google_service_account.control_plane.email}"
 }
@@ -291,7 +303,7 @@ resource "google_secret_manager_secret_iam_member" "cp_egress_token" {
 }
 
 resource "google_secret_manager_secret_iam_member" "gw_runtime_secrets" {
-  for_each  = toset(["FACTORY_GATEKEEPER_EGRESS_TOKEN", "FACTORY_RUN_TOKEN_KEY"])
+  for_each  = toset(["FACTORY_GATEKEEPER_EGRESS_TOKEN"])
   secret_id = "${local.secrets_prefix}${each.value}"
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.gatekeeper_egress.email}"

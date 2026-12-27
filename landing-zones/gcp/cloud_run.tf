@@ -407,8 +407,12 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = jsonencode({ routes = [] })
       }
 
-      # The key that signs sign-in tokens (and run tokens, once they are ES256). The control plane reads it by this name;
-      # no other service is given it (S1).
+      # The key that signs sign-in and run tokens. The control plane reads it by this name; no other service is given it.
+      # The gatekeeper-egress checks run tokens with the public half, so it can tell whose they are and never make one (S1).
+      env {
+        name  = "FACTORY_RUN_TOKEN_ALG"
+        value = "ES256"
+      }
       env {
         name  = "FACTORY_AS_SIGNING_KEY_SECRET"
         value = "FACTORY_AS_SIGNING_KEY"
@@ -420,15 +424,6 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value_source {
           secret_key_ref {
             secret  = "${local.secrets_prefix}FACTORY_TOKEN"
-            version = "latest"
-          }
-        }
-      }
-      env {
-        name = "FACTORY_RUN_TOKEN_KEY"
-        value_source {
-          secret_key_ref {
-            secret  = "${local.secrets_prefix}FACTORY_RUN_TOKEN_KEY"
             version = "latest"
           }
         }

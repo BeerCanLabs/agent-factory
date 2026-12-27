@@ -17,7 +17,7 @@ export const EGRESS_MODES = ['dual_homed', 'nat', 'none'];
 export const INGRESS_MODES = ['cloudflare', 'cidrs', 'open'];
 export const GENERATED_SECRETS = [
   'FACTORY_TOKEN', 'FACTORY_CALLBACK_SIGNING_KEY', 'FACTORY_GATEKEEPER_EGRESS_TOKEN',
-  'FACTORY_RUN_TOKEN_KEY', 'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
+  'GATEKEEPER_INGRESS_TOKEN', 'GATEKEEPER_INGRESS_OPERATOR_TOKEN',
 ];
 // P-256 private keys, made once like the tokens above. Only the control plane may read them (S1).
 export const GENERATED_SIGNING_KEYS = ['FACTORY_AS_SIGNING_KEY'];
