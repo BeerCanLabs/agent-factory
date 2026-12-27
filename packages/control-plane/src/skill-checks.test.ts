@@ -657,6 +657,7 @@ describe('SK1 the CodeBuild skill checker and its project', () => {
     assert.equal((await skillCheckerFromEnv({ FACTORY_DEPLOY_PROVIDER: 'aws' }))?.name, 'codebuild');
     assert.equal((await skillCheckerFromEnv({ FACTORY_RUNTIME: 'ecs' }))?.name, 'codebuild');
     assert.equal((await skillCheckerFromEnv({ FACTORY_SKILL_CHECKER: 'local' }))?.name, 'local');
+    await assert.rejects(skillCheckerFromEnv({ FACTORY_RUNTIME: 'docker', FACTORY_SKILL_CHECKER: 'local' }), /development/, 'a deployed factory never runs skill code locally');
     assert.equal(await skillCheckerFromEnv({}), undefined);
     assert.equal(await skillCheckerFromEnv({ FACTORY_RUNTIME: 'ecs', FACTORY_SKILL_CHECKER: 'none' }), undefined);
   });

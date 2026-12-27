@@ -14,6 +14,7 @@ import { FileConfigBackend, VersionedConfigStore } from '@beercanlabs/factory-re
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
 import { createFactoryServer, type FactoryState } from './app.js';
+import { SKILL_BUILDER_SOUL, SKILL_BUILDER_SOUL_BEFORE_CHECKS } from './factory-manager-admit.js';
 import { recordModelProbe } from './model-probe-state.js';
 import { delegatedOpsOf } from './agent-creation.js';
 
@@ -124,6 +125,20 @@ describe('E7-S6 (#1217): admit the Skill Builder as a configuration agent', { co
     assert.equal(state.configs!.current(ID)!.version, version);
     assert.equal(JSON.stringify(state.policies.get(ID)), policy);
     assert.equal(rows().length, 1);
+  });
+
+  it('SK1 a stored soul this factory shipped before is refreshed to say a skill waits for checks and approval; an edited one stays', async () => {
+    const soulNow = () => state.configs!.current(ID)!.agent?.soul;
+    const setSoul = (soul: string) => state.configs!.put({ agentId: ID, source: {}, skills: [], policy: null, agent: { ...state.configs!.current(ID)!.agent, soul } } as never, { updatedBy: 'user:admin', reason: 'test', replaces: ['agent'] });
+    for (const shipped of [SKILL_BUILDER_SOUL_BEFORE_CHECKS, SKILL_BUILDER_SOUL_BEFORE_CHECKS.split('\n').slice(0, -1).join('\n')]) {
+      await setSoul(shipped);
+      assert.equal((await admit()).status, 200);
+      assert.equal(soulNow(), SKILL_BUILDER_SOUL);
+    }
+    await setSoul(`${SKILL_BUILDER_SOUL_BEFORE_CHECKS}\nAnswer in French.`);
+    await admit();
+    assert.match(soulNow()!, /French/);
+    await setSoul(SKILL_BUILDER_SOUL);
   });
 
   const call = async (roles: string[], body: Record<string, unknown>) => {

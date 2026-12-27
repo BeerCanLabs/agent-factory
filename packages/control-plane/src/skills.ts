@@ -140,7 +140,7 @@ export async function skillCheckerFromEnv(env: NodeJS.ProcessEnv = process.env, 
     const { cloudBuildSkillChecker } = await import('./gcp/skill-checker.js');
     return cloudBuildSkillChecker();
   }
-  if (kind === 'local') return localSkillChecker({ packageStore: opts.packageStore });
+  if (kind === 'local') return localSkillChecker({ packageStore: opts.packageStore, env });
   if (kind !== 'none') console.warn(`[control-plane] FACTORY_SKILL_CHECKER=${kind} is not a checker (codebuild, cloudbuild, local, none); skill checks are off`);
   return undefined;
 }

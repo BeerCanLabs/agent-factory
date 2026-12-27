@@ -231,10 +231,18 @@ def _build(state: dict, client: SkillBuilderClient, model: ModelClient, memory: 
     skill = registered.get("skill") if isinstance(registered.get("skill"), dict) else {}
     sid = str(skill.get("id") or skill_key)
     version = str(skill.get("version") or "1.0.0")
-    attached = client.attach_skill(brief["targetAgent"], sid, version)
-    state["phase"] = "done"
     state["skill"] = {"id": sid, "version": version}
     prefix = ("\n".join(notices) + "\n") if notices else ""
+    if skill.get("status") != "approved":
+        # SK1: a new version waits for the factory's checks and a person's approval. "attach" later tries again.
+        state["phase"] = "registered"
+        state["match"] = {"id": sid, "version": version}
+        return (
+            f"{prefix}I registered {sid}@{version}. I checked it without running it; the factory now runs its own checks, and a person has to approve it. "
+            f"I have not attached it to {brief['targetAgent']}. Once it is approved, say attach and I will."
+        )
+    attached = client.attach_skill(brief["targetAgent"], sid, version)
+    state["phase"] = "done"
     if attached.get("ok") is not True:
         return f"{prefix}I registered {sid}@{version}, but attaching it to {brief['targetAgent']} was refused ({attached.get('error') or 'forbidden'})."
     return f"{prefix}I registered {sid}@{version} and attached it to {brief['targetAgent']}."
@@ -301,6 +309,8 @@ def _confirm(state: dict, text: str, client: SkillBuilderClient, model: ModelCli
         state["phase"] = "build"
         state["forceBuild"] = True
         return _workflow(state, client, model, memory)
+    if state.get("phase") == "registered":
+        return f"{match.get('id')}@{match.get('version')} is registered and waits for the factory's checks and a person's approval. Once it is approved, say attach."
     return _proposal(brief, match)
 
 
@@ -308,7 +318,7 @@ def turn(state: dict, payload: object, client: SkillBuilderClient, model: ModelC
     text = message_text(payload)
     if not text and state.get("phase") == "interview" and not state.get("brief"):
         return "I am the skill builder. Tell me what you want the skill to do, what it reads and returns, which agent should get it, and any external system it must reach."
-    if state.get("phase") == "recommend":
+    if state.get("phase") in ("recommend", "registered"):
         _remember(state, "user", text)
         reply = _confirm(state, text, client, model, memory)
         _remember(state, "assistant", reply)

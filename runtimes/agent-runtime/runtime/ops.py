@@ -64,19 +64,19 @@ OPS: list[tuple[str, str, str, str, dict]] = [
         "Search the skill catalog before writing a new skill.",
         {"type": "object", "properties": {"query": {"type": "string"}, "capability": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}},
     ),
-    ("validate_skill_package", "skills.build", "validate_package", "Validate a skill package (static checks and its own tests) without saving it. Returns diagnostics to fix.", _FILES),
+    ("validate_skill_package", "skills.build", "validate_package", "Validate a skill package without saving it. Static checks only: the package is not run, so never say it was run or tested. Returns diagnostics to fix.", _FILES),
     (
         "register_skill_package",
         "skills.build",
         "register_package",
-        "Register a validated skill package for the person's own use. Never claim it was registered unless this returned ok.",
+        "Register a validated skill package for the person. It then waits for the factory's checks and a person's approval before it can be attached. Never claim it was registered unless this returned ok, or that it is ready to use.",
         _FILES,
     ),
     (
         "attach_skill",
         "skills.build",
         "attach_skill",
-        "Attach a registered skill version to an agent the person owns.",
+        "Attach an approved skill version to an agent the person owns.",
         {
             "type": "object",
             "properties": {"agentId": {"type": "string"}, "skillId": {"type": "string"}, "version": {"type": "string"}},
