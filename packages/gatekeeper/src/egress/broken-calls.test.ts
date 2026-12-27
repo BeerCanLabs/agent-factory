@@ -45,6 +45,7 @@ describe('E3 E5 a call that times out, breaks or is abandoned is ended and count
         { id: 'models', kind: 'models' },
         { id: 'anthropic', kind: 'llm', provider: 'anthropic', upstream: `http://127.0.0.1:${up}` },
         { id: 'svc', kind: 'http', upstream: `http://127.0.0.1:${up}` },
+        { id: 'slow-name', kind: 'http', upstream: `http://slow.example.com:${up}` },
       ],
       prices: { m1: { inputPerMTok: 1, outputPerMTok: 1 } },
       modelCatalog: { m1: { provider: 'p', id: 'v1', price: { inputPerMTok: 1, outputPerMTok: 1 } }, m2: { provider: 'p', id: 'v2', price: { inputPerMTok: 1, outputPerMTok: 1 } } },
@@ -66,6 +67,10 @@ describe('E3 E5 a call that times out, breaks or is abandoned is ended and count
         },
       },
       runTokens: tokens, control, providers: [], contextTtlMs: 0, upstreamTimeoutMs: 300,
+      resolveHost: async () => {
+        await sleep(100);
+        return [{ address: '127.0.0.1', family: 4 }];
+      },
     });
 
   before(async () => {
@@ -123,7 +128,7 @@ describe('E3 E5 a call that times out, breaks or is abandoned is ended and count
     upstreamClosed = false;
     mode = '';
     const runId = `r${++seq}`;
-    ctx = { run: { runId, agentId: `a${seq}`, state: 'WORKING', live: true }, agentState: 'WORKING', policySet: true, policy: { routes: ['models', 'anthropic', 'svc'], models: ['m1', 'm2'], currentModel: 'm1', primaryModel: 'm1', secondaryModel: 'm2' }, spend: { run: 0, day: 0, month: 0 } };
+    ctx = { run: { runId, agentId: `a${seq}`, state: 'WORKING', live: true }, agentState: 'WORKING', policySet: true, policy: { routes: ['models', 'anthropic', 'svc', 'slow-name'], models: ['m1', 'm2'], currentModel: 'm1', primaryModel: 'm1', secondaryModel: 'm2' }, spend: { run: 0, day: 0, month: 0 } };
     token = await tokens.mint({ runId, agentId: ctx.run.agentId });
   });
 
@@ -186,6 +191,14 @@ describe('E3 E5 a call that times out, breaks or is abandoned is ended and count
     assert.equal(upstreamClosed, true);
     assert.ok(chunks < 12, `${chunks} chunks`);
     assert.deepEqual([llm().length, llm()[0].action], [1, 'METERING_GAP']);
+  });
+
+  it('a caller that left before the request went out does not keep the provider sending', async () => {
+    const { req } = send('/slow-name/x', undefined);
+    await sleep(40);
+    req.destroy();
+    await sleep(300);
+    assert.ok(chunks < 5, `${chunks} chunks`);
   });
 
   it('when the caller leaves, a non-streamed native call finishes and is counted exactly', async () => {

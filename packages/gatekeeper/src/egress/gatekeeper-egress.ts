@@ -1698,6 +1698,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (late) finish(504, ended, () => send(res, 504, { error: 'upstream_timeout' }));
         else finish(gone ? 499 : 502, ended, () => send(res, 502, { error: 'upstream_unreachable' }));
       });
+      // Gone while the address or a credential was being looked up: its `close` has already been and will not come again.
+      if (callerLeft(res)) onGone();
       if (body.length) up.write(body);
       up.end();
     });
@@ -2196,8 +2198,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
     const hold = holds.open(payerOf(ctx));
     const stop = stoppable();
+    const images = typeof parsed.n === 'number' && parsed.n > 1 ? parsed.n : 1;
     try {
-      const images = typeof parsed.n === 'number' && parsed.n > 1 ? parsed.n : 1;
       const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(imageReq), maxTokens: images * IMAGE_OUTPUT_TOKENS, lower: false, limited: budgeted(ctx) });
       if (!fit.ok) return denyBudget(res, ctx, route, fit);
       const result = await generateSubscriptionImage(subscriptionOptions, entry, imageReq, stop.signal);
@@ -2247,7 +2249,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       const e = err instanceof ModelUpstreamError ? err : undefined;
       if (e?.detail.mayBeBilled) {
-        const usage: Usage = { model: requestedName, input: estimateInputTokens(imageReq), output: IMAGE_OUTPUT_TOKENS, cacheRead: 0, cacheWrite: 0 };
+        const usage: Usage = { model: requestedName, input: estimateInputTokens(imageReq), output: images * IMAGE_OUTPUT_TOKENS, cacheRead: 0, cacheWrite: 0 };
         recordUsage(ctx, route, { usage, model: requestedName, price, request: parsed, requestId, action: 'METERING_GAP', hold, extra: { provider: entry.provider, upstreamModel: entry.id, endpoint: 'images/generations', ...catalogEntryLedgerMeta(entry) } });
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -2562,7 +2564,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
-        if (!done.ok && done.kind === 'refused' && (done.status === 402 || done.status === 499)) return deny(res, ctx, route, 402, done.code, done.detail);
+        if (!done.ok && done.kind === 'refused' && (done.status === 402 || done.status === 499)) return deny(res, ctx, route, done.status, done.code, done.detail);
 
         if (!done.ok && done.kind === 'refused') {
           failures.push({
