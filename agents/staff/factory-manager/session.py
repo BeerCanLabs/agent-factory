@@ -132,6 +132,12 @@ def tool_definitions(tools: object) -> list[dict]:
     return out
 
 
+# A ceiling, not a target. On a model that thinks before it answers, the thinking counts toward this limit, so a low one can
+# leave no room for the answer. The same limit and time as the shared runtime (runtimes/agent-runtime/runtime/factory.py).
+MAX_OUTPUT_TOKENS = 8192
+MODEL_TIMEOUT_SECONDS = 300
+
+
 class ModelClient:
     """The factory model API (OpenAI Chat Completions). The run token is the only credential (E5, S1)."""
 
@@ -143,7 +149,7 @@ class ModelClient:
     def complete(self, messages: list[dict], tools: list[dict]) -> dict:
         if not self.base_url or not self.token:
             return {"error": "factory_unconfigured"}
-        body: dict = {"max_tokens": 1024, "messages": messages}
+        body: dict = {"max_tokens": MAX_OUTPUT_TOKENS, "messages": messages}
         if self.model:
             body["model"] = self.model
         if tools:
@@ -155,7 +161,7 @@ class ModelClient:
             headers={"content-type": "application/json", "authorization": f"Bearer {self.token}"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=120) as res:
+            with urllib.request.urlopen(req, timeout=MODEL_TIMEOUT_SECONDS) as res:
                 return json.loads(res.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
             try:

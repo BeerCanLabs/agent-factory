@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -162,6 +163,32 @@ class SourceRulesTest(unittest.TestCase):
         source = "\n".join((Path(__file__).parent.parent / f).read_text("utf-8") for f in ("agent.py", "session.py"))
         for banned in ("import boto3", "import anthropic", "import openai", "API_KEY", "FACTORY_TOKEN"):
             self.assertNotIn(banned, source)
+
+
+class ModelRequestTest(unittest.TestCase):
+    """GAP-539: hidden thinking counts toward the output limit, so the limit and the time allowed for it match the shared runtime's."""
+
+    def test_the_reply_limit_and_the_time_allowed_leave_room_for_a_long_answer(self):
+        seen = {}
+
+        class Res:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return json.dumps(says("ok")).encode()
+
+        def urlopen(req, timeout=None):
+            seen["body"], seen["timeout"] = json.loads(req.data), timeout
+            return Res()
+
+        with mock.patch.object(session.urllib.request, "urlopen", urlopen):
+            ModelClient(base_url="http://factory.test", token="t", model="m").complete([{"role": "user", "content": "hi"}], [])
+        self.assertEqual(seen["body"]["max_tokens"], 8192)
+        self.assertGreaterEqual(seen["timeout"], 300)
 
 
 if __name__ == "__main__":
