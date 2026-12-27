@@ -113,7 +113,7 @@ async function handleAppend(
           const written = appendTurns(join(dest, NOTEBOOK_FILE), parsed.value);
           // A run that began meanwhile has read the notebook as it was: saving now would set that run's own saves aside.
           if (activeRun(state, agentId)) throw new NotebookBusyError();
-          if ((await mind.save({ files: true })) !== 'conflict') return written;
+          if ((await mind.save()) !== 'conflict') return written;
           if (attempt >= APPEND_TRIES) throw new NotebookBusyError();
         } finally {
           rmSync(dest, { recursive: true, force: true });

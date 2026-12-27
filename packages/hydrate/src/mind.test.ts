@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fakeStore, type FakeStore } from '../test/stores.js';
 import { pack, unpack } from './archive.js';
-import { CONFLICTS_PREFIX, Mind, ORIGINAL_KEY, SNAPSHOT_KEY, openMind } from './mind.js';
+import { CONFLICTS_PREFIX, Mind, SNAPSHOT_KEY, openMind } from './mind.js';
 import { openObjects, signS3, type ObjectStore } from './objects.js';
 
 const root = mkdtempSync(join(tmpdir(), 'mind-test-'));
@@ -55,17 +55,17 @@ for (const kind of ['folder', 's3', 'gcs'] as const) {
       const { objects, wake } = fresh();
       const first = await wake('r0');
       write(first.dir, 'seed').close();
-      assert.equal(await first.mind.save({ files: true }), 'saved');
+      assert.equal(await first.mind.save(), 'saved');
 
       const a = await wake('run-a');
       const b = await wake('run-b');
       write(b.dir, 'b1', 'b2').close();
-      assert.equal(await b.mind.save({ files: true }), 'saved');
+      assert.equal(await b.mind.save(), 'saved');
       write(a.dir, 'a1').close();
-      assert.equal(await a.mind.save({ files: true }), 'conflict');
+      assert.equal(await a.mind.save(), 'conflict');
       assert.ok(a.mind.conflict);
       write(a.dir, 'a2').close();
-      assert.equal(await a.mind.save({ files: true }), 'conflict', 'it keeps saving, beside the current one');
+      assert.equal(await a.mind.save(), 'conflict', 'it keeps saving, beside the current one');
 
       assert.deepEqual(rows((await wake()).dir), ['seed', 'b1', 'b2']);
       const kept = await keysOf(objects, CONFLICTS_PREFIX);
@@ -103,7 +103,7 @@ for (const kind of ['folder', 's3', 'gcs'] as const) {
       assert.deepEqual(rows((await wake()).dir), ['one', 'two', 'not yet']);
     });
 
-    it('AM6 an older mind is converted once, intact, and the original kept', async () => {
+    it('AM6 an older mind is converted once, intact, and the original kept as it was', async () => {
       const { objects, wake } = fresh();
       const old = folder();
       const db = write(old, 'x', 'y');
@@ -112,87 +112,38 @@ for (const kind of ['folder', 's3', 'gcs'] as const) {
       await objects.put('notes/héllo & (1).md', Buffer.from('note'));
       await objects.put('volumes/2026-07/agent_state.db', Buffer.from('closed'));
       await objects.put('.volume-requests/2026-07.done', Buffer.from(''));
-      const before = await objects.get('agent_state.db-wal');
+      const original = await objects.list('');
 
       const a = await wake();
       assert.equal(existsSync(join(a.dir, 'volumes')), false, 'closed volumes are not read on a wake');
       assert.equal(existsSync(join(a.dir, '.volume-requests')), false);
-      assert.equal(await a.mind.save({ files: true }), 'saved', 'converted by the first save although nothing changed');
+      assert.equal(await a.mind.save(), 'saved', 'converted by the first save although nothing changed');
       assert.deepEqual(rows(a.dir), ['x', 'y']);
-      const original = await unpack((await objects.get(ORIGINAL_KEY)).body);
-      assert.deepEqual(original.map((e) => e.name).sort(), ['agent_state.db', 'agent_state.db-shm', 'agent_state.db-wal', 'notes/héllo & (1).md']);
-      assert.deepEqual(original.find((e) => e.name === 'agent_state.db-wal')?.body, before.body);
 
       const b = await wake();
       assert.deepEqual(rows(b.dir), ['x', 'y']);
       assert.equal(readFileSync(join(b.dir, 'notes/héllo & (1).md'), 'utf8'), 'note');
       write(b.dir, 'z').close();
-      await b.mind.save({ files: true });
-      assert.deepEqual((await objects.get(ORIGINAL_KEY)).body.length > 0, true);
-      assert.deepEqual((await unpack((await objects.get(ORIGINAL_KEY)).body)).map((e) => e.name).sort(), original.map((e) => e.name).sort(), 'kept as it was');
-      assert.equal((await objects.get('volumes/2026-07/agent_state.db')).body.toString(), 'closed');
-    });
+      await b.mind.save();
+      const now = await objects.list('');
+      assert.deepEqual([...now].filter(([k]) => k !== SNAPSHOT_KEY), [...original], 'no older object was changed, added or removed');
 
-    it('AM6 an agent put back on an earlier image has its recent memory, and what it adds there is not lost', async () => {
-      const { objects, wake } = fresh();
-      const a = await wake();
-      write(a.dir, 'new image').close();
-      await a.mind.save({ files: true });
-      /** What an earlier image does: copy the files down, work, copy them back, and drop the journals SQLite removed. */
-      const older = async (...add: string[]) => {
-        const dir = folder('old');
-        for (const k of await keysOf(objects)) if (!k.startsWith('volumes/')) file(dir, k, (await objects.get(k)).body);
-        if (add.length) write(dir, ...add).close();
-        for (const k of readdirSync(dir)) await objects.put(k, readFileSync(join(dir, k)));
-        return rows(dir);
-      };
-      assert.deepEqual(await older('old image'), ['new image', 'old image']);
-
-      const b = await wake('back');
-      assert.deepEqual(rows(b.dir), ['new image', 'old image']);
-      write(b.dir, 'new again').close();
-      assert.equal(await b.mind.save({ files: true }), 'saved');
-      assert.equal((await keysOf(objects, CONFLICTS_PREFIX)).length, 1, 'the save it stepped past is kept');
-      assert.deepEqual(rows((await wake()).dir), ['new image', 'old image', 'new again']);
-      await older(); // it woke and changed nothing
-      assert.deepEqual(rows((await wake()).dir), ['new image', 'old image', 'new again']);
-      assert.equal((await keysOf(objects, CONFLICTS_PREFIX)).length, 1);
-    });
-
-    it('AM6 a write of the older format cut off half way is known as ours: the save stays current', async () => {
-      const { objects, wake } = fresh();
-      const a = await wake();
-      write(a.dir, 'one').close();
-      file(a.dir, 'z.md', 'first');
-      await a.mind.save({ files: true });
-      write(a.dir, 'two').close();
-      file(a.dir, 'z.md', 'second');
-      const real = objects.put;
-      objects.put = async (key, ...rest) => {
-        if (key === 'z.md') throw new Error('killed');
-        return real(key, ...rest);
-      };
-      await assert.rejects(a.mind.save({ files: true }), /killed/);
-      objects.put = real;
-      const b = await wake();
-      assert.deepEqual(rows(b.dir), ['one', 'two']);
-      assert.equal(readFileSync(join(b.dir, 'z.md'), 'utf8'), 'second');
-      assert.equal(await a.mind.save({ files: true }), 'unchanged', 'and the rest follows on the next try');
-      assert.equal((await objects.get('z.md')).body.toString(), 'second');
+      await objects.put('agent_state.db', Buffer.from('something else'));
+      assert.deepEqual(rows((await wake()).dir), ['x', 'y', 'z'], 'once converted, the older objects are not read again');
     });
 
     it('AM6 nothing is sent when nothing changed', async () => {
       const { objects, wake } = fresh();
       const a = await wake();
       write(a.dir, 'one').close();
-      await a.mind.save({ files: true });
+      await a.mind.save();
       const puts: string[] = [];
       const real = objects.put;
       objects.put = async (key, ...rest) => (puts.push(key), real(key, ...rest));
-      assert.equal(await a.mind.save({ files: true }), 'unchanged');
+      assert.equal(await a.mind.save(), 'unchanged');
       const db = new DatabaseSync(join(a.dir, 'agent_state.db'));
       db.prepare('SELECT * FROM t').all(); // reading is not a change
-      assert.equal(await a.mind.save({ files: true }), 'unchanged');
+      assert.equal(await a.mind.save(), 'unchanged');
       db.close();
       assert.deepEqual(puts, []);
     });
@@ -256,7 +207,7 @@ for (const kind of ['s3', 'gcs'] as const) {
       const a = await open('part');
       write(a.dir, '1').close();
       file(a.dir, 'notes.md', 'n');
-      await a.mind.save({ files: true });
+      await a.mind.save();
       const dir = folder();
       file(dir, 'notes.md', 'mine');
       fake.hook = (m, k) => (m === 'GET' && k.endsWith('snapshot.tgz') ? 403 : undefined);
@@ -284,7 +235,7 @@ for (const kind of ['s3', 'gcs'] as const) {
       write(a.dir, '1').close();
       let n = 0;
       fake.hook = () => (n++ % 2 === 0 ? 503 : undefined);
-      assert.equal(await a.mind.save({ files: true }), 'saved');
+      assert.equal(await a.mind.save(), 'saved');
       fake.hook = () => undefined;
       assert.deepEqual(rows((await open('faults')).dir), ['1']);
     });

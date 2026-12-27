@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NOTEBOOK_ROTATION, notebookEnv, openMind } from './index.js';
@@ -10,6 +10,13 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { existsSync } from 'node:fs';
+
+/** A file as the next wake would find it. */
+async function saved(root: string, prefix: string, name: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), 'saved-'));
+  await openMind({ root }, prefix, dir);
+  return readFileSync(join(dir, name), 'utf8');
+}
 
 describe('hydrate', () => {
   it('rehydrates after ephemeral disk is destroyed', async () => {
@@ -40,7 +47,7 @@ describe('E6 mind storage is platform traffic', () => {
       stdio: 'ignore',
     });
     assert.equal(await new Promise((r) => child.on('exit', r)), 0);
-    assert.ok(s3.objects.has('agent/note.md'));
+    assert.ok(s3.objects.has('agent/volumes/.mind/snapshot.tgz'));
     assert.deepEqual(proxied, []);
     proxy.close();
     await s3.close();
@@ -76,8 +83,8 @@ describe('AM3 notebooks rotate; closed volumes are cold storage', () => {
 
       file(work, 'notebook.db', 'updated');
       file(work, 'volumes/2026-10/notebook.db', 'just closed');
-      await mind.save({ files: true });
-      assert.equal(readFileSync(join(store, 'agent/notebook.db'), 'utf8'), 'updated');
+      await mind.save();
+      assert.equal(await saved(store, 'agent', 'notebook.db'), 'updated');
       assert.equal(readFileSync(join(store, 'agent/volumes/2026-07/notebook.db'), 'utf8'), 'old', 'an older volume survives a push');
       assert.equal(readFileSync(join(store, 'agent/volumes/2026-10/notebook.db'), 'utf8'), 'just closed', 'a newly closed volume is archived');
     } finally {
@@ -151,7 +158,8 @@ describe('AM3 notebooks rotate; closed volumes are cold storage', () => {
       const code = await main(['--', process.execPath, '-e', workerCode]);
       assert.equal(code, 0, 'worker should succeed');
 
-      assert.equal(existsSync(join(store, 'agent/local_scratch.txt')), false, 'local files not pushed to store');
+      assert.deepEqual(readdirSync(join(store, 'agent')).sort(), ['store_only.txt', 'volumes'], 'nothing was saved to the store');
+      assert.deepEqual(readdirSync(join(store, 'agent/volumes')), ['2026-07']);
       // Mind dir should have received the requested volume
       assert.equal(readFileSync(join(work, 'volumes/2026-07/notebook.db'), 'utf8'), 'volume data');
     } finally {
@@ -186,7 +194,7 @@ describe('AM3 notebooks rotate; closed volumes are cold storage', () => {
       const code = await main(['--', process.execPath, '-e', workerCode]);
       assert.equal(code, 0, 'worker should succeed');
 
-      assert.equal(readFileSync(join(store, 'agent/new.md'), 'utf8'), 'prior memory + updated');
+      assert.equal(await saved(store, 'agent', 'new.md'), 'prior memory + updated');
     } finally {
       for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
       Object.assign(process.env, savedEnv);

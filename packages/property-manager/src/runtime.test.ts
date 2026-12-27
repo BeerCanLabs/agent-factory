@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, readdirSync } from 'node:fs';
+import { openMind } from '@beercanlabs/factory-hydrate';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AgentRecord } from './lifecycle.js';
@@ -108,11 +109,13 @@ describe('AM3 the local runtime writes a notebook back only after reading it', (
       await rt.start(agent, {}, { runId: 'r', runEnv: { FACTORY_MEMORY: 'false' } });
       assert.equal(existsSync(join(root, 'work', 'local', 'note.md')), false);
       await rt.stop(agent);
-      assert.equal(readFileSync(join(store, 'local', 'note.md'), 'utf8'), 'kept');
+      assert.deepEqual(readdirSync(join(store, 'local')), ['note.md']);
       await rt.start(agent, {}, { runId: 'r2', runEnv: {} });
       writeFileSync(join(root, 'work', 'local', 'note.md'), 'changed');
       await rt.stop(agent);
-      assert.equal(readFileSync(join(store, 'local', 'note.md'), 'utf8'), 'changed');
+      const next = mkdtempSync(join(tmpdir(), 'next-'));
+      await openMind({ root: store }, 'local', next);
+      assert.equal(readFileSync(join(next, 'note.md'), 'utf8'), 'changed');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
