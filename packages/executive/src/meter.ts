@@ -38,6 +38,8 @@ export function usageFromJson(provider: Provider, body: unknown): Usage | null {
   return { model, ...(provider === 'anthropic' ? fromAnthropic(usage) : fromOpenAi(usage)) };
 }
 
+const MAX_EVENT_CHARS = 4 * 1024 * 1024;
+
 /**
  * Incremental SSE parser that extracts usage while bytes stream through to the client.
  * Anthropic: message_start carries input/cache usage, message_delta carries cumulative output.
@@ -46,6 +48,9 @@ export function usageFromJson(provider: Provider, body: unknown): Usage | null {
  */
 export class SseMeter {
   private buf = '';
+  /** The provider said how the answer ended, and its usage is the final one. */
+  private ended = false;
+  private sawFinalUsage = false;
   private usage: Usage | null = null;
   raw = '';
 
@@ -55,6 +60,8 @@ export class SseMeter {
     const text = chunk.toString();
     if (this.keepRaw && this.raw.length < this.keepRaw) this.raw += text.slice(0, this.keepRaw - this.raw.length);
     this.buf += text;
+    // No event is this long: a stream without line ends must not grow memory.
+    if (this.buf.length > MAX_EVENT_CHARS && !this.buf.includes('\n')) this.buf = '';
     let idx: number;
     while ((idx = this.buf.indexOf('\n')) >= 0) {
       const line = this.buf.slice(0, idx).trim();
@@ -64,6 +71,7 @@ export class SseMeter {
   }
 
   private onData(data: string) {
+    if (data === '[DONE]') this.ended = true;
     if (!data || data === '[DONE]') return;
     let ev: Record<string, unknown>;
     try {
@@ -77,22 +85,37 @@ export class SseMeter {
         this.usage = { model: typeof m.model === 'string' ? m.model : undefined, ...fromAnthropic(obj(m.usage)) };
       } else if (ev.type === 'message_delta' && this.usage) {
         const u = obj(ev.usage);
-        if (typeof u.output_tokens === 'number') this.usage.output = u.output_tokens;
+        if (typeof u.output_tokens === 'number') {
+          this.usage.output = u.output_tokens;
+          this.sawFinalUsage = true;
+        }
         if (typeof u.input_tokens === 'number') this.usage.input = u.input_tokens;
-      }
+      } else if (ev.type === 'message_stop') this.ended = true;
       return;
     }
     const direct = obj(ev.usage);
     if (Object.keys(direct).length) {
       this.usage = { model: typeof ev.model === 'string' ? ev.model : this.usage?.model, ...fromOpenAi(direct) };
+      this.sawFinalUsage = true;
       return;
     }
-    if (ev.type === 'response.completed') {
+    if (ev.type === 'response.completed' || ev.type === 'response.incomplete' || ev.type === 'response.failed') {
       const r = obj(ev.response);
+      this.ended = true;
+      if (Object.keys(obj(r.usage)).length) this.sawFinalUsage = true;
       this.usage = { model: typeof r.model === 'string' ? r.model : undefined, ...fromOpenAi(obj(r.usage)) };
       return;
     }
     if (typeof ev.model === 'string' && !this.usage) this.usage = { model: ev.model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  }
+
+  /**
+   * Whether `result()` is what the provider will bill. A stream that broke has only its usage so far, unless the
+   * provider had already said the answer was over.
+   */
+  final(broken: boolean): boolean {
+    this.result();
+    return this.sawFinalUsage && (!broken || this.ended);
   }
 
   result(): Usage | null {

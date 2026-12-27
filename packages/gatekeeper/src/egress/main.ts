@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { RunTokens } from '@beercanlabs/factory-auth';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
-import { createGatekeeperEgress, type ControlClient, type LimitWindowView, type Route, type SubscriptionCapView } from './gatekeeper-egress.js';
+import { createGatekeeperEgress, egressDrain, type ControlClient, type LimitWindowView, type Route, type SubscriptionCapView } from './gatekeeper-egress.js';
 import type { Price } from '@beercanlabs/factory-budget';
 import { parseModelCatalog, type ModelCatalog } from '@beercanlabs/factory-executive';
 import { traceConfigFromEnv } from '@beercanlabs/factory-inspector';
@@ -274,4 +274,6 @@ const port = parseInt(process.env.PORT || '8081', 10);
 server.listen(port, '0.0.0.0', () => {
   console.log(`[gatekeeper-egress] :${port} routes=${(config.routes ?? []).map((r) => r.id).join(',') || '(none)'} models=${Object.keys(modelCatalog).join(',') || '(none)'}`);
 });
-installGracefulShutdown(server, { name: 'gatekeeper-egress' });
+// The container's stop time must be longer than this by 10 s, or the last ledger rows are cut off.
+const graceMs = Number(process.env.FACTORY_SHUTDOWN_GRACE_MS);
+installGracefulShutdown(server, { name: 'gatekeeper-egress', ...(Number.isFinite(graceMs) && graceMs > 0 ? { graceMs } : {}), ...egressDrain(server) });

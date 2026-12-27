@@ -588,6 +588,31 @@ export function detectToolSyntaxLeak(content: string, toolNames: string[]): stri
   return undefined;
 }
 
+/** How a forwarded call ended. No `status`: no answer had begun. `mayBeBilled`: a provider may charge for it all the same. */
+type Ended = { status?: number; broken: boolean; mayBeBilled: boolean };
+/** `finishWhenGone`: the call goes on when the caller leaves (its cost is known only at the end). `idleMs`: 0 for no limit. */
+type Flow = { finishWhenGone?: boolean; idleMs?: number };
+
+/** The most of a JSON answer kept to read its usage from. */
+const MAX_KEPT_ANSWER_BYTES = 16 * 1024 * 1024;
+/** How long a model provider may stay silent. Long answers that are not streamed arrive all at once. */
+const MODEL_IDLE_MS = 300_000;
+
+/** The caller closed its connection before it was answered. */
+function callerLeft(res: http.ServerResponse): boolean {
+  return res.destroyed && !res.writableFinished;
+}
+
+/** E3: what a graceful shutdown needs from the gatekeeper-egress. See `installGracefulShutdown`. */
+export type EgressDrain = { idle(): Promise<void>; abandon(): void; flush(): Promise<void> };
+const drains = new WeakMap<http.Server, EgressDrain>();
+
+export function egressDrain(server: http.Server): EgressDrain {
+  const d = drains.get(server);
+  if (!d) throw new Error('not a gatekeeper-egress server');
+  return d;
+}
+
 export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Server {
   for (const r of opts.routes) {
     const problem = routeProblem(r);
@@ -802,8 +827,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
   }
 
+  /** E3: calls in progress (each entry ends one) and rows on their way, so a shutdown can wait for both. */
+  const active = new Set<() => void>();
+  const pendingRows = new Set<Promise<void>>();
+  let stopping = false;
+
   const limit = opts.maxBodyBytes ?? 10 * 1024 * 1024;
-  const upstreamTimeoutMs = opts.upstreamTimeoutMs ?? 180_000;
+  const upstreamTimeoutMs = opts.upstreamTimeoutMs;
   const ctxCache = new Map<string, { at: number; ctx: RunContext }>();
   /** E4: budget held for model calls, and spend whose ledger write the control plane has not yet acknowledged. */
   const holds = new BudgetHolds();
@@ -1301,7 +1331,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   /** Every ledger row leaves through here, so none is unbounded. */
-  const writeRow = (event: Record<string, unknown>): Promise<void> => opts.control.ledger(boundedRow(event));
+  const writeRow = (event: Record<string, unknown>): Promise<void> => {
+    const row = opts.control.ledger(boundedRow(event));
+    const settledRow = row.then(() => {}, () => {}).finally(() => pendingRows.delete(settledRow));
+    pendingRows.add(settledRow);
+    return row;
+  };
 
   /** Resolves true once the control plane has accepted the event. */
   function ledger(ctx: RunContext, route: Route, event: Record<string, unknown>): Promise<boolean> {
@@ -1391,9 +1426,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     body: Buffer,
     authHeader: string | undefined,
     onResponse?: (status: number, isSse: boolean) => { chunk: (b: Buffer) => void },
-    beforeEnd?: () => void,
+    beforeEnd?: (ended: Ended) => void,
     authHeaderName?: string,
     signed?: { dest: URL; headers: Record<string, string> },
+    flow?: Flow,
   ): Promise<number> {
     const t0 = performance.now();
     const done = (status: number) => {
@@ -1452,41 +1488,83 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         }
       }
       const transport = dest.protocol === 'https:' ? https : http;
-      const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: upstreamTimeoutMs, lookup: pinned(addresses) }, (upRes) => {
+      const idleMs = flow?.idleMs ?? upstreamTimeoutMs ?? 180_000;
+      let settled = false;
+      let timedOut = false;
+      let connected = false;
+      let gone = false;
+      let answer: http.IncomingMessage | undefined;
+      /** Ends the call once, however it ended: the caller's hook (metering) runs first, then the client is answered. */
+      const finish = (status: number, ended: Ended, respond: () => void) => {
+        if (settled) return;
+        settled = true;
+        active.delete(abandon);
+        res.off('close', onGone);
+        if (beforeEnd) {
+          try {
+            beforeEnd(ended);
+          } catch (err) {
+            console.error('[gatekeeper-egress] forward beforeEnd error:', err);
+          }
+        }
+        respond();
+        done(status);
+        resolve(status);
+      };
+      /** The answer stopped before its end: the client's connection is broken too, so it cannot look complete. */
+      const broke = () => {
+        if (settled) return;
+        markOutcome(res, timedOut ? 'timeout' : 'error');
+        finish(gone ? 499 : timedOut ? 504 : 502, { status: answer?.statusCode, broken: true, mayBeBilled: connected }, () => res.destroy());
+      };
+      const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: idleMs, lookup: pinned(addresses) }, (upRes) => {
+        answer = upRes;
         const status = upRes.statusCode ?? 502;
         const outHeaders = { ...upRes.headers };
         delete outHeaders['content-length'];
         delete outHeaders['transfer-encoding'];
-        res.writeHead(status, outHeaders);
+        if (!gone) res.writeHead(status, outHeaders);
         const isSse = String(upRes.headers['content-type'] ?? '').includes('text/event-stream');
         const tap = onResponse?.(status, isSse);
         upRes.on('data', (c: Buffer) => {
           tap?.chunk(c);
-          res.write(c);
-        });
-        upRes.on('end', () => {
-          if (beforeEnd) {
-            try {
-              beforeEnd();
-            } catch (err) {
-              console.error('[gatekeeper-egress] forward beforeEnd error:', err);
-            }
+          // A client that reads slowly holds the provider back; nothing piles up here.
+          if (!gone && !res.write(c)) {
+            upRes.pause();
+            res.once('drain', () => upRes.resume());
           }
-          res.end();
-          done(status);
-          resolve(status);
         });
-        upRes.on('error', () => {
-          res.end();
-          resolve(502);
-        });
+        upRes.on('end', () => (upRes.complete ? finish(status, { status, broken: false, mayBeBilled: true }, () => res.end()) : broke()));
+        upRes.on('error', broke);
+        upRes.on('close', broke);
+      });
+      const abandon = () => up.destroy(new Error('gatekeeper-egress is stopping'));
+      active.add(abandon);
+      const onGone = () => {
+        gone = true;
+        if (flow?.finishWhenGone) answer?.resume();
+        else up.destroy(new Error('the caller left'));
+      };
+      res.once('close', onGone);
+      up.on('socket', (socket) => {
+        const ready = () => (connected = true);
+        if (socket.connecting) socket.once(dest.protocol === 'https:' ? 'secureConnect' : 'connect', ready);
+        else ready();
+      });
+      up.on('timeout', () => {
+        timedOut = true;
+        up.destroy(Object.assign(new Error('the upstream did not answer in time'), { code: 'ETIMEDOUT' }));
       });
       up.on('error', (err) => {
+        if (answer) return broke();
         const code = (err as NodeJS.ErrnoException).code ?? '';
-        markOutcome(res, code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT' || /timed? ?out/i.test(err.message) ? 'timeout' : 'error');
+        const late = code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT' || /timed? ?out/i.test(err.message);
+        markOutcome(res, late ? 'timeout' : 'error');
         console.error(`[gatekeeper-egress] upstream ${route.id}: ${err.message}`);
-        send(res, 502, { error: 'upstream_unreachable' });
-        resolve(502);
+        // Sent and never answered: the provider may bill it. A connection that failed was never a call.
+        const ended = { broken: true, mayBeBilled: connected && (timedOut || gone || stopping) };
+        if (late) finish(504, ended, () => send(res, 504, { error: 'upstream_timeout' }));
+        else finish(gone ? 499 : 502, ended, () => send(res, 502, { error: 'upstream_unreachable' }));
       });
       if (body.length) up.write(body);
       up.end();
@@ -1622,20 +1700,45 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return { window: fit.window, estimatedUsd: usd(fit.estimatedUsd), remainingUsd: usd(fit.remainingUsd) };
   }
 
+  /** A signal that ends a provider call when a shutdown cannot wait for it any longer. */
+  function stoppable(): { signal: AbortSignal; done(): void } {
+    const c = new AbortController();
+    const abandon = () => c.abort(new Error('gatekeeper-egress is stopping'));
+    active.add(abandon);
+    if (stopping) abandon();
+    return { signal: c.signal, done: () => void active.delete(abandon) };
+  }
+
   /** E4: the hold for one factory model API call, and the guard that extends it before each provider call it makes. */
-  function heldCall(ctx: RunContext, price: Price): { hold: Hold; guard: CallGuard } {
+  function heldCall(ctx: RunContext, price: Price, call: { route: Route; res: http.ServerResponse; model: string; entry: CatalogEntry }): { hold: Hold; guard: CallGuard } {
     const hold = holds.open(payerOf(ctx));
     return {
       hold,
       guard: {
         before(req) {
+          // Nobody is waiting: what was already sent finishes, nothing more starts.
+          if (callerLeft(call.res)) return { ok: false, status: 499, code: 'caller_left' };
           const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(req), maxTokens: req.maxTokens, lower: true, limited: budgeted(ctx) });
           return fit.ok ? fit : { ok: false, status: 402, code: budgetError(ctx), detail: budgetDetail(fit) };
         },
-        after(usage) {
-          // A failed call used nothing; one that reported no usage keeps its estimate.
-          if (usage === undefined) hold.used(0);
-          else hold.used(usage ? costUsd({ ...usage, cacheRead: 0, cacheWrite: 0 }, price) : undefined);
+        after(usage, sent, error) {
+          // A refused call used nothing. One that was sent and gave no answer may be billed, so it is counted in its own row.
+          if (usage === undefined) {
+            hold.used(0);
+            if (!error?.detail.mayBeBilled) return;
+            const gap: Usage = { model: call.model, input: estimateInputTokens(sent), output: sent.maxTokens ?? 0, cacheRead: 0, cacheWrite: 0 };
+            recordUsage(ctx, call.route, {
+              usage: gap,
+              model: call.model,
+              price,
+              request: sent,
+              requestId: randomUUID(),
+              action: 'METERING_GAP',
+              hold: holds.open(payerOf(ctx)),
+              dailyTokenCap: call.entry.dailyTokenCap,
+              extra: { provider: call.entry.provider, upstreamModel: call.entry.id, ...catalogEntryLedgerMeta(call.entry) },
+            });
+          } else hold.used(usage ? costUsd({ ...usage, cacheRead: 0, cacheWrite: 0 }, price) : undefined);
         },
       },
     };
@@ -1762,17 +1865,21 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
     }
     let jsonChunks: Buffer[] = [];
+    let jsonBytes = 0;
     let meter: SseMeter | undefined;
     let recordedUsage: Usage | null = null;
     let respBody: Buffer | undefined;
 
-    const beforeEnd = () => {
+    const beforeEnd = (ended: Ended) => {
       if (!parsed) return;
       respBody = meter ? undefined : Buffer.concat(jsonChunks);
       let usage: Usage | null = meter ? meter.result() : usageFromJson(provider, tryJson(respBody!));
       let action: string | undefined;
-      if (!usage && res.statusCode < 400) {
-        usage = { model, input: estimateInputTokens(parsed), output: ceiling?.tokens ?? 0, cacheRead: 0, cacheWrite: 0 };
+      const final = meter ? meter.final(ended.broken) : usage !== null;
+      const served = ended.status === undefined ? ended.mayBeBilled : ended.status < 400;
+      if (!final && served) {
+        // The provider's final count never came: its input count if it gave one, and all the output it was allowed.
+        usage = { cacheRead: 0, cacheWrite: 0, input: estimateInputTokens(parsed), ...usage, model: usage?.model ?? model, output: ceiling?.tokens ?? 0 };
         action = 'METERING_GAP';
       }
       if (usage) {
@@ -1792,9 +1899,17 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         cred,
         (_s, isSse) => {
           if (isSse) meter = new SseMeter(provider, opts.traces?.enabled ? 1_000_000 : 0);
-          return { chunk: (c) => (meter ? meter.feed(c) : jsonChunks.push(c)) };
+          return { chunk: (c) => {
+              if (meter) return meter.feed(c);
+              jsonBytes += c.length;
+              if (jsonBytes <= MAX_KEPT_ANSWER_BYTES) jsonChunks.push(c);
+              else jsonChunks = [];
+            } };
         },
         beforeEnd,
+        undefined,
+        undefined,
+        { finishWhenGone: Boolean(parsed) && !streaming, idleMs: upstreamTimeoutMs ?? MODEL_IDLE_MS },
       );
     } finally {
       hold.release();
@@ -1901,11 +2016,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     };
 
     const hold = holds.open(payerOf(ctx));
+    const stop = stoppable();
     try {
       const images = typeof parsed.n === 'number' && parsed.n > 1 ? parsed.n : 1;
       const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(imageReq), maxTokens: images * IMAGE_OUTPUT_TOKENS, lower: false, limited: budgeted(ctx) });
       if (!fit.ok) return denyBudget(res, ctx, route, fit);
-      const result = await generateSubscriptionImage(subscriptionOptions, entry, imageReq);
+      const result = await generateSubscriptionImage(subscriptionOptions, entry, imageReq, stop.signal);
       m?.requests.add(1, { route: route.id, outcome: '200' });
       m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
       const usage: Usage = result.usage
@@ -1951,6 +2067,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return deny(res, ctx, route, status, reason, { model: requestedName, ...(opened.resetAt ? { resetAt: opened.resetAt } : {}) });
       }
       const e = err instanceof ModelUpstreamError ? err : undefined;
+      if (e?.detail.mayBeBilled) {
+        const usage: Usage = { model: requestedName, input: estimateInputTokens(imageReq), output: IMAGE_OUTPUT_TOKENS, cacheRead: 0, cacheWrite: 0 };
+        recordUsage(ctx, route, { usage, model: requestedName, price, request: parsed, requestId, action: 'METERING_GAP', hold, extra: { provider: entry.provider, upstreamModel: entry.id, endpoint: 'images/generations', ...catalogEntryLedgerMeta(entry) } });
+      }
       const message = err instanceof Error ? err.message : String(err);
       const outcome = /timeout|timed out/i.test(`${e?.code ?? ''} ${message}`) ? 'timeout' : 'error';
       markOutcome(res, outcome);
@@ -1963,6 +2083,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         ...(e?.upstreamStatus ? { upstreamStatus: e.upstreamStatus } : {}),
       });
     } finally {
+      stop.done();
       hold.release();
     }
   }
@@ -2129,6 +2250,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
       for (let i = 0; i < candidates.length; i++) {
         const candidate = candidates[i];
+        if (callerLeft(res)) return deny(res, ctx, route, 499, 'caller_left');
         if (i > 0 && throttled(ctx)) {
           return deny(res, ctx, route, 429, 'throttled');
         }
@@ -2218,8 +2340,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         calls.get(res)?.start(candidate);
         const requestId = randomUUID();
         const t0 = performance.now();
-        const { hold, guard } = heldCall(ctx, price);
-        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard });
+        const { hold, guard } = heldCall(ctx, price, { route, res, model: candidate, entry });
+        const stop = stoppable();
+        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard, signal: stop.signal });
+        stop.done();
         if (!done.ok) hold.release();
 
         if (!done.ok && done.kind === 'upstream' && isSubscriptionEntry(entry)) {
@@ -2255,7 +2379,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           }
         }
 
-        if (!done.ok && done.kind === 'refused' && done.status === 402) return deny(res, ctx, route, 402, done.code, done.detail);
+        if (!done.ok && done.kind === 'refused' && (done.status === 402 || done.status === 499)) return deny(res, ctx, route, 402, done.code, done.detail);
 
         if (!done.ok && done.kind === 'refused') {
           failures.push({
@@ -2312,6 +2436,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             ...(selection.requested ? { requestedModel: selection.requested } : {}),
           },
         }, res);
+
+        if (callerLeft(res)) return;
 
         if (allToolNames.length > 0 && (!result.toolCalls || result.toolCalls.length === 0)) {
           const leakedTool = detectToolSyntaxLeak(result.content, allToolNames);
@@ -2543,8 +2669,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && retryAffordable && !throttled(ctx)) {
       // AP3.3: one more turn with the notice; metered, inside the budget and throttle, and held to AP1 like any answer.
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
-      const { hold, guard } = heldCall(ctx, price);
-      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard });
+      const { hold, guard } = heldCall(ctx, price, { route, res, model, entry });
+      const stop = stoppable();
+      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard, signal: stop.signal });
+      stop.done();
       if (!again.ok) {
         hold.release();
         ledger(ctx, route, { type: 'action', action: 'GROUNDING_RETRY_FAILED', model, requestId });
@@ -2714,12 +2842,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     // AP3.2: a tool call counts as consulting only when its result is not an error (MCP reports failures inside a 200).
     const answer: Buffer[] = [];
     let answerBytes = 0;
+    // A GET listens for messages that may be far apart; it ends when the caller leaves.
     const status = await forward(req, res, route, rest, body, cred, () => ({
       chunk: (b) => {
         if (answerBytes < 256 * 1024) answer.push(b);
         answerBytes += b.length;
       },
-    }));
+    }), undefined, undefined, undefined, req.method === 'GET' ? { idleMs: 0 } : undefined);
     if (status === 401) {
       evictCredential(route, ctx);
       ledger(ctx, route, { type: 'action', action: 'RUNTIME_AUTH_FAILURE' });
@@ -2737,6 +2866,16 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
     // A GET, a DELETE or a bare JSON-RPC response names no method; it is still a request that left (E3).
     if (!calls.some((c) => c.method)) ledger(ctx, route, { type: 'action', action: 'EGRESS' });
+  }
+
+  /** Resolves once `isEmpty`, checking after each of `work` settles and once for work that is only now being queued. */
+  async function drained(isEmpty: () => boolean, work: () => Iterable<Promise<unknown>>): Promise<void> {
+    for (let quiet = 0; quiet < 2; ) {
+      if (isEmpty()) quiet++;
+      else quiet = 0;
+      const now = [...work()];
+      await (now.length ? Promise.all(now) : new Promise((r) => setTimeout(r, quiet ? 0 : 20)));
+    }
   }
 
   const server = http.createServer(async (req, res) => {
@@ -3475,6 +3614,15 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     progress?.stop();
     for (const t of [...tunnels]) t.close('shutdown');
     if (probeTimer) clearInterval(probeTimer);
+  });
+  drains.set(server, {
+    idle: () => drained(() => active.size === 0, () => []),
+    abandon() {
+      stopping = true;
+      for (const t of [...tunnels]) t.close('shutdown');
+      for (const end of [...active]) end();
+    },
+    flush: () => drained(() => active.size === 0 && pendingRows.size === 0, () => pendingRows),
   });
   return server;
 }

@@ -1,4 +1,5 @@
 import type { Price } from '@beercanlabs/factory-budget';
+import { callProvider, refused } from './upstream.js';
 import { awsCredentialsFromEnv, signV4, type AwsCredentials } from './sigv4.js';
 import { applyMaxTokens, modelCapabilities, type ModelCapabilities } from './capabilities.js';
 
@@ -219,12 +220,15 @@ export class ModelUpstreamError extends Error {
     readonly code: string,
     message: string,
     readonly upstreamStatus?: number,
+    /** Whether the provider may have billed a call that gave no answer, and how long it asked to wait before another. */
+    readonly detail: { mayBeBilled?: boolean; retryAfterMs?: number } = {},
   ) {
     super(message);
   }
 }
 
-export type ModelAdapter = { complete(entry: CatalogEntry, req: ChatRequest): Promise<ChatResult> };
+export type ModelCallOptions = { signal?: AbortSignal };
+export type ModelAdapter = { complete(entry: CatalogEntry, req: ChatRequest, call?: ModelCallOptions): Promise<ChatResult> };
 
 export function parseModelCatalog(json: string | undefined): ModelCatalog {
   if (!json?.trim()) return {};
@@ -687,7 +691,7 @@ export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter
   const doFetch = opts.fetch ?? fetch;
   const guardUserInput = opts.guardUserInput ?? process.env.FACTORY_BEDROCK_GUARD_USER_INPUT === 'true';
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const region = entry.region ?? process.env.AWS_REGION ?? process.env.AWS_DEFAULT_REGION;
       if (!region) throw new ModelUpstreamError(503, 'provider_misconfigured', 'catalog entry has no region');
       let c: AwsCredentials;
@@ -701,21 +705,14 @@ export function bedrockConverse(opts: BedrockConverseOptions = {}): ModelAdapter
       const body = JSON.stringify(toConverse(req, entry.id, entry.serviceTier, { guardUserInput }));
       const headers = signV4({ method: 'POST', url, headers: { 'content-type': 'application/json', accept: 'application/json' }, body }, c, { region, service: 'bedrock' }, new Date(), { contentSha256Header: true });
       delete headers['host'];
-      let res: Response;
-      try {
-        res = await doFetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000) });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-      const text = await res.text();
+      const { res, text } = await callProvider(url, { method: 'POST', headers, body }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
       let json: unknown;
       try {
         json = JSON.parse(text);
       } catch {}
       if (!res.ok) {
         const message = String((json as { message?: unknown } | undefined)?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message);
       }
       return fromConverse(json);
     },
@@ -809,7 +806,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
     ((region: string) => (region === 'global' ? 'https://aiplatform.googleapis.com' : `https://${region}-aiplatform.googleapis.com`));
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const project = opts.project ?? process.env.FACTORY_GCP_PROJECT ?? process.env.FACTORY_SECRETS_GCP_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT;
       const region = entry.region ?? opts.region ?? process.env.FACTORY_GCP_REGION ?? 'us-central1';
       if (!project) throw new ModelUpstreamError(503, 'provider_misconfigured', 'FACTORY_GCP_PROJECT is not configured for Vertex AI');
@@ -933,19 +930,11 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       };
 
       const url = `${endpoint(region).replace(/\/$/, '')}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/publishers/google/models/${encodeURIComponent(entry.id)}:generateContent`;
-      let res: Response;
-      try {
-        res = await doFetch(url, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-
-      const text = await res.text();
+      const { res, text } = await callProvider(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -953,8 +942,7 @@ export function vertexGemini(opts: VertexOptions = {}): ModelAdapter {
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message);
       }
 
       const b = (json ?? {}) as {
@@ -1169,7 +1157,7 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
     ((region: string) => (region === 'global' ? 'https://aiplatform.googleapis.com' : `https://${region}-aiplatform.googleapis.com`));
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const project = opts.project ?? process.env.FACTORY_GCP_PROJECT ?? process.env.FACTORY_SECRETS_GCP_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT;
       const region = entry.region ?? opts.region ?? process.env.FACTORY_GCP_REGION ?? 'us-east5';
       if (!project) throw new ModelUpstreamError(503, 'provider_misconfigured', 'FACTORY_GCP_PROJECT is not configured for Vertex AI');
@@ -1184,19 +1172,11 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
 
       const payload = { anthropic_version: 'vertex-2023-10-16', ...toAnthropicMessages(req, entry.id) };
       const url = `${endpoint(region).replace(/\/$/, '')}/v1/projects/${encodeURIComponent(project)}/locations/${encodeURIComponent(region)}/publishers/anthropic/models/${encodeURIComponent(entry.id)}:rawPredict`;
-      let res: Response;
-      try {
-        res = await doFetch(url, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-
-      const text = await res.text();
+      const { res, text } = await callProvider(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1204,8 +1184,7 @@ export function vertexAnthropic(opts: VertexOptions = {}): ModelAdapter {
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message);
       }
       return fromAnthropicMessages(json);
     },
@@ -1257,29 +1236,22 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
   const defaultBase = (opts.endpoint ?? 'https://api.anthropic.com').replace(/\/$/, '');
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       // A registered Anthropic-compatible vendor's models carry its endpoint (GAP-182).
       const base = (entry.endpoint ?? defaultBase).replace(/\/$/, '');
       const key = await resolveApiKey(opts, entry, 'ANTHROPIC_API_KEY', doFetch, `${base}/v1/messages`);
       const payload = { model: entry.id, ...toAnthropicMessages(req, entry.id) };
-      let res: Response;
-      try {
-        res = await doFetch(`${base}/v1/messages`, {
-          method: 'POST',
-          // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
-          redirect: 'error',
-          headers: {
-            'x-api-key': key,
-            'anthropic-version': '2023-06-01',
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-      const text = await res.text();
+      const { res, text } = await callProvider(`${base}/v1/messages`, {
+        method: 'POST',
+        // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
+        redirect: 'error',
+        headers: {
+          'x-api-key': key,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1287,8 +1259,7 @@ export function anthropicMessages(opts: ApiKeyAdapterOptions = {}): ModelAdapter
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message);
       }
       return fromAnthropicMessages(json);
     },
@@ -1330,7 +1301,7 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
   const chatPath = opts.chatPath ?? '/v1/chat/completions';
 
   return {
-    async complete(entry, req) {
+    async complete(entry, req, call) {
       const base = (entry.endpoint ?? defaultBase).replace(/\/$/, '');
       const chatUrl = `${base}${chatPath.startsWith('/') ? chatPath : `/${chatPath}`}`;
       const key = await resolveApiKey(opts, entry, 'OPENAI_API_KEY', doFetch, chatUrl);
@@ -1346,23 +1317,16 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
         ...(req.tool_choice !== undefined ? { tool_choice: req.tool_choice } : {}),
         ...(req.responseFormat === 'json' && caps.jsonMode === 'response_format' ? { response_format: { type: 'json_object' } } : {}),
       };
-      let res: Response;
-      try {
-        res = await doFetch(chatUrl, {
-          method: 'POST',
-          // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
-          redirect: 'error',
-          headers: {
-            Authorization: `Bearer ${key}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(opts.timeoutMs ?? 300_000),
-        });
-      } catch (err) {
-        throw new ModelUpstreamError(502, 'upstream_unreachable', err instanceof Error ? err.message : String(err));
-      }
-      const text = await res.text();
+      const { res, text } = await callProvider(chatUrl, {
+        method: 'POST',
+        // GAP-182: a key is bound to this host; never follow a redirect elsewhere with it.
+        redirect: 'error',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      }, { fetch: doFetch, timeoutMs: opts.timeoutMs, signal: call?.signal });
       let json: unknown;
       try {
         json = JSON.parse(text);
@@ -1370,8 +1334,7 @@ export function openAiCompatible(opts: ApiKeyAdapterOptions = {}): ModelAdapter 
       if (!res.ok) {
         const errObj = (json as { error?: { message?: unknown } } | undefined)?.error;
         const message = String(errObj?.message ?? text).slice(0, 500);
-        if (res.status === 429) throw new ModelUpstreamError(429, 'upstream_throttled', message, res.status);
-        throw new ModelUpstreamError(502, 'upstream_error', message, res.status);
+        throw refused(res, message);
       }
       const b = (json ?? {}) as {
         choices?: Array<{
