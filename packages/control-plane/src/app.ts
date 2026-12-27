@@ -207,7 +207,7 @@ import { dropOpsAgent, handleFleetState, isOpsAgent, resumeFleetWakes, setFleetO
 import { accountForWake, bindRun, chargeAccount, settleRun, type SpendAccountStore } from './spend-accounts.js';
 import { AI_PROVIDER_TEMPLATES, LEGACY_ARCHETYPES, canonicalArchetype, platformCredentialName } from '@beercanlabs/factory-contract';
 import { formatModelDisplayLabel, isServiceTier, modelCapabilities, resolveModelReference, SERVICE_TIERS, type CatalogEntry, type DiscoveredModel } from '@beercanlabs/factory-executive';
-import { ModelCatalogError, ModelStore, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
+import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, type StoredModel, type StagedModel } from './models.js';
 
 /**
  * §6.12 A1: Platform secret used to verify inbound GitHub release webhooks at `POST /api/v1/hooks/github`.
@@ -1073,13 +1073,16 @@ export function wireSubscriptionRuntime(state: FactoryState): void {
   bindModelStoreConnectionResolver(state);
 }
 
+/** A price as a caller sends it: a cache rate that is absent keeps the stored one, and `null` removes it (GAP-520). */
+export type ModelPriceInput = { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number | null; cacheWritePerMTok?: number | null };
+
 /**
  * Parse token pricing accepting both `{ inputPerMTok, outputPerMTok }` and `{ inputPer1M, outputPer1M }` with finite `>= 0`
  * values (supporting explicit `$0` factory entries per M5(1), (8)).
  */
 export function parseModelPriceInput(
   raw: unknown,
-): { ok: true; price: { inputPerMTok: number; outputPerMTok: number } } | { ok: false; error: string } {
+): { ok: true; price: ModelPriceInput } | { ok: false; error: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'price must be an object with numeric inputPerMTok/outputPerMTok (or inputPer1M/outputPer1M) >= 0' };
   }
@@ -1091,7 +1094,20 @@ export function parseModelPriceInput(
   if (typeof inp !== 'number' || !Number.isFinite(inp) || inp < 0 || typeof out !== 'number' || !Number.isFinite(out) || out < 0) {
     return { ok: false, error: 'price inputPerMTok and outputPerMTok must be finite numbers >= 0' };
   }
-  return { ok: true, price: { inputPerMTok: inp, outputPerMTok: out } };
+  const price: ModelPriceInput = { inputPerMTok: inp, outputPerMTok: out };
+  for (const [key, raws] of [
+    ['cacheReadPerMTok', obj.cacheReadPerMTok ?? obj.cacheReadPer1M ?? obj.cacheReadPerMillion],
+    ['cacheWritePerMTok', obj.cacheWritePerMTok ?? obj.cacheWritePer1M ?? obj.cacheWritePerMillion],
+  ] as const) {
+    if (raws === undefined || raws === null) {
+      if (obj[key] === null) price[key] = null;
+      continue;
+    }
+    const rate = typeof raws === 'string' && raws.trim() ? Number(raws) : raws;
+    if (typeof rate !== 'number' || !Number.isFinite(rate) || rate < 0) return { ok: false, error: `price ${key} must be a finite number >= 0` };
+    price[key] = rate;
+  }
+  return { ok: true, price };
 }
 
 /**
@@ -3515,7 +3531,7 @@ export function admitSubscriptionCatalogModel(
     templateId: string;
     scope: 'factory' | 'personal';
     ownerPrincipalId?: string;
-    price?: { inputPerMTok: number; outputPerMTok: number };
+    price?: Price;
     actor: string;
     onBehalfOf?: string;
   },
@@ -3558,14 +3574,14 @@ export function admitSubscriptionCatalogModel(
 export function admitModel(state: FactoryState, input: AdmitInput, actor: string): { ok: true; model: StoredModel } | { ok: false; status: number; error: string; message?: string } {
   if (!state.modelStore) return { ok: false, status: 500, error: 'model_store_not_configured' };
   if (!input.name || !input.id) return { ok: false, status: 400, error: 'invalid_request', message: 'name and id are required' };
-  let normalizedPrice: { inputPerMTok: number; outputPerMTok: number } | undefined;
-  const rawPriceInput = input.price ?? ((input as any).inputPerMTok !== undefined && (input as any).outputPerMTok !== undefined ? { inputPerMTok: parseFloat(String((input as any).inputPerMTok)), outputPerMTok: parseFloat(String((input as any).outputPerMTok)) } : undefined);
+  let normalizedPrice: Price | undefined;
+  const rawPriceInput = input.price ?? ((input as any).inputPerMTok !== undefined && (input as any).outputPerMTok !== undefined ? { inputPerMTok: parseFloat(String((input as any).inputPerMTok)), outputPerMTok: parseFloat(String((input as any).outputPerMTok)), cacheReadPerMTok: (input as any).cacheReadPerMTok, cacheWritePerMTok: (input as any).cacheWritePerMTok } : undefined);
   if (rawPriceInput !== undefined) {
     const parsedPrice = parseModelPriceInput(rawPriceInput);
     if (!parsedPrice.ok) {
       return { ok: false, status: 400, error: 'invalid_price', message: parsedPrice.error };
     }
-    normalizedPrice = parsedPrice.price;
+    normalizedPrice = storedPrice(parsedPrice.price);
   }
   if (input.serviceTier !== undefined) {
     if (!isServiceTier(input.serviceTier)) {
@@ -6263,11 +6279,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           return;
         }
       }
-      let parsedPrice: { inputPerMTok: number; outputPerMTok: number } | undefined;
+      let parsedPrice: Price | undefined;
       if (existing.scope === 'personal') {
         if (input.price !== undefined) {
           const p = parseModelPriceInput(input.price);
-          if (!p.ok || !isZeroPrice(p.price)) {
+          if (!p.ok || !isZeroPrice(storedPrice(p.price))) {
             json(res, 403, {
               error: 'personal_model_price_immutable',
               message: 'Personal BYOM subscription catalog entries have a fixed immutable $0 price',
@@ -6282,7 +6298,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
           json(res, 400, { error: 'invalid_price', message: p.error });
           return;
         }
-        parsedPrice = p.price;
+        parsedPrice = storedPrice(p.price);
       }
       try {
         const stored = admitSubscriptionCatalogModel(state, {

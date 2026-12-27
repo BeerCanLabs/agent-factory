@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import type { Price } from '@beercanlabs/factory-budget';
 import { formatModelDisplayLabel, type CatalogEntry, type ServiceTier } from '@beercanlabs/factory-executive';
 
 /**
@@ -9,13 +10,23 @@ import { formatModelDisplayLabel, type CatalogEntry, type ServiceTier } from '@b
  * Bootstraps from FACTORY_MODEL_CATALOG if no store exists yet.
  */
 
+/** A price as it is stored: no empty cache rates. */
+export function storedPrice(p: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number | null; cacheWritePerMTok?: number | null }): Price {
+  return {
+    inputPerMTok: p.inputPerMTok,
+    outputPerMTok: p.outputPerMTok,
+    ...(typeof p.cacheReadPerMTok === 'number' ? { cacheReadPerMTok: p.cacheReadPerMTok } : {}),
+    ...(typeof p.cacheWritePerMTok === 'number' ? { cacheWritePerMTok: p.cacheWritePerMTok } : {}),
+  };
+}
+
 /** A landing-zone catalog entry (FACTORY_MODEL_CATALOG) the store bootstraps from (§6.9 M3, M5). */
 export type ModelSeed = {
   provider: string;
   id?: string;
   region?: string;
   endpoint?: string;
-  price?: { inputPerMTok: number; outputPerMTok: number };
+  price?: Price;
   /** Bedrock Converse service tier (#557). */
   serviceTier?: ServiceTier;
   credentialMode?: 'api-key' | 'subscription';
@@ -34,10 +45,7 @@ export interface StoredModel {
   secret?: string;
   vendorId?: string;
   region?: string;
-  price?: {
-    inputPerMTok: number;
-    outputPerMTok: number;
-  };
+  price?: Price;
   /** Bedrock Converse service tier the gatekeeper-egress requests for this entry (#557); its `price` is that tier's. */
   serviceTier?: ServiceTier;
   /** M5(1): `'api-key'` (platform credential) or `'subscription'` (served on one subscription connection). */
@@ -295,7 +303,7 @@ export class ModelStore {
     secret?: string;
     vendorId?: string;
     region?: string;
-    price?: { inputPerMTok: number; outputPerMTok: number };
+    price?: Price;
     serviceTier?: ServiceTier;
     actor?: string;
   }): StoredModel {
@@ -371,7 +379,7 @@ export class ModelStore {
     templateId: string;
     scope: 'factory' | 'personal';
     ownerPrincipalId?: string;
-    price?: { inputPerMTok: number; outputPerMTok: number };
+    price?: Price;
     actor: string;
   }): StoredModel {
     const trimmedName = params.name.trim();
@@ -440,7 +448,8 @@ export class ModelStore {
     this.persist();
   }
 
-  updatePricing(name: string, price: { inputPerMTok: number; outputPerMTok: number }, actor?: string): StoredModel {
+  /** GAP-520: an update that names only input and output keeps the cache rates; `null` removes one; a free model has none. */
+  updatePricing(name: string, price: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number | null; cacheWritePerMTok?: number | null }, actor?: string): StoredModel {
     const model = this.models.get(name);
     if (!model) throw new Error(`Model '${name}' not found`);
     if (model.credentialMode === 'subscription' && model.scope === 'personal') {
@@ -451,7 +460,8 @@ export class ModelStore {
       );
     }
 
-    model.price = price;
+    const free = price.inputPerMTok === 0 && price.outputPerMTok === 0;
+    model.price = storedPrice(free ? price : { ...model.price, ...price });
     model.updatedAt = new Date().toISOString();
     model.updatedBy = actor ?? 'admin';
 

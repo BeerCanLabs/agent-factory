@@ -304,7 +304,7 @@ export interface OfferedModel {
   provider: string;
   id?: string;
   vendorId?: string;
-  price?: { inputPerMTok: number; outputPerMTok: number };
+  price?: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number; cacheWritePerMTok?: number };
   credentialMode?: 'api-key' | 'subscription';
   subscription?: boolean;
   scope?: 'factory' | 'personal';
