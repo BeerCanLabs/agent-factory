@@ -821,6 +821,7 @@ describe('§6.20 AS3 add-on front door', () => {
       addonSeen.push({ url: req.url, headers: req.headers });
       res.writeHead(200, {
         'Content-Type': 'text/plain',
+        'Service-Worker-Allowed': '/',
         'Set-Cookie': ['fleet_session=abc; Path=/fleet; HttpOnly', 'factory_bff=stolen; Path=/', 'wide=1; Path=/'],
       });
       res.end(`addon ${req.url}`);
@@ -871,6 +872,19 @@ describe('§6.20 AS3 add-on front door', () => {
     assert.equal(h.authorization, undefined);
     assert.equal(h['cf-access-jwt-assertion'], undefined);
     assert.equal(h.cookie, 'fleet_session=abc');
+  });
+
+  it('AS3: an add-on cannot register a service worker on the factory address', async () => {
+    addonSeen.length = 0;
+    for (const p of ['/fleet/sw.js', '/fleet']) {
+      const script = await fetch(`http://127.0.0.1:${port}${p}`, { headers: { 'service-worker': 'script' } });
+      assert.equal(script.status, 403);
+      assert.equal(((await script.json()) as { error: string }).error, 'addon_service_worker_refused');
+    }
+    assert.equal(addonSeen.length, 0, 'the add-on is not asked');
+    const page = await fetch(`http://127.0.0.1:${port}/fleet/sw.js`);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('service-worker-allowed'), null);
   });
 
   it('serves the console for a path no add-on owns, and refuses a route that is not its own path', async () => {

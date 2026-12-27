@@ -367,6 +367,8 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
   }
 
   function proxyAddon(req: http.IncomingMessage, res: http.ServerResponse, target: URL, name: string) {
+    // AS3 (GAP-525): a service worker would stay in the browser, on the factory's own address, after the add-on is gone.
+    if (req.headers['service-worker'] !== undefined) return sendJsonError(res, 403, 'addon_service_worker_refused', 'An add-on cannot register a service worker on the factory address');
     const headers = forwardHeaders(req, target);
     stripFactoryCredentials(headers);
     headers['x-forwarded-proto'] = req.headers['x-forwarded-proto'] ?? 'http';
@@ -376,6 +378,7 @@ export function createConsoleServer(opts: ConsoleOptions): http.Server {
       const cookies = addonSetCookies(name, proxyRes.headers['set-cookie']);
       if (cookies.length) outHeaders['set-cookie'] = cookies;
       else delete outHeaders['set-cookie'];
+      delete outHeaders['service-worker-allowed'];
       res.writeHead(proxyRes.statusCode || 502, outHeaders);
       proxyRes.pipe(res);
     });
