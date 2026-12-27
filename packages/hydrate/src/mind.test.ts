@@ -171,6 +171,28 @@ for (const kind of ['folder', 's3', 'gcs'] as const) {
       await assert.rejects(b.mind.fetchVolume('.mind'), /invalid volume name/);
     });
 
+    it('AM6 a copy SQLite cannot make right now fails the save and leaves the stored one; a damaged file is kept as it is', async () => {
+      const { objects, wake } = fresh();
+      const a = await wake();
+      write(a.dir, 'one').close();
+      await a.mind.save();
+      const before = await objects.list('');
+      const db = new DatabaseSync(join(a.dir, 'agent_state.db'));
+      db.exec('PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE; INSERT INTO t VALUES (2)');
+      writeFileSync(join(a.dir, 'z.md'), 'also new');
+      await assert.rejects(a.mind.save(), /could not copy agent_state.db/);
+      assert.deepEqual(await objects.list(''), before);
+      db.exec('COMMIT');
+      db.close();
+      assert.equal(await a.mind.save(), 'saved');
+      const damaged = Buffer.concat([Buffer.from('SQLite format 3\0'), Buffer.alloc(5000, 7)]);
+      file(a.dir, 'bad.db', damaged);
+      assert.equal(await a.mind.save(), 'saved');
+      const b = await wake();
+      assert.deepEqual(rows(b.dir), ['one', '2']);
+      assert.deepEqual(readFileSync(join(b.dir, 'bad.db')), damaged);
+    });
+
     it('AM3 a mind that was not read is never written', async () => {
       const { objects } = fresh();
       const dir = folder();
@@ -266,7 +288,7 @@ describe('the archive', () => {
       { name: 'block', body: Buffer.alloc(512, 7) },
       { name: 'more', body: Buffer.alloc(100_001, 9) },
     ];
-    const packed = await pack(entries);
+    const { archive: packed } = await pack(entries);
     assert.deepEqual(await unpack(packed), entries);
     const dir = folder('tar');
     writeFileSync(join(dir, 'm.tgz'), packed);
@@ -277,11 +299,11 @@ describe('the archive', () => {
 
   it('AM3 refuses one that is cut short, damaged, or names a file outside the folder', async () => {
     const { gunzipSync, gzipSync } = await import('node:zlib');
-    const tar = gunzipSync(await pack([{ name: 'a', body: Buffer.alloc(600, 1) }]));
+    const tar = gunzipSync((await pack([{ name: 'a', body: Buffer.alloc(600, 1) }])).archive);
     await assert.rejects(unpack(gzipSync(tar.subarray(0, 1024))), /cut short|damaged/);
     const bad = Buffer.from(tar);
     bad[0] = 98;
     await assert.rejects(unpack(gzipSync(bad)), /damaged/);
-    for (const name of ['../x', '/etc/x', 'a/../../x', 'a//b']) await assert.rejects(unpack(await pack([{ name, body: Buffer.from('x') }])), /should not/);
+    for (const name of ['../x', '/etc/x', 'a/../../x', 'a//b']) await assert.rejects(unpack((await pack([{ name, body: Buffer.from('x') }])).archive), /should not/);
   });
 });

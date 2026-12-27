@@ -161,6 +161,7 @@ describe('shim process', () => {
     assert.ok(Date.now() - started < 15_000, 'the save must not hold the shim for its full duration');
     assert.match(out.stderr, /timed out|aborted/);
     assert.match(out.stderr, /final mind save failed/);
+    assert.equal(calls.filter((c) => c.body?.mindSaveFailed === true).length, 1, 'and the factory is told');
     const resultAt = calls.findIndex((c) => c.path === '/api/v1/runs/run-9/result');
     assert.ok(resultAt >= 0, 'result posted');
     assert.deepEqual(calls[resultAt].body, { status: 'succeeded', output: { reply: 'pong' } });
