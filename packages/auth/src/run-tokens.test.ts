@@ -138,13 +138,13 @@ describe('ES256 run tokens (FACTORY_RUN_TOKEN_ALG=ES256)', () => {
     assert.equal(await tokens.verify(await sign('https://evil.example')), null);
   });
 
-  it('still accepts an HS256 token minted before the switch', async () => {
+  it('refuses an HS256 token minted before the switch: that run ends (A2)', async () => {
     const keys = await keySet();
     const hs = new RunTokens(HS_SECRET);
     const es = new RunTokens(HS_SECRET, { alg: 'ES256', asKeys: keys, issuer: 'https://auth.example' });
     const legacy = await hs.mint({ runId: 'run-hs', agentId: 'finley' });
     assert.equal(decodeProtectedHeader(legacy).alg, 'HS256');
-    assert.deepEqual(await es.verify(legacy), { runId: 'run-hs', agentId: 'finley' });
+    assert.equal(await es.verify(legacy), null);
   });
 
   it('with the flag off, an ES256 token is not a run token and mint stays HS256', async () => {
