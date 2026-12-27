@@ -1,4 +1,5 @@
 // The control plane started as a process, as a deployment does: where its state goes, and what survives a restart.
+import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -299,17 +300,24 @@ describe('LG2 segments sealed while the control plane runs', () => {
       for (let i = 0; i < 10; i++) l.append({ timestamp: new Date().toISOString(), agentId: 'echo-agent', type: 'llm', costUsd: 0.5 });
       const b = await boot(dir, env);
       assert.equal(await b.listening, true, b.log());
+      // E3 (GAP-520): a row sent again counts once although the segment it is in was sealed, and after a restart.
+      const row = { agentId: 'echo-agent', type: 'action', action: 'NOTE', eventId: 'before-the-seal' };
+      assert.equal((await b.send('POST', '/api/v1/ledger', row)).status, 201);
       for (let i = 0; i < 20; i++) await b.send('POST', `/api/v1/agents/echo-agent/${i % 2 ? 'resume' : 'pause'}`, {});
       await until(() => b.log().includes('sealed as'), b.log);
       assert.match(b.log(), /ledger segment 1 sealed as ledger\.segment-1\.archived\.jsonl; recording continues in segment 2/);
       assert.equal((await b.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
-      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
+      assert.equal((await b.send('POST', '/api/v1/ledger', row)).status, 200);
+      const verified = (await b.get('/api/v1/ledger/verify')).body;
+      assert.equal(verified.ok, true);
+      assert.deepEqual(verified.segments.map((s: { segment: number }) => s.segment), [1, 2], 'LG2: every segment is checked');
       await b.stop();
       assert.ok(readdirSync(join(dir, 'worm', 'segment-2')).length > 0);
       assert.ok(readdirSync(join(dir, 'worm')).some((n) => n.startsWith('merged-')));
       const again = await boot(dir, env);
       assert.equal(await again.listening, true, again.log());
       assert.equal((await again.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);
+      assert.equal((await again.send('POST', '/api/v1/ledger', row)).status, 200);
       const rows = (await again.get('/api/v1/ledger')).body as Array<{ seq: number }>;
       assert.deepEqual(rows.map((r) => r.seq), rows.map((_, i) => i + 1), 'one chain, every row once');
       await sleep(5500);

@@ -224,7 +224,7 @@ export const ROUTE_EXCEPTIONS = {
   'run-token': {
     id: 'run-token',
     protection: 'run-token',
-    rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and still accepts HS256 until those tokens expire (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
+    rationale: 'Agent runtime endpoint authenticated by a run token minted at container start (D18, SV2). Default is HS256 over FACTORY_RUN_TOKEN_KEY. FACTORY_RUN_TOKEN_ALG=ES256 (off unless set) mints an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, and from then on accepts only that kind (#601). Egress verification of the AS token is #764 and must land before the flag is turned on.',
   },
   'ui-session': {
     id: 'ui-session',
@@ -1190,9 +1190,9 @@ const AgentOwnersBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['owners'] });
 
 const AgentUpdateInstallBodySchema: JsonSchemaObject = jsonSchema.object({
-  mode: jsonSchema.string({ description: 'Update installation mode', enum: ['drain', 'restart_now'] }),
-  commit: jsonSchema.string({ description: 'Target git commit SHA' }),
-  version: jsonSchema.string({ description: 'Target release version' }),
+  mode: jsonSchema.string({ description: 'Accepted for older clients and has no effect: a run in progress finishes on its version, the next one starts on the new one', enum: ['drain', 'restart_now'] }),
+  commit: jsonSchema.string({ description: 'The offered release\'s full commit SHA; anything else is refused' }),
+  version: jsonSchema.string({ description: 'The offered release\'s version; anything else is refused' }),
 });
 
 const AgentConvertBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1243,6 +1243,8 @@ const ModelAdmitBodySchema: JsonSchemaObject = jsonSchema.object({
   price: jsonSchema.object({
     inputPerMillion: jsonSchema.number({ description: 'Cost per million input tokens in USD' }),
     outputPerMillion: jsonSchema.number({ description: 'Cost per million output tokens in USD' }),
+    cacheReadPerMillion: jsonSchema.number({ description: 'Cost per million tokens read from the provider\'s prompt cache in USD (optional)' }),
+    cacheWritePerMillion: jsonSchema.number({ description: 'Cost per million tokens written to the provider\'s prompt cache in USD (optional)' }),
   }, { description: 'Token pricing configuration' }),
 });
 
@@ -1250,6 +1252,8 @@ const ModelPricingBodySchema: JsonSchemaObject = jsonSchema.object({
   price: jsonSchema.object({
     inputPerMillion: jsonSchema.number({ description: 'Cost per million input tokens in USD' }),
     outputPerMillion: jsonSchema.number({ description: 'Cost per million output tokens in USD' }),
+    cacheReadPerMillion: jsonSchema.number({ description: 'Cost per million tokens read from the provider\'s prompt cache in USD (optional)' }),
+    cacheWritePerMillion: jsonSchema.number({ description: 'Cost per million tokens written to the provider\'s prompt cache in USD (optional)' }),
   }, { description: 'Updated token pricing', required: ['inputPerMillion', 'outputPerMillion'] }),
 }, { required: ['price'] });
 
@@ -1768,6 +1772,8 @@ const RunPrivacyRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
 const LedgerEventBodySchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent associated with ledger event' }),
   type: jsonSchema.string({ description: 'Event category type' }),
+  eventId: jsonSchema.string({ description: 'Optional id the writer gives this event (letters, digits, . _ : -; at most 128). Sent again by the same writer it is acknowledged with duplicate: true and not stored twice' }),
+  occurredAt: jsonSchema.string({ description: 'Optional ISO 8601 time the event happened; the row keeps its own arrival time' }),
 }, { required: ['agentId', 'type'] });
 
 const EgressApprovalBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1782,8 +1788,12 @@ const EgressHoldBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['agentId', 'skillId', 'action'] });
 
 const SecretCheckoutBodySchema: JsonSchemaObject = jsonSchema.object({
-  credential: jsonSchema.string({ description: 'Name of credential to checkout' }),
-}, { required: ['credential'] });
+  runId: jsonSchema.string({ description: 'The live run the secret is for' }),
+  approvalId: jsonSchema.string({ description: 'The approval given for route "keymaster" and tool "checkout:<gatedSecret>"' }),
+  gatedSecret: jsonSchema.string({ description: 'Declared name of the gated secret' }),
+  turnId: jsonSchema.string({ description: 'Turn the secret is used in' }),
+  proofHash: jsonSchema.string({ description: 'argsSha256 of the approved request' }),
+}, { required: ['runId', 'approvalId', 'gatedSecret', 'turnId', 'proofHash'] });
 
 const McpRpcBodySchema: JsonSchemaObject = jsonSchema.object({
   method: jsonSchema.string({ description: 'JSON-RPC MCP method name' }),
@@ -3481,6 +3491,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/agents/:id/updates/install",
     summary: "Install agent update",
+    description: "Deploys the release the factory offered. The agent's record names it once that deploy has succeeded.",
     staff: "registrar",
     mcpExposure: "tool-confirm",
     toolset: "agents",
@@ -3488,7 +3499,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "agents.update.install",
     requestBodySchema: AgentUpdateInstallBodySchema,
     responseSchema: SuccessResponseSchema,
-    statusCodes: [200],
+    statusCodes: [202],
   },
   {
     operationId: "convert_agent_to_config",
@@ -4108,6 +4119,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/runs/:id/result",
     summary: "Post run terminal result (run token)",
+    description: "An optional Idempotency-Key header makes a retry safe: sent again with the same key, the first answer stands.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4154,6 +4166,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/runs/:id/reply",
     summary: "Post conversational turn reply (run token)",
+    description: "An optional Idempotency-Key header makes a retry safe: sent again with the same key, the first answer stands.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4878,7 +4891,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/mcp/run",
     summary: "Container Run Token Model Context Protocol JSON-RPC endpoint",
-    description: "POST /mcp/run accepts the run's live token. With FACTORY_RUN_TOKEN_ALG unset the token is HS256. With FACTORY_RUN_TOKEN_ALG=ES256 the control plane also accepts an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, including a rotated-out key still published, and still accepts HS256 until those tokens expire (#601). Wrong audience, expiry, or an unknown kid is 401. Leave the flag off until #764 verifies the same tokens at egress.",
+    description: "POST /mcp/run accepts the run's live token. With FACTORY_RUN_TOKEN_ALG unset the token is HS256. With FACTORY_RUN_TOKEN_ALG=ES256 the control plane accepts only an AS-signed JWT (kid, iss, aud agent-factory:run, sub = run id, 6 h) verified via the public JWKS, including a rotated-out key still published (#601); a run that holds an HS256 token ends. Wrong audience, expiry, or an unknown kid is 401. Leave the flag off until #764 verifies the same tokens at egress.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -5394,18 +5407,6 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     privilege: "egress.subscription-windows.write",
     requestBodySchema: GenericObjectBodySchema,
-    responseSchema: SuccessResponseSchema,
-    statusCodes: [200],
-  },
-  {
-    operationId: "checkout_platform_secret",
-    method: "POST",
-    pattern: "/api/v1/keymaster/checkout",
-    summary: "Checkout platform secret",
-    staff: "keymaster",
-    mcpExposure: "internal",
-    exception: "run-token",
-    requestBodySchema: SecretCheckoutBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },

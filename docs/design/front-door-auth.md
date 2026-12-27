@@ -70,7 +70,7 @@ In order, first match wins:
 | `/api/v1/grants`, `/api/v1/oauth/consents`, transfers | `transitional` (handler-side authz, retiring in S4) | Same credentials as row "privileged". |
 | `/api/v1/whoami`, `/authz/check`, `/setup/status`, `/openapi.json`, `/mcp/schema.json` | `identity-probe` (any verified principal) | Same as above. **Bug:** whoami's `signedInWith` is inferred from headers (`grants-routes.ts` L1329: `authorization ? 'api-key' : sessionIdp ?? 'cloudflare-access'`). MCP tool calls are dispatched in-process with no `authorization` header (`mcp.ts` `createInProcessRequest`), so a Higgins `fk_` call reports `cloudflare-access`. |
 | `/healthz`, `/api/v1/health` | Registry says verified principal only (R17), **but the console server answers both without credentials** (`console/server.ts` L80; live: 200 `factory-console 0.2.0`) | **Yes** (low risk: no data, but contradicts R17). |
-| `/api/v1/runs/:id/*`, `/mcp/run`, `/api/v1/keymaster/checkout`, `/api/v1/fleet/state/ops`, `PUT /agents/:id/holds/:key` (22 routes) | Run token minted at container start | Machine-internal; kept, but re-homed under the same issuer (§5.6). |
+| `/api/v1/runs/:id/*`, `/mcp/run`, `/api/v1/fleet/state/ops`, `PUT /agents/:id/holds/:key` (21 routes) | Run token minted at container start | Machine-internal; kept, but re-homed under the same issuer (§5.6). |
 | `/hooks/:id`, `/hooks/github`, `/webhooks/github` (+ `/api/v1/` aliases) | HMAC signature, fail-closed (R16) | Not a human front door; stays HMAC (§5.7). |
 | `/api/v1/connections/:provider/callback`, `/api/v1/keymaster/github-app/callback` | Signed one-time state + PKCE | No (third-party OAuth callbacks). |
 | `POST /api/v1/converse` speak-as (Higgins/Rosie) | Client authenticates with its `fk_` key; **speaker** comes from body/`x-factory-speaker` headers with an `assurance` label, resolved against the client's speak-as grant | Client auth deviates (static key). Speaker remains an *asserted* identity (§5.5). |
@@ -353,7 +353,7 @@ key: `kid`, `iss` (`FACTORY_AS_ISSUER`, else the login or public base, else `age
 `sub` = run id, `agent` = agent id (the live-run check still binds the token to that agent), `typ: factory-run+jwt`,
 and the current 6-hour expiry. The control plane verifies it against the public JWKS, including a rotated-out key that
 is still published, then applies the existing live-run check. A wrong audience, an expired token, or an unknown `kid`
-is 401. HS256 tokens minted before the switch stay accepted until they expire. Do not turn the flag on until E4b
+is 401. From the switch on HS256 tokens are refused, so a run that holds one ends. Do not turn the flag on until E4b
 (#764): gatekeeper-egress still verifies only HS256.
 
 ### 5.7 Webhooks
@@ -503,7 +503,7 @@ days.
 15. **Workload-identity token exchange for gatekeeper ingress/egress, ingest and probes; remove `FACTORY_TOKEN`.**
 16. **Stop issuing non-expiring person `fk_` keys** — `POST /api/v1/keys` → device flow; admin override during migration.
 17. **Remove Cloudflare Access JWT and external OIDC bearer from `identify()`.**
-18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.** Control-plane mint and verify is #601 (`FACTORY_RUN_TOKEN_ALG`, default off). Egress verify is #764 and must land before the flag is turned on.
+18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.** Control-plane mint and verify is #601 (`FACTORY_RUN_TOKEN_ALG`, default off). The verifier a service without the private key uses is `PublicRunTokenVerifier` in `packages/auth`: it reads `/jwks` from the control plane; `runTokenVerifierFromEnv` picks it when `FACTORY_RUN_TOKEN_ALG=ES256`. One kind is accepted at a time: from the switch on only public-key tokens, and a run that holds the older kind ends. Two things must hold before the default changes: every landing zone keeps a permanent AS signing key (the control plane refuses `ES256` without one), and the gatekeeper-egress uses that verifier. Set the flag on both services in one deploy and take `FACTORY_RUN_TOKEN_KEY` away from both.
 19. **Turnstile on `/login` and `/device` with server-side Siteverify.**
 20. **Cloudflare: one rate-limit rule on auth endpoints** *(live config — needs Dale's yes).*
 21. **Cloudflare: BIC off for factory hosts, delete `/mcp` BIC rule `807657c1…`** *(live config — needs Dale's yes).*

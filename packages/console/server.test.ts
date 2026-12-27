@@ -2,6 +2,7 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -21,6 +22,7 @@ const {
   rewriteGarrisonLocation,
   staticCacheControl,
   stripGarrisonPrefix,
+  acceptsEncoding,
   addonNameOf,
   resolveAddonTarget,
   stripFactoryCredentials,
@@ -821,6 +823,7 @@ describe('§6.20 AS3 add-on front door', () => {
       addonSeen.push({ url: req.url, headers: req.headers });
       res.writeHead(200, {
         'Content-Type': 'text/plain',
+        'Service-Worker-Allowed': '/',
         'Set-Cookie': ['fleet_session=abc; Path=/fleet; HttpOnly', 'factory_bff=stolen; Path=/', 'wide=1; Path=/'],
       });
       res.end(`addon ${req.url}`);
@@ -871,6 +874,19 @@ describe('§6.20 AS3 add-on front door', () => {
     assert.equal(h.authorization, undefined);
     assert.equal(h['cf-access-jwt-assertion'], undefined);
     assert.equal(h.cookie, 'fleet_session=abc');
+  });
+
+  it('AS3: an add-on cannot register a service worker on the factory address', async () => {
+    addonSeen.length = 0;
+    for (const p of ['/fleet/sw.js', '/fleet']) {
+      const script = await fetch(`http://127.0.0.1:${port}${p}`, { headers: { 'service-worker': 'script' } });
+      assert.equal(script.status, 403);
+      assert.equal(((await script.json()) as { error: string }).error, 'addon_service_worker_refused');
+    }
+    assert.equal(addonSeen.length, 0, 'the add-on is not asked');
+    const page = await fetch(`http://127.0.0.1:${port}/fleet/sw.js`);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('service-worker-allowed'), null);
   });
 
   it('serves the console for a path no add-on owns, and refuses a route that is not its own path', async () => {
@@ -934,5 +950,65 @@ describe('§6.20 AS3 add-on front door is off without an upstream', () => {
     server.close();
     cp.close();
     assert.equal(calls, 0);
+  });
+});
+
+describe('TSK-687: built assets are sent compressed', () => {
+  let cp: http.Server;
+  let server: http.Server;
+  let port = 0;
+  const script = `console.log(${JSON.stringify('x'.repeat(5000))});`;
+
+  before(async () => {
+    const { compressAssets } = (await import('./scripts/compress-assets.mjs' as string)) as { compressAssets(dir: string): number };
+    const clientDir = fs.mkdtempSync(path.join(os.tmpdir(), 'console-assets-'));
+    fs.mkdirSync(path.join(clientDir, 'assets'));
+    fs.writeFileSync(path.join(clientDir, 'index.html'), '<html>console</html>');
+    fs.writeFileSync(path.join(clientDir, 'assets', 'app-abcdef12.js'), script);
+    fs.writeFileSync(path.join(clientDir, 'assets', 'tiny-abcdef12.js'), '1');
+    assert.equal(compressAssets(path.join(clientDir, 'assets')), 1, 'a tiny file is left alone');
+    cp = http.createServer((_req, res) => res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"actor":"user:a"}'));
+    server = createConsoleServer({ controlPlaneUrl: `http://127.0.0.1:${await listen(cp)}`, clientDir });
+    port = await listen(server);
+  });
+  after(() => {
+    server.close();
+    cp.close();
+  });
+
+  const get = (file: string, encoding?: string) =>
+    new Promise<{ status: number; headers: http.IncomingHttpHeaders; bytes: Buffer }>((resolve, reject) => {
+      http.get({ host: '127.0.0.1', port, path: file, headers: { cookie: 'factory_session=s', ...(encoding ? { 'accept-encoding': encoding } : {}) } }, (res) => {
+        const parts: Buffer[] = [];
+        res.on('data', (c: Buffer) => parts.push(c));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, bytes: Buffer.concat(parts) }));
+      }).on('error', reject);
+    });
+
+  it('sends the smallest copy the browser takes, with the same type and caching', async () => {
+    const plain = await get('/assets/app-abcdef12.js');
+    assert.deepEqual([plain.status, plain.headers['content-encoding'], plain.bytes.toString()], [200, undefined, script]);
+    for (const [accept, encoding, open] of [['gzip, deflate, br', 'br', zlib.brotliDecompressSync], ['gzip', 'gzip', zlib.gunzipSync]] as const) {
+      const r = await get('/assets/app-abcdef12.js', accept);
+      assert.equal(r.headers['content-encoding'], encoding);
+      assert.equal(open(r.bytes).toString(), script);
+      assert.ok(r.bytes.length < script.length / 3);
+      assert.equal(r.headers['content-type'], plain.headers['content-type']);
+      assert.equal(r.headers['cache-control'], plain.headers['cache-control']);
+      assert.equal(r.headers.vary, 'Accept-Encoding');
+    }
+    assert.equal((await get('/assets/tiny-abcdef12.js', 'br')).headers['content-encoding'], undefined);
+  });
+
+  it('an asset that is gone is missing, not the page', async () => {
+    const r = await get('/assets/old-abcdef12.js');
+    assert.deepEqual([r.status, r.bytes.toString()], [404, 'Not Found']);
+    assert.match((await get('/anything-else')).bytes.toString(), /console/);
+  });
+
+  it('reads Accept-Encoding, a refusal included', () => {
+    for (const [header, want] of [['br', true], ['gzip;q=1.0, br;q=0.5', true], ['*', true], ['br;q=0, *', false], ['gzip', false], ['', false], [undefined, false]] as const) {
+      assert.equal(acceptsEncoding(header, 'br'), want, String(header));
+    }
   });
 });

@@ -228,6 +228,8 @@ describe('TSK-299 S23 skill holds regression tests (#369)', { concurrency: false
     const searchHold1 = run1Ctx.body.skillHolds.find((r: any) => r.actionId === 'search_mail');
     assert.ok(searchHold1, 'search_mail must be present in skillHolds');
     assert.equal(searchHold1.hold, true, 'search_mail must initially be held (tightened at deploy)');
+    const granted = run1Ctx.body.grantedActions.find((r: any) => r.actionId === 'search_mail');
+    assert.deepEqual([granted.skillId, granted.route, granted.method, granted.path], [searchHold1.skillId, searchHold1.route, searchHold1.method, searchHold1.path], 'GAP-520: the run context names each granted action');
 
     // Reset search_mail override back to false via PATCH /holds
     const resetRes = await call(port, '/api/v1/agents/alice-agent/skills/mail-skill/holds', 'PATCH', ALICE, {

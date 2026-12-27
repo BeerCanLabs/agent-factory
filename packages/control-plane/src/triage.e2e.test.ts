@@ -49,7 +49,8 @@ describe('§6.5 /api/v1/triage: incidents derived from failed runs', { concurren
     return { status: res.status, body: (await res.json()) as Array<Record<string, string>> };
   };
   const run = (agentId: string, fields: Record<string, unknown>) =>
-    state.runs.create({ agentId, actor: 'test', trigger: 'test', state: 'SUCCEEDED', ...fields } as never);
+    // The viewer asked for these runs, so the agent's own error text is theirs to read (GAP-521).
+    state.runs.create({ agentId, actor: 'token:viewer', trigger: 'test', state: 'SUCCEEDED', ...fields } as never);
 
   it('needs the triage.read privilege', async () => {
     assert.equal((await get()).status, 401);

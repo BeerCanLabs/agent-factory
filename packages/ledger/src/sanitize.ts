@@ -137,6 +137,8 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'carried',
   'dueAt',
   'dueCount',
+  'eventId',
+  'occurredAt',
   'via',
   'permissions',
   'administration',

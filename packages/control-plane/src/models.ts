@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile, StateFileDamagedError } from '@beercanlabs/factory-ledger';
+import type { Price } from '@beercanlabs/factory-budget';
 import { formatModelDisplayLabel, type CatalogEntry, type ServiceTier } from '@beercanlabs/factory-executive';
 
 /**
@@ -9,13 +9,23 @@ import { formatModelDisplayLabel, type CatalogEntry, type ServiceTier } from '@b
  * Bootstraps from FACTORY_MODEL_CATALOG if no store exists yet.
  */
 
+/** A price as it is stored: no empty cache rates. */
+export function storedPrice(p: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number | null; cacheWritePerMTok?: number | null }): Price {
+  return {
+    inputPerMTok: p.inputPerMTok,
+    outputPerMTok: p.outputPerMTok,
+    ...(typeof p.cacheReadPerMTok === 'number' ? { cacheReadPerMTok: p.cacheReadPerMTok } : {}),
+    ...(typeof p.cacheWritePerMTok === 'number' ? { cacheWritePerMTok: p.cacheWritePerMTok } : {}),
+  };
+}
+
 /** A landing-zone catalog entry (FACTORY_MODEL_CATALOG) the store bootstraps from (§6.9 M3, M5). */
 export type ModelSeed = {
   provider: string;
   id?: string;
   region?: string;
   endpoint?: string;
-  price?: { inputPerMTok: number; outputPerMTok: number };
+  price?: Price;
   /** Bedrock Converse service tier (#557). */
   serviceTier?: ServiceTier;
   credentialMode?: 'api-key' | 'subscription';
@@ -34,10 +44,7 @@ export interface StoredModel {
   secret?: string;
   vendorId?: string;
   region?: string;
-  price?: {
-    inputPerMTok: number;
-    outputPerMTok: number;
-  };
+  price?: Price;
   /** Bedrock Converse service tier the gatekeeper-egress requests for this entry (#557); its `price` is that tier's. */
   serviceTier?: ServiceTier;
   /** M5(1): `'api-key'` (platform credential) or `'subscription'` (served on one subscription connection). */
@@ -100,8 +107,16 @@ interface PersistedCatalog {
   staged: StagedModel[];
 }
 
+function asCatalog(raw: unknown): PersistedCatalog {
+  const models = (raw as PersistedCatalog | null)?.models;
+  if (!models || typeof models !== 'object' || Array.isArray(models)) throw new Error('not a model catalog');
+  return raw as PersistedCatalog;
+}
+
 export class ModelStore {
-  private filePath: string;
+  private readonly file: StateFile<PersistedCatalog>;
+  /** The catalog as last saved, to go back to when a save fails. */
+  private saved?: string;
   private version = 1;
   private defaultModel?: string;
   private models = new Map<string, StoredModel>();
@@ -113,7 +128,7 @@ export class ModelStore {
     seed?: Record<string, ModelSeed>,
     initialDefaultModel?: string,
   ) {
-    this.filePath = filePath;
+    this.file = new StateFile(filePath, { parse: asCatalog });
     this.load(seed, initialDefaultModel);
   }
 
@@ -130,18 +145,12 @@ export class ModelStore {
     seed?: Record<string, ModelSeed>,
     initialDefaultModel?: string,
   ): void {
-    if (existsSync(this.filePath)) {
-      try {
-        const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedCatalog;
-        this.version = typeof raw.version === 'number' ? raw.version : 1;
-        this.defaultModel = typeof raw.defaultModel === 'string' ? raw.defaultModel : initialDefaultModel;
-        this.models = new Map(Object.entries(raw.models ?? {}));
-        this.staged = Array.isArray(raw.staged) ? raw.staged : [];
-        this.resyncBootstrap(seed);
-        return;
-      } catch (err) {
-        console.warn(`[control-plane] failed to read ${this.filePath}, initializing fresh store:`, err);
-      }
+    // R2: a catalog that cannot be read is kept as it is, its previous copy is used, and nothing is written over it.
+    const stored = this.file.read();
+    if (stored) {
+      this.adopt(stored, initialDefaultModel);
+      this.resyncBootstrap(seed);
+      return;
     }
 
     this.defaultModel = initialDefaultModel;
@@ -168,7 +177,7 @@ export class ModelStore {
           admittedBy: 'bootstrap',
         });
       }
-      this.persist();
+      if (!this.file.damaged) this.persist();
     }
   }
 
@@ -195,22 +204,42 @@ export class ModelStore {
         changed = true;
       }
     }
-    if (changed) this.persist();
+    if (changed && !this.file.damaged) this.persist();
   }
 
-  private persist(): void {
-    const dir = dirname(this.filePath);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    this.version += 1;
-    const data: PersistedCatalog = {
+  private adopt(raw: PersistedCatalog, fallbackDefault?: string): void {
+    this.version = typeof raw.version === 'number' ? raw.version : 1;
+    this.defaultModel = typeof raw.defaultModel === 'string' ? raw.defaultModel : fallbackDefault;
+    this.models = new Map(Object.entries(raw.models ?? {}));
+    this.staged = Array.isArray(raw.staged) ? raw.staged : [];
+    this.saved = JSON.stringify(this.document());
+  }
+
+  private document(): PersistedCatalog {
+    return {
       version: this.version,
       ...(this.defaultModel ? { defaultModel: this.defaultModel } : {}),
       models: Object.fromEntries(this.models.entries()),
       staged: this.staged,
     };
-    writeFileSync(this.filePath, JSON.stringify(data, null, 2), 'utf8');
+  }
+
+  /** Replaces the file whole (R2). A change that cannot be saved is undone here too, so memory never says more than disk. */
+  private persist(): void {
+    this.version += 1;
+    const data = this.document();
+    try {
+      this.file.write(data);
+      this.saved = JSON.stringify(data);
+    } catch (err) {
+      const version = this.version;
+      if (this.saved !== undefined) this.adopt(JSON.parse(this.saved) as PersistedCatalog);
+      this.version = version;
+      if (err instanceof StateFileDamagedError) {
+        throw new ModelCatalogError(503, 'model_catalog_damaged', 'The model list on disk cannot be read, so it was kept and changes are refused until an operator repairs it and restarts the factory.');
+      }
+      throw err;
+    }
   }
 
   getVersion(): number {
@@ -295,7 +324,7 @@ export class ModelStore {
     secret?: string;
     vendorId?: string;
     region?: string;
-    price?: { inputPerMTok: number; outputPerMTok: number };
+    price?: Price;
     serviceTier?: ServiceTier;
     actor?: string;
   }): StoredModel {
@@ -371,7 +400,7 @@ export class ModelStore {
     templateId: string;
     scope: 'factory' | 'personal';
     ownerPrincipalId?: string;
-    price?: { inputPerMTok: number; outputPerMTok: number };
+    price?: Price;
     actor: string;
   }): StoredModel {
     const trimmedName = params.name.trim();
@@ -440,7 +469,8 @@ export class ModelStore {
     this.persist();
   }
 
-  updatePricing(name: string, price: { inputPerMTok: number; outputPerMTok: number }, actor?: string): StoredModel {
+  /** GAP-520: an update that names only input and output keeps the cache rates; `null` removes one; a free model has none. */
+  updatePricing(name: string, price: { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number | null; cacheWritePerMTok?: number | null }, actor?: string): StoredModel {
     const model = this.models.get(name);
     if (!model) throw new Error(`Model '${name}' not found`);
     if (model.credentialMode === 'subscription' && model.scope === 'personal') {
@@ -451,7 +481,8 @@ export class ModelStore {
       );
     }
 
-    model.price = price;
+    const free = price.inputPerMTok === 0 && price.outputPerMTok === 0;
+    model.price = storedPrice(free ? price : { ...model.price, ...price });
     model.updatedAt = new Date().toISOString();
     model.updatedBy = actor ?? 'admin';
 
