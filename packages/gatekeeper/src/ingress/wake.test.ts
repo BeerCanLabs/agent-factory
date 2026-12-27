@@ -231,4 +231,8 @@ describe('RT6 the person is told when the agent could not be started', () => {
     const other = fakeFactory({ status: 202, body: { runId: 'r1', state: 'FAILED', error: 'exit 1' } });
     assert.deepEqual(await createWakePath({ factoryUrl: 'http://f', fetch: other.fakeFetch }).wake('a', { c: 1 }), { runId: 'r1', woke: true });
   });
+  it('RT6 so is a hand-off that had to start the agent and could not', async () => {
+    const failed = fakeFactory({ status: 202, body: { ok: true, woke: true, runId: 'r1', state: 'FAILED', error: 'start failed' } });
+    await assert.rejects(createWakePath({ factoryUrl: 'http://f', fetch: failed.fakeFetch }).handoff('a', { c: 1 }), NotStartedError);
+  });
 });

@@ -165,6 +165,21 @@ describe('gatekeeper-ingress', () => {
     assert.equal(gw.presence, 'offline');
   });
 
+  it('RT6 a hand-off that could not start the agent tells the channel', async () => {
+    const gw = fakeDiscordClient();
+    const door = createGatekeeperIngress({
+      discord: gw,
+      providers: [envProvider({ DISCORD_BOT_TOKEN: 'bot-token' })],
+      wake: async () => {},
+      handoff: async () => {
+        throw new NotStartedError();
+      },
+    });
+    await door.reconcile([{ agentId: 'echo-agent', secretRef: 'DISCORD_BOT_TOKEN', initialPresence: 'available' }]);
+    await door.receive(msg('m1', 'hello'));
+    assert.deepEqual(gw.notStarted, ['c1']);
+  });
+
   it('a wake refused for unauthorized caller tells the channel and resets presence to offline', async () => {
     const { gw, door } = await connected(async () => {
       throw new UnauthorizedCallerError('Identity link not found');

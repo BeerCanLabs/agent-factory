@@ -966,20 +966,6 @@ export async function finishRun(
     ended(state, done);
 
     if (cur.trigger !== 'smoke') {
-      if (agent && agent.pendingDrain && agent.stagedCommit) {
-        console.log(`[property-manager] Applying pending drained update for ${agent.id} at ${agent.stagedCommit}...`);
-        agent.commit = agent.stagedCommit;
-        agent.deployedCommit = agent.stagedCommit;
-        if (agent.stagedVersion) agent.installedVersion = agent.stagedVersion;
-        if (agent.stagedVersion && agent.offeredVersion === agent.stagedVersion) {
-          agent.updateAvailable = false;
-        }
-        delete agent.pendingDrain;
-        delete agent.stagedCommit;
-        delete agent.stagedVersion;
-        if (!agent.ephemeral) registryOf(state).update(agent);
-      }
-
       if (terminal === 'FAILED' && done.agentId !== 'med-doc' && state.agents.has('med-doc')) {
         state.ledger.append({
           timestamp: new Date().toISOString(),
