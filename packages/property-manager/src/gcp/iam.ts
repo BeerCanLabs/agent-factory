@@ -91,7 +91,7 @@ export async function provisionAgentServiceAccount(
  */
 export async function deleteAgentServiceAccount(
   agentId: string,
-  opts: { client?: GcpIamRequestClient } = {},
+  opts: { client?: GcpIamRequestClient; memoryPrefix?: string } = {},
 ): Promise<string[]> {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(agentId)) {
     throw new Error(`Invalid agent ID for Service Account deletion: ${agentId}`);
@@ -105,20 +105,43 @@ export async function deleteAgentServiceAccount(
   const saAccountId = gcpAgentServiceAccountId(agentId);
   const saEmail = `${saAccountId}@${projectId}.iam.gserviceaccount.com`;
   const client = opts.client ?? (await getAuthClient());
+  const member = `serviceAccount:${saEmail}`;
+  const cleanPrefix = (opts.memoryPrefix ?? agentId).replace(/^\/+|\/+$/g, '');
+  const folderName = `${cleanPrefix}/`;
+  const encodedBucket = encodeURIComponent(mindBucket);
+  const encodedFolder = encodeURIComponent(folderName);
 
+  // Remove Managed Folder binding (ignoring 404 if absent).
   try {
-    const { data: currentPolicy } = await client.request({
-      url: `https://storage.googleapis.com/storage/v1/b/${mindBucket}/iam`,
-      method: 'GET',
-    });
-    const member = `serviceAccount:${saEmail}`;
+    const mfUrl = `https://storage.googleapis.com/storage/v1/b/${encodedBucket}/managedFolders/${encodedFolder}/iam`;
+    const { data: currentPolicy } = await client.request({ url: mfUrl, method: 'GET' });
     const bindings = (currentPolicy?.bindings ?? []) as Array<{ role: string; members?: string[]; condition?: { title?: string } }>;
     const filtered = bindings
       .map((b) => ({ ...b, members: (b.members ?? []).filter((m) => m !== member) }))
       .filter((b) => b.members.length > 0);
     if (JSON.stringify(filtered) !== JSON.stringify(bindings)) {
       await client.request({
-        url: `https://storage.googleapis.com/storage/v1/b/${mindBucket}/iam`,
+        url: mfUrl,
+        method: 'PUT',
+        data: { ...currentPolicy, version: 3, bindings: filtered },
+      });
+    }
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number }; code?: number }).response?.status ?? (err as { code?: number }).code;
+    if (status !== 404) throw err;
+  }
+
+  // Also clean up any legacy bucket-level conditional binding if present.
+  try {
+    const bUrl = `https://storage.googleapis.com/storage/v1/b/${encodedBucket}/iam`;
+    const { data: currentPolicy } = await client.request({ url: bUrl, method: 'GET' });
+    const bindings = (currentPolicy?.bindings ?? []) as Array<{ role: string; members?: string[]; condition?: { title?: string } }>;
+    const filtered = bindings
+      .map((b) => ({ ...b, members: (b.members ?? []).filter((m) => m !== member) }))
+      .filter((b) => b.members.length > 0);
+    if (JSON.stringify(filtered) !== JSON.stringify(bindings)) {
+      await client.request({
+        url: bUrl,
         method: 'PUT',
         data: { ...currentPolicy, version: 3, bindings: filtered },
       });
@@ -147,34 +170,51 @@ async function setStorageBucketIamBinding(
   saEmail: string,
   prefix: string,
 ): Promise<void> {
+  const cleanPrefix = prefix.replace(/^\/+|\/+$/g, '');
+  const folderName = `${cleanPrefix}/`;
+  const encodedBucket = encodeURIComponent(bucket);
+  const encodedFolder = encodeURIComponent(folderName);
+
+  // GCS Managed Folders allow prefix-scoped storage.objects.list (bucket-level resource.name conditions deny list).
+  try {
+    await client.request({
+      url: `https://storage.googleapis.com/storage/v1/b/${encodedBucket}/managedFolders`,
+      method: 'POST',
+      data: { name: folderName },
+    });
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number }; code?: number }).response?.status ?? (err as { code?: number }).code;
+    if (status !== 409) throw err;
+  }
+
+  const iamUrl = `https://storage.googleapis.com/storage/v1/b/${encodedBucket}/managedFolders/${encodedFolder}/iam`;
   const { data: currentPolicy } = await client.request({
-    url: `https://storage.googleapis.com/storage/v1/b/${bucket}/iam`,
+    url: iamUrl,
     method: 'GET',
   });
 
-  const condTitle = `own-mind-prefix-${prefix}`;
-  const newBinding = {
-    role: 'roles/storage.objectAdmin',
-    members: [`serviceAccount:${saEmail}`],
-    condition: {
-      title: condTitle,
-      description: `Agent can only access its own mind prefix ${prefix}`,
-      expression: `resource.name.startsWith("projects/_/buckets/${bucket}/objects/${prefix}/")`,
-    },
-  };
+  const member = `serviceAccount:${saEmail}`;
+  const bindings = (currentPolicy?.bindings ?? []) as Array<{ role: string; members?: string[]; condition?: { title?: string } }>;
+  const existingAdmin = bindings.find((b) => b.role === 'roles/storage.objectAdmin' && !b.condition);
+  if (existingAdmin?.members?.includes(member)) {
+    return;
+  }
 
-  const existingBindings = (currentPolicy?.bindings ?? []).filter(
-    (b: { condition?: { title?: string } }) => b.condition?.title !== condTitle,
-  );
-
+  const otherBindings = bindings.filter((b) => !(b.role === 'roles/storage.objectAdmin' && !b.condition));
   const updatedPolicy = {
     ...currentPolicy,
     version: 3,
-    bindings: [...existingBindings, newBinding],
+    bindings: [
+      ...otherBindings,
+      {
+        role: 'roles/storage.objectAdmin',
+        members: [...(existingAdmin?.members ?? []), member],
+      },
+    ],
   };
 
   await client.request({
-    url: `https://storage.googleapis.com/storage/v1/b/${bucket}/iam`,
+    url: iamUrl,
     method: 'PUT',
     data: updatedPolicy,
   });
