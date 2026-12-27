@@ -39,6 +39,8 @@ resource "aws_security_group" "addons" {
   name        = "${local.name}-addons"
   description = "Add-on services (AS4): reachable from the console and control plane only"
   vpc_id      = local.agents_vpc_id
+  # The endpoints exist before an older install's open 443 rule is replaced (GAP-480).
+  depends_on = [aws_vpc_endpoint.interface]
 
   egress {
     protocol        = "tcp"
@@ -58,10 +60,9 @@ resource "aws_security_group" "addons" {
     protocol        = "tcp"
     from_port       = 443
     to_port         = 443
-    security_groups = local.interface_endpoints_on ? [aws_security_group.endpoints.id] : []
+    security_groups = [aws_security_group.endpoints.id]
     prefix_list_ids = [aws_vpc_endpoint.s3.prefix_list_id]
-    cidr_blocks     = local.interface_endpoints_on ? [] : ["0.0.0.0/0"]
-    description     = local.interface_endpoints_on ? "" : "AWS APIs via the dual-homed egress path when Interface endpoints are off"
+    description     = ""
   }
   egress {
     protocol        = "tcp"

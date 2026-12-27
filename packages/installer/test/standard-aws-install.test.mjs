@@ -106,7 +106,7 @@ test('Standard AWS Cloudflare tfvars keep via-gatekeeper, endpoints off, and a n
   const rec = standardCloudflare({ environment: 'rehearsal' });
   const v = toTfvars(rec, { planOnly: true });
   assert.equal(v.environment, 'rehearsal');
-  assert.equal(v.vpc_endpoints_mode, 'off');
+  assert.equal(v.vpc_endpoints_mode, 'minimal');
   assert.equal(v.control_plane_outbound_via_gatekeeper, true);
   assert.equal(v.control_plane_outbound_https_proxy, undefined);
   assert.ok(v.control_plane_tunnel_hosts.length > 0);

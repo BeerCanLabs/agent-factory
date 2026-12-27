@@ -85,8 +85,8 @@ run "starter" {
     error_message = "Starter places service, agents and EFS in one AZ"
   }
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 0
-    error_message = "Starter omits Interface VPC endpoints"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "secretsmanager"])
+    error_message = "Starter has only the start-up Interface endpoints"
   }
   assert {
     condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
@@ -126,7 +126,7 @@ run "starter_cloudflare_free" {
     control_plane_cpu                     = 512
     control_plane_memory                  = 1024
     egress_mode                           = "dual_homed"
-    vpc_endpoints_mode                    = "off"
+    vpc_endpoints_mode                    = "minimal"
     enable_waf                            = false
     enable_container_insights             = false
     enable_flow_logs                      = false
@@ -157,7 +157,7 @@ run "standard" {
   variables {
     az_count                  = 2
     egress_mode               = "dual_homed"
-    vpc_endpoints_mode        = "off"
+    vpc_endpoints_mode        = "minimal"
     enable_waf                = true
     enable_container_insights = true
     enable_flow_logs          = true
@@ -168,8 +168,8 @@ run "standard" {
     error_message = "Standard spans 2 AZs"
   }
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 0 && aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.dynamodb) == 1
-    error_message = "Standard omits Interface endpoints and keeps gateway endpoints"
+    condition     = length(aws_vpc_endpoint.interface) == 4 && aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.dynamodb) == 1
+    error_message = "Standard has only the start-up Interface endpoints and keeps gateway endpoints"
   }
   assert {
     condition     = length(aws_nat_gateway.egress) == 0 && length(aws_wafv2_web_acl.alb) == 1 && length(aws_flow_log.vpc) == 1 && one([for s in aws_ecs_cluster.factory.setting : s.value if s.name == "containerInsights"]) == "enabled"
@@ -187,7 +187,7 @@ run "standard_cloudflare_free" {
   variables {
     az_count                           = 2
     egress_mode                        = "dual_homed"
-    vpc_endpoints_mode                 = "off"
+    vpc_endpoints_mode                 = "minimal"
     enable_waf                         = false
     enable_container_insights          = true
     enable_flow_logs                   = true
@@ -309,7 +309,7 @@ run "starter_cloudflare_example_outputs" {
     control_plane_cpu                     = 512
     control_plane_memory                  = 1024
     egress_mode                           = "dual_homed"
-    vpc_endpoints_mode                    = "off"
+    vpc_endpoints_mode                    = "minimal"
     enable_waf                            = false
     enable_container_insights             = false
     enable_flow_logs                      = false
@@ -327,8 +327,8 @@ run "starter_cloudflare_example_outputs" {
   }
 
   assert {
-    condition     = output.cloudflare_tunnel_enabled && !output.public_alb_enabled && output.vpc_endpoints_mode == "off" && output.alb_dns_name == ""
-    error_message = "Starter + Cloudflare Free outputs report tunnel on, public ALB off, endpoints off, and an empty ALB DNS name"
+    condition     = output.cloudflare_tunnel_enabled && !output.public_alb_enabled && output.vpc_endpoints_mode == "minimal" && output.alb_dns_name == ""
+    error_message = "Starter + Cloudflare Free outputs report tunnel on, public ALB off, start-up endpoints only, and an empty ALB DNS name"
   }
   assert {
     condition     = output.cloudflare_tunnel_token_secret_arn == var.cloudflare_tunnel_token_secret_arn
@@ -344,7 +344,7 @@ run "starter_cloud_native_waf" {
     control_plane_cpu         = 512
     control_plane_memory      = 1024
     egress_mode               = "dual_homed"
-    vpc_endpoints_mode        = "off"
+    vpc_endpoints_mode        = "minimal"
     enable_waf                = true
     enable_public_alb         = true
     enable_cloudflare_tunnel  = false
@@ -365,7 +365,7 @@ run "starter_cloudflare_waf" {
     az_count                           = 1
     control_plane_cpu                  = 512
     control_plane_memory               = 1024
-    vpc_endpoints_mode                 = "off"
+    vpc_endpoints_mode                 = "minimal"
     enable_waf                         = false
     enable_public_alb                  = false
     enable_cloudflare_tunnel           = true
@@ -383,7 +383,7 @@ run "standard_cloudflare_waf_keeps_optional_aws_waf_off" {
 
   variables {
     az_count                           = 2
-    vpc_endpoints_mode                 = "off"
+    vpc_endpoints_mode                 = "minimal"
     enable_waf                         = false
     enable_public_alb                  = false
     enable_cloudflare_tunnel           = true

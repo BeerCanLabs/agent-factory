@@ -119,8 +119,9 @@ function applyAwsOverrides(knobs, overrides = {}) {
   const o = overrides || {};
   if (o.az_count !== undefined || o.az !== undefined) knobs.az_count = Number(o.az_count ?? o.az);
   if (o.egress_mode !== undefined || o.egress !== undefined) knobs.egress_mode = o.egress_mode ?? o.egress;
-  if (o.vpc_endpoints_mode !== undefined) knobs.vpc_endpoints_mode = o.vpc_endpoints_mode;
-  if (o.endpoints !== undefined) knobs.vpc_endpoints_mode = o.endpoints ? 'all' : 'off';
+  // `off` is the old name for `minimal` (older records and answers files).
+  if (o.vpc_endpoints_mode !== undefined) knobs.vpc_endpoints_mode = o.vpc_endpoints_mode === 'off' ? 'minimal' : o.vpc_endpoints_mode;
+  if (o.endpoints !== undefined) knobs.vpc_endpoints_mode = o.endpoints ? 'all' : 'minimal';
   if (o.enable_waf !== undefined || o.waf !== undefined) knobs.enable_waf = Boolean(o.enable_waf ?? o.waf);
   if (o.enable_flow_logs !== undefined || o.flowLogs !== undefined) knobs.enable_flow_logs = Boolean(o.enable_flow_logs ?? o.flowLogs);
   if (o.enable_container_insights !== undefined || o.insights !== undefined) knobs.enable_container_insights = Boolean(o.enable_container_insights ?? o.insights);
@@ -205,7 +206,7 @@ export function resolveAwsKnobs(rec) {
   const knobs = {
     az_count: preset.az,
     egress_mode: preset.egress,
-    vpc_endpoints_mode: preset.endpoints ? 'all' : 'off',
+    vpc_endpoints_mode: preset.endpoints ? 'all' : 'minimal',
     enable_waf: preset.waf,
     enable_flow_logs: preset.flowLogs,
     enable_container_insights: preset.insights,
@@ -233,7 +234,7 @@ export function resolveAwsKnobs(rec) {
   }
   knobs.enable_cloudflare_tunnel = cloudflare;
   knobs.waf_provider = provider;
-  knobs.control_plane_outbound_via_gatekeeper = knobs.vpc_endpoints_mode === 'off' && knobs.egress_mode === 'dual_homed';
+  knobs.control_plane_outbound_via_gatekeeper = knobs.vpc_endpoints_mode === 'minimal' && knobs.egress_mode === 'dual_homed';
   return knobs;
 }
 
@@ -273,7 +274,7 @@ export function resolveGcpKnobs(rec) {
   return knobs;
 }
 
-/** Hosts the control plane may reach through the gatekeeper-egress when interface VPC endpoints are off. */
+/** Hosts the control plane may reach through the gatekeeper-egress when only the start-up interface VPC endpoints are on. */
 export function controlPlaneTunnelHosts(rec) {
   const region = rec.aws?.region || 'us-east-1';
   return [
@@ -387,12 +388,12 @@ export function tradeoffs(cloud, tier, cloudflare) {
   }
   const lines = {
     starter: [
-      'One availability zone, smaller control plane (0.5 vCPU), dual-homed gatekeeper egress, interface VPC endpoints off.',
+      'One availability zone, smaller control plane (0.5 vCPU), dual-homed gatekeeper egress, only the four interface VPC endpoints agents need to start.',
       'WAF, Container Insights, and flow logs stay off. Free S3/DynamoDB gateway endpoints stay on. Public ALB stays on unless Cloudflare Free is chosen.',
     ],
     standard: [
       'Two availability zones, default control-plane size, dual-homed egress, AWS WAF, Container Insights, and flow logs.',
-      'Interface VPC endpoints and per-zone NAT stay off.',
+      'Only the four interface VPC endpoints agents need to start; per-zone NAT stays off.',
     ],
     enterprise: [
       'Three availability zones, nine interface VPC endpoints per zone, a NAT gateway per zone, WAF, full observability, larger control plane (2 vCPU).',

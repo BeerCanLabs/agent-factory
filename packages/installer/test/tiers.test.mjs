@@ -23,7 +23,7 @@ const siteCost = readFileSync(join(here, '..', '..', '..', 'site', 'lib', 'insta
 const vendored = readFileSync(join(here, '..', 'src', 'install-cost.mjs'), 'utf8');
 
 const EXPECTED = {
-  aws: { starter: [97.36, 77.28], standard: [161.03, 121.30], enterprise: [485.16, 485.16] },
+  aws: { starter: [126.56, 106.48], standard: [219.43, 179.70], enterprise: [485.16, 485.16] },
   gcp: { starter: [54.09, 54.09], standard: [80.34, 54.09], enterprise: [153.31, 153.31] },
 };
 
@@ -61,12 +61,12 @@ test('starter preset is the minimum functional product and matches the live cost
   const aws = awsRec({ tier: 'starter' });
   const awsKnobs = resolveAwsKnobs(aws);
   assert.equal(awsKnobs.egress_mode, 'dual_homed');
-  assert.equal(awsKnobs.vpc_endpoints_mode, 'off');
+  assert.equal(awsKnobs.vpc_endpoints_mode, 'minimal');
   assert.equal(awsKnobs.enable_waf, false);
   assert.equal(awsKnobs.enable_container_insights, false);
   assert.equal(awsKnobs.enable_flow_logs, false);
   assert.equal(awsKnobs.waf_provider, 'none');
-  assert.equal(estimateFor(aws).total, 97.36);
+  assert.equal(estimateFor(aws).total, 126.56);
 
   const gcp = { cloud: 'gcp', tier: 'starter', environment: 'prod' };
   const gcpKnobs = resolveGcpKnobs(gcp);
@@ -91,7 +91,7 @@ test('all 12 exact monthly infrastructure totals (Cloudflare Free off / on)', ()
       }
     }
   }
-  assert.equal(awsCost(withCloudflare(AWS_PRESETS.starter, 'starter', false)).total, 97.36);
+  assert.equal(awsCost(withCloudflare(AWS_PRESETS.starter, 'starter', false)).total, 126.56);
   assert.equal(gcpCost(withCloudflare(GCP_PRESETS.standard, 'standard', true)).total, 54.09);
 });
 
@@ -109,18 +109,18 @@ test('estimates are labeled as low-traffic monthly infrastructure estimates, not
   assert.equal(screen.split(COST_DISCLAIMER).length - 1, 1);
   assert.doesNotMatch(screen, /Resolved knobs:/);
   assert.match(COST_DISCLAIMER, /not quotes/);
-  assert.match(screen, /\$97\.36/);
+  assert.match(screen, /\$126\.56/);
 });
 
 test('overriding knobs or toggling Cloudflare updates the estimate and maps to pinned Terraform variables', () => {
   const starter = awsRec({ tier: 'starter', cloudflare_free_edge: false });
-  assert.equal(estimateFor(starter).total, 97.36);
+  assert.equal(estimateFor(starter).total, 126.56);
   const cf = awsRec({ tier: 'starter', cloudflare_free_edge: true });
-  assert.equal(estimateFor(cf).total, 77.28);
+  assert.equal(estimateFor(cf).total, 106.48);
   const awsVars = awsTierTfvars(cf, { planOnly: true });
   assert.equal(awsVars.az_count, 1);
   assert.equal(awsVars.egress_mode, 'dual_homed');
-  assert.equal(awsVars.vpc_endpoints_mode, 'off');
+  assert.equal(awsVars.vpc_endpoints_mode, 'minimal');
   assert.equal(awsVars.enable_waf, false);
   assert.equal(awsVars.enable_flow_logs, false);
   assert.equal(awsVars.enable_container_insights, false);
@@ -136,7 +136,7 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
 
   const overridden = awsRec({ tier: 'starter', cloudflare_free_edge: false, tier_overrides: { az_count: 2, vpc_endpoints_mode: 'all', observability: true, egress_mode: 'nat' } });
   const overBill = estimateFor(overridden);
-  assert.notEqual(overBill.total, 97.36);
+  assert.notEqual(overBill.total, 126.56);
   const overVars = awsTierTfvars(overridden);
   assert.equal(overVars.az_count, 2);
   assert.equal(overVars.vpc_endpoints_mode, 'all');
@@ -182,7 +182,7 @@ test('overriding knobs or toggling Cloudflare updates the estimate and maps to p
   assert.equal(gcpEnt.ingress_cpu_idle, false);
   assert.equal(gcpEnt.egress_mode, 'nat');
   assert.equal(resolveGcpKnobs({ cloud: 'gcp', tier: 'starter' }).enable_load_balancer, false);
-  assert.equal(resolveAwsKnobs(awsRec({ tier: 'standard', tier_overrides: { vpc_endpoints_mode: 'off' } })).vpc_endpoints_mode, 'off');
+  assert.equal(resolveAwsKnobs(awsRec({ tier: 'standard', tier_overrides: { vpc_endpoints_mode: 'off' } })).vpc_endpoints_mode, 'minimal');
 });
 
 test('WAF is optional at any tier and waf_provider maps to the pinned Terraform variables and cost model', () => {
@@ -190,12 +190,12 @@ test('WAF is optional at any tier and waf_provider maps to the pinned Terraform 
   assert.equal(awsTierTfvars(starterNative).enable_waf, true);
   assert.equal(awsTierTfvars(starterNative).enable_public_alb, true);
   assert.equal(awsTierTfvars(starterNative).enable_cloudflare_tunnel, false);
-  assert.ok(estimateFor(starterNative).total > 97.36);
+  assert.ok(estimateFor(starterNative).total > 126.56);
 
   const standardNone = awsRec({ tier: 'standard', waf_provider: 'none' });
   assert.equal(awsTierTfvars(standardNone).enable_waf, false);
   assert.equal(awsTierTfvars(standardNone).enable_public_alb, true);
-  assert.ok(estimateFor(standardNone).total < 161.03);
+  assert.ok(estimateFor(standardNone).total < 219.43);
 
   const enterpriseCf = awsRec({ tier: 'enterprise', waf_provider: 'cloudflare' });
   const ent = awsTierTfvars(enterpriseCf, { planOnly: true });
@@ -251,7 +251,7 @@ test('tiered AWS records emit the pinned variables; a no-tier install via --answ
   rec.network.egress_mode = 'dual_homed';
   const v = toTfvars(rec);
   assert.equal(v.az_count, 1);
-  assert.equal(v.vpc_endpoints_mode, 'off');
+  assert.equal(v.vpc_endpoints_mode, 'minimal');
   assert.equal(v.enable_public_alb, true);
   assert.equal(v.control_plane_outbound_via_gatekeeper, true);
   assert.ok(v.control_plane_tunnel_hosts.length > 0);

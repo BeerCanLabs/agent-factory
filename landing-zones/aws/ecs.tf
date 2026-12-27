@@ -572,7 +572,7 @@ resource "aws_ecs_service" "console" {
 # S20: opt-in outbound HTTPS proxy for the control plane's own third-party calls. Island placement only, and only when set;
 # otherwise no variable is added and the control plane connects directly as before.
 locals {
-  control_plane_outbound_proxy_env = var.existing_vpc_service_placement != "island" && !(var.existing_vpc_id == null && var.vpc_endpoints_mode == "off") ? [] : (
+  control_plane_outbound_proxy_env = var.existing_vpc_service_placement != "island" && !(var.existing_vpc_id == null && var.vpc_endpoints_mode != "all") ? [] : (
     var.control_plane_outbound_via_gatekeeper ? [
       # The gatekeeper-egress tunnels only the hosts in control_plane_tunnel_hosts, and only for the service key sent here.
       { name = "FACTORY_OUTBOUND_HTTPS_PROXY", value = local.gatekeeper_egress_url },

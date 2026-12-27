@@ -88,25 +88,8 @@ locals {
   island_egress_subnet_cidrs = data.aws_subnet.existing_egress[*].cidr_block
 
   # The island's only routes: one per existing service subnet CIDR (placement existing) or per egress subnet CIDR (option B,
-  # island placement), via the peering. Empty in default mode with interface endpoints on. When vpc_endpoints_mode = off,
-  # the factory-managed VPC adds one default route through the dual-homed host (or the AZ 0 NAT) so private Fargate tasks
-  # can reach ECR, Secrets Manager, Logs, STS and Bedrock with no public IP. Never 0.0.0.0/0 in existing-VPC mode.
+  # island placement), via the peering. Empty in default mode. Never 0.0.0.0/0, in any mode or tier (E6, GAP-480).
   # Every field of the provider's route object is listed.
-  agents_endpoints_off_routes = var.existing_vpc_id == null && var.vpc_endpoints_mode == "off" && var.egress_mode != "none" ? [{
-    cidr_block                 = "0.0.0.0/0"
-    vpc_peering_connection_id  = null
-    ipv6_cidr_block            = null
-    carrier_gateway_id         = null
-    core_network_arn           = null
-    destination_prefix_list_id = null
-    egress_only_gateway_id     = null
-    gateway_id                 = null
-    local_gateway_id           = null
-    nat_gateway_id             = var.egress_mode == "nat" ? aws_nat_gateway.egress[0].id : null
-    network_interface_id       = var.egress_mode == "dual_homed" ? aws_network_interface.egress_private[0].id : null
-    transit_gateway_id         = null
-    vpc_endpoint_id            = null
-  }] : []
   agents_peering_routes = var.existing_vpc_id == null ? [] : [
     for c in concat(data.aws_subnet.existing_service[*].cidr_block, local.island_egress_subnet_cidrs) : {
       cidr_block                 = c
@@ -284,8 +267,10 @@ resource "aws_route_table_association" "service" {
 # route through `route_table_ids`), so those stay.
 resource "aws_route_table" "agents" {
   vpc_id = local.agents_vpc_id
-  route  = concat(local.agents_peering_routes, local.agents_endpoints_off_routes)
+  route  = local.agents_peering_routes
   tags   = { Name = "${local.name}-agents-no-egress" }
+  # Upgrade order (GAP-480): the endpoints a task needs to start exist before an older install's default route goes.
+  depends_on = [aws_vpc_endpoint.interface]
 }
 
 resource "aws_route_table_association" "agents" {
@@ -451,7 +436,8 @@ resource "aws_security_group" "agents" {
   vpc_id = local.agents_vpc_id
   # Under option B the 8081 egress references the gatekeeper-egress group in the operator VPC, which resolves only once the
   # peering exists. Count-gated resource, so an empty list in every other mode (no new dependency there).
-  depends_on = [aws_vpc_peering_connection.island]
+  # The endpoints exist before an older install's open 443 rule is replaced (GAP-480), so agents keep starting.
+  depends_on = [aws_vpc_peering_connection.island, aws_vpc_endpoint.interface]
 
   egress {
     protocol        = "tcp"
@@ -477,10 +463,9 @@ resource "aws_security_group" "agents" {
     protocol        = "tcp"
     from_port       = 443
     to_port         = 443
-    security_groups = local.interface_endpoints_on ? [aws_security_group.endpoints.id] : []
+    security_groups = [aws_security_group.endpoints.id]
     prefix_list_ids = [aws_vpc_endpoint.s3.prefix_list_id]
-    cidr_blocks     = local.interface_endpoints_on ? [] : ["0.0.0.0/0"]
-    description     = local.interface_endpoints_on ? "" : "AWS APIs via the dual-homed egress path when Interface endpoints are off"
+    description     = ""
   }
   egress {
     protocol    = "udp"
@@ -751,16 +736,17 @@ data "aws_iam_policy_document" "endpoint_same_account" {
 }
 
 locals {
-  # Three branches. Default (no existing VPC): the full historical set in the agents subnets (ECR, logs, secretsmanager,
-  # bedrock-runtime, sts, ecs, ssm, monitoring). Island placement (S17): the E0-final set from
-  # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: unchanged, only what a
-  # task needs to start: ECR (api, dkr) and logs, plus secretsmanager only when some agent declares secrets.
-  interface_endpoint_services = var.existing_vpc_id == null && var.vpc_endpoints_mode == "off" ? [] : var.existing_vpc_id == null ? [
+  # What an agent or add-on task needs to start, log and read its declared secrets. Every mode has at least these, because
+  # agent subnets have no other path (E6). secretsmanager is always here: agents registered through the API may declare
+  # secrets this module never sees.
+  startup_endpoint_services = ["ecr.api", "ecr.dkr", "logs", "secretsmanager"]
+
+  # Default (no existing VPC), vpc_endpoints_mode = all: the full historical set in the agents subnets (ECR, logs, secretsmanager,
+  # bedrock-runtime, sts, ecs, ssm, monitoring); minimal: startup_endpoint_services only. Island placement (S17): the E0-final set from
+  # island_interface_endpoint_services, one subnet per AZ from island_service. Existing placement: startup_endpoint_services.
+  interface_endpoint_services = var.existing_vpc_id == null && var.vpc_endpoints_mode != "all" ? local.startup_endpoint_services : var.existing_vpc_id == null ? [
     "ecr.api", "ecr.dkr", "secretsmanager", "logs", "bedrock-runtime", "sts", "ecs", "ssm", "monitoring",
-    ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : concat(
-    ["ecr.api", "ecr.dkr", "logs"],
-    anytrue([for a in var.agents : length(a.secrets) > 0]) ? ["secretsmanager"] : [],
-  )
+    ] : var.existing_vpc_service_placement == "island" ? local.island_interface_endpoint_services : local.startup_endpoint_services
 
   # Island placement (S17): the E0-final set from docs/island-privatelink-investigation.md. secretsmanager is
   # unconditional (the control plane needs it); ec2 is added for property-manager; monitoring and ssm are dropped.

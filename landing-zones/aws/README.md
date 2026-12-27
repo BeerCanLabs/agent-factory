@@ -137,14 +137,18 @@ The variable accepts 1, 2 or 3, so a plan that lowers 3 to 2 or 2 to 1 is valid 
 | `az_count` | 2 | 1 | 2 | 3 |
 | `control_plane_cpu` / memory | 1024 / 2048 | 512 / 1024 | 1024 / 2048 | 2048 / 4096 |
 | `egress_mode` | `dual_homed` | `dual_homed` | `dual_homed` | `nat` |
-| `vpc_endpoints_mode` | `all` | `off` | `off` | `all` |
+| `vpc_endpoints_mode` | `all` | `minimal` | `minimal` | `all` |
 | `enable_waf` | true | optional | optional | optional |
 | `enable_container_insights` | true | false | true | true |
 | `enable_flow_logs` | true | false | true | true |
 | `enable_public_alb` | true | optional | optional | optional |
 | `enable_cloudflare_tunnel` | false | optional | optional | optional |
 
-`vpc_endpoints_mode = off` omits the nine Interface endpoints and keeps the free S3 and DynamoDB gateway endpoints. Private Fargate tasks then reach ECR, Secrets Manager, CloudWatch Logs, STS and Bedrock through the dual-homed gatekeeper-egress path, with no public IPs.
+`vpc_endpoints_mode = minimal` keeps only the four Interface endpoints an agent or add-on task needs to start: `ecr.api`, `ecr.dkr`, `logs` and `secretsmanager` (about $29 a month for each AZ), with the free S3 and DynamoDB gateway endpoints. Platform services reach the other AWS APIs through the egress point. `off` is the old name for `minimal` and gives the same result. In every mode the agent subnets have no internet route (E6).
+
+**Images for agents and add-ons come from this account's ECR.** The agent subnets reach no other registry, so an image named by a public registry does not start. Copy it into ECR first.
+
+**Upgrading an install that used `off`.** One apply creates the four endpoints, then removes the old route and rules, so agents keep starting throughout. The endpoints' private names apply to the whole VPC: platform services use them too, as they already do in the `all` mode. Before the upgrade, check that no agent or add-on uses an image from another registry.
 
 WAF is optional. `enable_waf` turns AWS WAF on the ALB. `enable_cloudflare_tunnel` turns the Cloudflare Free tunnel (and Cloudflare Free WAF at the edge). The two flags are independent. AWS WAF associates only when the ALB exists. This module does not call the Cloudflare API.
 
@@ -218,7 +222,7 @@ All are off by default, so the allowlist equals `gatekeeper_egress_routes`. Any 
 
 - Agents subnets (one per AZ) with one route table whose only routes are to the service subnet CIDRs through the peering, and the S3 gateway endpoint route.
 - The island agents security group: egress to the service subnets on 8088 and 8081, and to the endpoints on 443.
-- Interface endpoints `ecr.api`, `ecr.dkr` and `logs`, plus `secretsmanager` only when some agent defines secrets. The other endpoints in the table above are not created in the island.
+- Interface endpoints `ecr.api`, `ecr.dkr`, `logs` and `secretsmanager`. The other endpoints in the table above are not created in the island.
 - An S3 gateway endpoint on the agents route table, with the mind-bucket policy.
 - An association of the island VPC with the factory namespace's private hosted zone, so agents resolve the factory's private names. Under island placement the zone lives in the island VPC instead, and the edge VPC is associated with it.
 

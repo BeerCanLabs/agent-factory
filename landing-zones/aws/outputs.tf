@@ -74,7 +74,7 @@ output "public_alb_enabled" {
 
 output "vpc_endpoints_mode" {
   description = "Interface VPC endpoint mode for the factory-managed VPC: all or off."
-  value       = var.vpc_endpoints_mode
+  value       = var.vpc_endpoints_mode == "off" ? "minimal" : var.vpc_endpoints_mode
 }
 
 output "cloudflare_tunnel_token_secret_arn" {

@@ -97,20 +97,20 @@ run "existing_two_az_nat_install" {
   }
 }
 
-run "turn_interface_endpoints_off" {
+run "switch_to_startup_endpoints_only" {
   command = plan
 
   variables {
-    vpc_endpoints_mode = "off"
+    vpc_endpoints_mode = "minimal"
   }
 
   assert {
-    condition     = length(aws_vpc_endpoint.interface) == 0
-    error_message = "turning vpc_endpoints_mode off removes the Interface endpoints"
+    condition     = toset(keys(aws_vpc_endpoint.interface)) == toset(["ecr.api", "ecr.dkr", "logs", "secretsmanager"])
+    error_message = "minimal keeps only the start-up Interface endpoints"
   }
   assert {
     condition     = aws_vpc_endpoint.s3.vpc_endpoint_type != "Interface" && length(aws_vpc_endpoint.s3_services) == 1 && length(aws_vpc_endpoint.dynamodb) == 1
-    error_message = "gateway endpoints stay when Interface endpoints turn off"
+    error_message = "gateway endpoints stay when Interface endpoints are reduced"
   }
   assert {
     condition     = aws_efs_file_system.ledger.encrypted && aws_s3_bucket.mind.force_destroy == false && aws_s3_bucket.ledger_worm.force_destroy == false && aws_s3_bucket.config.force_destroy == false

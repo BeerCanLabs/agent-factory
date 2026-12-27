@@ -46,6 +46,10 @@ export const AWS_ENDPOINTS = [
   'ecr.api', 'ecr.dkr', 'secretsmanager', 'logs', 'bedrock-runtime', 'ecs', 'monitoring', 'ssm', 'sts',
 ];
 
+/** The interface endpoints every install has: what an agent task needs to start and log. Agent subnets have no other path. */
+export const AWS_STARTUP_ENDPOINTS = ['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager'];
+
+// endpoints: true is the full list above, false is the start-up set only.
 export const AWS_PRESETS = {
   starter: { az: 1, endpoints: false, egress: 'dual_homed', waf: false, insights: false, flowLogs: false, compute: 'small' },
   standard: { az: 2, endpoints: false, egress: 'dual_homed', waf: true, insights: true, flowLogs: true, compute: 'default' },
@@ -102,7 +106,8 @@ export function awsCost(state) {
   if (cloudflareOn(state)) add('cloudflare', 'Cloudflare Free (Tunnel + basic WAF)', 0, true);
   if (!replacesPublicIngress(state)) add('alb', 'Application Load Balancer and public addresses', p.albMonth + (az === 2 ? p.albLcuMonth : 0) + az * p.ipv4Month);
   add('compute', compute.label + ', console, and ingress', compute.cp + fargateMonth(0.5, 1) + fargateMonth(0.25, 0.5));
-  if (state.endpoints) add('endpoints', AWS_ENDPOINTS.length + ' interface VPC endpoints × ' + az + ' zone' + (az > 1 ? 's' : ''), AWS_ENDPOINTS.length * az * p.endpointMonth);
+  const endpoints = (state.endpoints ? AWS_ENDPOINTS : AWS_STARTUP_ENDPOINTS).length;
+  add('endpoints', endpoints + ' interface VPC endpoints × ' + az + ' zone' + (az > 1 ? 's' : ''), endpoints * az * p.endpointMonth);
   if (state.egress === 'nat') add('egress', 'NAT gateway in each zone, plus Fargate gatekeeper-egress', az * p.natMonth + fargateMonth(0.5, 1));
   else add('egress', 'Dual-homed gatekeeper host; no NAT fee', p.t3SmallMonth + p.ebsMonth + p.ipv4Month);
   if (state.waf && !replacesPublicIngress(state)) add('waf', 'WAF on the load balancer', p.wafMonth);

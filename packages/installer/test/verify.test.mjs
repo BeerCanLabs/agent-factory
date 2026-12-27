@@ -184,9 +184,12 @@ const standardTunnel = () => ({
 const named = (results, re) => results.find((r) => re.test(r.name));
 const privateImage = '000000000000.dkr.ecr.us-east-1.amazonaws.com/factory-control-plane@sha256:' + 'a'.repeat(64);
 
+const s3Endpoint = { ServiceName: 'com.amazonaws.us-east-1.s3', VpcEndpointType: S3_ENDPOINT_TYPE, State: 'available' };
+const startupEndpoints = (names = ['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager']) => [s3Endpoint, ...names.map((n) => ({ ServiceName: `com.amazonaws.us-east-1.${n}`, VpcEndpointType: 'Interface', State: 'available', PrivateDnsEnabled: true }))];
+
 function tunnelAws({
-  agentRoutes = [local, eniRoute],
-  endpoints = [{ ServiceName: 'com.amazonaws.us-east-1.s3', VpcEndpointType: S3_ENDPOINT_TYPE, State: 'available' }],
+  agentRoutes = [local],
+  endpoints = startupEndpoints(),
   images = [
     { name: 'gatekeeper-ingress', image: privateImage },
     { name: 'cloudflared', image: 'cloudflare/cloudflared:2025.8.1' },
@@ -228,7 +231,7 @@ function tunnelAws({
   };
 }
 
-test('standard Cloudflare tunnel install with endpoints off passes the option-aware checks', () => {
+test('standard Cloudflare tunnel install with the start-up endpoints passes the option-aware checks', () => {
   const results = verify(standardTunnel(), { cluster: CLUSTER, aws: tunnelAws() });
   for (const re of [
     /agent subnets/,
@@ -242,14 +245,33 @@ test('standard Cloudflare tunnel install with endpoints off passes the option-aw
   }
 });
 
-test('endpoints off still fails an agent default route through an internet gateway', () => {
+test('every tier fails when an agent subnet has a default route, whatever its target (E6, GAP-480)', () => {
+  for (const tier of ['starter', 'standard']) {
+    for (const [route, id] of [[eniRoute, 'eni-0a1'], [natRoute('nat-0a0'), 'nat-0a0'], [{ DestinationCidrBlock: '0.0.0.0/0', VpcPeeringConnectionId: 'pcx-1' }, 'another target']]) {
+      const c = named(verify({ ...standardTunnel(), tier }, { cluster: CLUSTER, aws: tunnelAws({ agentRoutes: [local, route] }) }), /agent subnets/);
+      assert.equal(c.ok, false, `${tier} ${id}`);
+      assert.ok(c.detail.includes(id), c.detail);
+    }
+  }
+});
+
+test('every tier fails when a start-up endpoint is missing (GAP-480)', () => {
+  for (const gone of ['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager']) {
+    const eps = startupEndpoints(['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager'].filter((n) => n !== gone));
+    const c = named(verify(standardTunnel(), { cluster: CLUSTER, aws: tunnelAws({ endpoints: eps }) }), /image pulls stay private/);
+    assert.equal(c.ok, false, gone);
+    assert.match(c.detail, new RegExp(gone.replace('.', '\\.')));
+  }
+});
+
+test('the start-up endpoints install still fails an agent default route through an internet gateway', () => {
   const igw = { DestinationCidrBlock: '0.0.0.0/0', GatewayId: 'igw-0bad' };
   const c = named(verify(standardTunnel(), { cluster: CLUSTER, aws: tunnelAws({ agentRoutes: [local, igw] }) }), /agent subnets/);
   assert.equal(c.ok, false);
   assert.match(c.detail, /igw-0bad/);
 });
 
-test('endpoints off still fails when the S3 gateway endpoint is missing', () => {
+test('the start-up endpoints install still fails when the S3 gateway endpoint is missing', () => {
   const c = named(verify(standardTunnel(), { cluster: CLUSTER, aws: tunnelAws({ endpoints: [] }) }), /image pulls stay private/);
   assert.equal(c.ok, false);
   assert.match(c.detail, /s3/);

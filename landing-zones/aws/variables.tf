@@ -649,10 +649,10 @@ variable "enable_waf" {
 variable "vpc_endpoints_mode" {
   type        = string
   default     = "all"
-  description = "Interface VPC endpoints in the factory-managed VPC. all (default): the nine Interface endpoints (ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, sts, ecs, ssm, monitoring). off: those Interface endpoints are omitted; the free S3 and DynamoDB Gateway endpoints stay enabled. Existing-VPC and island placement keep their own endpoint sets and ignore this knob."
+  description = "Interface VPC endpoints in the factory-managed VPC. all (default): the nine Interface endpoints (ecr.api, ecr.dkr, secretsmanager, logs, bedrock-runtime, sts, ecs, ssm, monitoring). minimal: only the four an agent or add-on task needs to start (ecr.api, ecr.dkr, logs, secretsmanager); platform services reach the other AWS APIs through the egress point. off: the old name for minimal. Agent subnets have no internet route in any mode (E6). The free S3 and DynamoDB Gateway endpoints are always on. Existing-VPC and island placement keep their own endpoint sets and ignore this knob."
   validation {
-    condition     = contains(["all", "off"], var.vpc_endpoints_mode)
-    error_message = "vpc_endpoints_mode must be all or off."
+    condition     = contains(["all", "minimal", "off"], var.vpc_endpoints_mode)
+    error_message = "vpc_endpoints_mode must be all or minimal (off is accepted as the old name for minimal)."
   }
 }
 
@@ -898,10 +898,10 @@ variable "existing_egress_route_table_ids" {
 variable "control_plane_outbound_via_gatekeeper" {
   type        = bool
   default     = false
-  description = "The control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Allowed in island placement, and in the factory-managed VPC when vpc_endpoints_mode = off. Do not combine with control_plane_outbound_https_proxy."
+  description = "The control plane sends its third-party HTTPS calls (for example sign-in provider discovery) through the gatekeeper-egress, authenticating with its service key. The gatekeeper tunnels only the hosts in control_plane_tunnel_hosts. Allowed in island placement, and in the factory-managed VPC when vpc_endpoints_mode = minimal. Do not combine with control_plane_outbound_https_proxy."
   validation {
-    condition     = !var.control_plane_outbound_via_gatekeeper || ((var.existing_vpc_service_placement == "island" || (var.existing_vpc_id == null && var.vpc_endpoints_mode == "off")) && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
-    error_message = "control_plane_outbound_via_gatekeeper needs island placement or vpc_endpoints_mode = off, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
+    condition     = !var.control_plane_outbound_via_gatekeeper || ((var.existing_vpc_service_placement == "island" || (var.existing_vpc_id == null && var.vpc_endpoints_mode != "all")) && length(var.control_plane_tunnel_hosts) > 0 && var.control_plane_outbound_https_proxy == "")
+    error_message = "control_plane_outbound_via_gatekeeper needs island placement or vpc_endpoints_mode = minimal, a non-empty control_plane_tunnel_hosts and an empty control_plane_outbound_https_proxy."
   }
 }
 
@@ -918,7 +918,7 @@ variable "control_plane_tunnel_hosts" {
 variable "control_plane_outbound_https_proxy" {
   type        = string
   default     = ""
-  description = "An outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Applied in island placement, and in the factory-managed VPC when vpc_endpoints_mode = off. Ignored otherwise. Do not put credentials in the URL; this value appears in the task definition."
+  description = "An outbound HTTPS proxy URL the control plane sends its third-party calls through (for example http://proxy.example.internal:8081). Empty (default) keeps direct connections. Applied in island placement, and in the factory-managed VPC when vpc_endpoints_mode = minimal. Ignored otherwise. Do not put credentials in the URL; this value appears in the task definition."
   validation {
     condition     = var.control_plane_outbound_https_proxy == "" || can(regex("^https?://[^/@:\\s]+(:[0-9]+)?/?$", var.control_plane_outbound_https_proxy))
     error_message = "control_plane_outbound_https_proxy must be empty or an http:// or https:// URL with a host, optional port and no credentials or path."
