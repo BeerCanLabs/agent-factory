@@ -36,6 +36,8 @@ export type PropertyManagerPolicies = {
     secondaryModel?: string | null;
     /** GAP-255: an admin's non-secret deployment settings for the agent's runs. */
     env?: Record<string, string>;
+    /** §6.20 AS6: the add-ons the agent is granted, by name. */
+    addons?: Record<string, unknown>;
   };
   has(agentId: string): boolean;
   /** E1.4 (#295): drops a helper run's in-memory policy when the run ends. */
@@ -803,6 +805,8 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
         FACTORY_GATEKEEPER_EGRESS_URL: state.gatekeeperEgressUrl,
         FACTORY_RUN_TOKEN: runToken,
         FACTORY_EGRESS_ROUTES: (state.policies.has(agent.id) ? state.policies.get(agent.id).routes ?? [] : []).join(','),
+        // §6.20 AS6: a skill's smoke run reaches no add-on.
+        FACTORY_EGRESS_ADDONS: state.policies.has(agent.id) && run.trigger !== 'smoke' ? Object.keys(state.policies.get(agent.id).addons ?? {}).join(',') : '',
       })),
     };
   } catch (err) {

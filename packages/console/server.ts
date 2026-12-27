@@ -90,6 +90,8 @@ export function stripFactoryCredentials(headers: http.OutgoingHttpHeaders): void
   delete headers.authorization;
   delete headers['proxy-authorization'];
   delete headers['cf-access-jwt-assertion'];
+  // §6.20 AS6: only the gatekeeper-egress says which agent is calling an add-on. `_` too: some servers read it as `-`.
+  for (const h of Object.keys(headers)) if (h.toLowerCase().replace(/_/g, '-') === 'x-factory-agent-assertion') delete headers[h];
   const raw = headers.cookie;
   if (raw === undefined) return;
   const kept = (Array.isArray(raw) ? raw.join('; ') : String(raw))

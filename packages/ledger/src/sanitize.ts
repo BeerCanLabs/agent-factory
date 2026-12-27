@@ -121,6 +121,10 @@ export type LedgerEvent = {
   /** R3: when a schedule that was caught up or missed came due, and how many times it did in the gap. */
   dueAt?: string;
   dueCount?: number;
+  /** E3, §6.20 AS6: a call's method and the shape of its path (`/api/products/{id}`), never a query or a value; and the id of the assertion it carried. */
+  method?: string;
+  pathShape?: string;
+  assertionId?: string;
 };
 
 export type CarriedTotals = {
@@ -215,6 +219,9 @@ const ALLOWED = new Set<keyof LedgerEvent>([
   'connection',
   'scopes',
   'credential',
+  'method',
+  'pathShape',
+  'assertionId',
 ]);
 
 const PAYLOAD_KEYS = ['payload', 'body', 'content', 'prompt', 'params', 'messages', 'text', 'input', 'output'];
@@ -417,6 +424,9 @@ export function toLedgerEvent(raw: Record<string, unknown>, secrets: Iterable<st
   if (typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port > 0 && raw.port < 65536) event.port = raw.port;
   if (typeof raw.commit === 'string' && /^[0-9a-f]{40}$/.test(raw.commit)) event.commit = raw.commit;
   if (typeof raw.status === 'number' && Number.isInteger(raw.status) && raw.status >= 100 && raw.status < 600) event.status = raw.status;
+  if (typeof raw.method === 'string' && /^[A-Z]{1,16}$/.test(raw.method)) event.method = raw.method;
+  if (typeof raw.pathShape === 'string' && /^\/[A-Za-z0-9._~:$@*+(),=%/{}-]{0,512}$/.test(raw.pathShape)) event.pathShape = raw.pathShape;
+  if (typeof raw.assertionId === 'string' && /^[0-9a-f-]{36}$/.test(raw.assertionId)) event.assertionId = raw.assertionId;
   if (typeof raw.provider === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.provider)) event.provider = raw.provider;
   if (typeof raw.connection === 'string' && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(raw.connection)) event.connection = raw.connection;
   if (Array.isArray(raw.scopes)) {

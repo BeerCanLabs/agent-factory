@@ -24,6 +24,9 @@ import { BudgetHolds, estimateInputTokens, type Hold, type Payer } from './holds
 import { CredentialCache } from './credential-cache.js';
 import { EchoGuard } from './echo-guard.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
+import { ADDON_ASSERTION_HEADER } from '@beercanlabs/factory-auth';
+import { addonRoute, isAddonHost } from '@beercanlabs/factory-contract';
+import { addonHeaders, addonTemplateProblem, addonUpstream, matchAddonAction, parseAddonUrl, type RunAddon } from './addon-route.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
 export type Route = {
@@ -108,6 +111,8 @@ export type Policy = {
 };
 
 export type RunContext = {
+  /** §6.20 AS6: the add-ons this run may call, and what it may do there. Absent (an older control plane): none. */
+  addons?: RunAddon[];
   /** Changes whenever a credential this agent may use is replaced, revoked or removed (K3). Absent: kept ones expire by time. */
   credentialGeneration?: number | string;
   /** Every action the agent's adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
@@ -202,6 +207,8 @@ export type ControlClient = {
     | { connection: string; action: 'open'; kind: 'plan-limit' | 'tier-refused'; code: string; resetAt?: string }
     | { connection: string; action: 'close'; by: 'reset' | 'probe' }
     | { connection: string; action: 'probe' }): Promise<{ opened?: boolean; closed?: boolean; granted?: boolean; window?: LimitWindowView }>;
+  /** §6.20 AS6: the factory's signed word for who is calling one add-on, for one call. Absent, or any failure: the call is not sent. */
+  addonAssertion?(req: { runId: string; agentId: string; addon: string }): Promise<{ ok: true; assertion: string; jti: string } | { ok: false; status: number; error: string }>;
   /** Resolves once the control plane has accepted the row; rejects when it was refused, failed or never arrived (E5). */
   ledger(event: Record<string, unknown>): Promise<void>;
   /** Circuit breaker: returns false when the ledger endpoint is known-unreachable. */
@@ -291,6 +298,8 @@ export type GatekeeperEgressOptions = {
    * or a factory system that resolves to a private or loopback address is refused. Never link-local or metadata.
    */
   privateHosts?: readonly string[];
+  /** §6.20 AS6: where this landing zone puts add-ons, as `http://factory-addon-{name}[.<namespace>]:{port}`. Absent: none can be reached. */
+  addonUpstream?: string;
   /** Tests: replaces the system resolver for agents' connections. */
   resolveHost?: Resolve;
   /** How often each open tunnel's run is checked (default 1 s), and how long a tunnel outlives checks that fail (default 30 s). */
@@ -601,6 +610,8 @@ type JsonRpc = { jsonrpc?: string; id?: unknown; method?: string; params?: { nam
  */
 export function routeProblem(r: Route, system = false, allowHttp = false): string | undefined {
   if (!r || typeof r.id !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(r.id)) return 'invalid id';
+  if (r.id === 'addons') return 'addons is the route agents reach add-on services on (AS6)';
+  if (typeof r.upstream === 'string' && URL.canParse(r.upstream) && isAddonHost(new URL(r.upstream).hostname)) return 'an add-on is reached at /addons/<name> only (AS6)';
   if (r.connection && r.credential) return 'a connection route must not also carry a static credential';
   if (r.connection && r.kind !== 'http') return 'connections are supported on http routes only';
   if (r.maxContentChars !== undefined && !(Number.isInteger(r.maxContentChars) && r.maxContentChars > 0)) return 'maxContentChars must be a positive integer';
@@ -675,6 +686,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     const problem = routeProblem(r);
     if (problem) throw new Error(`route ${r.id}: ${problem}`);
   }
+  const badTemplate = opts.addonUpstream ? addonTemplateProblem(opts.addonUpstream) : undefined;
+  if (badTemplate) throw new Error(`the add-on address ${badTemplate}`);
   /** Landing-zone routes (model routes, §6.9): fixed for this process. Factory systems (E10) never replace one. */
   const staticRoutes = new Map(opts.routes.map((r) => [r.id, r]));
   /** Static routes plus the factory's approved systems, rebuilt whole on every refresh so a removed system stops at once. */
@@ -834,9 +847,18 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const nowMs = opts.now ?? Date.now;
 
   const privateHosts = new Set((opts.privateHosts ?? []).map((h) => h.trim().toLowerCase().replace(/\.(?=$|:)/, '')).filter(Boolean));
+  for (const h of privateHosts) {
+    if (!isAddonHost(h)) continue;
+    // §6.20 AS6: listing an add-on's address must not open a second way to it.
+    privateHosts.delete(h);
+    console.error(`[gatekeeper-egress] private host ${h} ignored: an add-on is reached at /addons/<name> only`);
+  }
   const listedPrivate = (host: string, port: number): boolean => privateHosts.has(normalHost(host)) || privateHosts.has(`${normalHost(host)}:${port}`);
+  /** §6.20 AS6: the routes handleAddon made. Nothing else in this process can make a route that may reach an add-on. */
+  const addonRoutes = new WeakSet<Route>();
   /** E1: how far a route may reach. A landing-zone route is the operator's own choice and may be private. */
   function reachOf(route: Route, dest: URL): Reach {
+    if (addonRoutes.has(route)) return 'private';
     if (staticRoutes.get(route.id) === route || opts.allowHttpSystems === true) return 'private';
     return listedPrivate(dest.hostname, Number(dest.port) || (dest.protocol === 'https:' ? 443 : 80)) ? 'private' : 'public';
   }
@@ -1644,7 +1666,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       const broke = () => {
         if (settled) return;
         markOutcome(res, timedOut ? 'timeout' : 'error');
-        finish(gone ? 499 : timedOut ? 504 : 502, { status: answer?.statusCode, broken: true, mayBeBilled: connected }, () => (res.headersSent ? res.destroy() : send(res, timedOut ? 504 : 502, { error: timedOut ? 'upstream_timeout' : 'upstream_broken' })));
+        finish(gone ? 499 : timedOut ? 504 : 502, { status: answer?.statusCode, broken: true, mayBeBilled: connected }, () => (res.headersSent ? res.destroy() : send(res, timedOut ? 504 : 502, { error: timedOut ? 'upstream_timeout' : addonRoutes.has(route) ? 'upstream_unreachable' : 'upstream_broken' })));
       };
       const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: idleMs, lookup: pinned(addresses) }, (upRes) => {
         answer = upRes;
@@ -1652,6 +1674,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const outHeaders = { ...upRes.headers };
         delete outHeaders['content-length'];
         delete outHeaders['transfer-encoding'];
+        if (addonRoutes.has(route)) delete outHeaders['set-cookie'];
         const isSse = String(upRes.headers['content-type'] ?? '').includes('text/event-stream');
         if (echo.watching && echo.found(Object.values(upRes.headers).flat().join('\n'))) return echoed();
         // Sent with the first bytes of the answer, so a refusal before then is still a proper one.
@@ -2997,6 +3020,93 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return true;
   }
 
+  /**
+   * §6.20 AS6: an agent's call to an add-on. The run token stays here; the add-on gets a 60-second assertion signed by
+   * the factory that names the agent, the run and that add-on. One row is written for every call of an identified run.
+   */
+  async function handleAddon(req: http.IncomingMessage, res: http.ServerResponse, target: { name: string; rest: string }): Promise<void> {
+    const claims = await opts.runTokens.verify(presentedToken(req));
+    if (!claims) return void send(res, 401, { error: 'invalid_run_token' });
+    // Read again for every call: a grant that was changed, or an agent that was paused, counts from the next request.
+    const ctx = await loadContext(claims.runId);
+    if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return void send(res, 401, { error: 'run_not_live' });
+    const route: Route = { id: addonRoute(target.name || 'unknown'), kind: 'http' };
+    addonRoutes.add(route);
+    const call = track(res, ctx, route.id);
+    askedBy.set(res, { ctx, route });
+    const method = (req.method ?? 'GET').toUpperCase();
+    const addon = ctx.helperOf ? undefined : ctx.addons?.find((a) => a.name === target.name);
+    const what: { method: string; pathShape: string; assertionId?: string } = {
+      method,
+      pathShape: pathShape(target.rest, (addon?.actions ?? []).map((a) => ({ actionId: '', route: route.id, method: a.method, path: a.path })), route.id),
+    };
+    const refuse = (status: number, code: string, extra: Record<string, unknown> = {}, row: Record<string, unknown> = {}) => {
+      markOutcome(res, 'denied');
+      m?.requests.add(1, { route: route.id, outcome: code, agent: ctx.run.agentId });
+      ledger(ctx, route, { type: 'action', action: `EGRESS_DENIED_${code.toUpperCase()}`, ...what, ...row });
+      send(res, status, { error: code, ...extra });
+    };
+
+    const halted = haltedReason(ctx);
+    if (halted) return refuse(halted === 'isolated' ? 403 : 503, halted);
+    if (!addon) return refuse(403, 'addon_not_granted');
+    // E12: a person's roles decide which skills they reach through the agent, an add-on's among them.
+    const access = readRoleAccess(ctx.access);
+    if (access.kind === 'unreadable') return refuse(503, 'access_unreadable');
+    if (access.kind === 'routes' && access.routes.get(route.id) === 'denied') return refuse(403, 'role_not_allowed');
+    if (req.headers.upgrade !== undefined) return refuse(400, 'upgrade_not_supported');
+
+    const upstream = opts.addonUpstream && addonUpstream(opts.addonUpstream, addon);
+    if (!upstream) return refuse(503, 'addon_unavailable');
+    const at = resolveUpstreamTarget(upstream, target.rest);
+    if (!at.ok || at.canonical.malformed) return refuse(400, 'bad_path');
+    const sent = at.dest.pathname.slice(new URL(upstream).pathname.length) || '/';
+    const granted = matchAddonAction(addon.actions, method, sent, at.canonical.suffixCandidates);
+    if (!granted.ok) return refuse(403, 'addon_action_not_granted');
+    what.pathShape = granted.pattern;
+
+    let raw: Buffer;
+    try {
+      raw = await readBody(req, limit);
+    } catch (err) {
+      if ((err as { status?: number }).status === 413) return refuse(413, 'request_too_large');
+      throw err;
+    }
+    const override = methodOverrideOf({ path: target.rest, headers: req.headers, raw });
+    if (override) return refuse(403, 'method_override', { field: override });
+    if (!addon.running) return refuse(503, 'addon_unavailable');
+    call?.start();
+    if ((granted.hold || (namesRestliMethod(req.headers) && addon.actions.some((a) => a.hold))) && (await holdOrRelease(req, res, ctx, route, target.rest, raw))) return;
+
+    let signed: Awaited<ReturnType<NonNullable<ControlClient['addonAssertion']>>> | undefined;
+    try {
+      signed = await opts.control.addonAssertion?.({ runId: ctx.run.runId, agentId: ctx.run.agentId, addon: addon.name });
+    } catch (err) {
+      console.error(`[gatekeeper-egress] assertion for ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!signed?.ok) {
+      // The control plane's own refusals are this route's too; anything else means it could not sign.
+      const same = signed && ['run_not_live', 'isolated', 'paused', 'unhealthy', 'addon_not_granted', 'addon_unavailable'].includes(signed.error) ? signed : undefined;
+      return refuse(same ? (same.error === 'run_not_live' ? 401 : same.status) : 503, same?.error ?? 'assertion_unavailable');
+    }
+    what.assertionId = signed.jti;
+    route.upstream = upstream;
+    let answered: number | undefined;
+    let status: number;
+    try {
+      status = await forward(req, res, route, target.rest, raw, undefined, (s) => ((answered = s), { chunk: () => {} }), undefined, undefined, {
+        dest: at.dest,
+        headers: { ...addonHeaders(req.headers), [ADDON_ASSERTION_HEADER]: signed.assertion },
+      });
+    } catch (err) {
+      if (err instanceof AddressRefusedError) return refuse(503, 'addon_unavailable', {}, { host: err.host, reason: err.reason });
+      throw err;
+    }
+    // A 401 here is the add-on refusing the agent. No stored credential failed, so it is not RUNTIME_AUTH_FAILURE.
+    ledger(ctx, route, { type: 'action', action: 'EGRESS', ...what, ...(answered !== undefined ? { status: answered } : {}), ...(status !== answered ? { reason: status === 504 ? 'upstream_timeout' : status === 499 ? 'caller_left' : 'upstream_unreachable' } : {}) });
+    if (answered !== undefined && answered >= 200 && answered < 300 && isReadMethod(req.method)) replies.sawDataRead(ctx.run.runId);
+  }
+
   async function handleMcp(req: http.IncomingMessage, res: http.ServerResponse, ctx: RunContext, route: Route, rest: string, raw: Buffer) {
     // MCP over HTTP is POST with JSON-RPC, plus GET (listen) and DELETE (end the session), which carry no body.
     if (req.method !== 'POST' && req.method !== 'GET' && req.method !== 'DELETE') return deny(res, ctx, route, 405, 'method_not_allowed');
@@ -3415,6 +3525,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           text: outcome.text,
         });
       }
+
+      const addonCall = parseAddonUrl(url);
+      if (addonCall) return await handleAddon(req, res, addonCall);
 
       const named = url.match(/^\/([A-Za-z0-9_.-]+)(\/.*)?$/);
       if (named) await ensureRoutes(named[1]);

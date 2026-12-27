@@ -684,6 +684,7 @@ const AgentPolicyResponseSchema: JsonSchemaObject = jsonSchema.object({
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',
   }),
+  addons: jsonSchema.object({}, { description: 'What the agent may do at each add-on service: { <name>: { actions: [{ method, path, hold }] } } (§6.20 AS6). Each action must be declared by the agent or a skill it has adopted' }),
 });
 
 const FleetStateRecordResponseSchema: JsonSchemaObject = jsonSchema.object({
@@ -1164,6 +1165,7 @@ const AgentPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
     additionalProperties: jsonSchema.string({ description: 'Environment variable value' }),
     description: 'Non-secret deployment environment variables (UPPER_SNAKE_CASE, e.g. SDLC_*)',
   }),
+  addons: jsonSchema.object({}, { description: 'What the agent may do at each add-on service: { <name>: { actions: [{ method, path, hold }] } } (§6.20 AS6). Each action must be declared by the agent or a skill it has adopted' }),
 });
 
 const GlobalPolicyBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -1803,6 +1805,12 @@ const McpRpcBodySchema: JsonSchemaObject = jsonSchema.object({
 const ConnectionTokenBodySchema: JsonSchemaObject = jsonSchema.object({
   connection: jsonSchema.string({ description: 'Connection ID' }),
 }, { required: ['connection'] });
+
+const AddonAssertionBodySchema: JsonSchemaObject = jsonSchema.object({
+  runId: jsonSchema.string({ description: 'The live run making the call' }),
+  agentId: jsonSchema.string({ description: 'The agent that run belongs to' }),
+  addon: jsonSchema.string({ description: 'Add-on name' }),
+}, { required: ['runId', 'agentId', 'addon'] });
 
 const SubscriptionTokenBodySchema: JsonSchemaObject = jsonSchema.object({
   connection: jsonSchema.string({ description: 'Subscription connection ID' }),
@@ -5370,6 +5378,19 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     mcpExposure: "internal",
     privilege: "egress.connections.token",
     requestBodySchema: MintGitHubTokenBodySchema,
+    responseSchema: SuccessResponseSchema,
+    statusCodes: [200],
+  },
+  {
+    operationId: "egress_get_addon_assertion",
+    method: "POST",
+    pattern: "/api/v1/gatekeeper-egress/addons/assertion",
+    summary: "Egress fetch a signed assertion for one add-on call",
+    description: "Signs who is calling an add-on, for 60 seconds (AS6)",
+    staff: "gatekeeper",
+    mcpExposure: "internal",
+    privilege: "egress.addons.assertion",
+    requestBodySchema: AddonAssertionBodySchema,
     responseSchema: SuccessResponseSchema,
     statusCodes: [200],
   },

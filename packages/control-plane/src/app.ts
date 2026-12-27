@@ -30,7 +30,7 @@ import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer, resol
 import { installOfferedUpdate } from './updates-install.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
-import { LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
+import { canonicalJson, LedgerRangeError, StateFileDamagedError, redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
 import { ROLES, accessAssertionOf, type AccessAuth, type AuthProvider, type AuthResult, type Principal, type Role } from '@beercanlabs/factory-auth';
 import { cartridgeRoleProblems, classifySecrets, effectiveAccess, type BudgetStanding, type Surface } from '@beercanlabs/factory-contract';
 import {
@@ -126,6 +126,7 @@ import { handleSkillBuilder } from './skill-builder.js';
 import { handleSetupAction } from './setup-action.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { handleAddons, type AddonRecord } from './addons.js';
+import { addonGrantProblem, addonsForRun, handleAddonAssertion } from './addon-grants.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
 import { wireBudgetAlerts } from './budget-alerts.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
@@ -4395,6 +4396,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (await handleAgentCreation(state, req, res, path)) return;
   if (await handleSubagents(state, req, res, path)) return;
   if (await handleAddons(state, req, res, path)) return;
+  if (await handleAddonAssertion(state, req, res, path)) return;
   if (await handleConvertAgent(state, req, res, path)) return;
   if (await handleRuntimeRoutes(state, req, res, path)) return;
   if (await handleAgentBundle(state, req, res, path)) return;
@@ -6742,6 +6744,12 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         return;
       }
     }
+    // §6.20 AS6: a new add-on grant names an installed add-on and an action the agent declares (E8).
+    const addonProblem = addonGrantProblem(state, agentId, checked.policy);
+    if (addonProblem) {
+      json(res, 422, addonProblem);
+      return;
+    }
     state.policies.set(agentId, checked.policy);
     state.ledger.append({ timestamp: new Date().toISOString(), agentId, type: 'action', action: 'POLICY_UPDATED', actor: principal.actor });
     await recordConfig(state, agentId, { actor: principal.actor, reason: changeReason(req, 'policy updated') });
@@ -6762,7 +6770,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const isBuiltin = Boolean(agent.isBuiltin || agent.category === 'builtin' || SYSTEM_SERVICE_IDS.has(agent.id));
-    const pol = state.policies.get(run.agentId);
+    // §6.20 AS6: the egress is given the add-on grants in force (`addons`), never the raw policy field.
+    const { addons: _granted, ...pol } = state.policies.get(run.agentId);
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
     const skillModels = isBuiltin ? {} : skillModelsForAgent(state, run.agentId);
@@ -6845,6 +6854,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       policy: (payer.parent ? payerBuiltin : isBuiltin) ? { ...pol, budgetUsd: undefined } : { ...pol, budgetUsd },
       spend: state.spend.get(payer.agentId, payer.runId),
       ...(payer.parent ? { budgetOf: 'parent', helperOf: payer.agentId } : {}),
+      addons: addonsForRun(state, run),
       // E12 item 4: what the run's requesting person may reach through skill routes; the egress applies it.
       // A built-in agent is the factory's own and has no person's roles.
       access: isBuiltin ? { restricted: false } : accessForRun(state, run, agent),
@@ -7783,13 +7793,19 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // refuses a different one (the console saves the whole policy it read, env included, unchanged).
     const currentEnv = state.policies.get(agentId)?.env;
     if (policyInput && typeof policyInput === 'object' && !Array.isArray(policyInput)) {
-      const { env: sentEnv, ...rest } = policyInput as Record<string, unknown>;
+      const { env: sentEnv, addons: sentAddons, ...rest } = policyInput as Record<string, unknown>;
       const sorted = (e: unknown) => JSON.stringify(e && typeof e === 'object' ? Object.entries(e).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)) : e);
       if (sentEnv !== undefined && sorted(sentEnv) !== sorted(currentEnv ?? {})) {
         json(res, 403, { error: 'env is set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
         return;
       }
-      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}) };
+      // §6.20 AS6: so are the add-on grants, with their own checks.
+      const currentAddons = state.policies.get(agentId)?.addons;
+      if (sentAddons !== undefined && canonicalJson(sentAddons) !== canonicalJson(currentAddons ?? {})) {
+        json(res, 403, { error: 'addons are set with PUT /api/v1/agents/:id/policy (policy.set), not the budget route' });
+        return;
+      }
+      policyInput = { ...rest, ...(currentEnv ? { env: currentEnv } : {}), ...(currentAddons ? { addons: currentAddons } : {}) };
     }
     const checked = validatePolicy(policyInput);
     if (!checked.ok) {
@@ -8063,6 +8079,11 @@ function skillIdsFor(agent: { skillIds?: string[]; skillRoutes?: Record<string, 
     // GAP-255: deployment settings are per agent only.
     if (checked.policy.env !== undefined) {
       json(res, 400, { error: 'env is set per agent, never in the global policy' });
+      return;
+    }
+    // §6.20 AS6: add-on grants are per agent only.
+    if (checked.policy.addons !== undefined) {
+      json(res, 400, { error: 'addons are granted per agent, never in the global policy' });
       return;
     }
     // M6(2): the global policy is copied into new agents, so it never names a restricted model.

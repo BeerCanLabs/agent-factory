@@ -13,7 +13,7 @@
 import { isHouseStaff } from './house-staff.js';
 import http from 'node:http';
 import { payloadHash } from '@beercanlabs/factory-ledger';
-import { SEMVER, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
+import { SEMVER, addonRoute, SKILL_ID, effectiveSkillDataClass, type AgentKind } from '@beercanlabs/factory-contract';
 import {
   GrantStoreError,
   GrantStoreUnavailableError,
@@ -1450,6 +1450,8 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     ...(agent.egress?.routes ?? []),
     ...Object.values(agent.skillRoutes ?? {}).flat(),
     ...(state.policies.get(agentId)?.routes ?? []),
+    // §6.20 AS6: an add-on it is granted must be declared by one of its skills from now on.
+    ...Object.keys(state.policies.get(agentId)?.addons ?? {}).map(addonRoute),
   ]);
   const coveredRoutes = new Set<string>(['models', 'discord']);
   for (const s of validatedSkills) {
@@ -1517,6 +1519,7 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
       state.policies.set(agentId, {
         ...existingPolicy,
         routes: existingPolicy.routes.filter((r) => !uncoveredSet.has(r)),
+        ...(existingPolicy.addons ? { addons: Object.fromEntries(Object.entries(existingPolicy.addons).filter(([name]) => !uncoveredSet.has(addonRoute(name)))) } : {}),
       });
     }
   }

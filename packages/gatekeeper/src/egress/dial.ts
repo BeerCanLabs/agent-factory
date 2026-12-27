@@ -8,6 +8,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { Readable } from 'node:stream';
+import { isAddonHost } from '@beercanlabs/factory-contract';
 
 export type Address = { address: string; family: number };
 export type Resolve = (hostname: string) => Promise<Address[]>;
@@ -101,10 +102,10 @@ export type HostGrant = { host: string; wildcard: boolean; port: number };
 const LABEL = '[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?';
 const GRANT = new RegExp(`^(\\*\\.)?(${LABEL}(?:\\.${LABEL})*)(?::(\\d{1,5}))?$`);
 
-/** A `policy.hosts` entry: a name or `*.name` (two labels or more), port 443 unless it names one. Undefined when it is not a valid grant. */
+/** A `policy.hosts` entry: a name or `*.name` (two labels or more), port 443 unless it names one. Undefined when it is not a valid grant. An add-on's own address is never one (§6.20 AS6). */
 export function parseHostGrant(entry: string): HostGrant | undefined {
   const m = GRANT.exec(entry.trim().toLowerCase().replace(/\.(?=$|:)/, ''));
-  if (!m || m[2].length > 253 || isAddressLiteral(m[2])) return undefined;
+  if (!m || m[2].length > 253 || isAddressLiteral(m[2]) || isAddonHost(m[2])) return undefined;
   const port = m[3] === undefined ? 443 : Number(m[3]);
   if (port < 1 || port > 65535) return undefined;
   if (m[1] && !m[2].includes('.')) return undefined;
@@ -114,7 +115,7 @@ export function parseHostGrant(entry: string): HostGrant | undefined {
 /** Whether a grant in `hosts` covers this host and port. `*.x` covers `x` and every name under it. */
 export function hostGranted(hosts: readonly string[] | undefined, host: string, port: number): boolean {
   const h = normalHost(host);
-  if (isAddressLiteral(h)) return false;
+  if (isAddressLiteral(h) || isAddonHost(h)) return false;
   return (hosts ?? []).some((entry) => {
     const g = parseHostGrant(entry);
     if (!g || g.port !== port) return false;

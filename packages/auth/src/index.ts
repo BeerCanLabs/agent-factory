@@ -28,6 +28,7 @@ export {
   type PublicRunTokenOptions,
   type RunTokenClaims,
 } from './run-token-verifier.js';
+export * from './addon-assertion.js';
 export { AddressLimit, PendingTable, clientAddress, trustedProxyCountFromEnv } from './client-address.js';
 export { API_KEY_PREFIX, apiKeyFromAuthorization, generateApiKey, hashApiKey, sameHash } from './keys.js';
 export {

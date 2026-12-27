@@ -120,6 +120,13 @@ const control: ControlClient = {
     }
     return { ok: false, status: res.status, error: typeof body.error === 'string' ? body.error : `control_plane_${res.status}` };
   },
+  // §6.20 AS6: one signed assertion for one call to one add-on. Never kept and never logged.
+  async addonAssertion(req) {
+    const res = await call('POST', '/api/v1/gatekeeper-egress/addons/assertion', req, LOOKUP_MS);
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (res.ok && typeof body.assertion === 'string' && typeof body.jti === 'string') return { ok: true, assertion: body.assertion, jti: body.jti };
+    return { ok: false, status: res.status, error: typeof body.error === 'string' ? body.error : `control_plane_${res.status}` };
+  },
   // Run progress (§6.5): best effort, batched by the emitter, one request in flight. Never touches the ledger
   // circuit breaker: a lost progress batch is not a lost audit row.
   async progress(events) {
@@ -250,6 +257,8 @@ const server = createGatekeeperEgress({
   trustedModelHosts: (process.env.FACTORY_MODEL_TRUSTED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
   // E1: private hosts agents may reach, by name (comma-separated host[:port]). Never link-local or metadata addresses.
   privateHosts: (process.env.FACTORY_GATEKEEPER_PRIVATE_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean),
+  // §6.20 AS6: where this landing zone puts add-on services. Unset: agents reach none.
+  addonUpstream: process.env.FACTORY_GATEKEEPER_ADDON_UPSTREAM || undefined,
   // E11: recorded only until the owner has reviewed what would be refused.
   enforceDeclaredActions: process.env.FACTORY_ENFORCE_DECLARED_ACTIONS === 'true',
   buzzExchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: TOKEN }),
