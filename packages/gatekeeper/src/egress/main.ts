@@ -264,6 +264,8 @@ const server = createGatekeeperEgress({
   version: process.env.FACTORY_VERSION || '0.1.0',
   // GAP-182: hosts the operator trusts with model provider keys beyond each key's own vendor (comma-separated host[:port]).
   trustedModelHosts: (process.env.FACTORY_MODEL_TRUSTED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
+  // E1: private hosts agents may reach, by name (comma-separated host[:port]). Never link-local or metadata addresses.
+  privateHosts: (process.env.FACTORY_GATEKEEPER_PRIVATE_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean),
   buzzExchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: TOKEN }),
   ...(maxA2aHops !== undefined ? { maxA2aHops } : {}),
 });

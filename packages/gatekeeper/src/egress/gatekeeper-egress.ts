@@ -20,6 +20,7 @@ import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, pa
 import { gcpBillingActionOf, gcpTokenCache, isGcpSaJwt, mintGcpAccessToken, parseServiceAccount } from './gcp-billing.js';
 import { ProgressCall, ProgressEmitter, type ProgressEvent, type ProgressOptions } from '@beercanlabs/factory-inspector';
 import { handleBuzzRoute } from './buzz.js';
+import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
 export type Route = {
@@ -274,6 +275,16 @@ export type GatekeeperEgressOptions = {
   routeRefreshIntervalMs?: number;
   /** Delays between start-up route fetch attempts (bounded; then routes load lazily on use). Default about 30 s in all. */
   routeStartRetryMs?: number[];
+  /**
+   * E1: private hosts the operator lets agents reach, by name (`host` or `host:port`). Without an entry, a granted host
+   * or a factory system that resolves to a private or loopback address is refused. Never link-local or metadata.
+   */
+  privateHosts?: readonly string[];
+  /** Tests: replaces the system resolver for agents' connections. */
+  resolveHost?: Resolve;
+  /** How often each open tunnel's run is checked (default 1 s), and how long a tunnel outlives checks that fail (default 30 s). */
+  tunnelCheckMs?: number;
+  tunnelGraceMs?: number;
   /** Tests only: accept factory systems with an http upstream (production systems must be https). */
   allowHttpSystems?: boolean;
   /** Bearer the control plane presents on POST /internal/vendor-models. Absent: that route is not served. */
@@ -409,26 +420,12 @@ function budgetError(ctx: { budgetOf?: 'parent' }): string {
   return ctx.budgetOf === 'parent' ? 'supervising_agent_out_of_budget' : 'budget_exceeded';
 }
 
-function isHostAllowed(policy: Policy, routes: Map<string, Route>, destHost: string): boolean {
-  const allowed = new Set(policy.hosts ?? []);
-  for (const rId of policy.routes) {
-    const r = routes.get(rId);
-    // Connection routes are reachable only through the gatekeeper-egress's token injection, never as a raw tunnel host.
-    // E3.1: neither are read-only routes; a raw tunnel would skip the read-only check.
-    // E1/S1: neither are buzz routes; agents publish only via signed /publish and never get raw relay access.
-    if (r?.upstream && r.kind !== 'buzz' && !r.connection && !r.readOnly) {
-      try {
-        allowed.add(new URL(r.upstream).hostname);
-      } catch {}
-    }
-  }
-  if (allowed.has('*') || allowed.has(destHost)) return true;
-  for (const h of allowed) {
-    if (h.startsWith('*.') && (destHost === h.slice(2) || destHost.endsWith('.' + h.slice(2)))) {
-      return true;
-    }
-  }
-  return false;
+/**
+ * E1: a tunnel or proxied connection needs its own `policy.hosts` grant for this host and port; a route grant never
+ * opens one. E5: a model provider's host never gets one, whatever is granted.
+ */
+function isHostAllowed(policy: Policy, destHost: string, destPort: number): boolean {
+  return !MODEL_PROVIDER_HOST.test(normalHost(destHost)) && hostGranted(policy.hosts, destHost, destPort);
 }
 
 /**
@@ -546,7 +543,7 @@ export function routeProblem(r: Route, system = false, allowHttp = false): strin
 }
 
 /** Model provider hosts (E5): reachable only through landing-zone provider routes, never as a factory system. */
-const MODEL_PROVIDER_HOST = /(^|\.)(api\.anthropic\.com|api\.openai\.com|api\.x\.ai|generativelanguage\.googleapis\.com|aiplatform\.googleapis\.com|openai\.azure\.com)$|^bedrock(-runtime)?[.-]/;
+const MODEL_PROVIDER_HOST = /(^|\.)(api\.anthropic\.com|api\.openai\.com|api\.x\.ai|generativelanguage\.googleapis\.com|openai\.azure\.com)$|(^|[.-])aiplatform\.googleapis\.com$|(^|\.)bedrock(-[a-z-]+)?\.[a-z0-9.-]*(amazonaws\.com(\.cn)?|api\.aws)$|^bedrock(-runtime)?[.-]/;
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -719,6 +716,71 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   void ensureCatalog();
 
   const ttl = opts.contextTtlMs ?? 1000;
+
+  const privateHosts = new Set((opts.privateHosts ?? []).map((h) => h.trim().toLowerCase().replace(/\.(?=$|:)/, '')).filter(Boolean));
+  const listedPrivate = (host: string, port: number): boolean => privateHosts.has(normalHost(host)) || privateHosts.has(`${normalHost(host)}:${port}`);
+  /** E1: how far a route may reach. A landing-zone route is the operator's own choice and may be private. */
+  function reachOf(route: Route, dest: URL): Reach {
+    if (staticRoutes.get(route.id) === route || opts.allowHttpSystems === true) return 'private';
+    return listedPrivate(dest.hostname, Number(dest.port) || (dest.protocol === 'https:' ? 443 : 80)) ? 'private' : 'public';
+  }
+
+  type Tunnel = { runId: string; agentId: string; host: string; port: number; close(reason: string): void };
+  const tunnels = new Set<Tunnel>();
+  let tunnelTimer: NodeJS.Timeout | undefined;
+  /** When each run with an open tunnel was last known to be allowed, and the runs being checked now. */
+  const lastAllowed = new Map<string, number>();
+  const checking = new Set<string>();
+
+  /** E4: why an open tunnel must close, or undefined. The same rules that admitted it. */
+  function tunnelProblem(ctx: RunContext | null, t: Tunnel): string | undefined {
+    if (!ctx || ctx.run.agentId !== t.agentId || !ctx.run.live) return 'run_not_live';
+    const halted = haltedReason(ctx);
+    if (halted) return halted;
+    if (roleDeniedHost(readRoleAccess(ctx.access), routes, t.host)) return 'role_not_allowed';
+    return ctx.helperOf || !isHostAllowed(ctx.policy, t.host, t.port) ? 'host_not_allowed' : undefined;
+  }
+
+  async function checkTunnelsOf(runId: string): Promise<void> {
+    if (checking.has(runId)) return;
+    checking.add(runId);
+    try {
+      const ctx = await opts.control.runContext(runId);
+      lastAllowed.set(runId, Date.now());
+      for (const t of [...tunnels]) {
+        const why = t.runId === runId ? tunnelProblem(ctx, t) : undefined;
+        if (why) t.close(why);
+      }
+    } catch {
+      // A control-plane restart is short: a tunnel outlives it, but not a run nobody can vouch for.
+    } finally {
+      checking.delete(runId);
+    }
+  }
+
+  function sweepTunnels(): void {
+    const now = Date.now();
+    for (const runId of new Set([...tunnels].map((t) => t.runId))) {
+      if (now - (lastAllowed.get(runId) ?? now) > (opts.tunnelGraceMs ?? 30_000)) for (const t of [...tunnels]) if (t.runId === runId) t.close('run_unchecked');
+      void checkTunnelsOf(runId);
+    }
+  }
+
+  function trackTunnel(t: Tunnel): void {
+    tunnels.add(t);
+    if (!lastAllowed.has(t.runId)) lastAllowed.set(t.runId, Date.now());
+    tunnelTimer ??= setInterval(sweepTunnels, opts.tunnelCheckMs ?? 1000);
+    tunnelTimer.unref?.();
+  }
+
+  function untrackTunnel(t: Tunnel): void {
+    tunnels.delete(t);
+    if (![...tunnels].some((o) => o.runId === t.runId)) lastAllowed.delete(t.runId);
+    if (!tunnels.size && tunnelTimer) {
+      clearInterval(tunnelTimer);
+      tunnelTimer = undefined;
+    }
+  }
 
   const limit = opts.maxBodyBytes ?? 10 * 1024 * 1024;
   const upstreamTimeoutMs = opts.upstreamTimeoutMs ?? 180_000;
@@ -1239,6 +1301,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     send(res, status, { error: reason, ...extra });
   }
 
+  /** E1: the refusal, and its row, for a connection whose address may not be reached. */
+  function refuseAddress(res: http.ServerResponse, ctx: RunContext, route: Route, err: AddressRefusedError): void {
+    markOutcome(res, 'denied');
+    m?.requests.add(1, { route: route.id, outcome: 'address_not_allowed', agent: ctx.run.agentId });
+    ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ADDRESS_NOT_ALLOWED', host: err.host, reason: err.reason });
+    send(res, 403, { error: 'address_not_allowed', host: err.host });
+  }
+
   /**
    * E4: the checked JSON of a model or MCP request, or undefined after refusing it. Sets the content type that is
    * forwarded with the body, so the upstream reads it the way it was read here.
@@ -1273,7 +1343,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }
   }
 
-  function forward(
+  /** Throws AddressRefusedError (E1) before anything is sent; the request handler answers and records it. */
+  async function forward(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     route: Route,
@@ -1290,19 +1361,27 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       m?.requests.add(1, { route: route.id, outcome: String(status) });
       m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
     };
+    if (!route.upstream) {
+      send(res, 500, { error: 'route_has_no_upstream' });
+      return 500;
+    }
+    const target = signed ? { ok: true as const, dest: signed.dest } : resolveUpstreamTarget(route.upstream, rest);
+    if (!target.ok) {
+      send(res, 400, { error: 'bad_path' });
+      return 400;
+    }
+    const dest = target.dest;
+    let addresses: Address[];
+    try {
+      addresses = await resolveChecked(dest.hostname, reachOf(route, dest), opts.resolveHost);
+    } catch (err) {
+      if (err instanceof AddressRefusedError) throw err;
+      markOutcome(res, 'error');
+      console.error(`[gatekeeper-egress] upstream ${route.id}: ${err instanceof Error ? err.message : String(err)}`);
+      send(res, 502, { error: 'upstream_unreachable' });
+      return 502;
+    }
     return new Promise<number>((resolve) => {
-      if (!route.upstream) {
-        send(res, 500, { error: 'route_has_no_upstream' });
-        resolve(500);
-        return;
-      }
-      const target = signed ? { ok: true as const, dest: signed.dest } : resolveUpstreamTarget(route.upstream, rest);
-      if (!target.ok) {
-        send(res, 400, { error: 'bad_path' });
-        resolve(400);
-        return;
-      }
-      const dest = target.dest;
       const headers: Record<string, string | string[]> = {};
       if (signed) {
         // S1: only the SigV4 headers the gatekeeper computed go upstream, never the agent's token or the raw key.
@@ -1334,7 +1413,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         }
       }
       const transport = dest.protocol === 'https:' ? https : http;
-      const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: upstreamTimeoutMs }, (upRes) => {
+      const up = transport.request(dest, { method: req.method, headers, agent: false, timeout: upstreamTimeoutMs, lookup: pinned(addresses) }, (upRes) => {
         const status = upRes.statusCode ?? 502;
         const outHeaders = { ...upRes.headers };
         delete outHeaders['content-length'];
@@ -2559,6 +2638,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   }
 
   const server = http.createServer(async (req, res) => {
+    /** Who is asking, once known, for a refusal found while forwarding. */
+    let asked: { ctx: RunContext; route: Route } | undefined;
     try {
       const url = req.url ?? '/';
       if (url.split('?')[0] === '/internal/vendor-models' && req.method === 'POST') {
@@ -2830,7 +2911,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           return send(res, 403, { error: 'role_not_allowed', host: parsed.hostname });
         }
 
-        if (ctx.helperOf || !isHostAllowed(ctx.policy, routes, parsed.hostname)) {
+        const proxyPort = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+        if (ctx.helperOf || !isHostAllowed(ctx.policy, parsed.hostname, proxyPort)) {
           markOutcome(res, 'denied');
           void writeRow({
             agentId: ctx.run.agentId,
@@ -2844,6 +2926,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
         const raw = await readBody(req, limit);
         const routeStub: Route = { id: `proxy-${parsed.hostname}`, kind: 'http', upstream: `${parsed.protocol}//${parsed.host}` };
+        asked = { ctx, route: routeStub };
         const status = await forward(req, res, routeStub, parsed.pathname + parsed.search, raw, undefined);
         void writeRow({
           agentId: ctx.run.agentId,
@@ -2870,7 +2953,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!ctx.policy.routes.includes(SKILL_DOCS_ROUTE_ID)) return deny(res, ctx, stub, 403, 'route_not_allowed', { route: SKILL_DOCS_ROUTE_ID });
         if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) await ensureRoutes();
         const requested = new URL(url, 'http://gatekeeper-egress.internal').searchParams.get('url') ?? '';
-        const outcome = await readDocsBody(requested, routes.values() as Iterable<DocsRouteLike>, opts.docsFetch ?? fetch, {
+        const outcome = await readDocsBody(requested, routes.values() as Iterable<DocsRouteLike>, opts.docsFetch ?? checkedFetch(opts.resolveHost), {
           resolveDns: !opts.docsFetch,
         });
         if (!outcome.ok) {
@@ -2912,6 +2995,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (!ctx || ctx.run.agentId !== claims.agentId || !ctx.run.live) return send(res, 401, { error: 'run_not_live' });
       // Attributed to the run only once its token is verified and live (E2): nobody else can write into its progress.
       const call = track(res, ctx, route.id);
+      asked = { ctx, route };
 
       if (ctx.agentState === 'ISOLATED') return deny(res, ctx, route, 403, 'isolated');
       if (ctx.agentState === 'PAUSED') return deny(res, ctx, route, 503, 'paused');
@@ -3025,6 +3109,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           buzzExchange: opts.buzzExchange,
           maxA2aHops: opts.maxA2aHops,
           allowHttpSystems: opts.allowHttpSystems === true,
+          addressesOf: (dest) => resolveChecked(dest.hostname, reachOf(route, dest), opts.resolveHost),
           runToken: presentedToken(req),
           control: opts.control,
           dmChannels: buzzDmChannels,
@@ -3114,6 +3199,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       ledger(ctx, route, { type: 'action', action: status === 401 ? 'RUNTIME_AUTH_FAILURE' : 'EGRESS' });
       if (status === 401) evictCredential(route, ctx);
     } catch (err) {
+      if (err instanceof AddressRefusedError && asked) return refuseAddress(res, asked.ctx, asked.route, err);
       const status = (err as { status?: number }).status ?? 500;
       send(res, status, { error: redactSecrets(err instanceof Error ? err.message : String(err), secretValues) });
     }
@@ -3167,8 +3253,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         clientSocket.destroy();
         return;
       }
-      const [destHost, portStr] = (req.url ?? '').split(':');
-      const destPort = parseInt(portStr || '443', 10);
+      const authority = parseAuthority(req.url);
+      const destHost = authority?.host;
+      const destPort = authority?.port ?? 0;
       const tunnel = progress && destHost ? new ProgressCall(progress, ctx.run.runId, ctx.run.agentId, `tunnel-${destHost}`) : undefined;
       tunnel?.start();
       const refuse = (line: string, status: number) => {
@@ -3183,7 +3270,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return refuse('403 Forbidden', 403);
       }
 
-      if (!destHost || isNaN(destPort)) return refuse('400 Bad Request', 400);
+      if (!destHost) return refuse('400 Bad Request', 400);
 
       if (opts.control.systemRoutes && Date.now() - lastRouteRefresh > ROUTE_REFRESH_INTERVAL_MS) {
         await ensureRoutes();
@@ -3194,8 +3281,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return refuse('403 Forbidden', 403);
       }
 
-      if (ctx.helperOf || !isHostAllowed(ctx.policy, routes, destHost)) {
-
+      if (ctx.helperOf || !isHostAllowed(ctx.policy, destHost, destPort)) {
         void writeRow({
           agentId: ctx.run.agentId,
           runId: ctx.run.runId,
@@ -3206,36 +3292,66 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         return refuse('403 Forbidden', 403);
       }
 
-      const upstreamSocket = net.connect(destPort, destHost, () => {
+      const row = { agentId: ctx.run.agentId, runId: ctx.run.runId, actor: `run:${ctx.run.agentId}`, type: 'action', host: destHost, port: destPort };
+      let addresses: Address[];
+      try {
+        addresses = await resolveChecked(destHost, listedPrivate(destHost, destPort) ? 'private' : 'public', opts.resolveHost);
+      } catch (err) {
+        if (err instanceof AddressRefusedError) {
+          void writeRow({ ...row, action: 'EGRESS_DENIED_ADDRESS_NOT_ALLOWED', reason: err.reason }).catch(() => {});
+          return refuse('403 Forbidden', 403);
+        }
+        if (tunnel) tunnel.outcome = 'error';
+        tunnel?.end(502);
+        console.warn(`[gatekeeper-egress] connect error to ${destHost}:${destPort}: ${err instanceof Error ? err.message : String(err)}`);
+        clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        return;
+      }
+      if (clientSocket.destroyed) return;
+
+      let opened = false;
+      let closeReason = 'closed';
+      const upstreamSocket = net.connect({ port: destPort, host: destHost, lookup: pinned(addresses) }, () => {
+        opened = true;
+        trackTunnel(entry);
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
         if (head && head.length) upstreamSocket.write(head);
         upstreamSocket.pipe(clientSocket);
         clientSocket.pipe(upstreamSocket);
-        void writeRow({
-          agentId: ctx.run.agentId,
-          runId: ctx.run.runId,
-          actor: `run:${ctx.run.agentId}`,
-          type: 'action',
-          action: 'EGRESS_TUNNEL',
-          host: destHost,
-          port: destPort,
-        }).catch(() => {});
+        void writeRow({ ...row, action: 'EGRESS_TUNNEL' }).catch(() => {});
+      });
+      const entry: Tunnel = {
+        runId: ctx.run.runId,
+        agentId: ctx.run.agentId,
+        host: destHost,
+        port: destPort,
+        close(reason) {
+          closeReason = reason;
+          untrackTunnel(entry);
+          upstreamSocket.destroy();
+          clientSocket.destroy();
+        },
+      };
+      // E3: one row when the tunnel ends, with what passed through it. Either side closing ends both.
+      upstreamSocket.once('close', () => {
+        untrackTunnel(entry);
+        if (opened) void writeRow({ ...row, action: 'EGRESS_TUNNEL_CLOSED', reason: closeReason, bytesSent: upstreamSocket.bytesWritten, bytesReceived: upstreamSocket.bytesRead }).catch(() => {});
+        if (opened && !clientSocket.destroyed) clientSocket.end();
       });
 
-      let tunnelStatus = 502;
-      upstreamSocket.once('connect', () => (tunnelStatus = 200));
-      clientSocket.once('close', () => tunnel?.end(tunnelStatus));
+      clientSocket.once('close', () => {
+        tunnel?.end(opened ? 200 : 502);
+        upstreamSocket.destroy();
+      });
       upstreamSocket.on('error', (err) => {
         if (tunnel && !tunnel.outcome) tunnel.outcome = (err as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? 'timeout' : 'error';
         console.warn(`[gatekeeper-egress] connect error to ${destHost}:${destPort}: ${err.message}`);
         // A dial that never connected gets an explicit status instead of a bare hang-up,
         // so the agent can tell an unreachable host from a refused one.
-        if (tunnelStatus !== 200 && clientSocket.writable) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+        if (!opened && clientSocket.writable) clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
         else clientSocket.destroy();
       });
-      clientSocket.on('error', () => {
-        upstreamSocket.destroy();
-      });
+      clientSocket.on('error', () => upstreamSocket.destroy());
     } catch {
       clientSocket.destroy();
     }
@@ -3243,6 +3359,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
 
   server.on('close', () => {
     progress?.stop();
+    for (const t of [...tunnels]) t.close('shutdown');
     if (probeTimer) clearInterval(probeTimer);
   });
   return server;
