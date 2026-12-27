@@ -3,7 +3,7 @@ import https from 'node:https';
 import net from 'node:net';
 import stream from 'node:stream';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { RunTokens } from '@beercanlabs/factory-auth';
+import type { RunTokenVerifier } from '../run-token/index.js';
 import { canonicalizeRouteRequest, checkHold, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type DeclaredAction, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
@@ -235,7 +235,7 @@ export type ControlClient = {
 export type GatekeeperEgressOptions = {
   routes: Route[];
   prices: Record<string, Price>;
-  runTokens: RunTokens;
+  runTokens: RunTokenVerifier;
   control: ControlClient;
   providers: SecretProvider[];
   /**
@@ -1221,8 +1221,19 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         tokens: opts.meter.createCounter('factory.gatekeeper-egress.tokens', { description: 'Metered LLM tokens' }),
         rowsLost: opts.meter.createCounter('factory.gatekeeper-egress.ledger.unaccepted', { description: 'Ledger rows the control plane did not accept' }),
         cost: opts.meter.createCounter('factory.gatekeeper-egress.cost', { unit: 'USD' }),
+        // The names a landing zone alarms on (SERVICE_METRICS in packages/inspector). One series each, so no attributes.
+        ledgerUnavailable: opts.meter.createCounter('factory.ledger.unavailable', { description: 'Calls refused because the ledger could not be reached' }),
+        modelErrors: opts.meter.createCounter('factory.model.errors', { description: 'Model calls that failed at the provider' }),
       }
     : undefined;
+
+  /**
+   * Counts a model call that failed at the provider: a fault of its own, too busy, no whole answer, or our credential
+   * refused. Not a request it found wrong, nor a caller that left. `upstream` is absent when no answer came.
+   */
+  function countModelError(upstream: number | undefined, status = upstream ?? 502) {
+    if (upstream === undefined ? status >= 500 : upstream >= 500 || [401, 403, 408, 429].includes(upstream)) m?.modelErrors.add(1);
+  }
 
   async function context(runId: string): Promise<RunContext | null> {
     const hit = ctxCache.get(runId);
@@ -2097,6 +2108,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       hold.release();
     }
 
+    if (parsed) countModelError(status);
     if (status === 401) {
       evictCredential(route, ctx);
       ledger(ctx, route, { type: 'action', action: 'RUNTIME_AUTH_FAILURE' });
@@ -2258,6 +2270,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       markOutcome(res, outcome);
       m?.requests.add(1, { route: route.id, outcome: e?.code ?? 'upstream_error', agent: ctx.run.agentId });
       console.error(`[gatekeeper-egress] images ${requestedName} via ${entry.provider}: ${e?.code ?? 'error'} ${e?.upstreamStatus ?? ''} ${message}`);
+      countModelError(e?.upstreamStatus, e?.status);
       ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: requestedName, provider: entry.provider, upstreamStatus: e?.upstreamStatus, requestId, endpoint: 'images/generations' });
       return send(res, e?.status ?? 502, {
         error: e?.code ?? 'upstream_error',
@@ -2584,6 +2597,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           markOutcome(res, outcome);
           m?.requests.add(1, { route: route.id, outcome: e.code, agent: ctx.run.agentId });
           console.error(`[gatekeeper-egress] models ${candidate} via ${entry.provider}: ${e.code} ${e.upstreamStatus ?? ''} ${e.message}`);
+          countModelError(e.upstreamStatus, e.status);
           ledger(ctx, route, { type: 'action', action: 'MODEL_UPSTREAM_ERROR', model: candidate, provider: entry.provider, upstreamStatus: e.upstreamStatus, requestId });
           failures.push({
             status: e.status,
@@ -3299,6 +3313,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       // Circuit breaker: refuse to proxy if the ledger is unreachable.
       // Agents must not egress without an audit trail.
       if (opts.control.ledgerAvailable?.() === false) {
+        m?.ledgerUnavailable.add(1);
         res.setHeader('retry-after', '2');
         return send(res, 503, { error: 'ledger_unavailable' });
       }
@@ -3401,12 +3416,12 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         });
       }
 
-      const m = url.match(/^\/([A-Za-z0-9_.-]+)(\/.*)?$/);
-      if (m) await ensureRoutes(m[1]);
-      const route = m ? routes.get(m[1]) : undefined;
+      const named = url.match(/^\/([A-Za-z0-9_.-]+)(\/.*)?$/);
+      if (named) await ensureRoutes(named[1]);
+      const route = named ? routes.get(named[1]) : undefined;
       if (!route) return send(res, 404, { error: 'unknown_route' });
 
-      const rest = m![2] ?? '/';
+      const rest = named![2] ?? '/';
 
       const claims = await opts.runTokens.verify(presentedToken(req));
       if (!claims) return send(res, 401, { error: 'invalid_run_token' });
@@ -3687,6 +3702,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       // Circuit breaker: refuse tunnels if the ledger is unreachable.
       if (opts.control.ledgerAvailable?.() === false) {
+        m?.ledgerUnavailable.add(1);
         clientSocket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
         clientSocket.destroy();
         return;
