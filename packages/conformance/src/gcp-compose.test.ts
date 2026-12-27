@@ -65,8 +65,8 @@ describe('R1 Google Cloud state is durable (GAP-491)', () => {
     assert.match(cp, /name\s*=\s*"FACTORY_DATA_DIR"\s*value\s*=\s*"\/data"/);
     for (const name of ['FACTORY_GROUPS_DIR', 'FACTORY_ADDONS_DIR']) assert.match(cp, new RegExp(`name\\s*=\\s*"${name}"\\s*value\\s*=\\s*"/data/`), name);
   });
-  it('checkpoints ship every 30 seconds', () => {
-    assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_CHECKPOINT_SECONDS"\s*value\s*=\s*"30"/);
+  it('checkpoints ship every 10 seconds', () => {
+    assert.match(cp, /name\s*=\s*"FACTORY_LEDGER_CHECKPOINT_SECONDS"\s*value\s*=\s*"10"/);
   });
   it('LG1: nothing restarts an instance that has handed over and stands still', () => {
     assert.doesNotMatch(cp, /liveness_probe/);

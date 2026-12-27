@@ -279,10 +279,10 @@ resource "google_cloud_run_v2_service" "control_plane" {
         value = "gcs://${google_storage_bucket.ledger_worm.name}/ledger"
       }
       env {
-        # A crash loses at most this much of the ledger. Each checkpoint is a retained object that a start reads back, and
-        # Cloud Run allows a start 240 seconds: a month of 30-second checkpoints fits (an estimate), 10-second ones may not.
+        # A crash loses at most this much of the ledger. A start reads the checkpoints back within Cloud Run's 240 seconds:
+        # the control plane merges them as they pile up. A release that does not merge them needs a longer interval.
         name  = "FACTORY_LEDGER_CHECKPOINT_SECONDS"
-        value = "30"
+        value = "10"
       }
       env {
         # LG1: Cloud Run starts a new instance before it stops the old one, and they share no disk. The lease is an object
