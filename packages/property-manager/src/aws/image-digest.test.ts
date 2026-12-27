@@ -5,6 +5,9 @@ import { buildAgentImage, buildSkillsImage } from './codebuild.js';
 import { registerAgentTaskDefinition } from './ecs.js';
 import { ecrTagDigest, pinnedEcrImage } from './image-digest.js';
 
+/** Stand-in for the bucket between build stages. */
+const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => `https://write.example/${k}`, put: async () => undefined };
+
 const ECR = '123456789012.dkr.ecr.us-east-1.amazonaws.com/factory-dynamic-agents';
 const RUNTIME = '123456789012.dkr.ecr.us-east-1.amazonaws.com/factory-agent-runtime';
 const C = 'e'.repeat(40);
@@ -42,12 +45,12 @@ describe('L4 an agent image is published once and named by digest (AWS)', () => 
 
   it('L4 a build returns the digest the registry holds for its tag', async () => {
     const c = cloud({}, { 'ada-eeeeeeeeeeee': digest('1') });
-    assert.equal(await buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...c, pollMs: 0 }), `${ECR}@${digest('1')}`);
+    assert.equal(await buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...c, handoff, pollMs: 0 }), `${ECR}@${digest('1')}`);
   });
 
   it('L4 the same source and skills again return the published image without a build', async () => {
     const c = cloud({ 'ada-eeeeeeeeeeee': digest('2') });
-    assert.equal(await buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...c, pollMs: 0 }), `${ECR}@${digest('2')}`);
+    assert.equal(await buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...c, handoff, pollMs: 0 }), `${ECR}@${digest('2')}`);
     assert.ok(!c.calls.includes('StartBuildCommand'), c.calls.join());
     const skills = [{ id: 's', version: '1.0.0', repo: '', path: '.', commit: '0'.repeat(40), packageHash: 'b'.repeat(64) }];
     const first = cloud({}, {});
@@ -63,10 +66,10 @@ describe('L4 an agent image is published once and named by digest (AWS)', () => 
 
   it('L4 a build that published nothing, and a registry that cannot be read, are failures', async () => {
     const none = cloud({}, {});
-    await assert.rejects(buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...none, pollMs: 0 }), (e: any) => e.reason === 'push_failed');
+    await assert.rejects(buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...none, handoff, pollMs: 0 }), (e: any) => e.reason === 'push_failed');
     const denied = cloud({});
     denied.ecr.send = async () => { throw named('AccessDeniedException'); };
-    await assert.rejects(buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...denied, pollMs: 0 }), /AccessDenied/);
+    await assert.rejects(buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { ...denied, handoff, pollMs: 0 }), /AccessDenied/);
     assert.ok(!denied.calls.includes('StartBuildCommand'));
   });
 

@@ -6,6 +6,9 @@ import { GetLogEventsCommand } from '@aws-sdk/client-cloudwatch-logs';
 import { buildSkillsImage, buildAgentImage, readAgentBuild, skillsEnv } from './codebuild.js';
 import { AdmissionRefusedError, BuildStatusUnavailableError, type BuildProgress, type BuildSkill } from '../runtime.js';
 
+/** Stand-in for the bucket between build stages. */
+const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => `https://write.example/${k}`, put: async () => undefined };
+
 /** A registry without the tag until the build has run (L4: a published tag is never built again). */
 const DIGEST = `sha256:${'d'.repeat(64)}`;
 function newTag() {
@@ -196,6 +199,7 @@ describe('aws/codebuild image builders (SK4, A14, TSK-276)', () => {
     await buildAgentImage('ada', { repo: 'https://github.com/org/ada', commit: 'a'.repeat(40) }, {
       client,
       ecr: newTag(),
+      handoff,
       pollMs: 1,
       onBuild: (b) => updates.push(b),
     });

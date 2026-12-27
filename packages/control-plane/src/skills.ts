@@ -1154,10 +1154,16 @@ async function checkerFor(state: FactoryState): Promise<SkillChecker | undefined
   return checker;
 }
 
+/** The deployment's test stage for a package that is not registered (a Skill Builder dry run), when it has one. */
+export async function packageTester(state: FactoryState): Promise<{ start: NonNullable<SkillChecker['dryRun']>; result: SkillChecker['result'] } | undefined> {
+  const checker = await checkerFor(state);
+  return checker?.dryRun ? { start: checker.dryRun.bind(checker), result: checker.result.bind(checker) } : undefined;
+}
+
 /** Waits for a run in the background (the checker polls its build service, never an API request) and records it. */
 function watchSkillChecks(state: FactoryState, checker: SkillChecker, id: string, version: string, runId: string): void {
   void checker
-    .result(runId)
+    .result(runId, skillRegistry(state).get(id, version)?.manifest)
     .catch((err): SkillCheckOutcome => ({ passed: false, failures: [`checks: the check run could not be followed (${err instanceof Error ? err.message : String(err)})`] }))
     .then((outcome) => recordSkillChecks(state, id, version, { ...outcome, run: runId }))
     .catch((err) => console.warn(`[control-plane] failed to record skill checks for ${id}@${version}:`, err));

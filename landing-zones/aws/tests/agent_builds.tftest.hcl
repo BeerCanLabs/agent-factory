@@ -61,3 +61,31 @@ run "push_only_the_agent_image" {
     error_message = "codebuild.tf grants a push in one place, the local the roles use"
   }
 }
+
+run "the_sandbox_only_writes_its_log" {
+  command = plan
+
+  assert {
+    condition     = length(local.sandbox_build_statements) == 1 && toset(local.sandbox_build_statements[0].Action) == toset(["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"])
+    error_message = "a build that runs submitted code may write its log and nothing else (L3)"
+  }
+  assert {
+    condition     = alltrue([for r in local.sandbox_build_statements[0].Resource : can(regex("^arn:aws:logs:us-example-1:123456789012:log-group:/aws/codebuild/factory-(agent-builder|skill-tester)(:\\*)?$", r))])
+    error_message = "the sandbox writes only the logs of its own two projects"
+  }
+}
+
+run "the_control_plane_derives_the_handoff_bucket" {
+  command = plan
+
+  override_resource {
+    target          = aws_s3_bucket.mind
+    override_during = plan
+    values          = { bucket = "agent-factory-mind-prod-abcd1234" }
+  }
+
+  assert {
+    condition     = replace("agent-factory-mind-prod-abcd1234", "-mind-", "-build-handoff-") == "agent-factory-build-handoff-prod-abcd1234" && strcontains(file("${path.module}/codebuild.tf"), "replace(aws_s3_bucket.mind.bucket, \"-mind-\", \"-build-handoff-\")")
+    error_message = "the bucket is named after the mind bucket (packages/property-manager/src/aws/handoff.ts handoffBucket)"
+  }
+}

@@ -106,6 +106,9 @@ describe('cloudRunRuntime', () => {
   });
 });
 
+/** Stand-in for the bucket between build stages. */
+const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => `https://write.example/${k}`, put: async () => undefined };
+
 describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
   const C = 'e3410b53beb5bfb037ff1444e1778acd32c39530';
   const AR = 'us-central1-docker.pkg.dev/bcl-factory/factory-prod-agents/dynamic';
@@ -113,6 +116,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
   afterEach(() => {
     delete process.env.FACTORY_GCP_PROJECT;
     delete process.env.FACTORY_ARTIFACT_REGISTRY;
+    delete process.env.FACTORY_BUILDER_SA;
     delete process.env.FACTORY_SECRETS_GCP_PREFIX;
     delete process.env.FACTORY_GATEKEEPER_EGRESS_HELD_SECRETS;
   });
@@ -139,19 +143,20 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     }
   });
 
-  it('starts the pinned Cloud Build with clone/test/build/push steps and returns the image by digest', async () => {
+  it('starts the pinned Cloud Build as three stages and returns the image by digest', async () => {
     process.env.FACTORY_GCP_PROJECT = 'bcl-factory';
     process.env.FACTORY_ARTIFACT_REGISTRY = AR;
-    let created: GcpBuild | undefined;
+    process.env.FACTORY_BUILDER_SA = 'factory-prod-cb@bcl-factory.iam.gserviceaccount.com';
+    const created: GcpBuild[] = [];
     let polls = 0;
     const client = {
       async createBuild(req: { projectId?: string; build?: GcpBuild }) {
-        created = req.build;
-        return [{ metadata: { build: { id: 'cb-1' } } }] as any;
+        created.push(req.build!);
+        return [{ metadata: { build: { id: `cb-${created.length}` } } }] as any;
       },
       async getBuild() {
         polls += 1;
-        return [{ id: 'cb-1', status: polls < 2 ? 'WORKING' : 'SUCCESS' }] as any;
+        return [{ status: polls < 2 ? 'WORKING' : 'SUCCESS' }] as any;
       },
     };
     const DIGEST = `sha256:${'d'.repeat(64)}`;
@@ -165,14 +170,11 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     const uri = await buildAgentImage(
       'donna',
       { repo: 'https://github.com/BeerCanLabs/donna-agent.git', commit: C },
-      { client, registry, pollMs: 1 },
+      { client, registry, handoff, pollMs: 1 },
     );
     assert.equal(uri, `${AR}@${DIGEST}`);
-    assert.deepEqual(
-      created?.steps?.map((s) => s.id),
-      ['clone', 'test', 'build', 'push'],
-    );
-    assert.equal(polls, 2);
+    assert.deepEqual(created.map((b) => b.steps?.map((s) => s.id)), [['clone', 'scan', 'store'], ['source', 'build', 'upload', 'test'], ['image', 'seal', 'push']]);
+    assert.equal(polls, 4);
   });
 
   it('registers Cloud Run Job with S1 secret filtering, prefix encoding, and gcs:// mind store', async () => {

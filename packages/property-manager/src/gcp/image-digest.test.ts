@@ -5,6 +5,9 @@ import { buildAgentImage } from './cloudbuild.js';
 import { registerAgentJob } from './cloudrun.js';
 import { arTagDigest } from './image-digest.js';
 
+/** Stand-in for the bucket between build stages. */
+const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => `https://write.example/${k}`, put: async () => undefined };
+
 const AR = 'us-central1-docker.pkg.dev/example-project/factory-prod-agents/dynamic';
 const C = 'e'.repeat(40);
 const D = `sha256:${'7'.repeat(64)}`;
@@ -27,6 +30,7 @@ describe('L4 an agent image is published once and named by digest (Google Cloud)
     process.env.FACTORY_GCP_PROJECT = 'example-project';
     process.env.FACTORY_GCP_REGION = 'us-central1';
     process.env.FACTORY_ARTIFACT_REGISTRY = AR;
+    process.env.FACTORY_BUILDER_SA = 'factory-prod-cb@example-project.iam.gserviceaccount.com';
   });
 
   it('L4 reads the tag from Artifact Registry; only a missing tag is absent', async () => {
@@ -49,7 +53,7 @@ describe('L4 an agent image is published once and named by digest (Google Cloud)
       async createBuild() { return [{ metadata: { build: { id: 'b' } } }]; },
       async getBuild() { tags['ada-eeeeeeeeeeee'] = D; return [{ status: 'SUCCESS' }]; },
     } as any;
-    assert.equal(await buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { client, registry: registry(tags), pollMs: 0 }), `${AR}@${D}`);
+    assert.equal(await buildAgentImage('ada', { repo: 'https://github.com/o/ada', commit: C }, { client, registry: registry(tags), handoff, pollMs: 0 }), `${AR}@${D}`);
   });
 
   it('L4 a job names a digest: a tag is resolved and an unpinned foreign image is refused', async () => {

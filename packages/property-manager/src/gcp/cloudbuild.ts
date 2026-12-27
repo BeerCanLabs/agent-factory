@@ -12,6 +12,8 @@ import {
   type SourceRef,
 } from '../runtime.js';
 import { arTagDigest, type GcpRegistryClient } from './image-digest.js';
+import { BUILD_IMAGE, SCAN_SOURCE, SEAL_IMAGE, TEST_AGENT } from './build-stages.js';
+import { gcsHandoff, stageAccounts, type GcpBuildHandoff } from './handoff.js';
 
 export type GcpBuild = protos.google.devtools.cloudbuild.v1.IBuild;
 
@@ -24,12 +26,22 @@ const EXIT_REASONS: Record<number, AdmissionRefusal> = {
   5: 'source_unavailable',
   6: 'hardcoded_secret',
   7: 'archetype_required',
+  9: 'build_failed',
+  10: 'push_failed',
 };
 
+/** The steps of the three stages (§6.8 L3): fetch (clone to store), test (source to test), publish (image to push). */
 const STEP_PHASES: Record<string, { phase: string; reason: AdmissionRefusal }> = {
   clone: { phase: 'INSTALL', reason: 'source_unavailable' },
-  test: { phase: 'PRE_BUILD', reason: 'tests_failed' },
+  scan: { phase: 'PRE_BUILD', reason: 'source_unavailable' },
+  skills: { phase: 'PRE_BUILD', reason: 'source_unavailable' },
+  store: { phase: 'PRE_BUILD', reason: 'source_unavailable' },
+  source: { phase: 'INSTALL', reason: 'source_unavailable' },
   build: { phase: 'BUILD', reason: 'build_failed' },
+  upload: { phase: 'BUILD', reason: 'build_failed' },
+  test: { phase: 'PRE_BUILD', reason: 'tests_failed' },
+  image: { phase: 'BUILD', reason: 'build_failed' },
+  seal: { phase: 'BUILD', reason: 'build_failed' },
   push: { phase: 'POST_BUILD', reason: 'push_failed' },
 };
 
@@ -111,48 +123,27 @@ unset AUTH
 cd /workspace/agent-repo && git checkout --detach "$GIT_COMMIT" && [ "$(git rev-parse HEAD)" = "$GIT_COMMIT" ] || exit 5
 `;
 
-export const TEST_AND_SKILLS_STEP_SCRIPT = `set -u
-apt-get update -qq && apt-get install -y -qq git nodejs npm ca-certificates >/dev/null
+const TOOLS = 'apt-get update -qq && apt-get install -y -qq git nodejs npm ca-certificates >/dev/null';
+
+/** Fetch stage: reads the checkout and packs it. */
+export const SCAN_STEP_SCRIPT = `set -u
+${TOOLS}
 cd /workspace/agent-repo || exit 5
-# K1 / GAP-045: refuse a repository that hard-codes credentials (file:line only, never the value).
+${SCAN_SOURCE}
+tar -czf /workspace/source.tar.gz -C /workspace/agent-repo . || exit 5
+`;
+
+/** Fetch stage: composes the adopted skills (SK4), from an empty folder. It may read the source token for a legacy pin. */
+export const SKILLS_STEP_SCRIPT = `set -u
+${TOOLS}
+cd "$(mktemp -d)" || exit 5
 KNOWN='github_pat_[A-Za-z0-9_]{20,}|ghp_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|sk-ant-[A-Za-z0-9_-]{20,}|xai-[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|ntn_[A-Za-z0-9]{30,}|secret_[A-Za-z0-9]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
 GENERIC='(secret|password|passwd|api_?key|token|client_secret)[A-Za-z0-9_]*["'"'"']?[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9_/+=.-]{20,}["'"'"']'
-HITS="$(git ls-files -z | xargs -0 grep -nIE -i -- "$KNOWN|$GENERIC" 2>/dev/null | grep -v 'secret-scan:allow' | grep -E -- "$KNOWN|[\\"'][A-Za-z0-9_/+=.-]*[a-z][A-Za-z0-9_/+=.-]*[0-9][A-Za-z0-9_/+=.-]*[\\"']|[\\"'][A-Za-z0-9_/+=.-]*[0-9][A-Za-z0-9_/+=.-]*[a-z][A-Za-z0-9_/+=.-]*[\\"']" | grep -vE '(example|EXAMPLE|placeholder|your[-_]|changeme|<[a-z_]+>)' | cut -d: -f1,2 | sort -u)"
-if [ -n "$HITS" ]; then echo "ADMISSION REFUSED (hardcoded_secret):"; echo "$HITS"; exit 6; fi
-# AM1 / GAP-179: the commit must declare its memory archetype (cartridge.yaml memory.archetype, or memory.yaml archetype).
-ARCH='[\\"'"'"']?(purpose-built|personal-assistant|team-member|ephemeral|episodic|workspace)[\\"'"'"']?[[:space:]]*(#.*)?$'
-if ! { [ -f cartridge.yaml ] && grep -qE "^[[:space:]]+archetype:[[:space:]]*$ARCH" cartridge.yaml; } && ! { [ -f memory.yaml ] && grep -qE "^archetype:[[:space:]]*$ARCH" memory.yaml; }; then echo "ADMISSION REFUSED (archetype_required): declare memory.archetype: purpose-built, personal-assistant or team-member"; exit 7; fi
-
-if [ -f requirements.txt ] || [ -f pyproject.toml ] || [ -f setup.py ]; then KIND=python
-elif [ -f package.json ]; then KIND=node
-else KIND=unknown; fi
-echo "Agent language: $KIND"
-case "$KIND" in
-  python) find . \\( -path ./.git -o -path ./node_modules -o -path ./.venv \\) -prune -o -type f \\( -name 'test_*.py' -o -name '*_test.py' \\) -print | grep -q . ;;
-  node) node -e "const t=(require('./package.json').scripts||{}).test||'';process.exit(t&&!/no test specified/.test(t)?0:1)" ;;
-  *) false ;;
-esac || { echo "ADMISSION REFUSED (no_tests): no tests found for a $KIND agent"; exit 3; }
-
-case "$KIND" in
-  python)
-    python3 -m venv /tmp/admission-venv && . /tmp/admission-venv/bin/activate || exit 4
-    if [ -f requirements.txt ]; then pip install -q -r requirements.txt || exit 4; fi
-    if [ -f requirements-dev.txt ]; then pip install -q -r requirements-dev.txt || exit 4; fi
-    if [ ! -f requirements.txt ] && [ -f pyproject.toml ]; then pip install -q . || exit 4; fi
-    python -m pytest --version >/dev/null 2>&1 || pip install -q pytest || exit 4
-    python -m pytest -q; RC=$?
-    deactivate
-    [ "$RC" -eq 5 ] && { echo "ADMISSION REFUSED (no_tests): pytest collected no tests"; exit 3; }
-    [ "$RC" -eq 0 ] || { echo "ADMISSION REFUSED (tests_failed)"; exit 4; } ;;
-  node)
-    npm ci && npm test || { echo "ADMISSION REFUSED (tests_failed)"; exit 4; } ;;
-esac
-
 if [ -n "\${SKILLS:-}" ]; then
-  OUT="/workspace/.factory-skills"
+  OUT="/workspace/skills"
   WORK="$(mktemp -d)" || exit 5
   rm -rf "$OUT" && mkdir -p "$OUT/skills" || exit 5
-  LIST="$(python3 - <<'PY'
+  LIST="$(python3 -I - <<'PY'
 import json, os, re, sys
 def refuse(why):
     print(why, file=sys.stderr)
@@ -198,7 +189,7 @@ PY
       echo "skill $id@$version from package \${package_hash:0:12}"
       PKG_FILE="$WORK/$package_hash.tar.gz"
       if [ -n "\${PACKAGE_STORE_URI:-}" ] && [[ "$PACKAGE_STORE_URI" =~ ^gcs://|^gs:// ]]; then
-        python3 - "$PACKAGE_STORE_URI" "$package_hash" "$PKG_FILE" <<'PY' || exit 5
+        python3 -I - "$PACKAGE_STORE_URI" "$package_hash" "$PKG_FILE" <<'PY' || exit 5
 import json, os, sys, urllib.parse, urllib.request
 uri, pkg_hash, dest = sys.argv[1:4]
 raw = uri.split("://", 1)[1]
@@ -226,23 +217,19 @@ PY
         cp "$FACTORY_SKILL_PACKAGES_DIR/packages/$package_hash.tar.gz" "$PKG_FILE"
       elif [ -n "\${FACTORY_SKILL_PACKAGES_DIR:-}" ] && [ -f "$FACTORY_SKILL_PACKAGES_DIR/$package_hash.tar.gz" ]; then
         cp "$FACTORY_SKILL_PACKAGES_DIR/$package_hash.tar.gz" "$PKG_FILE"
-      elif [ -f "./packages/$package_hash.tar.gz" ]; then
-        cp "./packages/$package_hash.tar.gz" "$PKG_FILE"
-      elif [ -f "./$package_hash.tar.gz" ]; then
-        cp "./$package_hash.tar.gz" "$PKG_FILE"
       else
         echo "package $package_hash not found in store"
         exit 5
       fi
 
-      ACTUAL_HASH="$(python3 -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$PKG_FILE")" || exit 5
+      ACTUAL_HASH="$(python3 -I -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" "$PKG_FILE")" || exit 5
       if [ "$ACTUAL_HASH" != "$package_hash" ]; then
         echo "package $package_hash hash mismatch: $ACTUAL_HASH"
         exit 5
       fi
 
       mkdir -p "$WORK/pkg-$id" || exit 5
-      python3 - "$PKG_FILE" "$WORK/pkg-$id" <<'PY' || exit 5
+      python3 -I - "$PKG_FILE" "$WORK/pkg-$id" <<'PY' || exit 5
 import os, sys, tarfile
 pkg_file, dest_dir = sys.argv[1:3]
 os.makedirs(dest_dir, exist_ok=True)
@@ -264,7 +251,7 @@ PY
       host="$(printf '%s' "$repo" | sed -E 's#^https://([^/@:]+).*#\\1#' | tr 'A-Z' 'a-z')"; allowed=""
       for h in \${SOURCE_TOKEN_HOSTS:-}; do [ "$host" = "$h" ] && allowed=1; done
       if [ -n "\${GIT_TOKEN_SECRET_ID:-}" ] && [ -n "$allowed" ]; then
-        GIT_TOKEN="$(python3 - <<'PY'
+        GIT_TOKEN="$(python3 -I - <<'PY'
 import base64, json, os, urllib.request
 req = urllib.request.Request(
     "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
@@ -295,7 +282,7 @@ PY
     fi
 
     [ -f "$folder/skill.yaml" ] || exit 5
-    python3 - "$folder/skill.yaml" "$id" "$version" <<'PY' || exit 5
+    python3 -I - "$folder/skill.yaml" "$id" "$version" <<'PY' || exit 5
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 def top(key):
@@ -308,7 +295,7 @@ PY
     mkdir -p "$OUT/skills/$id" || exit 5
     ( cd "$folder" && tar --exclude=.git -cf - . ) | ( cd "$OUT/skills/$id" && tar -xf - ) || exit 5
   done <<< "$LIST"
-  python3 - "$OUT" <<'PY' || exit 5
+  python3 -I - "$OUT" <<'PY' || exit 5
 import json, os, re, sys
 out = sys.argv[1]
 def top(text, key):
@@ -328,23 +315,94 @@ COPY skills.json /opt/factory/skills.json
 EOF
   chmod -R a+rX "$OUT"
 fi
+tar -czf /workspace/skills.tar.gz -C "$OUT" . || exit 5
 `;
 
-export const BUILD_STEP_SCRIPT = `set -euo pipefail
-cd /workspace/agent-repo
-LABELS=(--label "org.opencontainers.image.revision=$GIT_COMMIT" --label "org.opencontainers.image.source=$REPO_URL")
-if [ -z "\${SKILLS:-}" ]; then
-  docker build "\${LABELS[@]}" -t "$IMAGE_URI" .
-else
-  docker build "\${LABELS[@]}" -t "agent-base:$IMAGE_TAG" .
-  docker build "\${LABELS[@]}" --build-arg "BASE=agent-base:$IMAGE_TAG" -t "$IMAGE_URI" /workspace/.factory-skills
-fi
+/** Test stage: the image, built and packed. Submitted code runs from here on, and only in this stage. */
+export const BUILD_STEP_SCRIPT = `set -u
+cd /workspace/agent-repo || exit 5
+${BUILD_IMAGE}
+docker save agent-image:build | gzip -1 > /workspace/image.tar.gz || exit 9
 `;
+
+export const TEST_STEP_SCRIPT = `set -u
+${TOOLS}
+cd /workspace/agent-repo || exit 5
+${TEST_AGENT}
+`;
+
+/** Publish stage: the skills and labels on the stored image, which is not run. */
+export const SEAL_STEP_SCRIPT = `set -u
+cd /workspace || exit 9
+if [ -f skills.tar.gz ]; then mkdir skills && tar -xzf skills.tar.gz -C skills || exit 9; fi
+${SEAL_IMAGE}
+`;
+
+/** §6.8 L3: the three stages, each a build of its own with its own account, because every step of one build shares its account. */
+export function admissionStages(input: {
+  agentId: string; source: SourceRef; tag: string; imageUri: string; skills: string; folder: string;
+  projectId: string; bucket: string; accounts: { source: string; sandbox: string; publish: string };
+  sourceTokenHosts: string; gitTokenSecretId: string; sourceUrl: string; imageUploadUrl: string;
+}): { fetch: GcpBuild; test: GcpBuild; publish: GcpBuild } {
+  const { agentId, source, tag, folder } = input;
+  const object = (name: string) => `gs://${input.bucket}/${folder}/${name}`;
+  // `script`, not `args`: Cloud Build reads `$NAME` in args as a substitution of its own.
+  const bash = (id: string, name: string, script: string, env: string[] = []) => ({ id, name, script: `#!/usr/bin/env bash\n${script}`, env });
+  const fetchEnv = [
+    `FACTORY_GCP_PROJECT=${input.projectId}`,
+    `AGENT_ID=${agentId}`,
+    `REPO_URL=${source.repo}`,
+    `GIT_COMMIT=${source.commit}`,
+    `IMAGE_TAG=${tag}`,
+    `SOURCE_TOKEN_HOSTS=${input.sourceTokenHosts}`,
+    `GIT_TOKEN_SECRET_ID=${input.gitTokenSecretId}`,
+    ...(input.skills ? [`SKILLS=${input.skills}`, ...(process.env.FACTORY_SKILL_PACKAGES_URI ? [`PACKAGE_STORE_URI=${process.env.FACTORY_SKILL_PACKAGES_URI}`] : [])] : []),
+  ];
+  const stage = (account: string, steps: GcpBuild['steps'], timeout: number): GcpBuild => ({
+    serviceAccount: account.startsWith('projects/') ? account : `projects/${input.projectId}/serviceAccounts/${account}`,
+    steps,
+    timeout: { seconds: timeout },
+    options: { logging: 'CLOUD_LOGGING_ONLY' as const },
+  });
+  return {
+    fetch: stage(input.accounts.source, [
+      bash('clone', 'python:3.12', CLONE_STEP_SCRIPT, fetchEnv),
+      bash('scan', 'python:3.12', SCAN_STEP_SCRIPT, [`AGENT_ID=${agentId}`]),
+      ...(input.skills ? [bash('skills', 'python:3.12', SKILLS_STEP_SCRIPT, fetchEnv)] : []),
+      { id: 'store', name: 'gcr.io/cloud-builders/gsutil', args: ['cp', '/workspace/source.tar.gz', ...(input.skills ? ['/workspace/skills.tar.gz'] : []), object('')] },
+    ], 900),
+    test: stage(input.accounts.sandbox, [
+      bash('source', 'python:3.12', 'mkdir -p /workspace/agent-repo && curl -fsS -o /tmp/source.tar.gz "$SOURCE_URL" && tar -xzf /tmp/source.tar.gz -C /workspace/agent-repo || exit 5', [`SOURCE_URL=${input.sourceUrl}`]),
+      bash('build', 'gcr.io/cloud-builders/docker', BUILD_STEP_SCRIPT, [`AGENT_ID=${agentId}`]),
+      bash('upload', 'python:3.12', 'curl -fsS -X PUT -H "x-goog-if-generation-match: 0" -T /workspace/image.tar.gz "$IMAGE_UPLOAD_URL" || exit 9', [`IMAGE_UPLOAD_URL=${input.imageUploadUrl}`]),
+      bash('test', 'python:3.12', TEST_STEP_SCRIPT, [`AGENT_ID=${agentId}`]),
+    ], 3600),
+    publish: stage(input.accounts.publish, [
+      { id: 'image', name: 'gcr.io/cloud-builders/gsutil', args: ['cp', object('image.tar.gz'), ...(input.skills ? [object('skills.tar.gz')] : []), '/workspace/'] },
+      bash('seal', 'gcr.io/cloud-builders/docker', SEAL_STEP_SCRIPT, [`TARGET=${input.imageUri}`, `GIT_COMMIT=${source.commit}`, `REPO_URL=${source.repo}`]),
+      { id: 'push', name: 'gcr.io/cloud-builders/docker', args: ['push', input.imageUri] },
+    ], 1800),
+  };
+}
+
+async function runBuild(client: Pick<CloudBuildClient, 'createBuild' | 'getBuild'>, projectId: string, build: GcpBuild, pollMs: number): Promise<void> {
+  const [operation] = await client.createBuild({ projectId, build });
+  const metadata = operation.metadata as protos.google.devtools.cloudbuild.v1.IBuildOperationMetadata | undefined;
+  const id = metadata?.build?.id ?? (operation as { id?: string }).id;
+  if (!id) throw new Error('Cloud Build did not return a build ID');
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    const [current] = await client.getBuild({ projectId, id });
+    const status = current.status as string | undefined;
+    if (status === 'SUCCESS') return;
+    if (status && TERMINAL_FAILURES.has(status)) throw admissionFailure(current);
+  }
+}
 
 /**
- * Triggers a Cloud Build admission build for a pinned commit: clones the repo, checks out `source.commit`,
- * scans for hardcoded credentials (K1), runs the agent's own test suite (L3), composes adopted skills if any (SK4),
- * builds the image, and pushes the immutable SHA-tagged image to Artifact Registry (L4).
+ * Admission of one pinned commit (§6.8 L3) as three Cloud Builds that run in turn and stop at the first refusal: fetch
+ * (source token, no submitted code), test (submitted code, no credential) and publish (push rights, no submitted code). See
+ * ../aws/codebuild.ts, whose stages and scripts these are. Returns the image by digest (L4).
  */
 export async function buildAgentImage(
   agentId: string,
@@ -352,6 +410,7 @@ export async function buildAgentImage(
   opts: {
     client?: Pick<CloudBuildClient, 'createBuild' | 'getBuild'>;
     registry?: GcpRegistryClient;
+    handoff?: GcpBuildHandoff;
     pollMs?: number;
     skills?: readonly BuildSkill[];
   } = {},
@@ -383,82 +442,19 @@ export async function buildAgentImage(
     .filter(Boolean)
     .join(' ');
   const gitTokenSecretId = process.env.FACTORY_AGENT_SOURCE_TOKEN_SECRET || '';
-  const builderSa = process.env.FACTORY_BUILDER_SA;
-
-  const stepEnv = [
-    `FACTORY_GCP_PROJECT=${projectId}`,
-    `AGENT_ID=${agentId}`,
-    `REPO_URL=${source.repo}`,
-    `GIT_COMMIT=${source.commit}`,
-    `IMAGE_TAG=${tag}`,
-    `IMAGE_URI=${imageUri}`,
-    `SOURCE_TOKEN_HOSTS=${sourceTokenHosts}`,
-    `GIT_TOKEN_SECRET_ID=${gitTokenSecretId}`,
-    ...(skillsValue ? [`SKILLS=${skillsValue}`] : []),
-  ];
-
-  const build: GcpBuild = {
-    ...(builderSa
-      ? {
-          serviceAccount: builderSa.startsWith('projects/')
-            ? builderSa
-            : `projects/${projectId}/serviceAccounts/${builderSa}`,
-        }
-      : {}),
-    steps: [
-      {
-        id: 'clone',
-        name: 'python:3.12',
-        entrypoint: 'bash',
-        args: ['-c', CLONE_STEP_SCRIPT],
-        env: stepEnv,
-      },
-      {
-        id: 'test',
-        name: 'python:3.12',
-        entrypoint: 'bash',
-        args: ['-c', TEST_AND_SKILLS_STEP_SCRIPT],
-        env: stepEnv,
-        waitFor: ['clone'],
-      },
-      {
-        id: 'build',
-        name: 'gcr.io/cloud-builders/docker',
-        entrypoint: 'bash',
-        args: ['-c', BUILD_STEP_SCRIPT],
-        env: stepEnv,
-        waitFor: ['test'],
-      },
-      {
-        id: 'push',
-        name: 'gcr.io/cloud-builders/docker',
-        args: ['push', imageUri],
-        waitFor: ['build'],
-      },
-    ],
-    options: {
-      logging: 'CLOUD_LOGGING_ONLY' as const,
-    },
-  };
-
-  const [operation] = await client.createBuild({ projectId, build });
-  const metadata = operation.metadata as protos.google.devtools.cloudbuild.v1.IBuildOperationMetadata | undefined;
-  const buildId = metadata?.build?.id ?? (operation as { id?: string }).id;
-  if (!buildId) {
-    throw new Error('Cloud Build did not return a build ID');
-  }
-
-  for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, opts.pollMs ?? POLL_INTERVAL_MS));
-    const [currentBuild] = await client.getBuild({ projectId, id: buildId });
-    const status = currentBuild.status as string | undefined;
-    if (status === 'SUCCESS') {
-      const digest = await arTagDigest(arRepo, tag, { client: opts.registry });
-      if (!digest) throw new AdmissionRefusedError('push_failed', `the build ended but ${tag} is not in the registry`);
-      return `${arRepo}@${digest}`;
-    }
-    if (status && TERMINAL_FAILURES.has(status)) {
-      throw admissionFailure(currentBuild);
-    }
-  }
+  const accounts = stageAccounts();
+  const handoff = opts.handoff ?? gcsHandoff();
+  const folder = handoff.folder('agents');
+  const stages = admissionStages({
+    agentId, source, tag, imageUri, skills: skillsValue, folder, projectId, bucket: handoff.bucket, accounts, sourceTokenHosts, gitTokenSecretId,
+    sourceUrl: await handoff.readUrl(`${folder}/source.tar.gz`),
+    imageUploadUrl: await handoff.writeOnceUrl(`${folder}/image.tar.gz`),
+  });
+  const pollMs = opts.pollMs ?? POLL_INTERVAL_MS;
+  await runBuild(client, projectId, stages.fetch, pollMs);
+  await runBuild(client, projectId, stages.test, pollMs);
+  await runBuild(client, projectId, stages.publish, pollMs);
+  const digest = await arTagDigest(arRepo, tag, { client: opts.registry });
+  if (!digest) throw new AdmissionRefusedError('push_failed', `the build ended but ${tag} is not in the registry`);
+  return `${arRepo}@${digest}`;
 }

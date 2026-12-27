@@ -11,35 +11,37 @@ import {
   type SourceRef,
 } from '../runtime.js';
 import { ecrTagDigest, type EcrSend } from './image-digest.js';
+import { s3Handoff, type BuildHandoff } from './handoff.js';
 
 const TERMINAL_FAILURES = new Set(['FAILED', 'FAULT', 'TIMED_OUT', 'STOPPED']);
 
-/**
- * Exit codes the `factory-agent-builder` buildspec (landing-zones/aws/codebuild.tf) uses to say why it refused
- * a commit. Keep the two in step.
- */
+/** Exit codes the build stages (landing-zones/aws/codebuild.tf) use to say why they refused a commit. Keep the two in step. */
 const EXIT_REASONS: Record<number, AdmissionRefusal> = {
   3: 'no_tests',
   4: 'tests_failed',
   5: 'source_unavailable',
   6: 'hardcoded_secret',
   7: 'archetype_required',
+  9: 'build_failed',
+  10: 'push_failed',
 };
 
-const PHASE_REASONS: Record<string, AdmissionRefusal> = {
-  INSTALL: 'source_unavailable',
-  PRE_BUILD: 'tests_failed',
-  BUILD: 'build_failed',
-  POST_BUILD: 'push_failed',
+/** What a failure with no reason of its own means, by stage (§6.8 L3) and the phase it happened in. */
+export type BuildStage = 'fetch' | 'test' | 'publish' | 'skills';
+const PHASE_REASONS: Record<BuildStage, Record<string, AdmissionRefusal>> = {
+  fetch: { INSTALL: 'source_unavailable', PRE_BUILD: 'source_unavailable', BUILD: 'source_unavailable' },
+  test: { INSTALL: 'source_unavailable', PRE_BUILD: 'build_failed', BUILD: 'tests_failed' },
+  publish: { POST_BUILD: 'push_failed' },
+  skills: { INSTALL: 'source_unavailable', PRE_BUILD: 'build_failed', POST_BUILD: 'push_failed' },
 };
 
 /** Maps a failed CodeBuild build to the admission refusal reason and the failed phase. */
-export function admissionFailure(build: Build): AdmissionRefusedError {
+export function admissionFailure(build: Build, stage: BuildStage = 'test'): AdmissionRefusedError {
   const failed = build.phases?.find((p) => p.phaseStatus && p.phaseStatus !== 'SUCCEEDED' && p.phaseType !== 'COMPLETED');
   const phase = failed?.phaseType;
   const message = failed?.contexts?.map((c) => c.message).filter(Boolean).join('; ') || '';
   const exit = Number(message.match(/exit status (\d+)/)?.[1]);
-  const reason: AdmissionRefusal = EXIT_REASONS[exit] ?? (phase ? PHASE_REASONS[phase] : undefined) ?? 'build_failed';
+  const reason: AdmissionRefusal = EXIT_REASONS[exit] ?? (phase ? PHASE_REASONS[stage][phase] : undefined) ?? 'build_failed';
   const detail = message ? `: ${message}` : '';
   return new AdmissionRefusedError(reason, `CodeBuild ${build.buildStatus} in ${phase ?? 'unknown phase'}${detail}`, phase);
 }
@@ -78,19 +80,30 @@ async function publishedOnce(repositoryUri: string, tag: string, ecr: EcrSend | 
   return `${repositoryUri}@${digest}`;
 }
 
+/** The projects of the three admission stages. */
+const stageProject = {
+  fetch: () => process.env.FACTORY_AGENT_FETCHER_PROJECT ?? 'factory-agent-fetcher',
+  test: () => process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder',
+  publish: () => process.env.FACTORY_AGENT_PUBLISHER_PROJECT ?? 'factory-agent-publisher',
+};
+
 /**
- * Admission build for one pinned commit: the buildspec clones the repo, checks out GIT_COMMIT, refuses a repo
- * without tests, runs them, builds, and pushes `<ecr>:<agentId>-<commit[:12]>`. Polls until the build
- * ends, and returns the image by digest (L4).
+ * Admission of one pinned commit (§6.8 L3), as three builds that run in turn and stop at the first refusal:
  *
- * With `opts.skills` (SK4) the buildspec also fetches each adopted skill at its pinned commit, checks it, and adds one
- * layer holding the skills and their manifest on top of the agent's own image; the tag then carries a hash of the pins
- * (`imageTagFor`). The agent's Dockerfile is not read for them.
+ * 1. fetch: clones the repo at GIT_COMMIT, reads it (credentials, archetype, tests present) and stores it. With
+ *    `opts.skills` (SK4) it also fetches each adopted skill at its approved package. It may hold the source token, and
+ *    runs none of what it fetched.
+ * 2. test: builds the image and runs the agent's tests. This is the only stage that runs submitted code, so it is given a
+ *    link to its own source and one that stores its image once, and nothing else.
+ * 3. publish: adds the skills and the labels to the stored image without running it, and pushes
+ *    `<ecr>:<agentId>-<commit[:12]>`, plus a hash of the pins with skills (`imageTagFor`).
+ *
+ * Returns the image by digest (L4).
  */
 export async function buildAgentImage(
   agentId: string,
   source: SourceRef,
-  opts: { client?: Pick<CodeBuildClient, 'send'>; ecr?: EcrSend; pollMs?: number; projectName?: string; skills?: readonly BuildSkill[]; onBuild?: (build: BuildProgress) => void } = {},
+  opts: { client?: Pick<CodeBuildClient, 'send'>; ecr?: EcrSend; handoff?: BuildHandoff; pollMs?: number; skills?: readonly BuildSkill[]; onBuild?: (build: BuildProgress) => void } = {},
 ): Promise<string> {
   const ecrRepoUri = process.env.FACTORY_ECR_REPO_URI;
   if (!ecrRepoUri) throw new Error('FACTORY_ECR_REPO_URI environment variable is required');
@@ -101,11 +114,20 @@ export async function buildAgentImage(
   if (skillsValue.length > MAX_SKILLS_ENV_CHARS) {
     throw new AdmissionRefusedError('build_failed', `${skills.length} skills do not fit the build's environment (${skillsValue.length} > ${MAX_SKILLS_ENV_CHARS} characters)`);
   }
-  // Only set when there are skills: the project defines no SKILLS of its own, and an empty override may be refused.
-  const env = { AGENT_ID: agentId, REPO_URL: source.repo, GIT_COMMIT: source.commit, IMAGE_TAG: tag, ...(skillsValue ? { SKILLS: skillsValue } : {}) };
-
-  return publishedOnce(ecrRepoUri, tag, opts.ecr, () =>
-    runBuild(client, opts.projectName ?? process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder', env, opts.pollMs, opts.onBuild));
+  return publishedOnce(ecrRepoUri, tag, opts.ecr, async () => {
+    const handoff = opts.handoff ?? s3Handoff();
+    const folder = handoff.folder('agents');
+    // Only set when there are skills: the projects define no SKILLS of their own, and an empty override may be refused.
+    const env = { AGENT_ID: agentId, REPO_URL: source.repo, GIT_COMMIT: source.commit, IMAGE_TAG: tag, HANDOFF: folder, ...(skillsValue ? { SKILLS: skillsValue } : {}) };
+    const run = (stage: 'fetch' | 'test' | 'publish', vars: Record<string, string>) => runBuild(client, stageProject[stage](), stage, vars, opts.pollMs, opts.onBuild);
+    await run('fetch', env);
+    await run('test', {
+      AGENT_ID: agentId,
+      SOURCE_URL: await handoff.readUrl(`${folder}/source.tar.gz`),
+      IMAGE_UPLOAD_URL: await handoff.writeOnceUrl(`${folder}/image.tar.gz`),
+    });
+    await run('publish', env);
+  });
 }
 
 function buildPhaseOf(build: Build): string | undefined {
@@ -123,6 +145,7 @@ function toIso(date: Date | undefined): string | undefined {
 async function runBuild(
   client: Pick<CodeBuildClient, 'send'>,
   projectName: string,
+  stage: BuildStage,
   env: Record<string, string>,
   pollMs = 5000,
   onBuild?: (build: BuildProgress) => void,
@@ -162,7 +185,7 @@ async function runBuild(
       });
     }
     if (build.buildStatus === 'SUCCEEDED') return;
-    if (build.buildStatus && TERMINAL_FAILURES.has(build.buildStatus)) throw admissionFailure(build);
+    if (build.buildStatus && TERMINAL_FAILURES.has(build.buildStatus)) throw admissionFailure(build, stage);
   }
 }
 
@@ -198,7 +221,7 @@ export async function buildSkillsImage(
     ...(packageStoreUri ? { PACKAGE_STORE_URI: packageStoreUri } : {}),
   };
   return publishedOnce(ecrRepoUri, tag, opts.ecr, () =>
-    runBuild(client, opts.projectName ?? process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder', env, opts.pollMs, opts.onBuild));
+    runBuild(client, opts.projectName ?? process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder', 'skills', env, opts.pollMs, opts.onBuild));
 }
 
 type LogsSend = { send(command: GetLogEventsCommand): Promise<{ events?: Array<{ timestamp?: number; message?: string }> }> };
@@ -210,9 +233,11 @@ function awsErrorName(err: unknown): string {
 function defaultLogGroupForBuild(build: Build, buildId: string): string | undefined {
   const proj = build.projectName ?? (buildId.includes(':') ? buildId.split(':')[0] : undefined);
   const allowed = new Set([
-    process.env.FACTORY_AGENT_BUILDER_PROJECT ?? 'factory-agent-builder',
+    ...Object.values(stageProject).map((name) => name()),
     process.env.FACTORY_SKILLS_BUILDER_PROJECT ?? 'factory-skills-builder',
+    'factory-agent-fetcher',
     'factory-agent-builder',
+    'factory-agent-publisher',
     'factory-skills-builder',
   ]);
   return proj && allowed.has(proj) ? `/aws/codebuild/${proj}` : undefined;

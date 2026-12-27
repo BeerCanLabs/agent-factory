@@ -10,6 +10,9 @@ const C = 'a'.repeat(40);
 const S1: BuildSkill = { id: 'tavily-search', version: '0.1.0', repo: 'https://github.com/BeerCanLabs/skill-tavily-search', path: '.', commit: '1'.repeat(40) };
 const S2: BuildSkill = { id: 'print', version: '0.1.1', repo: 'https://github.com/BeerCanLabs/skills-mono', path: 'print', commit: '2'.repeat(40) };
 
+/** Stand-in for the bucket between build stages. */
+const handoff = { bucket: 'handoff', folder: () => 'agents/one', readUrl: async (k: string) => `https://read.example/${k}`, writeOnceUrl: async (k: string) => `https://write.example/${k}`, put: async () => undefined };
+
 /** A registry without the tag until the build has run (L4: a published tag is never built again). */
 const DIGEST = `sha256:${'d'.repeat(64)}`;
 function newTag() {
@@ -70,7 +73,7 @@ describe('the build’s input (SK4)', () => {
 
   it('sends the pins as JSON, sorted by id, and a tag that carries their hash', async () => {
     const { client, calls } = sent();
-    const uri = await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), pollMs: 0, skills: [S1, S2] });
+    const uri = await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), handoff, pollMs: 0, skills: [S1, S2] });
     const e = env(calls);
     assert.deepEqual(JSON.parse(e.SKILLS), [
       { id: 'print', version: '0.1.1', repo: S2.repo, path: 'print', commit: S2.commit },
@@ -81,20 +84,20 @@ describe('the build’s input (SK4)', () => {
     assert.deepEqual(Object.keys(JSON.parse(e.SKILLS)[0]).sort(), ['commit', 'id', 'path', 'repo', 'version'], 'only what the build needs');
   });
 
-  it('starts the agent builder project by default, with exactly the variables it always had', async () => {
+  it('starts the fetcher first, by default, with only what admission needs', async () => {
     const { client, calls } = sent();
-    await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), pollMs: 0 });
-    assert.equal(calls[0].input.projectName, 'factory-agent-builder');
-    assert.deepEqual(Object.keys(env(calls)).sort(), ['AGENT_ID', 'GIT_COMMIT', 'IMAGE_TAG', 'REPO_URL']);
+    await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), handoff, pollMs: 0 });
+    assert.equal(calls[0].input.projectName, 'factory-agent-fetcher');
+    assert.deepEqual(Object.keys(env(calls)).sort(), ['AGENT_ID', 'GIT_COMMIT', 'HANDOFF', 'IMAGE_TAG', 'REPO_URL']);
   });
 
   it('sends no SKILLS for an agent without skills, and the tag it always had', async () => {
     const { client, calls } = sent();
-    await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), pollMs: 0 });
+    await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), handoff, pollMs: 0 });
     assert.equal('SKILLS' in env(calls), false);
     assert.equal(env(calls).IMAGE_TAG, 'higgins-aaaaaaaaaaaa');
     const empty = sent();
-    await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client: empty.client, ecr: newTag(), pollMs: 0, skills: [] });
+    await buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client: empty.client, ecr: newTag(), handoff, pollMs: 0, skills: [] });
     assert.equal('SKILLS' in env(empty.calls), false);
   });
 
@@ -102,7 +105,7 @@ describe('the build’s input (SK4)', () => {
     const many = Array.from({ length: 40 }, (_, i) => ({ ...S1, id: `skill-${i}`, commit: String(i % 10).repeat(40) }));
     assert.ok(skillsEnv(many).length > MAX_SKILLS_ENV_CHARS);
     const { client, calls } = sent();
-    await assert.rejects(buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), pollMs: 0, skills: many }), (err: unknown) => err instanceof AdmissionRefusedError && err.reason === 'build_failed' && /do not fit/.test(err.message));
+    await assert.rejects(buildAgentImage('higgins', { repo: 'https://github.com/BeerCanLabs/SM-higgins', commit: C }, { client, ecr: newTag(), handoff, pollMs: 0, skills: many }), (err: unknown) => err instanceof AdmissionRefusedError && err.reason === 'build_failed' && /do not fit/.test(err.message));
     assert.equal(calls.length, 0, 'no build was started');
     if (previous === undefined) delete process.env.FACTORY_ECR_REPO_URI;
     else process.env.FACTORY_ECR_REPO_URI = previous;

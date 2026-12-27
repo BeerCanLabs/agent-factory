@@ -338,6 +338,50 @@ describe('skill-builder run route (GAP-312, TSK-401, #702)', { concurrency: fals
     assert.equal(existsSync(marker), false);
   });
 
+  it('SK1 L3 validate_package runs the dry run in the test stage: it starts one, says it is running, then reads the result', async () => {
+    const alice = await openRun('user:alice', ['viewer']);
+    let finish: (o: { passed: boolean; failures: string[] }) => void = () => undefined;
+    const checker = fakeSkillChecker(() => new Promise((resolve) => { finish = resolve; }));
+    state.skillChecker = checker;
+    const files = (id: string) => ({ 'skill.yaml': skillYaml(id, '  dryRun: true\n'), 'csv_fold.py': ENTRY, 'tests/test_csv_fold.py': TEST_PY });
+    const validate = (id: string) => call(alice.runId, alice.token, { op: 'validate_package', files: files(id) });
+    const settle = () => new Promise((r) => setTimeout(r, 20));
+    try {
+      const first = await validate('dry-one');
+      assert.deepEqual([first.status, first.body.dryRun.ran, first.body.dryRun.state], [200, false, 'running']);
+      assert.equal((await validate('dry-one')).body.dryRun.state, 'running');
+      assert.equal(checker.dryRuns.length, 1, 'the same package is not started twice');
+      await settle();
+      finish({ passed: true, failures: [] });
+      await settle();
+      const passed = await validate('dry-one');
+      assert.deepEqual([passed.status, passed.body.dryRun.ran, passed.body.dryRun.state], [200, true, 'passed']);
+
+      await validate('dry-two');
+      await settle();
+      finish({ passed: false, failures: ['dry run: the smoke action did not pass (error: boom)', 'tests: failed'] });
+      await settle();
+      const failed = await validate('dry-two');
+      assert.equal(failed.status, 422);
+      assert.deepEqual(failed.body.diagnostics.map((d: { rule: string }) => d.rule), ['SK1.smoke', 'SK1.tests']);
+      assert.match(failed.body.diagnostics[0].message, /boom/);
+
+      await validate('dry-three');
+      await settle();
+      finish({ passed: false, failures: ['checks: the build service was not reachable'] });
+      await settle();
+      assert.equal((await validate('dry-three')).body.dryRun.state, 'not_available', 'an outage is not the package’s fault');
+      assert.equal((await validate('dry-three')).body.dryRun.state, 'running', 'and the next call tries again');
+
+      assert.equal((await validate('dry-four')).body.dryRun.state, 'running');
+      assert.equal((await validate('dry-five')).body.dryRun.state, 'busy', 'at most two at once for one person');
+      assert.deepEqual(skillRegistry(state).ids().filter((id) => id.startsWith('dry-')), [], 'nothing is registered');
+      assert.equal(checker.requests.length, 0, 'and no registered version is checked');
+    } finally {
+      state.skillChecker = undefined;
+    }
+  });
+
   it('SK1 without a skill checker a registered version stays pending and says so', async () => {
     const alice = await openRun('user:alice', ['viewer']);
     state.skillChecker = null;
