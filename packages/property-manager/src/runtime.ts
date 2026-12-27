@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { gatekeeperEgressEnv, pullMind, pushMind, type MindStore } from '@beercanlabs/factory-hydrate';
+import { gatekeeperEgressEnv, openMind, type Mind, type MindStore } from '@beercanlabs/factory-hydrate';
+import type { StartStages } from './start-timing.js';
 import { canonicalJson, type AgentRecord } from '@beercanlabs/factory-registrar';
 
 /** `runEnv` is non-secret run metadata (FACTORY_RUN_ID, FACTORY_URL, ...) plus the short-lived run token. */
@@ -14,9 +15,10 @@ export type RunContext = {
   abandoned?: () => boolean;
 };
 
+/** `stages` (RT4): when the cloud says the image was pulled and the container started. */
 export type TaskStatus =
-  | { state: 'running' }
-  | { state: 'stopped'; exitCode: number | null; reason?: string }
+  | { state: 'running'; stages?: StartStages }
+  | { state: 'stopped'; exitCode: number | null; reason?: string; stages?: StartStages }
   | { state: 'unknown' };
 
 export type Runtime = {
@@ -44,9 +46,22 @@ export function memoryRuntime(opts: {
 }): Runtime {
   const procs = new Map<string, ChildProcess>();
   /** AM3: agents whose notebook this process read completely for their current run. Only these are written back. */
-  const read = new Set<string>();
-  const pushBack = (agent: AgentRecord) => {
-    if (agent.memoryPrefix && read.delete(agent.id)) pushMind(opts.store, agent.memoryPrefix, join(opts.ephemeralRoot, agent.id));
+  const read = new Map<string, Mind>();
+  /** Saves under way: the next run of an agent reads its notebook after them. */
+  const saving = new Map<string, Promise<void>>();
+  const pushBack = async (agent: AgentRecord): Promise<void> => {
+    const mind = read.get(agent.id);
+    read.delete(agent.id);
+    if (!mind) return saving.get(agent.id);
+    const save = mind.save().then(
+      (outcome) => {
+        if (outcome === 'conflict') console.error(`[property-manager] ${agent.id}: another run saved this memory first; both copies are kept (AM6)`);
+      },
+      (err) => console.error(`[property-manager] ${agent.id}: memory was not saved: ${err instanceof Error ? err.message : String(err)}`),
+    );
+    saving.set(agent.id, save);
+    await save;
+    if (saving.get(agent.id) === save) saving.delete(agent.id);
   };
 
   return {
@@ -57,14 +72,14 @@ export function memoryRuntime(opts: {
       if (procs.has(agent.id)) return {};
       const dest = join(opts.ephemeralRoot, agent.id);
       mkdirSync(dest, { recursive: true });
+      await saving.get(agent.id);
       read.delete(agent.id);
       if (agent.memoryPrefix && ctx.runEnv.FACTORY_MEMORY !== 'false') {
         try {
-          pullMind(opts.store, agent.memoryPrefix, dest);
+          read.set(agent.id, await openMind(opts.store, agent.memoryPrefix, dest, { runId: ctx.runId }));
         } catch (err) {
           throw new Error(`mind_unavailable: ${err instanceof Error ? err.message : String(err)}`);
         }
-        read.add(agent.id);
       }
       const spec = opts.workerCommand?.(agent);
       if (!spec) return {};
@@ -84,8 +99,7 @@ export function memoryRuntime(opts: {
       procs.set(agent.id, child);
       child.on('exit', (code) => {
         procs.delete(agent.id);
-        pushBack(agent);
-        opts.onExit?.(agent, code, ctx);
+        void pushBack(agent).then(() => opts.onExit?.(agent, code, ctx));
       });
       return { handle: `pid:${child.pid}` };
     },
@@ -97,7 +111,7 @@ export function memoryRuntime(opts: {
     async stop(agent) {
       const child = procs.get(agent.id);
       if (!child) {
-        pushBack(agent);
+        await pushBack(agent);
         return null;
       }
       procs.delete(agent.id);

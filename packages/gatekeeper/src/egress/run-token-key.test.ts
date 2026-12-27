@@ -43,7 +43,7 @@ describe('A2 S1 the running gatekeeper-egress holds only the public key', { conc
     const port = await listen(free);
     await new Promise<void>((r) => free.close(() => r()));
     const child: ChildProcess = spawn(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('./main.ts', import.meta.url))], {
-      env: { PATH: process.env.PATH, PORT: String(port), FACTORY_URL: `http://127.0.0.1:${cpPort}`, FACTORY_GATEKEEPER_EGRESS_TOKEN: 'k', FACTORY_SECRET_PROVIDERS: 'env', FACTORY_GATEKEEPER_EGRESS_ROUTES: JSON.stringify([{ id: 'svc', kind: 'http', upstream: `http://127.0.0.1:${upPort}` }]), ...env },
+      env: { PATH: process.env.PATH, PORT: String(port), FACTORY_URL: `http://127.0.0.1:${cpPort}`, FACTORY_GATEKEEPER_EGRESS_TOKEN: 'k', FACTORY_RUN_TOKEN_ALG: 'ES256', FACTORY_SECRET_PROVIDERS: 'env', FACTORY_GATEKEEPER_EGRESS_ROUTES: JSON.stringify([{ id: 'svc', kind: 'http', upstream: `http://127.0.0.1:${upPort}` }]), ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let log = '';
@@ -77,11 +77,15 @@ describe('A2 S1 the running gatekeeper-egress holds only the public key', { conc
     assert.equal(state.seen, 1);
   });
 
-  it('while the shared key is configured, both kinds work', async () => {
+  it('one kind at a time: a shared key left configured admits nothing after the switch, and before it only its own kind works', async () => {
     const keys = await loadAsKeySet({});
-    const { call } = await start({ FACTORY_RUN_TOKEN_KEY: SHARED }, keys);
-    assert.equal((await call(await signedWith(keys))).status, 200);
-    assert.equal((await call(await new RunTokens(SHARED).mint({ runId: 'r1', agentId: 'a' }))).status, 200);
+    const old = await new RunTokens(SHARED).mint({ runId: 'r1', agentId: 'a' });
+    const after = await start({ FACTORY_RUN_TOKEN_KEY: SHARED }, keys);
+    assert.equal((await after.call(await signedWith(keys))).status, 200);
+    assert.equal((await after.call(old)).status, 401);
+    const before = await start({ FACTORY_RUN_TOKEN_KEY: SHARED, FACTORY_RUN_TOKEN_ALG: 'HS256' }, keys);
+    assert.equal((await before.call(old)).status, 200);
+    assert.equal((await before.call(await signedWith(keys))).status, 401);
   });
 
   it('a public key that cannot be read at start: calls are refused, promptly, until it can', async () => {

@@ -201,7 +201,7 @@ describe('event bus', () => {
     assert.deepEqual(shipped, ['run:DONE', 'ledger:budget.alert']);
   });
 
-  it('EventBridge: batches of 10, rejected entries are kept for the next flush', async () => {
+  it('EventBridge: batches of 10, what it did not take is offered again on its own', async () => {
     const calls: any[][] = [];
     let fail = true;
     const sink = eventBridgeSink('factory-bus', async (args) => {
@@ -222,8 +222,8 @@ describe('event bus', () => {
     assert.equal(calls[0][0].Source, 'agent-factory');
     assert.equal(calls[0][0].DetailType, 'factory.run');
     assert.equal(calls[0][0].EventBusName, 'factory-bus');
-    const retried = calls.slice(1).flat();
-    assert.equal(retried.length, 12, 'the failed batch was retried in full');
+    const retried = calls.slice(2);
+    assert.deepEqual(retried.map((c) => c.length), Array(12).fill(1), 'each event the bus did not take, on its own');
   });
 });
 

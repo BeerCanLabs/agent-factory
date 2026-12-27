@@ -97,3 +97,118 @@ describe('createTimekeeper', () => {
     assert.equal(fired.length, count, 'no tick after stop');
   });
 });
+
+describe('R3 a missed schedule is caught up or recorded', () => {
+  const T0 = Date.parse('2026-09-22T19:00:00Z'); // 15:00 in New York
+  const min = (n: number) => new Date(T0 + n * 60_000);
+
+  /** One Timekeeper per process: `restart` keeps only what is stored. */
+  function clock(over: Partial<ScheduledAction> = {}, agentList: typeof agents = []) {
+    const store = new ScheduleStore();
+    store.save(schedule(over));
+    let at = min(0);
+    let saved: string | undefined;
+    const log: string[] = [];
+    const show = (r: FireRequest) => `${r.kind === 'schedule' ? r.schedule.id : r.agentId}${r.late ? ` late ${r.late.dueAt.slice(11, 16)} x${r.late.count}` : ''}`;
+    const start = () => createTimekeeper({
+      agents: () => agentList, schedules: store, now: () => at, lastTick: { read: () => saved, write: (m) => (saved = m) },
+      fire: (r) => void log.push(`fire ${show(r)}`), missed: (r) => void log.push(`missed ${show(r)}`),
+    });
+    let tk = start();
+    return {
+      log, store, saved: () => saved, set: (v: string) => (saved = v),
+      tick: (m: number) => ((at = min(m)), tk.tick()),
+      restart: () => (tk = start()),
+    };
+  }
+
+  it('a 10-minute outage over the due minute fires it once', async () => {
+    const c = clock();
+    await c.tick(-4);
+    c.restart();
+    await c.tick(6);
+    await c.tick(7);
+    c.restart();
+    await c.tick(8);
+    assert.deepEqual(c.log, ['fire s1 late 19:00 x1']);
+  });
+
+  it('an outage longer than the limit is recorded once, not fired', async () => {
+    const c = clock();
+    await c.tick(-4);
+    c.restart();
+    await c.tick(16);
+    c.restart();
+    await c.tick(17);
+    assert.deepEqual(c.log, ['missed s1 late 19:00 x1']);
+  });
+
+  it('exactly 15 minutes late still runs', async () => {
+    const c = clock();
+    await c.tick(-1);
+    c.restart();
+    await c.tick(15);
+    assert.deepEqual(c.log, ['fire s1 late 19:00 x1']);
+  });
+
+  it('a frequent schedule missed many times runs once', async () => {
+    const c = clock({ cron: '*/5 * * * *' });
+    await c.tick(1);
+    c.restart();
+    await c.tick(63);
+    assert.deepEqual(c.log, ['fire s1 late 20:00 x12']);
+    await c.tick(65);
+    assert.equal(c.log.at(-1), 'fire s1', 'and then on time again');
+  });
+
+  it('a minute the timer stepped over is caught up; ticking twice in one minute fires once', async () => {
+    const c = clock();
+    await c.tick(-1);
+    await c.tick(1);
+    assert.deepEqual(c.log, ['fire s1 late 19:00 x1']);
+    const d = clock({}, [agents[0]]);
+    await d.tick(0);
+    await d.tick(0.5);
+    assert.deepEqual(d.log, ['fire matching', 'fire s1']);
+  });
+
+  it('cartridge crons are caught up and recorded too', async () => {
+    const c = clock({ enabled: false }, [agents[0]]);
+    await c.tick(-3);
+    c.restart();
+    await c.tick(5);
+    c.restart();
+    await c.tick(24 * 60 + 20);
+    assert.deepEqual(c.log, ['fire matching late 19:00 x1', 'missed matching late 19:00 x1']);
+  });
+
+  it('nothing is owed on a first start, for a schedule newer than the gap, or before this rule kept a minute', async () => {
+    const c = clock();
+    await c.tick(5);
+    assert.deepEqual(c.log, []);
+    const d = clock({ createdAt: min(2).toISOString() });
+    await d.tick(-5);
+    await d.tick(6);
+    assert.deepEqual(d.log, []);
+  });
+
+  it('a clock set far back does not silence schedules; the minute is stored before anything starts', async () => {
+    const c = clock();
+    c.set(min(600).toISOString());
+    c.restart();
+    await c.tick(0);
+    assert.deepEqual(c.log, ['fire s1']);
+    assert.equal(c.saved(), min(0).toISOString());
+  });
+
+  it('a month-long gap is worked out quickly', async () => {
+    const c = clock({ createdAt: '2026-01-01T00:00:00.000Z' });
+    for (let i = 0; i < 100; i++) c.store.save(schedule({ id: `d${i}`, cron: '0 9 1 1 *' }));
+    await c.tick(-40 * 24 * 60);
+    c.restart();
+    const t = performance.now();
+    await c.tick(20);
+    assert.ok(performance.now() - t < 5000, `${performance.now() - t} ms`);
+    assert.deepEqual(c.log, ['fire s1', 'missed s1 late 19:00 x35'], 'looked at 35 days back');
+  });
+});

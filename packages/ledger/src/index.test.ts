@@ -98,10 +98,11 @@ describe('toLedgerEvent', () => {
     assert.equal(event.payloadSha256, payloadHash('SSN 123-45-6789 and a long secret thought'));
   });
 
-  it('keeps cache and thinking token counts, and only whole counts', () => {
-    const e = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 7 });
-    assert.deepEqual([e.cacheReadTokens, e.cacheWriteTokens, e.thinkingTokens], [5, 0, 7]);
-    const bad = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: '5', cacheWriteTokens: -1, thinkingTokens: 1.5 });
+  it('keeps cache and thinking token counts and connection sizes, and only whole counts', () => {
+    const e = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: 5, cacheWriteTokens: 0, thinkingTokens: 7, bytesSent: 10, bytesReceived: 0 });
+    assert.deepEqual([e.cacheReadTokens, e.cacheWriteTokens, e.thinkingTokens, e.bytesSent, e.bytesReceived], [5, 0, 7, 10, 0]);
+    const bad = toLedgerEvent({ timestamp: '', agentId: 'a', type: 'llm', cacheReadTokens: '5', cacheWriteTokens: -1, thinkingTokens: 1.5, bytesSent: 'text' });
+    assert.ok(!('bytesSent' in bad));
     assert.ok(!('cacheReadTokens' in bad) && !('cacheWriteTokens' in bad) && !('thinkingTokens' in bad));
   });
 

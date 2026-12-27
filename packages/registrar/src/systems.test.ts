@@ -1,6 +1,6 @@
 // TSK-128 (GAP-098, §6.3.1 E10): the system definition store, its files and its ledger rows, as the control plane had it
 // before the move. The control plane's systems.e2e.test.ts covers the routes.
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -245,6 +245,35 @@ describe('system definition store', () => {
       assert.deepEqual(routes[0].kind, 'buzz');
       assert.equal(routes[0].upstream, 'https://buzz.example.com');
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('R2 a damaged system record', () => {
+  it('serves the previous copy, refuses every change to that system, and leaves others alone', async () => {
+    const dir = tmp();
+    const error = mock.method(console, 'error', () => {});
+    try {
+      const store = await SystemsStore.open(dir);
+      for (const id of ['github', 'other']) {
+        await store.propose(proposal({ id }), 'alice');
+        await store.approve(id, undefined, 'bob');
+      }
+      await store.propose(proposal({ name: 'New name' }), 'alice');
+      const path = join(dir, 'github', '2.json');
+      writeFileSync(path, '{');
+      const again = await SystemsStore.open(dir);
+      assert.equal(again.get('github')?.version, 1);
+      await assert.rejects(again.propose(proposal(), 'alice'), /cannot be read/);
+      await assert.rejects(again.approve('github', undefined, 'bob'), /cannot be read/);
+      await assert.rejects(again.reject('github', undefined, 'bob'), /cannot be read/);
+      const imported = await again.importRoutes([{ id: 'github', kind: 'http', upstream: 'https://api.github.com', scopes: ['x'] }], 'migration:x');
+      assert.match(imported.skipped[0], /cannot be read/);
+      assert.equal(readFileSync(path, 'utf8'), '{');
+      await again.propose(proposal({ id: 'other' }), 'alice');
+    } finally {
+      error.mock.restore();
       rmSync(dir, { recursive: true, force: true });
     }
   });

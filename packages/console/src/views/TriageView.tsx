@@ -62,6 +62,7 @@ export const TriageView: React.FC = () => {
     ...watchdog.crashLooping.map((id) => `${id} (crash-looping)`),
     ...watchdog.inError.map((id) => `${id} (in error)`),
     ...watchdog.recentFailures.map((id) => `${id} (recent failures)`),
+    ...watchdog.spendUnknown.map((id) => `${id} (stopped until its spending is checked)`),
     ...watchdog.operatorPaused.map((id) => `${id} (paused by an operator)`),
   ].join(', ');
 

@@ -124,6 +124,9 @@ export function cloudRunRuntime(opts: {
   jobMap: Record<string, string>;
   workerContainer?: string;
   api?: CloudRunApi;
+  /** How long a start refused for quota is tried again (default 60 s, 5 s apart). */
+  startRetryWindowMs?: number;
+  startRetryDelayMs?: number;
 }): Runtime {
   const api = opts.api ?? defaultCloudRunApi({ projectId: opts.projectId, region: opts.region });
   const container = opts.workerContainer ?? 'worker';
@@ -145,7 +148,22 @@ export function cloudRunRuntime(opts: {
       if (!jobName) throw new Error(`no Cloud Run Job mapped for ${agent.id}`);
 
       const env = Object.entries(ctx.runEnv).map(([name, value]) => ({ name, value }));
-      const { executionName } = await api.runJob(jobName, container, env);
+      // RT6: only an answer that says nothing was started is tried again. Cloud Run takes no key that would stop a repeat of
+      // a request whose answer was lost from starting a second execution.
+      const until = Date.now() + (opts.startRetryWindowMs ?? 60_000);
+      const delayMs = opts.startRetryDelayMs ?? 5_000;
+      let executionName: string;
+      for (;;) {
+        try {
+          ({ executionName } = await api.runJob(jobName, container, env));
+          break;
+        } catch (err) {
+          if (!/failed \(429\)/.test(err instanceof Error ? err.message : '') || Date.now() + delayMs > until) throw err;
+          if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
+          await new Promise((r) => setTimeout(r, delayMs));
+          if (ctx.abandoned?.()) throw new Error('RunTask abandoned: the run was cancelled or the agent paused while waiting to start');
+        }
+      }
       running.set(executionName, agent.id);
       return { handle: executionName };
     },

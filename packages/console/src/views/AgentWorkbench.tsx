@@ -168,7 +168,7 @@ export function statusRows(agent: AgentRecord): Array<{ label: string; value: st
   rows.push({ label: 'State', value: since ? `${agentState(agent)} since ${since}` : agentState(agent) });
   if (agent.model) rows.push({ label: 'Model', value: agent.model });
   if (typeof agent.warmDownSeconds === 'number') rows.push({ label: 'Goes to sleep', value: `after ${agent.warmDownSeconds} seconds with no work` });
-  if (agent.pausedBy) rows.push({ label: 'Stopped by', value: `${agent.pausedBy === 'watchdog' ? 'The factory (it kept failing)' : 'A person'}${agent.pausedAt ? `, ${when(agent.pausedAt)}` : ''}` });
+  if (agent.pausedBy) rows.push({ label: 'Stopped by', value: `${agent.pausedBy === 'watchdog' ? 'The factory (it kept failing)' : agent.pausedBy === 'recovery' ? "The factory (this month's spending could not be read back, so check its budget before you resume it)" : 'A person'}${agent.pausedAt ? `, ${when(agent.pausedAt)}` : ''}` });
   const memory = memorySizeLabel(agent.sqliteSizeKb);
   if (memory !== 'Not reported') rows.push({ label: 'Memory', value: `${memory} saved` });
   const spend = rowSpend(agent);

@@ -353,7 +353,7 @@ key: `kid`, `iss` (`FACTORY_AS_ISSUER`, else the login or public base, else `age
 `sub` = run id, `agent` = agent id (the live-run check still binds the token to that agent), `typ: factory-run+jwt`,
 and the current 6-hour expiry. The control plane verifies it against the public JWKS, including a rotated-out key that
 is still published, then applies the existing live-run check. A wrong audience, an expired token, or an unknown `kid`
-is 401. HS256 tokens minted before the switch stay accepted until they expire. Do not turn the flag on until E4b
+is 401. From the switch on HS256 tokens are refused, so a run that holds one ends. Do not turn the flag on until E4b
 (#764): gatekeeper-egress still verifies only HS256.
 
 ### 5.7 Webhooks
@@ -503,7 +503,7 @@ days.
 15. **Workload-identity token exchange for gatekeeper ingress/egress, ingest and probes; remove `FACTORY_TOKEN`.**
 16. **Stop issuing non-expiring person `fk_` keys** — `POST /api/v1/keys` → device flow; admin override during migration.
 17. **Remove Cloudflare Access JWT and external OIDC bearer from `identify()`.**
-18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.** Control-plane mint and verify is #601 (`FACTORY_RUN_TOKEN_ALG`, default off). The verifier a service without the private key uses is `PublicRunTokenVerifier` in `packages/auth`: it reads `/jwks` from the control plane and, while `FACTORY_RUN_TOKEN_KEY` is still set, also accepts the older kind. Three things must hold before the default changes: every landing zone keeps a permanent AS signing key (the control plane refuses `ES256` without one), the gatekeeper-egress uses that verifier, and it has rolled out before the control plane switches.
+18. **Sign run tokens with the AS key set; verify via JWKS in control plane and gatekeeper-egress.** Control-plane mint and verify is #601 (`FACTORY_RUN_TOKEN_ALG`, default off). The verifier a service without the private key uses is `PublicRunTokenVerifier` in `packages/auth`: it reads `/jwks` from the control plane; `runTokenVerifierFromEnv` picks it when `FACTORY_RUN_TOKEN_ALG=ES256`. One kind is accepted at a time: from the switch on only public-key tokens, and a run that holds the older kind ends. Two things must hold before the default changes: every landing zone keeps a permanent AS signing key (the control plane refuses `ES256` without one), and the gatekeeper-egress uses that verifier. Set the flag on both services in one deploy and take `FACTORY_RUN_TOKEN_KEY` away from both.
 19. **Turnstile on `/login` and `/device` with server-side Siteverify.**
 20. **Cloudflare: one rate-limit rule on auth endpoints** *(live config — needs Dale's yes).*
 21. **Cloudflare: BIC off for factory hosts, delete `/mcp` BIC rule `807657c1…`** *(live config — needs Dale's yes).*

@@ -151,15 +151,42 @@ function readSnapshotDir<T>(dir: string): VersionedLoadState<T> {
 
 let tmpSeq = 0;
 
-/** Atomic local directory store (`<dir>/<version>.json` + `current.json`). Fails closed on corrupt state (R2, R8). */
-export class FileDocBackend<T> implements VersionedDocBackend<T> {
-  readonly description: string;
-  constructor(private readonly dir: string) {
-    this.description = `file://${dir}`;
-  }
+/**
+ * What the stored documents have in common: numbered versions and a `current.json` naming one of them. The first load
+ * lists everything. After that a load reads two documents at once, `current.json` and the version already held, and one
+ * version more when the pointer has moved, so a reload costs the same however many versions are kept. The held version is
+ * read again every time: one damaged in the store is refused, never served from memory. Anything unclear is loaded in
+ * full again, which fails closed.
+ */
+abstract class PointerDocBackend<T> implements VersionedDocBackend<T> {
+  abstract readonly description: string;
+  private held?: { version: number; sha256: string; text?: string; state: VersionedLoadState<T> };
+
+  protected abstract loadAll(): Promise<VersionedLoadState<T>>;
+  protected abstract writeAll(snapshot: VersionedSnapshot<T>): Promise<void>;
+  /** One document's text; throws when it is missing or cannot be read. */
+  protected abstract readText(name: string): Promise<string>;
 
   async loadState(): Promise<VersionedLoadState<T>> {
-    return readSnapshotDir<T>(this.dir);
+    const held = this.held;
+    if (held) {
+      try {
+        const [pointer, text] = await Promise.all([this.readText('current.json'), this.readText(`${held.version}.json`)]);
+        const ptr = parsePointer(pointer);
+        if (ptr.version === held.version && ptr.sha256 === held.sha256) {
+          if (text !== held.text) {
+            parseVerifiedSnapshot<T>(text, ptr.version, ptr.sha256);
+            held.text = text;
+          }
+          return structuredClone(held.state);
+        }
+        const snapshot = parseVerifiedSnapshot<T>(await this.readText(`${ptr.version}.json`), ptr.version, ptr.sha256);
+        return this.hold({ snapshot, maxSeenVersion: Math.max(held.state.maxSeenVersion, ptr.version) });
+      } catch {
+        this.held = undefined;
+      }
+    }
+    return this.hold(await this.loadAll());
   }
 
   async loadLatest(): Promise<VersionedSnapshot<T> | undefined> {
@@ -167,6 +194,35 @@ export class FileDocBackend<T> implements VersionedDocBackend<T> {
   }
 
   async write(snapshot: VersionedSnapshot<T>): Promise<void> {
+    // Forgotten first: if the write fails, or loses to another, the next load looks at every version again.
+    this.held = undefined;
+    await this.writeAll(snapshot);
+    this.hold({ snapshot: JSON.parse(JSON.stringify(snapshot)) as VersionedSnapshot<T>, maxSeenVersion: snapshot.version });
+  }
+
+  private hold(state: VersionedLoadState<T>): VersionedLoadState<T> {
+    this.held = state.snapshot ? { version: state.snapshot.version, sha256: state.snapshot.sha256, state: structuredClone(state) } : undefined;
+    return state;
+  }
+}
+
+/** Atomic local directory store (`<dir>/<version>.json` + `current.json`). Fails closed on corrupt state (R2, R8). */
+export class FileDocBackend<T> extends PointerDocBackend<T> {
+  readonly description: string;
+  constructor(private readonly dir: string) {
+    super();
+    this.description = `file://${dir}`;
+  }
+
+  protected async loadAll(): Promise<VersionedLoadState<T>> {
+    return readSnapshotDir<T>(this.dir);
+  }
+
+  protected async readText(name: string): Promise<string> {
+    return readFileSync(join(this.dir, name), 'utf8');
+  }
+
+  protected async writeAll(snapshot: VersionedSnapshot<T>): Promise<void> {
     if (!Number.isInteger(snapshot.version) || snapshot.version < 1) {
       throw new Error(`invalid snapshot version: ${snapshot.version}`);
     }
@@ -191,7 +247,7 @@ export class FileDocBackend<T> implements VersionedDocBackend<T> {
 }
 
 /** S3 versioned document store via `aws` CLI subprocesses (no AWS SDK in kernel per GAP-014; R2, R8). */
-export class S3CliDocBackend<T> implements VersionedDocBackend<T> {
+export class S3CliDocBackend<T> extends PointerDocBackend<T> {
   readonly description: string;
   private readonly bucket: string;
   private readonly prefix: string;
@@ -200,6 +256,7 @@ export class S3CliDocBackend<T> implements VersionedDocBackend<T> {
   private readonly retryDelayMs: number;
 
   constructor(uri: string, cli?: AwsCliRunner, options?: { maxAttempts?: number; retryDelayMs?: number }) {
+    super();
     const m = uri.match(/^s3:\/\/([^/]+)\/?(.*)$/);
     if (!m) throw new Error(`not an s3:// uri: ${uri}`);
     this.bucket = m[1];
@@ -221,7 +278,7 @@ export class S3CliDocBackend<T> implements VersionedDocBackend<T> {
       });
   }
 
-  async loadState(): Promise<VersionedLoadState<T>> {
+  protected async loadAll(): Promise<VersionedLoadState<T>> {
     let lastErr: unknown;
     for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
       const dir = mkdtempSync(join(tmpdir(), 'bouncer-doc-load-'));
@@ -292,11 +349,18 @@ export class S3CliDocBackend<T> implements VersionedDocBackend<T> {
     throw lastErr;
   }
 
-  async loadLatest(): Promise<VersionedSnapshot<T> | undefined> {
-    return (await this.loadState()).snapshot;
+  protected async readText(name: string): Promise<string> {
+    const dir = mkdtempSync(join(tmpdir(), 'bouncer-doc-read-'));
+    try {
+      const file = join(dir, 'doc.json');
+      await this.cli(['s3api', 'get-object', '--bucket', this.bucket, '--key', `${this.prefix}${name}`, file]);
+      return readFileSync(file, 'utf8');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
-  async write(snapshot: VersionedSnapshot<T>): Promise<void> {
+  protected async writeAll(snapshot: VersionedSnapshot<T>): Promise<void> {
     if (!Number.isInteger(snapshot.version) || snapshot.version < 1) {
       throw new Error(`invalid snapshot version: ${snapshot.version}`);
     }
@@ -367,7 +431,7 @@ async function defaultBouncerGcsToken(fetchFn: typeof fetch = fetch): Promise<st
 }
 
 /** GCS versioned document store via native GCS JSON API (`ifGenerationMatch=0`, no cloud SDK in kernel per GAP-014; R2, R8, R12). */
-export class GcsDocBackend<T> implements VersionedDocBackend<T> {
+export class GcsDocBackend<T> extends PointerDocBackend<T> {
   readonly description: string;
   private readonly bucket: string;
   private readonly prefix: string;
@@ -378,6 +442,7 @@ export class GcsDocBackend<T> implements VersionedDocBackend<T> {
   private readonly endpoint: string;
 
   constructor(uri: string, options?: GcsDocBackendOptions) {
+    super();
     const m = uri.match(/^(?:gs|gcs):\/\/([^/]+)\/?(.*)$/);
     if (!m) throw new Error(`not a gs:// or gcs:// uri: ${uri}`);
     this.bucket = m[1];
@@ -390,7 +455,7 @@ export class GcsDocBackend<T> implements VersionedDocBackend<T> {
     this.endpoint = (options?.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
   }
 
-  async loadState(): Promise<VersionedLoadState<T>> {
+  protected async loadAll(): Promise<VersionedLoadState<T>> {
     let lastErr: unknown;
     for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
       try {
@@ -465,11 +530,16 @@ export class GcsDocBackend<T> implements VersionedDocBackend<T> {
     throw lastErr;
   }
 
-  async loadLatest(): Promise<VersionedSnapshot<T> | undefined> {
-    return (await this.loadState()).snapshot;
+  protected async readText(name: string): Promise<string> {
+    const res = await this.fetchFn(
+      `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(`${this.prefix}${name}`)}?alt=media`,
+      { headers: { Authorization: `Bearer ${await this.tokenFn()}` }, signal: AbortSignal.timeout(30_000) },
+    );
+    if (!res.ok) throw new Error(`GCS doc download failed (${res.status})`);
+    return res.text();
   }
 
-  async write(snapshot: VersionedSnapshot<T>): Promise<void> {
+  protected async writeAll(snapshot: VersionedSnapshot<T>): Promise<void> {
     if (!Number.isInteger(snapshot.version) || snapshot.version < 1) {
       throw new Error(`invalid snapshot version: ${snapshot.version}`);
     }
