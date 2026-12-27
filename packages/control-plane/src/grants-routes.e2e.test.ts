@@ -723,6 +723,16 @@ describe('S3: Principals & Grants API, admin act-as, private skill assignment, a
     recordSkillChecks(state, 'pub-skill', '1.0.0', { passed: true });
     skillRegistry(state).decidePublish('pub-skill', 'approve', 'user:admin');
 
+    // SK1 (GAP-465): passed checks and a publish decision are not enough; each version waits for a person's approval.
+    for (const [skillId, agentId, token] of [['lead-priv-skill', 'lead-personal', TOKENS.lead], ['pub-skill', 'alice-bot', TOKENS.alice]] as const) {
+      const early = await call('POST', `/api/v1/agents/${agentId}/skills`, { token, body: { skillId, version: '1.0.0' } });
+      assert.deepEqual([early.status, early.body.error], [409, 'skill_not_approved'], skillId);
+      const check = await call('GET', `/api/v1/authz/check?privilege=skills.adopt.request&agentId=${agentId}&skillId=${skillId}`, { token });
+      assert.equal(check.body.allowed, false, `${skillId}: ${JSON.stringify(check.body)}`);
+      const approved = await call('POST', `/api/v1/registry/skills/${skillId}/versions/1.0.0/approve`, { token: TOKENS.admin, body: {} });
+      assert.equal(approved.status, 200, JSON.stringify(approved.body));
+    }
+
     // 1. user:lead adopts lead-priv-skill onto personal agent 'lead-personal' -> allowed (auto-adopted)
     const adoptOwnPersonal = await call('POST', '/api/v1/agents/lead-personal/skills', {
       token: TOKENS.lead,

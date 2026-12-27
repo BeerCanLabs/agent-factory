@@ -646,6 +646,7 @@ describe('activation check beside a busy agent (#759)', () => {
       dir: '/tmp',
     };
     const started: string[] = [];
+    const envs = new Map<string, Record<string, string>>();
     const stopped: Array<string | undefined> = [];
     const state: PropertyManagerState = {
       agents: new Map([['busy', agent]]),
@@ -655,6 +656,7 @@ describe('activation check beside a busy agent (#759)', () => {
         ...(concurrentRuns ? { concurrentRuns: true } : {}),
         async start(_agent, _secrets, ctx) {
           started.push(ctx.runId);
+          envs.set(ctx.runId, ctx.runEnv);
           return { handle: `h-${ctx.runId}` };
         },
         async stop(_agent, handle) {
@@ -672,8 +674,16 @@ describe('activation check beside a busy agent (#759)', () => {
       idleTimers: new Map(),
       secretValues: new Set(),
     };
-    return { state, started, stopped };
+    return { state, started, stopped, envs };
   }
+
+  it('AM3 an activation check starts with no access to the mind store; the agent\'s own run keeps it', async () => {
+    const { state, envs } = setup(true);
+    const own = await createRun(state, 'busy', { actor: 'factory:ingress', trigger: 'conversation' });
+    const smoke = await createRun(state, 'busy', { actor: 'factory:smoke', trigger: 'smoke', factoryKind: 'smoke', input: { factoryKind: 'smoke' } });
+    assert.equal(envs.get((smoke.body as { runId: string }).runId)?.FACTORY_MEMORY, 'false');
+    assert.equal(envs.get((own.body as { runId: string }).runId)?.FACTORY_MEMORY, undefined);
+  });
 
   it('starts the activation check at once, ahead of the agent\'s queue, when every task is its own compute', async () => {
     const { state, started } = setup(true);

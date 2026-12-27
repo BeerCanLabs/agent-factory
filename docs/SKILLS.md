@@ -165,14 +165,14 @@ Admins can create groups and assign roles to them. When an owner assigns a skill
 For example, members of a group with the built-in `skill-owner` role can add versions, retire, and manage assignments for any skill assigned to that group.
 
 ### Guardrails Gate & Own-Use Adoption (H7, A7)
-Once a skill version passes the factory's automated checks, it is **immediately available for adoption** by any agent owned by the skill's owner or members of assigned groups. No manual admin approval is needed for own use.
+A skill version can be given to an agent once the factory's automated checks have passed **and a person with the right to approve skills has approved it** (`POST /api/v1/registry/skills/:id/versions/:version/approve`). This holds for the skill owner's own agents too. An approved version can be adopted by any agent owned by the skill's owner or members of assigned groups. An agent keeps a version it already has. This is in force until the factory's isolated dry run is in place (DESIGN_AUTHORITY.md §6.14 SK1).
 
 ### Publishing Workflow (H8, H9)
 To make a skill available to the entire fleet (all agent owners):
 1. The skill owner or a group member requests publication (`POST /api/v1/skills/:id/publish`).
 2. A factory admin reviews the skill status (`GET /api/v1/skills/:id`) and code (using read-only inspection `GET /api/v1/skills/:id/versions/:version/package/files`) and approves publication (`POST /api/v1/skills/:id/publish/decide` with `{ "decision": "approve" }`).
 3. Once published, the skill is visible in the public catalog, and any agent owner can adopt it.
-4. New versions uploaded by the owner for a published skill flow automatically without requiring repeated admin approvals.
+4. New versions uploaded by the owner for a published skill are published automatically, but each one waits for a person's approval before it is offered to agents (SK1). Publishing a skill does not approve its versions.
 
 ---
 

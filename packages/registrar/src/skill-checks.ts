@@ -19,7 +19,8 @@
  * Checkers:
  *   - `codeBuildSkillChecker` (control-plane aws/skill-checker.ts): the `factory-skill-checker` CodeBuild project
  *     (landing-zones/aws/codebuild.tf), which embeds this same script; a test keeps the two identical.
- *   - `localSkillChecker`: clones and runs the script on this machine (development; needs git and python3).
+ *   - `localSkillChecker`: clones and runs the script on this machine (needs git and python3). Development only: it
+ *     refuses to start in a deployed factory.
  *   - `fakeSkillChecker`: for tests.
  * Selection (`skillCheckerFromEnv`, in packages/control-plane/src/skills.ts: it loads the Landlord's CodeBuild checker, which
  * this package must not import): FACTORY_SKILL_CHECKER=codebuild|local|none; by default `codebuild` where agent
@@ -124,10 +125,15 @@ export function fakeSkillChecker(
 
 /**
  * Runs the check on this machine: clones the repository, checks out the pinned commit and runs `SKILL_CHECK_SCRIPT` in
- * the skill's folder. For development, not production: it runs the skill's tests in the control plane's own
- * environment. Runs live in memory, so a restart loses them (re-run the checks).
+ * the skill's folder. For development only: it runs the skill's tests in the control plane's own environment, so it
+ * refuses to start in a deployed factory (SK1, GAP-464): NODE_ENV=production, or any FACTORY_RUNTIME or
+ * FACTORY_DEPLOY_PROVIDER. Runs live in memory, so a restart loses them (re-run the checks).
  */
-export function localSkillChecker(opts: { python?: string; git?: string; timeoutMs?: number; packageStore?: SkillPackageStore } = {}): SkillChecker {
+export function localSkillChecker(opts: { python?: string; git?: string; timeoutMs?: number; packageStore?: SkillPackageStore; env?: Record<string, string | undefined> } = {}): SkillChecker {
+  const deployment = opts.env ?? process.env;
+  if (deployment.NODE_ENV === 'production' || deployment.FACTORY_RUNTIME || deployment.FACTORY_DEPLOY_PROVIDER) {
+    throw new Error('the local skill checker is for development only and does not start in a deployed factory (SK1)');
+  }
   const runs = new Map<string, Promise<SkillCheckOutcome>>();
   const python = opts.python ?? 'python3';
   const git = opts.git ?? 'git';

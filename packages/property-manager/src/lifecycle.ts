@@ -670,7 +670,8 @@ async function startRun(state: PropertyManagerState, run: Run, secrets?: Record<
     if (!archetype && !agent.ephemeral) noteArchetypeMissing(state, agent);
     // E1.4: a helper is provisioned with memory: false (no mind-bucket IAM). The shim skips mind pull/push when
     // FACTORY_MEMORY=false, so a sync AccessDenied cannot fail the worker.
-    const memoryDisabled = Boolean(agent.ephemeral);
+    // AM3 (GAP-463): an activation check may run beside the agent's own run, so it has no access to the mind store.
+    const memoryDisabled = Boolean(agent.ephemeral) || run.trigger === 'smoke';
     // GAP-255: an admin's non-secret deployment settings for this agent, first, so nothing the factory sets is replaced,
     // and never under the name of a secret bound for this run (every runtime lays runEnv over the secrets).
     const policyEnv = Object.fromEntries(

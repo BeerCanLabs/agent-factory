@@ -451,6 +451,19 @@ describe('gatekeeper-egress', { concurrency: false }, () => {
     assert.equal(seen.length, 0);
   });
 
+  it('E3 a halted run refused on a proxied host or tunnel leaves a row', async () => {
+    ctx.policy = policy({ hosts: ['127.0.0.1'] });
+    ctx.agentState = 'ISOLATED';
+    assert.equal((await call(port, `http://127.0.0.1:${upPort}/x`, { token, method: 'GET' })).status, 403);
+    const s = net.connect(port, '127.0.0.1', () => s.write(`CONNECT 127.0.0.1:${upPort} HTTP/1.1\r\nProxy-Authorization: Bearer ${token}\r\n\r\n`));
+    const data = await new Promise<string>((resolve) => s.once('data', (buf) => resolve(buf.toString())));
+    s.destroy();
+    assert.ok(data.startsWith('HTTP/1.1 403'));
+    await settle();
+    assert.deepEqual(ledger.map((e) => [e.action, e.host]), [['EGRESS_DENIED_ISOLATED', '127.0.0.1'], ['EGRESS_DENIED_ISOLATED', '127.0.0.1']]);
+    assert.equal(seen.length, 0);
+  });
+
   it('throttles by tokens per minute', async () => {
     ctx.policy = policy({ tokensPerMinute: 2500 });
     assert.equal((await call(port, '/anthropic/v1/messages', { token, body: messages() })).status, 200);
