@@ -216,7 +216,7 @@ import { ModelCatalogError, ModelStore, storedPrice, type EnrichedModelView, typ
 export const FACTORY_GITHUB_WEBHOOK_SECRET = 'FACTORY_GITHUB_WEBHOOK_SECRET';
 
 /** AM2: a console turn the agent may answer through `POST /runs/:id/reply`. */
-export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number; /** GAP-415: the agent the person sent the turn to, when a hand-off routed it to the holder. */ frontDoorAgentId?: string };
+export type ConsoleTurn = { agentId: string; actor: string; at: number; via?: string; conversationId?: string; replies?: number; /** GAP-520: the retry keys of replies already delivered. */ replyKeys?: string[]; /** E5-S2: set when a reply is recorded, so the cause check does not depend on the pruned reply list. */ answeredAt?: number; /** GAP-415: the agent the person sent the turn to, when a hand-off routed it to the holder. */ frontDoorAgentId?: string };
 /** AM2: a reply to a console turn, readable only by the person who asked. */
 export type ConsoleReply = { seq: number; agentId: string; actor: string; turnId: string; runId: string; content: string; footnote?: string; at: string; via?: string; conversationId?: string; frontDoorAgentId?: string };
 
@@ -4029,13 +4029,15 @@ function idempotencyKeyOf(req: http.IncomingMessage): string | null | undefined 
 
 export async function authenticateRun(req: http.IncomingMessage, res: http.ServerResponse, state: FactoryState, runId: string) {
   const isResultPost = (req.url?.includes('/result') || false) && req.method === 'POST';
+  const retryKey = isResultPost ? idempotencyKeyOf(req) : undefined;
   const verdict = await verifyRun({
     tokens: state.runTokens,
     token: bearerOf(req),
     runId,
     runOf: (id) => state.runs.get(id),
     ended: (r) => isTerminal(r.state),
-    endedOk: (r) => isResultPost && r.state === 'TIMED_OUT', // a timed-out run may still post its result
+    // A timed-out run may still post its result, and a result sent again with its own key is acknowledged (GAP-520).
+    endedOk: (r) => isResultPost && (r.state === 'TIMED_OUT' || (typeof retryKey === 'string' && (r as KeyedRun).resultKey === retryKey)),
   });
   if (verdict.kind !== 'ok') {
     json(res, 401, { error: 'invalid_run_token' });
@@ -5006,7 +5008,10 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     if (runSelf[2] === 'reply') {
       // AM2: a run answers a console turn. The reply goes only to the person who asked, and it carries the AP3 footnote.
       const body = (await readJson(req)) as { turnId?: unknown; content?: unknown };
+      const replyKey = idempotencyKeyOf(req);
+      if (replyKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
       const turn = typeof body.turnId === 'string' ? state.consoleTurns?.get(body.turnId) : undefined;
+      if (replyKey && turn && turn.agentId === run.agentId && turn.replyKeys?.includes(`${run.runId}\n${replyKey}`)) return json(res, 200, { ok: true, delivered: 'console' });
       if (!turn || turn.agentId !== run.agentId || Date.now() - turn.at > CONSOLE_TURN_TTL_MS || (turn.replies ?? 0) >= CONSOLE_REPLIES_PER_TURN) {
         json(res, 404, { error: 'unknown_turn' });
         return;
@@ -5020,6 +5025,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       // The turn stays (marked answered) once it has its last answer, so the console cause check still sees it; a further reply is refused above.
       turn.replies = (turn.replies ?? 0) + 1;
       turn.answeredAt = Date.now();
+      if (replyKey) (turn.replyKeys ??= []).push(`${run.runId}\n${replyKey}`);
       // AP1/AP3: the same provenance and redaction check as a result: a reply may not claim actions the run never took.
       const { content, footnote } = prepareOutgoingAgentText(state, run, body.content);
       const reply: ConsoleReply = { seq: nextConsoleSeq(), agentId: run.agentId, actor: turn.actor, turnId: body.turnId as string, runId: run.runId, content, ...(footnote ? { footnote } : {}), at: new Date().toISOString(), ...(turn.via ? { via: turn.via } : {}), ...(turn.conversationId ? { conversationId: turn.conversationId } : {}), ...(turn.frontDoorAgentId ? { frontDoorAgentId: turn.frontDoorAgentId } : {}) };
@@ -5109,6 +5115,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const body = await readJson(req);
+    const resultKey = idempotencyKeyOf(req);
+    if (resultKey === null) return json(res, 400, { error: 'invalid_idempotency_key' });
+    // Read again after the body: a copy of this request may have ended the run meanwhile.
+    const now = state.runs.get(run.runId) as KeyedRun | undefined;
+    if (resultKey && now?.resultKey === resultKey && isTerminal(now.state)) return json(res, 200, withoutKey(now));
     if (body.status !== 'succeeded' && body.status !== 'failed') {
       json(res, 400, { error: 'status must be succeeded or failed' });
       return;
@@ -5149,13 +5160,14 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         }
       }
     }
+    if (resultKey) state.runs.update(run.runId, { resultKey } as Partial<Run>);
     const done = await finishRun(state, run.runId, body.status === 'succeeded' ? 'DONE' : 'FAILED', {
       actor: `run:${run.agentId}`,
       result: output,
       ...(typeof body.error === 'string' ? { error: redactSecrets(body.error, state.secretValues) } : {}),
     });
     await settleRun(state, done);
-    json(res, 200, done);
+    json(res, 200, withoutKey(done));
     return;
   }
 
@@ -5427,7 +5439,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
   if (runGet && req.method === 'GET') {
     if (!(await requirePrivilege(req, res, state, 'runs.read'))) return;
     const run = state.runs.get(runGet[1]);
-    json(res, run ? 200 : 404, run ?? { error: 'not_found' });
+    json(res, run ? 200 : 404, run ? withoutKey(run) : { error: 'not_found' });
     return;
   }
 
@@ -5491,7 +5503,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'not_found' });
       return;
     }
-    json(res, 200, await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor }));
+    json(res, 200, withoutKey(await finishRun(state, run.runId, 'CANCELLED', { actor: principal.actor })));
     return;
   }
 
@@ -5910,18 +5922,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     const actor = isGatekeeperEgress && run && event.actor === `run:${run.agentId}` ? event.actor : principal.actor;
-    // E1.5 (#296) & #345: parent and trigger attribution come from the run record; a writer's own parent/trigger fields are dropped.
-    const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, ...fields } = event;
-    const stored = state.ledger.append({
-      ...fields,
-      ...(run?.trigger ? { trigger: run.trigger } : {}),
-      ...(run?.parentRunId ? { parentRunId: run.parentRunId, parentAgentId: run.parentAgentId } : {}),
-      ...(isGatekeeperEgress ? {} : { costUsd: undefined }),
-      agentId: event.agentId,
-      type: event.type,
-      actor,
-      timestamp: new Date().toISOString(),
-    });
     // GAP-520: a row sent again by its writer is acknowledged and changes nothing. Nothing is awaited between this check
     // and the append, so two copies arriving together are one row.
     if (event.eventId !== undefined) {
@@ -5936,6 +5936,18 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         return;
       }
     }
+    // E1.5 (#296) & #345: parent and trigger attribution come from the run record; a writer's own parent/trigger fields are dropped.
+    const { parentRunId: _callerParentRun, parentAgentId: _callerParentAgent, trigger: _callerTrigger, ...fields } = event;
+    const stored = state.ledger.append({
+      ...fields,
+      ...(run?.trigger ? { trigger: run.trigger } : {}),
+      ...(run?.parentRunId ? { parentRunId: run.parentRunId, parentAgentId: run.parentAgentId } : {}),
+      ...(isGatekeeperEgress ? {} : { costUsd: undefined }),
+      agentId: event.agentId,
+      type: event.type,
+      actor,
+      timestamp: new Date().toISOString(),
+    });
     if (isGatekeeperEgress && stored.type === 'llm' && typeof stored.costUsd === 'number') {
       if (run && run.trigger === 'smoke') {
         state.smokeRunSpend ??= new Map();
@@ -6710,6 +6722,11 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const skillHolds = isBuiltin ? [] : effectiveAgentSkillActionHolds(state, run.agentId);
     // S24 (D31): factory-side model bindings of the skills this agent runs; egress applies one per call made for a skill.
     const skillModels = isBuiltin ? {} : skillModelsForAgent(state, run.agentId);
+    // GAP-520 (E11, K3): the actions the agent's adopted skills declare, and a number that rises when any credential changes.
+    const runGrants = {
+      grantedActions: skillHolds.map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
+      credentialGeneration: ledgerIndexOf(state).credentialGeneration,
+    };
 
     if (run.trigger === 'smoke') {
       const inputObj = (run.input && typeof run.input === 'object') ? (run.input as Record<string, unknown>) : {};
@@ -6722,11 +6739,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       const actSpend = activationId ? (state.smokeActivationSpend?.get(activationId) ?? 0) : 0;
       const remainingActivationBudget = Math.round(Math.max(0, perActivationCap - actSpend) * 10000) / 10000;
       const effectivePerRun = Math.round(Math.min(perRunCap, remainingActivationBudget) * 10000) / 10000;
-    // GAP-520 (E11, K3): the actions the agent's adopted skills declare, and a number that rises when any credential changes.
-    const runGrants = {
-      grantedActions: skillHolds.map(({ skillId, actionId, route, method, path: actionPath }) => ({ ...(skillId ? { skillId } : {}), actionId, route, method, path: actionPath })),
-      credentialGeneration: ledgerIndexOf(state).credentialGeneration,
-    };
       const effectiveModels = pol?.models?.length
         ? pol.models
         : agent.model
@@ -6759,6 +6771,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         canManageModels: false,
         ...(skillHolds.length ? { skillHolds } : {}),
         ...(Object.keys(skillModels).length ? { skillModels } : {}),
+        ...runGrants,
       });
       return;
     }
@@ -6771,7 +6784,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       json(res, 404, { error: 'parent_agent_not_found' });
       return;
     }
-        ...runGrants,
     const payerBuiltin = Boolean(payerAgent?.isBuiltin || payerAgent?.category === 'builtin' || SYSTEM_SERVICE_IDS.has(payer.agentId));
     const budgetUsd = payer.parent
       ? effectiveAgentBudgetUsd(state, payerAgent, true)
@@ -6797,6 +6809,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       modelAccess: restrictedAccessFor(state, run.agentId),
       ...(skillHolds.length ? { skillHolds } : {}),
       ...(Object.keys(skillModels).length ? { skillModels } : {}),
+      ...runGrants,
     });
     return;
   }
@@ -6809,7 +6822,6 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     const agent = run ? state.agents.get(run.agentId) : undefined;
     if (!run || !agent) {
       json(res, 404, { error: 'not_found' });
-      ...runGrants,
       return;
     }
     const body = (await readJson(req)) as { toModel?: string; fromModel?: string; reason?: string };

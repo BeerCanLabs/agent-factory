@@ -1243,6 +1243,8 @@ const ModelAdmitBodySchema: JsonSchemaObject = jsonSchema.object({
   price: jsonSchema.object({
     inputPerMillion: jsonSchema.number({ description: 'Cost per million input tokens in USD' }),
     outputPerMillion: jsonSchema.number({ description: 'Cost per million output tokens in USD' }),
+    cacheReadPerMillion: jsonSchema.number({ description: 'Cost per million tokens read from the provider\'s prompt cache in USD (optional)' }),
+    cacheWritePerMillion: jsonSchema.number({ description: 'Cost per million tokens written to the provider\'s prompt cache in USD (optional)' }),
   }, { description: 'Token pricing configuration' }),
 });
 
@@ -1250,6 +1252,8 @@ const ModelPricingBodySchema: JsonSchemaObject = jsonSchema.object({
   price: jsonSchema.object({
     inputPerMillion: jsonSchema.number({ description: 'Cost per million input tokens in USD' }),
     outputPerMillion: jsonSchema.number({ description: 'Cost per million output tokens in USD' }),
+    cacheReadPerMillion: jsonSchema.number({ description: 'Cost per million tokens read from the provider\'s prompt cache in USD (optional)' }),
+    cacheWritePerMillion: jsonSchema.number({ description: 'Cost per million tokens written to the provider\'s prompt cache in USD (optional)' }),
   }, { description: 'Updated token pricing', required: ['inputPerMillion', 'outputPerMillion'] }),
 }, { required: ['price'] });
 
@@ -1768,6 +1772,8 @@ const RunPrivacyRequestsBodySchema: JsonSchemaObject = jsonSchema.object({
 const LedgerEventBodySchema: JsonSchemaObject = jsonSchema.object({
   agentId: jsonSchema.string({ description: 'Agent associated with ledger event' }),
   type: jsonSchema.string({ description: 'Event category type' }),
+  eventId: jsonSchema.string({ description: 'Optional id the writer gives this event (letters, digits, . _ : -; at most 128). Sent again by the same writer it is acknowledged with duplicate: true and not stored twice' }),
+  occurredAt: jsonSchema.string({ description: 'Optional ISO 8601 time the event happened; the row keeps its own arrival time' }),
 }, { required: ['agentId', 'type'] });
 
 const EgressApprovalBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -4108,6 +4114,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/runs/:id/result",
     summary: "Post run terminal result (run token)",
+    description: "An optional Idempotency-Key header makes a retry safe: sent again with the same key, the first answer stands.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
@@ -4154,6 +4161,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/runs/:id/reply",
     summary: "Post conversational turn reply (run token)",
+    description: "An optional Idempotency-Key header makes a retry safe: sent again with the same key, the first answer stands.",
     staff: "property-manager",
     mcpExposure: "internal",
     exception: "run-token",
