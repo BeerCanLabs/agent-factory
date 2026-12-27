@@ -640,6 +640,16 @@ variable "enable_flow_logs" {
   description = "VPC flow logs (all traffic) to CloudWatch Logs."
 }
 
+variable "dns_threat_detection" {
+  type        = string
+  default     = "off"
+  description = "Route 53 Resolver DNS Firewall Advanced on the agents' VPC: off (default), alert (matches are marked in the DNS query log) or block. AWS bills a fixed hourly fee for each VPC (third-party figures: about $115 a month), so check the Route 53 price page first. Lookups are logged whatever this is set to."
+  validation {
+    condition     = contains(["off", "alert", "block"], var.dns_threat_detection)
+    error_message = "dns_threat_detection must be off, alert or block."
+  }
+}
+
 variable "enable_waf" {
   type        = bool
   default     = true

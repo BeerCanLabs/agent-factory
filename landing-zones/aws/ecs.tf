@@ -479,7 +479,7 @@ resource "aws_ecs_task_definition" "agent" {
   requires_compatibilities = ["FARGATE"]
   cpu                      = tostring(var.agents[each.key].cpu)
   memory                   = tostring(var.agents[each.key].memory)
-  execution_role_arn       = aws_iam_role.execution.arn
+  execution_role_arn       = aws_iam_role.agent_execution.arn
   task_role_arn            = aws_iam_role.agent[each.key].arn
   container_definitions = jsonencode([{
     name      = "worker"

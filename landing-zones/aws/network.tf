@@ -4,8 +4,7 @@
 #                              default route is the egress point, or none.
 #   agent subnets (private):  agent tasks only. NO NAT, NO IGW route. Their reachable set is the
 #                             control plane, the gatekeeper-egress, and the AWS endpoints needed to start a task
-#                             (ECR, S3 layers + mind, Secrets Manager, Logs). Only the S3 endpoint's policy is
-#                             locked to this account today; the interface endpoints allow any principal (GAP-264).
+#                             (ECR, S3 layers + mind, Secrets Manager, Logs). Every endpoint's policy names this account.
 # Existing-VPC mode (existing_vpc_id set) does not create the factory VPC, its internet gateway, edge or service
 # subnets, route tables, or the service-tier gateway endpoints: the operator's VPC and subnets are used instead. The
 # moved blocks below map each now-counted resource's old address to [0], so default mode plans no change.
@@ -440,8 +439,8 @@ resource "aws_security_group" "gatekeeper_ingress" {
 
 # E1/E6: the agents' egress is declared inline, so Terraform owns the group's whole egress list. Any rule added by
 # hand (as the all-protocol 0.0.0.0/0 rule added with the AWS CLI on 2026-09-25 was) is revoked by the next apply.
-# Agents reach only the control plane, the gatekeeper-egress, the VPC interface endpoints (their policies are not yet
-# account-locked, GAP-264), S3 through its VPC endpoint (account-locked), the VPC resolver, and the ECS task
+# Agents reach only the control plane, the gatekeeper-egress, the VPC interface endpoints and S3 through its VPC endpoint
+# (each accepts only this account), the VPC resolver, and the ECS task
 # metadata/credentials address. Nothing else, and never the internet.
 resource "aws_security_group" "agents" {
   name   = "${local.name}-agents"
@@ -771,9 +770,7 @@ removed {
 }
 
 # ---- endpoints --------------------------------------------------------------------------------
-# GAP-264 (open): despite its name, `endpoint_same_account` has no condition, so the interface endpoints accept any
-# principal, including credentials from another account. Only the S3 endpoint below is locked to this account
-# (aws:PrincipalAccount). Adding the condition here is the follow-up.
+# E6 (GAP-264, GAP-482): every interface endpoint accepts only this account's identities, like the S3 endpoint below.
 
 data "aws_iam_policy_document" "endpoint_same_account" {
   statement {
@@ -783,6 +780,11 @@ data "aws_iam_policy_document" "endpoint_same_account" {
     principals {
       type        = "*"
       identifiers = ["*"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "aws:PrincipalAccount"
+      values   = [var.account_id]
     }
   }
 }

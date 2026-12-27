@@ -25,7 +25,7 @@ locals {
     { name = "FACTORY_ADDON_EFS_ID", value = aws_efs_file_system.addons[0].id },
     { name = "FACTORY_ADDON_NAMESPACE_ID", value = aws_service_discovery_private_dns_namespace.factory.id },
     { name = "FACTORY_ADDON_NAMESPACE_NAME", value = local.ns },
-    { name = "FACTORY_ADDON_EXECUTION_ROLE_ARN", value = aws_iam_role.execution.arn },
+    { name = "FACTORY_ADDON_EXECUTION_ROLE_ARN", value = aws_iam_role.addon_execution[0].arn },
     { name = "FACTORY_ADDON_TASK_ROLE_ARN", value = aws_iam_role.addon_task[0].arn },
     { name = "FACTORY_ADDON_FAMILY", value = local.name },
   ] : []
@@ -231,7 +231,7 @@ resource "aws_iam_role_policy" "addon_task" {
 }
 
 # The control plane manages add-ons: only services named factory-addon-* in this cluster, access points on the add-on
-# file system, names in the factory namespace, and passing the add-on task role (and the shared execution role) to ECS.
+# file system, names in the factory namespace, and passing the add-on task role and the add-on start-up role to ECS.
 resource "aws_iam_policy" "control_plane_addons" {
   count = local.addons_on ? 1 : 0
   name  = "${local.name}-control-plane-addons"
@@ -280,7 +280,7 @@ resource "aws_iam_policy" "control_plane_addons" {
         Sid       = "PassAddonRolesToEcsTasks"
         Effect    = "Allow"
         Action    = ["iam:PassRole"]
-        Resource  = [aws_iam_role.addon_task[0].arn, aws_iam_role.execution.arn]
+        Resource  = [aws_iam_role.addon_task[0].arn, aws_iam_role.addon_execution[0].arn]
         Condition = { StringEquals = { "iam:PassedToService" = "ecs-tasks.amazonaws.com" } }
       },
     ]

@@ -67,4 +67,24 @@ describe('AWS foundation: every install tier', () => {
     assert.match(addons, /"aws:SecureTransport" = "false"/);
     assert.match(addons, /Null = \{ "elasticfilesystem:AccessPointArn" = "true" \}/);
   });
+  it('P3: agents and add-ons start with their own start-up identities, and the control plane passes only those (GAP-482)', () => {
+    assert.match(block(all, 'aws_ecs_task_definition', 'agent'), /execution_role_arn\s*=\s*aws_iam_role\.agent_execution\.arn/);
+    assert.match(lz('addons.tf'), /FACTORY_ADDON_EXECUTION_ROLE_ARN", value = aws_iam_role\.addon_execution\[0\]\.arn/);
+    for (const [type, name] of [['aws_iam_role_policy', 'control_plane'], ['aws_iam_policy', 'control_plane_paas'], ['aws_iam_policy', 'control_plane_addons']]) {
+      assert.doesNotMatch(block(all, type, name), /aws_iam_role\.execution\b/, `${name} must not pass the platform's start-up role`);
+    }
+    assert.doesNotMatch(all, /resource "aws_iam_role_policy" "[^"]+" \{[^}]*role\s*=\s*aws_iam_role\.addon_execution/, 'the add-on start-up role reads no secret (AS4)');
+  });
+  it('E6: every VPC endpoint for AWS APIs accepts only this account (GAP-264)', () => {
+    const doc = all.match(/data "aws_iam_policy_document" "endpoint_same_account" \{[\s\S]*?\n\}/)?.[0] ?? '';
+    assert.match(doc, /variable = "aws:PrincipalAccount"\s*\n\s*values\s*=\s*\[var\.account_id\]/);
+    for (const m of all.matchAll(/resource "aws_vpc_endpoint" "([^"]+)" \{[\s\S]*?\n\}/g)) {
+      if (!/com\.amazonaws\./.test(m[0]) || !/"Interface"/.test(m[0])) continue;
+      assert.match(m[0], /policy\s*=\s*data\.aws_iam_policy_document\.endpoint_same_account\.json/, m[1]);
+    }
+  });
+  it('E6: DNS lookups from the agents network are logged (GAP-482)', () => {
+    assert.match(block(all, 'aws_route53_resolver_query_log_config_association', 'agents'), /resource_id\s*=\s*local\.agents_vpc_id/);
+    assert.doesNotMatch(block(all, 'aws_route53_resolver_query_log_config', 'agents'), /\bcount\b/);
+  });
 });

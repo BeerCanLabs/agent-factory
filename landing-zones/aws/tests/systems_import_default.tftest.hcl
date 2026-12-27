@@ -102,6 +102,12 @@ override_resource {
 }
 
 override_resource {
+  target          = aws_iam_role.addon_execution
+  override_during = plan
+  values          = { arn = "arn:aws:iam::123456789012:role/example" }
+}
+
+override_resource {
   target          = aws_iam_role.accountant
   override_during = plan
   values          = { arn = "arn:aws:iam::123456789012:role/example" }

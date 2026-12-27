@@ -44,6 +44,9 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 - **Console and Garrison (P3):** each has its own security group and its own task role with no policies. They reach the control plane, each other's port, add-ons (console only), DNS, and what ECS needs to start and log. They have no path to the ledger file system. On the first upgrade to this layout the console is unreachable for the few minutes its new task takes to replace the old one.
 
 
+- **Start-up identities (P3):** platform services, agents and add-ons each start with their own execution role. The agents' role, and every role the control plane creates, is denied the platform's own secrets, gatekeeper-held keys and Keymaster grants. The add-ons' role reads no secret. The gatekeeper-egress is denied the platform's own secrets.
+- **Endpoints and DNS (E6):** every interface endpoint accepts only this account's identities. Lookups made in the agents' VPC are logged to `/aws/vendedlogs/route53resolver/<name>` for 30 days. `dns_threat_detection = "alert"` or `"block"` adds AWS's detection of data carried in lookups; it has a fixed monthly fee and is off by default. It needs `cloudformation:*` on the deploying role.
+
 ## Resilience and availability
 
 `az_count` (1, 2 or 3, default 2) places the edge, service and agents subnets, the ALB, the EFS mount targets and the interface endpoints across the first N availability zones the region reports. `az_count = 1` is for a new Starter install. Lowering `az_count` on an existing install is unsupported. `egress_mode` (default `dual_homed`) decides how many egress points there are. The table says which tiers keep working when one AZ is lost. "Redundant" means a surviving AZ keeps that tier serving without an operator step. The numbers are the defaults unless a row says otherwise.
@@ -486,7 +489,7 @@ terraform apply \
 The credentials of systems an admin adds in the console live in Secrets Manager under one reserved prefix, `factory/<environment>/runtime/` (the segment is `runtime_secret_prefix`, default `runtime`), so adding a system needs no Terraform change. Access is one-way:
 
 - The control plane may only write there (`PutSecretValue`, `CreateSecret`, `DescribeSecret`) and is explicitly denied reading (`NeverReadRuntimeSecrets`). The Keymaster's allow on the factory secret wildcard (`KeymasterAgentSecrets`) is unchanged and stays write-only (no read action), so it cannot read the prefix either.
-- The shared execution role and the agent role boundary explicitly deny reading and creating under the prefix, whatever inline policy an agent role is given.
+- The agent start-up role and the agent role boundary explicitly deny reading and creating under the prefix, whatever inline policy an agent role is given.
 - The gatekeeper-egress is the only reader, through its existing allow on the factory prefix (no new Allow).
 - `held_secret_names` and the `NeverReadProviderKeys` deny are unchanged. A secret under the reserved prefix is never injected into an agent container (the ecs.tf agent secrets filter and `agentContainerSecrets` skip it) and is held by the control plane (pre-flight never reads it). If `FACTORY_RUNTIME_SECRET_PREFIX` is unset, only the name list is in force (fail-open, by design).
 - The control plane and the gatekeeper-egress receive the prefix as one new environment entry, `FACTORY_RUNTIME_SECRET_PREFIX`.
