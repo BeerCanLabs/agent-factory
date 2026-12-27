@@ -28,8 +28,8 @@ resource "aws_cloudwatch_metric_alarm" "service_running" {
   ok_actions          = local.alarm_actions
 }
 
-# Server errors at the load balancer. An install behind the Cloudflare tunnel has none; its error alarm needs the
-# application metrics that come later (GAP-484).
+# Server errors at the load balancer. An install behind the Cloudflare tunnel has none; no metric counts
+# its server errors yet (GAP-484).
 resource "aws_cloudwatch_metric_alarm" "front_door_errors" {
   for_each            = local.alb_enabled ? { target = "HTTPCode_Target_5XX_Count", balancer = "HTTPCode_ELB_5XX_Count" } : {}
   alarm_name          = "${local.name}-front-door-5xx-${each.key}"
@@ -69,4 +69,35 @@ resource "aws_cloudwatch_event_target" "secret_read_denied" {
   count = var.alarm_topic_arn == "" ? 0 : 1
   rule  = aws_cloudwatch_event_rule.secret_read_denied[0].name
   arn   = var.alarm_topic_arn
+}
+
+# What the services count about themselves (SERVICE_METRICS in packages/inspector/src/metrics.ts). The collector sidecar
+# publishes to its fixed namespace with dimensions of its own, so each alarm sums the metric over all of them with a Metrics
+# Insights query. The collector does not publish a counter's first increase, so a single event may pass unseen; one that
+# repeats does not. Nothing published means nothing went wrong.
+locals {
+  service_metric_alarms = {
+    ledger-checkpoint-failed = { metric = "factory.ledger.checkpoint.failures", threshold = 0, says = "A ledger checkpoint could not be written to the write-once bucket." }
+    events-dropped           = { metric = "factory.events.dropped", threshold = 0, says = "The event bus did not take an event." }
+    ledger-unavailable       = { metric = "factory.ledger.unavailable", threshold = 0, says = "The gatekeeper-egress could not reach the ledger, so it stopped agents' calls." }
+    model-errors             = { metric = "factory.model.errors", threshold = 20, says = "More than 20 model calls failed at the provider in 5 minutes." }
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "service_metric" {
+  for_each            = local.service_metric_alarms
+  alarm_name          = "${local.name}-${each.key}"
+  alarm_description   = each.value.says
+  evaluation_periods  = 1
+  threshold           = each.value.threshold
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = local.alarm_actions
+  ok_actions          = local.alarm_actions
+  metric_query {
+    id          = "total"
+    period      = 300
+    return_data = true
+    expression  = "SELECT SUM(\"${each.value.metric}\") FROM \"ECS/AWSOTel/Application\""
+  }
 }

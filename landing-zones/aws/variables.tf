@@ -680,7 +680,8 @@ variable "enable_public_alb" {
 
 variable "cloudflared_image" {
   type        = string
-  default     = "cloudflare/cloudflared:2025.8.1"
+  # 2025.8.1, by digest (every architecture), so the image cannot change under the tag.
+  default     = "cloudflare/cloudflared@sha256:b77d84e8704db38db22c22661cf7e56468c526e3a6a5fe9c8b7c151452fa1472"
   description = "Image for the cloudflared sidecar on gatekeeper-ingress. Used only when enable_cloudflare_tunnel is true."
 }
 

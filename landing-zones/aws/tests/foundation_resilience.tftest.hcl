@@ -95,6 +95,14 @@ run "starter_behind_the_tunnel" {
     error_message = "a stopped service alarms, and nobody is notified until a topic is set"
   }
   assert {
+    condition     = toset([for a in aws_cloudwatch_metric_alarm.service_metric : one(a.metric_query).expression]) == toset([for m in ["factory.ledger.checkpoint.failures", "factory.events.dropped", "factory.ledger.unavailable", "factory.model.errors"] : "SELECT SUM(\"${m}\") FROM \"ECS/AWSOTel/Application\""]) && alltrue([for a in aws_cloudwatch_metric_alarm.service_metric : a.treat_missing_data == "notBreaching"])
+    error_message = "an alarm for each metric the services count about themselves"
+  }
+  assert {
+    condition     = can(regex("^cloudflare/cloudflared@sha256:[0-9a-f]{64}$", var.cloudflared_image))
+    error_message = "the tunnel sidecar is pinned by digest"
+  }
+  assert {
     condition     = length(aws_cloudwatch_metric_alarm.front_door_errors) == 0 && length(aws_cloudwatch_event_rule.secret_read_denied) == 0
     error_message = "no load balancer, no load-balancer alarm; no topic, no event rule"
   }
