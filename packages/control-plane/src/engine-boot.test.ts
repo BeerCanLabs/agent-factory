@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import http from 'node:http';
 import net from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -148,6 +150,103 @@ describe('LG3 limits survive a ledger recovery at start', () => {
       assert.equal(rows(dir).find((r) => r.action === 'LIMITS_NOT_RESTORED')!.reason, 'spend_not_verified');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** Just enough of the Cloud Storage JSON API for the lease and the checkpoints: generations and their preconditions. */
+async function fakeStorage() {
+  const objects = new Map<string, { body: string; generation: number; updated: string }>();
+  let generation = 0;
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url ?? '/', 'http://storage');
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const reply = (status: number, body: unknown = {}) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      if (req.method === 'POST') {
+        const key = `${u.pathname.split('/')[5]}/${u.searchParams.get('name')}`;
+        const want = u.searchParams.get('ifGenerationMatch');
+        if (want !== null && Number(want) !== (objects.get(key)?.generation ?? 0)) return reply(412);
+        objects.set(key, { body: Buffer.concat(chunks).toString(), generation: ++generation, updated: new Date().toISOString() });
+        return reply(200, { generation: String(generation) });
+      }
+      const [, , , , bucket, , name] = u.pathname.split('/');
+      if (!name) {
+        const prefix = `${bucket}/${u.searchParams.get('prefix') ?? ''}`;
+        return reply(200, { items: [...objects.keys()].filter((k) => k.startsWith(prefix)).map((k) => ({ name: k.slice(bucket.length + 1) })) });
+      }
+      const o = objects.get(`${bucket}/${decodeURIComponent(name)}`);
+      if (!o) return reply(404);
+      if (u.searchParams.get('alt') === 'media') return res.end(o.body);
+      return reply(200, { generation: String(o.generation), updated: o.updated });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`, objects, close: () => (server.closeAllConnections(), server.close()) };
+}
+
+describe('LG1 two instances that share no disk', () => {
+  const leaseEnv = (gcs: string, data: string, release: string) => ({
+    GCS_API_ENDPOINT: gcs, GOOGLE_OAUTH_ACCESS_TOKEN: randomUUID(), FACTORY_DATA_DIR: data, K_REVISION: release, FACTORY_LEDGER_LEASE_TTL_MS: '3000',
+    FACTORY_LEDGER_WORM_URI: 'gcs://worm/ledger', FACTORY_LEDGER_LEASE_URI: 'gcs://state/control/ledger.lease',
+  });
+
+  it('the old one ships its last rows and hands over; the new one continues the same chain; the old release waits if started again', async () => {
+    const root = tempDir();
+    const gcs = await fakeStorage();
+    const running: Booted[] = [];
+    const start = async (name: string, release: string) => {
+      mkdirSync(join(root, name));
+      const b = await boot(join(root, name), leaseEnv(gcs.url, join(root, 'data'), release));
+      running.push(b);
+      return b;
+    };
+    const chain = (name: string) => readFileSync(join(root, name, 'ledger.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { seq: number; hash: string; action?: string });
+    try {
+      const a = await start('a', 'r1');
+      assert.equal(await a.listening, true, a.log());
+      assert.equal((await a.send('POST', '/api/v1/agents/echo-agent/pause', {})).status, 200);
+      const b = await start('b', 'r2');
+      assert.equal(await b.listening, true, b.log());
+      const [old, now] = [chain('a'), chain('b')];
+      assert.ok(old.some((r) => r.action === 'PAUSE'), 'a row no checkpoint had shipped yet');
+      assert.deepEqual(now.slice(0, old.length).map((r) => r.hash), old.map((r) => r.hash), 'every row of the old instance is in the new one\'s chain');
+      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
+      const refused = await a.get('/healthz');
+      assert.deepEqual([refused.status, refused.body.error], [503, 'handed_over']);
+      const size = chain('a').length;
+
+      const again = await start('c', 'r1');
+      await sleep(4000);
+      assert.match(again.log(), /this release handed over already/);
+      assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true, 'the successor still serves');
+      assert.equal(chain('a').length, size, 'the old instance wrote nothing more');
+      await b.stop();
+      assert.equal(await again.listening, true, 'it takes the lease once it is free');
+    } finally {
+      for (const p of running) p.child.kill('SIGKILL');
+      gcs.close();
+      await sleep(700);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('a holder whose lease was taken stops, and ships nothing', async () => {
+    const root = tempDir();
+    const gcs = await fakeStorage();
+    try {
+      mkdirSync(join(root, 'a'));
+      const a = await boot(join(root, 'a'), leaseEnv(gcs.url, join(root, 'data'), 'r1'));
+      assert.equal(await a.listening, true, a.log());
+      const shipped = () => [...gcs.objects.keys()].filter((k) => k.startsWith('worm/')).length;
+      const before = shipped();
+      gcs.objects.set('state/control/ledger.lease', { body: '{"holder":"other"}', generation: 999, updated: new Date().toISOString() });
+      assert.equal(await a.exited, 4);
+      assert.equal(shipped(), before);
+    } finally {
+      gcs.close();
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

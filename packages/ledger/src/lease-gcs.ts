@@ -1,9 +1,10 @@
-import { defaultGcsAccessToken, type GcsCheckpointOptions } from './checkpoints.js';
+import { defaultGcsAccessToken, gcsEndpoint, type GcsCheckpointOptions } from './checkpoints.js';
 import type { LeaseSnapshot, LeaseStore, SharedLeaseRecord } from './shared-lease.js';
 
 /** The lease as one Cloud Storage object, replaced only at the generation last read. Not for a bucket with retention. */
 export class GcsLeaseStore implements LeaseStore {
   readonly description: string;
+  readonly release = process.env.K_REVISION || undefined;
   private readonly bucket: string;
   private readonly name: string;
   private readonly fetchFn: typeof fetch;
@@ -18,7 +19,7 @@ export class GcsLeaseStore implements LeaseStore {
     this.name = encodeURIComponent(m[2]);
     this.fetchFn = options.fetch ?? fetch;
     this.tokenFn = options.getAccessToken ?? (() => defaultGcsAccessToken(this.fetchFn));
-    this.endpoint = (options.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
+    this.endpoint = gcsEndpoint(options.apiEndpoint);
   }
 
   private async call(url: string, init: RequestInit = {}): Promise<Response> {

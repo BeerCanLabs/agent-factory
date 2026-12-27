@@ -203,6 +203,8 @@ export type GcsCheckpointOptions = {
   apiEndpoint?: string;
 };
 
+export const gcsEndpoint = (given?: string) => (given ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
+
 let cachedGcsToken: { token: string; expiresAt: number } | undefined;
 
 export async function defaultGcsAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
@@ -249,7 +251,7 @@ export class GcsCheckpointSink implements CheckpointSink {
     this.cli = cli;
     this.fetchFn = options?.fetch ?? fetch;
     this.tokenFn = options?.getAccessToken ?? (() => defaultGcsAccessToken(this.fetchFn));
-    this.endpoint = (options?.apiEndpoint ?? process.env.GCS_API_ENDPOINT ?? 'https://storage.googleapis.com').replace(/\/$/, '');
+    this.endpoint = gcsEndpoint(options?.apiEndpoint);
   }
 
   async write(c: Checkpoint): Promise<void> {
@@ -332,15 +334,20 @@ export class GcsCheckpointSink implements CheckpointSink {
       return extractRowsFromCheckpointBodies(bodies);
     }
     const token = await this.tokenFn();
-    for (const r of refs) {
-      const objectName = `${this.prefix}${keyFor(r)}`;
-      const res = await this.fetchFn(
-        `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-      if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
-      bodies.push(await res.text());
-    }
+    // Checkpoints are many and small: read them side by side, or a start waits a round trip for each.
+    let next = 0;
+    const reader = async () => {
+      for (let i = next++; i < refs.length; i = next++) {
+        const objectName = `${this.prefix}${keyFor(refs[i])}`;
+        const res = await this.fetchFn(
+          `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
+          { headers: { Authorization: `Bearer ${token}` } },
+        );
+        if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
+        bodies[i] = await res.text();
+      }
+    };
+    await Promise.all(Array.from({ length: 16 }, reader));
     return extractRowsFromCheckpointBodies(bodies);
   }
 }
@@ -406,7 +413,7 @@ export async function listLedgerWormKeys(uri: string | undefined, s3Reader?: S3O
     do {
       const params = new URLSearchParams({ prefix });
       if (pageToken) params.set('pageToken', pageToken);
-      const res = await fetch(`https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(m[1])}/o?${params.toString()}`, {
+      const res = await fetch(`${gcsEndpoint()}/storage/v1/b/${encodeURIComponent(m[1])}/o?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GCS checkpoint list failed (${res.status})`);

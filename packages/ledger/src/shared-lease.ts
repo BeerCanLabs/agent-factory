@@ -24,6 +24,8 @@ export type LeaseSnapshot = {
 
 export interface LeaseStore {
   readonly description: string;
+  /** The release this process runs, when the platform names it. */
+  readonly release?: string;
   read(): Promise<LeaseSnapshot>;
   /** Replace the version named by `tag`. Resolves the new tag, or undefined when the record has changed since. */
   write(record: SharedLeaseRecord, tag: string): Promise<string | undefined>;
@@ -64,6 +66,9 @@ export class SharedLease {
     this.holder = opts.holder ?? `${hostname()}:${process.pid}:${randomUUID().slice(0, 8)}`;
   }
 
+  private get releaseName() {
+    return this.opts.release ?? this.store.release;
+  }
   private get ttl() {
     return this.opts.ttlMs ?? 30_000;
   }
@@ -85,7 +90,7 @@ export class SharedLease {
       const holder = cur.record?.holder ?? FREE;
       if (holder === FREE || holder === this.holder || cur.ageMs >= this.ttl) {
         const at = this.now();
-        const next = { holder: this.holder, ...(this.opts.release ? { release: this.opts.release } : {}), ...(cur.record?.handedOver ? { handedOver: cur.record.handedOver } : {}) };
+        const next = { holder: this.holder, ...(this.releaseName ? { release: this.releaseName } : {}), ...(cur.record?.handedOver ? { handedOver: cur.record.handedOver } : {}) };
         const tag = await this.store.write(next, cur.tag);
         if (tag !== undefined) {
           this.take(next, tag, at);
@@ -95,7 +100,7 @@ export class SharedLease {
         continue;
       }
       const left = cur.record?.handedOver;
-      const retired = left !== undefined && left.release === this.opts.release && Date.now() - left.at < NO_RETURN_MS;
+      const retired = left !== undefined && left.release === this.releaseName && Date.now() - left.at < NO_RETURN_MS;
       if (!retired && cur.record!.wanted?.holder !== this.holder) {
         await this.store.write({ ...cur.record!, wanted: { holder: this.holder, at: Date.now() } }, cur.tag);
       }
@@ -154,7 +159,7 @@ export class SharedLease {
     clearInterval(this.timer);
     await this.chain;
     if (this.state !== 'held' && this.state !== 'handing-over') return;
-    const handedOver = this.state === 'handing-over' && this.opts.release ? { release: this.opts.release, at: Date.now() } : this.record?.handedOver;
+    const handedOver = this.state === 'handing-over' && this.releaseName ? { release: this.releaseName, at: Date.now() } : this.record?.handedOver;
     this.state = 'gone';
     for (let attempt = 0; attempt < 3; attempt++) {
       if ((await this.store.write({ holder: FREE, ...(handedOver ? { handedOver } : {}) }, this.tag)) !== undefined) return;

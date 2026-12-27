@@ -3,8 +3,9 @@ import { isDeploying, recoverInterruptedDeploys } from './apply.js';
 import { TourSeenStore } from './first-sign-in.js';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { Checkpointer, type CheckpointRef, FileLedger, LedgerLease, LeaseHeldError, checkpointSinkFromEnv, dataDirFromEnv, finishArchive, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, listLedgerWormKeys, occupiedSegmentsFromKeys, readLedgerHistory, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
+import { dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { Checkpointer, type CheckpointRef, FileLedger, LedgerFencedError, LedgerLease, LeaseHeldError, SharedLease, checkpointSinkFromEnv, dataDirFromEnv, finishArchive, genesisFromLedgerFile, historyGap, hydrateLedgerFromSink, leaseStoreFromEnv, listLedgerWormKeys, occupiedSegmentsFromKeys, readLedgerHistory, readSegment, recoverFailedLedger, secretValuesFromEnv, segmentWormUri, writeRestoredSegment } from '@beercanlabs/factory-ledger';
 import { providersFromEnv } from '@beercanlabs/factory-secrets-bind';
 import { accessAuthFromEnv, authFromEnv, loadAsKeySetFromEnv, parseIssuerAliases, runTokensFromEnv } from '@beercanlabs/factory-auth';
 import { logAsKeyStartupNotice } from './as-discovery.js';
@@ -87,6 +88,10 @@ const IDLE_MS = parseInt(process.env.FACTORY_IDLE_MS || '3600000', 10);
 // R1: the factory's own state is kept apart from the ledger when FACTORY_DATA_DIR is set.
 const DATA_DIR = dataDirFromEnv();
 const RUNS_DIR = process.env.FACTORY_RUNS_DIR || join(DATA_DIR, 'runs');
+/** Answers 503 on the main port until the process that started it is gone. */
+const STANDBY = `const [port, parent] = process.argv.slice(1).map(Number);
+require('node:http').createServer((q, r) => r.writeHead(503, { 'content-type': 'application/json', 'retry-after': '2' }).end('{"error":"handed_over","message":"Another instance has taken over; try again"}')).listen(port, '0.0.0.0');
+setInterval(() => process.ppid === parent || process.exit(0), 500);`;
 const REGISTRY_DIR = process.env.FACTORY_REGISTRY_DIR || join(DATA_DIR, 'registry');
 
 // GAP-288 (fast start): where start-up time goes is logged, and the slow reads are not left to the AWS CLI.
@@ -101,6 +106,55 @@ const probeEnabled = privateHealthProbeConfigured();
 if (probeEnabled) {
   createProbeServer(() => factoryReady).listen(PROBE_PORT, '0.0.0.0', () => console.log(`[control-plane] health probe listener on :${PROBE_PORT} (503 until ready)`));
 }
+// LG1: exactly one writer per ledger. Take the lease before loading any state; never share it with another process.
+mkdirSync(dirname(LEDGER_PATH), { recursive: true });
+const LEASE_TTL_MS = parseInt(process.env.FACTORY_LEDGER_LEASE_TTL_MS || '30000', 10);
+const leaseLost = (why: string) => {
+  console.error(`[control-plane] ledger lease lost (${why}); stopping before a second writer can tear the ledger`);
+  process.exit(4);
+};
+const leaseStore = leaseStoreFromEnv();
+let sharedLease: SharedLease | undefined;
+/** Set once there is something to hand over; a request that comes earlier waits for it. */
+let handOver: (() => void) | undefined;
+let handOverAsked = false;
+let releaseLease: () => Promise<void>;
+if (leaseStore) {
+  // Instances that do not share a disk, on a platform that starts the new one first: ask the old one to hand over.
+  sharedLease = new SharedLease(leaseStore, {
+    ttlMs: LEASE_TTL_MS,
+    onLost: leaseLost,
+    onHandOver: (to) => {
+      console.log(`[control-plane] ${to} asked for the ledger lease`);
+      handOverAsked = true;
+      handOver?.();
+    },
+    log: (m) => console.log(`[control-plane] ${m}`),
+  });
+  await sharedLease.acquire();
+  sharedLease.keepAlive();
+  releaseLease = () => sharedLease!.release();
+  console.log(`[control-plane] ledger lease held by ${sharedLease.holder} in ${leaseStore.description}`);
+} else {
+  const ledgerLease = new LedgerLease(`${LEDGER_PATH}.lease`, { ttlMs: LEASE_TTL_MS, onLost: (by) => leaseLost(`to ${by?.holder ?? 'unknown'}`) });
+  try {
+    ledgerLease.acquire();
+  } catch (err) {
+    if (!(err instanceof LeaseHeldError)) throw err;
+    console.error(`[control-plane] ${err.message}`);
+    process.exit(4);
+  }
+  ledgerLease.keepAlive();
+  // Release on every exit (including refusals below) so the next start need not wait out the TTL. Only frees our own lease.
+  process.on('exit', () => ledgerLease.release());
+  releaseLease = async () => ledgerLease.release();
+  console.log(`[control-plane] ledger lease held by ${ledgerLease.holder}`);
+}
+/** False once this process is handing over: its last rows are already on their way. */
+let acceptingRows = true;
+const mayAppend = sharedLease ? () => acceptingRows && sharedLease!.held : undefined;
+startupMark('lease');
+
 // S3 reads at start-up go over one SDK client (the kernel packages shell out to the AWS CLI otherwise: a Python start per call).
 // #726: every kernel AWS call (S3 writes and deletes, SQS, EventBridge) goes through the SDK, never an `aws` subprocess.
 const awsCli = sdkAwsCli();
@@ -131,27 +185,6 @@ const dynamicAgents = loadDynamicRegistry(REGISTRY_DIR);
 // Keymaster) are not agents and are not in this list.
 const allAgents = mergeAgents(staticAgents, dynamicAgents);
 const secretValues = new Set<string>(secretValuesFromEnv());
-
-// LG1: exactly one writer per ledger. Take the lease before opening the file; never share it with another process.
-const ledgerLease = new LedgerLease(`${LEDGER_PATH}.lease`, {
-  ttlMs: parseInt(process.env.FACTORY_LEDGER_LEASE_TTL_MS || '30000', 10),
-  onLost: (by) => {
-    console.error(`[control-plane] ledger lease lost to ${by?.holder ?? 'unknown'}; stopping before a second writer can tear the ledger`);
-    process.exit(4);
-  },
-});
-try {
-  ledgerLease.acquire();
-} catch (err) {
-  if (!(err instanceof LeaseHeldError)) throw err;
-  console.error(`[control-plane] ${err.message}`);
-  process.exit(4);
-}
-ledgerLease.keepAlive();
-// Release on every exit (including refusals below) so the next start need not wait out the TTL. Only frees our own lease.
-process.on('exit', () => ledgerLease.release());
-console.log(`[control-plane] ledger lease held by ${ledgerLease.holder}`);
-startupMark('lease');
 
 const inspector = createInspector();
 // LG2: each segment has its own genesis and its own write-once checkpoint prefix.
@@ -211,7 +244,7 @@ const earlierSegments = () =>
 const openSegment = async () => {
   const segment = readSegment(LEDGER_PATH);
   const history = await earlierSegments();
-  const store = new FileLedger(LEDGER_PATH, { secrets: () => secretValues, genesis: segment?.genesis, history });
+  const store = new FileLedger(LEDGER_PATH, { secrets: () => secretValues, genesis: segment?.genesis, history, mayWrite: mayAppend });
   const sink = checkpointSinkFromEnv({ ...process.env, FACTORY_LEDGER_WORM_URI: segmentWormUri(process.env.FACTORY_LEDGER_WORM_URI, segment) }, s3Reader, awsCli);
   return { segment, history, store, sink };
 };
@@ -644,21 +677,21 @@ if (state.runtime.status) {
   setInterval(() => void reconcileRuns(state), 15_000).unref();
 }
 
-if (ledgerSink) {
-  const checkpointer = new Checkpointer(ledger, ledgerSink);
+const checkpointer = ledgerSink ? new Checkpointer(ledger, ledgerSink, sharedLease ? { mayWrite: () => sharedLease!.renew() } : {}) : undefined;
+const checkpointFailed = (err: unknown) => console.error(`[control-plane] ledger checkpoint failed: ${err instanceof Error ? err.message : String(err)}`);
+if (checkpointer) {
   await checkpointer.init(ledgerAnchors);
   const every = parseInt(process.env.FACTORY_LEDGER_CHECKPOINT_SECONDS || '300', 10) * 1000;
-  const ship = () =>
-    checkpointer.flush().catch((err) => console.error(`[control-plane] ledger checkpoint failed: ${err instanceof Error ? err.message : String(err)}`));
-  setInterval(ship, every).unref();
-  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
-    process.once(sig, () => void ship().finally(() => { ledgerLease.release(); process.exit(0); }));
-  }
+  setInterval(() => void checkpointer.flush().catch(checkpointFailed), every).unref();
 } else {
   console.warn('[control-plane] FACTORY_LEDGER_WORM_URI unset: ledger is hash-chained but has no write-once anchor');
-  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
-    process.once(sig, () => { ledgerLease.release(); process.exit(0); });
-  }
+}
+/** What must be on its way before this process stops being the writer. */
+const shipLast = async () => {
+  await checkpointer?.drain();
+};
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(sig, () => void shipLast().catch(checkpointFailed).then(releaseLease).catch(() => undefined).finally(() => process.exit(0)));
 }
 
 const busSink = busSinkFromEnv(process.env, awsCli);
@@ -710,7 +743,7 @@ await refreshAdmittedFinleySoulOnStart(state);
 await refreshAdmittedManagerSoulOnStart(state);
 
 const server = createFactoryServer(state);
-attachEventStream(server, state, inspector);
+const stream = attachEventStream(server, state, inspector);
 startQueuePollers(state.agents.values(), (id, o) => createRun(state, id, o), awsCli);
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[control-plane] listening on :${PORT} with ${state.agents.size} cartridges`);
@@ -719,6 +752,43 @@ server.listen(PORT, '0.0.0.0', () => {
   startupMark('listening');
   console.log(`[control-plane] startup (ms since process start): ${startupMarks.join(', ')}`);
 });
+
+// LG1: a starting instance asked for the lease. Stop taking requests, ship the last rows, free the lease, then stand by:
+// exiting instead would make the platform start this release again beside its successor.
+handOver = () => {
+  handOver = undefined;
+  void (async () => {
+    const lateRow = (err: unknown) => {
+      if (!(err instanceof LedgerFencedError)) throw err;
+      console.warn('[control-plane] a row was refused while handing over');
+    };
+    process.on('unhandledRejection', lateRow);
+    process.on('uncaughtException', lateRow);
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const client of stream.clients) client.terminate();
+    server.closeIdleConnections();
+    await Promise.race([closed, new Promise((resolve) => setTimeout(resolve, 5000))]);
+    server.closeAllConnections();
+    acceptingRows = false;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await shipLast();
+        break;
+      } catch (err) {
+        checkpointFailed(err);
+        if (attempt === 30) break;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+    await releaseLease();
+    console.log('[control-plane] ledger lease handed over; standing by');
+    for (const sig of ['SIGTERM', 'SIGINT'] as const) process.removeAllListeners(sig);
+    // This process is held here, so no timer of its own can write again, while a child tells callers to try again.
+    spawnSync(process.execPath, ['-e', STANDBY, String(PORT), String(process.pid)], { stdio: ['ignore', 'inherit', 'inherit'] });
+    process.exit(0);
+  })();
+};
+if (handOverAsked) handOver();
 
 if (process.env.FACTORY_CRON !== '0') {
   createTimekeeper({

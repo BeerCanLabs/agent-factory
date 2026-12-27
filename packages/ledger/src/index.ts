@@ -399,6 +399,12 @@ export class Checkpointer {
     this.lastSeq = refs.reduce((m, r) => Math.max(m, r.toSeq), 0);
   }
 
+  /** Ship every row there is, waiting out a checkpoint already under way. For the last checkpoint before stopping. */
+  async drain(): Promise<void> {
+    while (this.busy) await new Promise((r) => setTimeout(r, 20));
+    while (this.ledger.head().seq > this.lastSeq) if (!(await this.flush())) break;
+  }
+
   async flush(): Promise<{ toSeq: number; hash: string } | null> {
     if (this.busy) return null;
     const rows = this.ledger.since(this.lastSeq);
