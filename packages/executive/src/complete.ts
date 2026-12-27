@@ -17,6 +17,16 @@ export function findModel(catalog: Record<string, CatalogEntry>, name: string): 
   return Object.hasOwn(catalog, name) ? catalog[name] : undefined;
 }
 
+/**
+ * E4: asked before each provider call and told after it, so the caller can hold what the call may cost. `before` returns
+ * the output limit to use, or why the call may not be made. `after` gets the provider's usage, `null` when it reported
+ * none, or `undefined` when the call failed.
+ */
+export type CallGuard = {
+  before(req: ChatRequest & { maxTokens: number }): { ok: true; maxTokens: number } | { ok: false; status: number; code: string; detail?: Record<string, unknown> };
+  after(usage: ChatResult['usage'] | undefined): void;
+};
+
 function addUsage(
   a: ChatResult['usage'] | undefined,
   b: ChatResult['usage'] | undefined,
@@ -29,6 +39,7 @@ export async function complete(args: {
   entry: CatalogEntry;
   adapters: Record<string, ModelAdapter>;
   body: Record<string, unknown>;
+  guard?: CallGuard;
 }): Promise<Completion> {
   const parsed = parseChatRequest(args.body);
   if (!parsed.ok) return { ok: false, kind: 'refused', status: 400, code: parsed.error };
@@ -42,11 +53,19 @@ export async function complete(args: {
     ...result,
     content: typeof result.content === 'string' ? result.content : '',
   });
-  const call = async (r: ChatRequest): Promise<Completion> => {
+  const call = async (want: ChatRequest): Promise<Completion> => {
+    let r = want;
+    if (args.guard) {
+      const admitted = args.guard.before({ ...want, maxTokens: want.maxTokens ?? 0 });
+      if (!admitted.ok) return { ok: false, kind: 'refused', status: admitted.status, code: admitted.code, ...(admitted.detail ? { detail: admitted.detail } : {}) };
+      r = { ...want, maxTokens: admitted.maxTokens };
+    }
     try {
       const result = asResult(await adapter.complete(args.entry, r));
+      args.guard?.after(result.usage);
       return { ok: true, request: r, result };
     } catch (err) {
+      args.guard?.after(undefined);
       if (err instanceof ModelUpstreamError) return { ok: false, kind: 'upstream', error: err };
       const message = err instanceof Error ? err.message : String(err);
       return { ok: false, kind: 'upstream', error: new ModelUpstreamError(502, 'upstream_error', message) };

@@ -211,7 +211,9 @@ describe('factory model API (/models/v1/chat/completions)', { concurrency: false
     const e = lastLlm()!;
     assert.equal(e.action, 'METERING_GAP');
     assert.equal(e.outputTokens, 256);
-    assert.equal(e.costUsd, (256 * 5) / 1e6);
+    // E4, GAP-471: and the input it was sent, estimated.
+    assert.ok(e.inputTokens > 0);
+    assert.ok(Math.abs(e.costUsd - (e.inputTokens * 1 + 256 * 5) / 1e6) < 1e-8, String(e.costUsd));
   });
 
   it('denies when the policy does not grant the models route (E7)', async () => {
@@ -313,12 +315,11 @@ describe('factory model API (/models/v1/chat/completions)', { concurrency: false
     ctx.policy = policy({ budgetUsd: { perRun: 0.01 } });
     assert.equal((await call(port, '/models/v1/chat/completions', { token, body: chat() })).status, 200);
     await settle();
-    assert.equal((await call(port, '/models/v1/chat/completions', { token, body: chat() })).status, 200);
-    await settle();
+    // GAP-471: the first call left less than a second one may cost, so it is refused before the budget is passed.
     const res = await call(port, '/models/v1/chat/completions', { token, body: chat() });
     assert.equal(res.status, 402);
     assert.equal(res.json().error, 'budget_exceeded');
-    assert.equal(seen.length, 2);
+    assert.equal(seen.length, 1);
   });
 
   it('a helper run out of its parent budget is refused as supervising_agent_out_of_budget (E2.1)', async () => {

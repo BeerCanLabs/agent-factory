@@ -34,7 +34,7 @@ export type { Price, TokenUsage } from './pricing.js';
 export { ZERO_PRICE, costUsd, isZeroPrice, priceFor } from './pricing.js';
 export { validateBudgetLimits } from './limits.js';
 export type { StandingDenied, StandingOk, StandingRequest, StandingResult } from './standing.js';
-export { ZERO_BUDGET_LIMITS, checkStanding } from './standing.js';
+export { ZERO_BUDGET_LIMITS, checkStanding, remainingBudget } from './standing.js';
 export type { TrainingAccount, TrainingCharge } from './training.js';
 export { chargeTraining } from './training.js';
 export type {

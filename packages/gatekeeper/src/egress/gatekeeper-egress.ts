@@ -9,7 +9,7 @@ import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
 import { writeTrace, type TraceConfig } from '@beercanlabs/factory-inspector';
-import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
+import { BUILTIN_PROVIDER_HOSTS, BUILTIN_PROVIDER_SECRETS, SseMeter, applyMaxTokens, SubscriptionLimitError, SubscriptionNeedsReconsentError, ModelUpstreamError, JSON_PROBE_PROMPT, LONG_PROBE_PROMPT, checkModel, discoverSubscriptionModels, formatModelDisplayLabel, isSubscriptionEntry, subscriptionResponses, generateSubscriptionImage, selectModel, failbackCandidates, complete, defaultModelAdapters, discoverVendorModels, findModel, modelCapabilities, offeredModels, resolveProviderSecret, usageFromJson, detectCloudProviders, listBedrockModels, listVertexModels, CloudListError, type AwsCredentials, type CallGuard, type CatalogEntry, type ChatRequest, type ModelAdapter, type ModelCatalog, type ModelPolicy, type Provider, type SubscriptionTokenResult, type Usage } from '@beercanlabs/factory-executive';
 import type { Meter } from '@opentelemetry/api';
 
 import { stripSignInLinksFromJson } from '@beercanlabs/factory-keymaster';
@@ -20,6 +20,7 @@ import { assumeBillingRole, billingActionOf, billingSessionCache, isAwsSigV4, pa
 import { gcpBillingActionOf, gcpTokenCache, isGcpSaJwt, mintGcpAccessToken, parseServiceAccount } from './gcp-billing.js';
 import { ProgressCall, ProgressEmitter, type ProgressEvent, type ProgressOptions } from '@beercanlabs/factory-inspector';
 import { handleBuzzRoute } from './buzz.js';
+import { BudgetHolds, estimateInputTokens, type Hold, type Payer } from './holds.js';
 import { AddressRefusedError, checkedFetch, hostGranted, normalHost, parseAuthority, parseHostGrant, pinned, resolveChecked, type Address, type Reach, type Resolve } from './dial.js';
 import type { BuzzExchange } from '../buzz-exchange.js';
 
@@ -523,6 +524,25 @@ function nativeEndpointServed(provider: string, method: string | undefined, rest
   return method === 'POST' && (provider === 'anthropic' ? NATIVE_ANTHROPIC_POSTS : NATIVE_OPENAI_POSTS).has(path);
 }
 
+/** E4: the most output tokens counted for one generated image. */
+const IMAGE_OUTPUT_TOKENS = 8_000;
+
+/**
+ * E4: the most output tokens a provider-native request may produce, over all its answers. `set` names the field to add
+ * when the request has no usable limit: OpenAI's formats allow that, Anthropic's does not.
+ */
+function nativeOutputCeiling(provider: string, path: string, body: Record<string, unknown>): { tokens: number; perAnswer: number; set?: string } {
+  if (path === '/v1/embeddings') return { tokens: 0, perAnswer: 0 };
+  const limits = [body.max_completion_tokens, body.max_output_tokens, body.max_tokens].filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  const fallback = applyMaxTokens(typeof body.model === 'string' ? body.model : '');
+  const own = path === '/v1/responses' ? body.max_output_tokens : (body.max_completion_tokens ?? body.max_tokens);
+  const unset = provider === 'openai' && !(typeof own === 'number' && own > 0);
+  const perAnswer = Math.ceil(Math.max(unset ? fallback : 0, ...limits)) || fallback;
+  const answers = typeof body.n === 'number' && body.n > 1 ? Math.ceil(body.n) : 1;
+  const best = typeof body.best_of === 'number' && body.best_of > answers ? Math.ceil(body.best_of) : answers;
+  return { tokens: perAnswer * best, perAnswer, ...(unset ? { set: path === '/v1/responses' ? 'max_output_tokens' : 'max_completion_tokens' } : {}) };
+}
+
 type JsonRpc = { jsonrpc?: string; id?: unknown; method?: string; params?: { name?: unknown; arguments?: unknown } };
 
 /**
@@ -785,8 +805,10 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   const limit = opts.maxBodyBytes ?? 10 * 1024 * 1024;
   const upstreamTimeoutMs = opts.upstreamTimeoutMs ?? 180_000;
   const ctxCache = new Map<string, { at: number; ctx: RunContext }>();
-  /** Spend settled here whose ledger write the control plane has not yet acknowledged. */
-  const unacked = new Map<string, number>();
+  /** E4: budget held for model calls, and spend whose ledger write the control plane has not yet acknowledged. */
+  const holds = new BudgetHolds();
+  /** When each context was asked for: a cost accepted after that is not in its `spend`. */
+  const contextAsOf = new WeakMap<RunContext, number>();
   const tpm = new Map<string, { windowStart: number; tokens: number }>();
   const credCache = new Map<string, string>();
   /** Keymaster access tokens by agent × connection, until 60s before expiry. */
@@ -1079,9 +1101,26 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
   async function context(runId: string): Promise<RunContext | null> {
     const hit = ctxCache.get(runId);
     if (hit && Date.now() - hit.at < ttl) return hit.ctx;
+    return loadContext(runId);
+  }
+
+  async function loadContext(runId: string): Promise<RunContext | null> {
+    const asOf = Date.now();
     const ctx = await opts.control.runContext(runId);
-    if (ctx) ctxCache.set(runId, { at: Date.now(), ctx });
+    if (ctx) {
+      contextAsOf.set(ctx, asOf);
+      ctxCache.set(runId, { at: Date.now(), ctx });
+    }
     return ctx;
+  }
+
+  function payerOf(ctx: RunContext): Payer {
+    return { runId: ctx.run.runId, agentId: ctx.run.agentId, helperOf: ctx.helperOf, limits: ctx.policy.budgetUsd, spend: ctx.spend, asOf: contextAsOf.get(ctx) ?? 0 };
+  }
+
+  /** E4: the factory's own services have no budget to fit in; every other payer does. */
+  function budgeted(ctx: RunContext): boolean {
+    return !(ctx.isBuiltin || SYSTEM_SERVICE_IDS.has(ctx.run.agentId));
   }
 
   function credentialSecretName(route: Route, ctx?: RunContext): string {
@@ -1573,11 +1612,40 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     return ctx.policy.tokensPerMinute !== undefined && !!w && nowMs() - w.windowStart < 60_000 && w.tokens >= ctx.policy.tokensPerMinute;
   }
 
+  /** E4: the refusal of a model call whose estimated highest cost does not fit what is left. */
+  function denyBudget(res: http.ServerResponse, ctx: RunContext, route: Route, fit: { window?: string; estimatedUsd: number; remainingUsd: number }): void {
+    deny(res, ctx, route, 402, budgetError(ctx), budgetDetail(fit));
+  }
+
+  function budgetDetail(fit: { window?: string; estimatedUsd: number; remainingUsd: number }): Record<string, unknown> {
+    const usd = (n: number) => Math.round(n * 1e6) / 1e6;
+    return { window: fit.window, estimatedUsd: usd(fit.estimatedUsd), remainingUsd: usd(fit.remainingUsd) };
+  }
+
+  /** E4: the hold for one factory model API call, and the guard that extends it before each provider call it makes. */
+  function heldCall(ctx: RunContext, price: Price): { hold: Hold; guard: CallGuard } {
+    const hold = holds.open(payerOf(ctx));
+    return {
+      hold,
+      guard: {
+        before(req) {
+          const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(req), maxTokens: req.maxTokens, lower: true, limited: budgeted(ctx) });
+          return fit.ok ? fit : { ok: false, status: 402, code: budgetError(ctx), detail: budgetDetail(fit) };
+        },
+        after(usage) {
+          // A failed call used nothing; one that reported no usage keeps its estimate.
+          if (usage === undefined) hold.used(0);
+          else hold.used(usage ? costUsd({ ...usage, cacheRead: 0, cacheWrite: 0 }, price) : undefined);
+        },
+      },
+    };
+  }
+
   /** Meter, count against the budget, and ledger one model call (E5). Never records prompt bodies. */
   function recordUsage(
     ctx: RunContext,
     route: Route,
-    call: { usage: Usage; model: string | undefined; price: Price | undefined; request: unknown; requestId: string; action?: string; extra?: Record<string, unknown>; dailyTokenCap?: number },
+    call: { usage: Usage; model: string | undefined; price: Price | undefined; request: unknown; requestId: string; action?: string; extra?: Record<string, unknown>; dailyTokenCap?: number; hold: Hold },
     res?: http.ServerResponse,
   ) {
     const { usage, model, price } = call;
@@ -1612,7 +1680,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
     }
     const runId = ctx.run.runId;
-    unacked.set(runId, (unacked.get(runId) ?? 0) + cost);
+    const settled = call.hold.settle(cost);
     void ledger(ctx, route, {
       type: 'llm',
       model: usage.model ?? model,
@@ -1626,7 +1694,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     }).then((accepted) => {
       // Until the control plane has counted it, this spend keeps counting against the budget here.
       if (!accepted) return;
-      unacked.set(runId, (unacked.get(runId) ?? 0) - cost);
+      settled.accepted();
       ctxCache.delete(runId);
       if (capKey) {
         const curCap = localAgentDayTokens.get(capKey);
@@ -1668,6 +1736,13 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       if (!priceFor(opts.prices, model)) return deny(res, ctx, route, 403, 'unpriced_model', { model });
     }
     if (throttled(ctx)) return deny(res, ctx, route, 429, 'throttled');
+    const ceiling = parsed ? nativeOutputCeiling(provider, rest.split('?')[0], parsed) : undefined;
+    if (ceiling?.set) {
+      // E4: a call with no output limit gets the model's default one.
+      parsed = { ...parsed, [ceiling.set]: ceiling.perAnswer };
+      exact = { ...exact, [ceiling.set]: ceiling.perAnswer };
+      body = Buffer.from(JSON.stringify(exact));
+    }
 
     const streaming = parsed?.stream === true;
     if (streaming && provider === 'openai' && parsed && typeof parsed.input === 'undefined') {
@@ -1678,6 +1753,14 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
     if (route.credential && !cred) return deny(res, ctx, route, 503, 'credential_unbound');
     const requestId = randomUUID();
     const price = priceFor(opts.prices, model);
+    const hold = holds.open(payerOf(ctx));
+    if (parsed && price) {
+      const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(parsed), maxTokens: ceiling?.tokens ?? 0, lower: false, limited: budgeted(ctx) });
+      if (!fit.ok) {
+        hold.release();
+        return denyBudget(res, ctx, route, fit);
+      }
+    }
     let jsonChunks: Buffer[] = [];
     let meter: SseMeter | undefined;
     let recordedUsage: Usage | null = null;
@@ -1689,29 +1772,33 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       let usage: Usage | null = meter ? meter.result() : usageFromJson(provider, tryJson(respBody!));
       let action: string | undefined;
       if (!usage && res.statusCode < 400) {
-        const maxOut = typeof parsed.max_tokens === 'number' ? parsed.max_tokens : typeof parsed.max_output_tokens === 'number' ? parsed.max_output_tokens : 4096;
-        usage = { model, input: 0, output: maxOut, cacheRead: 0, cacheWrite: 0 };
+        usage = { model, input: estimateInputTokens(parsed), output: ceiling?.tokens ?? 0, cacheRead: 0, cacheWrite: 0 };
         action = 'METERING_GAP';
       }
       if (usage) {
         recordedUsage = usage;
-        recordUsage(ctx, route, { usage, model, price, request: parsed, requestId, action }, res);
+        recordUsage(ctx, route, { usage, model, price, request: parsed, requestId, action, hold }, res);
       }
     };
 
-    const status = await forward(
-      req,
-      res,
-      route,
-      rest,
-      body,
-      cred,
-      (_s, isSse) => {
-        if (isSse) meter = new SseMeter(provider, opts.traces?.enabled ? 1_000_000 : 0);
-        return { chunk: (c) => (meter ? meter.feed(c) : jsonChunks.push(c)) };
-      },
-      beforeEnd,
-    );
+    let status: number;
+    try {
+      status = await forward(
+        req,
+        res,
+        route,
+        rest,
+        body,
+        cred,
+        (_s, isSse) => {
+          if (isSse) meter = new SseMeter(provider, opts.traces?.enabled ? 1_000_000 : 0);
+          return { chunk: (c) => (meter ? meter.feed(c) : jsonChunks.push(c)) };
+        },
+        beforeEnd,
+      );
+    } finally {
+      hold.release();
+    }
 
     if (status === 401) {
       evictCredential(route, ctx);
@@ -1786,7 +1873,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       const standing = checkStanding({
         limits: ctx.policy.budgetUsd,
         spend: ctx.spend,
-        pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+        ...holds.pending(payerOf(ctx)),
         selectedModelIsZeroPrice: zeroPrice,
       });
       if (!standing.inGoodStanding) {
@@ -1813,7 +1900,11 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       ...(typeof parsed.aspect_ratio === 'string' ? { aspect_ratio: parsed.aspect_ratio } : {}),
     };
 
+    const hold = holds.open(payerOf(ctx));
     try {
+      const images = typeof parsed.n === 'number' && parsed.n > 1 ? parsed.n : 1;
+      const fit = hold.fit(payerOf(ctx), { price, inputTokens: estimateInputTokens(imageReq), maxTokens: images * IMAGE_OUTPUT_TOKENS, lower: false, limited: budgeted(ctx) });
+      if (!fit.ok) return denyBudget(res, ctx, route, fit);
       const result = await generateSubscriptionImage(subscriptionOptions, entry, imageReq);
       m?.requests.add(1, { route: route.id, outcome: '200' });
       m?.latency.record((performance.now() - t0) / 1000, { route: route.id });
@@ -1829,6 +1920,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           price,
           request: parsed,
           requestId,
+          hold,
           extra: {
             provider: entry.provider,
             upstreamModel: entry.id,
@@ -1870,6 +1962,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         message: redactSecrets(message, secretValues),
         ...(e?.upstreamStatus ? { upstreamStatus: e.upstreamStatus } : {}),
       });
+    } finally {
+      hold.release();
     }
   }
 
@@ -2088,7 +2182,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           const standing = checkStanding({
             limits: ctx.policy.budgetUsd,
             spend: ctx.spend,
-            pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+            ...holds.pending(payerOf(ctx)),
             selectedModelIsZeroPrice: zeroPrice,
           });
           if (!standing.inGoodStanding) {
@@ -2124,7 +2218,9 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         calls.get(res)?.start(candidate);
         const requestId = randomUUID();
         const t0 = performance.now();
-        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody });
+        const { hold, guard } = heldCall(ctx, price);
+        const done = await complete({ entry, adapters: adaptersFor(entry), body: upstreamBody, guard });
+        if (!done.ok) hold.release();
 
         if (!done.ok && done.kind === 'upstream' && isSubscriptionEntry(entry)) {
           // M5(6), (7): a re-consent or a plan limit is not a model failure. The connection is skipped for every agent; this
@@ -2158,6 +2254,8 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             continue;
           }
         }
+
+        if (!done.ok && done.kind === 'refused' && done.status === 402) return deny(res, ctx, route, 402, done.code, done.detail);
 
         if (!done.ok && done.kind === 'refused') {
           failures.push({
@@ -2195,7 +2293,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (result.usage) usage = { model: candidate, input: result.usage.input, output: result.usage.output, cacheRead: 0, cacheWrite: 0 };
         else {
           // No usage reported: charge the worst case the request allowed rather than nothing.
-          usage = { model: candidate, input: 0, output: chat.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
+          usage = { model: candidate, input: estimateInputTokens(upstreamBody), output: chat.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
           action = 'METERING_GAP';
         }
         recordUsage(ctx, route, {
@@ -2205,6 +2303,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           request: parsed,
           requestId,
           action,
+          hold,
           dailyTokenCap: entry.dailyTokenCap,
           extra: {
             provider: entry.provider,
@@ -2396,7 +2495,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
           const info = sanitizeRunModelsInfo(rawSetInfo, catalog);
           if (info) {
             ctxCache.delete(ctx.run.runId);
-            const fresh = await opts.control.runContext(ctx.run.runId);
+            const fresh = await loadContext(ctx.run.runId);
             if (fresh) ctx = fresh;
             else if (info.currentModel) ctx.policy.currentModel = info.currentModel;
           }
@@ -2438,19 +2537,21 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       checkStanding({
         limits: ctx.policy.budgetUsd,
         spend: ctx.spend,
-        pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+        ...holds.pending(payerOf(ctx)),
         selectedModelIsZeroPrice: isZeroPrice(price),
       }).inGoodStanding;
     if (!grounded && !reply.toolCalls?.length && ctx.policy.grounding === 'warn-once' && reply.content.trim() && retryAffordable && !throttled(ctx)) {
       // AP3.3: one more turn with the notice; metered, inside the budget and throttle, and held to AP1 like any answer.
       const retryBody = { ...upstreamBody, messages: [...(upstreamBody.messages as unknown[]), { role: 'assistant', content: reply.content }, { role: 'user', content: GROUNDING_RETRY_NOTICE }] };
-      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody });
+      const { hold, guard } = heldCall(ctx, price);
+      const again = await complete({ entry, adapters: adaptersFor(entry), body: retryBody, guard });
       if (!again.ok) {
+        hold.release();
         ledger(ctx, route, { type: 'action', action: 'GROUNDING_RETRY_FAILED', model, requestId });
       } else {
         const retryId = randomUUID();
         const r2 = again.result;
-        const u2: Usage = r2.usage ? { model, input: r2.usage.input, output: r2.usage.output, cacheRead: 0, cacheWrite: 0 } : { model, input: 0, output: again.request.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
+        const u2: Usage = r2.usage ? { model, input: r2.usage.input, output: r2.usage.output, cacheRead: 0, cacheWrite: 0 } : { model, input: estimateInputTokens(retryBody), output: again.request.maxTokens ?? 4096, cacheRead: 0, cacheWrite: 0 };
         recordUsage(
           ctx,
           route,
@@ -2461,6 +2562,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
             request: retryBody,
             requestId: retryId,
             action: r2.usage ? undefined : 'METERING_GAP',
+            hold,
             dailyTokenCap: entry.dailyTokenCap,
             extra: { provider: entry.provider, upstreamModel: entry.id, ...catalogEntryLedgerMeta(entry) },
           },
@@ -3021,7 +3123,7 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         const standing = checkStanding({
           limits: ctx.policy.budgetUsd,
           spend: ctx.spend,
-          pendingUsd: unacked.get(ctx.run.runId) ?? 0,
+          ...holds.pending(payerOf(ctx)),
         });
         if (!standing.inGoodStanding) return deny(res, ctx, route, 402, budgetError(ctx), { window: standing.window });
       }
@@ -3063,8 +3165,20 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
       }
       // Model routes report their start once the model is known (handleLlm, handleModels).
       if (route.kind !== 'llm' && route.kind !== 'models') call?.start();
-      if (route.kind === 'llm') return await handleLlm(req, res, ctx, route, rest, raw);
-      if (route.kind === 'models') return await handleModels(req, res, ctx, route, rest, raw);
+      if (route.kind === 'llm' || route.kind === 'models') {
+        const handle = route.kind === 'llm' ? handleLlm : handleModels;
+        if (req.method !== 'POST') return await handle(req, res, ctx, route, rest, raw);
+        const leave = holds.enter(ctx.run.runId);
+        if (!leave) {
+          res.setHeader('retry-after', '1');
+          return deny(res, ctx, route, 429, 'too_many_model_calls');
+        }
+        try {
+          return await handle(req, res, ctx, route, rest, raw);
+        } finally {
+          leave();
+        }
+      }
       if (route.kind === 'mcp') return await handleMcp(req, res, ctx, route, rest, raw);
       // AP3.4: a Discord reply built from an answer given without tools, or from no answer at all, is footnoted.
       if (isDiscordReply(route, req.method, rest)) {
