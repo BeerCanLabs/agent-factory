@@ -29,6 +29,9 @@ export type OpenedLedger = {
   store?: FileLedger;
 };
 
+/** A segment sealed on time is never larger than this; one from before segments were planned is not held to be merged. */
+const MERGE_ROWS = 200_000;
+
 /** Rows of `path` after `seq`, a batch at a time. */
 function* batchesAfter(path: string, seq: number, size = 5000): Generator<ChainedEvent[]> {
   let batch: ChainedEvent[] = [];
@@ -66,6 +69,16 @@ export async function openLedger(path: string, opts: OpenLedgerOptions): Promise
       const shipped = anchors.reduce((m, a) => Math.max(m, a.toSeq), 0);
       for (const rows of batchesAfter(path, shipped)) await sink.write({ fromSeq: rows[0].seq, toSeq: rows.at(-1)!.seq, prevHash: rows[0].prevHash, hash: rows.at(-1)!.hash, rows });
     }
+    if (sink?.writeMerged && check.rows <= MERGE_ROWS) {
+      try {
+        if ((await sink.mergedTo?.()) !== checked.lastSeq) {
+          const rows = [...batchesAfter(path, record?.baseSeq ?? 0, MERGE_ROWS)].flat();
+          await sink.writeMerged({ fromSeq: rows[0].seq, toSeq: rows.at(-1)!.seq, prevHash: rows[0].prevHash, hash: rows.at(-1)!.hash, rows });
+        }
+      } catch (err) {
+        console.error(`[ledger] the checkpoints of a sealed segment were not merged: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     const occupied = (await opts.occupied?.()) ?? [];
     record = sealSegment(path, { seq: checked.lastSeq, hash: check.head }, Math.max(record?.segment ?? 1, ...occupied) + 1, now);
     sink = opts.sinkOf(record);
@@ -74,7 +87,7 @@ export async function openLedger(path: string, opts: OpenLedgerOptions): Promise
   const known = await history();
   const store = (opts.create ?? ((o) => new FileLedger(path, o)))({ now: opts.now, genesis: record?.genesis, base: record?.baseSeq, segment: record?.segment ?? 1, history: known });
   // The first row of a sealed segment's successor; written here too when a start was cut short before it.
-  if (record?.previous.sealed && store.since(0).length === 0) {
+  if (record?.previous.sealed && store.live().length === 0) {
     store.append({ timestamp: record.startedAt, agentId: 'factory', type: 'action', action: 'LEDGER_SEGMENT_SEALED', actor: 'system:ledger', payloadSha256: record.previous.archiveSha256 });
   }
   return { check, record, sink, anchors, history: known, store };

@@ -78,7 +78,7 @@ export class AgentRegistry {
     if (!this.dir) return;
     try {
       const filePath = join(this.dir, `${agent.id}.json`);
-      if (existsSync(filePath)) write(filePath, agent);
+      if (existsSync(filePath) || existsSync(`${filePath}.prev`)) write(filePath, agent);
     } catch (err) {
       this.warn(`failed to persist dynamic agent state ${agent.id}:`, err);
     }
@@ -89,7 +89,7 @@ export class AgentRegistry {
     if (!this.dir) return;
     try {
       const filePath = join(this.dir, `${agentId}.json`);
-      if (!existsSync(filePath)) return;
+      if (!existsSync(filePath) && !existsSync(`${filePath}.prev`)) return;
       const file = new StateFile(filePath);
       file.read();
       file.remove();

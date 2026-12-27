@@ -60,6 +60,21 @@ describe('R2 a damaged file is never read as empty', () => {
       assert.match(shaped.damaged ?? '', /not a list/);
     }));
 
+  it('missing with its previous copy still there is an interrupted write, not an empty store; removed on purpose stays gone', () =>
+    inDir((dir) => {
+      const path = join(dir, 'a.json');
+      const f = new StateFile<number[]>(path, quiet);
+      f.write([1]);
+      f.write([1, 2]);
+      rmSync(path);
+      const again = new StateFile<number[]>(path, quiet);
+      assert.deepEqual(again.read(), [1]);
+      again.write([1, 3]);
+      assert.deepEqual(new StateFile<number[]>(path, quiet).read(), [1, 3]);
+      again.remove();
+      assert.equal(new StateFile<number[]>(path, quiet).read(), undefined);
+    }));
+
   it('a repaired file is accepted when it is read again', () =>
     inDir((dir) => {
       const path = join(dir, 'a.json');

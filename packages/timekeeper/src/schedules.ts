@@ -106,11 +106,10 @@ export class ScheduleStore {
   /** What each enabled schedule owes at the end of `minutes`, marking the minute so it is never owed again. */
   checkOwed(minutes: readonly Date[], limitMs: number): Array<Owed & { schedule: ScheduledAction }> {
     const zones = new Map<string, ReturnType<typeof getZonedTimeParts>[]>();
-    const index = new Map(minutes.map((m, i) => [m, i]));
-    const partsOf = (tz: string, minute: Date) => {
-      const all = zones.get(tz) ?? [];
-      zones.set(tz, all);
-      return (all[index.get(minute)!] ??= getZonedTimeParts(minute, tz));
+    const partsIn = (tz: string) => {
+      let all = zones.get(tz);
+      if (!all) zones.set(tz, (all = []));
+      return (i: number) => (all[i] ??= getZonedTimeParts(minutes[i], tz));
     };
     const keyOf = (p: ReturnType<typeof getZonedTimeParts>) => `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
     const now = minutes.at(-1);
@@ -119,14 +118,15 @@ export class ScheduleStore {
       if (!schedule.enabled || !now) continue;
       const tz = schedule.timezone || 'America/Los_Angeles';
       const since = Date.parse(schedule.createdAt);
-      const o = owed(minutes, limitMs, (minute) => {
+      const partsAt = partsIn(tz);
+      const o = owed(minutes, limitMs, (minute, i) => {
         // Not due before it existed; the current minute counts whatever the clock said when it was created.
         if (minute !== now && minute.getTime() < since) return false;
-        const parts = partsOf(tz, minute);
+        const parts = partsAt(i);
         return cronMatches(schedule.cron, parts) && schedule.lastRunMinute !== keyOf(parts);
       });
       if (!o) continue;
-      schedule.lastRunMinute = keyOf(partsOf(tz, o.at));
+      schedule.lastRunMinute = keyOf(getZonedTimeParts(o.at, tz));
       if (o.outcome !== 'missed') schedule.lastRunAt = now.toISOString();
       out.push({ ...o, schedule });
     }

@@ -25,7 +25,7 @@ import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileMailboxStore, FileRunStore, restoreMailboxes, type PropertyManagerState, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleLedgerHash, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -166,8 +166,15 @@ const configOpening = (async () => {
 
 function defaultPolicy() {
   if (!process.env.FACTORY_DEFAULT_POLICY) return undefined;
-  const checked = validatePolicy(JSON.parse(process.env.FACTORY_DEFAULT_POLICY));
-  if (!checked.ok) throw new Error(`FACTORY_DEFAULT_POLICY: ${checked.error}`);
+  let raw: { hosts?: unknown };
+  try {
+    raw = JSON.parse(process.env.FACTORY_DEFAULT_POLICY);
+  } catch (err) {
+    throw new Error(`FACTORY_DEFAULT_POLICY is not JSON: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const checked = validatePolicy(raw);
+  // The field most likely to need a change is shown; the rest may hold settings that do not belong in a log.
+  if (!checked.ok) throw new Error(`FACTORY_DEFAULT_POLICY is refused: ${checked.error}${/host/i.test(checked.error) ? ` (hosts is ${JSON.stringify(raw?.hosts)})` : ''}; correct the setting and start again`);
   return checked.policy;
 }
 
@@ -308,7 +315,8 @@ if (deployProviderType === 'aws') {
 function modelCatalogFromEnv(json: string | undefined): FactoryState['modelCatalog'] {
   if (!json?.trim()) return {};
   try {
-    const raw = JSON.parse(json) as Record<string, { provider?: unknown; id?: unknown; region?: unknown; endpoint?: unknown; serviceTier?: unknown; price?: { inputPerMTok?: unknown; outputPerMTok?: unknown } }>;
+    const raw = JSON.parse(json) as Record<string, { provider?: unknown; id?: unknown; region?: unknown; endpoint?: unknown; serviceTier?: unknown; price?: { inputPerMTok?: unknown; outputPerMTok?: unknown; cacheReadPerMTok?: unknown; cacheWritePerMTok?: unknown } }>;
+    const amount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
     const out: NonNullable<FactoryState['modelCatalog']> = {};
     for (const [name, m] of Object.entries(raw ?? {})) {
       if (!m || typeof m.provider !== 'string') continue;
@@ -321,7 +329,13 @@ function modelCatalogFromEnv(json: string | undefined): FactoryState['modelCatal
         ...(typeof m.region === 'string' ? { region: m.region } : {}),
         ...(typeof m.endpoint === 'string' ? { endpoint: m.endpoint } : {}),
         ...(isServiceTier(m.serviceTier) ? { serviceTier: m.serviceTier } : {}),
-        ...(p && typeof p.inputPerMTok === 'number' && typeof p.outputPerMTok === 'number' ? { price: { inputPerMTok: p.inputPerMTok, outputPerMTok: p.outputPerMTok } } : {}),
+        ...(p && typeof p.inputPerMTok === 'number' && typeof p.outputPerMTok === 'number' ? {
+              price: {
+                inputPerMTok: p.inputPerMTok, outputPerMTok: p.outputPerMTok,
+                ...(amount(p.cacheReadPerMTok) ? { cacheReadPerMTok: p.cacheReadPerMTok } : {}),
+                ...(amount(p.cacheWritePerMTok) ? { cacheWritePerMTok: p.cacheWritePerMTok } : {}),
+              },
+            } : {}),
       };
     }
     return out;
@@ -401,7 +415,7 @@ setInterval(archiveRuns, 86_400_000).unref();
 
 const recoveryOutbox = docBackendFromUri<RecoveryOutboxDoc>(process.env.FACTORY_RECOVERY_OUTBOX_URI, join(DATA_DIR, 'auth', 'recovery-outbox'), awsCli);
 
-const state: FactoryState = {
+const state: FactoryState & Pick<PropertyManagerState, 'mailboxStore'> = {
   agents: new Map(allAgents.map((a) => [a.id, a])),
   groups,
   principals,
@@ -463,7 +477,7 @@ const state: FactoryState = {
       settleOnEnd(state)(run);
     },
   }),
-  // #601: FACTORY_RUN_TOKEN_ALG defaults unset (HS256). ES256 waits on #764 before anyone turns the flag on.
+  // #601: FACTORY_RUN_TOKEN_ALG defaults unset (HS256).
   runTokens: runTokensFromEnv(process.env, asKeys),
   // CF6: new agents are created from a configuration, not registered from a repository. Agents already registered are untouched.
   newAgentsFromConfigurationOnly: true,
@@ -491,6 +505,8 @@ const state: FactoryState = {
   idleMs: IDLE_MS,
   idleTimers: new Map(),
   mailboxes: new Map(),
+  // AM7: messages an agent has not confirmed are kept, so a restart loses none.
+  mailboxStore: new FileMailboxStore(join(DATA_DIR, 'mailboxes')),
   gatekeeperIngressUrl: process.env.GATEKEEPER_INGRESS_URL,
   addonsDir: process.env.FACTORY_ADDONS_DIR || join(DATA_DIR, 'addons'),
   // §6.20 (TSK-514): the add-on host. Docker on compose; ECS and Cloud Run follow (TSK-516, TSK-517). Off with FACTORY_ADDONS=off.
@@ -711,6 +727,9 @@ const sealWhenDue = async () => {
       await checkpointer?.drain();
       if (!acceptingRows) return;
       if (checkpointer && checkpointer.shippedTo < ledgerStore.head().seq) continue;
+      // One object for the whole segment: a start without this disk reads it for last month's spend.
+      await checkpointer?.merge().catch((err) => console.error(`[control-plane] ledger checkpoints were not merged: ${err instanceof Error ? err.message : String(err)}`));
+      if (!acceptingRows || (checkpointer && checkpointer.shippedTo < ledgerStore.head().seq)) continue;
       const record = ledgerStore.seal(next, DATA_DIR);
       opened.record = record;
       const sink = wormSinkOf(record);
@@ -795,6 +814,8 @@ await refreshAdmittedFinleySoulOnStart(state);
 await refreshAdmittedManagerSoulOnStart(state);
 
 const server = createFactoryServer(state);
+// AM7: before any request is served, and after everything a run needs is in place: it may wake agents.
+await restoreMailboxes(state);
 const stream = attachEventStream(server, state, inspector);
 startQueuePollers(state.agents.values(), (id, o) => createRun(state, id, o), awsCli);
 server.listen(PORT, '0.0.0.0', () => {

@@ -43,7 +43,7 @@ describe('LG2 segments sealed on a plan', () => {
     const head = l.head();
     const record = l.seal();
     assert.equal(sha(archivePath(r.path, 1)), bytes);
-    const first = l.since(0)[0];
+    const first = l.live()[0];
     assert.deepEqual([first.seq, first.prevHash, first.action, first.payloadSha256], [head.seq + 1, head.hash, 'LEDGER_SEGMENT_SEALED', bytes]);
     assert.equal(record.genesis, head.hash);
     r.spend(l, 2);
@@ -170,7 +170,7 @@ describe('LG2 segments sealed on a plan', () => {
     rmSync(archivePath(r.path, 1));
     const again = await r.open();
     assert.ok(existsSync(archivePath(r.path, 1)));
-    assert.equal(again.since(0)[0].action, 'LEDGER_SEGMENT_SEALED');
+    assert.equal(again.live()[0].action, 'LEDGER_SEGMENT_SEALED');
     assert.equal(usd(again), 3);
     assert.equal((await again.verifyAll()).ok, true);
   });
@@ -194,6 +194,71 @@ describe('LG2 segments sealed on a plan', () => {
     const all = await checking;
     assert.deepEqual(all.segments.filter((s) => !s.ok), []);
     assert.equal(all.segments.length, 2);
+  });
+
+  it('recent event ids stay readable through a seal and a restart, so a row sent again is recognised', async () => {
+    const r = rig();
+    const l = await r.open();
+    l.append({ timestamp: '2026-10-05T00:00:00.000Z', agentId: 'ada', type: 'llm', actor: 'run:ada', costUsd: 1, eventId: 'ev-1' });
+    const reader = l.head().seq;
+    l.append({ timestamp: '2026-10-05T00:00:00.000Z', agentId: 'ada', type: 'llm', actor: 'run:ada', costUsd: 1, eventId: 'ev-2' });
+    l.seal();
+    const ids = (rows: Iterable<{ eventId?: string }>) => [...rows].flatMap((x) => x.eventId ?? []);
+    assert.deepEqual(ids(l.since(reader)), ['ev-2'], 'a reader that had not caught up before the seal misses nothing');
+    assert.deepEqual(ids((await r.open()).since(0)), ['ev-1', 'ev-2']);
+    r.set('2026-11-02T00:00:00.000Z'); // two days into the next month, after another seal
+    l.append({ timestamp: '2026-10-31T00:00:00.000Z', agentId: 'ada', type: 'llm', actor: 'run:ada', costUsd: 1, eventId: 'ev-3' });
+    const next = await r.open();
+    assert.ok(ids(next.since(0)).includes('ev-3'), 'at least a week is held');
+    assert.equal(next.live().length, 1, 'and only the live segment is checkpointed');
+
+    // Even across a recovery, which starts a chain of its own.
+    writeFileSync(r.path, readFileSync(r.path, 'utf8') + '{"torn":');
+    const { recoverFailedLedger } = await import('./index.js');
+    recoverFailedLedger(r.path, { failedAtSeq: 1, failure: 'x' });
+    assert.ok(ids((await r.open()).replay({ from: '2026-10-26' })).includes('ev-3'));
+  });
+
+  it('a start without the ledger\'s disk reads one merged object and the checkpoints after it', async () => {
+    const r = rig();
+    const l = await r.open();
+    const sink = r.sinkOf(undefined);
+    const c = new Checkpointer(l, sink);
+    await c.init();
+    for (let i = 0; i < 5; i++) (r.spend(l, 2), await c.flush());
+    await c.merge();
+    r.spend(l, 1);
+    await c.flush();
+    const at = join(r.root, 'worm', 's1');
+    const names = readdirSync(at);
+    assert.equal((await sink.list()).length, 6, 'the checkpoints stay, and are still what a chain is verified against');
+    const merged = names.find((n) => n.startsWith('merged-'))!;
+    const text = readFileSync(join(at, merged), 'utf8');
+    const parse = (rows: string[]) => rows.map((x) => (JSON.parse(x) as { seq: number }).seq);
+    const all = Array.from({ length: 11 }, (_, i) => i + 1);
+    // Checkpoints the merged object covers are not read: here they are unreadable.
+    const covered = names.filter((n) => n.startsWith('ckpt-')).sort().slice(0, 5);
+    const kept = covered.map((n) => readFileSync(join(at, n), 'utf8'));
+    for (const n of covered) writeFileSync(join(at, n), '');
+    assert.deepEqual(parse(await sink.readAllRows()), all);
+    covered.forEach((n, i) => writeFileSync(join(at, n), kept[i]));
+    // A merged object that is not whole is set aside.
+    writeFileSync(join(at, merged), text.slice(0, text.length / 2));
+    const error = console.error;
+    console.error = () => {};
+    try {
+      assert.deepEqual(parse(await sink.readAllRows()), all);
+    } finally {
+      console.error = error;
+    }
+  });
+
+  it('a segment sealed at start is merged too', async () => {
+    const r = rig();
+    r.spend(await r.open(), 3);
+    r.set('2026-11-10T00:00:00.000Z');
+    await r.open();
+    assert.equal(await r.sinkOf(undefined).mergedTo(), 3);
   });
 
   it('a range too large to hold is refused, a page of it is not', async () => {
