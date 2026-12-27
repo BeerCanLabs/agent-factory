@@ -26,6 +26,8 @@ export type RunState =
 export const RUN_STAGES = [
   'launchRequested',
   'launchAccepted',
+  'imagePullStarted',
+  'imagePulled',
   'containerStarted',
   'memoryReady',
   'workerStarted',

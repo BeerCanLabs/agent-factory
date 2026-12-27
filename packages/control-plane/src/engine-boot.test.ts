@@ -298,6 +298,7 @@ describe('LG2 segments sealed while the control plane runs', () => {
       assert.equal((await b.get('/api/v1/ledger/verify')).body.ok, true);
       await b.stop();
       assert.ok(readdirSync(join(dir, 'worm', 'segment-2')).length > 0);
+      assert.ok(readdirSync(join(dir, 'worm')).some((n) => n.startsWith('merged-')));
       const again = await boot(dir, env);
       assert.equal(await again.listening, true, again.log());
       assert.equal((await again.get('/api/v1/spend')).body.agents['echo-agent'].month.usd, 5);

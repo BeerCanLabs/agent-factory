@@ -725,6 +725,9 @@ const sealWhenDue = async () => {
       await checkpointer?.drain();
       if (!acceptingRows) return;
       if (checkpointer && checkpointer.shippedTo < ledgerStore.head().seq) continue;
+      // One object for the whole segment: a start without this disk reads it for last month's spend.
+      await checkpointer?.merge().catch((err) => console.error(`[control-plane] ledger checkpoints were not merged: ${err instanceof Error ? err.message : String(err)}`));
+      if (!acceptingRows || (checkpointer && checkpointer.shippedTo < ledgerStore.head().seq)) continue;
       const record = ledgerStore.seal(next, DATA_DIR);
       opened.record = record;
       const sink = wormSinkOf(record);
