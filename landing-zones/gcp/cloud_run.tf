@@ -80,8 +80,8 @@ resource "google_cloud_run_v2_service" "control_plane" {
 
       resources {
         limits = {
-          cpu    = "1000m"
-          memory = "2Gi"
+          cpu    = var.control_plane_cpu
+          memory = var.control_plane_memory
         }
       }
 
@@ -265,6 +265,14 @@ resource "google_cloud_run_v2_service" "control_plane" {
       env {
         name  = "FACTORY_RUNS_DIR"
         value = "/data/runs"
+      }
+      env {
+        name  = "FACTORY_RUNS_STORE_URI"
+        value = "gcs://${google_storage_bucket.state.name}/runs"
+      }
+      env {
+        name  = "NODE_OPTIONS"
+        value = "--max-old-space-size=${var.control_plane_max_old_space_mb}"
       }
       env {
         name  = "FACTORY_SYSTEMS_DIR"
