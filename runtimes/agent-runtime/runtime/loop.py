@@ -10,7 +10,9 @@ import json
 import os
 import re
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
@@ -1165,10 +1167,33 @@ WARM_SAFETY_SECONDS = 30
 
 
 def warm_window(warm: int) -> float:
-    """The stay-warm window after a turn arrives: `warmDownSeconds` less a safety margin (at most half the window)."""
+    """The stay-warm window after a turn ends: `warmDownSeconds` less a safety margin (at most half the window)."""
     if warm <= 0:
         return 0
     return max(1, warm - min(WARM_SAFETY_SECONDS, warm // 2))
+
+
+TURN_BEAT_SECONDS = 15.0
+
+
+@contextmanager
+def turn_under_way(factory: Factory, warm: int = 0):
+    """RT6: a turn is not idle time. While one is being handled the factory hears `busy`, and once more as it ends, so the
+    idle window starts from there. The factory's run caps still end a run that never finishes."""
+    every = min(TURN_BEAT_SECONDS, max(1.0, warm / 3)) if warm > 0 else TURN_BEAT_SECONDS
+    over = threading.Event()
+
+    def beat() -> None:
+        while not over.wait(every):
+            factory.heartbeat(busy=True)
+
+    beating = threading.Thread(target=beat, name="turn-heartbeat", daemon=True)
+    beating.start()
+    try:
+        yield
+    finally:
+        over.set()
+        factory.heartbeat(busy=True)
 
 
 def main(factory: Factory | None = None) -> int:
@@ -1239,16 +1264,16 @@ def main(factory: Factory | None = None) -> int:
         payload = factory.input()
         is_smoke = payload.get("factoryKind") == "smoke"
         is_helper = is_helper_payload(payload)
-        arrived = time.time()
-        last_reply = handle(factory, soul, mind, tools, payload)
-        turns += 1
-        # A conversational agent stays warm to answer follow-ups without a cold start; the idle window is the factory's.
         is_background = is_scheduled_payload(payload)
         warm = 0 if (is_smoke or is_background) else int(config.get("warmDownSeconds") or 0)
-        # #961: the factory stops a run `warmDownSeconds` (plus a short grace) after its last turn *arrived*. Count the
-        # window the same way, less a safety margin, so a long poll is never cut off by the factory mid-call.
+        with turn_under_way(factory, warm):
+            last_reply = handle(factory, soul, mind, tools, payload)
+        turns += 1
+        # A conversational agent stays warm to answer follow-ups without a cold start; the idle window is the factory's.
+        # #961, RT6: the factory stops a run `warmDownSeconds` (plus a short grace) after it last heard a turn was under
+        # way. Count the window the same way, less a safety margin, so a long poll is never cut off mid-call.
         window = warm_window(warm)
-        deadline = arrived + window
+        deadline = time.time() + window
         # Background work keeps the run open (and keeps reading the mailbox) past the idle window until it is done:
         # a new message never waits for it and never stops it.
         while (warm and time.time() < deadline) or working():
@@ -1272,17 +1297,17 @@ def main(factory: Factory | None = None) -> int:
                 break
             nxt = message.get("payload")
             if isinstance(nxt, dict):
-                arrived = time.time()
-                try:
-                    handle(factory, soul, mind, tools, nxt)
-                except Exception as err:  # one person's message must not end the others' turns
-                    print(f"[runtime] a turn failed: {type(err).__name__}", file=sys.stderr)
+                with turn_under_way(factory, warm):
                     try:
-                        deliver(factory, nxt, "I could not process that message.")
-                    except Exception:
-                        pass
+                        handle(factory, soul, mind, tools, nxt)
+                    except Exception as err:  # one person's message must not end the others' turns
+                        print(f"[runtime] a turn failed: {type(err).__name__}", file=sys.stderr)
+                        try:
+                            deliver(factory, nxt, "I could not process that message.")
+                        except Exception:
+                            pass
                 turns += 1
-                deadline = arrived + window
+                deadline = time.time() + window
         if working():
             print("[runtime] waiting for background work to finish")
             bg.wait(background.FINAL_WAIT_SECONDS)
