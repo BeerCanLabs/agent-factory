@@ -16,6 +16,7 @@ export {
   type JwksFetcher,
 } from './access.js';
 
+export { AddressLimit, PendingTable, clientAddress, trustedProxyCountFromEnv } from './client-address.js';
 export { API_KEY_PREFIX, apiKeyFromAuthorization, generateApiKey, hashApiKey, sameHash } from './keys.js';
 export {
   AS_SIGNING_ALG,

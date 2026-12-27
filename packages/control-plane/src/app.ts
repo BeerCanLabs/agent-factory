@@ -9,7 +9,7 @@ import { hostAllowlist } from './host-allowlist.js';
 import { forwardIngressHook } from './ingress-hooks.js';
 import { installOutboundProxy } from './outbound-proxy.js';
 import { handleAuthMigration } from './auth-migration.js';
-import { apiKeyFromAuthorization } from '@beercanlabs/factory-auth';
+import { apiKeyFromAuthorization, trustedProxyCountFromEnv } from '@beercanlabs/factory-auth';
 import { type ApiKeyStore, type ApiKeyRecord } from '@beercanlabs/factory-bouncer';
 import { HOUSE_STAFF_FIXED_REASON, houseStaffMayCallRunOperation, houseStaffActorId, houseStaffPrivileges, isHouseStaff } from './house-staff.js';
 import {
@@ -4070,6 +4070,8 @@ import { getOpenApiDocument, getMcpSchemaCatalog, matchRoute } from './route-reg
 export function createFactoryServer(state: FactoryState): http.Server {
   // Opt-in outbound HTTPS proxy (FACTORY_OUTBOUND_HTTPS_PROXY). Unset: nothing happens. Malformed: start-up fails here.
   installOutboundProxy();
+  // A2: a malformed FACTORY_TRUSTED_PROXY_COUNT stops start-up here, not a request later.
+  trustedProxyCountFromEnv();
   // GAP-412: an already-admitted Chuck is missing from stored handoff and setup grants after an upgrade.
   syncAdmittedFinleyOnStart(state);
   // GAP-416: an already-admitted Chuck can still hold a shipped soul that never tells him to read budgets, approvers, and roles.
