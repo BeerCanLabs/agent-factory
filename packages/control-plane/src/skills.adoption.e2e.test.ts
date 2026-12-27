@@ -15,7 +15,8 @@ import { VersionedConfigStore, type ConfigBackend, type ConfigRecord } from '@be
 import { createFactoryServer, type FactoryState } from './app.js';
 import { MemoryRunStore, noopRuntime } from '@beercanlabs/factory-property-manager';
 import { PolicyStore } from '@beercanlabs/factory-gatekeeper/policy';
-import { adoptionStore, loadSkills, recordSkillChecks } from './skills.js';
+import { adoptionStore, loadSkills, recordSkillChecks, skillRegistry } from './skills.js';
+import { buildSkillsFor } from './apply.js';
 
 const ADMIN = 'adoption-admin-token';
 const HIGGINS_OWNER = 'adoption-higgins-owner-token';
@@ -308,7 +309,6 @@ describe('adoption: request, approve, remove, retire, and private skills (TSK-15
         registeredBy: 'token:admin',
         registeredAt: new Date().toISOString(),
       };
-      const { skillRegistry } = await import('./skills.js');
       skillRegistry(state).save(pkgRec);
 
       const ask = { skillId: 'pkg-tool', version: '1.0.0', reason: 'adopt packaged tool' };
@@ -322,7 +322,6 @@ describe('adoption: request, approve, remove, retire, and private skills (TSK-15
       const agent = await call('/api/v1/agents/higgins/skills', 'GET', HIGGINS_OWNER);
       assert.ok(agent.body.adopted.some((a: any) => a.id === 'pkg-tool' && a.version === '1.0.0'));
 
-      const { buildSkillsFor } = await import('./apply.js');
       const built = buildSkillsFor(state, 'higgins');
       assert.equal(built.ok, true);
       const found = (built as any).skills.find((s: any) => s.id === 'pkg-tool');
@@ -504,6 +503,32 @@ describe('adoption: request, approve, remove, retire, and private skills (TSK-15
       const left = adoptionStore(state).get('cyd', 'multi');
       assert.deepEqual([left?.state, left?.version], ['requested', '0.2.0'], 'the asker’s request is still there');
       assert.deepEqual((await call('/api/v1/skills/multi/adopters', 'GET', ADMIN)).body.map((a: { state: string; version: string }) => [a.state, a.version]).sort(), [['approved', '0.1.0'], ['requested', '0.2.0']]);
+    });
+
+    it('SK1 a version nobody has approved is neither offered nor given; one the agent already has is kept and redeployed (GAP-465)', async () => {
+      const registry = skillRegistry(state);
+      const add = (version: string, status: 'pending' | 'approved') => registry.save({
+        id: 'waits', version, packageHash: version.replace(/\D/g, '').padEnd(64, 'a'), repo: '', path: '.', commit: version.replace(/\D/g, '').padEnd(64, 'a'),
+        manifest: { ...publicManifest('waits', version) } as never, status, tests: 'passed', registeredBy: 'token:admin', registeredAt: new Date().toISOString(), published: true,
+      });
+      add('1.0.0', 'pending');
+      const early = await call('/api/v1/agents/cyd/skills', 'POST', ADMIN, { skillId: 'waits', version: '1.0.0' });
+      assert.deepEqual([early.status, early.body.error], [409, 'skill_not_approved'], JSON.stringify(early.body));
+      const offered = async () => (await call('/api/v1/agents/cyd/skills', 'GET', ADMIN)).body.available.filter((s: { id: string }) => s.id === 'waits').map((s: { version: string }) => s.version);
+      assert.deepEqual(await offered(), []);
+
+      assert.equal((await call('/api/v1/registry/skills/waits/versions/1.0.0/approve', 'POST', ADMIN, {})).status, 200);
+      assert.deepEqual(await offered(), ['1.0.0']);
+      assert.equal((await call('/api/v1/agents/cyd/skills', 'POST', ADMIN, { skillId: 'waits', version: '1.0.0' })).status, 201);
+      assert.equal((await call('/api/v1/agents/cyd/skills/waits/adoption/approve', 'POST', ADMIN, {})).status, 200);
+
+      // As a version adopted before this rule: in the configuration, checks passed, never approved.
+      add('1.0.0', 'pending');
+      add('1.1.0', 'pending');
+      const built = buildSkillsFor(state, 'cyd');
+      assert.ok(built.ok && built.skills.some((s) => s.id === 'waits' && s.version === '1.0.0'), JSON.stringify(built));
+      const moved = await call('/api/v1/agents/cyd/skills', 'POST', ADMIN, { skillId: 'waits', version: '1.1.0' });
+      assert.equal(moved.body.error, 'skill_not_approved');
     });
 
     it('an upgrade is a request for a newer approved version, decided like any other, and it replaces the version (the console’s Upgrade button)', async () => {

@@ -368,9 +368,12 @@ export function adoptContextForAgent(
         state.groups!.getUserRoles(o).length > 0 ? state.groups!.listUserGroups(o).map((g) => g.id) : [],
       )
     : [];
+  // A removed agent's configuration history is not something a new agent of the same id already has.
+  const current = state.agents.has(agentId) ? state.configs?.current(agentId)?.skills : undefined;
   return {
     agentOwners: normalizedActors,
     userGroups: [...new Set(userGroups)],
+    ...(current?.length ? { current } : {}),
     ...(state.grants
       ? {
           resolveSkillOwner: (skillId: string, rec: SkillVersionRecord) =>

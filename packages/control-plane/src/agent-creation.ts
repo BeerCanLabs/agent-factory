@@ -1356,8 +1356,9 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
     }
     const skillItem = s as { id: string; version: string; holds?: unknown; holdOverrides?: unknown };
     const rec = registry.get(skillItem.id, skillItem.version);
-    const usable = Boolean(rec && !rec.retired && rec.status !== 'rejected' && (rec.status === 'approved' || Boolean(rec.packageHash && rec.tests === 'passed')));
-    if (!usable) {
+    // SK1 (GAP-465): `canAdopt` decides what may be given; a version it would refuse for its state is unavailable here.
+    const adopt = canAdopt(registry, agentId, skillItem.id, skillItem.version, adoptCtx);
+    if (!rec || (!adopt.ok && adopt.error !== 'skill_private')) {
       const why = !rec ? 'is not registered' : rec.retired ? 'is retired' : `is ${rec.status}`;
       json(res, 409, {
         error: 'skill_unavailable',
@@ -1365,7 +1366,6 @@ export async function handleConvertAgent(state: FactoryState, req: http.Incoming
       });
       return true;
     }
-    const adopt = canAdopt(registry, agentId, skillItem.id, skillItem.version, adoptCtx);
     if (!adopt.ok) {
       json(res, 403, {
         error: 'skill_private',
