@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile, StateFileDamagedError } from '@beercanlabs/factory-ledger';
 import type { Price } from '@beercanlabs/factory-budget';
 import { formatModelDisplayLabel, type CatalogEntry, type ServiceTier } from '@beercanlabs/factory-executive';
 
@@ -108,8 +107,16 @@ interface PersistedCatalog {
   staged: StagedModel[];
 }
 
+function asCatalog(raw: unknown): PersistedCatalog {
+  const models = (raw as PersistedCatalog | null)?.models;
+  if (!models || typeof models !== 'object' || Array.isArray(models)) throw new Error('not a model catalog');
+  return raw as PersistedCatalog;
+}
+
 export class ModelStore {
-  private filePath: string;
+  private readonly file: StateFile<PersistedCatalog>;
+  /** The catalog as last saved, to go back to when a save fails. */
+  private saved?: string;
   private version = 1;
   private defaultModel?: string;
   private models = new Map<string, StoredModel>();
@@ -121,7 +128,7 @@ export class ModelStore {
     seed?: Record<string, ModelSeed>,
     initialDefaultModel?: string,
   ) {
-    this.filePath = filePath;
+    this.file = new StateFile(filePath, { parse: asCatalog });
     this.load(seed, initialDefaultModel);
   }
 
@@ -138,18 +145,12 @@ export class ModelStore {
     seed?: Record<string, ModelSeed>,
     initialDefaultModel?: string,
   ): void {
-    if (existsSync(this.filePath)) {
-      try {
-        const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedCatalog;
-        this.version = typeof raw.version === 'number' ? raw.version : 1;
-        this.defaultModel = typeof raw.defaultModel === 'string' ? raw.defaultModel : initialDefaultModel;
-        this.models = new Map(Object.entries(raw.models ?? {}));
-        this.staged = Array.isArray(raw.staged) ? raw.staged : [];
-        this.resyncBootstrap(seed);
-        return;
-      } catch (err) {
-        console.warn(`[control-plane] failed to read ${this.filePath}, initializing fresh store:`, err);
-      }
+    // R2: a catalog that cannot be read is kept as it is, its previous copy is used, and nothing is written over it.
+    const stored = this.file.read();
+    if (stored) {
+      this.adopt(stored, initialDefaultModel);
+      this.resyncBootstrap(seed);
+      return;
     }
 
     this.defaultModel = initialDefaultModel;
@@ -176,7 +177,7 @@ export class ModelStore {
           admittedBy: 'bootstrap',
         });
       }
-      this.persist();
+      if (!this.file.damaged) this.persist();
     }
   }
 
@@ -203,22 +204,42 @@ export class ModelStore {
         changed = true;
       }
     }
-    if (changed) this.persist();
+    if (changed && !this.file.damaged) this.persist();
   }
 
-  private persist(): void {
-    const dir = dirname(this.filePath);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    this.version += 1;
-    const data: PersistedCatalog = {
+  private adopt(raw: PersistedCatalog, fallbackDefault?: string): void {
+    this.version = typeof raw.version === 'number' ? raw.version : 1;
+    this.defaultModel = typeof raw.defaultModel === 'string' ? raw.defaultModel : fallbackDefault;
+    this.models = new Map(Object.entries(raw.models ?? {}));
+    this.staged = Array.isArray(raw.staged) ? raw.staged : [];
+    this.saved = JSON.stringify(this.document());
+  }
+
+  private document(): PersistedCatalog {
+    return {
       version: this.version,
       ...(this.defaultModel ? { defaultModel: this.defaultModel } : {}),
       models: Object.fromEntries(this.models.entries()),
       staged: this.staged,
     };
-    writeFileSync(this.filePath, JSON.stringify(data, null, 2), 'utf8');
+  }
+
+  /** Replaces the file whole (R2). A change that cannot be saved is undone here too, so memory never says more than disk. */
+  private persist(): void {
+    this.version += 1;
+    const data = this.document();
+    try {
+      this.file.write(data);
+      this.saved = JSON.stringify(data);
+    } catch (err) {
+      const version = this.version;
+      if (this.saved !== undefined) this.adopt(JSON.parse(this.saved) as PersistedCatalog);
+      this.version = version;
+      if (err instanceof StateFileDamagedError) {
+        throw new ModelCatalogError(503, 'model_catalog_damaged', 'The model list on disk cannot be read, so it was kept and changes are refused until an operator repairs it and restarts the factory.');
+      }
+      throw err;
+    }
   }
 
   getVersion(): number {

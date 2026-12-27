@@ -106,8 +106,6 @@ export interface AgentRecord {
   publishedAt?: string;
   lastCheckedAt?: string;
   stagedVersion?: string;
-  stagedCommit?: string;
-  pendingDrain?: boolean;
 }
 
 export interface RunRecord {

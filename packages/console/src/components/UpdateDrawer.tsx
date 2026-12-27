@@ -76,10 +76,10 @@ export const UpdateDrawer: React.FC<UpdateDrawerProps> = ({
                         <div>
                           <div className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
                             <span>{agent.name}</span>
-                            {agent.pendingDrain && (
+                            {agent.state === 'DEPLOYING' && (
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-500 border border-amber-500/30 flex items-center space-x-1">
                                 <Clock className="w-2.5 h-2.5" />
-                                <span>Drain Pending</span>
+                                <span>Installing</span>
                               </span>
                             )}
                           </div>

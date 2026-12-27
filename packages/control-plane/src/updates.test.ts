@@ -50,9 +50,10 @@ describe('updates: checkAgentUpdate', () => {
     const mockFetch = async () => ({
       ok: true,
       status: 200,
+      text: async () => 'abcdef1234567890abcdef1234567890abcdef12\n',
       json: async () => ({
         tag_name: 'v1.2.0',
-        target_commitish: 'abcdef1234567890abcdef1234567890abcdef12',
+        target_commitish: 'main',
         body: 'Release notes for 1.2.0',
         published_at: '2026-10-16T12:00:00Z',
       }),
@@ -70,13 +71,31 @@ describe('updates: checkAgentUpdate', () => {
     assert.equal(res.releaseNotes, 'Release notes for 1.2.0');
   });
 
+  it('L3: offers the full commit of the release tag, or none, never a branch name', async () => {
+    const asked: string[] = [];
+    const github = (sha: string, status = 200) => (async (url: string) => {
+      asked.push(url);
+      return url.endsWith('/releases/latest') ? Response.json({ tag_name: 'v2.0.0', target_commitish: 'main' }) : new Response(sha, { status });
+    }) as unknown as typeof fetch;
+    const agent = { id: 'donna', repo: 'BeerCanLabs/SM-donna', installedVersion: '1.0.0', deployedCommit: 'b'.repeat(40) };
+    assert.equal((await checkAgentUpdate(agent, undefined, github('a'.repeat(40)))).offeredCommit, 'a'.repeat(40));
+    assert.ok(asked[1].endsWith('/repos/BeerCanLabs/SM-donna/commits/v2.0.0'));
+    for (const [sha, status] of [['main', 200], ['a'.repeat(7), 200], ['a'.repeat(40), 404]] as const) {
+      const res = await checkAgentUpdate(agent, undefined, github(sha, status));
+      assert.deepEqual([res.offeredVersion, res.offeredCommit], ['2.0.0', undefined]);
+    }
+    const running = await checkAgentUpdate(agent, undefined, github('b'.repeat(40)));
+    assert.deepEqual([running.updateAvailable, running.installedVersion], [false, '2.0.0'], 'the deployed commit is this release');
+  });
+
   it('reports no update when already on latest version', async () => {
     const mockFetch = async () => ({
       ok: true,
       status: 200,
+      text: async () => 'abcdef1234567890abcdef1234567890abcdef12\n',
       json: async () => ({
         tag_name: 'v1.2.0',
-        target_commitish: 'abcdef1234567890abcdef1234567890abcdef12',
+        target_commitish: 'main',
         body: 'Release notes for 1.2.0',
         published_at: '2026-10-16T12:00:00Z',
       }),

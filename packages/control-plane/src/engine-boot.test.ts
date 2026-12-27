@@ -1,4 +1,5 @@
 // The control plane started as a process, as a deployment does: where its state goes, and what survives a restart.
+import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 const ENTRY = fileURLToPath(new URL('./index.ts', import.meta.url));
 const AGENTS = fileURLToPath(new URL('../test-fixtures/agents', import.meta.url));
-const TOKEN = 'boot-test-token-0123456789';
+const TOKEN = randomUUID();
 
 const freePort = () =>
   new Promise<number>((resolve) => {

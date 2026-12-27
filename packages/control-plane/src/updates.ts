@@ -73,6 +73,26 @@ export function extractGitHubRepo(repoUrl?: string | null): { owner: string; rep
   return null;
 }
 
+/** An offer names one exact commit (L3): never a branch, a tag or a short id. */
+export const FULL_COMMIT = /^[0-9a-f]{40}$/;
+
+/** The full commit a release's tag points at, or undefined when GitHub does not say. */
+export async function resolveReleaseCommit(repoUrl: string, tag: string, token?: string, fetchFn: typeof fetch = globalThis.fetch): Promise<string | undefined> {
+  const parsed = extractGitHubRepo(repoUrl);
+  if (!parsed) return undefined;
+  try {
+    const res = await fetchFn(`https://api.github.com/repos/${parsed.owner}/${parsed.repo}/commits/${encodeURIComponent(tag)}`, {
+      headers: { Accept: 'application/vnd.github.sha', 'User-Agent': 'agent-factory-update-checker', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      signal: AbortSignal.timeout(5_000),
+    });
+    const sha = res.ok ? (await res.text()).trim() : '';
+    return FULL_COMMIT.test(sha) ? sha : undefined;
+  } catch (err) {
+    console.warn(`[updates] could not read the commit of ${parsed.owner}/${parsed.repo} ${tag}:`, err instanceof Error ? err.message : err);
+    return undefined;
+  }
+}
+
 /**
  * Fetches the latest published release for a GitHub repository using the GitHub REST API.
  */
@@ -114,7 +134,7 @@ export async function fetchLatestRelease(
     return {
       tagName: data.tag_name,
       version,
-      commitSha: data.target_commitish,
+      commitSha: await resolveReleaseCommit(repoUrl, data.tag_name, token, fetchFn),
       body: data.body ?? '',
       publishedAt: data.published_at ?? new Date().toISOString(),
     };
@@ -212,11 +232,13 @@ export async function checkAgentUpdate(
     };
   }
 
-  const updateAvailable = isNewerVersion(release.version, installedVersion);
+  // The deployed commit is what runs: when it is this release's, the release is installed whatever the version says.
+  const running = release.commitSha !== undefined && release.commitSha === agent.deployedCommit;
+  const updateAvailable = !running && isNewerVersion(release.version, installedVersion);
 
   return {
     updateAvailable,
-    installedVersion,
+    installedVersion: running ? release.version : installedVersion,
     offeredVersion: release.version,
     offeredCommit: release.commitSha,
     releaseNotes: release.body,

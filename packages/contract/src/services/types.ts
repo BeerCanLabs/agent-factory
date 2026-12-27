@@ -246,6 +246,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/connectors.ts',
       'packages/control-plane/src/ai-providers.ts',
       'packages/control-plane/src/updates.ts',
+      'packages/control-plane/src/updates-install.ts',
       'packages/control-plane/src/group-routes.ts',
       'packages/control-plane/src/skill-models.ts',
       'packages/control-plane/src/fleet-state.ts',

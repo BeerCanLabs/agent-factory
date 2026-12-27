@@ -26,7 +26,8 @@ import {
 } from './auth-method.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { timingSafeEqual, randomUUID, createHash, createHmac } from 'node:crypto';
-import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer } from './updates.js';
+import { checkAgentUpdate, extractGitHubRepo, isNewerVersion, parseSemVer, resolveReleaseCommit } from './updates.js';
+import { installOfferedUpdate } from './updates-install.js';
 import type { SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { bindSecrets } from '@beercanlabs/factory-secrets-bind';
 import { redactSecrets, payloadHash, type ChainedEvent, type CheckpointSink, type LedgerStore } from '@beercanlabs/factory-ledger';
@@ -195,7 +196,7 @@ import { handleLegacyCredentialRoutes } from './legacy-credentials.js';
 import { verifyResourceRequest } from './resource-verifier.js';
 import type { LegacyCredentialUse } from './legacy-credential-use.js';
 export { McpOAuthStore, getOAuthIssuer } from './mcp-oauth.js';
-import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
+import { CONDUCTOR_SKILL, CheckStateLog, DELIVERY_ID, DeliveryLog, GITHUB_EVENT, OPS_SKILL, UNNAMED_DELIVERY_KEEP_MS, checkCompletedKey, checkStateOf, checkStateStorageKey, conductorEventFor, conductorInput, fleetConfigAllowsRepo, opsEventFor, queuedCheckCompletedRun } from './github-webhooks.js';
 import { handleSystems, type SystemsStore } from './systems.js';
 import { handleConnectors } from './connectors.js';
 import type { ScheduleStore } from '@beercanlabs/factory-timekeeper';
@@ -459,6 +460,8 @@ export type FactoryState = {
   nonManagerSharedRuns?: Set<string>;
   /** Short-lived cache of bound secret values, so pre-flight and redaction do not hit the vault on every wake. */
   secretCache?: Map<string, { value: string; at: number }>;
+  /** How release checks reach GitHub (tests); the global fetch when unset. */
+  releaseFetch?: typeof fetch;
   /** Provider keys only the gatekeeper-egress holds (injected at egress, S1). Pre-flight treats them as satisfied and never reads them. */
   gatekeeperEgressHeldSecrets?: Set<string>;
   /** E4-S3: reserved prefix of runtime-added system secrets; a secret under it is held. */
@@ -4473,7 +4476,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         byState: runCounts,
       },
       ledger: {
-        totalRows: state.ledger.query().length,
+        totalRows: state.ledger.size,
         wormConfigured: Boolean(state.ledgerSink),
       },
       spendUsd: {
@@ -4591,8 +4594,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
         if (matched) {
           const sem = parseSemVer(release.tag_name);
           const offeredVersion = sem ? `${sem.major}.${sem.minor}.${sem.patch}` : release.tag_name.replace(/^v/, '');
+          // An announcement that arrives late, or again, never replaces a newer offer.
+          if (matched.offeredVersion && isNewerVersion(matched.offeredVersion, offeredVersion)) {
+            json(res, 200, { ok: true, ignored: true, reason: 'a newer release is already offered' });
+            return;
+          }
+          const releaseCommit = await resolveReleaseCommit(repoUrl, String(release.tag_name), process.env.FACTORY_AGENT_SOURCE_TOKEN, state.releaseFetch);
           matched.offeredVersion = offeredVersion;
-          matched.offeredCommit = release.target_commitish;
+          // L3: an offer names one exact commit. When it cannot be read now, installing reads it again.
+          if (releaseCommit) matched.offeredCommit = releaseCommit;
+          else delete matched.offeredCommit;
           matched.releaseNotes = release.body ?? '';
           matched.publishedAt = release.published_at ?? new Date().toISOString();
           matched.updateAvailable = isNewerVersion(offeredVersion, matched.installedVersion ?? '0.1.0');
@@ -4783,11 +4794,16 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
     // One run per delivery per agent: a redelivery (GitHub's retry, or a person's "Redeliver") starts nothing new. GitHub
     // signs the body, not the delivery id, so an app delivery is also deduplicated on the body's sha256.
     const deliveries = webhookDeliveries(state);
-    const keys = [...(delivery ? [delivery] : []), ...(viaApp ? [createHash('sha256').update(rawBytes).digest('hex')] : [])];
+    // A1 (GAP-526): so is every other signed delivery, under a key of its own secret. A delivery that never named itself
+    // is one its sender may repeat on purpose, so it counts for minutes only. A hook that sends the plain shared secret
+    // proves nothing about the body, so its body is not compared.
+    const bodySha = createHash('sha256').update(rawBytes).digest('hex');
+    const keys = [...(delivery ? [delivery] : []), ...(viaApp ? [bodySha] : hmacSignature ? [`hook-${bodySha.slice(0, 48)}`] : [])];
+    const keepMs = delivery ? undefined : UNNAMED_DELIVERY_KEEP_MS;
     const claimed: string[] = [];
     let prior: ReturnType<DeliveryLog['claim']>;
     for (const key of keys) {
-      const seen = deliveries.claim(agent.id, key);
+      const seen = deliveries.claim(agent.id, key, keepMs);
       if (seen) prior ??= seen;
       else claimed.push(key);
     }
@@ -5386,7 +5402,7 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     if (agent.createdFrom === 'configuration') return json(res, 409, { error: 'configuration_agent', message: 'an agent created from a configuration runs the pinned runtime, which the factory moves, not a repository release' });
-    const update = await checkAgentUpdate(agent, process.env.FACTORY_AGENT_SOURCE_TOKEN);
+    const update = await checkAgentUpdate(agent, process.env.FACTORY_AGENT_SOURCE_TOKEN, state.releaseFetch);
     Object.assign(agent, update);
     registryOf(state).save(agent);
     json(res, 200, update);
@@ -5404,31 +5420,8 @@ async function routeInner(state: FactoryState, req: http.IncomingMessage, res: h
       return;
     }
     if (agent.createdFrom === 'configuration') return json(res, 409, { error: 'configuration_agent', message: 'an agent created from a configuration runs the pinned runtime, which the factory moves, not a repository release' });
-    const body = await readJson(req);
-    const mode = (body.mode === 'restart_now' ? 'restart_now' : 'drain') as 'drain' | 'restart_now';
-    const targetCommit = (body.commit as string | undefined) ?? agent.offeredCommit ?? agent.commit;
-    const targetVersion = (body.version as string | undefined) ?? agent.offeredVersion;
-    if (!targetCommit) {
-      json(res, 400, { error: 'no_commit_available', message: 'No target commit available to install' });
-      return;
-    }
-    if (agent.state === 'WORKING' && mode === 'drain') {
-      agent.stagedCommit = targetCommit;
-      agent.stagedVersion = targetVersion;
-      agent.pendingDrain = true;
-      registryOf(state).save(agent);
-      json(res, 200, { ok: true, status: 'staged_drain', agentId, commit: targetCommit, version: targetVersion });
-      return;
-    }
-    agent.commit = targetCommit;
-    agent.deployedCommit = targetCommit;
-    if (targetVersion) agent.installedVersion = targetVersion;
-    agent.updateAvailable = false;
-    delete agent.pendingDrain;
-    delete agent.stagedCommit;
-    delete agent.stagedVersion;
-    registryOf(state).save(agent);
-    json(res, 200, { ok: true, status: 'applied', agentId, commit: targetCommit, version: targetVersion });
+    const out = await installOfferedUpdate(state, agent, await readJson(req), principal.actor);
+    json(res, out.status, out.body);
     return;
   }
 

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, AlertTriangle, Clock, Zap, CheckCircle2, X } from 'lucide-react';
+import { ArrowRight, Clock, CheckCircle2, X } from 'lucide-react';
 import type { AgentRecord } from '../api/types.js';
 import { factoryApi } from '../api/client.js';
 import { failed } from './friendly-error.js';
@@ -13,7 +13,6 @@ interface DrainModalProps {
 }
 
 export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, onSuccess }) => {
-  const [mode, setMode] = useState<'drain' | 'restart_now'>('drain');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
 
@@ -28,7 +27,6 @@ export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, 
     setError(null);
     try {
       await factoryApi.installAgentUpdate(agent.id, {
-        mode: isWorking ? mode : 'restart_now',
         version: agent.offeredVersion,
         commit: agent.offeredCommit,
       });
@@ -90,74 +88,17 @@ export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, 
 
           {/* Lifecycle & Reboot Strategy */}
           {isWorking ? (
-            <div className="space-y-2 pt-2">
-              <div className="flex items-center space-x-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
-                <AlertTriangle className="w-4 h-4" />
-                <span>Agent is currently WORKING on a run</span>
-              </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Choose how you want to apply this update without disrupting active conversations:
-              </p>
-
-              <div className="space-y-2 pt-1">
-                <label
-                  onClick={() => setMode('drain')}
-                  className={`flex items-start space-x-3 p-3 rounded-lg border cursor-pointer transition ${
-                    mode === 'drain'
-                      ? 'bg-emerald-500/10 border-emerald-500/50 text-slate-900 dark:text-white'
-                      : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="mode"
-                    checked={mode === 'drain'}
-                    onChange={() => setMode('drain')}
-                    className="mt-0.5 text-emerald-500"
-                  />
-                  <div>
-                    <div className="text-xs font-bold flex items-center space-x-1">
-                      <Clock className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>Apply when current run sleeps (Drain - Recommended)</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Stages the new container image immediately. Applies to task definition as soon as the active turn finishes and sleeps cleanly. Zero message interruption.
-                    </p>
-                  </div>
-                </label>
-
-                <label
-                  onClick={() => setMode('restart_now')}
-                  className={`flex items-start space-x-3 p-3 rounded-lg border cursor-pointer transition ${
-                    mode === 'restart_now'
-                      ? 'bg-amber-500/10 border-amber-500/50 text-slate-900 dark:text-white'
-                      : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="mode"
-                    checked={mode === 'restart_now'}
-                    onChange={() => setMode('restart_now')}
-                    className="mt-0.5 text-amber-500"
-                  />
-                  <div>
-                    <div className="text-xs font-bold flex items-center space-x-1">
-                      <Zap className="w-3.5 h-3.5 text-amber-500" />
-                      <span>Restart Now (Force Interrupt)</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Terminates the active container process immediately and applies the new version. Current turn may be aborted.
-                    </p>
-                  </div>
-                </label>
-              </div>
+            <div className="flex items-start space-x-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
+              <Clock className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <span>
+                {agent.name} is working now. It finishes that task on the version it has, and starts its next one on the new version.
+              </span>
             </div>
           ) : (
             <div className="flex items-center space-x-2 p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
               <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
               <span>
-                Agent is currently <strong>SLEEPING</strong>. The update will be applied immediately with zero downtime for the next wake.
+                The factory builds the new version now. {agent.name} uses it the next time it starts; if the build fails, nothing changes.
               </span>
             </div>
           )}
@@ -179,7 +120,7 @@ export const DrainModal: React.FC<DrainModalProps> = ({ agent, isOpen, onClose, 
             disabled={loading}
             className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg shadow-sm transition flex items-center space-x-1.5 disabled:opacity-50"
           >
-            {loading ? 'Installing...' : isWorking && mode === 'drain' ? 'Stage Drain Update' : 'Apply & Restart'}
+            {loading ? 'Starting...' : 'Install update'}
           </button>
         </div>
       </div>

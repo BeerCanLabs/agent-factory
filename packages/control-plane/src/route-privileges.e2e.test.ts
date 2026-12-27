@@ -754,11 +754,12 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     } as never;
     state.agents.set('gh-release-agent', agentRecord);
 
+    state.releaseFetch = (async () => new Response('deadbeef'.repeat(5))) as typeof fetch;
     const secret = 'release-webhook-secret';
     const payloadObj = {
       action: 'published',
       repository: { html_url: 'https://github.com/BeerCanLabs/test-repo' },
-      release: { tag_name: 'v2.0.0', target_commitish: 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef' },
+      release: { tag_name: 'v2.0.0', target_commitish: 'main' },
     };
     const validBody = JSON.stringify(payloadObj);
     const validSig = 'sha256=' + createHmac('sha256', secret).update(validBody).digest('hex');
@@ -859,6 +860,8 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
     } as never;
     state.agents.set('gh-utf8-agent', agentRecord);
 
+    // The factory reads the full commit the release tag points at (GAP-526).
+    state.releaseFetch = (async () => new Response('e'.repeat(40))) as typeof fetch;
     const secret = 'utf8-webhook-secret';
     state.providers = [envProvider({ FACTORY_GITHUB_WEBHOOK_SECRET: secret })];
 
@@ -869,7 +872,7 @@ describe('who may call each route (GAP-087, TSK-099)', { concurrency: false }, (
         repository: { html_url: 'https://github.com/BeerCanLabs/utf8-repo' },
         release: {
           tag_name: 'v2.0.0',
-          target_commitish: 'e'.repeat(40),
+          target_commitish: 'main',
           body: releaseBody,
         },
       };

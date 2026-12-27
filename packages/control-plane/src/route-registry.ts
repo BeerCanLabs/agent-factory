@@ -1190,9 +1190,9 @@ const AgentOwnersBodySchema: JsonSchemaObject = jsonSchema.object({
 }, { required: ['owners'] });
 
 const AgentUpdateInstallBodySchema: JsonSchemaObject = jsonSchema.object({
-  mode: jsonSchema.string({ description: 'Update installation mode', enum: ['drain', 'restart_now'] }),
-  commit: jsonSchema.string({ description: 'Target git commit SHA' }),
-  version: jsonSchema.string({ description: 'Target release version' }),
+  mode: jsonSchema.string({ description: 'Accepted for older clients and has no effect: a run in progress finishes on its version, the next one starts on the new one', enum: ['drain', 'restart_now'] }),
+  commit: jsonSchema.string({ description: 'The offered release\'s full commit SHA; anything else is refused' }),
+  version: jsonSchema.string({ description: 'The offered release\'s version; anything else is refused' }),
 });
 
 const AgentConvertBodySchema: JsonSchemaObject = jsonSchema.object({
@@ -3491,6 +3491,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     method: "POST",
     pattern: "/api/v1/agents/:id/updates/install",
     summary: "Install agent update",
+    description: "Deploys the release the factory offered. The agent's record names it once that deploy has succeeded.",
     staff: "registrar",
     mcpExposure: "tool-confirm",
     toolset: "agents",
@@ -3498,7 +3499,7 @@ export const RAW_CONTROL_PLANE_ROUTES: readonly ControlPlaneRoute[] = [
     privilege: "agents.update.install",
     requestBodySchema: AgentUpdateInstallBodySchema,
     responseSchema: SuccessResponseSchema,
-    statusCodes: [200],
+    statusCodes: [202],
   },
   {
     operationId: "convert_agent_to_config",
