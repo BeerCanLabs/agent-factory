@@ -109,7 +109,7 @@ export async function removeAddonGrants(state: FactoryState, name: string, actor
 
 /** `POST /api/v1/gatekeeper-egress/addons/assertion`: gatekeeper-egress only. Every condition is checked here again. */
 export async function handleAddonAssertion(state: FactoryState, req: http.IncomingMessage, res: http.ServerResponse, path: string): Promise<boolean> {
-  if (path !== '/api/v1/gatekeeper-egress/addons/assertion' || req.method !== 'POST') return false;
+  if (!(path === '/api/v1/gatekeeper-egress/addons/assertion' && req.method === 'POST')) return false;
   if (!(await requirePrivilege(req, res, state, 'egress.addons.assertion'))) return true;
   res.setHeader('Cache-Control', 'no-store');
   const b = (await readJson(req)) as Record<string, unknown> | undefined;
