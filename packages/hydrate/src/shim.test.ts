@@ -324,3 +324,88 @@ esac
   });
 });
 
+describe('RT3 the shim rides through a control-plane restart', () => {
+  /** A factory that can go away. `onResult` answers each result. */
+  async function factory(onResult: (n: number) => number | 'cut', input?: (n: number) => number) {
+    const seen: Array<{ path: string; at: number; body: any }> = [];
+    const count = (end: string) => seen.filter((c) => c.path.endsWith(end)).length;
+    const server = http.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => (b += c));
+      req.on('end', () => {
+        seen.push({ path: req.url ?? '', at: Date.now(), body: b ? JSON.parse(b) : null });
+        let status: number | 'cut' = 200;
+        if (req.url?.endsWith('/result')) status = onResult(count('/result'));
+        if (req.url?.endsWith('/input') && input) status = input(count('/input'));
+        if (status === 'cut') return void req.socket.destroy();
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(req.url?.endsWith('/input') ? { input: { message: 'hello' } } : {}));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    return { seen, count, url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, close: () => server.close() };
+  }
+
+  function start(url: string, workerCode: string, env: Record<string, string> = {}) {
+    const root = mkdtempSync(join(tmpdir(), 'shim-rt3-'));
+    writeFileSync(join(root, 'worker.mjs'), workerCode);
+    const child = spawn(process.execPath, ['--import', 'tsx', shim, '--', process.execPath, join(root, 'worker.mjs')], {
+      env: { PATH: process.env.PATH, MEMORY_DIR: join(root, 'mind'), FACTORY_URL: url, FACTORY_RUN_ID: 'r', FACTORY_RUN_TOKEN: 't', FACTORY_HEARTBEAT_SECONDS: '0.1', FACTORY_RESULT_FILE: join(root, 'result.json'), ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    child.stderr.on('data', (c) => (stderr += c));
+    return { child, done: new Promise<{ code: number | null; stderr: string }>((r) => child.on('exit', (code) => r({ code, stderr }))) };
+  }
+  const report = `import { writeFileSync } from 'node:fs'; writeFileSync(process.env.FACTORY_RESULT_FILE, JSON.stringify({ status: 'succeeded', output: 'kept' }));`;
+
+  it('RT3 a finished result is delivered once the factory answers, with heartbeats all the while', async () => {
+    const f = await factory((n) => (n === 1 ? 'cut' : n < 5 ? 501 + (n - 1) : 200));
+    const { code, stderr } = await start(f.url, report).done;
+    f.close();
+    assert.equal(code, 0, stderr);
+    const results = f.seen.filter((c) => c.path.endsWith('/result'));
+    assert.equal(results.length, 5);
+    assert.ok(results.every((r) => r.body.output === 'kept'));
+    assert.doesNotMatch(stderr, /not accepted/);
+    const beats = f.seen.filter((c) => c.path.endsWith('/heartbeat') && c.at > results[0].at && c.at < results[4].at);
+    assert.ok(beats.length >= 3, `beats while waiting: ${beats.length}`);
+  });
+
+  it('RT3 a try that arrived although its answer was lost counts as delivered', async () => {
+    const f = await factory((n) => (n === 1 ? 'cut' : 401));
+    const { stderr } = await start(f.url, report).done;
+    f.close();
+    assert.equal(f.count('/result'), 2);
+    assert.doesNotMatch(stderr, /not accepted/);
+  });
+
+  it('RT3 a result the factory refuses is not sent again', async () => {
+    const f = await factory(() => 401);
+    const { stderr } = await start(f.url, report).done;
+    f.close();
+    assert.equal(f.count('/result'), 1);
+    assert.match(stderr, /not accepted: 401/);
+  });
+
+  it('RT3 the worker starts with its input even if the factory was away when it was asked', async () => {
+    const f = await factory(() => 200, (n) => (n < 3 ? 503 : 200));
+    const { code, stderr } = await start(f.url, `process.exit(JSON.parse(process.env.FACTORY_INPUT).message === 'hello' ? 0 : 9)`).done;
+    f.close();
+    assert.equal(code, 0, stderr);
+  });
+
+  it('RT3 a task told to stop does not wait for the factory, and one that waits gives up at the limit', async () => {
+    const f = await factory(() => 503);
+    const limited = await start(f.url, report, { FACTORY_RETRY_SECONDS: '0.5' }).done;
+    assert.match(limited.stderr, /not accepted: 503/);
+    const before = f.count('/result');
+    const run = start(f.url, report);
+    while (f.count('/result') < before + 3) await new Promise((r) => setTimeout(r, 20));
+    const t0 = Date.now();
+    run.child.kill('SIGTERM');
+    await run.done;
+    f.close();
+    assert.ok(Date.now() - t0 < 2000);
+  });
+});

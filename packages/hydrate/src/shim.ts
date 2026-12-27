@@ -22,21 +22,54 @@ function rssMb(pid: number | undefined): number | undefined {
   }
 }
 
-async function get(path: string): Promise<unknown | undefined> {
+/** RT3: how long a call to the factory is tried again while the control plane restarts, and the waits between tries. */
+const RETRY_FOR_MS = () => Number(process.env.FACTORY_RETRY_SECONDS || '300') * 1000;
+const RETRY_FIRST_MS = 250;
+const RETRY_MAX_MS = 15_000;
+/** No answer at all, or an answer that says the control plane is restarting. */
+const restarting = (status: number | undefined): boolean => status === undefined || status === 502 || status === 503 || status === 504;
+
+/** Set when the platform asks the task to stop: nothing waits to try again after that. */
+const stopping = new AbortController();
+
+const hasFactory = (): boolean => Boolean(process.env.FACTORY_URL && process.env.FACTORY_RUN_ID && process.env.FACTORY_RUN_TOKEN);
+
+/** RT3: repeats `call` with growing, randomised waits while `again` says so, for `RETRY_FOR_MS` at most. */
+async function rideThrough<T>(call: () => Promise<T>, again: (got: T) => boolean): Promise<T> {
+  const until = Date.now() + RETRY_FOR_MS();
+  let wait = RETRY_FIRST_MS;
+  for (;;) {
+    const got = await call();
+    const pause = wait * (0.5 + Math.random() / 2);
+    if (!again(got) || !hasFactory() || stopping.signal.aborted || Date.now() + pause > until) return got;
+    await new Promise<void>((resolve) => {
+      const t = setTimeout(done, pause);
+      function done() {
+        clearTimeout(t);
+        stopping.signal.removeEventListener('abort', done);
+        resolve();
+      }
+      stopping.signal.addEventListener('abort', done);
+    });
+    wait = Math.min(wait * 2, RETRY_MAX_MS);
+  }
+}
+
+async function get(path: string): Promise<{ status?: number; body?: unknown }> {
   const base = process.env.FACTORY_URL?.replace(/\/$/, '');
   const runId = process.env.FACTORY_RUN_ID;
   const token = process.env.FACTORY_RUN_TOKEN;
-  if (!base || !runId || !token) return undefined;
+  if (!base || !runId || !token) return {};
   try {
     const res = await fetch(`${base}/api/v1/runs/${runId}/${path}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5000),
     });
-    if (!res.ok) return undefined;
-    return await res.json();
+    if (!res.ok) return { status: res.status };
+    return { status: res.status, body: await res.json() };
   } catch {
-    return undefined;
+    return {};
   }
 }
 
@@ -60,13 +93,22 @@ async function post(path: string, body: unknown, timeoutMs = 5000): Promise<numb
 
 /**
  * #345: `/result` triggers synchronous task teardown and queued-run handoff on the control plane, which can exceed 5s
- * on ECS (`stop-task` + `run-task`). Use a 30s timeout and retry once on transient network/5xx errors.
+ * on ECS (`stop-task` + `run-task`), so each try gets 30s.
+ * RT3: tried again while the control plane restarts. A result ends its run, and a run that has ended refuses its token,
+ * so a repeat never counts twice: once a try went unanswered, that refusal means the earlier one arrived.
  */
 async function postResult(report: unknown): Promise<number | undefined> {
-  const first = await post('result', report, 30_000);
-  if (first !== undefined && first < 500) return first;
-  await new Promise((r) => setTimeout(r, 250));
-  return await post('result', report, 30_000);
+  let unanswered = false;
+  let failedOnce = false;
+  const status = await rideThrough(
+    () => post('result', report, 30_000),
+    (got) => {
+      if (restarting(got)) return (unanswered = true);
+      if (got === 500 && !failedOnce) return (failedOnce = true);
+      return false;
+    },
+  );
+  return unanswered && status === 401 ? 200 : status;
 }
 
 /**
@@ -223,7 +265,7 @@ export async function main(argv: string[]): Promise<number> {
 
   let inputVal = process.env.FACTORY_INPUT;
   if (!inputVal) {
-    const fetched = (await get('input')) as { input?: unknown } | undefined;
+    const fetched = (await rideThrough(() => get('input'), (got) => restarting(got.status))).body as { input?: unknown } | undefined;
     if (fetched && fetched.input !== undefined) {
       inputVal = typeof fetched.input === 'string' ? fetched.input : JSON.stringify(fetched.input);
     }
@@ -245,7 +287,12 @@ export async function main(argv: string[]): Promise<number> {
   if (resultFile) childEnv.FACTORY_RESULT_FILE = resultFile;
 
   const child = spawn(cmd[0], cmd.slice(1), { stdio: 'inherit', env: childEnv });
-  for (const sig of ['SIGTERM', 'SIGINT'] as const) process.on(sig, () => child.kill(sig));
+  for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(sig, () => {
+      stopping.abort();
+      child.kill(sig);
+    });
+  }
 
   const beatEvery = Number(process.env.FACTORY_HEARTBEAT_SECONDS || '15') * 1000;
   const beat = () => void post('heartbeat', { rssMb: rssMb(child.pid) });
@@ -270,7 +317,6 @@ export async function main(argv: string[]): Promise<number> {
     const outcome = await pushMindBounded(store, prefix, dir, Number(process.env.FACTORY_FINAL_SYNC_SECONDS || '45') * 1000);
     console.error(`[shim] final mind push ${outcome} in ${Date.now() - started}ms`);
   }
-  clearInterval(hb);
 
   let report: unknown;
   if (code === 0) {
@@ -290,6 +336,7 @@ export async function main(argv: string[]): Promise<number> {
     const status = await postResult(report);
     if (status === undefined || status >= 300) console.error(`[shim] result was not accepted: ${status ?? 'no response'}`);
   }
+  clearInterval(hb); // RT3: they keep running while the result waits for the factory to answer
   return code;
 }
 

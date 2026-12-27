@@ -168,3 +168,58 @@ describe('the shared wake path', () => {
     assert.deepEqual(f.calls.map((c) => c.url), ['http://f/api/v1/agents/a/wake', 'http://f/api/v1/agents/a/conversation']);
   });
 });
+
+describe('RT3 a message rides through a control-plane restart', () => {
+  const retry = { forMs: 400, firstWaitMs: 5, maxWaitMs: 20 };
+  const msg = (messageId: string) => ({ agentId: 'castle', channelId: 'c1', messageId, content: messageId, authorId: '42' });
+  /** A factory that is away (a refused connection, then 502, 503, 504) for the first `away` calls. */
+  function restarting(away: number) {
+    const sent: Array<{ url: string; id: string }> = [];
+    let n = 0;
+    const doFetch = (async (url: string, init: { body: string }) => {
+      const i = n++;
+      if (i < away) {
+        if (i % 4 === 0) throw new TypeError('fetch failed');
+        return new Response('', { status: 501 + (i % 4) });
+      }
+      sent.push({ url, id: JSON.parse(init.body).input.messageId });
+      return Response.json({ runId: 'r1' });
+    }) as unknown as typeof fetch;
+    return { sent, doFetch, tries: () => n };
+  }
+
+  it('RT3 sends it again under its own id until the factory answers, for a wake and for a live run', async () => {
+    for (const kind of ['wake', 'handoff'] as const) {
+      const f = restarting(5);
+      const out = await createWakePath({ factoryUrl: 'http://f', fetch: f.doFetch, retry })[kind]('castle', msg('m1'));
+      assert.equal((out as { runId?: string }).runId, 'r1');
+      assert.deepEqual(f.sent.map((s) => s.id), ['m1']);
+    }
+  });
+
+  it('RT3 later messages wait behind the one being tried again, so they arrive in order', async () => {
+    const f = restarting(6);
+    const path = createWakePath({ factoryUrl: 'http://f', fetch: f.doFetch, retry });
+    const first = path.wake('castle', msg('m1'));
+    await new Promise((r) => setTimeout(r, 8));
+    await Promise.all([first, path.handoff('castle', msg('m2')), path.handoff('castle', msg('m3'))]);
+    assert.deepEqual(f.sent.map((s) => s.id), ['m1', 'm2', 'm3']);
+  });
+
+  it('RT3 gives up after the limit, and then says so', async () => {
+    const f = restarting(10_000);
+    const t0 = Date.now();
+    await assert.rejects(createWakePath({ factoryUrl: 'http://f', fetch: f.doFetch, retry }).wake('castle', msg('m1')));
+    assert.ok(Date.now() - t0 < 2000);
+    assert.ok(f.tries() > 3);
+  });
+
+  it('RT3 a message with no id is sent once, and a refusal is never tried again', async () => {
+    const f = restarting(3);
+    await assert.rejects(createWakePath({ factoryUrl: 'http://f', fetch: f.doFetch, retry }).wake('castle', { content: 'x' }));
+    assert.equal(f.tries(), 1);
+    const refused = fakeFactory({ status: 402, body: { error: 'budget_exceeded', window: 'perDay' } });
+    await assert.rejects(createWakePath({ factoryUrl: 'http://f', fetch: refused.fakeFetch, retry }).wake('castle', msg('m1')), WakeRefusedError);
+    assert.equal(refused.calls.length, 1);
+  });
+});

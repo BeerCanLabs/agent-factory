@@ -1,13 +1,17 @@
 """The runtime's only way out: the factory's own API and the gatekeeper-egress. Standard library only (no provider SDK, S1)."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import random
 import re
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 # One model reply in a runtime turn. 2048 cut off tool calls whose arguments are a few KB (an SDLC hand-off re-emits the
 # story and the review findings), so the call never ran.
@@ -19,11 +23,48 @@ MAX_OUTPUT_TOKENS = 8192
 _DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+# RT3: how long a read from the factory is tried again while the control plane restarts, and the waits between tries.
+RETRY_SECONDS = 300.0
+RETRY_FIRST_WAIT = 0.5
+RETRY_MAX_WAIT = 15.0
+_RESTARTING = frozenset({502, 503, 504})
+
+
 class FactoryError(Exception):
-    def __init__(self, status: int, body: Any):
+    """`status` is the factory's answer, or 0 when there was none (`lost`: the connection failed)."""
+
+    def __init__(self, status: int, body: Any, lost: bool = False):
         super().__init__(f"factory answered {status}: {body}")
         self.status = status
         self.body = body
+        self.lost = lost
+
+    @property
+    def restarting(self) -> bool:
+        """The factory was not there to answer, so asking again later may work."""
+        return self.lost or self.status in _RESTARTING
+
+
+def ride_through(call: Callable[[], Any], what: str) -> Any:
+    """RT3: make a call that is safe to repeat, and repeat it while the factory is away, for `RETRY_SECONDS` at most.
+
+    Never for a reply or a model call: repeating one could post or bill twice.
+    """
+    end = time.monotonic() + RETRY_SECONDS
+    wait = RETRY_FIRST_WAIT
+    said = False
+    while True:
+        try:
+            return call()
+        except FactoryError as err:
+            pause = wait * random.uniform(0.5, 1.0)
+            if not err.restarting or time.monotonic() + pause > end:
+                raise
+            if not said:
+                print(f"[runtime] the factory is not answering ({what}); trying again", file=sys.stderr)
+                said = True
+            time.sleep(pause)
+            wait = min(wait * 2, RETRY_MAX_WAIT)
 
 
 class Factory:
@@ -73,13 +114,15 @@ class Factory:
             except ValueError:
                 parsed = raw
             raise FactoryError(err.code, parsed) from None
+        except (OSError, http.client.HTTPException) as err:  # refused, reset, timed out or cut short (URLError is an OSError)
+            raise FactoryError(0, f"no answer: {type(getattr(err, 'reason', None) or err).__name__}", lost=True) from None
 
     def config(self) -> dict:
         """The agent's configuration as the factory holds it now (soul, memory settings, adopted skills)."""
-        return self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/agent-config", timeout=30)
+        return ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/agent-config", timeout=30), "configuration")
 
     def input(self) -> dict:
-        got = self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/input", timeout=30)
+        got = ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/input", timeout=30), "input")
         payload = (got or {}).get("input")
         return payload if isinstance(payload, dict) else {"message": payload} if payload else {}
 
@@ -162,7 +205,7 @@ class Factory:
         return out if isinstance(out, dict) else {"result": out}
 
     def next_message(self, wait_ms: int) -> dict | None:
-        got = self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15)
+        got = ride_through(lambda: self._call("GET", f"{self.url}/api/v1/runs/{self.run_id}/mailbox?timeout={wait_ms}", timeout=wait_ms / 1000 + 15), "messages")
         return (got or {}).get("message")
 
     def heartbeat(self, busy: bool = False) -> None:

@@ -8,12 +8,14 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from memory import ephemeral, episodic, workspace  # noqa: E402
+from runtime import factory as factory_client  # noqa: E402
 from runtime import loop  # noqa: E402
 from runtime.factory import Factory, FactoryError  # noqa: E402
 from runtime.skills import load_skills  # noqa: E402
@@ -339,7 +341,8 @@ class TestLoop(Base):
         self.assertEqual(json.loads(self.result.read_text())["status"], "failed")
 
     def test_an_unreachable_factory_is_a_failed_run(self):
-        code = loop.main(Factory({"FACTORY_URL": "http://127.0.0.1:9", "FACTORY_RUN_ID": RUN, "FACTORY_RUN_TOKEN": TOKEN}))
+        with mock.patch.object(factory_client, "RETRY_SECONDS", 0.2):  # RT3: it is given time to come back first
+            code = loop.main(Factory({"FACTORY_URL": "http://127.0.0.1:9", "FACTORY_RUN_ID": RUN, "FACTORY_RUN_TOKEN": TOKEN}))
         self.assertEqual(code, 1)
 
     def test_an_approval_decision_is_not_a_turn(self):
@@ -2954,7 +2957,7 @@ class TestSourceUnprotectProposalAndReprotect(Base):
         self.assertEqual(code_p, 0)
         self.assertNotIn("search_email_threads", seen_pending_specs[0])
         self.assertIn("protected_in_group", called_pending_out[0])
-        self.assertNotIn("Potluck", fake_p.requests[-1][2]["content"])
+        self.assertNotIn("Potluck", [b for _, p, b, _ in fake_p.requests if not p.endswith("/heartbeat")][-1]["content"])
 
         # AC4 & AC7: After approval of gmail:church@example.org ONLY, mixed turn answers church in group and DMs personal inbox!
         cfg_approved = self._pa_cfg(["gmail:church@example.org"])

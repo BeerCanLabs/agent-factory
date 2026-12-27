@@ -172,7 +172,34 @@ function noteArchetypeMissing(state: PropertyManagerState, agent: AgentRecord): 
   });
 }
 
+/** RT3: the ids of messages already put in a mailbox, per agent, so a message the ingress sends again is taken once. */
+const deliveredMessages = new WeakMap<PropertyManagerState, Map<string, Set<string>>>();
+const DELIVERED_KEPT = 500;
+
+/** The id a head gave a message, with the channel it is unique in. */
+function messageKey(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return undefined;
+  const { messageId, channelId } = payload as { messageId?: unknown; channelId?: unknown };
+  if (typeof messageId !== 'string' || !messageId) return undefined;
+  return `${typeof channelId === 'string' ? channelId : ''}|${messageId}`;
+}
+
+/** True the second time a message arrives: in this mailbox, or as the message a run was started with. */
+function alreadyAccepted(state: PropertyManagerState, agentId: string, payload: unknown): boolean {
+  const key = messageKey(payload);
+  if (!key) return false;
+  let byAgent = deliveredMessages.get(state);
+  if (!byAgent) deliveredMessages.set(state, (byAgent = new Map()));
+  let seen = byAgent.get(agentId);
+  if (!seen) byAgent.set(agentId, (seen = new Set()));
+  if (seen.has(key) || state.runs.list({ agentId }).some((r) => messageKey(r.input) === key)) return true;
+  seen.add(key);
+  if (seen.size > DELIVERED_KEPT) seen.delete(seen.values().next().value as string);
+  return false;
+}
+
 export function deliverToMailbox(state: PropertyManagerState, agentId: string, payload: unknown) {
+  if (alreadyAccepted(state, agentId, payload)) return;
   if (!state.mailboxes) state.mailboxes = new Map();
   let queue = state.mailboxes.get(agentId);
   if (!queue) {
