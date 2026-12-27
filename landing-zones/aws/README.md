@@ -59,7 +59,7 @@ Security group rules implement the canonical traffic matrix (`../PATTERNS.md`):
 | Edge | Egress point, `none` | none | n/a | No egress, by design (`acknowledge_no_egress`) |
 | Service | Control plane | 1 task (`desired_count = 1`) | **Not redundant** (single ledger writer) | Replacement in a surviving AZ. Under `dual_homed`, if AZ 0 is lost, the replacement control plane starts in a surviving AZ (AZ 1 or AZ 2) but its service-subnet default route goes through the AZ 0 egress host, so it has no outbound internet (IdPs, providers, Cloudflare Access JWKS, webhooks) until AZ 0 returns or the install uses `egress_mode = nat`. See the failover expectation below |
 | Service | gatekeeper-egress, `dual_homed` | 1 task, pinned to the AZ 0 host (`service[0]`) | **Not redundant** | Agent model and tool calls fail until the task runs again in AZ 0 |
-| Service | gatekeeper-egress, `nat` or `none` | `gatekeeper_egress_count` tasks (default 1) on Fargate Spot, across the service subnets | **Only at a count of 2 or more** | With 1 task, a replacement starts in a surviving AZ. With 2 or more, the survivors keep serving |
+| Service | gatekeeper-egress, `nat` or `none` | `gatekeeper_egress_count` tasks (default 1), the first on demand and the rest on Fargate Spot, across the service subnets | **Only at a count of 2 or more** | With 1 task, a replacement starts in a surviving AZ. With 2 or more, the survivors keep serving |
 | Service | gatekeeper-ingress | 1 task (fixed) | **Not redundant** | The Discord and Buzz heads stop until the task restarts. Agents do not use this path |
 | Service | Console | `console_count` tasks (default 1) behind the ALB | **Only at a count of 2 or more, with `FACTORY_CONSOLE_BEARER` off** | With bearer sessions on, a second task breaks sign-in, because session state lives in one task's memory |
 | Service | Garrison (opt-in) | 1 task (fixed), FARGATE_SPOT with no on-demand base | **Not redundant** | The UI is offline until the task restarts |
@@ -83,9 +83,18 @@ A deploy is the same kind of outage: the old task stops before the new one start
 - **The control plane.** One task. Availability is a restart, not a failover.
 - **The `dual_homed` egress point and gatekeeper-egress.** Both are in AZ 0. Adding AZs does not add egress redundancy here (see the next section).
 - **gatekeeper-ingress and Garrison.** Each is one task by design. Ingress holds per-task Discord and Buzz sessions. Garrison is Spot with no on-demand base, so its count is capped at 1.
-- **Defaults.** `gatekeeper_egress_count` and `console_count` are 1 until you raise them. Raising `gatekeeper_egress_count` on `nat` puts model and tool traffic on Fargate Spot with no on-demand fallback.
+- **Defaults.** `gatekeeper_egress_count` and `console_count` are 1 until you raise them. On `nat` the first gatekeeper-egress task is on demand; tasks above it run on Fargate Spot. Keep it at 1 for now: spending limits are not yet counted across several tasks.
 - **Agent runs.** Each run is a single task.
 - **Cross-region.** Nothing here is multi-region. EFS and S3 are not replicated to another region.
+
+### Failed deploys, health and alarms (R5)
+
+- **Rollback.** Every service has ECS's deployment circuit breaker with rollback. After a few failed starts ECS puts the last working version back by itself. The control plane still stops before it starts (LG1), so it is unavailable until the old version is up again. `factory status` then reports the service as rolled back. The next apply tries the new version again. A first install has no earlier version to go back to.
+- **Health.** The control plane, both gatekeepers and the console have a container health check, so ECS replaces a task that hangs. Garrison has only the load balancer's check, because its image is built elsewhere.
+- **Alarms.** Set `alarm_topic_arn` to an SNS topic you made. You hear when a service has had no running task for 5 minutes, when the outbound host stops, when the load balancer returns many server errors, and when a read of a factory secret is refused. Without a topic the alarms still show in CloudWatch.
+- **What the account must have.** The refused-read alarm needs a CloudTrail trail that records management events. Turning on GuardDuty is recommended. This module makes neither.
+- **Behind the Cloudflare tunnel** there is no load balancer, so there is no server-error alarm yet.
+- **The outbound host** (`dual_homed`) is recovered when its hardware fails, rebooted when its system hangs, and patched weekly (`egress_host_patch_schedule`, default Sunday 03:00 UTC). A patch that needs a reboot stops outbound traffic for a few minutes. The first upgrade to this layout replaces the host once, with the same short stop.
 
 ### `dual_homed` pins egress to AZ 0
 

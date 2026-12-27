@@ -142,6 +142,23 @@ export function verify(rec, { cluster = `factory-${rec.environment || 'prod'}`, 
     if (bad.length) throw new Error(bad.map((x) => `${x.serviceName} ${x.runningCount}/${x.desiredCount}`).join(', '));
     return s.map((x) => `${x.serviceName} ${x.runningCount}/${x.desiredCount}`).join(', ');
   });
+  // R5: ECS puts the last working version back by itself when a deploy does not become healthy, so a service can look steady
+  // while it runs the old version. The newest task definition of its family is the one this apply made.
+  check('every service runs the version just deployed (not rolled back)', () => {
+    const arns = awsImpl(rec, ['ecs', 'list-services', '--cluster', cluster]).serviceArns || [];
+    if (!arns.length) return 'no services yet';
+    const name = (arn) => String(arn || '').split('/').pop();
+    const old = [];
+    for (const x of awsImpl(rec, ['ecs', 'describe-services', '--cluster', cluster, '--services', ...arns]).services || []) {
+      const running = name(x.taskDefinition);
+      const family = running.replace(/:\d+$/, '');
+      const newest = name(awsImpl(rec, ['ecs', 'describe-task-definition', '--task-definition', family]).taskDefinition?.taskDefinitionArn);
+      // Add-on services belong to the control plane, not to this deploy.
+      if (newest && newest !== running && !String(x.serviceName).startsWith('factory-addon-')) old.push(`${x.serviceName} runs ${running}, not ${newest}`);
+    }
+    if (old.length) throw new Error(`rolled back: ${old.join('; ')}. See the service's events in ECS, fix the cause and deploy again`);
+    return `${arns.length} services`;
+  });
   if (rec.network.egress_mode === 'dual_homed') check('gatekeeper-egress host up with its own Elastic IP', () => {
     const r = awsImpl(rec, ['ec2', 'describe-instances', '--filters', `Name=tag:Name,Values=${cluster}-gatekeeper-egress-host`, 'Name=instance-state-name,Values=running']).Reservations || [];
     const i = r[0]?.Instances?.[0];

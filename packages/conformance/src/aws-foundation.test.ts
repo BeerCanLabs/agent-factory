@@ -87,4 +87,26 @@ describe('AWS foundation: every install tier', () => {
     assert.match(block(all, 'aws_route53_resolver_query_log_config_association', 'agents'), /resource_id\s*=\s*local\.agents_vpc_id/);
     assert.doesNotMatch(block(all, 'aws_route53_resolver_query_log_config', 'agents'), /\bcount\b/);
   });
+  it('R5: every service rolls a failed deploy back, and the control plane still stops first (GAP-484, LG1)', () => {
+    const ecs = lz('ecs.tf');
+    const services = [...ecs.matchAll(/resource "aws_ecs_service" "([^"]+)" \{[\s\S]*?\n\}/g)];
+    assert.deepEqual(services.map((m) => m[1]).sort(), ['console', 'control_plane', 'garrison', 'gatekeeper_egress', 'gatekeeper_ingress']);
+    for (const m of services) assert.match(m[0], /deployment_circuit_breaker \{\s*enable\s*=\s*true\s*rollback\s*=\s*true\s*\}/, m[1]);
+    const cp = block(ecs, 'aws_ecs_service', 'control_plane');
+    assert.match(cp, /deployment_minimum_healthy_percent = 0\b/);
+    assert.match(cp, /deployment_maximum_percent\s*= 100\b/);
+  });
+  it('R5: every service this repository builds has a container health check (GAP-484)', () => {
+    const ecs = lz('ecs.tf');
+    for (const [svc, port] of [['control_plane', 8089], ['gatekeeper_egress', 8081], ['gatekeeper_ingress', 8090], ['console', 3001]] as const) {
+      assert.match(block(ecs, 'aws_ecs_task_definition', svc), new RegExp(`healthCheck\\s*=\\s*local\\.health_check\\["${port}"\\]`), svc);
+    }
+  });
+  it('R5: the outbound host is watched, patched, and keeps its own identity from tasks (GAP-484)', () => {
+    assert.match(all, /ec2:recover/);
+    assert.match(all, /ec2:reboot/);
+    assert.match(read('landing-zones/aws/egress-host.sh.tpl'), /^ECS_AWSVPC_BLOCK_IMDS=true$/m);
+    assert.match(all, /AWS-RunPatchBaseline/);
+    assert.match(block(all, 'aws_ecs_service', 'gatekeeper_egress'), /capacity_provider = "FARGATE"\s*\n\s*base\s*=\s*1/, 'at least one gatekeeper-egress task is on demand');
+  });
 });

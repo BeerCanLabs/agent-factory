@@ -934,3 +934,23 @@ variable "control_plane_outbound_https_proxy" {
     error_message = "control_plane_outbound_https_proxy must be empty or an http:// or https:// URL with a host, optional port and no credentials or path."
   }
 }
+
+variable "alarm_topic_arn" {
+  type        = string
+  default     = ""
+  description = "SNS topic the alarms notify (R5): a service or the outbound host stopped, server errors at the load balancer, a refused read of a factory secret. The operator makes the topic and its subscriptions; its policy must let cloudwatch.amazonaws.com and events.amazonaws.com publish. Empty: alarms show in CloudWatch and notify nobody."
+  validation {
+    condition     = var.alarm_topic_arn == "" || can(regex("^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+$", var.alarm_topic_arn))
+    error_message = "alarm_topic_arn must be an SNS topic ARN or empty."
+  }
+}
+
+variable "egress_host_patch_schedule" {
+  type        = string
+  default     = "cron(0 3 ? * SUN *)"
+  description = "When the outbound host (egress_mode = dual_homed) installs patches, UTC. A patch that needs a reboot stops outbound traffic for a few minutes. Default: Sunday 03:00."
+  validation {
+    condition     = can(regex("^(cron|rate)\\(.+\\)$", var.egress_host_patch_schedule))
+    error_message = "egress_host_patch_schedule must be a cron(...) or rate(...) expression."
+  }
+}

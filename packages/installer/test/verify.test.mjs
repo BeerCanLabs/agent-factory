@@ -255,6 +255,21 @@ test('every tier fails when an agent subnet has a default route, whatever its ta
   }
 });
 
+test('a service that ECS rolled back is reported, not passed as running (R5, GAP-484)', () => {
+  const base = tunnelAws();
+  const withNewest = (rev) => (r, args) => {
+    const out = base(r, args);
+    if (args[1] === 'describe-task-definition') out.taskDefinition.taskDefinitionArn = `arn:aws:ecs:us-east-1:000000000000:task-definition/factory-rehearsal-gatekeeper-ingress:${rev}`;
+    if (args[1] === 'describe-services') for (const x of out.services) x.serviceName ??= 'gatekeeper-ingress';
+    return out;
+  };
+  const good = named(verify(standardTunnel(), { cluster: CLUSTER, aws: withNewest(1) }), /not rolled back/);
+  assert.equal(good.ok, true, good.detail);
+  const bad = named(verify(standardTunnel(), { cluster: CLUSTER, aws: withNewest(2) }), /not rolled back/);
+  assert.equal(bad.ok, false);
+  assert.match(bad.detail, /gatekeeper-ingress runs factory-rehearsal-gatekeeper-ingress:1, not factory-rehearsal-gatekeeper-ingress:2/);
+});
+
 test('every tier fails when a start-up endpoint is missing (GAP-480)', () => {
   for (const gone of ['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager']) {
     const eps = startupEndpoints(['ecr.api', 'ecr.dkr', 'logs', 'secretsmanager'].filter((n) => n !== gone));
