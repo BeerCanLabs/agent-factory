@@ -512,6 +512,73 @@ describe('GCS checkpoint sink', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('hydrates 40+ GCS checkpoints concurrently while preserving exact sequence order', async () => {
+    const { hydrateLedgerFromSink } = await import('./index.js');
+    const objects = new Map<string, string>();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url = new URL(typeof input === 'string' ? input : input.toString());
+      const method = init?.method ?? 'GET';
+      if (method === 'POST' && url.pathname === '/upload/storage/v1/b/worm-bucket/o') {
+        const name = url.searchParams.get('name') ?? '';
+        objects.set(name, String(init?.body ?? ''));
+        return new Response(JSON.stringify({ name }), { status: 200 });
+      }
+      if (method === 'GET' && url.pathname === '/storage/v1/b/worm-bucket/o') {
+        const prefix = url.searchParams.get('prefix') ?? '';
+        const items = [...objects.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name }));
+        return new Response(JSON.stringify({ items }), { status: 200 });
+      }
+      const dlMatch = url.pathname.match(/^\/storage\/v1\/b\/worm-bucket\/o\/(.+)$/);
+      if (method === 'GET' && dlMatch && url.searchParams.get('alt') === 'media') {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          const name = decodeURIComponent(dlMatch[1]);
+          const body = objects.get(name);
+          if (body === undefined) return new Response('', { status: 404 });
+          return new Response(body, { status: 200 });
+        } finally {
+          inFlight--;
+        }
+      }
+      return new Response('', { status: 404 });
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), 'gcs-hydrate-conc-'));
+    try {
+      const path1 = join(dir, 'src.jsonl');
+      const ledger1 = new FileLedger(path1);
+      const sink = new GcsCheckpointSink('gcs://worm-bucket/ledger', 365, undefined, {
+        fetch: fetchMock,
+        getAccessToken: async () => 'tok',
+      });
+      const cp = new Checkpointer(ledger1, sink);
+      await cp.init();
+      for (let i = 0; i < 45; i++) {
+        ledger1.append({ agentId: 'a', type: 'action', action: `BATCH_${i}`, actor: 'token:t' });
+        await cp.flush();
+      }
+
+      const path2 = join(dir, 'dst.jsonl');
+      const hydrated = await hydrateLedgerFromSink(path2, sink);
+      assert.equal(hydrated, 45);
+      assert.ok(maxInFlight > 1, `expected concurrent downloads, got maxInFlight=${maxInFlight}`);
+      const ledger2 = new FileLedger(path2);
+      const verify = ledger2.verify(await sink.list());
+      assert.equal(verify.ok, true);
+      if (verify.ok) {
+        assert.equal(verify.rows, 45);
+        assert.equal(verify.checkpointsChecked, 45);
+      }
+      assert.deepEqual(ledger2.query().map((e) => e.seq), Array.from({ length: 45 }, (_, i) => i + 1));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 

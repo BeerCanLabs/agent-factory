@@ -184,7 +184,7 @@ resource "google_project_iam_member" "gw_provider_api_keys" {
   condition {
     title       = "platform-api-keys-only"
     description = "Egress may read prefixed secrets ending in _API_KEY, _API_TOKEN, or _GITHUB_TOKEN (no Keymaster grant paths)"
-    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !resource.name.extract('/secrets/{name}').contains('---') && (resource.name.extract('/secrets/{name}').endsWith('_API_KEY') || resource.name.extract('/secrets/{name}').endsWith('_API_TOKEN') || resource.name.extract('/secrets/{name}').endsWith('_GITHUB_TOKEN'))"
+    expression  = "resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}connections---') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}shared---') && !resource.name.extract('/secrets/{name}').startsWith('${local.secrets_prefix}users---') && (resource.name.extract('/secrets/{name}').endsWith('_API_KEY') || resource.name.extract('/secrets/{name}').endsWith('_API_TOKEN') || resource.name.extract('/secrets/{name}').endsWith('_GITHUB_TOKEN'))"
   }
 }
 

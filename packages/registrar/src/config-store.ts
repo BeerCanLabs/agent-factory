@@ -488,6 +488,7 @@ export class GcsConfigBackend implements ConfigBackend {
       const dir = mkdtempSync(join(tmpdir(), 'config-store-gcs-'));
       try {
         const token = await this.tokenFn();
+        const entries: Array<{ name: string; agentDir: string; fileName: string }> = [];
         let pageToken: string | undefined;
         do {
           const params = new URLSearchParams();
@@ -505,18 +506,31 @@ export class GcsConfigBackend implements ConfigBackend {
             const rel = name.slice(this.prefix.length);
             const parts = rel.split('/');
             if (parts.length !== 2 || !AGENT_ID.test(parts[0]) || !VERSION_FILE.test(parts[1])) continue;
-            const dlRes = await this.fetchFn(
-              `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(name)}?alt=media`,
-              { headers: { Authorization: `Bearer ${token}` } },
-            );
-            if (!dlRes.ok) throw new Error(`GCS config download failed (${dlRes.status})`);
-            const text = await dlRes.text();
-            const agentDir = join(dir, parts[0]);
-            mkdirSync(agentDir, { recursive: true });
-            writeFileSync(join(agentDir, parts[1]), text);
+            entries.push({ name, agentDir: parts[0], fileName: parts[1] });
           }
           pageToken = data.nextPageToken;
         } while (pageToken);
+        let nextIdx = 0;
+        const workerCount = Math.min(24, entries.length);
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (true) {
+              const i = nextIdx++;
+              if (i >= entries.length) break;
+              const entry = entries[i];
+              const dlToken = await this.tokenFn();
+              const dlRes = await this.fetchFn(
+                `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(entry.name)}?alt=media`,
+                { headers: { Authorization: `Bearer ${dlToken}` } },
+              );
+              if (!dlRes.ok) throw new Error(`GCS config download failed (${dlRes.status})`);
+              const text = await dlRes.text();
+              const agentDir = join(dir, entry.agentDir);
+              mkdirSync(agentDir, { recursive: true });
+              writeFileSync(join(agentDir, entry.fileName), text);
+            }
+          }),
+        );
         return readTree(dir);
       } catch (err) {
         lastErr = err;

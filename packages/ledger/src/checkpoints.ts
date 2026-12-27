@@ -323,24 +323,33 @@ export class GcsCheckpointSink implements CheckpointSink {
   async readAllRows(): Promise<string[]> {
     const refs = await this.list();
     if (!refs.length) return [];
-    const bodies: string[] = [];
     if (this.cli) {
+      const cliBodies: string[] = [];
       for (const r of refs) {
         const out = await this.cli(['cat', `gs://${this.bucket}/${this.prefix}${keyFor(r)}`]);
-        bodies.push(out);
+        cliBodies.push(out);
       }
-      return extractRowsFromCheckpointBodies(bodies);
+      return extractRowsFromCheckpointBodies(cliBodies);
     }
-    const token = await this.tokenFn();
-    for (const r of refs) {
-      const objectName = `${this.prefix}${keyFor(r)}`;
-      const res = await this.fetchFn(
-        `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
-      if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
-      bodies.push(await res.text());
-    }
+    const bodies = new Array<string>(refs.length);
+    let nextIdx = 0;
+    const workerCount = Math.min(32, refs.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (true) {
+          const i = nextIdx++;
+          if (i >= refs.length) break;
+          const token = await this.tokenFn();
+          const objectName = `${this.prefix}${keyFor(refs[i])}`;
+          const res = await this.fetchFn(
+            `${this.endpoint}/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?alt=media`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          );
+          if (!res.ok) throw new Error(`GCS checkpoint download failed (${res.status})`);
+          bodies[i] = await res.text();
+        }
+      }),
+    );
     return extractRowsFromCheckpointBodies(bodies);
   }
 }
