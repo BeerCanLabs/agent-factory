@@ -1,5 +1,4 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { StateFile } from '@beercanlabs/factory-ledger';
 import { cronMatches, getZonedTimeParts } from './cron.js';
 
 /** How a schedule came to be: an agent called the API with its run token, or an external principal called the API. */
@@ -51,34 +50,23 @@ export type ScheduledAction = {
 
 export class ScheduleStore {
   private schedules: Map<string, ScheduledAction> = new Map();
+  private readonly file?: StateFile<ScheduledAction[]>;
 
-  constructor(private readonly filePath?: string) {
-    if (filePath) this.load();
+  /** R2: a damaged file is kept, the previous copy is used, and changes are refused until it is repaired. */
+  constructor(filePath?: string) {
+    if (!filePath) return;
+    this.file = new StateFile(filePath, {
+      parse: (raw) => {
+        if (!Array.isArray(raw)) throw new Error('not a list of schedules');
+        return raw as ScheduledAction[];
+      },
+    });
+    for (const item of this.file.read() ?? []) if (item?.id) this.schedules.set(item.id, item);
   }
 
-  private load() {
-    if (!this.filePath || !existsSync(this.filePath)) return;
-    try {
-      const raw = readFileSync(this.filePath, 'utf8');
-      const items = JSON.parse(raw) as ScheduledAction[];
-      for (const item of items) {
-        if (item && item.id) {
-          this.schedules.set(item.id, item);
-        }
-      }
-    } catch (err) {
-      console.warn('[schedules] Failed to load schedules from disk:', err);
-    }
-  }
-
-  private persist() {
-    if (!this.filePath) return;
-    try {
-      mkdirSync(dirname(this.filePath), { recursive: true });
-      writeFileSync(this.filePath, JSON.stringify([...this.schedules.values()], null, 2), 'utf8');
-    } catch (err) {
-      console.warn('[schedules] Failed to persist schedules to disk:', err);
-    }
+  /** Why schedules cannot be changed: their file could not be read. */
+  get damaged(): string | undefined {
+    return this.file?.damaged;
   }
 
   list(filter?: { agentId?: string }): ScheduledAction[] {
@@ -93,15 +81,22 @@ export class ScheduleStore {
     return this.schedules.get(id);
   }
 
+  /** Throws, changing nothing, when the schedule cannot be stored. */
   save(action: ScheduledAction): void {
-    this.schedules.set(action.id, action);
-    this.persist();
+    this.replace(new Map(this.schedules).set(action.id, action));
   }
 
+  /** Throws, changing nothing, when the deletion cannot be stored. */
   delete(id: string): boolean {
-    const deleted = this.schedules.delete(id);
-    if (deleted) this.persist();
-    return deleted;
+    const next = new Map(this.schedules);
+    if (!next.delete(id)) return false;
+    this.replace(next);
+    return true;
+  }
+
+  private replace(next: Map<string, ScheduledAction>): void {
+    this.file?.write([...next.values()]);
+    this.schedules = next;
   }
 
   checkDue(date = new Date()): ScheduledAction[] {
@@ -122,8 +117,12 @@ export class ScheduleStore {
         due.push(schedule);
       }
     }
-    if (due.length > 0) {
-      this.persist();
+    if (due.length > 0 && !this.file?.damaged) {
+      try {
+        this.file?.write([...this.schedules.values()]);
+      } catch (err) {
+        console.error('[schedules] what ran this minute could not be stored:', err);
+      }
     }
     return due;
   }

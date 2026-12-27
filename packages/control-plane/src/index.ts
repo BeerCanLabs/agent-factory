@@ -616,7 +616,7 @@ try {
     if (imported.length) console.log(`[control-plane] systems imported from the deployment: ${imported.join(', ')}`);
     for (const s of skipped) console.error(`[control-plane] system not imported: ${s}`);
   }
-  const seeded = await seedBuiltinAiProviders(state.systems);
+  const seeded = await seedBuiltinAiProviders(state.systems).catch((err) => (console.error(`[control-plane] built-in AI providers not seeded: ${err instanceof Error ? err.message : String(err)}`), []));
   if (seeded.length) console.log(`[control-plane] built-in AI providers seeded: ${seeded.join(', ')}`);
   // GAP-182: admitted vendor models take their vendor's provider, endpoint and credential (repairs earlier admissions).
   const relinked = relinkVendorModels(state);
@@ -695,7 +695,7 @@ if (busSink) inspector.attachBus(busSink);
 const schedulesPath = process.env.FACTORY_SCHEDULES_PATH || join(DATA_DIR, 'schedules.json');
 const schedules = new ScheduleStore(schedulesPath);
 state.schedules = schedules;
-ensureFinleyRateSchedule(schedules);
+if (!schedules.damaged) ensureFinleyRateSchedule(schedules);
 
 // §6.15 Accountant: cloud spend, ECS / Cloud Run compute inventory, and factory budgets.
 const budgetsPath = process.env.FACTORY_BUDGETS_PATH || join(DATA_DIR, 'budgets.json');

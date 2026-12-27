@@ -95,10 +95,10 @@ export class StateFile<T> {
     writeFileAtomic(this.path, JSON.stringify(value, null, 2), { keepPrevious: true, sync: this.opts.sync });
   }
 
-  /** Removes the document and its previous copy. */
+  /** Removes the document and its previous copy. A damaged document is kept aside as `<file>.damaged`. */
   remove(): void {
-    if (this.problem !== undefined) throw new StateFileDamagedError(this.path, this.problem);
-    rmSync(this.path, { force: true });
+    if (this.problem !== undefined) renameSync(this.path, `${this.path}.damaged`);
+    else rmSync(this.path, { force: true });
     rmSync(`${this.path}.prev`, { force: true });
   }
 

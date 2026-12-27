@@ -41,9 +41,10 @@ describe('R2 a damaged file is never read as empty', () => {
       assert.equal(said.length, 1);
       assert.ok(again.damaged);
       assert.throws(() => again.write([9]), StateFileDamagedError);
-      assert.throws(() => again.remove(), StateFileDamagedError);
       assert.equal(readFileSync(path, 'utf8'), '[1,2', 'the damaged file is untouched');
       assert.deepEqual(JSON.parse(readFileSync(`${path}.prev`, 'utf8')), [1], 'and so is the previous copy');
+      again.remove();
+      assert.deepEqual(readdirSync(dir), ['a.json.damaged'], 'removing the record still keeps the damaged file');
     }));
 
   it('damaged with no previous copy, or the wrong shape, is damage too, never empty', () =>

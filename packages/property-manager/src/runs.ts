@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AuthenticatedCaller } from '@beercanlabs/factory-bouncer';
+import { StateFile, writeFileAtomic } from '@beercanlabs/factory-ledger';
 
 export const TERMINAL_STATES = [
   'DONE',
@@ -82,6 +83,11 @@ export type RunStore = {
   list(filter?: { agentId?: string | null; active?: boolean }): Run[];
 };
 
+function asRun(raw: unknown): Run {
+  if (!raw || typeof (raw as Run).runId !== 'string' || typeof (raw as Run).state !== 'string') throw new Error('not a run');
+  return raw as Run;
+}
+
 function stamp(): string {
   return new Date().toISOString();
 }
@@ -125,23 +131,31 @@ export class MemoryRunStore implements RunStore {
   protected persist(_run: Run): void {}
 }
 
-/** One JSON document per run, replaced atomically. Survives control-plane restarts. */
+/**
+ * One JSON document per run, replaced whole. Survives control-plane restarts. R2: a live run keeps its previous copy; a
+ * document that cannot be read never stops the start, is left where it is, and is not written over.
+ */
 export class FileRunStore extends MemoryRunStore {
+  private readonly damaged = new Set<string>();
+
   constructor(private readonly dir: string) {
     super();
     mkdirSync(dir, { recursive: true });
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.json')) continue;
-      const run = JSON.parse(readFileSync(join(dir, name), 'utf8')) as Run;
-      this.runs.set(run.runId, run);
+      const file = new StateFile<Run>(join(dir, name), { parse: asRun });
+      const run = file.read();
+      if (file.damaged !== undefined) this.damaged.add(name.slice(0, -'.json'.length));
+      if (run) this.runs.set(run.runId, run);
     }
   }
 
   protected persist(run: Run): void {
+    if (this.damaged.has(run.runId)) return console.error(`[runs] run ${run.runId} changed to ${run.state} but its damaged document was not written over`);
     const path = join(this.dir, `${run.runId}.json`);
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(run));
-    renameSync(tmp, path);
+    const live = !isTerminal(run.state);
+    writeFileAtomic(path, JSON.stringify(run), { keepPrevious: live, sync: false });
+    if (!live) rmSync(`${path}.prev`, { force: true });
   }
 }
 
