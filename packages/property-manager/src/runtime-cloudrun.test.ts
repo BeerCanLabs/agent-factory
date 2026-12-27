@@ -242,7 +242,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
       client: {
         async request(req) {
           requests.push(req);
-          if (req.url.endsWith('/iam') && req.method === 'GET') {
+          if (req.url.includes('/iam?') && req.method === 'GET') {
             return {
               data: {
                 bindings: [
@@ -255,7 +255,7 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
               },
             };
           }
-          if (req.url.endsWith(':getIamPolicy')) {
+          if (req.url.includes(':getIamPolicy?')) {
             return { data: { bindings: [] } };
           }
           return { data: {} };
@@ -268,6 +268,79 @@ describe('GCP Cloud Build admission (L3, L4, SK4, K1, S1)', () => {
     const secretPost = requests.filter((r) => r.url.endsWith(':setIamPolicy'));
     assert.equal(secretPost.length, 1);
     assert.ok(secretPost[0].url.includes('secrets/factory-prod-DISCORD_BOT_TOKEN'));
+  });
+
+  /** Holds policies the way Google Cloud does: conditions need version 3 on both calls, and a stale etag is refused. */
+  function policyServer(policies: Record<string, any>, beforeWrite?: (key: string) => void) {
+    const refuse = (status: number, why: string) => Object.assign(new Error(why), { response: { status } });
+    const conditional = (p: any) => (p.bindings ?? []).some((b: any) => b.condition);
+    return {
+      policies,
+      async request({ url, method, data }: { url: string; method: string; data?: any }) {
+        const u = new URL(url);
+        const key = u.pathname.match(/\/b\/([^/]+)\/iam$/)?.[1] ?? u.pathname.match(/\/secrets\/([^:]+):/)?.[1];
+        if (!key) return { data: {} };
+        const now = (policies[key] ??= { version: 1, etag: 'e0', bindings: [] });
+        if (method === 'GET') {
+          const asked = u.searchParams.get(url.includes('secretmanager') ? 'options.requestedPolicyVersion' : 'optionsRequestedPolicyVersion');
+          if (conditional(now) && asked !== '3') throw refuse(400, 'a policy with conditions must be read as version 3');
+          return { data: structuredClone(now) };
+        }
+        beforeWrite?.(key);
+        const next = data.policy ?? data;
+        if (next.etag !== policies[key].etag) throw refuse(url.includes('secretmanager') ? 409 : 412, 'stale or missing etag');
+        if ((conditional(next) || conditional(policies[key])) && next.version !== 3) throw refuse(400, 'conditions need version 3');
+        policies[key] = { ...structuredClone(next), etag: `e${Number(policies[key].etag.slice(1)) + 1}` };
+        return { data: policies[key] };
+      },
+    };
+  }
+  const accessor = 'roles/secretmanager.secretAccessor';
+  const account = (id: string) => `serviceAccount:factory-agent-${id}@bcl-factory.iam.gserviceaccount.com`;
+  function policyEnv() {
+    Object.assign(process.env, { FACTORY_GCP_PROJECT: 'bcl-factory', FACTORY_MIND_BUCKET: 'mind', FACTORY_SECRETS_GCP_PREFIX: 'factory-prod-' });
+  }
+
+  it('§6.6 every deploy after the first keeps the other agents\' own-memory bindings', async () => {
+    policyEnv();
+    const admin = { role: 'roles/storage.admin', members: ['serviceAccount:cp@bcl-factory.iam.gserviceaccount.com'] };
+    const client = policyServer({ mind: { version: 1, etag: 'e0', bindings: [admin] } });
+    for (const id of ['donna', 'echo', 'donna']) await provisionAgentServiceAccount(id, [], { client });
+    const { bindings } = client.policies.mind;
+    assert.deepEqual(bindings[0], admin);
+    assert.deepEqual(
+      bindings.slice(1).map((b: any) => [b.members, b.condition.expression]).sort(),
+      ['donna', 'echo'].map((id) => [[account(id)], `resource.name.startsWith("projects/_/buckets/mind/objects/${id}/")`]),
+    );
+  });
+
+  it('§6.6 a policy changed by another deploy is read again, never overwritten', async () => {
+    policyEnv();
+    let raced = false;
+    const other = { role: 'roles/storage.objectAdmin', members: [account('echo')], condition: { title: 'own-mind-prefix-echo', expression: 'x' } };
+    const client = policyServer({}, (key) => {
+      if (raced) return;
+      raced = true;
+      client.policies[key] = { version: 3, etag: 'e7', bindings: [other] };
+    });
+    await provisionAgentServiceAccount('donna', [], { client });
+    assert.deepEqual(client.policies.mind.bindings.map((b: any) => b.condition.title), ['own-mind-prefix-echo', 'own-mind-prefix-donna']);
+  });
+
+  it('§6.6 a policy that never settles fails the deploy after a few tries', async () => {
+    policyEnv();
+    let writes = 0;
+    const client = policyServer({}, (key) => { client.policies[key].etag = `e${100 + ++writes}`; });
+    await assert.rejects(provisionAgentServiceAccount('donna', [], { client }), /etag/);
+    assert.ok(writes > 1 && writes <= 10, `${writes} writes`);
+  });
+
+  it('S1 a secret grant keeps the secret\'s conditional bindings, and never joins one', async () => {
+    policyEnv();
+    const temporary = { role: accessor, members: ['user:a@example.com'], condition: { title: 'until-friday', expression: 'request.time < timestamp("2027-01-01T00:00:00Z")' } };
+    const client = policyServer({ 'factory-prod-DISCORD_BOT_TOKEN': { version: 3, etag: 'e4', bindings: [temporary] } });
+    for (const id of ['donna', 'echo', 'donna']) await provisionAgentServiceAccount(id, ['DISCORD_BOT_TOKEN'], { client });
+    assert.deepEqual(client.policies['factory-prod-DISCORD_BOT_TOKEN'].bindings, [temporary, { role: accessor, members: [account('donna'), account('echo')] }]);
   });
 
   it('S1 creates the agent account in the agent identity project when there is one, and nothing else there', async () => {

@@ -64,8 +64,7 @@ export async function provisionAgentServiceAccount(
       },
     });
   } catch (err: unknown) {
-    const status = (err as { response?: { status?: number }; code?: number }).response?.status ?? (err as { code?: number }).code;
-    if (status !== 409) {
+    if (httpStatus(err) !== 409) {
       throw err;
     }
   }
@@ -82,19 +81,51 @@ export async function provisionAgentServiceAccount(
   return saEmail;
 }
 
+type Binding = { role: string; members?: string[]; condition?: { title?: string; description?: string; expression?: string } };
+type Policy = { version?: number; etag?: string; bindings?: Binding[] };
+
+/** Google Cloud refuses to read, or write back, a policy that has conditions at any lower version. */
+const POLICY_VERSION = 3;
+const POLICY_ATTEMPTS = 6;
+
+const httpStatus = (err: unknown): number | undefined => {
+  const e = err as { response?: { status?: number }; code?: number };
+  return e.response?.status ?? e.code;
+};
+
+/**
+ * Changes one access policy without losing anyone else's part of it: the write carries the etag that was read, and a
+ * policy that changed in between is read again. `change` returns the new bindings, or null when there is nothing to do.
+ */
+async function updatePolicy(
+  read: () => Promise<Policy>,
+  change: (bindings: Binding[]) => Binding[] | null,
+  write: (policy: Policy) => Promise<unknown>,
+): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    const policy = await read();
+    const bindings = change(policy.bindings ?? []);
+    if (!bindings) return;
+    try {
+      await write({ ...policy, version: POLICY_VERSION, bindings });
+      return;
+    } catch (err) {
+      const status = httpStatus(err);
+      if ((status !== 409 && status !== 412) || attempt === POLICY_ATTEMPTS) throw err;
+      await new Promise((r) => setTimeout(r, Math.random() * 100 * attempt));
+    }
+  }
+}
+
 async function setStorageBucketIamBinding(
   client: GcpIamRequestClient,
   bucket: string,
   saEmail: string,
   agentId: string,
 ): Promise<void> {
-  const { data: currentPolicy } = await client.request({
-    url: `https://storage.googleapis.com/storage/v1/b/${bucket}/iam`,
-    method: 'GET',
-  });
-
+  const url = `https://storage.googleapis.com/storage/v1/b/${bucket}/iam`;
   const condTitle = `own-mind-prefix-${agentId}`;
-  const newBinding = {
+  const own: Binding = {
     role: 'roles/storage.objectAdmin',
     members: [`serviceAccount:${saEmail}`],
     condition: {
@@ -104,21 +135,11 @@ async function setStorageBucketIamBinding(
     },
   };
 
-  const existingBindings = (currentPolicy?.bindings ?? []).filter(
-    (b: { condition?: { title?: string } }) => b.condition?.title !== condTitle,
+  await updatePolicy(
+    async () => (await client.request({ url: `${url}?optionsRequestedPolicyVersion=${POLICY_VERSION}`, method: 'GET' })).data ?? {},
+    (bindings) => [...bindings.filter((b) => b.condition?.title !== condTitle), own],
+    (policy) => client.request({ url, method: 'PUT', data: policy }),
   );
-
-  const updatedPolicy = {
-    ...currentPolicy,
-    version: 3,
-    bindings: [...existingBindings, newBinding],
-  };
-
-  await client.request({
-    url: `https://storage.googleapis.com/storage/v1/b/${bucket}/iam`,
-    method: 'PUT',
-    data: updatedPolicy,
-  });
 }
 
 async function grantSecretAccess(
@@ -127,43 +148,27 @@ async function grantSecretAccess(
   secretName: string,
   saEmail: string,
 ): Promise<void> {
-  const secretResource = `projects/${projectId}/secrets/${secretName}`;
-
-  let currentPolicy: { version?: number; bindings?: Array<{ role: string; members: string[] }> } = {
-    bindings: [],
-  };
-  try {
-    const { data } = await client.request({
-      url: `https://secretmanager.googleapis.com/v1/${secretResource}:getIamPolicy`,
-      method: 'GET',
-    });
-    if (data) currentPolicy = data;
-  } catch {
-    return;
-  }
-
-  const existingBinding = currentPolicy.bindings?.find(
-    (b) => b.role === 'roles/secretmanager.secretAccessor',
-  );
+  const url = `https://secretmanager.googleapis.com/v1/projects/${projectId}/secrets/${secretName}`;
+  const role = 'roles/secretmanager.secretAccessor';
   const member = `serviceAccount:${saEmail}`;
-  if (existingBinding?.members?.includes(member)) {
-    return;
-  }
+  // A conditional binding is someone else's narrower grant: the agent never joins it.
+  const isPlainAccessor = (b: Binding) => b.role === role && !b.condition;
 
-  const updatedPolicy = {
-    version: 1,
-    bindings: [
-      ...(currentPolicy.bindings ?? []).filter((b) => b.role !== 'roles/secretmanager.secretAccessor'),
-      {
-        role: 'roles/secretmanager.secretAccessor',
-        members: [...(existingBinding?.members ?? []), member],
-      },
-    ],
-  };
-
-  await client.request({
-    url: `https://secretmanager.googleapis.com/v1/${secretResource}:setIamPolicy`,
-    method: 'POST',
-    data: { policy: updatedPolicy },
-  });
+  let unreadable = false;
+  await updatePolicy(
+    async () => {
+      try {
+        return (await client.request({ url: `${url}:getIamPolicy?options.requestedPolicyVersion=${POLICY_VERSION}`, method: 'GET' })).data ?? {};
+      } catch {
+        unreadable = true;
+        return {};
+      }
+    },
+    (bindings) => {
+      const members = bindings.filter(isPlainAccessor).flatMap((b) => b.members ?? []);
+      if (unreadable || members.includes(member)) return null;
+      return [...bindings.filter((b) => !isPlainAccessor(b)), { role, members: [...members, member] }];
+    },
+    (policy) => client.request({ url: `${url}:setIamPolicy`, method: 'POST', data: { policy } }),
+  );
 }
