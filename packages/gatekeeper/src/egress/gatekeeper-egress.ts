@@ -4,7 +4,7 @@ import net from 'node:net';
 import stream from 'node:stream';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { RunTokens } from '@beercanlabs/factory-auth';
-import { canonicalizeRouteRequest, checkHold, methodOverrideOf, namesRestliMethod, checkToolApproval, describeHeldRequest, type HoldRule, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
+import { canonicalizeRouteRequest, checkHold, isDeclaredAction, methodOverrideOf, namesRestliMethod, pathShape, checkToolApproval, describeHeldRequest, type HoldRule, type SkillActionHoldRule, type ApprovalOutcome, type ApprovalRequest, type HoldOutcome, type HoldRequest } from '@beercanlabs/factory-bouncer';
 import { payloadHash, redactSecrets } from '@beercanlabs/factory-ledger';
 import { bindSecrets, type SecretProvider } from '@beercanlabs/factory-secrets-bind';
 import { checkStanding, costUsd, isZeroPrice, priceFor, type Price } from '@beercanlabs/factory-budget';
@@ -110,6 +110,8 @@ export type Policy = {
 export type RunContext = {
   /** Changes whenever a credential this agent may use is replaced, revoked or removed (K3). Absent: kept ones expire by time. */
   credentialGeneration?: number | string;
+  /** Every action the agent's adopted skills declare, held or not (E11, SK2). Absent: nothing is known, nothing is judged. */
+  skillActions?: SkillActionHoldRule[];
   run: { runId: string; agentId: string; state: string; live: boolean; model?: string };
   agentState: string;
   isBuiltin?: boolean;
@@ -294,6 +296,8 @@ export type GatekeeperEgressOptions = {
   /** How often each open tunnel's run is checked (default 1 s), and how long a tunnel outlives checks that fail (default 30 s). */
   tunnelCheckMs?: number;
   tunnelGraceMs?: number;
+  /** E11, first step: refuse an undeclared write on a route whose skills declare actions. Off: it is only recorded. */
+  enforceDeclaredActions?: boolean;
   /** Tests only: accept factory systems with an http upstream (production systems must be https). */
   allowHttpSystems?: boolean;
   /** Bearer the control plane presents on POST /internal/vendor-models. Absent: that route is not served. */
@@ -551,7 +555,9 @@ function nativeOutputCeiling(provider: string, path: string, body: Record<string
   const perAnswer = Math.ceil(Math.max(unset ? fallback : 0, ...limits)) || fallback;
   const answers = typeof body.n === 'number' && body.n > 1 ? Math.ceil(body.n) : 1;
   const best = typeof body.best_of === 'number' && body.best_of > answers ? Math.ceil(body.best_of) : answers;
-  return { tokens: perAnswer * best, perAnswer, ...(unset ? { set: path === '/v1/responses' ? 'max_output_tokens' : 'max_completion_tokens' } : {}) };
+  if (!unset) return { tokens: perAnswer * best, perAnswer };
+  const responses = path === '/v1/responses';
+  return { tokens: perAnswer * best, perAnswer, set: responses ? 'max_output_tokens' : 'max_completion_tokens' };
 }
 
 /** Tools the caller runs itself; a request may declare these. Any other kind runs at the provider, at its own price. */
@@ -3509,6 +3515,21 @@ export function createGatekeeperEgress(opts: GatekeeperEgressOptions): http.Serv
         if (!target.ok) return deny(res, ctx, route, 400, 'bad_path');
         holdSuffixCandidates = target.canonical.suffixCandidates;
         holdMalformedPath = target.canonical.malformed;
+      }
+      // E11, first step: on a route whose adopted skills declare actions, other writes are recorded, and refused once the
+      // owner has turned that on.
+      if (
+        route.kind === 'http' &&
+        !isDeclaredAction({ actions: ctx.skillActions, route: route.id, method: req.method ?? 'GET', suffixCandidates: holdSuffixCandidates, malformedPath: holdMalformedPath })
+      ) {
+        const what = { method: (req.method ?? '').toUpperCase(), pathShape: pathShape(rest) };
+        if (opts.enforceDeclaredActions) {
+          ledger(ctx, route, { type: 'action', action: 'EGRESS_DENIED_ACTION_NOT_DECLARED', ...what });
+          markOutcome(res, 'denied');
+          return send(res, 403, { error: 'action_not_declared', route: route.id });
+        }
+        console.warn(`[gatekeeper-egress] undeclared action by ${ctx.run.agentId} on ${route.id}: ${what.method} ${what.pathShape}`);
+        ledger(ctx, route, { type: 'action', action: 'EGRESS_UNDECLARED_ACTION', ...what });
       }
       if (
         checkHold({

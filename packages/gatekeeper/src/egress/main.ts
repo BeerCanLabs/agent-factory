@@ -246,6 +246,8 @@ const server = createGatekeeperEgress({
   trustedModelHosts: (process.env.FACTORY_MODEL_TRUSTED_HOSTS ?? '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
   // E1: private hosts agents may reach, by name (comma-separated host[:port]). Never link-local or metadata addresses.
   privateHosts: (process.env.FACTORY_GATEKEEPER_PRIVATE_HOSTS ?? '').split(',').map((h) => h.trim()).filter(Boolean),
+  // E11: recorded only until the owner has reviewed what would be refused.
+  enforceDeclaredActions: process.env.FACTORY_ENFORCE_DECLARED_ACTIONS === 'true',
   buzzExchange: createBuzzExchangeClient({ factoryUrl: FACTORY_URL, token: TOKEN }),
   ...(maxA2aHops !== undefined ? { maxA2aHops } : {}),
 });

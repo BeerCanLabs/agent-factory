@@ -223,7 +223,15 @@ function matchSegment(patternSeg: string, reqSeg: string): boolean {
   return stripped !== reqSeg && stripped.length > 0 ? matchAgainst(stripped) : false;
 }
 
+/** Segment by segment; a `**` segment stands for any number of them, none included. */
 function matchSegments(pSegs: readonly string[], rSegs: readonly string[]): boolean {
+  const any = pSegs.indexOf('**');
+  if (any >= 0) {
+    if (!matchSegments(pSegs.slice(0, any), rSegs.slice(0, any))) return false;
+    const rest = pSegs.slice(any + 1);
+    for (let i = any; i <= rSegs.length; i++) if (matchSegments(rest, rSegs.slice(i))) return true;
+    return false;
+  }
   if (pSegs.length !== rSegs.length) return false;
   for (let i = 0; i < pSegs.length; i++) {
     if (!matchSegment(pSegs[i]!, rSegs[i]!)) return false;
@@ -276,6 +284,27 @@ export function methodOverrideOf(r: { path: string; headers: Record<string, unkn
 /** E9: whether a request names a Rest.li method, which may differ from its HTTP method. Held wherever anything is held. */
 export function namesRestliMethod(headers: Record<string, unknown>): boolean {
   return headers['x-restli-method'] !== undefined;
+}
+
+/**
+ * E11, first step: whether a request is one its route's skills declared. True on a route no skill declares actions for,
+ * and for GET and HEAD. A held action counts as declared: it still waits for its approval. The path must match as
+ * written, whichever way it is normalised; one that cannot be read is not declared.
+ */
+export function isDeclaredAction(req: { actions?: readonly SkillActionHoldRule[]; route: string; method: string; suffixCandidates?: readonly string[][]; malformedPath?: boolean }): boolean {
+  const method = req.method.toUpperCase();
+  const declared = (req.actions ?? []).filter((a) => a.route === req.route);
+  if (!declared.length || method === 'GET' || method === 'HEAD') return true;
+  const candidates = req.suffixCandidates ?? [];
+  if (req.malformedPath || !candidates.length) return false;
+  const same = declared.filter((a) => a.method.toUpperCase() === method);
+  return same.some((a) => a.hold && matchPatternInAnyCase(a.path, candidates)) || candidates.every((c) => same.some((a) => matchPatternAgainstCandidates(a.path, [c])));
+}
+
+/** The shape of a path for the record: every segment that could name a person or a thing becomes `{}`. */
+export function pathShape(path: string): string {
+  const segs = (path.split(/[?#]/, 1)[0] ?? '').split('/').filter(Boolean).slice(0, 12);
+  return `/${segs.map((s) => (/^[A-Za-z$][A-Za-z.$_-]{0,31}$|^v\d+(\.\d+)?$/.test(s) ? s : '{}')).join('/')}`;
 }
 
 /** Matches an HTTP request path against a skill action path pattern (exact segments and `{param}` templates). */
