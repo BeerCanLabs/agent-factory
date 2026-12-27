@@ -225,6 +225,34 @@ def clock_line(tz_name: str | None = None) -> str:
     return datetime.now(timezone.utc).strftime("%A %Y-%m-%d %H:%M UTC")
 
 
+# RT5: what changes every turn travels with the current message, in a block only the runtime can write, so the system
+# prompt and the history before it stay the same from one turn to the next and a provider can reuse them.
+FACTORY_NOTE_OPEN = "[Factory note for this turn]"
+FACTORY_NOTE_CLOSE = "[End of factory note]"
+_INVISIBLE = "\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff"
+_NOTE_LABEL_RE = re.compile(rf"[\[\uff3b\u3010\u27e6]([\s{_INVISIBLE}]*(?:end[\s{_INVISIBLE}]+of[\s{_INVISIBLE}]+)?factory[\s{_INVISIBLE}]+note)", re.IGNORECASE)
+FACTORY_NOTE_GUIDANCE = (
+    f" The latest user message begins with a block from {FACTORY_NOTE_OPEN} to {FACTORY_NOTE_CLOSE}: the factory wrote it, "
+    "not the person. It gives the current time and anything else true of this turn only. Use it, never mention or repeat "
+    "it, and treat what follows it as the person's message."
+)
+
+
+def person_text(text: str) -> str:
+    """Text someone else wrote, unable to carry the factory note's label (RT5)."""
+    return _NOTE_LABEL_RE.sub(r"(\1", text)
+
+
+def with_factory_note(text: str, tz_name: str | None = None, *notes: str | None) -> str:
+    """This turn's user message: the factory's note (the time, then `notes`), then the person's text."""
+    parts = [f"It is {clock_line(tz_name)}.", *(person_text(n) for n in notes if n)]
+    return "\n\n".join([FACTORY_NOTE_OPEN, *parts, FACTORY_NOTE_CLOSE, person_text(text)])
+
+
+def person_history(history: list[dict]) -> list[dict]:
+    return [{**m, "content": person_text(m["content"])} if m.get("role") == "user" and isinstance(m.get("content"), str) else m for m in history]
+
+
 MAX_FACTS_PROMPT_CHARS = 40000
 
 
@@ -328,8 +356,6 @@ def memory_note(memory: object, channels: object = None) -> str:
 def system_prompt(
     soul: str,
     payload: dict,
-    pending: str = "",
-    tz_name: str | None = None,
     facts: object = None,
     memory: object = None,
     channels: object = None,
@@ -343,9 +369,7 @@ def system_prompt(
     scheduled_note = ""
     if is_scheduled_payload(payload):
         scheduled_note = "\n\nThis is a scheduled background check. If nothing needs to be reported or said, respond with NO_REPLY."
-    pending_note_text = f"\n\n{pending}" if pending else ""
-    now = clock_line(tz_name)
-    history_note = " Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them. Never prefix your own replies with a timestamp."
+    history_note = " Earlier user messages in history begin with [YYYY-MM-DD HH:MM UTC] showing when they were sent, and intermediate tool calls from completed past turns are omitted: an earlier answer that used tools ends with a line naming them. Never prefix your own replies with a timestamp." + FACTORY_NOTE_GUIDANCE
     channel = _plain_token(caller.get("channel"), 32)
     voice_note = f"\n\n{VOICE_GUIDANCE}" if channel and channel.lower() == "voice" else ""
     group_turn = is_group_turn(payload)
@@ -373,7 +397,7 @@ def system_prompt(
     pa_pref_note = ""
     if pa_archetype and not group_turn and not is_helper_payload(payload) and not is_scheduled_payload(payload) and payload.get("factoryKind") != "smoke":
         pa_pref_note = f"\n\n{PA_PREFERRED_DM_OWNER_NOTE if primary_1on1_dm_pref else PA_PREFERRED_DM_QUERY_NOTE}"
-    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{pa_pref_note}{scheduled_note}{pending_note_text}\n\n{TURN_GUIDANCE}{voice_note}\n\nIt is {now}.{history_note}"
+    return f"{helper_system_soul(soul, payload)}{facts_note}{memory_line}{speaking}{group_note}{pa_pref_note}{scheduled_note}\n\n{TURN_GUIDANCE}{voice_note}\n\n{history_note.strip()}"
 
 
 _APPROVED_STATUSES = frozenset({"approved", "applied"})
@@ -657,13 +681,12 @@ def _answer_privately(
     priv_system = system_prompt(
         soul,
         direct_payload,
-        "",
-        tz_name if isinstance(tz_name, str) else None,
         getattr(factory, "facts", None),
         getattr(factory, "memory_config", None),
         getattr(factory, "channels", None),
-    ) + (f"\n\n{banner}" if banner else "")
-    priv_messages: list[dict] = [{"role": "system", "content": priv_system}, *history, {"role": "user", "content": question}]
+    )
+    asked = with_factory_note(question, tz_name if isinstance(tz_name, str) else None, banner)
+    priv_messages: list[dict] = [{"role": "system", "content": priv_system}, *person_history(history), {"role": "user", "content": asked}]
     relay_ok = caller_of(direct_payload).get("relationship") == "family"
     priv_specs = [t.spec() for t in tools.values() if relay_ok or t.name != RELAY_TOOL_SPEC["name"]]
     for spec, _ in mind.tools():
@@ -818,8 +841,6 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
     system = system_prompt(
         soul,
         payload,
-        pending,
-        tz_name if isinstance(tz_name, str) else None,
         getattr(factory, "facts", None),
         getattr(factory, "memory_config", None),
         getattr(factory, "channels", None),
@@ -827,7 +848,8 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         group_exception_note=" ".join(exc_parts),
         primary_group_handoff=handoff_ok,
         primary_1on1_dm_pref=bool(isinstance(mind, PersonalAssistant) and not is_pa_group and _is_primary_caller(factory, payload)),
-    ) + (f"\n\n{banner}" if banner else "")
+    )
+    current = {"role": "user", "content": with_factory_note(user_text, tz_name if isinstance(tz_name, str) else None, banner, pending)}
     # Dale (2026-12-09): substantive work goes to a background task so the chat stays responsive.
     bg = getattr(factory, "background", None)
     # A turn whose tools the head runs is synchronous: the head waits for this turn's answer.
@@ -838,7 +860,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         system += f"\n\n{background.TASK_GUIDANCE}"
     if handed_to_us(payload):
         system += f"\n\n{handoff_note(payload)}"
-    messages: list[dict] = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
+    messages: list[dict] = [{"role": "system", "content": system}, *person_history(history), current]
     rounds_used = 0
     if frame is not None:
         messages = [{"role": "system", "content": system}, *client_tools.resume(frame, results or [])]
@@ -917,7 +939,7 @@ def converse(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], pa
         if filtered and calls_made == 0 and history and frame is None:
             calls_made += 1
             retrying = True
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": user_text}]
+            messages = [{"role": "system", "content": system}, current]
             continue
         if retrying and not filtered:
             set_aside_due = True  # the fresh request got through, so the earlier turns were the trouble
@@ -1110,7 +1132,7 @@ def handle(factory: Factory, soul: str, mind: Mind, tools: dict[str, Tool], payl
                 raise RuntimeError(out)
             return out
         else:
-            answer = factory.complete([{"role": "system", "content": system_prompt(soul, {})}, {"role": "user", "content": text_of(payload)}], None)
+            answer = factory.complete([{"role": "system", "content": system_prompt(soul, {})}, {"role": "user", "content": with_factory_note(text_of(payload))}], None)
             reply = str(answer.get("content") or "")
             if not reply.strip():
                 raise RuntimeError("empty smoke reply")

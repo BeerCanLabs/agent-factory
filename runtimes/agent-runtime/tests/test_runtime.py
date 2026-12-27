@@ -23,6 +23,21 @@ RUN = "run-1"
 TOKEN = "run-token-xyz"
 
 
+def said(messages, notes=None):
+    """What the model was sent, with the factory's note (RT5) taken off this turn's message, which must carry exactly one."""
+    out = [dict(m) for m in messages]
+    at = max(i for i, m in enumerate(out) if m["role"] == "user")
+    head, _, words = out[at]["content"].partition(f"\n\n{loop.FACTORY_NOTE_CLOSE}\n\n")
+    if not head.startswith(f"{loop.FACTORY_NOTE_OPEN}\n\nIt is "):
+        raise AssertionError(f"no factory note on the current message: {head[:80]}")
+    if any(loop.FACTORY_NOTE_OPEN in str(m.get("content")) for i, m in enumerate(out) if i != at and m["role"] != "system"):
+        raise AssertionError("a factory note outside the current message")
+    if notes is not None:
+        notes.append(head)
+    out[at]["content"] = words
+    return out
+
+
 class FakeFactory:
     """Speaks the factory's run API and model API, and records what the runtime sent."""
 
@@ -31,6 +46,7 @@ class FakeFactory:
         self.requests: list[tuple[str, str, dict | None, str]] = []
         self.headers_received: list[dict[str, str]] = []
         self.mailbox: list[dict] = []
+        self.notes: list[str] = []
         self.extra_routes: dict = {}
         self.wake_answer = lambda agent, body: (201, {"runId": f"woken-{agent}", "agentId": agent, "state": "QUEUED"})
         self.dm_answer = lambda body: (200, {"ok": True, "delivered": body.get("surface") or "discord"})
@@ -83,7 +99,7 @@ class FakeFactory:
                 if path == f"/api/v1/runs/{RUN}/input":
                     return self._send(200, {"runId": RUN, "input": outer.payloads.pop(0) if outer.payloads else {}})
                 if path == "/models/v1/chat/completions":
-                    return self._send(200, {"choices": [{"message": outer.model(body["messages"], body.get("tools"))}]})
+                    return self._send(200, {"choices": [{"message": outer.model(said(body["messages"], outer.notes), body.get("tools"))}]})
                 if path == f"/api/v1/runs/{RUN}/reply":
                     return self._send(200, {"ok": True})
                 if path == "/discord/users/@me/channels":
@@ -1075,10 +1091,9 @@ class TestSkills(Base):
     def test_whiteboard_temporal_grounding_and_history_guidance(self):
         """Verify historical user whiteboard turns have UTC timestamps while assistant turns and raw storage stay unprefixed."""
         prompt = loop.system_prompt("Be helpful.", turn("hello"))
-        self.assertIn("It is ", prompt)
-        self.assertIn(" UTC", prompt)
-        prompt_phx = loop.system_prompt("Be helpful.", turn("hello"), tz_name="America/Phoenix")
-        clock = prompt_phx.split("It is ", 1)[1].split(".", 1)[0]
+        self.assertNotIn("It is ", prompt)
+        self.assertRegex(loop.with_factory_note("hello"), r"It is \w+ \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.")
+        clock = loop.with_factory_note("hello", "America/Phoenix").split("It is ", 1)[1].split(".", 1)[0]
         self.assertIn("America/Phoenix", clock)
         self.assertNotIn("UTC", clock)
         self.assertIn(
@@ -1824,7 +1839,7 @@ class TestPersonalAssistantGroupPrivacy(Base):
         )
         self.assertEqual(code, 0)
         self.assertEqual(res["status"], "succeeded")
-        joined = "\n".join(str(m.get("content", "")) for m in seen_group["messages"])
+        joined = "\n".join([self.fakes[-1].notes[-1], *(str(m.get("content", "")) for m in seen_group["messages"])])
         self.assertNotIn("Mayo clinic", joined)
         self.assertNotIn("44991", joined)
         self.assertNotIn("blood pressure", joined)
@@ -1848,7 +1863,7 @@ class TestPersonalAssistantGroupPrivacy(Base):
             [turn("second message in room ops", actor="user:stephanie", reply=buzz_reply, audience=group_aud)],
             lambda m, t: seen_room_two.update(msgs=m) or {"role": "assistant", "content": "Room ops follow-up."},
         )
-        room_text = "\n".join(str(m.get("content", "")) for m in seen_room_two["msgs"])
+        room_text = "\n".join([self.fakes[-1].notes[-1], *(str(m.get("content", "")) for m in seen_room_two["msgs"])])
         self.assertIn("what did I tell you about clinic?", room_text)
         self.assertNotIn("44991", room_text)
 
@@ -1858,7 +1873,7 @@ class TestPersonalAssistantGroupPrivacy(Base):
             [turn("hi from room two", actor="user:dale", reply={"channel": "buzz", "channelId": "room-other", "messageId": "b" * 64, "hop": 0}, audience=group_aud)],
             lambda m, t: other_room_seen.update(msgs=m) or {"role": "assistant", "content": "Hello."},
         )
-        other_text = "\n".join(str(m.get("content", "")) for m in other_room_seen["msgs"])
+        other_text = "\n".join([self.fakes[-1].notes[-1], *(str(m.get("content", "")) for m in other_room_seen["msgs"])])
         self.assertNotIn("second message in room ops", other_text)
         self.assertNotIn("44991", other_text)
 
@@ -1869,7 +1884,7 @@ class TestPersonalAssistantGroupPrivacy(Base):
             [turn("back in private", actor="user:dale", audience={"kind": "direct", "channel": "console"})],
             lambda m, t: direct_seen.update(msgs=m, tools=[x["function"]["name"] for x in (t or [])]) or {"role": "assistant", "content": "Here privately."},
         )
-        direct_text = "\n".join(str(m.get("content", "")) for m in direct_seen["msgs"])
+        direct_text = "\n".join([self.fakes[-1].notes[-1], *(str(m.get("content", "")) for m in direct_seen["msgs"])])
         self.assertIn("44991", direct_text)
         self.assertIn("blood pressure", direct_text)
         self.assertIn("9876", direct_text)
