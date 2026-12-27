@@ -144,6 +144,7 @@ export const FACTORY_SERVICES: Record<FactoryServiceName, FactoryServiceMetadata
       'packages/control-plane/src/app.ts',
       'packages/control-plane/src/spend.ts',
       'packages/control-plane/src/subscription-caps.ts',
+      'packages/control-plane/src/budget-alerts.ts',
       'packages/control-plane/src/skill-training.ts',
       'packages/control-plane/src/aws/accountant.ts',
       'packages/control-plane/src/aws/data-export.ts',

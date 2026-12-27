@@ -127,6 +127,7 @@ import { handleSetupAction } from './setup-action.js';
 import { allowedSubagents, budgetHolder, handleSubagents, spawnSubagent, type SubagentRecord } from './subagents.js';
 import { handleAddons, type AddonRecord } from './addons.js';
 import type { AddonHost } from '@beercanlabs/factory-property-manager';
+import { wireBudgetAlerts } from './budget-alerts.js';
 import { wireHelperWakes, type HelperWakeLog } from './helper-wakes.js';
 import { agentConfigForRun, applyAgentOwnershipGrant, deployConfigured, handleAgentCreation, handleConvertAgent, handleRuntimeRoutes, registrationRefusal, resolveAgentOwnershipOnSubmit, type SharedRuntimePin } from './agent-creation.js';
 import { handleRoleAssignments, handleRoleRequest, applyApprovedChange, mayApproveChange } from './role-assignments.js';
@@ -4092,6 +4093,12 @@ export function createFactoryServer(state: FactoryState): http.Server {
   wireSubscriptionRuntime(state);
   // #481: a helper's end wakes its parent agent (and the wakes a previous control plane owed are finished).
   wireHelperWakes(state);
+  // E4 (GAP-529): the first refusal in a budget period raises that period's alert.
+  wireBudgetAlerts(state, (agentId, runId) => {
+    const agent = state.agents.get(agentId);
+    const standing = checkStanding({ limits: effectiveAgentBudgetUsd(state, agent, runId !== undefined), spend: state.spend.get(agentId, runId) });
+    return standing.inGoodStanding ? undefined : standing.window;
+  });
   // #487: a deploy whose holding run has ended releases its lock. Once here, and again only when a run ends. No timer.
   wireDeployLockRelease(state);
   // #493: finish a fleet-resumed fan-out a previous control plane did not.

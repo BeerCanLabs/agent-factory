@@ -203,7 +203,7 @@ Discovery payload (control plane):
 
 ### 3.7 Policy lives in the kernel
 
-Budgets, model and route allowlists, tool allowlists and approval requirements are admin-set per agent (`PUT /api/v1/agents/:id/policy`) and enforced by the factory. Policy is deny-by-default: an agent with no policy has no egress. Cartridges such as FinOps and MedDoc *consume* factory events (`budget.alert`, `crash`) to recommend and diagnose; they are not the enforcement point.
+Budgets, model and route allowlists, tool allowlists and approval requirements are admin-set per agent (`PUT /api/v1/agents/:id/policy`) and enforced by the factory. Policy is deny-by-default: an agent with no policy has no egress. A `budget.alert` is raised when recorded spend reaches a limit, and otherwise the first time an agent is refused in a budget period (the run, the UTC day or the UTC month). Cartridges such as FinOps and MedDoc *consume* factory events (`budget.alert`, `crash`) to recommend and diagnose; they are not the enforcement point.
 
 ### 3.8 Egress gatekeeper-egress and network isolation
 
