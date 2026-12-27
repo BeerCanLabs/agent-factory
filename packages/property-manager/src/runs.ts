@@ -94,13 +94,16 @@ function stamp(): string {
 
 export class MemoryRunStore implements RunStore {
   protected readonly runs = new Map<string, Run>();
+  /** Each agent's runs, and those not finished, so that no read of one agent scans every run ever made. */
+  private readonly byAgent = new Map<string, Set<string>>();
+  private readonly live = new Set<string>();
   /** Called after every create/update, e.g. to publish run events. */
   onChange?: (run: Run) => void;
 
   create(fields: Omit<Run, 'runId' | 'createdAt' | 'updatedAt'>): Run {
     const now = stamp();
     const run: Run = { ...fields, runId: randomUUID(), createdAt: now, updatedAt: now };
-    this.runs.set(run.runId, run);
+    this.keep(run);
     this.persist(run);
     this.onChange?.({ ...run });
     return { ...run };
@@ -115,17 +118,31 @@ export class MemoryRunStore implements RunStore {
     const cur = this.runs.get(runId);
     if (!cur) throw new Error(`unknown run ${runId}`);
     const next: Run = { ...cur, ...patch, updatedAt: stamp() };
-    this.runs.set(runId, next);
+    this.keep(next);
     this.persist(next);
     if (patch.state !== undefined && patch.state !== cur.state) this.onChange?.({ ...next });
     return { ...next };
   }
 
   list(filter: { agentId?: string | null; active?: boolean } = {}): Run[] {
-    return [...this.runs.values()]
-      .filter((r) => (!filter.agentId || r.agentId === filter.agentId) && (!filter.active || !isTerminal(r.state)))
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((r) => ({ ...r }));
+    const own = filter.agentId ? this.byAgent.get(filter.agentId) ?? new Set<string>() : undefined;
+    const ids: Iterable<string> = filter.active && (!own || this.live.size < own.size) ? this.live : own ?? this.runs.keys();
+    const out: Run[] = [];
+    for (const id of ids) {
+      const r = this.runs.get(id)!;
+      if ((!filter.agentId || r.agentId === filter.agentId) && (!filter.active || this.live.has(id))) out.push(r);
+    }
+    return out.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0)).map((r) => ({ ...r }));
+  }
+
+  /** Hold `run`, replacing what was held of it. */
+  protected keep(run: Run): void {
+    this.runs.set(run.runId, run);
+    let own = this.byAgent.get(run.agentId);
+    if (!own) this.byAgent.set(run.agentId, (own = new Set()));
+    own.add(run.runId);
+    if (isTerminal(run.state)) this.live.delete(run.runId);
+    else this.live.add(run.runId);
   }
 
   protected persist(_run: Run): void {}
@@ -146,7 +163,7 @@ export class FileRunStore extends MemoryRunStore {
       const file = new StateFile<Run>(join(dir, name), { parse: asRun });
       const run = file.read();
       if (file.damaged !== undefined) this.damaged.add(name.slice(0, -'.json'.length));
-      if (run) this.runs.set(run.runId, run);
+      if (run) this.keep(run);
     }
   }
 
