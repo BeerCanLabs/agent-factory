@@ -22,16 +22,24 @@ async function getAuthClient(): Promise<GcpIamRequestClient> {
   return (await auth.getClient()) as unknown as GcpIamRequestClient;
 }
 
+export function gcpAgentServiceAccountId(agentId: string): string {
+  return `factory-agent-${agentId}`
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-')
+    .slice(0, 30)
+    .replace(/-+$/, '');
+}
+
 /**
  * Provisions a dedicated GCP Service Account for a dynamically-deployed agent
  * and grants it:
- * - roles/storage.objectAdmin on the mind bucket (scoped to its own prefix)
+ * - roles/storage.objectAdmin on the mind bucket (scoped to its own prefix, unless `memory: false` for helper compute)
  * - roles/secretmanager.secretAccessor on each non-gatekeeper-held container secret (S1)
  */
 export async function provisionAgentServiceAccount(
   agentId: string,
   secrets: string[],
-  opts: { client?: GcpIamRequestClient } = {},
+  opts: { client?: GcpIamRequestClient; memory?: boolean; memoryPrefix?: string } = {},
 ): Promise<string> {
   const projectId = process.env.FACTORY_GCP_PROJECT;
   if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
@@ -40,11 +48,7 @@ export async function provisionAgentServiceAccount(
     /^gcs:\/\/|^gs:\/\//,
     '',
   );
-  const saAccountId = `factory-agent-${agentId}`
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, '-')
-    .slice(0, 30)
-    .replace(/-+$/, '');
+  const saAccountId = gcpAgentServiceAccountId(agentId);
   const saEmail = `${saAccountId}@${projectId}.iam.gserviceaccount.com`;
 
   const client = opts.client ?? (await getAuthClient());
@@ -68,7 +72,9 @@ export async function provisionAgentServiceAccount(
     }
   }
 
-  await setStorageBucketIamBinding(client, mindBucket, saEmail, agentId);
+  if (opts.memory !== false) {
+    await setStorageBucketIamBinding(client, mindBucket, saEmail, opts.memoryPrefix ?? agentId);
+  }
 
   // S1: gatekeeper-held secrets are never injected into the container, so the agent SA is never granted them.
   const containerSecrets = agentContainerSecrets(secrets ?? []);
@@ -80,25 +86,80 @@ export async function provisionAgentServiceAccount(
   return saEmail;
 }
 
+/**
+ * Removes an agent's mind-bucket IAM binding and deletes its dedicated Service Account. Ignores 404.
+ */
+export async function deleteAgentServiceAccount(
+  agentId: string,
+  opts: { client?: GcpIamRequestClient } = {},
+): Promise<string[]> {
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(agentId)) {
+    throw new Error(`Invalid agent ID for Service Account deletion: ${agentId}`);
+  }
+  const projectId = process.env.FACTORY_GCP_PROJECT;
+  if (!projectId) throw new Error('FACTORY_GCP_PROJECT environment variable is not set');
+  const mindBucket = (process.env.FACTORY_MIND_BUCKET ?? `factory-prod-mind-${projectId}`).replace(
+    /^gcs:\/\/|^gs:\/\//,
+    '',
+  );
+  const saAccountId = gcpAgentServiceAccountId(agentId);
+  const saEmail = `${saAccountId}@${projectId}.iam.gserviceaccount.com`;
+  const client = opts.client ?? (await getAuthClient());
+
+  try {
+    const { data: currentPolicy } = await client.request({
+      url: `https://storage.googleapis.com/storage/v1/b/${mindBucket}/iam`,
+      method: 'GET',
+    });
+    const member = `serviceAccount:${saEmail}`;
+    const bindings = (currentPolicy?.bindings ?? []) as Array<{ role: string; members?: string[]; condition?: { title?: string } }>;
+    const filtered = bindings
+      .map((b) => ({ ...b, members: (b.members ?? []).filter((m) => m !== member) }))
+      .filter((b) => b.members.length > 0);
+    if (JSON.stringify(filtered) !== JSON.stringify(bindings)) {
+      await client.request({
+        url: `https://storage.googleapis.com/storage/v1/b/${mindBucket}/iam`,
+        method: 'PUT',
+        data: { ...currentPolicy, version: 3, bindings: filtered },
+      });
+    }
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number }; code?: number }).response?.status ?? (err as { code?: number }).code;
+    if (status !== 404) throw err;
+  }
+
+  try {
+    await client.request({
+      url: `https://iam.googleapis.com/v1/projects/${projectId}/serviceAccounts/${saEmail}`,
+      method: 'DELETE',
+    });
+    return [saEmail];
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number }; code?: number }).response?.status ?? (err as { code?: number }).code;
+    if (status === 404) return [];
+    throw err;
+  }
+}
+
 async function setStorageBucketIamBinding(
   client: GcpIamRequestClient,
   bucket: string,
   saEmail: string,
-  agentId: string,
+  prefix: string,
 ): Promise<void> {
   const { data: currentPolicy } = await client.request({
     url: `https://storage.googleapis.com/storage/v1/b/${bucket}/iam`,
     method: 'GET',
   });
 
-  const condTitle = `own-mind-prefix-${agentId}`;
+  const condTitle = `own-mind-prefix-${prefix}`;
   const newBinding = {
     role: 'roles/storage.objectAdmin',
     members: [`serviceAccount:${saEmail}`],
     condition: {
       title: condTitle,
-      description: `Agent ${agentId} can only access its own mind prefix`,
-      expression: `resource.name.startsWith("projects/_/buckets/${bucket}/objects/${agentId}/")`,
+      description: `Agent can only access its own mind prefix ${prefix}`,
+      expression: `resource.name.startsWith("projects/_/buckets/${bucket}/objects/${prefix}/")`,
     },
   };
 

@@ -25,7 +25,7 @@ import { ConsoleDmStore } from './console-dm.js';
 import { PrivacySettingsStore } from './privacy-settings.js';
 import { HelperWakeLog } from './helper-wakes.js';
 import { reconcileAddons } from './addons.js';
-import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
+import { activeRun, assignPublicIpFromEnv, callbackPolicyFromEnv, checkHealth, cloudRunAddonHost, cloudRunRuntime, createRun, awsAddonApi, dockerAddonHost, dockerApi, ecsAddonHost, gcpCloudRunAddonApi, dockerDeployProvider, dockerRuntime, ecsRuntime, FileRunStore, finishRun, memoryRuntime, migrateAgentIdentities, parseImageMap, parseJobMap, parseTaskMap, reconcileRuns, runtimeSecretPrefix, startQueuePollers, SYSTEM, type DeployProvider } from '@beercanlabs/factory-property-manager';
 import { fireScheduledAction, scheduleRunOptions } from './schedules.js';
 import { ensureFinleyRateSchedule } from './finley-rates.js';
 import { refreshAdmittedFinleySoulOnStart, syncAdmittedFinleyOnStart } from './finley-admit.js';
@@ -460,6 +460,26 @@ const state: FactoryState = {
           logGroup: process.env.FACTORY_LOG_GROUP || '',
           region: process.env.AWS_REGION || 'us-east-1',
           family: process.env.FACTORY_ADDON_FAMILY || 'factory',
+        }),
+      }
+    : {}),
+  // §6.20 (TSK-517 / TSK-561): on GCP the landing zone configures Cloud Run v2 add-on services.
+  ...(process.env.FACTORY_ADDONS !== 'off' && process.env.FACTORY_ADDON_HOST === 'cloudrun'
+    ? {
+        addonHost: cloudRunAddonHost({
+          api: gcpCloudRunAddonApi({
+            projectId: process.env.FACTORY_GCP_PROJECT || '',
+            region: process.env.FACTORY_GCP_REGION || 'us-central1',
+          }),
+          projectId: process.env.FACTORY_GCP_PROJECT || '',
+          projectNumber: process.env.FACTORY_GCP_PROJECT_NUMBER || '',
+          region: process.env.FACTORY_GCP_REGION || 'us-central1',
+          servicePrefix: process.env.FACTORY_ADDON_FAMILY || 'factory-prod',
+          serviceAccount: process.env.FACTORY_ADDON_SA || '',
+          vpcNetwork: process.env.FACTORY_GCP_VPC_NETWORK || '',
+          subnet: process.env.FACTORY_GCP_SERVICES_SUBNET || '',
+          dataBucket: process.env.FACTORY_ADDON_DATA_BUCKET || '',
+          invokers: (process.env.FACTORY_ADDON_INVOKERS || 'allUsers').split(',').map((s) => s.trim()).filter(Boolean),
         }),
       }
     : {}),
