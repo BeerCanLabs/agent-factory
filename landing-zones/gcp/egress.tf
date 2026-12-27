@@ -25,6 +25,14 @@ locals {
         # Factory VPC traffic (callers on services/agents subnets) must return via nic1, not the edge NIC.
         ip route replace ${var.vpc_supernet} via ${local.gw_factory_gw} dev eth1 || true
         %{endif}
+        # Container-Optimized OS drops inbound traffic by default (INPUT policy DROP, only SSH allowed). The gateway
+        # listens on the host network, so without this rule callers in the factory VPC (control plane, agents) time out
+        # connecting to :8081 even though the VPC firewall allows them. Only the factory VPC range is admitted.
+        for i in $(seq 1 30); do
+          iptables -C INPUT -p tcp --dport 8081 -s ${var.vpc_supernet} -j ACCEPT 2>/dev/null && break
+          iptables -I INPUT 1 -p tcp --dport 8081 -s ${var.vpc_supernet} -j ACCEPT 2>/dev/null && break
+          sleep 2
+        done
         TOKEN=$(curl -sf -H 'Metadata-Flavor: Google' http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token | sed -nE 's/.*"access_token":"([^"]+)".*/\1/p')
         umask 077
         : > /run/gw.env
